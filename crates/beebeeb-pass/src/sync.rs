@@ -1,0 +1,312 @@
+//! Sync client: pull since a revision, push with `base_revision`, and on 409 refetch and merge.
+
+use std::collections::HashMap;
+
+use uuid::Uuid;
+
+use crate::api::{CreateVault, PassTransport, PutItem, UpdateVault, b64, unb64};
+use crate::cache::{CachedItem, PassCache};
+use crate::envelope::{
+    self, VaultKey, decrypt_item, decrypt_vault_meta, encrypt_item, encrypt_vault_meta,
+};
+use crate::error::{PassError, TransportError};
+use crate::merge::{MergePolicy, merge_items};
+use crate::model::{Item, VaultMeta};
+
+const MAX_ATTEMPTS: usize = 4;
+/// Server limit per vault.
+pub const MAX_ITEMS_PER_VAULT: usize = 10_000;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PullReport {
+    pub updated: Vec<Uuid>,
+    pub deleted: Vec<Uuid>,
+    pub revision: u64,
+}
+
+/// The outcome of a save: the item as stored and whether a merge was needed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub item: Item,
+    pub revision: u64,
+    pub merged: bool,
+}
+
+pub struct SyncClient<T: PassTransport, C: PassCache> {
+    transport: T,
+    cache: C,
+    policy: MergePolicy,
+    keys: HashMap<Uuid, VaultKey>,
+    /// Revision of the tombstone the server holds per (vault, item): the base to recreate over it.
+    tombstones: HashMap<(Uuid, Uuid), u64>,
+}
+
+impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
+    pub fn new(transport: T, cache: C, policy: MergePolicy) -> Self {
+        Self {
+            transport,
+            cache,
+            policy,
+            keys: HashMap::new(),
+            tombstones: HashMap::new(),
+        }
+    }
+
+    pub fn cache(&self) -> &C {
+        &self.cache
+    }
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+
+    /// Make an unwrapped vault key known to the client (after `unwrap_vault_key`).
+    pub fn add_vault_key(&mut self, vault_id: Uuid, key: VaultKey) {
+        self.keys.insert(vault_id, key);
+    }
+
+    fn key(&self, vault_id: &Uuid) -> Result<&VaultKey, PassError> {
+        self.keys
+            .get(vault_id)
+            .ok_or(PassError::UnknownVault(*vault_id))
+    }
+
+    /// Create a vault: the caller passes the key already wrapped (`wrap_vault_key`). Returns its revision.
+    pub fn create_vault(
+        &mut self,
+        id: Uuid,
+        key: VaultKey,
+        wrapped_key: &[u8],
+        meta: &VaultMeta,
+    ) -> Result<u64, PassError> {
+        let encrypted_meta = encrypt_vault_meta(&key, &id, meta)?;
+        let rev = self.transport.create_vault(&CreateVault {
+            id,
+            wrapped_key: b64(wrapped_key),
+            encrypted_meta: b64(&encrypted_meta),
+        })?;
+        self.keys.insert(id, key);
+        Ok(rev)
+    }
+
+    /// Rename or re-icon a vault. A 409 is surfaced: meta has no field merge.
+    pub fn update_vault_meta(
+        &mut self,
+        id: &Uuid,
+        meta: &VaultMeta,
+        base_revision: u64,
+    ) -> Result<u64, PassError> {
+        let sealed = encrypt_vault_meta(self.key(id)?, id, meta)?;
+        Ok(self.transport.update_vault(
+            id,
+            &UpdateVault {
+                encrypted_meta: b64(&sealed),
+                base_revision,
+            },
+        )?)
+    }
+
+    pub fn open_vault_meta(
+        &self,
+        id: &Uuid,
+        encrypted_meta_b64: &str,
+    ) -> Result<VaultMeta, PassError> {
+        decrypt_vault_meta(self.key(id)?, id, &unb64(encrypted_meta_b64)?)
+    }
+
+    /// Fetch everything changed since the cached revision and apply it. All-or-nothing on the revision:
+    /// if any item fails to open, the cached revision does not advance and the error is returned.
+    pub fn pull(&mut self, vault_id: &Uuid) -> Result<PullReport, PassError> {
+        let since = self.cache.vault_revision(vault_id)?;
+        let resp = self.transport.list_items(vault_id, since)?;
+        let mut report = PullReport {
+            revision: resp.revision,
+            ..Default::default()
+        };
+        // Decrypt everything first so a bad item leaves the cache untouched.
+        let mut apply = Vec::new();
+        for row in &resp.items {
+            if row.deleted {
+                apply.push((row.id, None, row.revision));
+            } else {
+                let ct = row
+                    .ciphertext
+                    .as_deref()
+                    .ok_or_else(|| PassError::Format("live item without ciphertext".into()))?;
+                let item = decrypt_item(self.key(vault_id)?, vault_id, &row.id, &unb64(ct)?)?;
+                apply.push((
+                    row.id,
+                    Some(CachedItem {
+                        revision: row.revision,
+                        item,
+                    }),
+                    row.revision,
+                ));
+            }
+        }
+        for (id, c, rev) in apply {
+            match c {
+                None => {
+                    self.cache.remove_item(vault_id, &id)?;
+                    self.tombstones.insert((*vault_id, id), rev);
+                    report.deleted.push(id);
+                }
+                Some(c) => {
+                    self.tombstones.remove(&(*vault_id, id));
+                    self.cache.put_item(vault_id, &id, c)?;
+                    report.updated.push(id);
+                }
+            }
+        }
+        self.cache
+            .set_vault_revision(vault_id, resp.revision.max(since))?;
+        Ok(report)
+    }
+
+    /// Create or update an item. `base_revision` comes from the cache (0 if not cached). On 409 it pulls,
+    /// merges field by field with the cached base, and retries; under `Surface` a real conflict is an error.
+    pub fn save_item(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        item: Item,
+    ) -> Result<Saved, PassError> {
+        let base = self.cache.get_item(vault_id, item_id)?;
+        // Not cached: if the server holds a tombstone for this id, its revision is the base that recreates it.
+        let mut base_rev = match base.as_ref() {
+            Some(c) => c.revision,
+            None => self
+                .tombstones
+                .get(&(*vault_id, *item_id))
+                .copied()
+                .unwrap_or(0),
+        };
+        if base.is_none() && self.cache.list_items(vault_id)?.len() >= MAX_ITEMS_PER_VAULT {
+            return Err(PassError::Limit(format!(
+                "vault has {MAX_ITEMS_PER_VAULT} items"
+            )));
+        }
+        let base_item = base.map(|c| c.item);
+        let mut to_write = item;
+        let mut merged = false;
+        for _ in 0..MAX_ATTEMPTS {
+            let sealed = encrypt_item(self.key(vault_id)?, vault_id, item_id, &to_write)?;
+            let body = PutItem {
+                ciphertext: b64(&sealed),
+                base_revision: base_rev,
+            };
+            match self.transport.put_item(vault_id, item_id, &body) {
+                Ok(rev) => {
+                    self.tombstones.remove(&(*vault_id, *item_id));
+                    self.cache.put_item(
+                        vault_id,
+                        item_id,
+                        CachedItem {
+                            revision: rev,
+                            item: to_write.clone(),
+                        },
+                    )?;
+                    return Ok(Saved {
+                        item: to_write,
+                        revision: rev,
+                        merged,
+                    });
+                }
+                Err(TransportError::Conflict { .. }) => {
+                    self.pull(vault_id)?;
+                    merged = true;
+                    match self.cache.get_item(vault_id, item_id)? {
+                        Some(remote) => {
+                            to_write = merge_items(
+                                base_item.as_ref(),
+                                &to_write,
+                                &remote.item,
+                                self.policy,
+                            )
+                            .map_err(|fields| PassError::Conflict {
+                                item_id: *item_id,
+                                fields,
+                            })?;
+                            base_rev = remote.revision;
+                        }
+                        None => {
+                            // Deleted remotely (or never visible): under Surface the caller decides;
+                            // otherwise the edit wins and the item is recreated.
+                            if self.policy == MergePolicy::Surface && base_item.is_some() {
+                                return Err(PassError::Conflict {
+                                    item_id: *item_id,
+                                    fields: vec!["deleted".into()],
+                                });
+                            }
+                            // Recreate over the tombstone: its revision is the base (0 would be a 409).
+                            base_rev = self.tombstone_revision(vault_id, item_id)?;
+                        }
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(PassError::Transport(TransportError::Conflict {
+            current_revision: base_rev,
+        }))
+    }
+
+    /// The tombstone revision for an item: as seen by this client, else found with a full listing
+    /// (e.g. after a restart, when the cached vault revision is already past it). 0 = no tombstone.
+    fn tombstone_revision(&mut self, vault_id: &Uuid, item_id: &Uuid) -> Result<u64, PassError> {
+        if let Some(r) = self.tombstones.get(&(*vault_id, *item_id)) {
+            return Ok(*r);
+        }
+        let resp = self.transport.list_items(vault_id, 0)?;
+        let rev = resp
+            .items
+            .iter()
+            .find(|r| r.id == *item_id && r.deleted)
+            .map(|r| r.revision)
+            .unwrap_or(0);
+        if rev != 0 {
+            self.tombstones.insert((*vault_id, *item_id), rev);
+        }
+        Ok(rev)
+    }
+
+    /// Hard-delete an item (the server keeps a tombstone). A 409 means someone edited it: pull, and retry
+    /// against the new revision only under last-writer-wins (the delete is the later action).
+    pub fn delete_item(&mut self, vault_id: &Uuid, item_id: &Uuid) -> Result<u64, PassError> {
+        let mut base_rev = self
+            .cache
+            .get_item(vault_id, item_id)?
+            .map(|c| c.revision)
+            .unwrap_or(0);
+        for _ in 0..MAX_ATTEMPTS {
+            match self.transport.delete_item(vault_id, item_id, base_rev) {
+                Ok(rev) => {
+                    self.cache.remove_item(vault_id, item_id)?;
+                    self.tombstones.insert((*vault_id, *item_id), rev);
+                    return Ok(rev);
+                }
+                Err(TransportError::Conflict { .. })
+                    if self.policy == MergePolicy::LastWriterWins =>
+                {
+                    self.pull(vault_id)?;
+                    match self.cache.get_item(vault_id, item_id)? {
+                        Some(c) => base_rev = c.revision,
+                        None => return self.cache.vault_revision(vault_id),
+                    }
+                }
+                Err(TransportError::Conflict { .. }) => {
+                    self.pull(vault_id)?;
+                    return Err(PassError::Conflict {
+                        item_id: *item_id,
+                        fields: vec!["edited".into()],
+                    });
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(PassError::Transport(TransportError::Conflict {
+            current_revision: base_rev,
+        }))
+    }
+}
+
+pub use envelope::MAX_CIPHERTEXT;

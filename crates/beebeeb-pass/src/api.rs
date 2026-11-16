@@ -1,0 +1,111 @@
+//! HTTP wire types (JSON, bytes as standard base64) and the transport the sync client talks through.
+//! The HTTP implementation lives in the client crate; tests use a fake server.
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::error::{PassError, TransportError};
+
+pub fn b64(bytes: &[u8]) -> String {
+    STANDARD.encode(bytes)
+}
+pub fn unb64(s: &str) -> Result<Vec<u8>, PassError> {
+    STANDARD
+        .decode(s)
+        .map_err(|_| PassError::Format("bad base64".into()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Owner,
+    Editor,
+    Viewer,
+}
+
+/// `GET /v1/pass/vaults` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultRow {
+    pub id: Uuid,
+    pub role: Role,
+    pub wrapped_key: String,
+    pub encrypted_meta: String,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultList {
+    pub vaults: Vec<VaultRow>,
+}
+
+/// `POST /v1/pass/vaults` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateVault {
+    pub id: Uuid,
+    pub wrapped_key: String,
+    pub encrypted_meta: String,
+}
+
+/// `PUT /v1/pass/vaults/{id}` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateVault {
+    pub encrypted_meta: String,
+    pub base_revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevisionResponse {
+    pub revision: u64,
+}
+
+/// A tombstone has `deleted: true` and no `ciphertext`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemRow {
+    pub id: Uuid,
+    pub revision: u64,
+    #[serde(default)]
+    pub deleted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ciphertext: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemsResponse {
+    pub items: Vec<ItemRow>,
+    pub revision: u64,
+}
+
+/// `PUT .../items/{item_id}` body; `base_revision` 0 = create.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutItem {
+    pub ciphertext: String,
+    pub base_revision: u64,
+}
+
+/// 409 body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictBody {
+    pub current_revision: u64,
+}
+
+pub trait PassTransport {
+    fn list_vaults(&self) -> Result<VaultList, TransportError>;
+    /// 201 `{id, revision}`; returns the revision.
+    fn create_vault(&self, body: &CreateVault) -> Result<u64, TransportError>;
+    fn update_vault(&self, vault_id: &Uuid, body: &UpdateVault) -> Result<u64, TransportError>;
+    fn list_items(&self, vault_id: &Uuid, since: u64) -> Result<ItemsResponse, TransportError>;
+    fn put_item(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        body: &PutItem,
+    ) -> Result<u64, TransportError>;
+    fn delete_item(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        base_revision: u64,
+    ) -> Result<u64, TransportError>;
+}

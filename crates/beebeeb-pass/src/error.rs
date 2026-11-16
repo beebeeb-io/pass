@@ -1,0 +1,38 @@
+use thiserror::Error;
+
+/// What a [`crate::api::PassTransport`] reports. `Conflict` is the server's 409 body.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum TransportError {
+    #[error("revision conflict (server is at {current_revision})")]
+    Conflict { current_revision: u64 },
+    /// Any other HTTP error, with the server's error body as received (never contains plaintext).
+    #[error("http {status}: {body}")]
+    Http { status: u16, body: String },
+    #[error("network: {0}")]
+    Network(String),
+}
+
+#[derive(Debug, Error)]
+pub enum PassError {
+    /// Wrong key, wrong vault/item id (AAD) or tampered bytes.
+    #[error("decryption failed")]
+    Decrypt,
+    #[error("encryption failed: {0}")]
+    Encrypt(String),
+    #[error("bad format: {0}")]
+    Format(String),
+    #[error("limit exceeded: {0}")]
+    Limit(String),
+    #[error(transparent)]
+    Transport(#[from] TransportError),
+    /// Both sides changed these fields differently and the policy is `Surface`.
+    #[error("conflict on item {item_id}: fields {fields:?}")]
+    Conflict {
+        item_id: uuid::Uuid,
+        fields: Vec<String>,
+    },
+    #[error("cache: {0}")]
+    Cache(String),
+    #[error("unknown vault {0}")]
+    UnknownVault(uuid::Uuid),
+}
