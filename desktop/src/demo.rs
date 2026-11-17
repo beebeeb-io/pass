@@ -116,9 +116,10 @@ const DEMO_MASTER: [u8; 32] = [42u8; 32];
 fn enroll_hello(dir: &std::path::Path) -> Result<Opened, Fail> {
     let secret = hello::secret(true).inspect_err(|e| note(dir, &format!("enroll: {e:?} {}", hello::detail()))).map_err(Fail::Hello)?;
     note(dir, "enroll: Hello gave a secret");
-    let bag = Keybag::create("http://127.0.0.1:1/api", "demo@beebeeb.io", &MasterKey::from_bytes(DEMO_MASTER), "demo-token", "demo-password", Some(&secret))
+    let bag = Keybag::create("http://127.0.0.1:1/api", "demo@beebeeb.io", &MasterKey::from_bytes(DEMO_MASTER), "demo-token", "demo-password-for-the-hello-run", Some(&secret))
+        .inspect_err(|e| note(dir, &format!("keybag: {e:?}")))
         .map_err(|_| Fail::Failed)?;
-    bag.save(dir).map_err(|_| Fail::Disk)?;
+    bag.save(dir).inspect_err(|e| note(dir, &format!("save: {e}"))).map_err(|_| Fail::Disk)?;
     Ok(Opened { vault: sample(), keybag: Some(bag), note: Some("Windows Hello enrolled (demo).") })
 }
 
