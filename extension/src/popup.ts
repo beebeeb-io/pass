@@ -1,8 +1,9 @@
-import { groupCode, chipKinds, errMessage, filterItems, groupByKind, groupByLetter, GROUP_LABEL, pushRecent, recentRows, siteRows, subtitle, TYPE_LABEL } from './pass.ts'
-import { blankItem, CONFLICT_MSG } from './edit.ts'
+import { errMessage } from '../../ui/src/pass.ts'
+import { groupCode, chipKinds, filterItems, groupByKind, groupByLetter, GROUP_LABEL, pushRecent, recentRows, siteRows, subtitle, TYPE_LABEL } from '../../ui/src/list.ts'
+import { blankItem, CONFLICT_MSG } from '../../ui/src/edit.ts'
 import { remotePass } from './remote.ts'
-import { pickBlock } from './app/pick.ts'
-import type { Item, ItemRow, ItemType, Vault } from './pass.ts'
+import { pickBlock } from '../../ui/src/app/pick.ts'
+import type { Item, ItemRow, ItemType, Vault } from '../../ui/src/pass.ts'
 
 const pass = remotePass()
 const app = document.getElementById('app')!

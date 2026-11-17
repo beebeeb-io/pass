@@ -1,5 +1,5 @@
 // IndexedDB KV: db `bb-pass`, store `kv`. Holds email, the wasm-sealed key and settings. Never a token or a bare key.
-import type { KV } from '../../extension/src/pass.ts'
+import type { KV } from '../../ui/src/pass.ts'
 
 const DB = 'bb-pass'
 const STORE = 'kv'

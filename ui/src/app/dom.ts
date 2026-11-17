@@ -33,10 +33,19 @@ export const ICONS: Record<string, string> = {
   login: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5a13 13 0 0 1 0 17M12 3.5a13 13 0 0 0 0 17"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12.5h10L18 7M9 7V4.5h6V7"/>',
 }
+// The page may enforce Trusted Types (`require-trusted-types-for 'script'`): the one place that builds markup does it
+// through the `bb-pass-icons` policy. Without trustedTypes the plain string is used.
+let policy: { createHTML(s: string): unknown } | undefined
+function trusted(markup: string): unknown {
+  const tt = (globalThis as { trustedTypes?: { createPolicy(n: string, o: { createHTML(s: string): string }): { createHTML(s: string): unknown } } }).trustedTypes
+  if (!tt) return markup
+  policy ??= tt.createPolicy('bb-pass-icons', { createHTML: (s) => s })
+  return policy.createHTML(markup)
+}
 /** Static, trusted markup only (never user data). */
 export function icon(name: keyof typeof ICONS | string, size = 16): SVGSVGElement {
   const t = document.createElement('template')
-  t.innerHTML = `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`
+  t.innerHTML = trusted(`<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`) as string
   return t.content.firstChild as SVGSVGElement
 }
 
@@ -49,3 +58,7 @@ export function toast(msg: string) {
   document.body.append(t)
   setTimeout(() => t.remove(), 1500)
 }
+
+export const navBtn = (ic: string, text: string, on: boolean, fn: () => void, count?: number) =>
+  h('button', { class: 'nav' + (on ? ' on' : ''), type: 'button', 'aria-current': on ? 'page' : false, onclick: fn },
+    icon(ic, 17), h('span', { class: 'nl' }, text), ...(count != null ? [h('span', { class: 'cnt' }, String(count))] : []))

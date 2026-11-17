@@ -1,6 +1,5 @@
 import { cp, mkdir, rm } from 'node:fs/promises'
 
-const ext = '../extension'
 const pkg = '../crates/beebeeb-pass-wasm/pkg'
 await rm('dist', { recursive: true, force: true })
 await mkdir('dist', { recursive: true })
@@ -20,7 +19,7 @@ if (!res.success) {
   process.exit(1)
 }
 await cp('index.html', 'dist/index.html')
-for (const f of ['popup.css', 'vault.css']) await cp(`${ext}/${f}`, `dist/${f}`)
-await cp(`${ext}/fonts`, 'dist/fonts', { recursive: true })
+for (const f of new Bun.Glob('*.css').scanSync('../ui/styles')) await cp(`../ui/styles/${f}`, `dist/${f}`)
+await cp('../ui/fonts', 'dist/fonts', { recursive: true })
 await cp(`${pkg}/beebeeb_pass_wasm_bg.wasm`, 'dist/beebeeb_pass_wasm_bg.wasm')
 console.log('built dist/')

@@ -43,6 +43,7 @@ const kv = (): KV => { const d: Record<string, any> = {}
 function setup(opts: { conflict?: boolean } = {}) {
   const calls: any[] = []
   const sess: SessionLike = {
+    createVault: async () => ({ id: 'v', revision: 1 }), updateVaultMeta: async () => 1, signOutRemote: async () => {},
     signIn: async () => 'signed_in', verifySecondFactor: async () => {}, lock() {}, signOut() {},
     isSignedIn: () => true, isUnlocked: () => true, unlockWithRecoveryPhrase() {}, unlockSealed() {},
     listVaults: async () => [{ id: 'v', role: 'owner', revision: 1, name: 'P', icon: '' }],

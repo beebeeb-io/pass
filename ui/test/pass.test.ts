@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { filterItems, groupByLetter, Locked, Pass } from '../src/pass.ts'
+import { Locked, Pass } from '../src/pass.ts'
+import { filterItems, groupByLetter } from '../src/list.ts'
 import type { Env, Item, KV, SessionLike } from '../src/pass.ts'
 
 const PHRASE = 'one two three'
@@ -19,6 +20,7 @@ function env() {
   const fake = (): SessionLike => {
     let signed = false, unlocked = false
     return {
+      createVault: async () => ({ id: 'v', revision: 1 }), updateVaultMeta: async () => 1, signOutRemote: async () => {},
       // Like the real session: a password sign-in never unlocks. Only the sealed key or the phrase does.
       signIn: async (email, pw) => {
         if (pw === 'bad') throw new Error('invalid_credentials')
@@ -125,7 +127,7 @@ test('items skips deleted; filter, sort and group', async () => {
   expect(clip).toEqual(['secret'])
 })
 
-import { pushRecent, recentRows, siteRows, subtitle } from '../src/pass.ts'
+import { pushRecent, recentRows, siteRows, subtitle } from '../src/list.ts'
 const f = (name: string, value: string, kind = 'text') => ({ id: name, name, kind, value })
 test('card and identity subtitles use the real importer field names', () => {
   const card = { ...item('Visa', 'card'), fields: [f('Cardholder', 'A B'), f('Brand', 'Visa'), f('Number', '4111 1111 1111 1234', 'hidden'), f('Expiry', '04/2030'), f('Security code', '123', 'hidden')] }

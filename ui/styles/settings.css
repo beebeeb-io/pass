@@ -1,0 +1,2 @@
+.row.static { cursor: default; } .row.static:hover { background: none; }
+.row.static .ib { margin-left: auto; display: grid; place-items: center; padding: 6px; border: 0; background: none; color: var(--ink-3); }

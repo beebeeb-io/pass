@@ -24,7 +24,7 @@ export interface Reply {
 }
 
 /** Popup → service worker. The worker owns the session; the popup only ever holds what it displays. */
-export const POPUP_OPS = ['state', 'email', 'signIn', 'verifySecondFactor', 'needsPhrase', 'unlockWithPhrase', 'unlock', 'touch', 'lock', 'signOut', 'vaults', 'items', 'totp', 'saveItem', 'createItem', 'deleteItem', 'generate', 'entropy', 'importPreview', 'importCommit', 'autoLockMinutes', 'setAutoLockMinutes', 'neverOfferList', 'setNeverOffer'] as const
+export const POPUP_OPS = ['state', 'email', 'signIn', 'verifySecondFactor', 'needsPhrase', 'unlockWithPhrase', 'unlock', 'touch', 'lock', 'signOut', 'vaults', 'items', 'totp', 'saveItem', 'createItem', 'deleteItem', 'generate', 'entropy', 'importPreview', 'importCommit', 'autoLockMinutes', 'setAutoLockMinutes', 'neverOfferList', 'setNeverOffer', 'createVault', 'renameVault', 'forgetDevice', 'staleKey'] as const
 /** Fill a login into the tab the user is on, picked from an extension page. Handled by the broker, not by Pass. */
 export const PICK_OPS = ['pickTarget', 'fillPick'] as const
 export interface PickTarget { host: string; url: string }

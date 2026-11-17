@@ -1,8 +1,8 @@
 // Content script (top frame only): detects login / sign-up fields, shows the inline Beebeeb Pass menu, fills on a
 // user click, and offers to save or update after a submit. The page never sees vault data: the menu lives in a
 // closed shadow root, and the background only returns a secret for the site of the tab that asked.
-import { classify, formKind } from './detect.ts'
-import type { FieldInfo, Role } from './detect.ts'
+import { classify, formKind } from '../../ui/src/detect.ts'
+import type { FieldInfo, Role } from '../../ui/src/detect.ts'
 import type { FillPickMsg, MenuItem, Msg, Reply } from './messages.ts'
 
 const send = (m: Msg): Promise<Reply> =>

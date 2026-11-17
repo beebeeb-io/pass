@@ -1,0 +1,6 @@
+.item .head .edit { margin-left: auto; }
+.ring-n { font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; } .ring-n.low { color: var(--red); }
+.field .box .live { gap: 14px; }
+.pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 2px; }
+.pick:empty { display: none; }
+.pick .sub { flex: 1 1 100%; margin: 0; }

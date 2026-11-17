@@ -1,12 +1,9 @@
-// The one adapter between the extension UI and everything else: the wasm PassSession, the Beebeeb API and
-// chrome.storage. Screens call only this file. Keys never leave it except as the session master key held in
-// chrome.storage.session (memory only, cleared on lock / browser close).
+// The one adapter between the UI and everything else: the wasm PassSession (through Env), the Beebeeb API and the host's
+// storage. Screens call only this file. No chrome.* and no wasm pkg import here: hosts bring both through Env.
 
 /** Production API root (includes `/api`). A dev build overrides it at build time: `BB_API_URL=http://localhost:3001/api bun run build`. */
 declare const BB_API_URL: string | undefined
 export const API_URL: string = typeof BB_API_URL === 'string' && BB_API_URL ? BB_API_URL : 'https://api.beebeeb.io/api'
-export const LOCK_ALARM = 'bb-pass-autolock'
-export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
 export const DEFAULT_AUTOLOCK_MIN = 15
 
 import { fillableUrl, hostOf, urlMatches } from './detect.ts'
@@ -36,6 +33,9 @@ export interface SessionLike {
   saveItem(vaultId: string, itemId: string, item: unknown, baseRevision: number): Promise<number>
   deleteItem(vaultId: string, itemId: string, baseRevision: number): Promise<number>
   importCommit?(vaultId: string, format: string, data: Uint8Array): Promise<any>
+  createVault(name: string, icon: string): Promise<{ id: string; revision: number }>
+  updateVaultMeta(vaultId: string, name: string, icon: string, baseRevision: number): Promise<number>
+  signOutRemote(): Promise<void>
   free?(): void
 }
 /** The wasm calls this as (method, path, body, token); we add the base URL and the bearer token. */
@@ -50,6 +50,8 @@ export interface KV {
   keys?(): Promise<string[]>
 }
 export interface Env {
+  /** `pass-web` | `pass-extension`, sent as X-Beebeeb-Client. */
+  clientName?: string
   /** Seals the master key behind the recovery phrase under the password (core, wasm). */
   sealMasterKey?(phrase: string, password: string): Promise<Uint8Array>
   local: KV // persistent: email, the never-offer list and the password-sealed master key. Never a token or a bare key.
@@ -79,51 +81,6 @@ export const DEFAULT_GEN: GenOptions = { length: 20, lower: true, upper: true, d
 
 export class NotSignedIn extends Error { constructor() { super('not signed in') } }
 export class Locked extends Error { constructor() { super('locked') } }
-
-function chromeKV(area: chrome.storage.StorageArea): KV {
-  return {
-    get: (keys) => area.get(keys),
-    set: (items) => area.set(items),
-    remove: (keys) => area.remove(keys),
-    keys: async () => Object.keys(await area.get(null)),
-  }
-}
-
-async function wasmSession(driver: FetchDriver): Promise<SessionLike> {
-  const mod = await wasmTools()
-  return mod.PassSession.signedOut(driver) as unknown as SessionLike
-}
-
-let wasmReady: Promise<typeof import('../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm.js')> | undefined
-function wasmTools() {
-  return (wasmReady ??= (async () => {
-    const mod = await import('../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm.js')
-    await mod.default({ module_or_path: chrome.runtime.getURL('beebeeb_pass_wasm_bg.wasm') })
-    return mod
-  })())
-}
-
-export function chromeEnv(): Env {
-  return {
-    local: chromeKV(chrome.storage.local),
-    fetch: (u, i) => fetch(u, i),
-    makeSession: wasmSession,
-    scheduleLock: (m) => {
-      void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 1) })
-      void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 }) // keeps the worker (and the session) alive
-    },
-    cancelLock: () => {
-      void chrome.alarms.clear(LOCK_ALARM)
-      void chrome.alarms.clear(KEEPALIVE_ALARM)
-    },
-    writeClipboard: (t) => navigator.clipboard.writeText(t),
-    sealMasterKey: async (phrase, password) => (await wasmTools()).PassSession.sealMasterKey(phrase, password),
-    totpState: async (s, t) => (await wasmTools()).totpState(s, t) as TotpState,
-    importPreview: async (f, d) => (await wasmTools()).importPreview(f, d) as ImportPreview,
-    entropy: async (o) => (await wasmTools()).passwordEntropy(o.length, o.lower, o.upper, o.digits, o.symbols),
-    generate: async (o) => (await wasmTools()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
-  }
-}
 
 export type PassState = 'signed-out' | 'locked' | 'unlocked'
 /** What the popup calls. `Pass` implements it in the service worker; the popup uses a message proxy. */
@@ -163,6 +120,13 @@ export interface PassApi {
   setAutoLockMinutes(m: number): Promise<number>
   neverOfferList(): Promise<string[]>
   setNeverOffer(host: string, on: boolean): Promise<string[]>
+  createVault(name: string): Promise<Vault>
+  /** A stale revision rejects with CONFLICT_MSG. Resolves to the new revision. */
+  renameVault(vaultId: string, name: string, baseRevision: number): Promise<number>
+  /** Sign out remotely, then remove email, sealed key and settings from this device. */
+  forgetDevice(): Promise<void>
+  /** True after a server-proven sign-in found a sealed key this password cannot open (discarded; the phrase screen is next). */
+  staleKey(): Promise<boolean>
 }
 export interface TotpState { code: string; remaining: number; period: number; digits: number }
 
@@ -448,6 +412,12 @@ export class Pass implements PassApi {
     return next
   }
 
+  // Implemented in task 07.
+  async createVault(_name: string): Promise<Vault> { throw new Error('not implemented') }
+  async renameVault(_vaultId: string, _name: string, _baseRevision: number): Promise<number> { throw new Error('not implemented') }
+  async forgetDevice(): Promise<void> { throw new Error('not implemented') }
+  async staleKey(): Promise<boolean> { throw new Error('not implemented') }
+
   async copy(text: string): Promise<void> {
     this.touch()
     await this.env.writeClipboard(text)
@@ -462,83 +432,6 @@ export function errMessage(text: string): string {
     return ''
   }
 }
-
-// ---- pure helpers for the screens ----
-
-export function filterItems(rows: ItemRow[], type: ItemType | 'all', q: string): ItemRow[] {
-  const n = q.trim().toLowerCase()
-  return rows
-    .filter((r) => type === 'all' || r.item.type === type)
-    .filter((r) =>
-      !n ||
-      [r.item.title, ...r.item.urls, ...r.item.fields.map((f) => f.name),
-        ...r.item.fields.filter((f) => f.kind !== 'hidden' && f.name.toLowerCase().includes('user')).map((f) => f.value),
-      ].some((s) => s.toLowerCase().includes(n)),
-    )
-    .sort((a, b) => a.item.title.localeCompare(b.item.title, undefined, { sensitivity: 'base' }))
-}
-
-export function groupByLetter(rows: ItemRow[]): [string, ItemRow[]][] {
-  const m = new Map<string, ItemRow[]>()
-  for (const r of rows) {
-    const c = r.item.title.trim()[0]?.toUpperCase() ?? '#'
-    const k = /[A-Z]/.test(c) ? c : '#'
-    m.set(k, [...(m.get(k) ?? []), r])
-  }
-  return [...m.entries()]
-}
-
-/** Field lookup by the exact names the importers and the web app write (Cardholder, Brand, Number, Expiry, Name, Email, ...). */
-const named = (item: Item, ...names: string[]) => {
-  for (const n of names) {
-    const v = item.fields.find((f) => f.name.trim().toLowerCase() === n.toLowerCase() && f.value.trim())?.value.trim()
-    if (v) return v
-  }
-  return undefined
-}
-export function subtitle(item: Item): string {
-  if (item.type === 'card') {
-    const digits = (named(item, 'Number') ?? '').replace(/\D/g, '')
-    const parts = [named(item, 'Brand'), digits ? `•••• ${digits.slice(-4)}` : '', named(item, 'Expiry') ? `exp ${named(item, 'Expiry')}` : ''].filter(Boolean)
-    if (parts.length) return parts.join(' · ')
-    return named(item, 'Cardholder') ?? 'Card'
-  }
-  if (item.type === 'identity') {
-    const parts = [named(item, 'Name'), named(item, 'Email'), named(item, 'Company')].filter(Boolean).slice(0, 2)
-    return parts.length ? parts.join(' · ') : (named(item, 'Address', 'Phone') ?? 'Identity')
-  }
-  const u = item.fields.find((f) => /user|email/i.test(f.name) && f.kind !== 'hidden' && f.value)
-  return u?.value || item.urls[0] || item.type
-}
-
-/** Logins whose saved website matches the page (same rule the inline menu uses). */
-export function siteRows(rows: ItemRow[], pageUrl: string): ItemRow[] {
-  return rows.filter((r) => r.item.type === 'login' && r.item.urls.some((u) => urlMatches(u, pageUrl)))
-}
-/** Most recently opened first; ids that no longer exist are dropped. */
-export function recentRows(rows: ItemRow[], ids: string[], max = 3): ItemRow[] {
-  const byId = new Map(rows.map((r) => [r.id, r]))
-  return ids.map((i) => byId.get(i)).filter((r): r is ItemRow => !!r).slice(0, max)
-}
-export const pushRecent = (ids: string[], id: string, max = 8) => [id, ...ids.filter((i) => i !== id)].slice(0, max)
-
-export const TYPE_LABEL: Record<ItemType, string> = { login: 'Login', note: 'Note', card: 'Card', identity: 'Identity' }
-export const GROUP_LABEL: Record<ItemType, string> = { login: 'Logins', note: 'Notes', card: 'Cards', identity: 'Identities' }
-
-/** Chip filters shown in the popup: only the kinds the vault actually holds, after "All". */
-export function chipKinds(rows: ItemRow[]): (ItemType | 'all')[] {
-  const present = (['login', 'card', 'identity', 'note'] as const).filter((t) => rows.some((r) => r.item.type === t))
-  return ['all', ...present]
-}
-
-/** "All" lists the kinds in sections (Logins by letter is the legacy view; cards and identities get their own). */
-export function groupByKind(rows: ItemRow[]): [ItemType, ItemRow[]][] {
-  return (['login', 'card', 'identity', 'note'] as const)
-    .map((t) => [t, rows.filter((r) => r.item.type === t)] as [ItemType, ItemRow[]])
-    .filter(([, rs]) => rs.length)
-}
-
-// ---- browser fill helpers ----
 
 export interface LoginMatch { vaultId: string; row: ItemRow }
 export interface FillData { username: string; password: string }
@@ -565,4 +458,3 @@ export function decideSave(matches: LoginMatch[], username: string, password: st
 }
 
 /** "482913" -> "482 913" for display (copy uses the plain code). */
-export const groupCode = (c: string) => (c.length === 6 ? `${c.slice(0, 3)} ${c.slice(3)}` : c.length === 8 ? `${c.slice(0, 4)} ${c.slice(4)}` : c)

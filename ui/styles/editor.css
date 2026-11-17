@@ -1,0 +1,3 @@
+.ed-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ed-actions .primary { padding: 10px 28px; } .ed-actions .danger-link { margin-left: auto; }
+.ed-field { background: var(--card); }

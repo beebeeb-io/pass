@@ -1,5 +1,5 @@
 // Web host adapter: Env for the Pass class. No chrome.*, no TS crypto; everything secret goes through wasm.
-import type { Env, FetchDriver, SessionLike, TotpState, ImportPreview } from '../../extension/src/pass.ts'
+import type { Env, FetchDriver, SessionLike, TotpState, ImportPreview } from '../../ui/src/pass.ts'
 import { autoLock, tabSync } from './lock.ts'
 import { idbKV } from './store.ts'
 import { wasm } from './wasm.ts'

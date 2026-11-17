@@ -1,6 +1,7 @@
 // Service worker: owns the one Pass session (wasm, in memory only), auto-lock, and the broker for the popup and
 // the content script. Locking or stopping the worker drops the session; nothing secret is persisted.
-import { chromeEnv, KEEPALIVE_ALARM, LOCK_ALARM, Pass } from './pass.ts'
+import { Pass } from '../../ui/src/pass.ts'
+import { chromeEnv, KEEPALIVE_ALARM, LOCK_ALARM } from './chrome-env.ts'
 import { createBroker } from './broker.ts'
 import type { Host } from './broker.ts'
 

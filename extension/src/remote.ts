@@ -1,5 +1,5 @@
 // Popup-side proxy for the service worker's Pass: same API, every call is a message.
-import type { PassApi } from './pass.ts'
+import type { PassApi } from '../../ui/src/pass.ts'
 import type { PopupMsg, PopupReply } from './messages.ts'
 
 function toB64(d: Uint8Array | string): string {
@@ -43,5 +43,9 @@ export function remotePass(): PassApi {
     setAutoLockMinutes: (m) => call('setAutoLockMinutes', m),
     neverOfferList: () => call('neverOfferList'),
     setNeverOffer: (h, on) => call('setNeverOffer', h, on),
+    createVault: (n) => call('createVault', n),
+    renameVault: (v, n, r) => call('renameVault', v, n, r),
+    forgetDevice: () => call('forgetDevice'),
+    staleKey: () => call('staleKey'),
   }
 }

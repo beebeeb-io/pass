@@ -1,8 +1,8 @@
 // The broker between the service worker's one Pass session and its two kinds of callers. Kept free of chrome.* globals
 // (everything comes in through `Host`) so the sender rules can be tested with plain objects.
-import { DEFAULT_GEN, Locked, loginCreds } from './pass.ts'
-import type { KV, Pass } from './pass.ts'
-import { fillableUrl, hostOf, isNeverOffer, urlMatches } from './detect.ts'
+import { DEFAULT_GEN, Locked, loginCreds } from '../../ui/src/pass.ts'
+import type { KV, Pass } from '../../ui/src/pass.ts'
+import { fillableUrl, hostOf, isNeverOffer, urlMatches } from '../../ui/src/detect.ts'
 import { PICK_OPS, POPUP_OPS } from './messages.ts'
 import type { Msg, Offer, PickTarget, PopupMsg, PopupReply, Reply } from './messages.ts'
 
