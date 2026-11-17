@@ -22,6 +22,7 @@ pub enum UnlockError {
 }
 
 /// What is kept on disk (here: in memory): ciphertext only.
+#[derive(Clone)]
 pub struct SealedVault {
     salt: [u8; 16],
     vault_id: Uuid,
@@ -34,6 +35,35 @@ pub struct SealedVault {
 pub struct OpenVault {
     pub name: String,
     pub items: Vec<(Uuid, Item)>,
+    /// The vault key, held while unlocked so edits can be sealed; wiped on drop (lock).
+    pub key: VaultKey,
+    pub vault_id: Uuid,
+}
+
+impl OpenVault {
+    fn sort(&mut self) {
+        self.items.sort_by_key(|(_, item)| item.title.to_lowercase());
+    }
+
+    /// Add or replace an item, sealing it into `sealed` first; the plaintext list follows only on success.
+    pub fn put(&mut self, sealed: &mut SealedVault, id: Uuid, item: Item) -> Result<(), PassError> {
+        let env = encrypt_item(&self.key, &self.vault_id, &id, &item)?;
+        match sealed.items.iter_mut().find(|(i, _)| *i == id) {
+            Some(slot) => slot.1 = env,
+            None => sealed.items.push((id, env)),
+        }
+        match self.items.iter_mut().find(|(i, _)| *i == id) {
+            Some(slot) => slot.1 = item,
+            None => self.items.push((id, item)),
+        }
+        self.sort();
+        Ok(())
+    }
+
+    pub fn delete(&mut self, sealed: &mut SealedVault, id: Uuid) {
+        sealed.items.retain(|(i, _)| *i != id);
+        self.items.retain(|(i, _)| *i != id);
+    }
 }
 
 fn pass_root(password: &str, salt: &[u8]) -> Result<beebeeb_core::product_keys::ProductKey, PassError> {
@@ -71,8 +101,9 @@ impl SealedVault {
             let item = decrypt_item(&key, &self.vault_id, id, env).map_err(|_| UnlockError::Failed)?;
             items.push((*id, item));
         }
-        items.sort_by_key(|(_, item)| item.title.to_lowercase());
-        Ok(OpenVault { name: meta.name, items })
+        let mut open = OpenVault { name: meta.name, items, key, vault_id: self.vault_id };
+        open.sort();
+        Ok(open)
     }
 }
 
@@ -129,5 +160,19 @@ mod tests {
         assert_eq!(open.items.len(), 5);
         assert_eq!(open.items[0].1.title, "Company card");
         assert_eq!(vault.unlock("pw-two").err(), Some(UnlockError::WrongPassword));
+    }
+
+    #[test]
+    fn put_and_delete_survive_a_relock() {
+        let mut vault = SealedVault::create("pw", "Personal", sample_items(1)).unwrap();
+        let mut open = vault.unlock("pw").unwrap();
+        let id = Uuid::new_v4();
+        open.put(&mut vault, id, Item::new(ItemType::Note, "Added", 2)).unwrap();
+        let gone = open.items.iter().find(|(_, i)| i.title == "Company card").unwrap().0;
+        open.delete(&mut vault, gone);
+        let again = vault.unlock("pw").unwrap();
+        assert_eq!(again.items.len(), 5);
+        assert!(again.items.iter().any(|(i, it)| *i == id && it.title == "Added"));
+        assert!(again.items.iter().all(|(i, _)| *i != gone));
     }
 }
