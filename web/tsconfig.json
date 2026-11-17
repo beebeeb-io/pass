@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "strict": true, "noEmit": true, "skipLibCheck": true, "types": ["chrome", "bun"],
+    "strict": true, "noEmit": true, "skipLibCheck": true, "types": ["bun"],
     "allowImportingTsExtensions": true
   },
   "include": ["src", "test", "build.ts", "dev.ts"]

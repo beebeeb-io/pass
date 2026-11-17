@@ -20,7 +20,9 @@ if (!res.success) {
 const manifest = JSON.parse(await Bun.file('manifest.json').text())
 if (process.env.BB_API_URL) manifest.host_permissions.push(`${new URL(process.env.BB_API_URL).origin}/*`)
 await Bun.write('dist/manifest.json', JSON.stringify(manifest, null, 2))
-for (const f of ['popup.html', 'popup.css', 'vault.html', 'vault.css']) await cp(f, `dist/${f}`)
-await cp('fonts', 'dist/fonts', { recursive: true })
+for (const f of ['popup.html', 'popup.css', 'vault.html']) await cp(f, `dist/${f}`)
+// Shared styles and fonts come from ui/ (flat, so base.css finds fonts/).
+for (const f of new Bun.Glob('*.css').scanSync('../ui/styles')) await cp(`../ui/styles/${f}`, `dist/${f}`)
+await cp('../ui/fonts', 'dist/fonts', { recursive: true })
 await cp(`${pkg}/beebeeb_pass_wasm_bg.wasm`, 'dist/beebeeb_pass_wasm_bg.wasm')
 console.log('built dist/')

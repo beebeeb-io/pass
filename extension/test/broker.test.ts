@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test'
 import { createBroker, isPopup } from '../src/broker.ts'
 import type { Host, Sender } from '../src/broker.ts'
-import { Pass } from '../src/pass.ts'
-import type { Env, Item, KV, SessionLike } from '../src/pass.ts'
-import { savedFor } from '../src/app/pick.ts'
+import { Pass } from '../../ui/src/pass.ts'
+import type { Env, Item, KV, SessionLike } from '../../ui/src/pass.ts'
+import { savedFor } from '../../ui/src/app/pick.ts'
 
 const EXT = 'abcdefghijklmnopabcdefghijklmnop'
 const BASE = `chrome-extension://${EXT}/`
@@ -18,6 +18,7 @@ const login = (title: string, url: string, pw: string): Item => ({
 async function unlockedPass() {
   let unlocked = false
   const sess: SessionLike = {
+    createVault: async () => ({ id: 'v', revision: 1 }), updateVaultMeta: async () => 1, signOutRemote: async () => {},
     signIn: async () => 'signed_in', verifySecondFactor: async () => {},
     unlockWithRecoveryPhrase: () => { unlocked = true }, unlockSealed: () => { unlocked = true },
     lock: () => { unlocked = false }, signOut: () => {}, isSignedIn: () => true, isUnlocked: () => unlocked,
