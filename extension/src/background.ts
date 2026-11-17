@@ -115,7 +115,7 @@ async function handle(m: Msg, url: string, tab: number): Promise<Reply> {
 }
 
 const isPopup = (s: chrome.runtime.MessageSender) =>
-  s.id === chrome.runtime.id && !s.tab && !!s.url && s.url.startsWith(chrome.runtime.getURL('popup.html'))
+  s.id === chrome.runtime.id && !s.tab && !!s.url && (s.url.startsWith(chrome.runtime.getURL('popup.html')) || s.url.startsWith(chrome.runtime.getURL('vault.html')))
 
 async function handlePopup(m: PopupMsg): Promise<PopupReply> {
   if (!POPUP_OPS.includes(m.op)) return { ok: false, error: 'unknown message' }

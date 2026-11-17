@@ -35,6 +35,7 @@ export interface SessionLike {
   pullItems(vaultId: string, since: number): Promise<any>
   saveItem(vaultId: string, itemId: string, item: unknown, baseRevision: number): Promise<number>
   deleteItem(vaultId: string, itemId: string, baseRevision: number): Promise<number>
+  importCommit?(vaultId: string, format: string, data: Uint8Array): Promise<any>
   free?(): void
 }
 /** The wasm calls this as (method, path, body, token); we add the base URL and the bearer token. */
@@ -61,8 +62,19 @@ export interface Env {
   generate?(o: GenOptions): Promise<string>
   /** TOTP state via core's Totp (wasm). Optional so tests need not provide it. */
   totpState?(secret: string, unixSecs: number): Promise<TotpState>
+  /** Dry-run of an import through core (wasm): counts and skips, nothing stored. */
+  importPreview?(format: string, data: Uint8Array): Promise<ImportPreview>
+  /** Nominal password entropy in bits (wasm). */
+  entropy?(o: GenOptions): Promise<number>
 }
 export interface GenOptions { length: number; lower: boolean; upper: boolean; digits: boolean; symbols: boolean }
+export interface ImportPreview { total: number; counts: Partial<Record<ItemType, number>>; skipped: { label: string; reason: string }[] }
+export interface ImportResult { imported: number; failed: { label: string; reason: string }[]; preview: ImportPreview }
+export type ImportFormat = '1pux' | '1password-csv' | 'bitwarden-json' | 'chrome-csv'
+export const AUTOLOCK_CHOICES = [1, 5, 15, 30, 60, 240] as const
+export const normAutoLock = (m: unknown): number => (AUTOLOCK_CHOICES as readonly number[]).includes(Number(m)) ? Number(m) : DEFAULT_AUTOLOCK_MIN
+export const normHost = (h: string) => h.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '')
+const bytesOf = (d: Uint8Array | string): Uint8Array => typeof d === 'string' ? Uint8Array.from(atob(d), (c) => c.charCodeAt(0)) : d
 export const DEFAULT_GEN: GenOptions = { length: 20, lower: true, upper: true, digits: true, symbols: true }
 
 export class NotSignedIn extends Error { constructor() { super('not signed in') } }
@@ -107,6 +119,8 @@ export function chromeEnv(): Env {
     writeClipboard: (t) => navigator.clipboard.writeText(t),
     sealMasterKey: async (phrase, password) => (await wasmTools()).PassSession.sealMasterKey(phrase, password),
     totpState: async (s, t) => (await wasmTools()).totpState(s, t) as TotpState,
+    importPreview: async (f, d) => (await wasmTools()).importPreview(f, d) as ImportPreview,
+    entropy: async (o) => (await wasmTools()).passwordEntropy(o.length, o.lower, o.upper, o.digits, o.symbols),
     generate: async (o) => (await wasmTools()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
   }
 }
@@ -136,6 +150,15 @@ export interface PassApi {
   /** Create an item (new id) and push it. */
   createItem(vaultId: string, item: Item): Promise<string>
   deleteItem(vaultId: string, itemId: string, baseRevision: number): Promise<void>
+  generate(o?: GenOptions): Promise<string>
+  entropy(o: GenOptions): Promise<number>
+  /** Over the message bridge the bytes travel as base64. */
+  importPreview(format: ImportFormat, data: Uint8Array | string): Promise<ImportPreview>
+  importCommit(vaultId: string, format: ImportFormat, data: Uint8Array | string): Promise<ImportResult>
+  autoLockMinutes(): Promise<number>
+  setAutoLockMinutes(m: number): Promise<number>
+  neverOfferList(): Promise<string[]>
+  setNeverOffer(host: string, on: boolean): Promise<string[]>
 }
 export interface TotpState { code: string; remaining: number; period: number; digits: number }
 
@@ -145,6 +168,8 @@ export class Pass implements PassApi {
   private session?: SessionLike
   /** Held only between a password sign-in and its second-factor step, so the sealed key can open after it. */
   private pendingPassword?: string
+  private autoLock = DEFAULT_AUTOLOCK_MIN
+  private autoLockLoaded = false
   constructor(private env: Env) {}
 
   private driver: FetchDriver = async (method, path, body, token) => {
@@ -157,6 +182,7 @@ export class Pass implements PassApi {
   }
 
   async state(): Promise<PassState> {
+    await this.loadAutoLock()
     if (!this.session || !this.session.isSignedIn()) return 'signed-out'
     return this.session.isUnlocked() ? 'unlocked' : 'locked'
   }
@@ -237,7 +263,39 @@ export class Pass implements PassApi {
 
   /** Call on user activity: pushes the auto-lock out. */
   touch() {
-    this.env.scheduleLock(DEFAULT_AUTOLOCK_MIN)
+    this.env.scheduleLock(this.autoLock)
+  }
+
+  private async loadAutoLock() {
+    if (this.autoLockLoaded) return
+    this.autoLock = normAutoLock((await this.env.local.get(['autoLockMin'])).autoLockMin)
+    this.autoLockLoaded = true
+  }
+  async autoLockMinutes(): Promise<number> {
+    await this.loadAutoLock()
+    return this.autoLock
+  }
+  async setAutoLockMinutes(m: number): Promise<number> {
+    this.autoLock = normAutoLock(m)
+    this.autoLockLoaded = true
+    await this.env.local.set({ autoLockMin: this.autoLock })
+    if (this.session?.isUnlocked()) this.touch() // the new timeout counts from now
+    return this.autoLock
+  }
+
+  async importPreview(format: ImportFormat, data: Uint8Array | string): Promise<ImportPreview> {
+    if (!this.env.importPreview) throw new Error('import unavailable')
+    this.s() // must be unlocked
+    return this.env.importPreview(format, bytesOf(data))
+  }
+  async importCommit(vaultId: string, format: ImportFormat, data: Uint8Array | string): Promise<ImportResult> {
+    const s = this.s()
+    if (!s.importCommit) throw new Error('import unavailable')
+    return (await s.importCommit(vaultId, format, bytesOf(data))) as ImportResult
+  }
+  async entropy(o: GenOptions): Promise<number> {
+    if (!this.env.entropy) throw new Error('password generator unavailable')
+    return this.env.entropy(o)
   }
 
   private dropSession() {
@@ -378,7 +436,8 @@ export class Pass implements PassApi {
     return (await this.env.local.get(['neverOffer'])).neverOffer ?? []
   }
   async setNeverOffer(host: string, on: boolean): Promise<string[]> {
-    const h = host.toLowerCase()
+    const h = normHost(host)
+    if (!h) return this.neverOfferList()
     const cur = (await this.neverOfferList()).filter((x) => x !== h)
     const next = on ? [...cur, h].sort() : cur
     await this.env.local.set({ neverOffer: next })

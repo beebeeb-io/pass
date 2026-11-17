@@ -1,0 +1,47 @@
+import { expect, test } from 'bun:test'
+import { genLengthOk, importLine, strengthLabel } from '../src/app/model.ts'
+import { normAutoLock, normHost, Pass } from '../src/pass.ts'
+import type { Env, KV } from '../src/pass.ts'
+
+test('import line shows counts and skips', () => {
+  expect(importLine({ total: 0, counts: {}, skipped: [] }, 'V')).toBe('Nothing to import')
+  expect(importLine({ total: 3, counts: { login: 3 }, skipped: [{ label: 'x', reason: 'r' }] }, 'Personal')).toBe('Import 3 items into Personal (1 skipped)')
+  expect(importLine({ total: 1, counts: { note: 1 }, skipped: [] }, 'V')).toBe('Import 1 item into V')
+})
+test('generator helpers', () => {
+  expect(genLengthOk(7)).toBe(false); expect(genLengthOk(20)).toBe(true); expect(genLengthOk(41)).toBe(false)
+  expect(strengthLabel(40)).toBe('Weak · 40 bits'); expect(strengthLabel(120)).toBe('Very strong · 120 bits')
+})
+test('auto-lock and never-offer normalisation', () => {
+  expect(normAutoLock(5)).toBe(5); expect(normAutoLock(7)).toBe(15); expect(normAutoLock('abc')).toBe(15)
+  expect(normHost(' https://WWW.Example.com/login ')).toBe('example.com')
+})
+
+const kv = (): KV => {
+  const d: Record<string, any> = {}
+  return { get: async (k) => Object.fromEntries(k.filter((x) => x in d).map((x) => [x, d[x]])), set: async (i) => void Object.assign(d, i), remove: async (k) => void k.forEach((x) => delete d[x]) }
+}
+test('auto-lock setting is stored, applied to the lock timer and survives a worker restart', async () => {
+  const local = kv(); const sched: number[] = []
+  const mk = () => new Pass({ local, fetch: (async () => new Response('{}')) as any, makeSession: async () => { throw new Error('x') }, scheduleLock: (m) => void sched.push(m), cancelLock() {}, writeClipboard: async () => {} } satisfies Env)
+  const p = mk()
+  expect(await p.autoLockMinutes()).toBe(15)
+  expect(await p.setAutoLockMinutes(5)).toBe(5)
+  expect(await p.setAutoLockMinutes(999)).toBe(15)
+  await p.setAutoLockMinutes(30)
+  const p2 = mk()
+  await p2.state()
+  p2.touch()
+  expect(sched.at(-1)).toBe(30)
+})
+test('never-offer list adds, normalises and removes hosts', async () => {
+  const p = new Pass({ local: kv(), fetch: (async () => new Response('{}')) as any, makeSession: async () => { throw new Error('x') }, scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {} })
+  expect(await p.setNeverOffer('https://www.Bank.nl/x', true)).toEqual(['bank.nl'])
+  expect(await p.setNeverOffer('', true)).toEqual(['bank.nl'])
+  expect(await p.setNeverOffer('bank.nl', false)).toEqual([])
+})
+test('import needs an unlocked session', async () => {
+  const p = new Pass({ local: kv(), fetch: (async () => new Response('{}')) as any, makeSession: async () => { throw new Error('x') }, scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {}, importPreview: async () => ({ total: 0, counts: {}, skipped: [] }) })
+  await expect(p.importPreview('1pux', new Uint8Array())).rejects.toThrow('locked')
+  await expect(p.importCommit('v', '1pux', 'AAAA')).rejects.toThrow('locked')
+})
