@@ -2,8 +2,8 @@
 //! unwrapped vault keys, the cache and the merge policy.
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
 use beebeeb_pass::PassError;
+use beebeeb_pass::auth::{AuthSession, SignInOutcome};
 use beebeeb_pass::cache::MemoryCache;
 use beebeeb_pass::http::HttpTransport;
 use beebeeb_pass::merge::MergePolicy;
@@ -48,32 +48,95 @@ fn now_ms() -> i64 {
 
 type Client = SyncClient<HttpTransport<FetchDriver>, MemoryCache>;
 
+fn new_client(driver: &FetchDriver) -> Client {
+    SyncClient::new(HttpTransport(driver.clone()), MemoryCache::new(), MergePolicy::LastWriterWins)
+}
+
 #[wasm_bindgen]
 pub struct PassSession {
-    pass_root: ProductKey,
+    auth: AuthSession<FetchDriver>,
     client: Client,
+    driver: FetchDriver,
 }
 
 #[wasm_bindgen]
 impl PassSession {
-    /// `master_key`: the 32-byte account master key; `fetch`: see [`crate::driver`].
+    /// For a host that is already signed in (it adds the auth in `fetch`): `master_key` is the 32-byte
+    /// account master key; the session starts unlocked. Otherwise use `PassSession.signedOut`.
     #[wasm_bindgen(constructor)]
     pub fn new(master_key: &[u8], fetch: Function) -> Result<PassSession, JsError> {
+        let mut s = Self::signed_out(fetch);
+        s.auth.assume_signed_in();
+        s.unlock(master_key)?;
+        Ok(s)
+    }
+
+    /// A locked, signed-out session. `fetch`: see [`crate::driver`]. Then `signIn`, `unlock`.
+    #[wasm_bindgen(js_name = signedOut)]
+    pub fn signed_out(fetch: Function) -> PassSession {
+        let driver = FetchDriver::new(fetch);
+        PassSession { auth: AuthSession::new(driver.clone()), client: new_client(&driver), driver }
+    }
+
+    /// OPAQUE password sign-in (core's flow). Resolves `"signed_in"` or `"second_factor"`; rejects with
+    /// core's code (`invalid_credentials`, `rate_limited`, ...). A new sign-in locks the session.
+    #[wasm_bindgen(js_name = signIn)]
+    pub async fn sign_in(&mut self, email: &str, password: &str) -> Result<String, JsError> {
+        self.lock();
+        let out = self.auth.sign_in(email, password).await.map_err(pe)?;
+        Ok(match out {
+            SignInOutcome::SignedIn => "signed_in",
+            SignInOutcome::SecondFactor => "second_factor",
+        }
+        .into())
+    }
+
+    /// Finishes a sign-in that answered `"second_factor"` (6-digit or 8-digit backup code).
+    #[wasm_bindgen(js_name = verifySecondFactor)]
+    pub async fn verify_second_factor(&mut self, code: &str) -> Result<(), JsError> {
+        self.auth.verify_second_factor(code).await.map_err(pe)
+    }
+
+    /// Unlocks with the 32-byte account master key (from the device key store). Needs a sign-in.
+    pub fn unlock(&mut self, master_key: &[u8]) -> Result<(), JsError> {
         let mk: [u8; 32] = master_key.try_into().map_err(|_| err("master key must be 32 bytes"))?;
-        let master = MasterKey::from_bytes(mk);
-        let pass_root = derive_product_key(&master, Product::Pass).map_err(err)?;
-        let client = SyncClient::new(
-            HttpTransport(FetchDriver::new(fetch)),
-            MemoryCache::new(),
-            MergePolicy::LastWriterWins,
-        );
-        Ok(Self { pass_root, client })
+        self.auth.unlock(&MasterKey::from_bytes(mk)).map_err(pe)
+    }
+
+    /// Unlocks with the 12-word recovery phrase. Needs a sign-in.
+    #[wasm_bindgen(js_name = unlockWithRecoveryPhrase)]
+    pub fn unlock_with_recovery_phrase(&mut self, phrase: &str) -> Result<(), JsError> {
+        self.auth.unlock_with_recovery_phrase(phrase).map_err(pe)
+    }
+
+    /// Drops `pass_root`, every vault key and the decrypted cache. The sign-in stays.
+    pub fn lock(&mut self) {
+        self.auth.lock();
+        self.client.lock();
+        self.client = new_client(&self.driver);
+    }
+
+    /// Locks and forgets the session token (the host revokes the session server-side).
+    #[wasm_bindgen(js_name = signOut)]
+    pub fn sign_out(&mut self) {
+        self.lock();
+        self.auth.sign_out();
+    }
+
+    #[wasm_bindgen(js_name = isSignedIn)]
+    pub fn is_signed_in(&self) -> bool {
+        self.auth.is_signed_in()
+    }
+
+    #[wasm_bindgen(js_name = isUnlocked)]
+    pub fn is_unlocked(&self) -> bool {
+        self.auth.is_unlocked()
     }
 
     /// Lists vaults and unwraps their keys. Returns `[{id, role, revision, name, icon}]`.
     #[wasm_bindgen(js_name = listVaults)]
     pub async fn list_vaults(&mut self) -> Result<JsValue, JsError> {
-        let vaults = self.client.list_vaults(&self.pass_root).await.map_err(pe)?;
+        let vaults = self.client.list_vaults(self.auth.pass_root().map_err(pe)?).await.map_err(pe)?;
         to_js(&vaults)
     }
 
@@ -82,7 +145,7 @@ impl PassSession {
     pub async fn create_vault(&mut self, name: &str, icon: &str) -> Result<JsValue, JsError> {
         let meta = VaultMeta { name: name.into(), icon: icon.into() };
         let (id, revision) =
-            self.client.create_new_vault(&self.pass_root, &meta).await.map_err(pe)?;
+            self.client.create_new_vault(self.auth.pass_root().map_err(pe)?, &meta).await.map_err(pe)?;
         to_js(&serde_json::json!({"id": id, "revision": revision}))
     }
 
@@ -185,10 +248,10 @@ impl PassSession {
         data: &[u8],
     ) -> Result<JsValue, JsError> {
         let vid = uuid(vault_id)?;
-        let import = parse_import(format, data)?;
+        let stamp = now_ms();
+        let import = parse_import(format, data, stamp)?;
         self.client.pull(&vid).await.map_err(pe)?;
         let (mut imported, mut failed) = (0usize, Vec::new());
-        let stamp = now_ms();
         for mut item in import.items.iter().cloned() {
             item.created = stamp;
             item.updated = stamp;
@@ -224,7 +287,7 @@ impl PassSession {
     /// Creates a vault key locally (no network) and registers it; returns the wrapped key bytes.
     #[wasm_bindgen(js_name = newLocalVault)]
     pub fn new_local_vault(&mut self, vault_id: &str) -> Result<Vec<u8>, JsError> {
-        self.client.new_local_vault(&self.pass_root, uuid(vault_id)?).map_err(pe)
+        self.client.new_local_vault(self.auth.pass_root().map_err(pe)?, uuid(vault_id)?).map_err(pe)
     }
 
     /// A fresh UUIDv4 for vaults and items.

@@ -23,6 +23,10 @@ pub trait HttpDriver {
         path: &str,
         body: Option<String>,
     ) -> Result<(u16, String), TransportError>;
+
+    /// Called by [`crate::auth::AuthSession`] on sign-in (`Some`) and on sign-out (`None`). Drivers that
+    /// attach the session themselves override this; the default ignores it (the host adds the auth).
+    fn set_session_token(&self, _token: Option<&str>) {}
 }
 
 pub struct HttpTransport<D: HttpDriver>(pub D);
@@ -107,7 +111,7 @@ pub mod native {
 
     pub struct UreqDriver {
         base_url: String,
-        token: String,
+        token: std::sync::Mutex<String>,
         agent: ureq::Agent,
     }
 
@@ -115,7 +119,7 @@ pub mod native {
         pub fn new(base_url: impl Into<String>, session_token: impl Into<String>) -> Self {
             let agent: ureq::Agent =
                 ureq::Agent::config_builder().http_status_as_error(false).build().into();
-            Self { base_url: base_url.into(), token: session_token.into(), agent }
+            Self { base_url: base_url.into(), token: std::sync::Mutex::new(session_token.into()), agent }
         }
     }
 
@@ -128,7 +132,9 @@ pub mod native {
         ) -> Result<(u16, String), TransportError> {
             let net = |e: ureq::Error| TransportError::Network(e.to_string());
             let url = format!("{}{path}", self.base_url.trim_end_matches('/'));
-            let auth = format!("Bearer {}", self.token);
+            let token = self.token.lock().map(|t| t.clone()).unwrap_or_default();
+            // No token (before sign-in): the unauthenticated login legs carry no header.
+            let auth = if token.is_empty() { String::new() } else { format!("Bearer {token}") };
             let mut resp = match (method, body) {
                 ("GET", _) => self.agent.get(&url).header("Authorization", &auth).call(),
                 ("DELETE", _) => self.agent.delete(&url).header("Authorization", &auth).call(),
@@ -144,6 +150,12 @@ pub mod native {
             let status = resp.status().as_u16();
             let text = resp.body_mut().read_to_string().map_err(net)?;
             Ok((status, text))
+        }
+
+        fn set_session_token(&self, token: Option<&str>) {
+            if let Ok(mut t) = self.token.lock() {
+                *t = token.unwrap_or_default().to_string();
+            }
         }
     }
 }

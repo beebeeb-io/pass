@@ -4,6 +4,7 @@
 //! `derive_product_key(master, Product::Pass)` from `beebeeb-core`.
 
 pub mod api;
+pub mod auth;
 pub mod cache;
 pub mod envelope;
 pub mod error;

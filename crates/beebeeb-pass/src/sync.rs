@@ -76,6 +76,12 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         }
     }
 
+    /// Drops every unwrapped vault key (they zeroize on drop). The cache holds decrypted items: the
+    /// caller replaces or clears it on lock.
+    pub fn lock(&mut self) {
+        self.keys.clear();
+    }
+
     pub fn cache(&self) -> &C {
         &self.cache
     }

@@ -33,6 +33,12 @@ pub enum PassError {
     },
     #[error("cache: {0}")]
     Cache(String),
+    /// A sign-in step failed; the code is core's stable `AuthFlowError::code()` (never the password).
+    #[error("auth: {0}")]
+    Auth(String),
+    /// The session is locked or signed out: no `pass_root`.
+    #[error("locked")]
+    Locked,
     #[error("unknown vault {0}")]
     UnknownVault(uuid::Uuid),
 }

@@ -2,7 +2,8 @@
 //!
 //! Pure functions over bytes: no I/O, no network. Nothing here logs or prints item content.
 //! Entries that cannot be represented are reported in [`Preview::skipped`] with a reason, never
-//! dropped silently.
+//! dropped silently. The caller passes `now_ms` (unix ms) for the created/updated stamps: there is no
+//! clock here, so the crate builds on wasm32.
 
 mod bitwarden;
 mod chrome;
@@ -86,13 +87,6 @@ impl Builder {
     pub fn finish(self) -> Import {
         Import { items: self.items, preview: self.preview }
     }
-}
-
-pub(crate) fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 /// Add a field when the value is non-empty.

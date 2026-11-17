@@ -59,12 +59,12 @@ pub fn password_entropy(
 }
 
 /// Parse an export. `format`: `1pux` | `1password-csv` | `bitwarden-json` | `chrome-csv`.
-pub(crate) fn parse_import(format: &str, data: &[u8]) -> Result<Import, JsError> {
+pub(crate) fn parse_import(format: &str, data: &[u8], now_ms: i64) -> Result<Import, JsError> {
     let r: Result<Import, ImportError> = match format {
-        "1pux" => beebeeb_pass_import::import_1pux(data),
-        "1password-csv" => beebeeb_pass_import::import_1password_csv(data),
-        "bitwarden-json" => beebeeb_pass_import::import_bitwarden_json(data),
-        "chrome-csv" => beebeeb_pass_import::import_chrome_csv(data),
+        "1pux" => beebeeb_pass_import::import_1pux(data, now_ms),
+        "1password-csv" => beebeeb_pass_import::import_1password_csv(data, now_ms),
+        "bitwarden-json" => beebeeb_pass_import::import_bitwarden_json(data, now_ms),
+        "chrome-csv" => beebeeb_pass_import::import_chrome_csv(data, now_ms),
         other => return Err(err(format!("unknown import format: {other}"))),
     };
     r.map_err(err)
@@ -85,5 +85,5 @@ pub(crate) fn preview_json(import: &Import) -> serde_json::Value {
 /// Nothing is stored; call `PassSession.importCommit` to write it.
 #[wasm_bindgen(js_name = importPreview)]
 pub fn import_preview(format: &str, data: &[u8]) -> Result<JsValue, JsError> {
-    to_js(&preview_json(&parse_import(format, data)?))
+    to_js(&preview_json(&parse_import(format, data, js_sys::Date::now() as i64)?))
 }

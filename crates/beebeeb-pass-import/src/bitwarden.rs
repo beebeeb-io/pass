@@ -2,14 +2,14 @@ use beebeeb_pass::model::{FieldKind, Item, ItemType};
 use serde_json::Value;
 
 use crate::time::parse_rfc3339_ms;
-use crate::{Builder, Import, ImportError, add_field, add_url, now_ms};
+use crate::{Builder, Import, ImportError, add_field, add_url};
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
 /// Bitwarden unencrypted `.json` export.
-pub fn import_bitwarden_json(data: &[u8]) -> Result<Import, ImportError> {
+pub fn import_bitwarden_json(data: &[u8], now_ms: i64) -> Result<Import, ImportError> {
     let root: Value = serde_json::from_slice(data)
         .map_err(|e| ImportError::Format("bitwarden json", e.to_string()))?;
     if root.get("encrypted").and_then(Value::as_bool) == Some(true) {
@@ -19,7 +19,7 @@ pub fn import_bitwarden_json(data: &[u8]) -> Result<Import, ImportError> {
         .get("items")
         .and_then(Value::as_array)
         .ok_or_else(|| ImportError::Format("bitwarden json", "no items array".into()))?;
-    let now = now_ms();
+    let now = now_ms;
     let mut b = Builder::default();
     for e in entries {
         let title = s(e, "name");

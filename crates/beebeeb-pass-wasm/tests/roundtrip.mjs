@@ -53,4 +53,39 @@ await s2.deleteItem(vid, iid, r1);
 assert.equal((await s.pullItems(vid, 0)).items[0].deleted, true);
 // A different master cannot open the vault.
 await assert.rejects(new PassSession(new Uint8Array(32).fill(9), fetchDriver).listVaults());
+
+// Auth: signed out + locked until signIn and unlock; lock drops the keys, unlock restores them.
+const calls = [];
+const authFetch = async (method, path, body, token) => {
+  calls.push({ path, token });
+  if (path.startsWith("/v1/opaque/login-start")) return { status: 401, body: "{}" };
+  return fetchDriver(method, path, body);
+};
+const so = PassSession.signedOut(authFetch);
+assert.equal(so.isSignedIn(), false);
+assert.equal(so.isUnlocked(), false);
+assert.throws(() => so.unlock(master), /wrong_state/);
+await assert.rejects(so.listVaults(), /locked/);
+// Wrong credentials: core maps 401 on login-start to one code; nothing is signed in. No token leaks on the login leg.
+await assert.rejects(so.signIn("a@b.co", "pw"), /invalid_credentials/);
+assert.equal(calls[0].path, "/v1/opaque/login-start");
+assert.equal(calls[0].token, undefined);
+assert.equal(so.isSignedIn(), false);
+await assert.rejects(so.signIn("not-an-email", "pw"), /invalid_input/);
+await assert.rejects(so.verifySecondFactor("123456"), /wrong_state/);
+
+const t = new PassSession(master, fetchDriver);
+assert.equal(t.isSignedIn() && t.isUnlocked(), true);
+const { id: v2 } = await t.createVault("Work", "briefcase");
+t.lock();
+assert.equal(t.isUnlocked(), false);
+assert.equal(t.isSignedIn(), true);
+await assert.rejects(t.listVaults(), /locked/);
+assert.throws(() => t.sealItem(v2, PassSession.newId(), item));
+assert.throws(() => t.unlock(new Uint8Array(5)), /32 bytes/);
+t.unlock(master);
+assert.equal((await t.listVaults()).some((v) => v.name === "Work"), true);
+t.signOut();
+assert.equal(t.isSignedIn(), false);
+assert.throws(() => t.unlock(master), /wrong_state/);
 console.log("ok");

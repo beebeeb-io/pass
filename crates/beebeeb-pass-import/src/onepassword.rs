@@ -3,31 +3,31 @@ use std::io::Read;
 use beebeeb_pass::model::{FieldKind, Item, ItemType};
 use serde_json::Value;
 
-use crate::{Builder, Import, ImportError, add_field, add_url, now_ms};
+use crate::{Builder, Import, ImportError, add_field, add_url};
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
 /// 1Password `.1pux` archive (a zip holding `export.data`).
-pub fn import_1pux(data: &[u8]) -> Result<Import, ImportError> {
+pub fn import_1pux(data: &[u8], now_ms: i64) -> Result<Import, ImportError> {
     let err = |e: String| ImportError::Format("1pux", e);
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|e| err(e.to_string()))?;
     let f = zip.by_name("export.data").map_err(|e| err(e.to_string()))?;
     let mut buf = Vec::new();
     f.take(256 * 1024 * 1024).read_to_end(&mut buf).map_err(|e| err(e.to_string()))?;
-    import_1pux_data(&buf)
+    import_1pux_data(&buf, now_ms)
 }
 
 /// The `export.data` JSON of a 1pux archive.
-pub fn import_1pux_data(data: &[u8]) -> Result<Import, ImportError> {
+pub fn import_1pux_data(data: &[u8], now_ms: i64) -> Result<Import, ImportError> {
     let root: Value =
         serde_json::from_slice(data).map_err(|e| ImportError::Format("1pux", e.to_string()))?;
     let accounts = root
         .get("accounts")
         .and_then(Value::as_array)
         .ok_or_else(|| ImportError::Format("1pux", "no accounts".into()))?;
-    let now = now_ms();
+    let now = now_ms;
     let mut b = Builder::default();
     for vault in accounts.iter().flat_map(|a| a.get("vaults").and_then(Value::as_array).into_iter().flatten()) {
         for e in vault.get("items").and_then(Value::as_array).into_iter().flatten() {
@@ -118,7 +118,7 @@ fn typed_value(v: &Value) -> Option<(FieldKind, String)> {
 
 /// 1Password csv export. Columns are matched by header name (case-insensitive); unknown
 /// non-empty columns become text fields.
-pub fn import_1password_csv(data: &[u8]) -> Result<Import, ImportError> {
+pub fn import_1password_csv(data: &[u8], now_ms: i64) -> Result<Import, ImportError> {
     let err = |e: csv::Error| ImportError::Format("1password csv", e.to_string());
     let mut rdr = csv::ReaderBuilder::new().flexible(true).from_reader(data);
     let headers: Vec<String> = rdr.headers().map_err(err)?.iter().map(|h| h.trim().to_string()).collect();
@@ -134,7 +134,7 @@ pub fn import_1password_csv(data: &[u8]) -> Result<Import, ImportError> {
         return Err(ImportError::Format("1password csv", "missing title/password columns".into()));
     }
     let known: Vec<usize> = [title_c, url_c, user_c, pass_c, notes_c, type_c, totp_c].into_iter().flatten().collect();
-    let now = now_ms();
+    let now = now_ms;
     let mut b = Builder::default();
     for (i, rec) in rdr.records().enumerate() {
         let rec = rec.map_err(err)?;
