@@ -524,6 +524,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "beebeeb-pass-e2e"
+version = "0.1.0"
+dependencies = [
+ "beebeeb-core",
+ "beebeeb-pass",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "beebeeb-pass-import"
 version = "0.1.0"
 dependencies = [
