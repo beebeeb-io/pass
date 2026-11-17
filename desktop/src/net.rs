@@ -1,0 +1,220 @@
+//! The HTTP side of the desktop app: one driver shared by the sign-in session and the sync transport.
+//!
+//! `beebeeb-pass` speaks to the server through `HttpDriver`. The real backend is its blocking `UreqDriver`; the
+//! tests plug in an in-memory server through the same `Backend` seam, so no test touches the network.
+
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+
+use beebeeb_pass::error::TransportError;
+use beebeeb_pass::http::HttpDriver;
+use beebeeb_pass::http::native::UreqDriver;
+
+/// The production API root (core's request paths are `/api/v1/...`; the driver strips the `/api`).
+pub const DEFAULT_API: &str = "https://api.beebeeb.io";
+
+/// The API root: `BEEBEEB_API` (an origin such as `http://localhost:3001`) or the production one, plus `/api`.
+pub fn api_base() -> String {
+    let origin = std::env::var("BEEBEEB_API").ok().filter(|s| !s.trim().is_empty());
+    format!("{}/api", origin.as_deref().unwrap_or(DEFAULT_API).trim().trim_end_matches('/'))
+}
+
+/// What answers a request: the network, or a fake in tests.
+pub trait Backend: Send + Sync {
+    fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError>;
+    fn set_token(&self, token: Option<&str>);
+}
+
+/// Cloneable handle: `AuthSession` and the sync transport each hold one.
+#[derive(Clone)]
+pub struct Net {
+    backend: Arc<dyn Backend>,
+    /// The session token last set, so it can be sealed into the keybag (the driver keeps its own copy).
+    token: Arc<Mutex<Option<String>>>,
+}
+
+impl Net {
+    pub fn new(backend: impl Backend + 'static) -> Self {
+        Net { backend: Arc::new(backend), token: Arc::new(Mutex::new(None)) }
+    }
+
+    /// The real server at `base` (ending at the API root, see [`api_base`]).
+    pub fn live(base: &str) -> Self {
+        Net::new(Live(UreqDriver::new(base, "")))
+    }
+
+    pub fn set_token(&self, token: Option<&str>) {
+        *self.token.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = token.map(str::to_string);
+        self.backend.set_token(token);
+    }
+
+    pub fn token(&self) -> Option<String> {
+        self.token.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+}
+
+impl HttpDriver for Net {
+    async fn request(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
+        self.backend.call(method, path, body)
+    }
+
+    fn set_session_token(&self, token: Option<&str>) {
+        self.set_token(token);
+    }
+}
+
+struct Live(UreqDriver);
+
+impl Backend for Live {
+    fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
+        block_on(self.0.request(method, path, body))
+    }
+
+    fn set_token(&self, token: Option<&str>) {
+        self.0.set_session_token(token);
+    }
+}
+
+/// Minimal executor: every driver here answers without ever pending (blocking I/O), so one poll finishes.
+pub fn block_on<F: Future>(f: F) -> F::Output {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut f = std::pin::pin!(f);
+    loop {
+        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api_base_ends_at_the_api_root() {
+        // The env var is not set in tests; the default is the production origin.
+        if std::env::var("BEEBEEB_API").is_err() {
+            assert_eq!(api_base(), "https://api.beebeeb.io/api");
+        }
+    }
+}
+
+/// An in-memory Pass server for tests: the `/v1/pass/...` routes, with switches for "offline" and "session gone".
+#[cfg(test)]
+pub mod fake {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use beebeeb_pass::api::{CreateVault, ItemRow, ItemsResponse, PutItem, Role, VaultList, VaultRow};
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Vault {
+        row: Option<VaultRow>,
+        revision: u64,
+        items: HashMap<Uuid, (u64, Option<String>)>,
+    }
+
+    #[derive(Default)]
+    struct Inner {
+        vaults: Vec<Vault>,
+        calls: u32,
+    }
+
+    /// Cheap to clone: every clone is the same server.
+    #[derive(Clone, Default)]
+    pub struct Server {
+        inner: Arc<Mutex<Inner>>,
+        pub offline: Arc<AtomicBool>,
+        pub session_gone: Arc<AtomicBool>,
+    }
+
+    impl Server {
+        pub fn calls(&self) -> u32 {
+            self.inner.lock().unwrap().calls
+        }
+
+        /// Every ciphertext the server holds, to prove it never sees a title.
+        pub fn stored_text(&self) -> String {
+            let g = self.inner.lock().unwrap();
+            let mut out = String::new();
+            for v in &g.vaults {
+                if let Some(r) = &v.row {
+                    out += &format!("{} {} ", r.wrapped_key, r.encrypted_meta);
+                }
+                for (_, ct) in v.items.values() {
+                    out += ct.as_deref().unwrap_or("");
+                }
+            }
+            out
+        }
+    }
+
+    fn json<T: serde::Serialize>(status: u16, v: &T) -> Result<(u16, String), TransportError> {
+        Ok((status, serde_json::to_string(v).unwrap()))
+    }
+
+    impl Backend for Server {
+        fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
+            if self.offline.load(Ordering::SeqCst) {
+                return Err(TransportError::Network("connection refused".into()));
+            }
+            if self.session_gone.load(Ordering::SeqCst) {
+                return Ok((401, "{}".into()));
+            }
+            let mut g = self.inner.lock().unwrap();
+            g.calls += 1;
+            let (path, query) = path.split_once('?').unwrap_or((path, ""));
+            let q = |k: &str| query.split('&').find_map(|p| p.strip_prefix(&format!("{k}=")).map(|v| v.parse::<u64>().unwrap()));
+            let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+            match (method, parts.as_slice()) {
+                ("GET", ["v1", "pass", "vaults"]) => {
+                    let vaults = g.vaults.iter().filter_map(|v| v.row.clone().map(|r| VaultRow { revision: v.revision, ..r })).collect();
+                    json(200, &VaultList { vaults })
+                }
+                ("POST", ["v1", "pass", "vaults"]) => {
+                    let c: CreateVault = serde_json::from_str(&body.unwrap()).unwrap();
+                    let row = VaultRow { id: c.id, role: Role::Owner, wrapped_key: c.wrapped_key, encrypted_meta: c.encrypted_meta, revision: 1 };
+                    g.vaults.push(Vault { row: Some(row), revision: 1, items: HashMap::new() });
+                    json(201, &serde_json::json!({ "revision": 1 }))
+                }
+                ("GET", ["v1", "pass", "vaults", id, "items"]) => {
+                    let id: Uuid = id.parse().unwrap();
+                    let since = q("since").unwrap_or(0);
+                    let v = g.vaults.iter().find(|v| v.row.as_ref().is_some_and(|r| r.id == id)).unwrap();
+                    let items = v
+                        .items
+                        .iter()
+                        .filter(|(_, (rev, _))| *rev > since)
+                        .map(|(i, (rev, ct))| ItemRow { id: *i, revision: *rev, deleted: ct.is_none(), ciphertext: ct.clone() })
+                        .collect();
+                    json(200, &ItemsResponse { items, revision: v.revision })
+                }
+                ("PUT", ["v1", "pass", "vaults", id, "items", item]) => {
+                    let (id, item): (Uuid, Uuid) = (id.parse().unwrap(), item.parse().unwrap());
+                    let put: PutItem = serde_json::from_str(&body.unwrap()).unwrap();
+                    let v = g.vaults.iter_mut().find(|v| v.row.as_ref().is_some_and(|r| r.id == id)).unwrap();
+                    let cur = v.items.get(&item).map_or(0, |(r, _)| *r);
+                    if put.base_revision != cur {
+                        return json(409, &serde_json::json!({ "current_revision": v.revision }));
+                    }
+                    v.revision += 1;
+                    v.items.insert(item, (v.revision, Some(put.ciphertext)));
+                    json(200, &serde_json::json!({ "revision": v.revision }))
+                }
+                ("DELETE", ["v1", "pass", "vaults", id, "items", item]) => {
+                    let (id, item): (Uuid, Uuid) = (id.parse().unwrap(), item.parse().unwrap());
+                    let v = g.vaults.iter_mut().find(|v| v.row.as_ref().is_some_and(|r| r.id == id)).unwrap();
+                    v.revision += 1;
+                    v.items.insert(item, (v.revision, None));
+                    json(200, &serde_json::json!({ "revision": v.revision }))
+                }
+                _ => Ok((404, "{}".into())),
+            }
+        }
+
+        fn set_token(&self, _token: Option<&str>) {}
+    }
+}

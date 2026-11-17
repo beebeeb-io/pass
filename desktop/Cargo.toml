@@ -8,12 +8,18 @@ publish = false
 
 # Rune needs Rust 1.99; the same pinned revision Beebeeb Drive builds with.
 [dependencies]
-beebeeb-pass = { path = "../crates/beebeeb-pass" }
+beebeeb-pass = { path = "../crates/beebeeb-pass", features = ["native-http"] }
 beebeeb-pass-import = { path = "../crates/beebeeb-pass-import" }
 beebeeb-core = { git = "https://github.com/beebeeb-io/core", default-features = false }
 rune = { git = "https://github.com/anomalyco/rune", rev = "c92e462e", default-features = false, features = ["accessibility"] }
 uuid = { version = "1", features = ["v4"] }
 zeroize = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# Windows Hello: the KeyCredential API (a hardware-backed key the person unlocks with face, finger or PIN).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Foundation", "Security_Credentials", "Security_Cryptography", "Storage_Streams"] }
 
 [[bin]]
 name = "beebeeb-pass"
