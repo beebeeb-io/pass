@@ -4,18 +4,37 @@
 @font-face { font-family: 'Inter'; font-weight: 700; font-style: normal; font-display: swap; src: url(fonts/inter-latin-700-normal.woff2) format('woff2'); }
 @font-face { font-family: 'JetBrains Mono'; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/jetbrains-mono-latin-400-normal.woff2) format('woff2'); }
 @font-face { font-family: 'JetBrains Mono'; font-weight: 500; font-style: normal; font-display: swap; src: url(fonts/jetbrains-mono-latin-500-normal.woff2) format('woff2'); }
+/* Tokens. Light is the default; dark follows prefers-color-scheme; :root[data-theme=light|dark] (set by the settings toggle) wins over both. */
 :root {
+  color-scheme: light dark;
   --paper: oklch(0.985 0.004 85); --paper-2: oklch(0.968 0.006 85); --paper-3: oklch(0.94 0.008 82);
   --line: oklch(0.90 0.008 82); --ink: oklch(0.18 0.01 70); --ink-2: oklch(0.38 0.01 72);
   --ink-3: oklch(0.52 0.01 78); --amber: oklch(0.82 0.17 84); --amber-deep: oklch(0.52 0.14 72);
-  --amber-bg: oklch(0.96 0.04 88); --red: oklch(0.62 0.21 25); --red-bg: oklch(0.97 0.02 25);
+  --amber-bg: oklch(0.96 0.04 88); --red: oklch(0.55 0.21 25); --red-bg: oklch(0.97 0.02 25); --on-red: #fff;
   --card: oklch(0.995 0.003 85); --mono: 'JetBrains Mono', ui-monospace, monospace;
+  --focus: oklch(0.52 0.14 72);
+  /* Vault colours (icon/colour picker): >= 4.5:1 on paper, card and paper-3 in this theme. */
+  --vault-1: oklch(0.50 0.17 255); --vault-2: oklch(0.48 0.15 200); --vault-3: oklch(0.50 0.14 150); --vault-4: oklch(0.50 0.13 125);
+  --vault-5: oklch(0.52 0.14 60);  --vault-6: oklch(0.52 0.19 25);  --vault-7: oklch(0.50 0.20 345); --vault-8: oklch(0.50 0.19 300);
 }
-@media (prefers-color-scheme: dark) { :root {
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark;
   --paper: oklch(0.16 0.01 70); --paper-2: oklch(0.20 0.012 72); --paper-3: oklch(0.24 0.014 74);
   --line: oklch(0.30 0.012 72); --ink: oklch(0.92 0.006 85); --ink-2: oklch(0.78 0.008 82);
   --ink-3: oklch(0.62 0.008 80); --amber-deep: oklch(0.76 0.15 72); --amber-bg: oklch(0.24 0.06 82);
-  --red: oklch(0.65 0.21 25); --red-bg: oklch(0.22 0.04 25); --card: oklch(0.21 0.012 72);
+  --red: oklch(0.65 0.21 25); --red-bg: oklch(0.22 0.04 25); --on-red: oklch(0.16 0.01 70); --card: oklch(0.21 0.012 72);
+  --focus: oklch(0.82 0.17 84);
+  --vault-1: oklch(0.74 0.14 255); --vault-2: oklch(0.74 0.12 200); --vault-3: oklch(0.74 0.15 150); --vault-4: oklch(0.74 0.14 125);
+  --vault-5: oklch(0.76 0.14 60);  --vault-6: oklch(0.74 0.16 25);  --vault-7: oklch(0.74 0.17 345); --vault-8: oklch(0.74 0.15 300);
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) {
+  --paper: oklch(0.16 0.01 70); --paper-2: oklch(0.20 0.012 72); --paper-3: oklch(0.24 0.014 74);
+  --line: oklch(0.30 0.012 72); --ink: oklch(0.92 0.006 85); --ink-2: oklch(0.78 0.008 82);
+  --ink-3: oklch(0.62 0.008 80); --amber-deep: oklch(0.76 0.15 72); --amber-bg: oklch(0.24 0.06 82);
+  --red: oklch(0.65 0.21 25); --red-bg: oklch(0.22 0.04 25); --on-red: oklch(0.16 0.01 70); --card: oklch(0.21 0.012 72);
+  --focus: oklch(0.82 0.17 84);
+  --vault-1: oklch(0.74 0.14 255); --vault-2: oklch(0.74 0.12 200); --vault-3: oklch(0.74 0.15 150); --vault-4: oklch(0.74 0.14 125);
+  --vault-5: oklch(0.76 0.14 60);  --vault-6: oklch(0.74 0.16 25);  --vault-7: oklch(0.74 0.17 345); --vault-8: oklch(0.74 0.15 300);
 } }
 * { box-sizing: border-box; }
 /* Board look (PI-03 / PI-04 / PM-09): warm page, white grouped cards, tinted fields without borders, ink chips, one amber button. */
@@ -32,7 +51,7 @@ input, textarea { font: inherit; padding: 11px 12px; border: 1px solid transpare
 input[type=search] { padding-left: 38px; width: 100%; -webkit-appearance: none; }
 .search { position: relative; } .search .ic { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--ink-3); pointer-events: none; }
 .ic { flex: none; display: block; }
-input:focus, textarea:focus { outline: 2px solid var(--amber); outline-offset: 0; }
+input:focus, textarea:focus { outline: 2px solid var(--focus); outline-offset: 0; }
 button { font: inherit; cursor: pointer; border-radius: 12px; padding: 10px 14px; border: 1px solid var(--line);
   background: var(--card); color: var(--ink); }
 button.primary { background: var(--amber); border-color: var(--amber); color: oklch(0.18 0.01 70); font-weight: 600;
@@ -96,7 +115,7 @@ button.edit:hover { color: var(--ink); }
 .ed .chip { cursor: pointer; }
 .ed .error button.link { margin-left: 8px; color: inherit; text-decoration: underline; }
 .ed-del { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
-button.danger { background: var(--red); border-color: var(--red); color: white; font-weight: 600; }
+button.danger { background: var(--red); border-color: var(--red); color: var(--on-red); font-weight: 600; }
 button.danger-link { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: var(--red); align-self: center; }
 .pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 2px; }
 .pick:empty { display: none; }
@@ -104,4 +123,13 @@ button.danger-link { display: inline-flex; align-items: center; gap: 6px; border
 
 .codebox, .live { display: inline-flex; align-items: center; gap: 12px; }
 select { font: inherit; padding: 10px 12px; border-radius: 12px; border: 1px solid transparent; background: var(--paper-3); color: var(--ink); }
-select:focus { outline: 2px solid var(--amber); }
+select:focus { outline: 2px solid var(--focus); }
+
+/* Accessibility: visible keyboard focus everywhere, reduced motion, zoom-safe text. */
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
