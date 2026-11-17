@@ -27,7 +27,13 @@ test('form kind', () => {
 })
 test('site matching: host or subdomain, https only, no look-alikes', () => {
   expect(urlMatches('https://example.com', 'https://example.com/login')).toBe(true)
-  expect(urlMatches('example.com', 'https://accounts.example.com/')).toBe(true)
+  expect(urlMatches('example.com', 'https://accounts.example.com/')).toBe(false)
+  expect(urlMatches('*.example.com', 'https://accounts.example.com/')).toBe(true)
+  expect(urlMatches('https://*.example.com', 'https://example.com/')).toBe(true)
+  expect(urlMatches('*.co.uk', 'https://evil.co.uk/')).toBe(false)
+  expect(urlMatches('*.com', 'https://evil.com/')).toBe(false)
+  expect(urlMatches('*.github.io', 'https://evil.github.io/')).toBe(false)
+  expect(urlMatches('*.example.com', 'https://example.com.evil.io/')).toBe(false)
   expect(urlMatches('https://example.com', 'https://example.com.evil.io/')).toBe(false)
   expect(urlMatches('https://example.com', 'https://notexample.com/')).toBe(false)
   expect(urlMatches('https://example.com', 'http://example.com/')).toBe(false)
@@ -65,7 +71,7 @@ function setup() {
   ]
   const sess: SessionLike = {
     signIn: async () => 'signed_in', verifySecondFactor: async () => {}, lock() {}, signOut() {},
-    isSignedIn: () => true, isUnlocked: () => true,
+    isSignedIn: () => true, isUnlocked: () => true, unlockWithRecoveryPhrase() {}, unlockSealed() {},
     listVaults: async () => [{ id: 'v', role: 'owner', revision: 1, name: 'P', icon: '' }],
     pullItems: async () => ({ revision: 1, items }),
     saveItem: async (v, id, item, base) => { saved.push({ v, id, item, base }); return base + 1 }, deleteItem: async () => 1,

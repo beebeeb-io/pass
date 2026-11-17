@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { filterItems, groupByLetter, Locked, Pass } from '../src/pass.ts'
 import type { Env, Item, KV, SessionLike } from '../src/pass.ts'
 
+const PHRASE = 'one two three'
 const kv = (): KV & { d: Record<string, any> } => {
   const d: Record<string, any> = {}
   return { d, get: async (k) => Object.fromEntries(k.filter((x) => x in d).map((x) => [x, d[x]])),
@@ -18,12 +19,18 @@ function env() {
   const fake = (): SessionLike => {
     let signed = false, unlocked = false
     return {
+      // Like the real session: a password sign-in never unlocks. Only the sealed key or the phrase does.
       signIn: async (email, pw) => {
         if (pw === 'bad') throw new Error('invalid_credentials')
-        signed = true; unlocked = pw !== '2fa'
+        signed = true
         return pw === '2fa' ? 'second_factor' : 'signed_in'
       },
-      verifySecondFactor: async () => void (unlocked = true),
+      verifySecondFactor: async () => {},
+      unlockWithRecoveryPhrase: (ph) => { if (ph !== PHRASE) throw new Error('bad phrase'); unlocked = true },
+      unlockSealed: (b, pw) => {
+        if (new TextDecoder().decode(b) !== `sealed:${pw === '2fa' ? 'pw' : pw}`) throw new Error('wrong_password')
+        unlocked = true
+      },
       lock: () => void (unlocked = false),
       signOut: () => { signed = false; unlocked = false; log.push('signOut') },
       isSignedIn: () => signed, isUnlocked: () => unlocked,
@@ -39,34 +46,42 @@ function env() {
     local, fetch: (async () => new Response('{}')) as any,
     makeSession: async () => fake(), scheduleLock() { alarm = true }, cancelLock() { alarm = false },
     writeClipboard: async (t) => void clip.push(t),
+    sealMasterKey: async (_ph, pw) => new TextEncoder().encode(`sealed:${pw}`),
   }
   return { e, local, clip, log, alarm: () => alarm }
 }
 
-test('sign in → unlocked; lock → signed-out of the worker; unlock signs in again', async () => {
+const setup = async (p: Pass, pw = 'pw') => { await p.signIn('a@b.c', pw); await p.unlockWithPhrase(PHRASE, pw) }
+
+test('sign-in alone never unlocks; the phrase does, once; then the password is enough', async () => {
   const { e, alarm } = env()
   const p = new Pass(e)
   expect(await p.state()).toBe('signed-out')
   expect(await p.signIn('a@b.c', 'pw')).toBe('signed_in')
+  expect(await p.state()).toBe('locked')
+  expect(await p.needsPhrase()).toBe(true)
+  await expect(p.vaults()).rejects.toBeInstanceOf(Locked)
+  await expect(p.unlockWithPhrase('wrong words', 'pw')).rejects.toThrow('bad phrase')
+  expect(await p.state()).toBe('locked')
+  await p.unlockWithPhrase(PHRASE, 'pw')
   expect(await p.state()).toBe('unlocked')
   expect(alarm()).toBe(true)
   expect((await p.vaults())[0]!.name).toBe('Personal')
   await p.lock()
   expect(alarm()).toBe(false)
   await expect(p.vaults()).rejects.toBeInstanceOf(Locked)
-  expect(await p.email()).toBe('a@b.c')
+  expect(await p.needsPhrase()).toBe(false)
   await p.unlock('pw')
   expect(await p.state()).toBe('unlocked')
 })
 
-test('second factor: locked until verified', async () => {
+test('a wrong password does not open the sealed key', async () => {
   const { e } = env()
   const p = new Pass(e)
-  expect(await p.signIn('a@b.c', '2fa')).toBe('second_factor')
-  expect(await p.state()).toBe('locked')
-  await expect(p.vaults()).rejects.toBeInstanceOf(Locked)
-  await p.verifySecondFactor('123456')
-  expect(await p.state()).toBe('unlocked')
+  await setup(p)
+  await p.lock()
+  await expect(p.signIn('a@b.c', 'other')).rejects.toThrow('wrong_password')
+  expect(await p.state()).toBe('signed-out')
 })
 
 test('failed sign-in leaves nothing behind', async () => {
@@ -79,25 +94,27 @@ test('failed sign-in leaves nothing behind', async () => {
 test('sign-out wipes the session and the account', async () => {
   const { e, local, log } = env()
   const p = new Pass(e)
-  await p.signIn('a@b.c', 'pw')
+  await setup(p)
   await p.signOut()
   expect(log).toEqual(['signOut', 'free'])
   expect(await p.state()).toBe('signed-out')
   expect(await p.email()).toBe('')
   await expect(p.vaults()).rejects.toBeInstanceOf(Locked)
   expect(local.d.email).toBeUndefined()
+  expect(local.d.sealed).toBeUndefined()
 })
 
-test('only the email is persisted: no token, no key', async () => {
+test('persisted: email and the password-sealed blob only; no token, no bare key, no phrase', async () => {
   const { e, local } = env()
-  await new Pass(e).signIn('a@b.c', 'pw')
-  expect(Object.keys(local.d)).toEqual(['email'])
+  await setup(new Pass(e))
+  expect(Object.keys(local.d).sort()).toEqual(['email', 'sealed'])
+  expect(JSON.stringify(local.d)).not.toContain(PHRASE)
 })
 
 test('items skips deleted; filter, sort and group', async () => {
   const { e, clip } = env()
   const p = new Pass(e)
-  await p.signIn('a@b.c', 'pw')
+  await setup(p)
   const rows = await p.items('v')
   expect(rows.length).toBe(2)
   expect(filterItems(rows, 'all', '').map((r) => r.item.title)).toEqual(['apple', 'Zed'])

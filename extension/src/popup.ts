@@ -51,9 +51,35 @@ async function signInScreen() {
     authForm('sign-in', await pass.email()))
 }
 async function unlockScreen() {
+  if (await pass.needsPhrase()) return phraseScreen()
   show(lockup(), h('h1', {}, 'Locked'), h('p', { class: 'sub' }, 'Enter your password to unlock Pass.'),
     authForm('unlock', await pass.email()),
     h('button', { class: 'link', onclick: async () => { await pass.signOut(); await render() } }, 'Use another account'))
+}
+
+/** First unlock on this device: signing in proves the password, but only the recovery phrase opens the vaults. */
+function phraseScreen() {
+  const err = h('div', { class: 'error', hidden: '' })
+  const phrase = h('textarea', { rows: '3', autocomplete: 'off', spellcheck: 'false', autofocus: '' })
+  const pw = h('input', { type: 'password', autocomplete: 'current-password' })
+  const go = h('button', { class: 'primary', type: 'submit' }, 'Unlock')
+  const form = h('form', { class: 'screen', style: 'padding:0;min-height:0' },
+    h('label', {}, 'Recovery phrase', phrase), h('label', {}, 'Password', pw), err, go)
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault()
+    go.setAttribute('disabled', '')
+    try {
+      await pass.unlockWithPhrase(phrase.value, pw.value)
+      await render()
+    } catch (e) {
+      err.textContent = errMessage((e as Error).message) || (e as Error).message
+      err.removeAttribute('hidden')
+      go.removeAttribute('disabled')
+    }
+  })
+  show(lockup(), h('h1', {}, 'Unlock this device'),
+    h('p', { class: 'sub' }, 'Enter your 12-word recovery phrase once. It is sealed on this device under your password, so later you only need the password.'),
+    form, h('button', { class: 'link', onclick: async () => { await pass.signOut(); await render() } }, 'Cancel'))
 }
 
 function secondFactorScreen() {

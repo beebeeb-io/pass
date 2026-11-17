@@ -2,7 +2,9 @@
 // chrome.storage. Screens call only this file. Keys never leave it except as the session master key held in
 // chrome.storage.session (memory only, cleared on lock / browser close).
 
-export const API_URL = 'https://api.beebeeb.io'
+/** Production API root (includes `/api`). A dev build overrides it at build time: `BB_API_URL=http://localhost:3001/api bun run build`. */
+declare const BB_API_URL: string | undefined
+export const API_URL: string = typeof BB_API_URL === 'string' && BB_API_URL ? BB_API_URL : 'https://api.beebeeb.io/api'
 export const LOCK_ALARM = 'bb-pass-autolock'
 export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
 export const DEFAULT_AUTOLOCK_MIN = 15
@@ -26,6 +28,8 @@ export interface SessionLike {
   signOut(): void
   isSignedIn(): boolean
   isUnlocked(): boolean
+  unlockWithRecoveryPhrase(phrase: string): void
+  unlockSealed(sealed: Uint8Array, password: string): void
   listVaults(): Promise<any>
   pullItems(vaultId: string, since: number): Promise<any>
   saveItem(vaultId: string, itemId: string, item: unknown, baseRevision: number): Promise<number>
@@ -42,7 +46,9 @@ export interface KV {
   remove(keys: string[]): Promise<void>
 }
 export interface Env {
-  local: KV // persistent: email and the never-offer list. Never a token, never a key.
+  /** Seals the master key behind the recovery phrase under the password (core, wasm). */
+  sealMasterKey?(phrase: string, password: string): Promise<Uint8Array>
+  local: KV // persistent: email, the never-offer list and the password-sealed master key. Never a token or a bare key.
   fetch: (url: string, init?: RequestInit) => Promise<Response>
   makeSession: SessionFactory
   scheduleLock(minutes: number): void
@@ -93,6 +99,7 @@ export function chromeEnv(): Env {
       void chrome.alarms.clear(KEEPALIVE_ALARM)
     },
     writeClipboard: (t) => navigator.clipboard.writeText(t),
+    sealMasterKey: async (phrase, password) => (await wasmTools()).PassSession.sealMasterKey(phrase, password),
     generate: async (o) => (await wasmTools()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
   }
 }
@@ -105,6 +112,10 @@ export interface PassApi {
   /** `second_factor` → call verifySecondFactor next. */
   signIn(email: string, password: string): Promise<'signed_in' | 'second_factor'>
   verifySecondFactor(code: string): Promise<void>
+  /** True when this device holds no sealed key yet: the next unlock needs the recovery phrase. */
+  needsPhrase(): Promise<boolean>
+  /** First unlock on this device: the recovery phrase opens the vaults; the password seals the key for later unlocks. */
+  unlockWithPhrase(phrase: string, password: string): Promise<void>
   unlock(password: string): Promise<'signed_in' | 'second_factor'>
   touch(): void | Promise<void>
   lock(): Promise<void>
@@ -117,6 +128,8 @@ export interface PassApi {
  *  worker stop, lock or sign-out drops it. Nothing secret is written to chrome.storage. */
 export class Pass implements PassApi {
   private session?: SessionLike
+  /** Held only between a password sign-in and its second-factor step, so the sealed key can open after it. */
+  private pendingPassword?: string
   constructor(private env: Env) {}
 
   private driver: FetchDriver = async (method, path, body, token) => {
@@ -149,18 +162,58 @@ export class Pass implements PassApi {
     }
     this.session = session
     await this.env.local.set({ email })
-    if (out === 'second_factor') return out
-    this.touch()
+    if (out === 'second_factor') {
+      this.pendingPassword = password
+      return out
+    }
+    await this.openSealed(password)
     return 'signed_in'
+  }
+
+  /** Signing in proves the password, never the key: the vaults open only from the sealed key (or the phrase). */
+  private async openSealed(password: string) {
+    const sealed = await this.sealedBytes()
+    if (sealed && this.session) {
+      try { this.session.unlockSealed(sealed, password) } catch (e) { this.dropSession(); throw e }
+      this.touch()
+    }
+  }
+
+  private async sealedBytes(): Promise<Uint8Array | undefined> {
+    const d = (await this.env.local.get(['sealed'])).sealed as { email: string; b64: string } | undefined
+    if (!d || d.email !== (await this.email()).toLowerCase()) return undefined
+    return Uint8Array.from(atob(d.b64), (c) => c.charCodeAt(0))
+  }
+
+  async needsPhrase(): Promise<boolean> {
+    return !(await this.sealedBytes())
   }
 
   async verifySecondFactor(code: string): Promise<void> {
     if (!this.session) throw new NotSignedIn()
     await this.session.verifySecondFactor(code)
+    const pw = this.pendingPassword
+    this.pendingPassword = undefined
+    if (pw) await this.openSealed(pw)
+  }
+
+  async unlockWithPhrase(phrase: string, password: string): Promise<void> {
+    if (!this.session || !this.session.isSignedIn()) throw new NotSignedIn()
+    if (!this.env.sealMasterKey) throw new Error('sealing unavailable')
+    const sealed = await this.env.sealMasterKey(phrase, password) // rejects an invalid phrase
+    this.session.unlockWithRecoveryPhrase(phrase)
+    try {
+      await this.session.listVaults() // a wrong phrase derives another key: the vault keys fail to unwrap
+    } catch {
+      this.session.lock()
+      throw new Error('That recovery phrase does not open this account.')
+    }
+    const email = (await this.email()).toLowerCase()
+    await this.env.local.set({ sealed: { email, b64: btoa(String.fromCharCode(...sealed)) } })
     this.touch()
   }
 
-  /** The master key is never stored, so unlocking re-runs the password sign-in. */
+  /** Unlocking re-runs the password sign-in; the sealed key then opens. Without one, the phrase is needed first. */
   async unlock(password: string): Promise<'signed_in' | 'second_factor'> {
     const email = await this.email()
     if (!email) throw new NotSignedIn()
@@ -176,6 +229,7 @@ export class Pass implements PassApi {
     this.session?.signOut()
     this.session?.free?.()
     this.session = undefined
+    this.pendingPassword = undefined
     this.env.cancelLock()
   }
 
@@ -186,7 +240,7 @@ export class Pass implements PassApi {
 
   async signOut(): Promise<void> {
     this.dropSession()
-    await this.env.local.remove(['email'])
+    await this.env.local.remove(['email', 'sealed'])
   }
 
   private s(): SessionLike {

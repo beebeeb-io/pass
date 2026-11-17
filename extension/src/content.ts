@@ -174,7 +174,7 @@ function capture(scope: ParentNode) {
     else setTimeout(() => void checkPending(), 1500)
   })
 }
-document.addEventListener('submit', (e) => { if (e.target instanceof HTMLFormElement) capture(e.target) }, true)
+document.addEventListener('submit', (e) => { if (e.isTrusted && e.target instanceof HTMLFormElement) capture(e.target) }, true)
 document.addEventListener('click', (e) => {
   const b = (e.target as Element | null)?.closest?.('button, input[type=submit], [role=button]')
   if (b && e.isTrusted) capture(b.closest('form') ?? document)
