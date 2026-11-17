@@ -1,0 +1,65 @@
+//! UniFFI bindings for Beebeeb Pass (Swift for iOS and macOS, Kotlin for Android).
+//!
+//! Same surface as the wasm crate: `PassSession` (sign-in, unlock, sync, model, import) plus the
+//! stateless `totp_*`, `generate_password`, `password_entropy` and `import_preview`. All crypto, merge
+//! and REST mapping live in `beebeeb-pass` and `beebeeb-core`; this crate only marshals.
+//!
+//! Items, vault lists and results cross the boundary as JSON strings (the item model is a JSON
+//! document, and the three hosts already parse it). Network is a host callback ([`HttpFetch`]): one
+//! blocking request, called from the thread that called the session method, so call the session from a
+//! background thread / coroutine.
+
+mod driver;
+mod session;
+mod tools;
+
+pub use driver::{FetchError, HttpFetch, HttpReply};
+pub use session::{ImportOutcome, PassSession, new_id, SavedItem, SignInResult, SyncResult, VaultCreated};
+pub use tools::*;
+
+uniffi::setup_scaffolding!();
+
+/// Errors the hosts see. `Conflict` carries the server revision so the UI can re-pull and retry.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum PassFfiError {
+    #[error("conflict: server is at revision {current_revision}")]
+    Conflict { current_revision: u64 },
+    #[error("{message}")]
+    Failed { message: String },
+}
+
+impl PassFfiError {
+    pub(crate) fn msg<E: std::fmt::Display>(e: E) -> Self {
+        Self::Failed { message: e.to_string() }
+    }
+}
+
+impl From<beebeeb_pass::PassError> for PassFfiError {
+    fn from(e: beebeeb_pass::PassError) -> Self {
+        match e {
+            beebeeb_pass::PassError::Transport(beebeeb_pass::TransportError::Conflict {
+                current_revision,
+            }) => Self::Conflict { current_revision },
+            e => Self::msg(e),
+        }
+    }
+}
+
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Drives a future that only awaits the (blocking) host callback, so it is ready on the first poll.
+pub(crate) fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::yield_now();
+    }
+}

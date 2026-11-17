@@ -1,0 +1,30 @@
+[package]
+name = "beebeeb-pass-uniffi"
+description = "UniFFI bindings (Swift, Kotlin) for Beebeeb Pass: session, sync, model, totp, generator and import over a host-supplied HTTP callback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "beebeeb_pass_uniffi"
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[features]
+# Only for the `uniffi-bindgen` binary that scripts/build-apple.sh runs.
+cli = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[dependencies]
+beebeeb-pass = { path = "../beebeeb-pass" }
+beebeeb-pass-import = { path = "../beebeeb-pass-import" }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", default-features = false }
+uniffi = "0.31"
+zeroize = "1"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid = { version = "1", features = ["v4", "serde"] }
