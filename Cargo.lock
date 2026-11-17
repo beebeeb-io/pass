@@ -519,7 +519,7 @@ dependencies = [
 [[package]]
 name = "beebeeb-core"
 version = "0.3.0"
-source = "git+https://github.com/beebeeb-io/core?branch=feat%2Fencrypt-aad-export#7389efe75e5166f58b47a1bdd54fb38ee86c8940"
+source = "git+https://github.com/beebeeb-io/core?branch=main#5f499bf3724ea87e62160ce9a6941ad32749140e"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -650,7 +650,7 @@ dependencies = [
 [[package]]
 name = "beebeeb-types"
 version = "0.3.0"
-source = "git+https://github.com/beebeeb-io/core?branch=feat%2Fencrypt-aad-export#7389efe75e5166f58b47a1bdd54fb38ee86c8940"
+source = "git+https://github.com/beebeeb-io/core?branch=main#5f499bf3724ea87e62160ce9a6941ad32749140e"
 dependencies = [
  "serde",
 ]
@@ -3881,7 +3881,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

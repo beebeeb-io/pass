@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 beebeeb-pass = { path = "../crates/beebeeb-pass", features = ["native-http"] }
 beebeeb-pass-import = { path = "../crates/beebeeb-pass-import" }
-beebeeb-core = { git = "https://github.com/beebeeb-io/core", branch = "feat/encrypt-aad-export", default-features = false }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", branch = "main", default-features = false }
 rune = { git = "https://github.com/anomalyco/rune", rev = "c92e462e", default-features = false, features = ["accessibility"] }
 uuid = { version = "1", features = ["v4"] }
 zeroize = "1"

@@ -21,7 +21,7 @@ required-features = ["cli"]
 [dependencies]
 beebeeb-pass = { path = "../beebeeb-pass" }
 beebeeb-pass-import = { path = "../beebeeb-pass-import" }
-beebeeb-core = { git = "https://github.com/beebeeb-io/core", branch = "feat/encrypt-aad-export", default-features = false }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", branch = "main", default-features = false }
 uniffi = "0.31"
 zeroize = "1"
 serde.workspace = true
