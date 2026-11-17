@@ -336,6 +336,9 @@ fn vault(s: &State, t: &Theme) -> El {
                     .fill(if on { t.selection_row } else { t.bg })
                     .hover(t.hover)
                     .focusable(true)
+                    .gap(10.0)
+                    .items_center()
+                    .child(avatar(&format!("row-{i}-initial"), &item.title, 28.0, t))
                     .child(
                         col()
                             .justify_center()
@@ -352,7 +355,44 @@ fn vault(s: &State, t: &Theme) -> El {
         Pane::Generator => generator(s, t),
         Pane::Import => import(s, t),
     };
-    row().w_full().h_full().child(sidebar).child(list).child(pane)
+    let top = row()
+        .h(52.0)
+        .px(14.0)
+        .gap(12.0)
+        .items_center()
+        .fill(t.bg)
+        .child(
+            row()
+                .grow(1.0)
+                .h(32.0)
+                .px(10.0)
+                .radius(8.0)
+                .fill(t.field)
+                .child(
+                    text_input(&s.search, type_::SEARCH)
+                        .key("vault-search".to_string())
+                        .label("Search Pass".to_string())
+                        .single_line()
+                        .color(t.text)
+                        .placeholder("Search Pass".to_string(), t.text_tertiary)
+                        .grow(1.0)
+                        .on_edit(|s: &mut State| &mut s.search),
+                ),
+        )
+        .child(primary("top-new", "New item", t).on_press(|s: &mut State| s.new_item()));
+    col().w_full().h_full().child(top).child(row().w_full().grow(1.0).child(sidebar).child(list).child(pane))
+}
+
+/// A square initial tile, as on the board's list rows and detail header.
+fn avatar(key: &str, title: &str, size: f32, t: &Theme) -> El {
+    let initial: String = title.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    row()
+        .w(size)
+        .h(size)
+        .center()
+        .radius(8.0)
+        .fill(t.selection_row)
+        .child(label(key, &initial, type_::LABEL, t.text_secondary))
 }
 
 /// The list's second line: the first plain field, never a secret.
@@ -375,7 +415,9 @@ fn detail(s: &State, t: &Theme) -> El {
     let mut pane = pane
         .child(
             row()
-                .gap(8.0)
+                .gap(12.0)
+                .items_center()
+                .child(avatar("detail-initial", &item.title, 40.0, t))
                 .child(label("detail-title", &item.title, type_::TITLE, t.text))
                 .child(spacer())
                 .child(outline("item-edit", "Edit", t).on_press(|s: &mut State| s.edit_item()))
