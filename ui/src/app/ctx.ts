@@ -3,12 +3,26 @@ import type { Item, ItemRow, ItemType, PassApi, Vault } from '../pass.ts'
 
 export interface AppOptions { host: 'extension' | 'web'; accountUrl: string }
 
+// Declared here until task 31 has it in ../pass/types.ts (31 re-exports from there later).
+export interface ListFilter { type?: ItemType; vaultId?: string; tag?: string; favorites?: true; archived?: true; trash?: true; q?: string }
+
 export type Panel =
   | { k: 'item' }
   | { k: 'edit'; row?: ItemRow; type: ItemType; draft?: Item }
   | { k: 'generator' }
   | { k: 'import' }
-  | { k: 'settings' }
+  | { k: 'settings'; tab?: 'general' | 'autolock' | 'autofill' | 'data' }
+  | { k: 'list'; filter: ListFilter }
+  | { k: 'history'; row: ItemRow }
+  | { k: 'share'; vaultId: string; itemId?: string }
+  | { k: 'shared' }
+  | { k: 'send' }
+  | { k: 'emergency' }
+  | { k: 'travel' }
+  | { k: 'health'; view?: 'weak' | 'reused' | 'http' | '2fa' | 'breached' | 'old' }
+  | { k: 'export' }
+  | { k: 'account'; tab: 'account' | 'security' | 'devices' | 'activity' | 'delete' }
+  | { k: 'approve' }
 
 export interface Ctx {
   pass: PassApi
@@ -17,6 +31,9 @@ export interface Ctx {
   vault: Vault
   rows: ItemRow[]
   sel?: string
+  /** The active list filter. Optional until shell.ts (not owned by task 32) sets it; the shell task makes it required. */
+  filter?: ListFilter
+  setFilter?(f: ListFilter): void
   /** Reloads the rows of the current vault. */
   load(): Promise<void>
   reloadVaults(): Promise<void>
