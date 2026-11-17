@@ -59,7 +59,7 @@ impl Draft {
                 DraftField::new("Expiry", FieldKind::Text, ""),
             ],
             ItemType::Identity => vec![DraftField::new("Email", FieldKind::Email, "")],
-            ItemType::Note => vec![],
+            _ => vec![],
         };
         Draft {
             id: None,
@@ -116,7 +116,7 @@ impl Draft {
             .fields
             .iter()
             .filter(|f| !f.name.text.trim().is_empty() || !f.value.text.is_empty())
-            .map(|f| Field { id: f.id.clone(), name: f.name.text.trim().to_string(), kind: f.kind, value: f.value.text.clone() })
+            .map(|f| Field { id: f.id.clone(), name: f.name.text.trim().to_string(), kind: f.kind, value: f.value.text.clone(), requestable: false })
             .collect();
         let url = self.url.text.trim();
         // The editor shows the first website; further ones on an imported item stay.
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn editing_keeps_ids_created_time_and_custom_fields() {
         let mut item = Item::new(ItemType::Login, "Old", 5);
-        item.fields = vec![Field { id: "f1".into(), name: "PIN".into(), kind: FieldKind::Hidden, value: "1234".into() }];
+        item.fields = vec![Field { id: "f1".into(), name: "PIN".into(), kind: FieldKind::Hidden, value: "1234".into(), requestable: false }];
         let mut d = Draft::from_item(Uuid::new_v4(), &item);
         d.title.text = "New".into();
         d.add_field(FieldKind::Text);

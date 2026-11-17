@@ -12,7 +12,7 @@ mod time;
 
 use std::collections::BTreeMap;
 
-use beebeeb_pass::model::{Field, FieldKind, Item, ItemType};
+use beebeeb_pass::model::{Field, FieldKind, Item};
 
 pub use bitwarden::import_bitwarden_json;
 pub use chrome::import_chrome_csv;
@@ -39,6 +39,8 @@ pub struct Preview {
     pub note: usize,
     pub card: usize,
     pub identity: usize,
+    /// Items per serde type name, including the four above and every newer type.
+    pub type_counts: BTreeMap<String, usize>,
     pub skipped: Vec<Skipped>,
 }
 
@@ -71,12 +73,15 @@ pub(crate) struct Builder {
 
 impl Builder {
     pub fn push(&mut self, item: Item) {
-        match item.item_type {
-            ItemType::Login => self.preview.login += 1,
-            ItemType::Note => self.preview.note += 1,
-            ItemType::Card => self.preview.card += 1,
-            ItemType::Identity => self.preview.identity += 1,
+        let name = item.item_type.name();
+        match name.as_str() {
+            "login" => self.preview.login += 1,
+            "note" => self.preview.note += 1,
+            "card" => self.preview.card += 1,
+            "identity" => self.preview.identity += 1,
+            _ => {}
         }
+        *self.preview.type_counts.entry(name).or_insert(0) += 1;
         self.items.push(item);
     }
 
@@ -99,6 +104,7 @@ pub(crate) fn add_field(item: &mut Item, name: &str, kind: FieldKind, value: &st
         name: name.to_string(),
         kind,
         value: value.to_string(),
+        requestable: false,
     });
 }
 

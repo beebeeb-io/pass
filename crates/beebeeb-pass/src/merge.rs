@@ -101,6 +101,97 @@ pub fn merge_items(
         &mut c,
     );
 
+    out.sections = pick(
+        "sections",
+        base.map(|b| &b.sections),
+        &local.sections,
+        &remote.sections,
+        newer,
+        policy,
+        &mut c,
+    );
+    out.tags = pick(
+        "tags",
+        base.map(|b| &b.tags),
+        &local.tags,
+        &remote.tags,
+        newer,
+        policy,
+        &mut c,
+    );
+    out.favorite = pick(
+        "favorite",
+        base.map(|b| &b.favorite),
+        &local.favorite,
+        &remote.favorite,
+        newer,
+        policy,
+        &mut c,
+    );
+    out.pinned = pick(
+        "pinned",
+        base.map(|b| &b.pinned),
+        &local.pinned,
+        &remote.pinned,
+        newer,
+        policy,
+        &mut c,
+    );
+    out.archived = pick(
+        "archived",
+        base.map(|b| &b.archived),
+        &local.archived,
+        &remote.archived,
+        newer,
+        policy,
+        &mut c,
+    );
+    out.trashed = pick(
+        "trashed",
+        base.map(|b| &b.trashed),
+        &local.trashed,
+        &remote.trashed,
+        newer,
+        policy,
+        &mut c,
+    );
+    out.expires = pick(
+        "expires",
+        base.map(|b| &b.expires),
+        &local.expires,
+        &remote.expires,
+        newer,
+        policy,
+        &mut c,
+    );
+    out.passkeys = pick(
+        "passkeys",
+        base.map(|b| &b.passkeys),
+        &local.passkeys,
+        &remote.passkeys,
+        newer,
+        policy,
+        &mut c,
+    );
+    out.attachments = pick(
+        "attachments",
+        base.map(|b| &b.attachments),
+        &local.attachments,
+        &remote.attachments,
+        newer,
+        policy,
+        &mut c,
+    );
+    out.extra = pick(
+        "extra",
+        base.map(|b| &b.extra),
+        &local.extra,
+        &remote.extra,
+        newer,
+        policy,
+        &mut c,
+    );
+
     // Custom fields by id: remote order first, then fields only the local side has.
     let mut ids: Vec<&str> = remote.fields.iter().map(|f| f.id.as_str()).collect();
     for f in &local.fields {

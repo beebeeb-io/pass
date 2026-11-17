@@ -10,7 +10,8 @@ use beebeeb_core::product_keys::ProductKey;
 use crate::api::{CreateVault, PassTransport, PutItem, Role, UpdateVault, b64, unb64};
 use crate::cache::{CachedItem, PassCache};
 use crate::envelope::{
-    self, VaultKey, decrypt_item, decrypt_vault_meta, encrypt_item, encrypt_vault_meta,
+    self, ItemKey, VaultKey, decrypt_item_keyed, decrypt_vault_meta, encrypt_item_with_key,
+    encrypt_vault_meta,
 };
 use crate::error::{PassError, TransportError};
 use crate::merge::{MergePolicy, merge_items};
@@ -61,6 +62,9 @@ pub struct SyncClient<T: PassTransport, C: PassCache> {
     cache: C,
     policy: MergePolicy,
     keys: HashMap<Uuid, VaultKey>,
+    /// Per-item keys of envelope v2, learned on open and kept across edits. A v1 item has none until
+    /// its next save mints one.
+    item_keys: HashMap<(Uuid, Uuid), ItemKey>,
     /// Revision of the tombstone the server holds per (vault, item): the base to recreate over it.
     tombstones: HashMap<(Uuid, Uuid), u64>,
 }
@@ -72,6 +76,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             cache,
             policy,
             keys: HashMap::new(),
+            item_keys: HashMap::new(),
             tombstones: HashMap::new(),
         }
     }
@@ -80,6 +85,41 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     /// caller replaces or clears it on lock.
     pub fn lock(&mut self) {
         self.keys.clear();
+        self.item_keys.clear();
+    }
+
+    /// The vault key, if unwrapped.
+    pub fn vault_key(&self, vault_id: &Uuid) -> Option<&VaultKey> {
+        self.keys.get(vault_id)
+    }
+
+    /// The item key this client knows for an item (v2 items it opened or saved).
+    pub fn item_key(&self, vault_id: &Uuid, item_id: &Uuid) -> Option<&ItemKey> {
+        self.item_keys.get(&(*vault_id, *item_id))
+    }
+
+    /// Remember an item key learned through [`Self::open_item_keyed`] (the `&self` open paths cannot).
+    pub fn set_item_key(&mut self, vault_id: Uuid, item_id: Uuid, key: ItemKey) {
+        self.item_keys.insert((vault_id, item_id), key);
+    }
+
+    /// Like `open_item`, also returning the item key of a v2 envelope.
+    pub fn open_item_keyed(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        sealed: &[u8],
+    ) -> Result<(Item, Option<ItemKey>), PassError> {
+        decrypt_item_keyed(self.key(vault_id)?, vault_id, item_id, sealed)
+    }
+
+    /// Seal with the item's known key, or a fresh one (not remembered: `&self`).
+    fn seal(&self, vault_id: &Uuid, item_id: &Uuid, item: &Item) -> Result<Vec<u8>, PassError> {
+        let vk = self.key(vault_id)?;
+        match self.item_keys.get(&(*vault_id, *item_id)) {
+            Some(ik) => encrypt_item_with_key(vk, ik, vault_id, item_id, item),
+            None => encrypt_item_with_key(vk, &ItemKey::generate(), vault_id, item_id, item),
+        }
     }
 
     pub fn cache(&self) -> &C {
@@ -184,11 +224,11 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     }
 
     pub fn seal_item(&self, vault_id: &Uuid, item_id: &Uuid, item: &Item) -> Result<Vec<u8>, PassError> {
-        encrypt_item(self.key(vault_id)?, vault_id, item_id, item)
+        self.seal(vault_id, item_id, item)
     }
 
     pub fn open_item(&self, vault_id: &Uuid, item_id: &Uuid, sealed: &[u8]) -> Result<Item, PassError> {
-        decrypt_item(self.key(vault_id)?, vault_id, item_id, sealed)
+        Ok(decrypt_item_keyed(self.key(vault_id)?, vault_id, item_id, sealed)?.0)
     }
 
     /// Stateless fetch of everything since `since`, opened. Touches neither cache nor revision.
@@ -203,7 +243,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         for row in &resp.items {
             let item = match (&row.ciphertext, row.deleted) {
                 (Some(ct), false) => {
-                    Some(decrypt_item(self.key(vault_id)?, vault_id, &row.id, &unb64(ct)?)?)
+                    Some(decrypt_item_keyed(self.key(vault_id)?, vault_id, &row.id, &unb64(ct)?)?.0)
                 }
                 (None, false) => {
                     return Err(PassError::Format("live item without ciphertext".into()));
@@ -223,7 +263,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         item: &Item,
         base_revision: u64,
     ) -> Result<u64, PassError> {
-        let sealed = encrypt_item(self.key(vault_id)?, vault_id, item_id, item)?;
+        let sealed = self.seal(vault_id, item_id, item)?;
         let body = PutItem { ciphertext: b64(&sealed), base_revision };
         Ok(self.transport.put_item(vault_id, item_id, &body).await?)
     }
@@ -249,6 +289,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         };
         // Decrypt everything first so a bad item leaves the cache untouched.
         let mut apply = Vec::new();
+        let mut new_keys = Vec::new();
         for row in &resp.items {
             if row.deleted {
                 apply.push((row.id, None, row.revision));
@@ -257,7 +298,11 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                     .ciphertext
                     .as_deref()
                     .ok_or_else(|| PassError::Format("live item without ciphertext".into()))?;
-                let item = decrypt_item(self.key(vault_id)?, vault_id, &row.id, &unb64(ct)?)?;
+                let (item, ik) =
+                    decrypt_item_keyed(self.key(vault_id)?, vault_id, &row.id, &unb64(ct)?)?;
+                if let Some(ik) = ik {
+                    new_keys.push((row.id, ik));
+                }
                 apply.push((
                     row.id,
                     Some(CachedItem {
@@ -268,9 +313,13 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                 ));
             }
         }
+        for (id, ik) in new_keys {
+            self.item_keys.insert((*vault_id, id), ik);
+        }
         for (id, c, rev) in apply {
             match c {
                 None => {
+                    self.item_keys.remove(&(*vault_id, id));
                     self.cache.remove_item(vault_id, &id)?;
                     self.tombstones.insert((*vault_id, id), rev);
                     report.deleted.push(id);
@@ -314,7 +363,10 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         let mut to_write = item;
         let mut merged = false;
         for _ in 0..MAX_ATTEMPTS {
-            let sealed = encrypt_item(self.key(vault_id)?, vault_id, item_id, &to_write)?;
+            self.item_keys
+                .entry((*vault_id, *item_id))
+                .or_insert_with(ItemKey::generate);
+            let sealed = self.seal(vault_id, item_id, &to_write)?;
             let body = PutItem {
                 ciphertext: b64(&sealed),
                 base_revision: base_rev,
@@ -405,6 +457,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         for _ in 0..MAX_ATTEMPTS {
             match self.transport.delete_item(vault_id, item_id, base_rev).await {
                 Ok(rev) => {
+                    self.item_keys.remove(&(*vault_id, *item_id));
                     self.cache.remove_item(vault_id, item_id)?;
                     self.tombstones.insert((*vault_id, *item_id), rev);
                     return Ok(rev);
