@@ -16,6 +16,7 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, 
   return e
 }
 const lockup = () => h('div', { class: 'lockup' }, h('span', { class: 'dot' }), 'Beebeeb', h('span', { class: 'product' }, 'Pass'))
+const tile = (title: string, big = false) => h('span', { class: 'tile' + (big ? ' lg' : '') }, (title.trim()[0] ?? '?').toUpperCase())
 const show = (...n: Node[]) => app.replaceChildren(h('div', { class: 'screen' }, ...n))
 function toast(msg: string) {
   const t = h('div', { class: 'toast' }, msg)
@@ -129,8 +130,8 @@ async function vaultScreen() {
     if (!shown.length) return list.replaceChildren(h('div', { class: 'empty' }, rows.length ? 'No result' : 'This vault is empty'))
     list.replaceChildren(...groupByLetter(shown).flatMap(([l, rs]) => [
       h('div', { class: 'letter' }, l),
-      ...rs.map((r) => h('button', { class: 'row', onclick: () => itemScreen(r, back) },
-        h('span', { class: 't' }, r.item.title), h('span', { class: 's' }, subtitle(r.item)))),
+      h('div', { class: 'group' }, ...rs.map((r) => h('button', { class: 'row', onclick: () => itemScreen(r, back) },
+        tile(r.item.title), h('span', { class: 'txt' }, h('span', { class: 't' }, r.item.title), h('span', { class: 's' }, subtitle(r.item)))))),
     ]))
   }
   const search = h('input', { type: 'search', placeholder: 'Search' })
@@ -148,20 +149,21 @@ function itemScreen(r: ItemRow, back: () => void) {
   const revealed = new Set<string>()
   const draw = () => {
     const field = (id: string, name: string, value: string, hidden: boolean) =>
-      h('div', { class: 'field' },
-        h('div', {}, h('div', { class: 'k' }, name),
-          h('div', { class: 'v' }, hidden && !revealed.has(id) ? '••••••••••••' : value)),
+      h('div', { class: 'field' }, h('div', { class: 'k' }, name), h('div', { class: 'box' },
+        h('div', { class: 'v' }, hidden && !revealed.has(id) ? '••••••••••••' : value),
         h('div', { class: 'actions' },
           ...(hidden ? [h('button', { onclick: () => { revealed.has(id) ? revealed.delete(id) : revealed.add(id); draw() } },
             revealed.has(id) ? 'Hide' : 'Reveal')] : []),
-          h('button', { onclick: async () => { await navigator.clipboard.writeText(value); await pass.touch(); toast('Copied') } }, 'Copy')))
+          h('button', { onclick: async () => { await navigator.clipboard.writeText(value); await pass.touch(); toast('Copied') } }, 'Copy'))))
     show(
       h('div', { class: 'bar' }, h('button', { class: 'link', onclick: back }, '‹ Back'), lockBtn()),
-      h('h1', {}, it.title),
+      h('div', { class: 'head' }, tile(it.title, true),
+        h('div', {}, h('h1', {}, it.title), h('span', { class: 'tag' }, it.type === 'login' ? 'Login' : it.type === 'note' ? 'Note' : it.type))),
       ...it.fields.map((f) => field(f.id, f.name, f.value, f.kind === 'hidden')),
       ...it.urls.map((u, i) => field(`url${i}`, 'Website', u, false)),
       ...(it.notes ? [field('notes', 'Notes', it.notes, false)] : []),
       h('p', { class: 'sub' }, `Changed ${new Date(it.updated).toLocaleString()}`),
+      h('p', { class: 'note' }, 'Encrypted on this device. Beebeeb can’t read this item.'),
     )
   }
   draw()

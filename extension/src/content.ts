@@ -33,20 +33,24 @@ const CSS = `
 :host{all:initial}
 *{box-sizing:border-box;font:13px/1.4 Inter,ui-sans-serif,system-ui,sans-serif}
 .card{position:fixed;z-index:2147483647;background:oklch(.985 .004 85);color:oklch(.18 .01 70);border:1px solid oklch(.90 .008 82);
- border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.14);min-width:240px;max-width:340px;overflow:hidden}
+ border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.14);min-width:240px;max-width:340px;overflow:hidden}
 @media(prefers-color-scheme:dark){.card{background:oklch(.20 .012 72);color:oklch(.92 .006 85);border-color:oklch(.30 .012 72)}}
 .hd{display:flex;align-items:center;gap:8px;padding:8px 12px;font-weight:600;border-bottom:1px solid oklch(.90 .008 82)}
-.dot{width:14px;height:14px;border-radius:4px;background:oklch(.82 .17 84)}
+.dot{width:16px;height:16px;border-radius:5px;background:oklch(.82 .17 84)}
 .hd .p{opacity:.55;font-weight:500}
-button{all:unset;box-sizing:border-box;display:flex;flex-direction:column;width:100%;padding:8px 12px;cursor:pointer}
-button:hover,button:focus-visible{background:oklch(.968 .006 85)}
+button{all:unset;box-sizing:border-box;display:flex;flex-direction:row;align-items:center;gap:10px;width:100%;padding:8px 12px;cursor:pointer}
+button:hover,button:focus-visible{background:oklch(.94 .008 82)}
 @media(prefers-color-scheme:dark){button:hover,button:focus-visible{background:oklch(.24 .014 74)}}
-.s{opacity:.6;font-size:12px}.muted{padding:8px 12px;opacity:.65}
-.row{display:flex;gap:8px;padding:8px 12px;justify-content:flex-end}
-.row button{width:auto;flex-direction:row;border:1px solid oklch(.90 .008 82);border-radius:8px;padding:6px 12px}
+.tx{display:flex;flex-direction:column;min-width:0}
+.tile{flex:none;width:28px;height:28px;border-radius:8px;background:oklch(.94 .008 82);color:oklch(.38 .01 72);display:grid;place-items:center;font-weight:600;font-size:12px}
+@media(prefers-color-scheme:dark){.tile{background:oklch(.28 .014 74);color:oklch(.78 .008 82)}}
+.s{opacity:.6;font-size:12px}.muted{padding:10px 12px;opacity:.65}
+.row{display:flex;gap:8px;padding:8px 12px 12px;justify-content:flex-end}
+.row button{width:auto;justify-content:center;border:1px solid oklch(.90 .008 82);border-radius:12px;padding:7px 14px}
 .row button.primary{background:oklch(.82 .17 84);border-color:oklch(.82 .17 84);color:oklch(.18 .01 70);font-weight:600}
 .body{padding:10px 12px}
 .foot{border-top:1px solid oklch(.90 .008 82);font-size:12px;opacity:.7}
+@media(prefers-color-scheme:dark){.foot,.hd{border-color:oklch(.30 .012 72)}.row button{border-color:oklch(.30 .012 72)}}
 `
 let host: HTMLElement | undefined
 let root: ShadowRoot | undefined
@@ -130,7 +134,8 @@ async function openMenu(input: HTMLInputElement, role: Role) {
   if (!r.items?.length) { body.append(el('div', 'muted', 'No saved logins for this site.')); addFoot(); return }
   for (const it of r.items) {
     const b = el('button', '', '', () => void fillFrom(it))
-    b.append(el('span', '', it.title)); if (it.sub) b.append(el('span', 's', it.sub))
+    const tx = el('span', 'tx'); tx.append(el('span', '', it.title)); if (it.sub) tx.append(el('span', 's', it.sub))
+    b.append(el('span', 'tile', (it.title.trim()[0] ?? '?').toUpperCase()), tx)
     body.append(b)
   }
   addFoot()
