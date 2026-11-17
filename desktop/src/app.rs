@@ -148,7 +148,12 @@ pub fn now_ms() -> i64 {
 impl State {
     pub fn new() -> Self {
         let api = net::api_base();
-        Self::with(keybag::data_dir(), Net::live(&api), api, hello::availability() == hello::Availability::Available)
+        let mut s = Self::with(keybag::data_dir(), Net::live(&api), api, hello::availability() == hello::Availability::Available);
+        #[cfg(debug_assertions)]
+        if let Ok(name) = std::env::var("BEEBEEB_PASS_DEMO") {
+            crate::demo::apply(&mut s, &name);
+        }
+        s
     }
 
     /// The app over `dir` (keybag and offline copy) and a server behind `net`. `hello_ok` says whether to use
