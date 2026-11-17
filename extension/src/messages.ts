@@ -24,7 +24,7 @@ export interface Reply {
 }
 
 /** Popup → service worker. The worker owns the session; the popup only ever holds what it displays. */
-export const POPUP_OPS = ['state', 'email', 'signIn', 'verifySecondFactor', 'unlock', 'touch', 'lock', 'signOut', 'vaults', 'items'] as const
+export const POPUP_OPS = ['state', 'email', 'signIn', 'verifySecondFactor', 'needsPhrase', 'unlockWithPhrase', 'unlock', 'touch', 'lock', 'signOut', 'vaults', 'items'] as const
 export type PopupOp = (typeof POPUP_OPS)[number]
 export interface PopupMsg { t: 'popup'; op: PopupOp; args: unknown[] }
 export type PopupReply = { ok: true; value: unknown } | { ok: false; error: string }

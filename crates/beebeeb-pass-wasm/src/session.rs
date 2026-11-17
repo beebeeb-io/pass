@@ -109,6 +109,25 @@ impl PassSession {
         self.auth.unlock_with_recovery_phrase(phrase).map_err(pe)
     }
 
+    /// Seals the master key behind the recovery `phrase` under the account `password` (Argon2id through core,
+    /// AES-GCM through core's blob). The result (`salt || nonce || ciphertext`) is safe to keep on the device;
+    /// it is useless without the password. Rejects an invalid phrase.
+    #[wasm_bindgen(js_name = sealMasterKey)]
+    pub fn seal_master_key(phrase: &str, password: &str) -> Result<Vec<u8>, JsError> {
+        let master = beebeeb_core::recovery::recover_from_phrase(phrase).map_err(err)?;
+        let mut salt = [0u8; SALT_LEN];
+        getrandom::getrandom(&mut salt).map_err(err)?;
+        seal_master(&master, password, &salt).map_err(err)
+    }
+
+    /// Unlocks from a blob made by `sealMasterKey`, with the account password. Needs a sign-in.
+    /// A wrong password rejects with `wrong_password`.
+    #[wasm_bindgen(js_name = unlockSealed)]
+    pub fn unlock_sealed(&mut self, sealed: &[u8], password: &str) -> Result<(), JsError> {
+        let master = open_sealed(sealed, password).map_err(err)?;
+        self.auth.unlock(&master).map_err(pe)
+    }
+
     /// Drops `pass_root`, every vault key and the decrypted cache. The sign-in stays.
     pub fn lock(&mut self) {
         self.auth.lock();
@@ -295,4 +314,25 @@ impl PassSession {
     pub fn new_id() -> String {
         Uuid::new_v4().to_string()
     }
+}
+
+const SALT_LEN: usize = 16;
+
+fn seal_master(master: &MasterKey, password: &str, salt: &[u8; SALT_LEN]) -> Result<Vec<u8>, String> {
+    let kek = beebeeb_core::kdf::derive_master_key(password, salt).map_err(|e| e.to_string())?;
+    let blob = beebeeb_core::blob::encrypt_blob(&kek.to_bytes(), &master.to_bytes()[..]).map_err(|e| e.to_string())?;
+    let mut out = salt.to_vec();
+    out.extend_from_slice(&blob);
+    Ok(out)
+}
+
+fn open_sealed(sealed: &[u8], password: &str) -> Result<MasterKey, String> {
+    if sealed.len() <= SALT_LEN {
+        return Err("wrong_password".into());
+    }
+    let (salt, blob) = sealed.split_at(SALT_LEN);
+    let kek = beebeeb_core::kdf::derive_master_key(password, salt).map_err(|e| e.to_string())?;
+    let plain = beebeeb_core::blob::decrypt_blob(&kek.to_bytes(), blob).map_err(|_| "wrong_password".to_string())?;
+    let bytes: [u8; 32] = plain.as_slice().try_into().map_err(|_| "wrong_password".to_string())?;
+    Ok(MasterKey::from_bytes(bytes))
 }

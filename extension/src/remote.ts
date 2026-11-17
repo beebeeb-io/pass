@@ -14,6 +14,8 @@ export function remotePass(): PassApi {
     email: () => call('email'),
     signIn: (e, p) => call('signIn', e, p),
     verifySecondFactor: (c) => call('verifySecondFactor', c),
+    needsPhrase: () => call('needsPhrase'),
+    unlockWithPhrase: (ph, p) => call('unlockWithPhrase', ph, p),
     unlock: (p) => call('unlock', p),
     touch: () => call('touch'),
     lock: () => call('lock'),

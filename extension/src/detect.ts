@@ -55,12 +55,34 @@ export function fillableUrl(url: string): boolean {
   } catch { return false }
 }
 
-/** A saved URL matches when the page host equals it or is a subdomain of it. Exact scheme is not required. */
+/** Multi-label public suffixes a wildcard must never span (the common ones; a bare TLD is always refused). */
+const PUBLIC_SUFFIXES = new Set([
+  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'me.uk', 'ltd.uk', 'plc.uk', 'com.au', 'net.au', 'org.au', 'edu.au', 'gov.au',
+  'co.nz', 'org.nz', 'co.jp', 'ne.jp', 'or.jp', 'ac.jp', 'co.kr', 'or.kr', 'com.br', 'net.br', 'org.br', 'com.cn',
+  'net.cn', 'org.cn', 'com.tr', 'com.mx', 'com.ar', 'com.sg', 'com.hk', 'com.tw', 'co.in', 'net.in', 'org.in', 'co.za',
+  'org.za', 'co.il', 'co.id', 'com.my', 'com.ph', 'com.vn', 'com.ua', 'com.pl', 'com.ru', 'com.es', 'com.pt', 'com.gr',
+  'github.io', 'gitlab.io', 'pages.dev', 'workers.dev', 'netlify.app', 'vercel.app', 'herokuapp.com', 'appspot.com',
+  'blogspot.com', 'azurewebsites.net', 'cloudfront.net', 's3.amazonaws.com', 'web.app', 'firebaseapp.com', 'fly.dev',
+])
+
+/** Whether `host` is a public suffix (or a bare TLD / single label other than localhost): nobody owns it. */
+export function isPublicSuffix(host: string): boolean {
+  return !host.includes('.') ? host !== 'localhost' : PUBLIC_SUFFIXES.has(host)
+}
+
+/**
+ * A saved URL matches a page on the exact same host. Subdomains match only when the item was saved as a wildcard
+ * (`*.example.com` or `https://*.example.com`), and never when the wildcard base is a public suffix.
+ * Exact scheme is not required.
+ */
 export function urlMatches(itemUrl: string, pageUrl: string): boolean {
-  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(itemUrl) ? itemUrl : `https://${itemUrl}`
+  const wild = /^([a-z][a-z0-9+.-]*:\/\/)?\*\./i.exec(itemUrl)
+  const clean = wild ? itemUrl.replace('*.', '') : itemUrl
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(clean) ? clean : `https://${clean}`
   const a = hostOf(withScheme), b = hostOf(pageUrl)
   if (!a || !b || !fillableUrl(pageUrl)) return false
-  return b === a || b.endsWith('.' + a)
+  if (b === a) return true
+  return !!wild && !isPublicSuffix(a) && b.endsWith('.' + a)
 }
 
 /** Hosts on the never-offer list cover their subdomains. */
