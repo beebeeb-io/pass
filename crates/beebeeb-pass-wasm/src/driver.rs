@@ -28,6 +28,92 @@ impl FetchDriver {
     }
 }
 
+impl FetchDriver {
+    /// Bytes request (attachment chunks): `body` goes out as a `Uint8Array`, the answer is read from the
+    /// callback's `bytes` (`ArrayBuffer` from `arrayBuffer()` or `Uint8Array`). The callback sees the
+    /// content type as a fifth argument, `"application/octet-stream"`. Authenticated like `request`.
+    pub async fn request_bytes(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+    ) -> Result<(u16, Vec<u8>), TransportError> {
+        let token = self.token.borrow().as_ref().map(|t| JsValue::from_str(t));
+        self.call_bytes(method, path, body, token).await
+    }
+
+    /// Public call: never sends the session token (Send viewer, device revoke by secret).
+    pub async fn request_public(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
+        self.call_text(method, path, body, None).await
+    }
+
+    async fn call_text(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+        token: Option<JsValue>,
+    ) -> Result<(u16, String), TransportError> {
+        let net = |e: JsValue| TransportError::Network(format!("{e:?}"));
+        let body_js = body.map(JsValue::from).unwrap_or(JsValue::UNDEFINED);
+        let token_js = token.unwrap_or(JsValue::UNDEFINED);
+        let args = js_sys::Array::of4(&method.into(), &path.into(), &body_js, &token_js);
+        let resp = self.call(args).await?;
+        let status = status_of(&resp)?;
+        let text = Reflect::get(&resp, &"body".into()).map_err(net)?.as_string().unwrap_or_default();
+        Ok((status, text))
+    }
+
+    async fn call_bytes(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        token: Option<JsValue>,
+    ) -> Result<(u16, Vec<u8>), TransportError> {
+        let net = |e: JsValue| TransportError::Network(format!("{e:?}"));
+        let body_js = match body {
+            Some(b) => js_sys::Uint8Array::from(b).into(),
+            None => JsValue::UNDEFINED,
+        };
+        let args = js_sys::Array::new();
+        args.push(&method.into());
+        args.push(&path.into());
+        args.push(&body_js);
+        args.push(&token.unwrap_or(JsValue::UNDEFINED));
+        args.push(&"application/octet-stream".into());
+        let resp = self.call(args).await?;
+        let status = status_of(&resp)?;
+        let raw = Reflect::get(&resp, &"bytes".into()).map_err(net)?;
+        let bytes = if raw.is_undefined() || raw.is_null() {
+            Vec::new()
+        } else {
+            js_sys::Uint8Array::new(&raw).to_vec()
+        };
+        Ok((status, bytes))
+    }
+
+    async fn call(&self, args: js_sys::Array) -> Result<JsValue, TransportError> {
+        let net = |e: JsValue| TransportError::Network(format!("{e:?}"));
+        let ret = self.f.apply(&JsValue::NULL, &args).map_err(net)?;
+        let promise: js_sys::Promise = ret.dyn_into().map_err(net)?;
+        JsFuture::from(promise).await.map_err(net)
+    }
+}
+
+fn status_of(resp: &JsValue) -> Result<u16, TransportError> {
+    Reflect::get(resp, &"status".into())
+        .ok()
+        .and_then(|v| v.as_f64())
+        .map(|v| v as u16)
+        .ok_or_else(|| TransportError::Network("driver returned no status".into()))
+}
+
 impl HttpDriver for FetchDriver {
     async fn request(
         &self,
@@ -35,25 +121,8 @@ impl HttpDriver for FetchDriver {
         path: &str,
         body: Option<String>,
     ) -> Result<(u16, String), TransportError> {
-        let net = |e: JsValue| TransportError::Network(format!("{e:?}"));
-        let body_js = body.map(JsValue::from).unwrap_or(JsValue::UNDEFINED);
-        let token_js = match self.token.borrow().as_ref() {
-            Some(t) => JsValue::from_str(t),
-            None => JsValue::UNDEFINED,
-        };
-        let args = js_sys::Array::of4(&method.into(), &path.into(), &body_js, &token_js);
-        let ret = self.f.apply(&JsValue::NULL, &args).map_err(net)?;
-        let promise: js_sys::Promise = ret.dyn_into().map_err(net)?;
-        let resp = JsFuture::from(promise).await.map_err(net)?;
-        let status = Reflect::get(&resp, &"status".into())
-            .map_err(net)?
-            .as_f64()
-            .ok_or_else(|| TransportError::Network("driver returned no status".into()))? as u16;
-        let text = Reflect::get(&resp, &"body".into())
-            .map_err(net)?
-            .as_string()
-            .unwrap_or_default();
-        Ok((status, text))
+        let token = self.token.borrow().as_ref().map(|t| JsValue::from_str(t));
+        self.call_text(method, path, body, token).await
     }
 
     fn set_session_token(&self, token: Option<&str>) {
