@@ -1,16 +1,19 @@
 //! The window: state and what a press does. Screens are drawn in `ui`.
 //!
-//! Welcome and sign-in are Drive's frames (DW-A01, DW-A02) reduced to what exists before sync: the account
-//! email and password are taken and the password seals a local vault (`store`); no server is called. Unlock is
-//! the lock screen. The key derivation (Argon2) runs on a worker thread and reports back through `inbox`, so
-//! the window never freezes on it. An auto-lock timer, the quick-access panel on Ctrl+Shift+\ and the item
-//! editor, generator and importer all live in `State`.
+//! Sign-in goes through the session API (`flow`, `session`): email and password (OPAQUE, through core), the second
+//! factor when the account has one, then the recovery phrase once, which opens the master key. From then on the
+//! keybag (`keybag`) holds that key sealed under Windows Hello and under the password, and the last synced vault
+//! is kept on disk as ciphertext, so a locked or offline PC still opens it. Everything that touches the network
+//! or Argon2 runs on a worker thread and reports back through `inbox`, so the window never freezes. An auto-lock
+//! timer, the quick-access panel on Ctrl+Shift+\ and the item editor, generator and importer live in `State`.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use beebeeb_pass::auth::SignInOutcome;
 use beebeeb_pass::generator::GeneratorOptions;
 use beebeeb_pass::model::{FieldKind, Item, ItemType};
 use beebeeb_pass::totp::Totp;
@@ -18,9 +21,16 @@ use beebeeb_pass_import::Import;
 use rune::{App, AppHandle, AppSpec, KeyEvent, TextEdit, Tx, Waker};
 use uuid::Uuid;
 
+use zeroize::Zeroizing;
+
 use crate::draft::Draft;
+use crate::flow::{self, Fail, How, Opened, Shared};
+use crate::hello;
 use crate::importer::{self, Format};
-use crate::store::{OpenVault, SealedVault, UnlockError, sample_items};
+use crate::keybag::{self, Keybag};
+use crate::net::{self, Net};
+use crate::session::{Session, Snapshot};
+use crate::store::OpenVault;
 
 pub const FAMILIES: (&str, &str) = ("Inter", "JetBrains Mono");
 
@@ -42,6 +52,10 @@ const MAIN_SIZE: (f32, f32) = (960.0, 640.0);
 pub enum Screen {
     Welcome,
     SignIn,
+    /// The account has two-factor sign-in: the code.
+    SecondFactor,
+    /// The recovery phrase, once per PC.
+    Recovery,
     Locked,
     Vault,
 }
@@ -57,17 +71,34 @@ pub enum Pane {
 
 /// What a worker thread hands back.
 pub enum Done {
-    Opened { sealed: Option<SealedVault>, result: Result<OpenVault, UnlockError> },
+    Auth(Result<SignInOutcome, Fail>),
+    Code(Result<(), Fail>),
+    /// A sign-in or unlock finished: the vault opens.
+    Opened(Result<Opened, Fail>),
+    /// A save, delete, import or sync finished: the open vault is replaced.
+    Changed { result: Result<OpenVault, Fail>, note: Option<String>, select: Option<Uuid>, saved: bool },
 }
 
 pub struct State {
     pub screen: Screen,
     pub email: TextEdit,
     pub password: TextEdit,
-    pub sealed: Option<Arc<SealedVault>>,
+    pub code: TextEdit,
+    pub phrase: TextEdit,
     pub open: Option<OpenVault>,
     pub problem: Option<&'static str>,
-    /// A derivation is running on a worker thread.
+    /// A line for the sidebar: offline copy, a failed delete or import.
+    pub note: Option<String>,
+    /// The signed-in session, shared with the worker threads.
+    pub session: Shared,
+    pub dir: PathBuf,
+    pub api: String,
+    /// What is on disk for this account: present once the first sign-in finished.
+    pub keybag: Option<Keybag>,
+    /// The password typed at sign-in, kept only until the recovery step has sealed it into the keybag.
+    pub signin_password: Option<Zeroizing<String>>,
+    pub hello_ok: bool,
+    /// A job is running on a worker thread.
     pub busy: bool,
     pub inbox: Arc<Mutex<Vec<Done>>>,
     pub waker: Option<Waker>,
@@ -116,13 +147,32 @@ pub fn now_ms() -> i64 {
 
 impl State {
     pub fn new() -> Self {
+        let api = net::api_base();
+        Self::with(keybag::data_dir(), Net::live(&api), api)
+    }
+
+    /// The app over `dir` (keybag and offline copy) and a server behind `net`.
+    pub fn with(dir: PathBuf, net: Net, api: String) -> Self {
+        let keybag = Keybag::load(&dir);
+        let mut email = TextEdit::default();
+        if let Some(k) = &keybag {
+            email.text = k.email.clone();
+        }
         State {
-            screen: Screen::Welcome,
-            email: TextEdit::default(),
+            screen: if keybag.is_some() { Screen::Locked } else { Screen::Welcome },
+            email,
             password: TextEdit::default().secure(),
-            sealed: None,
+            code: TextEdit::default(),
+            phrase: TextEdit::default(),
             open: None,
             problem: None,
+            note: None,
+            session: Arc::new(Mutex::new(Session::new(net))),
+            dir,
+            api,
+            keybag,
+            signin_password: None,
+            hello_ok: hello::availability() == hello::Availability::Available,
             busy: false,
             inbox: Arc::new(Mutex::new(Vec::new())),
             waker: None,
@@ -159,13 +209,13 @@ impl State {
         self.screen = Screen::SignIn;
     }
 
-    // -- unlock, off the UI thread ------------------------------------------------------------------------
+    // -- sign-in and unlock, off the UI thread --------------------------------------------------------------
 
-    fn spawn_derive(&mut self, work: impl FnOnce() -> Done + Send + 'static) {
+    fn spawn(&mut self, work: impl FnOnce() -> Done + Send + 'static) {
         self.busy = true;
         let inbox = self.inbox.clone();
         let waker = self.waker.clone();
-        let started = rune::task::spawn("pass-derive", move || {
+        let started = rune::task::spawn("pass-job", move || {
             let done = work();
             inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(done);
             if let Some(w) = waker {
@@ -174,50 +224,88 @@ impl State {
         });
         if started.is_err() {
             self.busy = false;
-            self.problem = Some("Beebeeb couldn't start the unlock. Try again.");
+            self.problem = Some("Beebeeb couldn't start that. Try again.");
         }
     }
 
-    /// Sign-in: the password seals the scaffold's local vault, then the vault opens with it.
+    /// Sign-in: email and password go to the server (OPAQUE, through core); the password never leaves this call
+    /// except to be sealed into the keybag once the recovery step finishes.
     pub fn sign_in(&mut self) {
         if self.busy {
             return;
         }
-        if self.email.text.trim().is_empty() || self.password.text.is_empty() {
+        let email = self.email.text.trim().to_string();
+        if email.is_empty() || self.password.text.is_empty() {
             self.problem = Some("Enter your email and password.");
             return;
         }
-        let mut pw = self.password.text.clone();
+        let pw = Zeroizing::new(self.password.text.clone());
         self.password.clear();
         self.problem = None;
-        let now = now_ms();
-        self.spawn_derive(move || {
-            let out = match SealedVault::create(&pw, "Personal", sample_items(now)) {
-                Ok(sealed) => {
-                    let result = sealed.unlock(&pw);
-                    Done::Opened { sealed: Some(sealed), result }
-                }
-                Err(_) => Done::Opened { sealed: None, result: Err(UnlockError::Failed) },
-            };
-            zeroize::Zeroize::zeroize(&mut pw);
-            out
-        });
+        self.signin_password = Some(pw.clone());
+        let session = self.session.clone();
+        self.spawn(move || Done::Auth(flow::sign_in(&session, &email, &pw)));
     }
 
-    /// Unlock: the typed password is tried against the sealed vault and wiped at once.
-    pub fn submit_unlock(&mut self) {
-        let Some(sealed) = self.sealed.clone() else { return };
+    pub fn submit_code(&mut self) {
         if self.busy {
             return;
         }
-        let mut pw = self.password.text.clone();
+        let code = self.code.text.trim().to_string();
+        if code.is_empty() {
+            self.problem = Some("Enter the code.");
+            return;
+        }
+        self.code.clear();
+        self.problem = None;
+        let session = self.session.clone();
+        self.spawn(move || Done::Code(flow::second_factor(&session, &code)));
+    }
+
+    /// The recovery phrase opens the master key; the vault loads; the keybag is written.
+    pub fn submit_recovery(&mut self) {
+        if self.busy {
+            return;
+        }
+        let Some(password) = self.signin_password.clone() else {
+            self.problem = Some("Sign in again to continue.");
+            self.screen = Screen::SignIn;
+            return;
+        };
+        let phrase = Zeroizing::new(self.phrase.text.clone());
+        if phrase.trim().is_empty() {
+            self.problem = Some("Enter your recovery phrase.");
+            return;
+        }
+        self.phrase.clear();
+        self.problem = None;
+        let (session, dir, api, email, hello) =
+            (self.session.clone(), self.dir.clone(), self.api.clone(), self.email.text.clone(), self.hello_ok);
+        self.spawn(move || Done::Opened(flow::recover(&session, &dir, &api, &email, &password, &phrase, hello)));
+    }
+
+    /// Unlock: the typed password opens the keybag and is wiped at once.
+    pub fn submit_unlock(&mut self) {
+        let Some(bag) = self.keybag.clone() else { return };
+        if self.busy {
+            return;
+        }
+        let pw = Zeroizing::new(self.password.text.clone());
         self.password.clear();
         self.problem = None;
-        self.spawn_derive(move || {
-            let result = sealed.unlock(&pw);
-            zeroize::Zeroize::zeroize(&mut pw);
-            Done::Opened { sealed: None, result }
-        });
+        let (session, dir) = (self.session.clone(), self.dir.clone());
+        self.spawn(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Password(pw))));
+    }
+
+    /// Unlock with Windows Hello: the prompt runs on the worker, the key is bound to the credential.
+    pub fn unlock_hello(&mut self) {
+        let Some(bag) = self.keybag.clone() else { return };
+        if self.busy {
+            return;
+        }
+        self.problem = None;
+        let (session, dir) = (self.session.clone(), self.dir.clone());
+        self.spawn(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Hello)));
     }
 
     /// Take what workers finished. True when state changed.
@@ -226,34 +314,82 @@ impl State {
         let changed = !done.is_empty();
         for d in done {
             self.busy = false;
-            let Done::Opened { sealed, result } = d;
-            if let Some(s) = sealed {
-                self.sealed = Some(Arc::new(s));
-            }
-            match result {
-                Ok(open) => {
-                    self.open = Some(open);
-                    self.selected = None;
-                    self.filter = None;
-                    self.pane = Pane::Detail;
+            match d {
+                Done::Auth(Ok(SignInOutcome::SignedIn)) | Done::Code(Ok(())) => {
                     self.problem = None;
-                    self.screen = Screen::Vault;
-                    self.touch();
-                    if std::mem::take(&mut self.quick_pending) {
-                        self.quick = true;
-                        self.quick_query.clear();
-                    }
+                    self.screen = Screen::Recovery;
                 }
-                Err(UnlockError::WrongPassword) => self.problem = Some("That password isn't right."),
-                Err(UnlockError::Failed) => {
-                    self.problem = Some("Beebeeb couldn't open the vault. Nothing was unlocked.");
+                Done::Auth(Ok(SignInOutcome::SecondFactor)) => {
+                    self.problem = None;
+                    self.screen = Screen::SecondFactor;
                 }
+                Done::Auth(Err(f)) => {
+                    self.signin_password = None;
+                    self.problem = Some(f.words());
+                }
+                Done::Code(Err(f)) => self.problem = Some(f.words()),
+                Done::Opened(Ok(o)) => self.opened(o),
+                Done::Opened(Err(f)) => self.problem = Some(f.words()),
+                Done::Changed { result, note, select, saved } => self.changed(result, note, select, saved),
             }
         }
         changed
     }
 
-    /// Lock now: the plaintext goes, the sealed vault stays.
+    fn opened(&mut self, o: Opened) {
+        if o.keybag.is_some() {
+            self.keybag = o.keybag;
+        }
+        self.signin_password = None;
+        self.phrase.clear();
+        self.code.clear();
+        self.open = Some(o.vault);
+        self.note = o.note.map(str::to_string);
+        self.selected = None;
+        self.filter = None;
+        self.pane = Pane::Detail;
+        self.problem = None;
+        self.screen = Screen::Vault;
+        self.touch();
+        if std::mem::take(&mut self.quick_pending) {
+            self.quick = true;
+            self.quick_query.clear();
+        }
+    }
+
+    /// A write or sync came back. Dropped when the vault locked meanwhile: nothing to show it in.
+    fn changed(&mut self, result: Result<OpenVault, Fail>, note: Option<String>, select: Option<Uuid>, saved: bool) {
+        if self.open.is_none() {
+            return;
+        }
+        match result {
+            Ok(vault) => {
+                self.selected = select.and_then(|id| vault.items.iter().position(|(i, _)| *i == id));
+                self.open = Some(vault);
+                self.note = note;
+                self.problem = None;
+                self.confirm_delete = false;
+                self.revealed.clear();
+                if saved || self.pane == Pane::Import {
+                    self.draft = Draft::blank();
+                    if saved {
+                        self.pane = Pane::Detail;
+                    }
+                }
+            }
+            Err(f) => {
+                // An edit stays open with the reason; anything else is a line in the sidebar.
+                if self.pane == Pane::Edit {
+                    self.problem = Some(f.words());
+                } else {
+                    self.note = Some(f.words().to_string());
+                }
+                self.confirm_delete = false;
+            }
+        }
+    }
+
+    /// Lock now: the plaintext goes from the window and, on a worker, from the session; the keybag stays.
     pub fn lock(&mut self) {
         self.open = None;
         self.selected = None;
@@ -268,8 +404,59 @@ impl State {
         self.revealed.clear();
         self.password.clear();
         self.problem = None;
+        self.note = None;
         self.clear_clip = true;
         self.screen = Screen::Locked;
+        let session = self.session.clone();
+        let _ = rune::task::spawn("pass-lock", move || flow::lock_session(&session));
+    }
+
+    /// Forget this account on this PC: the keybag and the offline copy go, the session ends.
+    pub fn sign_out(&mut self) {
+        Keybag::erase(&self.dir);
+        Snapshot::erase(&self.dir);
+        self.keybag = None;
+        self.signin_password = None;
+        self.open = None;
+        self.selected = None;
+        self.quick = false;
+        self.password.clear();
+        self.phrase.clear();
+        self.code.clear();
+        self.problem = None;
+        self.note = None;
+        self.clear_clip = true;
+        self.screen = Screen::Welcome;
+        let session = self.session.clone();
+        let _ = rune::task::spawn("pass-sign-out", move || flow::sign_out_session(&session));
+    }
+
+    /// Retry the server from an offline copy.
+    pub fn resync(&mut self) {
+        if self.busy {
+            return;
+        }
+        self.touch();
+        let (session, dir) = (self.session.clone(), self.dir.clone());
+        let select = self.selected_id();
+        self.spawn(move || {
+            Done::Changed { result: flow::resync(&session, &dir), note: None, select, saved: false }
+        });
+    }
+
+    fn selected_id(&self) -> Option<Uuid> {
+        self.open.as_ref()?.items.get(self.selected?).map(|(id, _)| *id)
+    }
+
+    /// Writes need the server: an offline copy is read-only.
+    fn writable(&mut self) -> Option<Uuid> {
+        let open = self.open.as_ref()?;
+        if !open.online {
+            self.problem = Some(Fail::NotSaved.words());
+            self.note = Some(Fail::NotSaved.words().to_string());
+            return None;
+        }
+        Some(open.vault_id)
     }
 
     // -- auto-lock and the frame clock --------------------------------------------------------------------
@@ -393,6 +580,9 @@ impl State {
 
     pub fn save_item(&mut self) {
         self.touch();
+        if self.busy {
+            return;
+        }
         let item = match self.draft.to_item(now_ms()) {
             Ok(i) => i,
             Err(words) => {
@@ -400,32 +590,37 @@ impl State {
                 return;
             }
         };
-        let (Some(open), Some(sealed)) = (&mut self.open, &mut self.sealed) else { return };
+        let Some(vault) = self.writable() else { return };
         let id = self.draft.id.unwrap_or_else(Uuid::new_v4);
-        if open.put(Arc::make_mut(sealed), id, item).is_err() {
-            self.problem = Some("Beebeeb couldn't seal that item. Nothing was saved.");
-            return;
-        }
-        self.selected = open.items.iter().position(|(i, _)| *i == id);
-        self.draft = Draft::blank();
         self.problem = None;
-        self.revealed.clear();
-        self.pane = Pane::Detail;
+        let (session, dir) = (self.session.clone(), self.dir.clone());
+        self.spawn(move || Done::Changed {
+            result: flow::save(&session, &dir, vault, id, item),
+            note: None,
+            select: Some(id),
+            saved: true,
+        });
     }
 
     /// Delete asks twice: the first press arms it, the second removes the item.
     pub fn delete_item(&mut self) {
         self.touch();
+        if self.busy {
+            return;
+        }
         if !self.confirm_delete {
             self.confirm_delete = true;
             return;
         }
-        let (Some(open), Some(sealed)) = (&mut self.open, &mut self.sealed) else { return };
-        if let Some(id) = self.selected.and_then(|i| open.items.get(i)).map(|(id, _)| *id) {
-            open.delete(Arc::make_mut(sealed), id);
-        }
-        self.confirm_delete = false;
-        self.selected = None;
+        let Some(id) = self.selected_id() else { return };
+        let Some(vault) = self.writable() else { return };
+        let (session, dir) = (self.session.clone(), self.dir.clone());
+        self.spawn(move || Done::Changed {
+            result: flow::delete(&session, &dir, vault, id),
+            note: None,
+            select: None,
+            saved: false,
+        });
     }
 
     // -- generator -----------------------------------------------------------------------------------------
@@ -473,22 +668,23 @@ impl State {
 
     pub fn confirm_import(&mut self) {
         self.touch();
-        let Some(import) = self.import_preview.take() else { return };
-        let (Some(open), Some(sealed)) = (&mut self.open, &mut self.sealed) else { return };
-        let sealed = Arc::make_mut(sealed);
-        let total = import.items.len();
-        let mut added = 0;
-        for item in import.items {
-            if open.put(sealed, Uuid::new_v4(), item).is_ok() {
-                added += 1;
-            }
+        if self.busy {
+            return;
         }
-        self.import_note = Some(if added == total {
-            format!("Imported {added} items.")
-        } else {
-            format!("Imported {added} of {total} items; {} couldn't be sealed.", total - added)
+        let Some(vault) = self.writable() else { return };
+        let Some(import) = self.import_preview.take() else { return };
+        let total = import.items.len();
+        let (session, dir) = (self.session.clone(), self.dir.clone());
+        self.import_note = Some(format!("Importing {total} items…"));
+        self.spawn(move || {
+            let (added, result) = flow::import(&session, &dir, vault, import.items);
+            let note = if added == total {
+                format!("Imported {added} items.")
+            } else {
+                format!("Imported {added} of {total} items; the rest couldn't be saved.")
+            };
+            Done::Changed { result, note: Some(note), select: None, saved: false }
         });
-        self.selected = None;
     }
 
     // -- quick access --------------------------------------------------------------------------------------
@@ -597,11 +793,15 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::fake::Server;
+    use beebeeb_core::recovery::generate_recovery_phrase;
+    use beebeeb_pass::model::Field;
     use rune::{Env, Runtime};
+    use std::sync::atomic::Ordering;
 
     /// Wait for the worker thread, as the frame loop would.
     fn settle(s: &mut State) {
-        for _ in 0..600 {
+        for _ in 0..1200 {
             if !s.busy {
                 return;
             }
@@ -611,52 +811,189 @@ mod tests {
         panic!("the worker never finished");
     }
 
-    fn signed_in() -> State {
-        let mut s = State::new();
+    fn temp_dir() -> PathBuf {
+        std::env::temp_dir().join(format!("bbpass-app-{}", Uuid::new_v4()))
+    }
+
+    fn app(server: &Server, dir: &std::path::Path) -> State {
+        State::with(dir.to_path_buf(), Net::new(server.clone()), "http://test/api".into())
+    }
+
+    fn field(name: &str, kind: FieldKind, value: &str) -> Field {
+        Field { id: Uuid::new_v4().to_string(), name: name.into(), kind, value: value.into() }
+    }
+
+    /// Five items, as the old sample vault had, saved through the server.
+    fn seed(s: &mut State) {
+        let mut github = Item::new(ItemType::Login, "GitHub", 1);
+        github.fields = vec![field("Username", FieldKind::Text, "guus@beebeeb.io"), field("Password", FieldKind::Hidden, "correct-horse")];
+        github.totp = Some("otpauth://totp/GitHub".into());
+        let mut hetzner = Item::new(ItemType::Login, "Hetzner Cloud", 1);
+        hetzner.fields = vec![field("Username", FieldKind::Text, "ops"), field("Password", FieldKind::Hidden, "tr0ub4dor&3-xkcd-936")];
+        let mut note = Item::new(ItemType::Note, "Server room door code", 1);
+        note.notes = "Rack 4".into();
+        let mut card = Item::new(ItemType::Card, "Company card", 1);
+        card.fields = vec![field("Number", FieldKind::Hidden, "4111 1111 1111 1111")];
+        let ident = Item::new(ItemType::Identity, "Guus", 1);
+        let vault = s.open.as_ref().unwrap().vault_id;
+        for item in [github, hetzner, note, card, ident] {
+            s.open = Some(flow::save(&s.session, &s.dir, vault, Uuid::new_v4(), item).unwrap());
+        }
+    }
+
+    /// First sign-in on a PC: the OPAQUE step is skipped (a session token is adopted), the recovery step is real.
+    fn sign_in_with(server: &Server, dir: &std::path::Path, phrase: &str) -> State {
+        let mut s = app(server, dir);
+        s.session.lock().unwrap().adopt_session("tok-1");
         s.email.text = "guus@beebeeb.io".into();
-        s.password.text = "hunter2".into();
-        s.sign_in();
-        assert!(s.busy, "sign-in starts a worker and returns at once");
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::Recovery;
+        s.phrase.text = phrase.into();
+        s.submit_recovery();
+        assert!(s.busy, "the recovery step runs on a worker and returns at once");
         settle(&mut s);
         s
     }
 
-    #[test]
-    fn sign_in_opens_the_vault_and_wipes_the_password() {
-        let s = signed_in();
-        assert_eq!(s.screen, Screen::Vault);
+    fn signed_in() -> (State, Server, PathBuf, String) {
+        let server = Server::default();
+        let dir = temp_dir();
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        let mut s = sign_in_with(&server, &dir, &phrase);
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        seed(&mut s);
+        (s, server, dir, phrase)
+    }
+
+    fn unlock_with(s: &mut State, pw: &str) {
+        s.password.text = pw.into();
+        s.submit_unlock();
         assert!(s.password.text.is_empty());
-        assert_eq!(s.visible().len(), 5);
+        settle(s);
     }
 
     #[test]
-    fn lock_drops_plaintext_and_a_wrong_password_stays_locked() {
-        let mut s = signed_in();
+    fn first_sign_in_creates_personal_writes_the_keybag_and_keeps_secrets_off_disk_and_server() {
+        let (s, server, dir, _) = signed_in();
+        assert_eq!(s.open.as_ref().unwrap().name, "Personal");
+        assert_eq!(s.visible().len(), 5);
+        assert!(s.password.text.is_empty() && s.signin_password.is_none() && s.phrase.text.is_empty());
+        assert!(s.keybag.is_some());
+        let mut on_disk = String::new();
+        for f in ["account.json", "cache.json"] {
+            on_disk += &std::fs::read_to_string(dir.join(f)).unwrap();
+        }
+        for secret in ["GitHub", "Hetzner", "tr0ub4dor", "4111", "Personal", "tok-1", "hunter2"] {
+            assert!(!on_disk.contains(secret), "{secret} reached the disk");
+            assert!(!server.stored_text().contains(secret), "{secret} reached the server");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_recovery_phrase_of_another_account_opens_nothing_and_writes_nothing() {
+        let (_s, server, dir, _) = signed_in();
+        let other = temp_dir();
+        let (wrong, _) = generate_recovery_phrase().unwrap();
+        let s2 = sign_in_with(&server, &other, &wrong);
+        assert_eq!(s2.screen, Screen::Recovery);
+        assert_eq!(s2.problem, Some(Fail::WrongKey.words()));
+        assert!(Keybag::load(&other).is_none() && Snapshot::load(&other).is_none());
+        let mut s3 = sign_in_with(&server, &other, "not twelve real words");
+        settle(&mut s3);
+        assert_eq!(s3.problem, Some(Fail::BadPhrase.words()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lock_drops_plaintext_and_the_session_keys_and_a_wrong_password_stays_locked() {
+        let (mut s, _server, dir, _) = signed_in();
         s.pick(0);
         s.lock();
         assert!(s.open.is_none() && s.selected.is_none() && s.clear_clip);
-        s.password.text = "nope".into();
-        s.submit_unlock();
-        assert!(s.password.text.is_empty());
-        settle(&mut s);
+        for _ in 0..100 {
+            if !s.session.lock().unwrap().is_unlocked() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!s.session.lock().unwrap().is_unlocked(), "the session still holds the keys");
+        unlock_with(&mut s, "nope");
         assert_eq!(s.screen, Screen::Locked);
-        assert!(s.problem.is_some());
-        s.password.text = "hunter2".into();
-        s.submit_unlock();
-        settle(&mut s);
+        assert_eq!(s.problem, Some(Fail::WrongPassword.words()));
+        unlock_with(&mut s, "hunter2");
         assert_eq!(s.screen, Screen::Vault);
+        assert_eq!(s.visible().len(), 5);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_restarted_app_opens_from_the_server_and_then_from_the_offline_copy() {
+        let (s, server, dir, _) = signed_in();
+        drop(s);
+        // New process: only the data folder survives.
+        let mut s = app(&server, &dir);
+        assert_eq!(s.screen, Screen::Locked);
+        assert_eq!(s.email.text, "guus@beebeeb.io");
+        unlock_with(&mut s, "hunter2");
+        assert!(s.open.as_ref().unwrap().online && s.visible().len() == 5);
+
+        // The network goes away: the same unlock opens the last copy, read-only.
+        let mut s = app(&server, &dir);
+        server.offline.store(true, Ordering::SeqCst);
+        unlock_with(&mut s, "hunter2");
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        assert!(!s.open.as_ref().unwrap().online && s.note.is_some());
+        assert_eq!(s.visible().len(), 5);
+        let calls = server.calls();
+        s.new_item();
+        s.draft.title.text = "Offline edit".into();
+        s.save_item();
+        assert_eq!(s.problem, Some(Fail::NotSaved.words()));
+        assert!(!s.busy && server.calls() == calls, "an offline edit must not pretend to save");
+
+        // Back online: "Sync now" brings the vault up to date.
+        server.offline.store(false, Ordering::SeqCst);
+        s.resync();
+        settle(&mut s);
+        assert!(s.open.as_ref().unwrap().online);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_ended_session_still_opens_the_offline_copy() {
+        let (s, server, dir, _) = signed_in();
+        drop(s);
+        server.session_gone.store(true, Ordering::SeqCst);
+        let mut s = app(&server, &dir);
+        unlock_with(&mut s, "hunter2");
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        assert!(!s.open.as_ref().unwrap().online);
+        assert!(s.note.as_deref().unwrap().contains("session ended"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sign_out_forgets_the_account_on_this_pc() {
+        let (mut s, _server, dir, _) = signed_in();
+        s.sign_out();
+        assert_eq!(s.screen, Screen::Welcome);
+        assert!(s.keybag.is_none() && s.open.is_none());
+        assert!(Keybag::load(&dir).is_none() && Snapshot::load(&dir).is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn filter_narrows_the_list() {
-        let mut s = signed_in();
+        let (mut s, _server, dir, _) = signed_in();
         s.set_filter(Some(ItemType::Login));
         assert_eq!(s.visible().len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn create_edit_delete_round_trip_through_a_relock() {
-        let mut s = signed_in();
+    fn create_edit_delete_round_trip_through_the_server_and_a_relock() {
+        let (mut s, server, dir, _) = signed_in();
         s.new_item();
         s.draft.title.text = "Router".into();
         s.draft.fields[1].value.text = "s3cret".into();
@@ -665,39 +1002,45 @@ mod tests {
         s.draft.fields[2].value.text = "0000".into();
         s.draft.totp.text = "JBSWY3DPEHPK3PXP".into();
         s.save_item();
+        assert!(s.busy);
+        settle(&mut s);
         assert_eq!(s.pane, Pane::Detail);
         assert_eq!(s.shown_item().unwrap().title, "Router");
+        assert!(!server.stored_text().contains("Router") && !server.stored_text().contains("s3cret"));
         s.edit_item();
         s.draft.title.text = "Router (office)".into();
         s.save_item();
-        s.lock();
-        s.password.text = "hunter2".into();
-        s.submit_unlock();
         settle(&mut s);
+        s.lock();
+        unlock_with(&mut s, "hunter2");
         let titles: Vec<_> = s.open.as_ref().unwrap().items.iter().map(|(_, i)| i.title.clone()).collect();
         assert!(titles.contains(&"Router (office)".to_string()) && !titles.contains(&"Router".to_string()));
         s.selected = titles.iter().position(|t| t.starts_with("Router"));
         s.delete_item();
         assert_eq!(s.open.as_ref().unwrap().items.len(), 6, "the first press only arms the delete");
         s.delete_item();
+        settle(&mut s);
         assert_eq!(s.open.as_ref().unwrap().items.len(), 5);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn totp_shows_a_code_and_a_countdown() {
-        let mut s = signed_in();
+        let (mut s, _server, dir, _) = signed_in();
         s.new_item();
         s.draft.title.text = "Z".into();
         // RFC 6238 test secret: at t=59 the 6-digit SHA-1 code is 287082.
         s.draft.totp.text = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into();
         s.save_item();
+        settle(&mut s);
         s.unix = 59;
         assert_eq!(s.totp_now(), Some(("287082".to_string(), 1)));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn idle_vault_locks_itself_and_activity_defers_it() {
-        let mut s = signed_in();
+        let (mut s, _server, dir, _) = signed_in();
         s.auto_lock = 0; // 60 s
         s.tick(10.0, 1);
         s.pick(0); // activity at now = 10
@@ -708,27 +1051,29 @@ mod tests {
         assert!(s.open.is_none() && s.screen == Screen::Locked);
         s.auto_lock = 3; // never
         assert_eq!(s.auto_lock_secs(), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn typing_counts_as_activity() {
-        let mut s = signed_in();
+        let (mut s, _server, dir, _) = signed_in();
         s.auto_lock = 0;
         s.new_item();
         s.tick(50.0, 1);
         s.draft.title.text.push('a');
         s.tick(100.0, 2); // 50 s since the last change: still open
         assert!(s.open.is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn generator_and_import_flow() {
-        let mut s = signed_in();
+        let (mut s, _server, dir, _) = signed_in();
         s.open_generator();
         assert_eq!(s.gen_out.len(), s.gen_opts.length);
-        let dir = std::env::temp_dir().join(format!("bbpass-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("bw.json");
+        let files = temp_dir();
+        std::fs::create_dir_all(&files).unwrap();
+        let file = files.join("bw.json");
         std::fs::write(&file, r#"{"encrypted":false,"items":[{"type":2,"name":"Imported note","notes":"x"},{"type":9,"name":"Odd"}]}"#).unwrap();
         s.open_import();
         s.import_path.text = file.to_string_lossy().into_owned();
@@ -737,32 +1082,35 @@ mod tests {
         assert_eq!((p.note, p.skipped.len()), (1, 1));
         assert!(!p.skipped[0].reason.is_empty());
         s.confirm_import();
+        settle(&mut s);
         assert_eq!(s.open.as_ref().unwrap().items.len(), 6);
-        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(files).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn quick_search_and_pending_open_after_unlock() {
-        let mut s = signed_in();
+        let (mut s, _server, dir, _) = signed_in();
         s.quick_query.text = "hetz".into();
         assert_eq!(s.quick_matches().len(), 1);
         let i = s.quick_matches()[0];
         assert_eq!(s.copy_value(i, true).as_deref(), Some("tr0ub4dor&3-xkcd-936"));
         s.lock();
         s.quick_pending = true;
-        s.password.text = "hunter2".into();
-        s.submit_unlock();
-        settle(&mut s);
+        unlock_with(&mut s, "hunter2");
         assert!(s.quick && !s.quick_pending);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn every_screen_lays_out() {
-        // One Argon2 run; every screen is then laid out from the same runtime.
-        let mut rt = Runtime::new(signed_in(), crate::ui::view, MAIN_SIZE, Env { system_dark: false, scale: 1.0 });
+        let (s, _server, dir, _) = signed_in();
+        let mut rt = Runtime::new(s, crate::ui::view, MAIN_SIZE, Env { system_dark: false, scale: 1.0 });
         for (screen, pane, quick) in [
             (Screen::Welcome, Pane::Detail, false),
             (Screen::SignIn, Pane::Detail, false),
+            (Screen::SecondFactor, Pane::Detail, false),
+            (Screen::Recovery, Pane::Detail, false),
             (Screen::Vault, Pane::Detail, false),
             (Screen::Vault, Pane::Edit, false),
             (Screen::Vault, Pane::Generator, false),
@@ -789,5 +1137,9 @@ mod tests {
             }
             rt.frame(0.0);
         }
+        rt.state.open = None;
+        rt.state.screen = Screen::Locked;
+        rt.frame(0.0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

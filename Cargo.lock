@@ -582,7 +582,10 @@ dependencies = [
  "beebeeb-pass",
  "beebeeb-pass-import",
  "rune",
+ "serde",
+ "serde_json",
  "uuid",
+ "windows",
  "zeroize",
 ]
 

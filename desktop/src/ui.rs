@@ -1,11 +1,10 @@
-//! The screens: Drive's frames reduced to what exists before sync, plus the vault's editor, generator, importer
-//! and quick-access panel.
+//! The screens: Drive's sign-in frames (email and password, second factor, recovery phrase, lock screen) and the
+//! vault's list, editor, generator, importer and quick-access panel.
 
 use rune::{Cx, El, TextEdit, TextStyle, col, el, row, spacer, text, text_input};
 
 use crate::app::{AUTO_LOCK, Pane, Screen, State, copy_secret};
 use crate::draft::Draft;
-use crate::hello;
 use crate::importer::FORMATS;
 use crate::store::type_name;
 use crate::tokens::{Theme, theme, type_};
@@ -17,6 +16,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let body = match s.screen {
         Screen::Welcome => welcome(&t),
         Screen::SignIn => sign_in(s, &t),
+        Screen::SecondFactor => second_factor(s, &t),
+        Screen::Recovery => recovery(s, &t),
         Screen::Locked => locked(s, &t),
         Screen::Vault if s.quick => quick(s, &t),
         Screen::Vault => vault(s, &t),
@@ -144,7 +145,54 @@ fn sign_in(s: &State, t: &Theme) -> El {
                     .on_submit(|s: &mut State, _| s.sign_in()),
             )
             .child(problem(s, t))
-            .child(primary("signin-submit", if s.busy { "Setting up…" } else { "Sign in" }, t).on_press(|s: &mut State| s.sign_in())),
+            .child(primary("signin-submit", if s.busy { "Signing in…" } else { "Sign in" }, t).on_press(|s: &mut State| s.sign_in())),
+    )
+}
+
+/// The second step when the account has two-factor sign-in on.
+fn second_factor(s: &State, t: &Theme) -> El {
+    auth_card(
+        t,
+        col()
+            .gap(12.0)
+            .child(label("title", "Second step", type_::TITLE, t.text))
+            .child(label("lede", "Enter the code from your authenticator app, or a backup code.", type_::BODY, t.text_secondary))
+            .child(
+                input("code-input", "Code", "123456", &s.code, t)
+                    .on_edit(|s: &mut State| &mut s.code)
+                    .on_submit(|s: &mut State, _| s.submit_code()),
+            )
+            .child(problem(s, t))
+            .child(primary("code-submit", if s.busy { "Checking…" } else { "Continue" }, t).on_press(|s: &mut State| s.submit_code())),
+    )
+}
+
+/// The master key never leaves your devices: the recovery phrase opens it once, on this PC.
+fn recovery(s: &State, t: &Theme) -> El {
+    let hello_line = if s.hello_ok {
+        "Windows Hello will protect the key on this PC; your password stays as the fallback."
+    } else {
+        "Your password will protect the key on this PC."
+    };
+    auth_card(
+        t,
+        col()
+            .gap(12.0)
+            .child(label("title", "Your recovery phrase", type_::TITLE, t.text))
+            .child(label(
+                "lede",
+                "Beebeeb can't read your vault, so it can't unlock it for you either. Enter your 12-word recovery phrase once.",
+                type_::BODY,
+                t.text_secondary,
+            ))
+            .child(
+                input("recovery-input", "Recovery phrase", "twelve words separated by spaces", &s.phrase, t)
+                    .on_edit(|s: &mut State| &mut s.phrase)
+                    .on_submit(|s: &mut State, _| s.submit_recovery()),
+            )
+            .child(label("recovery-hello", hello_line, type_::BODY, t.text_secondary))
+            .child(problem(s, t))
+            .child(primary("recovery-submit", if s.busy { "Unlocking…" } else { "Unlock" }, t).on_press(|s: &mut State| s.submit_recovery())),
     )
 }
 
@@ -160,9 +208,10 @@ fn locked(s: &State, t: &Theme) -> El {
         )
         .child(problem(s, t))
         .child(primary("unlock-submit", if s.busy { "Unlocking…" } else { "Unlock" }, t).on_press(|s: &mut State| s.submit_unlock()));
-    if hello::availability() == hello::Availability::Available {
-        c = c.child(outline("unlock-hello", "Use Windows Hello", t));
+    if s.hello_ok && s.keybag.as_ref().is_some_and(|k| k.has_hello()) {
+        c = c.child(outline("unlock-hello", "Use Windows Hello", t).on_press(|s: &mut State| s.unlock_hello()));
     }
+    c = c.child(outline("unlock-sign-out", "Sign out", t).on_press(|s: &mut State| s.sign_out()));
     auth_card(t, c)
 }
 
@@ -219,8 +268,18 @@ fn vault(s: &State, t: &Theme) -> El {
         .child(nav("nav-generator", "Generator", s.pane == Pane::Generator, t).on_press(|s: &mut State| s.open_generator()))
         .child(nav("nav-import", "Import", s.pane == Pane::Import, t).on_press(|s: &mut State| s.open_import()))
         .child(spacer())
+        .child(match &s.note {
+            Some(words) => label("side-note", words, type_::STATUS, t.text_secondary),
+            None => el().h(0.0),
+        })
+        .child(if open.online {
+            el().h(0.0)
+        } else {
+            outline("sync-now", "Sync now", t).on_press(|s: &mut State| s.resync())
+        })
         .child(nav("auto-lock", &lock_label(s), false, t).on_press(|s: &mut State| s.cycle_auto_lock()))
-        .child(outline("lock-now", "Lock now", t).on_press(|s: &mut State| s.lock()));
+        .child(outline("lock-now", "Lock now", t).on_press(|s: &mut State| s.lock()))
+        .child(outline("sign-out", "Sign out", t).on_press(|s: &mut State| s.sign_out()));
 
     let visible = s.visible();
     let list = col()
