@@ -138,3 +138,11 @@ test('recent and per-site rows', () => {
   expect(siteRows(rows, 'https://x.io/login').map((r) => r.id)).toEqual(['a'])
   expect(recentRows(rows, pushRecent(['a', 'gone'], 'b')).map((r) => r.id)).toEqual(['b', 'a'])
 })
+
+test('sign-out sweeps recent:* keys', async () => {
+  const { e, local } = env()
+  ;(local as any).keys = async () => Object.keys(local.d)
+  local.d['recent:v1'] = ['a']; local.d.email = 'x'
+  await new Pass(e).signOut()
+  expect(Object.keys(local.d)).toEqual([])
+})

@@ -1,5 +1,4 @@
-import { chipKinds, errMessage, filterItems, groupByKind, groupByLetter, GROUP_LABEL, pushRecent, recentRows, siteRows, subtitle, TYPE_LABEL } from './pass.ts'
-import { groupCode, totpState } from './totp.ts'
+import { groupCode, chipKinds, errMessage, filterItems, groupByKind, groupByLetter, GROUP_LABEL, pushRecent, recentRows, siteRows, subtitle, TYPE_LABEL } from './pass.ts'
 import { remotePass } from './remote.ts'
 import type { Item, ItemRow, ItemType, Vault } from './pass.ts'
 
@@ -53,7 +52,7 @@ function totpLive(secret: string, mk: (code: string, ringEl: HTMLElement) => Nod
   const tick = async () => {
     if (!box.isConnected && box.dataset.seen) return clearInterval(timer)
     box.dataset.seen = '1'
-    try { const st = await totpState(secret); box.replaceChildren(mk(st.code, ring(st.remaining, st.period))) }
+    try { const st = await pass.totp(secret); box.replaceChildren(mk(st.code, ring(st.remaining, st.period))) }
     catch { box.replaceChildren(h('span', { class: 'bad' }, 'Invalid secret')); clearInterval(timer) }
   }
   const timer = setInterval(() => void tick(), 1000)
@@ -218,7 +217,7 @@ async function vaultScreen() {
 
 const lockBtn = () => h('button', { class: 'link', onclick: async () => { await pass.lock(); await render() } }, 'Lock')
 
-const WEB_APP = 'https://beebeeb.io/pass'
+const WEB_APP = 'https://pass.beebeeb.io'
 
 function itemScreen(r: ItemRow, back: () => void) {
   const it: Item = r.item
@@ -235,7 +234,7 @@ function itemScreen(r: ItemRow, back: () => void) {
     }
     const code = (secret: string) => h('div', { class: 'field' }, h('div', { class: 'k' }, 'One-time code'),
       h('div', { class: 'box' }, totpLive(secret, (c, rg) => h('span', { class: 'codebox' }, h('span', { class: 'v big' }, groupCode(c)), rg)),
-        h('div', { class: 'actions' }, iconBtn('copy', 'Copy code', () => void totpState(secret).then((st) => copy(st.code))))))
+        h('div', { class: 'actions' }, iconBtn('copy', 'Copy code', () => void pass.totp(secret).then((st) => copy(st.code))))))
     show(
       h('div', { class: 'bar' }, h('button', { class: 'link back', onclick: back }, icon('back', 14), 'Back'),
         h('span', { class: 'bar-r' }, h('button', { class: 'edit', onclick: () => void chrome.tabs.create({ url: WEB_APP }) }, icon('edit', 14), 'Edit'), lockBtn())),

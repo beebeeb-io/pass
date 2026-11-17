@@ -44,6 +44,8 @@ export interface KV {
   get(keys: string[]): Promise<Record<string, any>>
   set(items: Record<string, any>): Promise<void>
   remove(keys: string[]): Promise<void>
+  /** Every stored key (used to sweep recent:* on sign-out). */
+  keys?(): Promise<string[]>
 }
 export interface Env {
   /** Seals the master key behind the recovery phrase under the password (core, wasm). */
@@ -56,6 +58,8 @@ export interface Env {
   writeClipboard(text: string): Promise<void>
   /** Password generator (wasm in the browser). Optional so tests need not provide it. */
   generate?(o: GenOptions): Promise<string>
+  /** TOTP state via core's Totp (wasm). Optional so tests need not provide it. */
+  totpState?(secret: string, unixSecs: number): Promise<TotpState>
 }
 export interface GenOptions { length: number; lower: boolean; upper: boolean; digits: boolean; symbols: boolean }
 export const DEFAULT_GEN: GenOptions = { length: 20, lower: true, upper: true, digits: true, symbols: true }
@@ -68,6 +72,7 @@ function chromeKV(area: chrome.storage.StorageArea): KV {
     get: (keys) => area.get(keys),
     set: (items) => area.set(items),
     remove: (keys) => area.remove(keys),
+    keys: async () => Object.keys(await area.get(null)),
   }
 }
 
@@ -100,6 +105,7 @@ export function chromeEnv(): Env {
     },
     writeClipboard: (t) => navigator.clipboard.writeText(t),
     sealMasterKey: async (phrase, password) => (await wasmTools()).PassSession.sealMasterKey(phrase, password),
+    totpState: async (s, t) => (await wasmTools()).totpState(s, t) as TotpState,
     generate: async (o) => (await wasmTools()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
   }
 }
@@ -122,7 +128,10 @@ export interface PassApi {
   signOut(): Promise<void>
   vaults(): Promise<Vault[]>
   items(vaultId: string): Promise<ItemRow[]>
+  /** Current code for a secret or otpauth:// URI (core, wasm). */
+  totp(secret: string): Promise<TotpState>
 }
+export interface TotpState { code: string; remaining: number; period: number; digits: number }
 
 /** Lives in the service worker only. The session (token, pass_root, vault keys) is the wasm object in memory:
  *  worker stop, lock or sign-out drops it. Nothing secret is written to chrome.storage. */
@@ -240,7 +249,8 @@ export class Pass implements PassApi {
 
   async signOut(): Promise<void> {
     this.dropSession()
-    await this.env.local.remove(['email', 'sealed'])
+    const recent = ((await this.env.local.keys?.()) ?? []).filter((k) => k.startsWith('recent:'))
+    await this.env.local.remove(['email', 'sealed', ...recent])
   }
 
   private s(): SessionLike {
@@ -251,6 +261,11 @@ export class Pass implements PassApi {
 
   async vaults(): Promise<Vault[]> {
     return (await this.s().listVaults()) as Vault[]
+  }
+
+  async totp(secret: string): Promise<TotpState> {
+    if (!this.env.totpState) throw new Error('totp unavailable')
+    return this.env.totpState(secret, Math.floor(Date.now() / 1000))
   }
 
   async items(vaultId: string): Promise<ItemRow[]> {
@@ -440,3 +455,6 @@ export function decideSave(matches: LoginMatch[], username: string, password: st
   if (same) return { kind: 'update', vaultId: same.m.vaultId, itemId: same.m.row.id, title: same.m.row.item.title }
   return { kind: 'new' }
 }
+
+/** "482913" -> "482 913" for display (copy uses the plain code). */
+export const groupCode = (c: string) => (c.length === 6 ? `${c.slice(0, 3)} ${c.slice(3)}` : c.length === 8 ? `${c.slice(0, 4)} ${c.slice(4)}` : c)

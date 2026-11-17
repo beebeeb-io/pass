@@ -22,5 +22,6 @@ export function remotePass(): PassApi {
     signOut: () => call('signOut'),
     vaults: () => call('vaults'),
     items: (v) => call('items', v),
+    totp: (s) => call('totp', s),
   }
 }

@@ -172,7 +172,7 @@ async function openMenu(input: HTMLInputElement, role: Role) {
   }
   search.addEventListener('input', draw)
   search.addEventListener('keydown', (e) => {
-    e.stopPropagation() // the page must not see what is typed here
+    e.stopPropagation() // keeps the page's own key handlers from acting on these keys; the page can still observe them (it is not a secrecy boundary)
     if (e.key === 'Escape') closeMenu()
     else if (e.key === 'Enter' && e.isTrusted && shown[0]) void fillFrom(shown[0])
   })
