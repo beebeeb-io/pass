@@ -391,6 +391,15 @@ impl State {
 
     /// Lock now: the plaintext goes from the window and, on a worker, from the session; the keybag stays.
     pub fn lock(&mut self) {
+        // The window only shows "locked" once the session has really let go of its keys. A worker does it
+        // (the session may be busy with the network); when none can start, try it here; when neither works the
+        // vault stays open with the reason.
+        let session = self.session.clone();
+        let started = rune::task::spawn("pass-lock", move || flow::lock_session(&session)).is_ok();
+        if !started && !flow::try_lock_session(&self.session) {
+            self.problem = Some("Beebeeb couldn't lock the vault. It is still open; close the app to be safe.");
+            return;
+        }
         self.open = None;
         self.selected = None;
         self.pane = Pane::Detail;
@@ -407,8 +416,6 @@ impl State {
         self.note = None;
         self.clear_clip = true;
         self.screen = Screen::Locked;
-        let session = self.session.clone();
-        let _ = rune::task::spawn("pass-lock", move || flow::lock_session(&session));
     }
 
     /// Forget this account on this PC: the keybag and the offline copy go, the session ends.
@@ -677,13 +684,14 @@ impl State {
         let (session, dir) = (self.session.clone(), self.dir.clone());
         self.import_note = Some(format!("Importing {total} items…"));
         self.spawn(move || {
-            let (added, result) = flow::import(&session, &dir, vault, import.items);
-            let note = if added == total {
+            let done = flow::import(&session, &dir, vault, import.items);
+            let (added, failed) = (done.added, done.failed);
+            let note = if failed == 0 {
                 format!("Imported {added} items.")
             } else {
-                format!("Imported {added} of {total} items; the rest couldn't be saved.")
+                format!("Imported {added} of {total} items; {failed} couldn't be saved. Import the file again to add them.")
             };
-            Done::Changed { result, note: Some(note), select: None, saved: false }
+            Done::Changed { result: done.vault, note: Some(note), select: None, saved: false }
         });
     }
 
