@@ -119,6 +119,8 @@ pub struct State {
     /// The shortcut was pressed while locked: open the quick panel once unlocked.
     pub quick_pending: bool,
     pub quick_query: TextEdit,
+    /// The vault search field (top bar): filters the list by title and visible fields.
+    pub search: TextEdit,
     /// Index into `AUTO_LOCK`.
     pub auto_lock: usize,
     /// Seconds on the frame clock at the last sign of the person, and now.
@@ -129,6 +131,9 @@ pub struct State {
     /// A secret copy may still be on the clipboard: clear it at the next frame.
     pub clear_clip: bool,
     print: u64,
+    /// Debug demo `hello`: the Hello keybag is made and opened against a sample vault, with no server.
+    #[cfg(debug_assertions)]
+    pub demo_hello: bool,
 }
 
 thread_local! {
@@ -148,7 +153,13 @@ pub fn now_ms() -> i64 {
 impl State {
     pub fn new() -> Self {
         let api = net::api_base();
-        Self::with(keybag::data_dir(), Net::live(&api), api, hello::availability() == hello::Availability::Available)
+        #[allow(unused_mut)] // only the debug demo hook below mutates it
+        let mut s = Self::with(keybag::data_dir(), Net::live(&api), api, hello::availability() == hello::Availability::Available);
+        #[cfg(debug_assertions)]
+        if let Ok(name) = std::env::var("BEEBEEB_PASS_DEMO") {
+            crate::demo::apply(&mut s, &name);
+        }
+        s
     }
 
     /// The app over `dir` (keybag and offline copy) and a server behind `net`. `hello_ok` says whether to use
@@ -192,12 +203,15 @@ impl State {
             quick: false,
             quick_pending: false,
             quick_query: TextEdit::default(),
+            search: TextEdit::default(),
             auto_lock: 1,
             last_activity: 0.0,
             now: 0.0,
             unix: unix_now(),
             clear_clip: false,
             print: 0,
+            #[cfg(debug_assertions)]
+            demo_hello: false,
         }
     }
 
@@ -212,7 +226,7 @@ impl State {
 
     // -- sign-in and unlock, off the UI thread --------------------------------------------------------------
 
-    fn spawn(&mut self, work: impl FnOnce() -> Done + Send + 'static) {
+    pub(crate) fn spawn(&mut self, work: impl FnOnce() -> Done + Send + 'static) {
         self.busy = true;
         let inbox = self.inbox.clone();
         let waker = self.waker.clone();
@@ -305,6 +319,12 @@ impl State {
             return;
         }
         self.problem = None;
+        #[cfg(debug_assertions)]
+        if self.demo_hello {
+            let dir = self.dir.clone();
+            self.spawn(move || Done::Opened(crate::demo::unlock_hello(&dir, &bag)));
+            return;
+        }
         let (session, dir) = (self.session.clone(), self.dir.clone());
         self.spawn(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Hello)));
     }
@@ -411,6 +431,7 @@ impl State {
         self.import_note = None;
         self.quick = false;
         self.quick_query.clear();
+        self.search.clear();
         self.revealed.clear();
         self.password.clear();
         self.problem = None;
@@ -428,6 +449,7 @@ impl State {
         self.open = None;
         self.selected = None;
         self.quick = false;
+        self.search.clear();
         self.password.clear();
         self.phrase.clear();
         self.code.clear();
@@ -482,7 +504,7 @@ impl State {
     fn fingerprint(&self) -> u64 {
         let mut n = self.selected.map_or(0, |i| i as u64 + 1) + (self.pane as u64) * 7 + u64::from(self.quick) * 11;
         let mut add = |e: &TextEdit| n = n.wrapping_mul(31).wrapping_add(e.text.len() as u64 * 17 + e.focus as u64);
-        for e in [&self.quick_query, &self.import_path, &self.draft.title, &self.draft.url, &self.draft.totp, &self.draft.notes] {
+        for e in [&self.search, &self.quick_query, &self.import_path, &self.draft.title, &self.draft.url, &self.draft.totp, &self.draft.notes] {
             add(e);
         }
         for f in &self.draft.fields {
@@ -541,6 +563,12 @@ impl State {
             .iter()
             .enumerate()
             .filter(|(_, (_, item))| self.filter.is_none_or(|f| f == item.item_type))
+            .filter(|(_, (_, item))| {
+                let q = self.search.text.trim().to_lowercase();
+                q.is_empty()
+                    || item.title.to_lowercase().contains(&q)
+                    || item.fields.iter().any(|f| f.kind != FieldKind::Hidden && f.value.to_lowercase().contains(&q))
+            })
             .map(|(i, _)| i)
             .collect()
     }
@@ -920,6 +948,7 @@ mod tests {
         s.pick(0);
         s.lock();
         assert!(s.open.is_none() && s.selected.is_none() && s.clear_clip);
+        assert!(s.search.text.is_empty(), "lock must clear the search box");
         for _ in 0..100 {
             if !s.session.lock().unwrap().is_unlocked() {
                 break;
@@ -985,7 +1014,12 @@ mod tests {
     #[test]
     fn sign_out_forgets_the_account_on_this_pc() {
         let (mut s, _server, dir, _) = signed_in();
+        s.search.text = "bank".into();
+        let before = s.fingerprint();
+        s.search.text = "bankx".into();
+        assert_ne!(s.fingerprint(), before, "typing in search counts as activity");
         s.sign_out();
+        assert!(s.search.text.is_empty(), "sign out must clear the search box");
         assert_eq!(s.screen, Screen::Welcome);
         assert!(s.keybag.is_none() && s.open.is_none());
         assert!(Keybag::load(&dir).is_none() && Snapshot::load(&dir).is_none());

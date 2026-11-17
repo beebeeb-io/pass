@@ -124,3 +124,25 @@ test('items skips deleted; filter, sort and group', async () => {
   await p.copy('secret')
   expect(clip).toEqual(['secret'])
 })
+
+import { pushRecent, recentRows, siteRows, subtitle } from '../src/pass.ts'
+const f = (name: string, value: string, kind = 'text') => ({ id: name, name, kind, value })
+test('card and identity subtitles use the real importer field names', () => {
+  const card = { ...item('Visa', 'card'), fields: [f('Cardholder', 'A B'), f('Brand', 'Visa'), f('Number', '4111 1111 1111 1234', 'hidden'), f('Expiry', '04/2030'), f('Security code', '123', 'hidden')] }
+  expect(subtitle(card)).toBe('Visa · •••• 1234 · exp 04/2030')
+  const id = { ...item('Me', 'identity'), fields: [f('Name', 'Ada L'), f('Email', 'a@b.c', 'email'), f('Address', 'Main 1, Town')] }
+  expect(subtitle(id)).toBe('Ada L · a@b.c')
+})
+test('recent and per-site rows', () => {
+  const rows = [{ id: 'a', revision: 1, item: item('A') }, { id: 'b', revision: 1, item: { ...item('B'), urls: ['https://y.io'] } }]
+  expect(siteRows(rows, 'https://x.io/login').map((r) => r.id)).toEqual(['a'])
+  expect(recentRows(rows, pushRecent(['a', 'gone'], 'b')).map((r) => r.id)).toEqual(['b', 'a'])
+})
+
+test('sign-out sweeps recent:* keys', async () => {
+  const { e, local } = env()
+  ;(local as any).keys = async () => Object.keys(local.d)
+  local.d['recent:v1'] = ['a']; local.d.email = 'x'
+  await new Pass(e).signOut()
+  expect(Object.keys(local.d)).toEqual([])
+})

@@ -32,6 +32,10 @@ pub enum HelloError {
 /// Names the credential in the sealed blob's context, so a blob made for one credential never opens for another.
 pub const CREDENTIAL_ID: &[u8] = b"windows-hello:beebeeb-pass-unlock";
 
+/// Debug demo only: use a separate Hello credential name so the demo never replaces the real one.
+#[cfg(debug_assertions)]
+pub static DEMO_CREDENTIAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The secret to wrap the master key under: made fresh when `enroll` (a new Hello credential replaces any old
 /// one), re-derived from the existing credential otherwise.
 pub fn secret(enroll: bool) -> Result<Zeroizing<[u8; 32]>, HelloError> {
@@ -40,6 +44,12 @@ pub fn secret(enroll: bool) -> Result<Zeroizing<[u8; 32]>, HelloError> {
 
 pub fn availability() -> Availability {
     imp::availability()
+}
+
+/// The last Windows error text behind a `HelloError::Failed`, for logs and screenshot runs (empty off Windows).
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+pub fn detail() -> String {
+    imp::detail()
 }
 
 #[cfg(windows)]
@@ -55,7 +65,20 @@ mod imp {
     const CREDENTIAL: &str = "beebeeb-pass-unlock";
     const CHALLENGE: &[u8] = b"beebeeb/pass/hello-unlock/v1";
 
-    fn failed<E>(_: E) -> HelloError {
+    static DETAIL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+    pub fn detail() -> String {
+        DETAIL.lock().map(|d| d.clone()).unwrap_or_default()
+    }
+
+    fn say(what: String) {
+        if let Ok(mut d) = DETAIL.lock() {
+            *d = what;
+        }
+    }
+
+    fn failed<E: std::fmt::Debug>(e: E) -> HelloError {
+        say(format!("{e:?}"));
         HelloError::Failed
     }
 
@@ -71,12 +94,19 @@ mod imp {
             KeyCredentialStatus::Success => Ok(()),
             KeyCredentialStatus::UserCanceled => Err(HelloError::Cancelled),
             KeyCredentialStatus::NotFound | KeyCredentialStatus::UserPrefersPassword => Err(HelloError::Unavailable),
-            _ => Err(HelloError::Failed),
+            other => {
+                say(format!("KeyCredentialStatus {}", other.0));
+                Err(HelloError::Failed)
+            }
         }
     }
 
     fn credential(enroll: bool) -> Result<KeyCredential, HelloError> {
-        let name = HSTRING::from(CREDENTIAL);
+        #[cfg(debug_assertions)]
+        let demo = super::DEMO_CREDENTIAL.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(debug_assertions))]
+        let demo = false;
+        let name = HSTRING::from(if demo { "beebeeb-pass-demo-unlock" } else { CREDENTIAL });
         let found = if enroll {
             KeyCredentialManager::RequestCreateAsync(&name, KeyCredentialCreationOption::ReplaceExisting)
         } else {
@@ -116,6 +146,10 @@ mod imp {
 
     pub fn availability() -> Availability {
         Availability::Unavailable
+    }
+
+    pub fn detail() -> String {
+        String::new()
     }
 
     pub fn secret(_enroll: bool) -> Result<Zeroizing<[u8; 32]>, HelloError> {

@@ -1,0 +1,123 @@
+import { expect, test } from 'bun:test'
+import { createBroker, isPopup } from '../src/broker.ts'
+import type { Host, Sender } from '../src/broker.ts'
+import { Pass } from '../src/pass.ts'
+import type { Env, Item, KV, SessionLike } from '../src/pass.ts'
+import { savedFor } from '../src/app/pick.ts'
+
+const EXT = 'abcdefghijklmnopabcdefghijklmnop'
+const BASE = `chrome-extension://${EXT}/`
+const kv = (): KV => {
+  const d: Record<string, any> = {}
+  return { get: async (k) => Object.fromEntries(k.filter((x) => x in d).map((x) => [x, d[x]])), set: async (i) => void Object.assign(d, i), remove: async (k) => void k.forEach((x) => delete d[x]) }
+}
+const login = (title: string, url: string, pw: string): Item => ({
+  type: 'login', title, urls: [url], notes: '', created: 1, updated: 2,
+  fields: [{ id: 'u', name: 'Username', kind: 'text', value: 'me' }, { id: 'p', name: 'Password', kind: 'hidden', value: pw }],
+})
+async function unlockedPass() {
+  let unlocked = false
+  const sess: SessionLike = {
+    signIn: async () => 'signed_in', verifySecondFactor: async () => {},
+    unlockWithRecoveryPhrase: () => { unlocked = true }, unlockSealed: () => { unlocked = true },
+    lock: () => { unlocked = false }, signOut: () => {}, isSignedIn: () => true, isUnlocked: () => unlocked,
+    listVaults: async () => [{ id: 'v', role: 'owner', revision: 1, name: 'P', icon: '' }],
+    pullItems: async () => ({ revision: 1, items: [
+      { id: 'bank', revision: 1, deleted: false, item: login('Bank', 'https://bank.example', 'bank-secret') },
+      { id: 'shop', revision: 1, deleted: false, item: login('Shop', 'https://shop.example', 'shop-secret') }] }),
+    saveItem: async () => 1, deleteItem: async () => 1, free() {},
+  } as SessionLike
+  const env: Env = { local: kv(), fetch: (async () => new Response('{}')) as any, makeSession: async () => sess, scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {}, sealMasterKey: async () => new Uint8Array() }
+  const p = new Pass(env)
+  await p.signIn('a@b.c', 'pw'); await p.unlockWithPhrase('x', 'pw')
+  return p
+}
+function setup(active?: { tab: number; url: string }) {
+  const sent: any[] = []
+  const host: Host = {
+    extId: EXT, pageUrl: (p) => BASE + p, store: kv(),
+    activeWebTab: async () => active,
+    sendToTab: async (tab, msg) => { sent.push({ tab, msg }); return { ok: true } },
+  }
+  return { host, sent }
+}
+const call = (b: ReturnType<typeof createBroker>, m: any, s: Sender) =>
+  new Promise<any>((res) => { if (!b.onMessage(m, s, res)) res('REFUSED') })
+
+const page = (url: string, tab = 7): Sender => ({ id: EXT, url, frameId: 0, tab: { id: tab, url } })
+const popup: Sender = { id: EXT, url: BASE + 'popup.html' }
+
+test('isPopup: popup.html and vault.html (with or without a tab) pass; a web page or foreign extension does not', () => {
+  const { host } = setup()
+  expect(isPopup(host, popup)).toBe(true)
+  expect(isPopup(host, { id: EXT, url: BASE + 'vault.html' })).toBe(true)
+  expect(isPopup(host, { id: EXT, url: BASE + 'vault.html', tab: { id: 3 } })).toBe(true)
+  expect(isPopup(host, { id: EXT, url: BASE + 'popup.html', tab: { id: 3 } })).toBe(true)
+  expect(isPopup(host, { id: EXT, url: 'https://evil.example/' + 'popup.html', tab: { id: 3 } })).toBe(false)
+  expect(isPopup(host, page('https://shop.example/login'))).toBe(false)
+  expect(isPopup(host, { id: EXT, url: BASE + 'background.js' })).toBe(false)
+  expect(isPopup(host, { id: 'otherextension', url: BASE + 'popup.html' })).toBe(false)
+  expect(isPopup(host, { id: EXT })).toBe(false)
+})
+
+test('a content script cannot use popup ops, pick ops, or ask for everything', async () => {
+  const { host, sent } = setup({ tab: 7, url: 'https://shop.example/login' })
+  const b = createBroker(await unlockedPass(), host)
+  const web = page('https://shop.example/login')
+  for (const op of ['items', 'vaults', 'fillPick', 'pickTarget', 'allLogins', 'findLogin', 'matches', 'totp'])
+    expect(await call(b, { t: 'popup', op, args: ['v', 'bank', 'shop.example'] }, web)).toBe('REFUSED')
+  expect(sent).toEqual([])
+  // "all" / "any" shaped requests get nothing beyond this site's own logins, and never a secret
+  for (const m of [{ t: 'all' }, { t: 'any' }, { t: 'listAll' }, { t: 'fill', vaultId: '*', id: '*' }, { t: 'fill', vaultId: 'v' }]) {
+    const r = await call(b, m, web)
+    expect(JSON.stringify(r)).not.toContain('secret')
+    expect(r === 'REFUSED' || r.ok === false || r.data === undefined).toBe(true)
+  }
+  const l = await call(b, { t: 'list', all: true, vaultId: '*' }, web)
+  expect(l.items.map((i: any) => i.title)).toEqual(['Shop'])
+  expect(JSON.stringify(l)).not.toContain('secret')
+})
+
+test('cross-site fill from a content script is refused; same-site works', async () => {
+  const { host } = setup()
+  const b = createBroker(await unlockedPass(), host)
+  const bad = await call(b, { t: 'fill', vaultId: 'v', id: 'bank' }, page('https://shop.example/login'))
+  expect(bad.ok).toBe(false)
+  expect(bad.data).toBeUndefined()
+  expect(JSON.stringify(bad)).not.toContain('bank-secret')
+  const ok = await call(b, { t: 'fill', vaultId: 'v', id: 'shop' }, page('https://shop.example/login'))
+  expect(ok.data).toEqual({ username: 'me', password: 'shop-secret' })
+  // a frame other than the top one, a sender without a tab and plain http on a real host are ignored
+  expect(await call(b, { t: 'fill', vaultId: 'v', id: 'shop' }, { ...page('https://shop.example/'), frameId: 2 })).toBe('REFUSED')
+  expect(await call(b, { t: 'fill', vaultId: 'v', id: 'shop' }, { id: EXT, url: 'https://shop.example/' })).toBe('REFUSED')
+  expect(await call(b, { t: 'fill', vaultId: 'v', id: 'shop' }, page('http://shop.example/'))).toBe('REFUSED')
+})
+
+test('popup pick: confirmed host is checked, fill data goes to that tab only', async () => {
+  const { host, sent } = setup({ tab: 7, url: 'https://shop.example/login' })
+  const b = createBroker(await unlockedPass(), host)
+  expect((await call(b, { t: 'popup', op: 'pickTarget', args: [] }, popup)).value).toEqual({ host: 'shop.example', url: 'https://shop.example/login' })
+  const stale = await call(b, { t: 'popup', op: 'fillPick', args: ['v', 'bank', 'other.example'] }, popup)
+  expect(stale.ok).toBe(false)
+  expect(sent).toEqual([])
+  const ok = await call(b, { t: 'popup', op: 'fillPick', args: ['v', 'bank', 'shop.example'] }, { id: EXT, url: BASE + 'vault.html', tab: { id: 3 } })
+  expect(ok.ok).toBe(true)
+  expect(sent).toEqual([{ tab: 7, msg: { t: 'fillpick', origin: 'https://shop.example', username: 'me', password: 'bank-secret' } }])
+  expect((await call(b, { t: 'popup', op: 'fillPick', args: [1, 2, 3] }, popup)).ok).toBe(false)
+})
+
+test('vault tab falls back to the last web tab the content script talked from', async () => {
+  const { host, sent } = setup(undefined)
+  const b = createBroker(await unlockedPass(), host)
+  const vaultTab: Sender = { id: EXT, url: BASE + 'vault.html', tab: { id: 3 } }
+  expect((await call(b, { t: 'popup', op: 'pickTarget', args: [] }, vaultTab)).value).toBeNull()
+  await call(b, { t: 'list' }, page('https://shop.example/login', 9))
+  expect((await call(b, { t: 'popup', op: 'pickTarget', args: [] }, vaultTab)).value.host).toBe('shop.example')
+  await call(b, { t: 'popup', op: 'fillPick', args: ['v', 'bank', 'shop.example'] }, vaultTab)
+  expect(sent[0].tab).toBe(9)
+})
+
+test('login saved for the target site needs no confirmation', () => {
+  expect(savedFor({ urls: ['https://shop.example'] }, 'https://shop.example/login')).toBe(true)
+  expect(savedFor({ urls: ['https://bank.example'] }, 'https://shop.example/login')).toBe(false)
+})

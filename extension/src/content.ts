@@ -3,7 +3,7 @@
 // closed shadow root, and the background only returns a secret for the site of the tab that asked.
 import { classify, formKind } from './detect.ts'
 import type { FieldInfo, Role } from './detect.ts'
-import type { Msg, Reply } from './messages.ts'
+import type { FillPickMsg, MenuItem, Msg, Reply } from './messages.ts'
 
 const send = (m: Msg): Promise<Reply> =>
   new Promise((res) => {
@@ -31,23 +31,47 @@ function setValue(el: HTMLInputElement, v: string) {
 // ---- shadow UI (board style: paper / ink / amber, Inter, one amber primary) ----
 const CSS = `
 :host{all:initial}
-*{box-sizing:border-box;font:13px/1.4 Inter,ui-sans-serif,system-ui,sans-serif}
+*{box-sizing:border-box;font:13px/1.4 'BB Inter',Inter,ui-sans-serif,system-ui,sans-serif}
 .card{position:fixed;z-index:2147483647;background:oklch(.985 .004 85);color:oklch(.18 .01 70);border:1px solid oklch(.90 .008 82);
- border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.14);min-width:240px;max-width:340px;overflow:hidden}
+ border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.14);min-width:240px;max-width:340px;overflow:hidden}
 @media(prefers-color-scheme:dark){.card{background:oklch(.20 .012 72);color:oklch(.92 .006 85);border-color:oklch(.30 .012 72)}}
 .hd{display:flex;align-items:center;gap:8px;padding:8px 12px;font-weight:600;border-bottom:1px solid oklch(.90 .008 82)}
-.dot{width:14px;height:14px;border-radius:4px;background:oklch(.82 .17 84)}
+.dot{width:16px;height:16px;border-radius:5px;background:oklch(.82 .17 84)}
 .hd .p{opacity:.55;font-weight:500}
-button{all:unset;box-sizing:border-box;display:flex;flex-direction:column;width:100%;padding:8px 12px;cursor:pointer}
-button:hover,button:focus-visible{background:oklch(.968 .006 85)}
+button{all:unset;box-sizing:border-box;display:flex;flex-direction:row;align-items:center;gap:10px;width:100%;padding:8px 12px;cursor:pointer}
+button:hover,button:focus-visible{background:oklch(.94 .008 82)}
 @media(prefers-color-scheme:dark){button:hover,button:focus-visible{background:oklch(.24 .014 74)}}
-.s{opacity:.6;font-size:12px}.muted{padding:8px 12px;opacity:.65}
-.row{display:flex;gap:8px;padding:8px 12px;justify-content:flex-end}
-.row button{width:auto;flex-direction:row;border:1px solid oklch(.90 .008 82);border-radius:8px;padding:6px 12px}
+.srch{all:unset;box-sizing:border-box;display:block;width:calc(100% - 24px);margin:4px 12px 6px;padding:7px 10px;border-radius:10px;background:oklch(.94 .008 82);font-size:13px}
+.srch:focus{outline:2px solid oklch(.82 .17 84)}
+@media(prefers-color-scheme:dark){.srch{background:oklch(.28 .014 74)}}
+.tx{display:flex;flex-direction:column;min-width:0}
+.tile{flex:none;width:28px;height:28px;border-radius:8px;background:oklch(.94 .008 82);color:oklch(.38 .01 72);display:grid;place-items:center;font-weight:600;font-size:12px}
+@media(prefers-color-scheme:dark){.tile{background:oklch(.28 .014 74);color:oklch(.78 .008 82)}}
+.s{opacity:.6;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.t{font-weight:500}
+.ret{margin-left:auto;flex:none;width:22px;height:22px;border-radius:7px;border:1px solid oklch(.90 .008 82);display:none;place-items:center;opacity:.7}
+button:hover .ret,button:focus-visible .ret{display:grid}
+.hint{display:flex;gap:14px;padding:8px 12px;font-size:12px;opacity:.65}.hint kbd{font:11px 'BB Mono',ui-monospace,monospace;border:1px solid oklch(.90 .008 82);border-radius:6px;padding:1px 6px;margin-right:4px}
+.lbl{padding:8px 12px 2px;font-size:12px;opacity:.6}.muted{padding:10px 12px;opacity:.65}
+.row{display:flex;gap:8px;padding:8px 12px 12px;justify-content:flex-end}
+.row button{width:auto;justify-content:center;border:1px solid oklch(.90 .008 82);border-radius:12px;padding:7px 14px}
 .row button.primary{background:oklch(.82 .17 84);border-color:oklch(.82 .17 84);color:oklch(.18 .01 70);font-weight:600}
 .body{padding:10px 12px}
+button.all{border-top:1px solid oklch(.90 .008 82);font-size:12px;opacity:.8;justify-content:center}
 .foot{border-top:1px solid oklch(.90 .008 82);font-size:12px;opacity:.7}
+@media(prefers-color-scheme:dark){.foot,.hd,.ret,.hint kbd{border-color:oklch(.30 .012 72)}.row button{border-color:oklch(.30 .012 72)}}
 `
+// @font-face does not apply inside a shadow root, so the bundled fonts are declared once on the page itself.
+// They are extension files (web_accessible_resources); a page CSP that blocks them just falls back to system fonts.
+function pageFonts() {
+  if (document.getElementById('bb-pass-fonts')) return
+  const u = (f: string) => chrome.runtime.getURL(`fonts/${f}.woff2`)
+  const st = document.createElement('style')
+  st.id = 'bb-pass-fonts'
+  st.textContent = [[400, 'inter'], [500, 'inter'], [600, 'inter']].map(([w, n]) =>
+    `@font-face{font-family:'BB Inter';font-weight:${w};font-display:swap;src:url(${u(`${n}-latin-${w}-normal`)}) format('woff2')}`).join('') +
+    `@font-face{font-family:'BB Mono';font-weight:400;font-display:swap;src:url(${u('jetbrains-mono-latin-400-normal')}) format('woff2')}`
+  try { (document.head ?? document.documentElement).append(st) } catch { /* no fonts, system fallback */ }
+}
 let host: HTMLElement | undefined
 let root: ShadowRoot | undefined
 function ui(): ShadowRoot {
@@ -58,6 +82,7 @@ function ui(): ShadowRoot {
     st.textContent = CSS
     root.append(st)
     document.documentElement.append(host)
+    pageFonts()
   }
   return root
 }
@@ -87,6 +112,7 @@ function toast(msg: string) {
 
 // ---- inline menu ----
 let neverHere = false
+const RET = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v7a3 3 0 0 1-3 3H5m0 0 4-4m-4 4 4 4"/></svg>'
 
 async function openMenu(input: HTMLInputElement, role: Role) {
   closeMenu()
@@ -127,12 +153,39 @@ async function openMenu(input: HTMLInputElement, role: Role) {
     body.append(el('div', 'muted', r.state === 'locked' ? 'Pass is locked. Open the Beebeeb Pass icon to unlock.' : 'Sign in with the Beebeeb Pass icon.'))
     addFoot(); return
   }
-  if (!r.items?.length) { body.append(el('div', 'muted', 'No saved logins for this site.')); addFoot(); return }
-  for (const it of r.items) {
-    const b = el('button', '', '', () => void fillFrom(it))
-    b.append(el('span', '', it.title)); if (it.sub) b.append(el('span', 's', it.sub))
-    body.append(b)
+  // Only logins whose saved site matches this tab are ever offered here; picking another site's login happens in the popup.
+  const showList = (all: MenuItem[], label: string) => {
+    body.replaceChildren()
+    if (!all.length) body.append(el('div', 'muted', 'No saved logins for this site.'))
+    else {
+      body.append(el('div', 'lbl', label))
+      const search = document.createElement('input')
+      search.type = 'search'; search.placeholder = 'Search'; search.className = 'srch'; search.setAttribute('aria-label', 'Search logins')
+      const list = el('div')
+      let shown = all
+      const draw = () => {
+        const q = search.value.trim().toLowerCase()
+        shown = all.filter((it) => !q || `${it.title} ${it.sub}`.toLowerCase().includes(q))
+        list.replaceChildren(...(shown.length ? shown.map((it) => {
+          const b = el('button', '', '', () => void fillFrom(it))
+          const tx = el('span', 'tx'); tx.append(el('span', 't', it.title)); if (it.sub) tx.append(el('span', 's', it.sub))
+          const ret = el('span', 'ret'); ret.innerHTML = RET
+          b.append(el('span', 'tile', (it.title.trim()[0] ?? '?').toUpperCase()), tx, ret)
+          return b
+        }) : [el('div', 'muted', 'No result')]))
+      }
+      search.addEventListener('input', draw)
+      search.addEventListener('keydown', (e) => {
+        e.stopPropagation() // keeps the page's own key handlers from acting on these keys; the page can still observe them (it is not a secrecy boundary)
+        if (e.key === 'Escape') closeMenu()
+        else if (e.key === 'Enter' && e.isTrusted && shown[0]) void fillFrom(shown[0])
+      })
+      body.append(search, list)
+      draw()
+    }
   }
+  showList(r.items ?? [], 'Logins for this site')
+  const hint = el('div', 'hint'); hint.innerHTML = '<span><kbd>↵</kbd>Fill</span><span><kbd>Esc</kbd>Close</span>'; card.append(hint)
   addFoot()
 }
 
@@ -145,6 +198,21 @@ function fillLogin(origin: HTMLInputElement, username: string, password: string)
   // Two-step logins: only the username is on screen; the password page opens its own menu.
   if (!pw && !user) setValue(origin, username || password)
 }
+
+// Fill data pushed by the background after the user picked a login in the popup / vault tab and confirmed the site.
+// Only the extension itself can reach this (a page cannot send runtime messages); the origin must still be the one confirmed.
+chrome.runtime.onMessage.addListener((m: FillPickMsg, sender, reply) => {
+  if (sender.id !== chrome.runtime.id || sender.tab || !m || m.t !== 'fillpick') return false
+  if (m.origin !== location.origin) { reply({ ok: false, error: 'The tab changed. Pick again.' }); return false }
+  const all = [...document.querySelectorAll('input')].filter((i) => !!roleOf(i))
+  const active = document.activeElement
+  const target = (active instanceof HTMLInputElement && ['username', 'password'].includes(roleOf(active) ?? '') ? active : undefined)
+    ?? all.find((i) => roleOf(i) === 'password') ?? all.find((i) => roleOf(i) === 'username')
+  if (!target) { reply({ ok: false, error: 'No sign-in form on that tab.' }); return false }
+  fillLogin(target, m.username, m.password)
+  reply({ ok: true })
+  return false
+})
 
 document.addEventListener('focusin', (e) => {
   const t = e.target
@@ -188,6 +256,18 @@ function showOffer(o: NonNullable<Reply['offer']>) {
   const card = el('div', 'card'); card.style.right = '16px'; card.style.top = '16px'
   card.append(header())
   const who = o.username ? ` for ${o.username}` : ''
+  if (o.kind === 'addurl') {
+    card.append(el('div', 'body', `Add ${o.host} to “${o.title}”?`))
+    const row = el('div', 'row')
+    row.append(
+      el('button', '', 'No', async () => { await send({ t: 'dismiss' }); card.remove() }),
+      el('button', 'primary', 'Add', async () => {
+        const r = await send({ t: 'save' }); card.remove()
+        toast(r.ok ? `Added ${o.host} to “${o.title}”` : r.error?.includes('changed on another') ? 'That item changed on another device. Not saved.' : 'Could not save')
+      }))
+    card.append(row); ui().append(card)
+    return
+  }
   card.append(el('div', 'body', o.kind === 'new' ? `Save this login${who} to Beebeeb Pass?` : `Update the saved password${who} for “${o.title}”?`))
   const row = el('div', 'row')
   const done = () => card.remove()

@@ -102,12 +102,39 @@ fn lockup(t: &Theme) -> El {
         .child(label("product", "PASS", type_::CAPTION_MONO_SM, t.text_secondary))
 }
 
-fn auth_card(t: &Theme, content: El) -> El {
+const H1: TextStyle = TextStyle::new(22.0, 650.0).lh(27.0).tracking(-0.4);
+
+fn trust_line(key: &str, words: &str, t: &Theme) -> El {
+    label(key, words, type_::BODY, t.text_secondary).wrap()
+}
+
+/// The left brand panel of the first-run screens: lockup, tagline, and what the app promises.
+fn brand_panel(t: &Theme) -> El {
     col()
-        .w_full()
+        .w(300.0)
         .h_full()
-        .center()
-        .child(col().w(360.0).gap(18.0).child(lockup(t)).child(content))
+        .fill(t.sidebar_bg)
+        .px(26.0)
+        .py(28.0)
+        .gap(14.0)
+        .child(lockup(t))
+        .child(label("tagline", "Passwords, notes and keys, in one vault.", type_::BODY, t.text_secondary).wrap())
+        .child(spacer())
+        .child(trust_line("trust-1", "Encrypted on this PC before anything syncs. Beebeeb can't read it.", t))
+        .child(trust_line("trust-2", "One Beebeeb account for Drive, Pass, VPN, Chat and Mail.", t))
+        .child(trust_line("trust-3", "Stored in Europe.", t))
+}
+
+/// First-run screens: brand panel on the left, the form centred on the right.
+fn auth_card(t: &Theme, content: El) -> El {
+    row().w_full().h_full().child(brand_panel(t)).child(
+        col().grow(1.0).h_full().fill(t.surface).center().child(col().w(340.0).gap(14.0).child(content)),
+    )
+}
+
+/// The lock screen: one centred column with the lockup above the form.
+fn lock_card(t: &Theme, content: El) -> El {
+    col().w_full().h_full().center().child(col().w(340.0).gap(14.0).child(lockup(t)).child(content))
 }
 
 // ---------------------------------------------------------------------------
@@ -120,13 +147,13 @@ fn welcome(t: &Theme) -> El {
         t,
         col()
             .gap(12.0)
-            .child(label("title", "Every password, end-to-end encrypted.", type_::TITLE, t.text))
+            .child(label("title", "Welcome to Beebeeb Pass", H1, t.text))
             .child(label(
                 "lede",
-                "Beebeeb can't read your vault. Sign in with your Beebeeb account to begin.",
+                "Sign in to your Beebeeb account. It works in every Beebeeb app.",
                 type_::BODY,
                 t.text_secondary,
-            ))
+            ).wrap())
             .child(primary("welcome-sign-in", "Sign in", t).on_press(|s: &mut State| s.go_sign_in())),
     )
 }
@@ -137,7 +164,8 @@ fn sign_in(s: &State, t: &Theme) -> El {
         t,
         col()
             .gap(12.0)
-            .child(label("title", "Sign in", type_::TITLE, t.text))
+            .child(label("title", "Sign in to Pass", H1, t.text))
+            .child(label("lede", "One Beebeeb account for Drive, Pass, VPN, Chat and Mail.", type_::BODY, t.text_secondary))
             .child(input("signin-email", "Email", "you@example.com", &s.email, t).on_edit(|s: &mut State| &mut s.email))
             .child(
                 input("signin-password", "Password", "Your Beebeeb password", &s.password, t)
@@ -155,7 +183,7 @@ fn second_factor(s: &State, t: &Theme) -> El {
         t,
         col()
             .gap(12.0)
-            .child(label("title", "Second step", type_::TITLE, t.text))
+            .child(label("title", "Second step", H1, t.text))
             .child(label("lede", "Enter the code from your authenticator app, or a backup code.", type_::BODY, t.text_secondary))
             .child(
                 input("code-input", "Code", "123456", &s.code, t)
@@ -178,7 +206,7 @@ fn recovery(s: &State, t: &Theme) -> El {
         t,
         col()
             .gap(12.0)
-            .child(label("title", "Your recovery phrase", type_::TITLE, t.text))
+            .child(label("title", "Your recovery phrase", H1, t.text))
             .child(label(
                 "lede",
                 "Beebeeb can't read your vault, so it can't unlock it for you either. Enter your 12-word recovery phrase once.",
@@ -200,7 +228,8 @@ fn recovery(s: &State, t: &Theme) -> El {
 fn locked(s: &State, t: &Theme) -> El {
     let mut c = col()
         .gap(12.0)
-        .child(label("title", "Pass is locked", type_::TITLE, t.text))
+        .child(label("title", "Pass is locked", H1, t.text))
+        .child(label("lede", "Your vault is encrypted on this device.", type_::BODY, t.text_secondary))
         .child(
             input("unlock-password", "Password", "Your Beebeeb password", &s.password, t)
                 .on_edit(|s: &mut State| &mut s.password)
@@ -209,10 +238,10 @@ fn locked(s: &State, t: &Theme) -> El {
         .child(problem(s, t))
         .child(primary("unlock-submit", if s.busy { "Unlocking…" } else { "Unlock" }, t).on_press(|s: &mut State| s.submit_unlock()));
     if s.hello_ok && s.keybag.as_ref().is_some_and(|k| k.has_hello()) {
-        c = c.child(outline("unlock-hello", "Use Windows Hello", t).on_press(|s: &mut State| s.unlock_hello()));
+        c = c.child(outline("unlock-hello", "Unlock with Windows Hello", t).on_press(|s: &mut State| s.unlock_hello()));
     }
     c = c.child(outline("unlock-sign-out", "Sign out", t).on_press(|s: &mut State| s.sign_out()));
-    auth_card(t, c)
+    lock_card(t, c)
 }
 
 
@@ -307,6 +336,9 @@ fn vault(s: &State, t: &Theme) -> El {
                     .fill(if on { t.selection_row } else { t.bg })
                     .hover(t.hover)
                     .focusable(true)
+                    .gap(10.0)
+                    .items_center()
+                    .child(avatar(&format!("row-{i}-initial"), &item.title, 28.0, t))
                     .child(
                         col()
                             .justify_center()
@@ -323,7 +355,44 @@ fn vault(s: &State, t: &Theme) -> El {
         Pane::Generator => generator(s, t),
         Pane::Import => import(s, t),
     };
-    row().w_full().h_full().child(sidebar).child(list).child(pane)
+    let top = row()
+        .h(52.0)
+        .px(14.0)
+        .gap(12.0)
+        .items_center()
+        .fill(t.bg)
+        .child(
+            row()
+                .grow(1.0)
+                .h(32.0)
+                .px(10.0)
+                .radius(8.0)
+                .fill(t.field)
+                .child(
+                    text_input(&s.search, type_::SEARCH)
+                        .key("vault-search".to_string())
+                        .label("Search Pass".to_string())
+                        .single_line()
+                        .color(t.text)
+                        .placeholder("Search Pass".to_string(), t.text_tertiary)
+                        .grow(1.0)
+                        .on_edit(|s: &mut State| &mut s.search),
+                ),
+        )
+        .child(primary("top-new", "New item", t).on_press(|s: &mut State| s.new_item()));
+    row().w_full().h_full().child(sidebar).child(col().grow(1.0).h_full().child(top).child(row().w_full().grow(1.0).child(list).child(pane)))
+}
+
+/// A square initial tile, as on the board's list rows and detail header.
+fn avatar(key: &str, title: &str, size: f32, t: &Theme) -> El {
+    let initial: String = title.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    row()
+        .w(size)
+        .h(size)
+        .center()
+        .radius(8.0)
+        .fill(t.selection_row)
+        .child(label(key, &initial, type_::LABEL, t.text_secondary))
 }
 
 /// The list's second line: the first plain field, never a secret.
@@ -346,7 +415,9 @@ fn detail(s: &State, t: &Theme) -> El {
     let mut pane = pane
         .child(
             row()
-                .gap(8.0)
+                .gap(12.0)
+                .items_center()
+                .child(avatar("detail-initial", &item.title, 40.0, t))
                 .child(label("detail-title", &item.title, type_::TITLE, t.text))
                 .child(spacer())
                 .child(outline("item-edit", "Edit", t).on_press(|s: &mut State| s.edit_item()))
@@ -361,7 +432,15 @@ fn detail(s: &State, t: &Theme) -> El {
         let shown = if hidden { "••••••••••••".to_string() } else { f.value.clone() };
         let id = f.id.clone();
         let value = f.value.clone();
-        let mut line = row().gap(12.0).child(label(&format!("field-{n}-value"), &shown, type_::LIST_ITEM, t.text)).child(spacer());
+        let mut line = row()
+            .gap(8.0)
+            .items_center()
+            .px(10.0)
+            .py(5.0)
+            .radius(6.0)
+            .fill(t.field)
+            .child(label(&format!("field-{n}-value"), &shown, if f.kind == FieldKind::Hidden { type_::META_MONO } else { type_::LIST_ITEM }, t.text))
+            .child(spacer());
         if f.kind == FieldKind::Hidden {
             let words = if hidden { "Reveal" } else { "Hide" };
             line = line.child(outline(&format!("field-{n}-toggle"), words, t).on_press(move |s: &mut State| {

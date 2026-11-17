@@ -32,6 +32,29 @@ flowchart LR
     core --> server
 ```
 
+## Local e2e
+
+The sync client and the extension's wasm are tested against a real server on localhost. Never against production. No
+Docker needed; no secret goes in a file or a commit.
+
+1. **Server.** Build the server repo's `pass/integ` branch (`cargo build -p beebeeb-api --bin beebeeb-api`) and a
+   Postgres database for it (any local Postgres; the server migrates it on boot). Generate a throwaway OPAQUE setup with
+   `./target/debug/beebeeb-api --generate-opaque-setup` and export it as `OPAQUE_SERVER_SETUP`.
+2. **Start it** with these set (and nothing pointing at a real blob store or mail relay):
+   - `DATABASE_URL=<your local database>`, `BB_PORT=3001`, `BLOB_STORE=local`, `BLOB_STORE_PATH=<a temp dir>`
+   - `BB_SIGNUP_IN_APPS=1` (the e2e sign-up helper is not the web client; without this it gets `403 signup_web_only`)
+   - `BB_REQUIRE_PILOT_KEY=0` (no pilot key on a local server)
+   - `EXTENSION_ORIGINS=chrome-extension://<id>`, the id of the built extension (the manifest `key` pins it), so the
+     server's CSRF check accepts the extension's origin.
+3. **Run the e2e tests** (ignored by default; localhost only, they refuse any other host):
+   `cargo test -p beebeeb-pass-e2e --locked -- --ignored --test-threads=1`. Expect 3 passed.
+   `BB_E2E_API` overrides `http://localhost:3001`.
+4. **Wasm round trip** (no server): `wasm-pack build crates/beebeeb-pass-wasm --target nodejs --out-dir pkg-node && node crates/beebeeb-pass-wasm/tests/roundtrip.mjs`
+   prints `ok`.
+5. **Extension check:** `wasm-pack build crates/beebeeb-pass-wasm --target web`, then in `extension/`:
+   `bun install && bunx tsc --noEmit && bun test && bun run build` (`BB_API_URL=http://localhost:3001/api bun run build`
+   for a build that talks to the local server). `~/.cargo/bin` must be first on `PATH` for `wasm-pack`.
+
 ## Rules that apply here
 - Encryption happens on the device, through Beebeeb core. No client implements its own crypto.
 - No US systems in the data path.
