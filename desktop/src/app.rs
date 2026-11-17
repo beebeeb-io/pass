@@ -320,7 +320,8 @@ impl State {
         self.problem = None;
         #[cfg(debug_assertions)]
         if self.demo_hello {
-            self.spawn(move || Done::Opened(crate::demo::unlock_hello(&bag)));
+            let dir = self.dir.clone();
+            self.spawn(move || Done::Opened(crate::demo::unlock_hello(&dir, &bag)));
             return;
         }
         let (session, dir) = (self.session.clone(), self.dir.clone());
