@@ -7,8 +7,10 @@ pub mod api;
 pub mod cache;
 pub mod envelope;
 pub mod error;
+pub mod generator;
 pub mod merge;
 pub mod model;
 pub mod sync;
+pub mod totp;
 
 pub use error::{PassError, TransportError};
