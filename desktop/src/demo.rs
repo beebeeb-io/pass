@@ -55,9 +55,14 @@ pub fn apply(s: &mut State, name: &str) {
         // Windows Hello without a server: enrolling asks Hello for a credential and seals a throwaway key under
         // it; the vault opens on a sample. "Lock now", then "Unlock with Windows Hello" asks Hello again.
         "hello" => {
+            hello::DEMO_CREDENTIAL.store(true, std::sync::atomic::Ordering::Relaxed);
             s.demo_hello = true;
             s.hello_ok = true;
-            let dir = s.dir.clone();
+            // Never touch the real data folder or the keybag already loaded from it.
+            let dir = std::env::temp_dir().join(format!("beebeeb-pass-demo-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&dir);
+            s.dir = dir.clone();
+            s.keybag = None;
             s.spawn(move || Done::Opened(enroll_hello(&dir)));
         }
         "vault" => vault(s),
