@@ -24,6 +24,30 @@ pub trait HttpDriver {
         body: Option<String>,
     ) -> Result<(u16, String), TransportError>;
 
+    /// A binary request (attachment chunks, export files): `body` is raw bytes sent with `content_type`
+    /// (default `application/octet-stream`), the answer is raw bytes. Authenticated like [`Self::request`].
+    /// The default errors, so drivers that only speak JSON keep compiling.
+    async fn request_bytes(
+        &self,
+        _method: &str,
+        _path: &str,
+        _body: Option<Vec<u8>>,
+        _content_type: Option<&str>,
+    ) -> Result<(u16, Vec<u8>), TransportError> {
+        Err(TransportError::Network("binary requests are not supported by this driver".into()))
+    }
+
+    /// An unauthenticated JSON request (Send open, device revoke with a secret, PIN unlock): the driver
+    /// must not attach the session token. The default errors.
+    async fn request_public(
+        &self,
+        _method: &str,
+        _path: &str,
+        _body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
+        Err(TransportError::Network("unauthenticated requests are not supported by this driver".into()))
+    }
+
     /// Called by [`crate::auth::AuthSession`] on sign-in (`Some`) and on sign-out (`None`). Drivers that
     /// attach the session themselves override this; the default ignores it (the host adds the auth).
     fn set_session_token(&self, _token: Option<&str>) {}
