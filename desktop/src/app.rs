@@ -419,6 +419,7 @@ impl State {
         self.import_note = None;
         self.quick = false;
         self.quick_query.clear();
+        self.search.clear();
         self.revealed.clear();
         self.password.clear();
         self.problem = None;
@@ -436,6 +437,7 @@ impl State {
         self.open = None;
         self.selected = None;
         self.quick = false;
+        self.search.clear();
         self.password.clear();
         self.phrase.clear();
         self.code.clear();
@@ -490,7 +492,7 @@ impl State {
     fn fingerprint(&self) -> u64 {
         let mut n = self.selected.map_or(0, |i| i as u64 + 1) + (self.pane as u64) * 7 + u64::from(self.quick) * 11;
         let mut add = |e: &TextEdit| n = n.wrapping_mul(31).wrapping_add(e.text.len() as u64 * 17 + e.focus as u64);
-        for e in [&self.quick_query, &self.import_path, &self.draft.title, &self.draft.url, &self.draft.totp, &self.draft.notes] {
+        for e in [&self.search, &self.quick_query, &self.import_path, &self.draft.title, &self.draft.url, &self.draft.totp, &self.draft.notes] {
             add(e);
         }
         for f in &self.draft.fields {
@@ -934,6 +936,7 @@ mod tests {
         s.pick(0);
         s.lock();
         assert!(s.open.is_none() && s.selected.is_none() && s.clear_clip);
+        assert!(s.search.text.is_empty(), "lock must clear the search box");
         for _ in 0..100 {
             if !s.session.lock().unwrap().is_unlocked() {
                 break;
@@ -999,7 +1002,12 @@ mod tests {
     #[test]
     fn sign_out_forgets_the_account_on_this_pc() {
         let (mut s, _server, dir, _) = signed_in();
+        s.search.text = "bank".into();
+        let before = s.fingerprint();
+        s.search.text = "bankx".into();
+        assert_ne!(s.fingerprint(), before, "typing in search counts as activity");
         s.sign_out();
+        assert!(s.search.text.is_empty(), "sign out must clear the search box");
         assert_eq!(s.screen, Screen::Welcome);
         assert!(s.keybag.is_none() && s.open.is_none());
         assert!(Keybag::load(&dir).is_none() && Snapshot::load(&dir).is_none());
