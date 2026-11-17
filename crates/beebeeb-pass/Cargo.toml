@@ -11,8 +11,10 @@ native-http = ["dep:ureq"]
 
 [dependencies]
 ureq = { version = "3", optional = true }
-beebeeb-core = { git = "https://github.com/beebeeb-io/core", default-features = false }
-aes-gcm = { version = "0.10", features = ["zeroize"] }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", branch = "feat/encrypt-aad-export", default-features = false }
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
 base64 = "0.23"
 rand = "0.8"
 serde.workspace = true

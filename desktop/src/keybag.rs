@@ -5,12 +5,12 @@
 //! - under the Hello secret (`hello::secret`): needs the person's face, finger or PIN on this PC;
 //! - under `derive_master_key(password, local salt)`: the fallback when Hello is missing or declined.
 //!
-//! The session token is sealed under the master key itself, so nothing usable sits in plaintext on disk.
+//! The session token is sealed under a key derived from the master key (HKDF, `beebeeb/pass/keybag/v1`), so nothing usable sits in plaintext on disk.
 //! Only ciphertext, the account email and the API root are written.
 
 use std::path::{Path, PathBuf};
 
-use beebeeb_core::kdf::{MasterKey, derive_master_key};
+use beebeeb_core::kdf::{FileKey, MasterKey, derive_file_subkey, derive_master_key};
 use beebeeb_core::passkey_seal::{PasskeySealedMasterKey, open_master_key, seal_master_key};
 use beebeeb_pass::api::{b64, unb64};
 use beebeeb_pass::envelope::{VaultKey, decrypt_vault_meta, encrypt_vault_meta};
@@ -88,8 +88,13 @@ fn password_secret(password: &str, salt: &[u8]) -> Result<MasterKey, KeyError> {
     derive_master_key(password, salt).map_err(|_| KeyError::Failed)
 }
 
+/// HKDF label for the key the session token is sealed under.
+const TOKEN_KEY_LABEL: &[u8] = b"beebeeb/pass/keybag/v1";
+
+/// The token key is derived from the master key with core's HKDF; the raw master key never seals anything here.
 fn token_key(master: &MasterKey) -> VaultKey {
-    VaultKey::from_bytes(*master.to_bytes())
+    let ikm = FileKey::from_bytes(*master.to_bytes());
+    VaultKey::from_bytes(*derive_file_subkey(&ikm, TOKEN_KEY_LABEL).as_bytes())
 }
 
 fn seal_token(master: &MasterKey, token: &str) -> Result<String, KeyError> {

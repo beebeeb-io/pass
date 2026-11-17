@@ -1,12 +1,11 @@
 //! Versioned envelope: `0x01 || nonce(12) || AES-256-GCM(key, nonce, plaintext, aad)`.
 //!
-//! This is the same construction as beebeeb-core's `encrypt::seal_raw_with_aad` (AES-256-GCM, random
-//! 96-bit nonce, `nonce || ct || tag`), plus the one-byte version prefix. Core keeps that function
-//! `pub(crate)`, so this module calls the same `aes-gcm` crate directly. TODO(core): export it and switch.
+//! The frame after the version byte is core's `encrypt::seal_raw_with_aad` (AES-256-GCM, random 96-bit
+//! nonce, `nonce || ct || tag`); this module only adds the one-byte version prefix.
 
-use aes_gcm::aead::{Aead, Payload};
-use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use rand::RngCore;
+use beebeeb_core::encrypt::{open_raw_with_aad, seal_raw_with_aad};
+use beebeeb_core::kdf::FileKey;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::PassError;
@@ -46,37 +45,17 @@ impl std::fmt::Debug for VaultKey {
     }
 }
 
-pub(crate) fn seal(
-    key: &[u8; 32],
-    nonce: &[u8; NONCE_LEN],
-    plaintext: &[u8],
-    aad: &[u8],
-) -> Result<Vec<u8>, PassError> {
-    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| PassError::Encrypt(e.to_string()))?;
-    let ct = cipher
-        .encrypt(
-            Nonce::from_slice(nonce),
-            Payload {
-                msg: plaintext,
-                aad,
-            },
-        )
-        .map_err(|e| PassError::Encrypt(e.to_string()))?;
-    let mut out = Vec::with_capacity(1 + NONCE_LEN + ct.len());
-    out.push(VERSION_V1);
-    out.extend_from_slice(nonce);
-    out.extend_from_slice(&ct);
-    Ok(out)
-}
-
 pub(crate) fn seal_random(
     key: &[u8; 32],
     plaintext: &[u8],
     aad: &[u8],
 ) -> Result<Vec<u8>, PassError> {
-    let mut nonce = [0u8; NONCE_LEN];
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
-    seal(key, &nonce, plaintext, aad)
+    let frame = seal_raw_with_aad(&FileKey::from_bytes(*key), plaintext, aad)
+        .map_err(|e| PassError::Encrypt(e.to_string()))?;
+    let mut out = Vec::with_capacity(1 + frame.len());
+    out.push(VERSION_V1);
+    out.extend_from_slice(&frame);
+    Ok(out)
 }
 
 pub(crate) fn open(key: &[u8; 32], envelope: &[u8], aad: &[u8]) -> Result<Vec<u8>, PassError> {
@@ -89,16 +68,7 @@ pub(crate) fn open(key: &[u8; 32], envelope: &[u8], aad: &[u8]) -> Result<Vec<u8
             envelope[0]
         )));
     }
-    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| PassError::Encrypt(e.to_string()))?;
-    cipher
-        .decrypt(
-            Nonce::from_slice(&envelope[1..1 + NONCE_LEN]),
-            Payload {
-                msg: &envelope[1 + NONCE_LEN..],
-                aad,
-            },
-        )
-        .map_err(|_| PassError::Decrypt)
+    open_raw_with_aad(&FileKey::from_bytes(*key), &envelope[1..], aad).map_err(|_| PassError::Decrypt)
 }
 
 fn aad(label: &[u8], ids: &[&uuid::Uuid]) -> Vec<u8> {
@@ -204,27 +174,20 @@ mod tests {
     }
 
     /// Known answers computed with Node's OpenSSL AES-256-GCM (independent of the aes-gcm crate):
-    /// key = 32 x 0x07, nonce = 00 01 .. 0b, plaintext `{"hello":"pass"}`, vault id = UUID 1, item id = UUID 2.
+    /// key = 32 x 0x07, nonce = 00 01 .. 0b (opened here: the nonce is random on seal), plaintext `{"hello":"pass"}`, vault id = UUID 1, item id = UUID 2.
     #[test]
     fn envelope_matches_known_answers() {
         let key = [7u8; 32];
-        let nonce: [u8; 12] = core::array::from_fn(|i| i as u8);
         let pt = br#"{"hello":"pass"}"#;
-        let item = seal(&key, &nonce, pt, &item_aad(&id(1), &id(2))).unwrap();
-        assert_eq!(
-            hex(&item),
-            "01000102030405060708090a0b63a381157165b66b4d9095fd912b4e87e6a93c9f7d0b99c97cc99b32573be78f"
-        );
-        let meta = seal(&key, &nonce, pt, &vault_meta_aad(&id(1))).unwrap();
-        assert_eq!(
-            hex(&meta),
-            "01000102030405060708090a0b63a381157165b66b4d9095fd912b4e878eea3e223dcbe36a200ac8fc255f35e7"
-        );
+        let item = unhex("01000102030405060708090a0b63a381157165b66b4d9095fd912b4e87e6a93c9f7d0b99c97cc99b32573be78f");
+        let meta = unhex("01000102030405060708090a0b63a381157165b66b4d9095fd912b4e878eea3e223dcbe36a200ac8fc255f35e7");
         assert_eq!(open(&key, &item, &item_aad(&id(1), &id(2))).unwrap(), pt);
+        assert_eq!(open(&key, &meta, &vault_meta_aad(&id(1))).unwrap(), pt);
+        assert!(open(&key, &item, &vault_meta_aad(&id(1))).is_err());
     }
 
-    fn hex(b: &[u8]) -> String {
-        b.iter().map(|x| format!("{x:02x}")).collect()
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
     }
 
     fn sample() -> Item {
