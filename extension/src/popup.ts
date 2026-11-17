@@ -1,4 +1,4 @@
-import { chipKinds, errMessage, filterItems, groupByKind, groupByLetter, GROUP_LABEL, subtitle, TYPE_LABEL } from './pass.ts'
+import { chipKinds, errMessage, filterItems, groupByKind, groupByLetter, GROUP_LABEL, pushRecent, recentRows, siteRows, subtitle, TYPE_LABEL } from './pass.ts'
 import { groupCode, totpState } from './totp.ts'
 import { remotePass } from './remote.ts'
 import type { Item, ItemRow, ItemType, Vault } from './pass.ts'
@@ -96,8 +96,12 @@ async function signInScreen() {
 }
 async function unlockScreen() {
   if (await pass.needsPhrase()) return phraseScreen()
-  show(lockup(), h('h1', {}, 'Locked'), h('p', { class: 'sub' }, 'Enter your password to unlock Pass.'),
-    authForm('unlock', await pass.email()),
+  show(h('div', { class: 'lockscreen' },
+    lockup(),
+    h('span', { class: 'locktile' }, icon('lock', 34)),
+    h('h1', {}, 'Pass is locked'),
+    h('p', { class: 'sub' }, 'Enter your password to unlock your vaults.'),
+    authForm('unlock', await pass.email())),
     h('button', { class: 'link', onclick: async () => { await pass.signOut(); await render() } }, 'Use another account'))
 }
 
@@ -164,11 +168,22 @@ async function vaultScreen() {
     return show(lockup(), h('div', { class: 'error' }, (e as Error).message), h('button', { onclick: () => render() }, 'Try again'))
   }
   const list = h('div', { class: 'list' })
+  const recentKey = `recent:${vault.id}`
+  const recentIds: string[] = ((await chrome.storage.local.get(recentKey))[recentKey] as string[] | undefined) ?? []
+  let tabUrl = ''
+  try { tabUrl = (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.url ?? '' } catch { /* no tab access */ }
+  const here = tabUrl ? siteRows(rows, tabUrl) : []
+  const open = (r: ItemRow) => {
+    const next = pushRecent(recentIds, r.id)
+    recentIds.splice(0, recentIds.length, ...next)
+    void chrome.storage.local.set({ [recentKey]: next })
+    itemScreen(r, back)
+  }
   const chips = h('div', { class: 'chips' })
   const hasCodes = rows.some((r) => r.item.totp)
   const kinds: (ItemType | 'all' | 'codes')[] = [...chipKinds(rows), ...(hasCodes ? ['codes' as const] : [])]
   const chipLabel = (t: string) => (t === 'all' ? 'All' : t === 'codes' ? 'Codes' : GROUP_LABEL[t as ItemType])
-  const row = (r: ItemRow, code = false) => h('button', { class: 'row', onclick: () => itemScreen(r, back) },
+  const row = (r: ItemRow, code = false) => h('button', { class: 'row', onclick: () => open(r) },
     tile(r.item), h('span', { class: 'txt' }, h('span', { class: 't' }, r.item.title),
       code && r.item.totp ? totpLive(r.item.totp, (c) => h('span', { class: 's code' }, groupCode(c))) : h('span', { class: 's' }, subtitle(r.item))),
     ...(code && r.item.totp ? [totpLive(r.item.totp, (_c, rg) => rg)] : []))
@@ -178,11 +193,20 @@ async function vaultScreen() {
     const shown = filterItems(rows, type === 'codes' ? 'all' : type, q).filter((r) => type !== 'codes' || r.item.totp)
     if (!shown.length) return list.replaceChildren(h('div', { class: 'empty' }, rows.length ? 'No result' : 'This vault is empty'))
     if (type === 'codes') return list.replaceChildren(h('div', { class: 'letter' }, 'One-time codes'), h('div', { class: 'group' }, ...shown.map((r) => row(r, true))))
+    const grp = (label: string, rs: ItemRow[]) => [h('div', { class: 'letter' }, label), h('div', { class: 'group' }, ...rs.map((r) => row(r)))]
+    // Only unfiltered "All": this site's matches, then Recent, above the full list.
+    const pre: Node[] = []
+    if (type === 'all' && !q.trim()) {
+      const hereShown = shown.filter((r) => here.some((x) => x.id === r.id))
+      if (hereShown.length) pre.push(...grp('For this site', hereShown))
+      const rec = recentRows(shown, recentIds).filter((r) => !hereShown.some((x) => x.id === r.id))
+      if (rec.length) pre.push(...grp('Recent', rec))
+    }
     // All: logins by letter, then Cards / Identities / Notes as their own sections. A single kind: by letter.
     const sections: [string, ItemRow[]][] = type === 'all'
       ? groupByKind(shown).flatMap(([k, rs]) => (k === 'login' ? groupByLetter(rs) : [[GROUP_LABEL[k], rs] as [string, ItemRow[]]]))
       : groupByLetter(shown)
-    list.replaceChildren(...sections.flatMap(([l, rs]) => [h('div', { class: 'letter' }, l), h('div', { class: 'group' }, ...rs.map((r) => row(r)))]))
+    list.replaceChildren(...pre, ...sections.flatMap(([l, rs]) => grp(l, rs)))
   }
   const search = h('input', { type: 'search', placeholder: 'Search Pass' })
   search.addEventListener('input', () => { q = search.value; draw() })

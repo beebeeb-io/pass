@@ -365,22 +365,39 @@ export function groupByLetter(rows: ItemRow[]): [string, ItemRow[]][] {
   return [...m.entries()]
 }
 
-const byName = (item: Item, re: RegExp) => item.fields.find((f) => re.test(f.name) && f.value)?.value
+/** Field lookup by the exact names the importers and the web app write (Cardholder, Brand, Number, Expiry, Name, Email, ...). */
+const named = (item: Item, ...names: string[]) => {
+  for (const n of names) {
+    const v = item.fields.find((f) => f.name.trim().toLowerCase() === n.toLowerCase() && f.value.trim())?.value.trim()
+    if (v) return v
+  }
+  return undefined
+}
 export function subtitle(item: Item): string {
   if (item.type === 'card') {
-    const digits = (byName(item, /number|card/i) ?? '').replace(/\D/g, '')
-    const exp = byName(item, /exp/i)
-    const parts = [digits ? `•••• ${digits.slice(-4)}` : '', exp ? `exp ${exp}` : ''].filter(Boolean)
+    const digits = (named(item, 'Number') ?? '').replace(/\D/g, '')
+    const parts = [named(item, 'Brand'), digits ? `•••• ${digits.slice(-4)}` : '', named(item, 'Expiry') ? `exp ${named(item, 'Expiry')}` : ''].filter(Boolean)
     if (parts.length) return parts.join(' · ')
+    return named(item, 'Cardholder') ?? 'Card'
   }
   if (item.type === 'identity') {
-    const parts = [byName(item, /e-?mail/i), byName(item, /address|street|city/i)].filter(Boolean)
-    if (parts.length) return parts.join(', ')
-    return 'Name, email, address'
+    const parts = [named(item, 'Name'), named(item, 'Email'), named(item, 'Company')].filter(Boolean).slice(0, 2)
+    return parts.length ? parts.join(' · ') : (named(item, 'Address', 'Phone') ?? 'Identity')
   }
-  const u = item.fields.find((f) => /user|email/i.test(f.name) && f.kind !== 'hidden')
+  const u = item.fields.find((f) => /user|email/i.test(f.name) && f.kind !== 'hidden' && f.value)
   return u?.value || item.urls[0] || item.type
 }
+
+/** Logins whose saved website matches the page (same rule the inline menu uses). */
+export function siteRows(rows: ItemRow[], pageUrl: string): ItemRow[] {
+  return rows.filter((r) => r.item.type === 'login' && r.item.urls.some((u) => urlMatches(u, pageUrl)))
+}
+/** Most recently opened first; ids that no longer exist are dropped. */
+export function recentRows(rows: ItemRow[], ids: string[], max = 3): ItemRow[] {
+  const byId = new Map(rows.map((r) => [r.id, r]))
+  return ids.map((i) => byId.get(i)).filter((r): r is ItemRow => !!r).slice(0, max)
+}
+export const pushRecent = (ids: string[], id: string, max = 8) => [id, ...ids.filter((i) => i !== id)].slice(0, max)
 
 export const TYPE_LABEL: Record<ItemType, string> = { login: 'Login', note: 'Note', card: 'Card', identity: 'Identity' }
 export const GROUP_LABEL: Record<ItemType, string> = { login: 'Logins', note: 'Notes', card: 'Cards', identity: 'Identities' }

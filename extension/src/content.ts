@@ -41,6 +41,9 @@ const CSS = `
 button{all:unset;box-sizing:border-box;display:flex;flex-direction:row;align-items:center;gap:10px;width:100%;padding:8px 12px;cursor:pointer}
 button:hover,button:focus-visible{background:oklch(.94 .008 82)}
 @media(prefers-color-scheme:dark){button:hover,button:focus-visible{background:oklch(.24 .014 74)}}
+.srch{all:unset;box-sizing:border-box;display:block;width:calc(100% - 24px);margin:4px 12px 6px;padding:7px 10px;border-radius:10px;background:oklch(.94 .008 82);font-size:13px}
+.srch:focus{outline:2px solid oklch(.82 .17 84)}
+@media(prefers-color-scheme:dark){.srch{background:oklch(.28 .014 74)}}
 .tx{display:flex;flex-direction:column;min-width:0}
 .tile{flex:none;width:28px;height:28px;border-radius:8px;background:oklch(.94 .008 82);color:oklch(.38 .01 72);display:grid;place-items:center;font-weight:600;font-size:12px}
 @media(prefers-color-scheme:dark){.tile{background:oklch(.28 .014 74);color:oklch(.78 .008 82)}}
@@ -151,13 +154,30 @@ async function openMenu(input: HTMLInputElement, role: Role) {
   }
   if (!r.items?.length) { body.append(el('div', 'muted', 'No saved logins for this site.')); addFoot(); return }
   body.append(el('div', 'lbl', 'Logins for this site'))
-  for (const it of r.items) {
-    const b = el('button', '', '', () => void fillFrom(it))
-    const tx = el('span', 'tx'); tx.append(el('span', 't', it.title)); if (it.sub) tx.append(el('span', 's', it.sub))
-    const ret = el('span', 'ret'); ret.innerHTML = RET
-    b.append(el('span', 'tile', (it.title.trim()[0] ?? '?').toUpperCase()), tx, ret)
-    body.append(b)
+  const all = r.items
+  const search = document.createElement('input')
+  search.type = 'search'; search.placeholder = 'Search'; search.className = 'srch'; search.setAttribute('aria-label', 'Search logins')
+  const list = el('div')
+  let shown = all
+  const draw = () => {
+    const q = search.value.trim().toLowerCase()
+    shown = all.filter((it) => !q || `${it.title} ${it.sub}`.toLowerCase().includes(q))
+    list.replaceChildren(...(shown.length ? shown.map((it) => {
+      const b = el('button', '', '', () => void fillFrom(it))
+      const tx = el('span', 'tx'); tx.append(el('span', 't', it.title)); if (it.sub) tx.append(el('span', 's', it.sub))
+      const ret = el('span', 'ret'); ret.innerHTML = RET
+      b.append(el('span', 'tile', (it.title.trim()[0] ?? '?').toUpperCase()), tx, ret)
+      return b
+    }) : [el('div', 'muted', 'No result')]))
   }
+  search.addEventListener('input', draw)
+  search.addEventListener('keydown', (e) => {
+    e.stopPropagation() // the page must not see what is typed here
+    if (e.key === 'Escape') closeMenu()
+    else if (e.key === 'Enter' && e.isTrusted && shown[0]) void fillFrom(shown[0])
+  })
+  body.append(search, list)
+  draw()
   const hint = el('div', 'hint'); hint.innerHTML = '<span><kbd>↵</kbd>Fill</span><span><kbd>Esc</kbd>Close</span>'; card.append(hint)
   addFoot()
 }

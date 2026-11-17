@@ -89,3 +89,10 @@ button.edit:hover { color: var(--ink); }
 .ring .arc { fill: none; stroke: var(--ink); stroke-width: 2.5; stroke-linecap: round; transition: stroke-dashoffset .9s linear; }
 .ring.low .arc { stroke: var(--red); } .ring.low b { color: var(--red); }
 .bad { color: var(--red); font-size: 12px; }
+
+.lockscreen { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding-top: 24px; }
+.lockscreen .lockup { align-self: flex-start; }
+.lockscreen form { width: 100%; text-align: left; }
+.lockscreen h1 { margin: 4px 0 0; font-size: 22px; }
+.locktile { width: 72px; height: 72px; border-radius: 22px; background: var(--amber-bg); color: var(--amber-deep);
+  display: grid; place-items: center; margin-top: 24px; }

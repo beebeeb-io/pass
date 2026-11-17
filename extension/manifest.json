@@ -15,6 +15,7 @@
   "permissions": [
     "storage",
     "alarms",
+    "activeTab",
     "clipboardWrite"
   ],
   "host_permissions": [
