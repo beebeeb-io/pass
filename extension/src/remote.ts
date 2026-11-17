@@ -2,6 +2,13 @@
 import type { PassApi } from './pass.ts'
 import type { PopupMsg, PopupOp, PopupReply } from './messages.ts'
 
+function toB64(d: Uint8Array | string): string {
+  if (typeof d === 'string') return d
+  let s = ''
+  for (let i = 0; i < d.length; i += 0x8000) s += String.fromCharCode(...d.subarray(i, i + 0x8000))
+  return btoa(s)
+}
+
 export function remotePass(): PassApi {
   const call = async (op: PopupOp, ...args: unknown[]) => {
     const r = (await chrome.runtime.sendMessage({ t: 'popup', op, args } satisfies PopupMsg)) as PopupReply | undefined
@@ -26,5 +33,13 @@ export function remotePass(): PassApi {
     saveItem: (v, i, it, r) => call('saveItem', v, i, it, r),
     createItem: (v, it) => call('createItem', v, it),
     deleteItem: (v, i, r) => call('deleteItem', v, i, r),
+    generate: (o) => call('generate', o),
+    entropy: (o) => call('entropy', o),
+    importPreview: (f, d) => call('importPreview', f, toB64(d)),
+    importCommit: (v, f, d) => call('importCommit', v, f, toB64(d)),
+    autoLockMinutes: () => call('autoLockMinutes'),
+    setAutoLockMinutes: (m) => call('setAutoLockMinutes', m),
+    neverOfferList: () => call('neverOfferList'),
+    setNeverOffer: (h, on) => call('setNeverOffer', h, on),
   }
 }

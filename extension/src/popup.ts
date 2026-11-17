@@ -215,7 +215,8 @@ async function vaultScreen() {
   const back = () => vaultScreenDraw()
   const vaultScreenDraw = () => { show(top(), h('div', { class: 'search' }, icon('search', 18), search), chips, list); draw() }
   const top = () => h('div', { class: 'bar' }, lockup(),
-    h('span', { class: 'bar-r' }, h('button', { class: 'edit', onclick: () => newScreen(vault.id, back) }, icon('plus', 14), 'New'), lockBtn()))
+    h('span', { class: 'bar-r' }, h('button', { class: 'edit', onclick: () => newScreen(vault.id, back) }, icon('plus', 14), 'New'),
+      h('button', { class: 'link', title: 'Open the full vault in a tab', onclick: () => void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') }) }, 'Open'), lockBtn()))
   vaultScreenDraw()
 }
 
