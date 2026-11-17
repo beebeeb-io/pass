@@ -148,11 +148,12 @@ pub fn now_ms() -> i64 {
 impl State {
     pub fn new() -> Self {
         let api = net::api_base();
-        Self::with(keybag::data_dir(), Net::live(&api), api)
+        Self::with(keybag::data_dir(), Net::live(&api), api, hello::availability() == hello::Availability::Available)
     }
 
-    /// The app over `dir` (keybag and offline copy) and a server behind `net`.
-    pub fn with(dir: PathBuf, net: Net, api: String) -> Self {
+    /// The app over `dir` (keybag and offline copy) and a server behind `net`. `hello_ok` says whether to use
+    /// Windows Hello: tests pass false, since a real Hello prompt never gets answered there and its worker blocks.
+    pub fn with(dir: PathBuf, net: Net, api: String, hello_ok: bool) -> Self {
         let keybag = Keybag::load(&dir);
         let mut email = TextEdit::default();
         if let Some(k) = &keybag {
@@ -172,7 +173,7 @@ impl State {
             api,
             keybag,
             signin_password: None,
-            hello_ok: hello::availability() == hello::Availability::Available,
+            hello_ok,
             busy: false,
             inbox: Arc::new(Mutex::new(Vec::new())),
             waker: None,
@@ -824,7 +825,7 @@ mod tests {
     }
 
     fn app(server: &Server, dir: &std::path::Path) -> State {
-        State::with(dir.to_path_buf(), Net::new(server.clone()), "http://test/api".into())
+        State::with(dir.to_path_buf(), Net::new(server.clone()), "http://test/api".into(), false)
     }
 
     fn field(name: &str, kind: FieldKind, value: &str) -> Field {
