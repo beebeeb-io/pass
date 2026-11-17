@@ -55,6 +55,7 @@ pub fn apply(s: &mut State, name: &str) {
         // Windows Hello without a server: enrolling asks Hello for a credential and seals a throwaway key under
         // it; the vault opens on a sample. "Lock now", then "Unlock with Windows Hello" asks Hello again.
         "hello" => {
+            hello::DEMO_CREDENTIAL.store(true, std::sync::atomic::Ordering::Relaxed);
             s.demo_hello = true;
             s.hello_ok = true;
             // Never touch the real data folder or the keybag already loaded from it.
