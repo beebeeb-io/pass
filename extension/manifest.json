@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Beebeeb Pass",
+  "version": "0.1.0",
+  "description": "Your passwords, end-to-end encrypted. Made in Europe.",
+  "action": { "default_popup": "popup.html", "default_title": "Beebeeb Pass" },
+  "background": { "service_worker": "background.js", "type": "module" },
+  "permissions": ["storage", "alarms", "clipboardWrite"],
+  "host_permissions": ["https://api.beebeeb.io/*"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  }
+}
