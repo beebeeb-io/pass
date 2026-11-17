@@ -32,7 +32,7 @@ export function prepareItem(draft: Item, now = Date.now()): Item {
   if (fields.some((f) => !f.name)) throw new Error('Every field needs a name.')
   const urls = [...new Set(draft.urls.map((u) => u.trim()).filter(Boolean))]
   const out: Item = { type: draft.type, title, fields, urls, notes: draft.notes, created: draft.created, updated: now }
-  const totp = draft.type === 'login' ? draft.totp?.trim() : ''
+  const totp = draft.totp?.trim()
   if (totp) out.totp = totp
   return out
 }

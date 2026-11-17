@@ -45,3 +45,13 @@ test('import needs an unlocked session', async () => {
   await expect(p.importPreview('1pux', new Uint8Array())).rejects.toThrow('locked')
   await expect(p.importCommit('v', '1pux', 'AAAA')).rejects.toThrow('locked')
 })
+
+test('never-offer removes an old un-normalised entry', async () => {
+  const local = kv(); await local.set({ neverOffer: ['www.github.com'] })
+  const p = new Pass({ local, fetch: (async () => new Response('{}')) as any, makeSession: async () => { throw new Error('x') }, scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {} })
+  expect(await p.setNeverOffer('github.com', false)).toEqual([])
+})
+test('totp needs an unlocked session', async () => {
+  const p = new Pass({ local: kv(), fetch: (async () => new Response('{}')) as any, makeSession: async () => { throw new Error('x') }, scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {}, totpState: async () => ({}) as any })
+  await expect(p.totp('JBSWY3DPEHPK3PXP')).rejects.toThrow('locked')
+})

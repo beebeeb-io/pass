@@ -329,6 +329,7 @@ export class Pass implements PassApi {
 
   async totp(secret: string): Promise<TotpState> {
     if (!this.env.totpState) throw new Error('totp unavailable')
+    this.s() // a locked vault shows no codes
     return this.env.totpState(secret, Math.floor(Date.now() / 1000))
   }
 
@@ -374,7 +375,6 @@ export class Pass implements PassApi {
     return out.sort((a, b) => a.row.item.title.localeCompare(b.row.item.title))
   }
 
-  /** Every login in every vault (the inline menu's "Search all items"). */
   async allLogins(): Promise<LoginMatch[]> {
     const out: LoginMatch[] = []
     for (const v of await this.vaults()) for (const row of await this.items(v.id)) if (row.item.type === 'login') out.push({ vaultId: v.id, row })
@@ -438,7 +438,7 @@ export class Pass implements PassApi {
   async setNeverOffer(host: string, on: boolean): Promise<string[]> {
     const h = normHost(host)
     if (!h) return this.neverOfferList()
-    const cur = (await this.neverOfferList()).filter((x) => x !== h)
+    const cur = (await this.neverOfferList()).filter((x) => normHost(x) !== h)
     const next = on ? [...cur, h].sort() : cur
     await this.env.local.set({ neverOffer: next })
     return next

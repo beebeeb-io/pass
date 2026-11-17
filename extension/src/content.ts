@@ -127,8 +127,8 @@ async function openMenu(input: HTMLInputElement, role: Role) {
       await send({ t: 'never', on: true }); neverHere = true; closeMenu()
     })); card.append(f)
   }
-  const fillFrom = async (it: { vaultId: string; id: string }, any = false) => {
-    const r = await send({ t: 'fill', vaultId: it.vaultId, id: it.id, ...(any ? { any: true } : {}) })
+  const fillFrom = async (it: { vaultId: string; id: string }) => {
+    const r = await send({ t: 'fill', vaultId: it.vaultId, id: it.id })
     closeMenu()
     if (r.ok && r.data) fillLogin(input, r.data.username, r.data.password)
     else toast(r.error === 'locked' ? 'Pass is locked' : 'Could not fill')
@@ -153,10 +153,10 @@ async function openMenu(input: HTMLInputElement, role: Role) {
     body.append(el('div', 'muted', r.state === 'locked' ? 'Pass is locked. Open the Beebeeb Pass icon to unlock.' : 'Sign in with the Beebeeb Pass icon.'))
     addFoot(); return
   }
-  // Current-site matches are the default view; "Search all items" swaps in every login in the vault.
-  const showList = (all: MenuItem[], label: string, whole: boolean) => {
+  // Only logins whose saved site matches this tab are ever offered here; picking another site's login happens in the popup.
+  const showList = (all: MenuItem[], label: string) => {
     body.replaceChildren()
-    if (!all.length) body.append(el('div', 'muted', whole ? 'No saved logins.' : 'No saved logins for this site.'))
+    if (!all.length) body.append(el('div', 'muted', 'No saved logins for this site.'))
     else {
       body.append(el('div', 'lbl', label))
       const search = document.createElement('input')
@@ -165,9 +165,9 @@ async function openMenu(input: HTMLInputElement, role: Role) {
       let shown = all
       const draw = () => {
         const q = search.value.trim().toLowerCase()
-        shown = all.filter((it) => !q || `${it.title} ${it.sub} ${it.hosts ?? ''}`.toLowerCase().includes(q))
+        shown = all.filter((it) => !q || `${it.title} ${it.sub}`.toLowerCase().includes(q))
         list.replaceChildren(...(shown.length ? shown.map((it) => {
-          const b = el('button', '', '', () => void fillFrom(it, whole))
+          const b = el('button', '', '', () => void fillFrom(it))
           const tx = el('span', 'tx'); tx.append(el('span', 't', it.title)); if (it.sub) tx.append(el('span', 's', it.sub))
           const ret = el('span', 'ret'); ret.innerHTML = RET
           b.append(el('span', 'tile', (it.title.trim()[0] ?? '?').toUpperCase()), tx, ret)
@@ -178,22 +178,13 @@ async function openMenu(input: HTMLInputElement, role: Role) {
       search.addEventListener('keydown', (e) => {
         e.stopPropagation() // keeps the page's own key handlers from acting on these keys; the page can still observe them (it is not a secrecy boundary)
         if (e.key === 'Escape') closeMenu()
-        else if (e.key === 'Enter' && e.isTrusted && shown[0]) void fillFrom(shown[0], whole)
+        else if (e.key === 'Enter' && e.isTrusted && shown[0]) void fillFrom(shown[0])
       })
       body.append(search, list)
       draw()
-      if (whole) search.focus()
-    }
-    if (!whole) {
-      body.append(el('button', 'all', 'Search all items', async () => {
-        const a = await send({ t: 'all' })
-        if (!menuCard) return
-        if (!a.ok || !a.items) return toast(a.error === 'locked' ? 'Pass is locked' : 'Could not search')
-        showList(a.items, 'All logins', true)
-      }))
     }
   }
-  showList(r.items ?? [], 'Logins for this site', false)
+  showList(r.items ?? [], 'Logins for this site')
   const hint = el('div', 'hint'); hint.innerHTML = '<span><kbd>↵</kbd>Fill</span><span><kbd>Esc</kbd>Close</span>'; card.append(hint)
   addFoot()
 }

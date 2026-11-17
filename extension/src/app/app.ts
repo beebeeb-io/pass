@@ -10,6 +10,7 @@ type Kind = ItemType | 'all' | 'codes'
 type Panel = { k: 'item' } | { k: 'edit'; row?: ItemRow; type: ItemType } | { k: 'generator' } | { k: 'import' } | { k: 'settings' }
 
 export function mountApp(root: HTMLElement, pass: PassApi) {
+  let stopWatch: (() => void) | undefined
   const show = (...n: Node[]) => root.replaceChildren(...n)
   const fail = (e: unknown) => errMessage((e as Error).message) || (e as Error).message
 
@@ -69,7 +70,16 @@ export function mountApp(root: HTMLElement, pass: PassApi) {
     let panel: Panel = { k: 'item' }
     let loadErr = ''
     const revealed = new Set<string>()
+    // While locked (auto-lock, popup Lock, sign-out) drop every decrypted row and show the locked view; touch() only
+    // while unlocked, so a page that shows nothing never keeps the session alive.
     const idle = () => void pass.touch()
+    const watch = async () => {
+      let s: string
+      try { s = await pass.state() } catch { return }
+      if (s === 'unlocked') return
+      stopWatch?.(); rows = []; sel = undefined; revealed.clear(); q = ''
+      await render()
+    }
 
     const load = async () => {
       try { rows = await pass.items(vault.id); loadErr = '' } catch (e) {
@@ -88,6 +98,8 @@ export function mountApp(root: HTMLElement, pass: PassApi) {
     show(h('div', { class: 'app' }, side, h('div', { class: 'cols' }, listCol, detail)))
     root.addEventListener('pointerdown', idle)
     root.addEventListener('keydown', idle)
+    const poll = setInterval(() => void watch(), 2000)
+    stopWatch = () => { clearInterval(poll); root.removeEventListener('pointerdown', idle); root.removeEventListener('keydown', idle); stopWatch = undefined }
 
     const go = (p: Panel) => { panel = p; drawDetail(); drawSide() }
     const select = (id: string) => { sel = id; revealed.clear(); panel = { k: 'item' }; drawList(); drawDetail(); drawSide() }
@@ -360,6 +372,7 @@ export function mountApp(root: HTMLElement, pass: PassApi) {
   }
 
   async function render() {
+    stopWatch?.()
     const s = await pass.state()
     if (s === 'signed-out') authScreen('sign-in', await pass.email())
     else if (s === 'locked') authScreen((await pass.needsPhrase()) ? 'phrase' : 'unlock', await pass.email())

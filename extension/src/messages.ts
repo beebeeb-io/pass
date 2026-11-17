@@ -2,8 +2,7 @@
 // `submitted` (what the user just typed into the page).
 export type Msg =
   | { t: 'list' }
-  | { t: 'fill'; vaultId: string; id: string; any?: boolean }
-  | { t: 'all' }
+  | { t: 'fill'; vaultId: string; id: string }
   | { t: 'generate' }
   | { t: 'submitted'; username: string; password: string }
   | { t: 'pending' }

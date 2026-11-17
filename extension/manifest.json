@@ -26,7 +26,6 @@
   },
   "content_scripts": [
     {
-      "use_dynamic_url": true,
       "matches": [
         "https://*/*",
         "http://localhost/*",
@@ -47,6 +46,7 @@
         "fonts/inter-latin-600-normal.woff2",
         "fonts/jetbrains-mono-latin-400-normal.woff2"
       ],
+      "use_dynamic_url": true,
       "matches": [
         "https://*/*",
         "http://localhost/*",

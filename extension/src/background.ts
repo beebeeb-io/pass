@@ -45,24 +45,6 @@ async function handle(m: Msg, url: string, tab: number): Promise<Reply> {
     }))
     return { ok: true, state: 'unlocked', items }
   }
-  if (m.t === 'all') {
-    if ((await pass.state()) !== 'unlocked') return { ok: true, state: await pass.state() }
-    const items = (await pass.allLogins()).map((x) => ({
-      vaultId: x.vaultId, id: x.row.id, title: x.row.item.title,
-      sub: x.row.item.fields.find((f) => f.kind !== 'hidden' && /user|e-?mail/i.test(f.name))?.value ?? '',
-      hosts: x.row.item.urls.join(' '),
-    }))
-    return { ok: true, state: 'unlocked', items }
-  }
-  if (m.t === 'fill' && m.any) {
-    // The user picked a login from the whole vault. Remember it when its saved sites do not cover this page.
-    const hit = await pass.findLogin(m.vaultId, m.id)
-    if (!hit) throw new Error('that login no longer exists')
-    if (!hit.row.item.urls.some((u) => urlMatches(u, url))) {
-      await chrome.storage.session.set({ [fkey(tab)]: { at: Date.now(), url: new URL(url).origin, vaultId: m.vaultId, id: m.id } satisfies FilledFrom })
-    }
-    return { ok: true, data: loginCreds(hit.row.item) }
-  }
   if (m.t === 'fill') return { ok: true, data: await pass.fillData(m.vaultId, m.id, url) }
   if (m.t === 'submitted') {
     if ((await pass.state()) !== 'unlocked' || !m.password) return { ok: true }

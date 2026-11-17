@@ -13,7 +13,7 @@ test('templates per type', () => {
   expect(blankItem('identity').fields.map((f) => f.name)).toContain('Email')
   expect(new Set(blankItem('card').fields.map((f) => f.id)).size).toBe(5)
 })
-test('prepareItem trims, drops empty rows and duplicate urls, keeps totp on logins only', () => {
+test('prepareItem trims, drops empty rows and duplicate urls, keeps totp', () => {
   const out = prepareItem(it({ title: '  Ex ', urls: [' https://a.io ', '', 'https://a.io'], totp: ' JBSWY3DP ',
     fields: [...it().fields, { id: 'x', name: '', kind: 'text', value: '' }] }), 9)
   expect(out.title).toBe('Ex')
@@ -21,7 +21,7 @@ test('prepareItem trims, drops empty rows and duplicate urls, keeps totp on logi
   expect(out.fields.length).toBe(2)
   expect(out.totp).toBe('JBSWY3DP')
   expect(out.updated).toBe(9)
-  expect(prepareItem(it({ type: 'note', totp: 'AAAA' })).totp).toBeUndefined()
+  expect(prepareItem(it({ type: 'note', totp: 'AAAA' })).totp).toBe('AAAA')
 })
 test('prepareItem refuses an empty title or a value without a name', () => {
   expect(() => prepareItem(it({ title: ' ' }))).toThrow('title')
@@ -88,4 +88,10 @@ test('search all lists every login; addSiteTo adds the origin at the row revisio
   await p.addSiteTo('https://example.com/', 'v', 'a') // already saved: no push
   expect(calls.length).toBe(1)
   await expect(p.addSiteTo('https://new.io/', 'v', 'n')).rejects.toThrow() // notes are not logins
+})
+
+test('prepareItem keeps totp on every item type', () => {
+  for (const type of ['login', 'card', 'note', 'identity'] as const) {
+    expect(prepareItem({ ...blankItem(type), title: 't', totp: ' JBSWY3DPEHPK3PXP ' }).totp).toBe('JBSWY3DPEHPK3PXP')
+  }
 })
