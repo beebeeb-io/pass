@@ -114,8 +114,10 @@ async function handle(m: Msg, url: string, tab: number): Promise<Reply> {
   return { ok: false, error: 'unknown message' }
 }
 
+// An extension page: the popup, or vault.html (which opens in a browser tab, so a tab on the sender is fine). A content
+// script's sender.url is the web page, never one of these two extension URLs.
 const isPopup = (s: chrome.runtime.MessageSender) =>
-  s.id === chrome.runtime.id && !s.tab && !!s.url && (s.url.startsWith(chrome.runtime.getURL('popup.html')) || s.url.startsWith(chrome.runtime.getURL('vault.html')))
+  s.id === chrome.runtime.id && !!s.url && (s.url.startsWith(chrome.runtime.getURL('popup.html')) || s.url.startsWith(chrome.runtime.getURL('vault.html')))
 
 async function handlePopup(m: PopupMsg): Promise<PopupReply> {
   if (!POPUP_OPS.includes(m.op)) return { ok: false, error: 'unknown message' }
