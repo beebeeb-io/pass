@@ -1,0 +1,24 @@
+[package]
+name = "beebeeb-pass"
+description = "Beebeeb Pass: vault and item model, envelope encryption, vault key wrap and the sync client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Blocking ureq driver for native clients (the wasm crate brings its own fetch driver).
+native-http = ["dep:ureq"]
+
+[dependencies]
+ureq = { version = "3", optional = true }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", branch = "main", default-features = false }
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+base64 = "0.23"
+rand = "0.8"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = { version = "1", features = ["derive"] }

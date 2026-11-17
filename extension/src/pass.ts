@@ -1,0 +1,397 @@
+// The one adapter between the extension UI and everything else: the wasm PassSession, the Beebeeb API and
+// chrome.storage. Screens call only this file. Keys never leave it except as the session master key held in
+// chrome.storage.session (memory only, cleared on lock / browser close).
+
+/** Production API root (includes `/api`). A dev build overrides it at build time: `BB_API_URL=http://localhost:3001/api bun run build`. */
+declare const BB_API_URL: string | undefined
+export const API_URL: string = typeof BB_API_URL === 'string' && BB_API_URL ? BB_API_URL : 'https://api.beebeeb.io/api'
+export const LOCK_ALARM = 'bb-pass-autolock'
+export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
+export const DEFAULT_AUTOLOCK_MIN = 15
+
+import { fillableUrl, hostOf, urlMatches } from './detect.ts'
+
+export type ItemType = 'login' | 'note' | 'card' | 'identity'
+export interface Field { id: string; name: string; kind: string; value: string }
+export interface Item {
+  type: ItemType; title: string; fields: Field[]; urls: string[]; totp?: string
+  notes: string; created: number; updated: number
+}
+export interface Vault { id: string; role: string; revision: number; name: string; icon: string }
+export interface ItemRow { id: string; revision: number; item: Item }
+
+/** The slice of the wasm PassSession the adapter uses (lets tests run without wasm). */
+export interface SessionLike {
+  signIn(email: string, password: string): Promise<string>
+  verifySecondFactor(code: string): Promise<void>
+  lock(): void
+  signOut(): void
+  isSignedIn(): boolean
+  isUnlocked(): boolean
+  unlockWithRecoveryPhrase(phrase: string): void
+  unlockSealed(sealed: Uint8Array, password: string): void
+  listVaults(): Promise<any>
+  pullItems(vaultId: string, since: number): Promise<any>
+  saveItem(vaultId: string, itemId: string, item: unknown, baseRevision: number): Promise<number>
+  deleteItem(vaultId: string, itemId: string, baseRevision: number): Promise<number>
+  free?(): void
+}
+/** The wasm calls this as (method, path, body, token); we add the base URL and the bearer token. */
+export type FetchDriver = (method: string, path: string, body?: string, token?: string) => Promise<{ status: number; body: string }>
+export type SessionFactory = (driver: FetchDriver) => Promise<SessionLike>
+
+export interface KV {
+  get(keys: string[]): Promise<Record<string, any>>
+  set(items: Record<string, any>): Promise<void>
+  remove(keys: string[]): Promise<void>
+}
+export interface Env {
+  /** Seals the master key behind the recovery phrase under the password (core, wasm). */
+  sealMasterKey?(phrase: string, password: string): Promise<Uint8Array>
+  local: KV // persistent: email, the never-offer list and the password-sealed master key. Never a token or a bare key.
+  fetch: (url: string, init?: RequestInit) => Promise<Response>
+  makeSession: SessionFactory
+  scheduleLock(minutes: number): void
+  cancelLock(): void
+  writeClipboard(text: string): Promise<void>
+  /** Password generator (wasm in the browser). Optional so tests need not provide it. */
+  generate?(o: GenOptions): Promise<string>
+}
+export interface GenOptions { length: number; lower: boolean; upper: boolean; digits: boolean; symbols: boolean }
+export const DEFAULT_GEN: GenOptions = { length: 20, lower: true, upper: true, digits: true, symbols: true }
+
+export class NotSignedIn extends Error { constructor() { super('not signed in') } }
+export class Locked extends Error { constructor() { super('locked') } }
+
+function chromeKV(area: chrome.storage.StorageArea): KV {
+  return {
+    get: (keys) => area.get(keys),
+    set: (items) => area.set(items),
+    remove: (keys) => area.remove(keys),
+  }
+}
+
+async function wasmSession(driver: FetchDriver): Promise<SessionLike> {
+  const mod = await wasmTools()
+  return mod.PassSession.signedOut(driver) as unknown as SessionLike
+}
+
+let wasmReady: Promise<typeof import('../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm.js')> | undefined
+function wasmTools() {
+  return (wasmReady ??= (async () => {
+    const mod = await import('../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm.js')
+    await mod.default({ module_or_path: chrome.runtime.getURL('beebeeb_pass_wasm_bg.wasm') })
+    return mod
+  })())
+}
+
+export function chromeEnv(): Env {
+  return {
+    local: chromeKV(chrome.storage.local),
+    fetch: (u, i) => fetch(u, i),
+    makeSession: wasmSession,
+    scheduleLock: (m) => {
+      void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 1) })
+      void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 }) // keeps the worker (and the session) alive
+    },
+    cancelLock: () => {
+      void chrome.alarms.clear(LOCK_ALARM)
+      void chrome.alarms.clear(KEEPALIVE_ALARM)
+    },
+    writeClipboard: (t) => navigator.clipboard.writeText(t),
+    sealMasterKey: async (phrase, password) => (await wasmTools()).PassSession.sealMasterKey(phrase, password),
+    generate: async (o) => (await wasmTools()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
+  }
+}
+
+export type PassState = 'signed-out' | 'locked' | 'unlocked'
+/** What the popup calls. `Pass` implements it in the service worker; the popup uses a message proxy. */
+export interface PassApi {
+  state(): Promise<PassState>
+  email(): Promise<string>
+  /** `second_factor` → call verifySecondFactor next. */
+  signIn(email: string, password: string): Promise<'signed_in' | 'second_factor'>
+  verifySecondFactor(code: string): Promise<void>
+  /** True when this device holds no sealed key yet: the next unlock needs the recovery phrase. */
+  needsPhrase(): Promise<boolean>
+  /** First unlock on this device: the recovery phrase opens the vaults; the password seals the key for later unlocks. */
+  unlockWithPhrase(phrase: string, password: string): Promise<void>
+  unlock(password: string): Promise<'signed_in' | 'second_factor'>
+  touch(): void | Promise<void>
+  lock(): Promise<void>
+  signOut(): Promise<void>
+  vaults(): Promise<Vault[]>
+  items(vaultId: string): Promise<ItemRow[]>
+}
+
+/** Lives in the service worker only. The session (token, pass_root, vault keys) is the wasm object in memory:
+ *  worker stop, lock or sign-out drops it. Nothing secret is written to chrome.storage. */
+export class Pass implements PassApi {
+  private session?: SessionLike
+  /** Held only between a password sign-in and its second-factor step, so the sealed key can open after it. */
+  private pendingPassword?: string
+  constructor(private env: Env) {}
+
+  private driver: FetchDriver = async (method, path, body, token) => {
+    const r = await this.env.fetch(API_URL + path, {
+      method,
+      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body,
+    })
+    return { status: r.status, body: await r.text() }
+  }
+
+  async state(): Promise<PassState> {
+    if (!this.session || !this.session.isSignedIn()) return 'signed-out'
+    return this.session.isUnlocked() ? 'unlocked' : 'locked'
+  }
+
+  async email(): Promise<string> {
+    return (await this.env.local.get(['email'])).email ?? ''
+  }
+
+  async signIn(email: string, password: string): Promise<'signed_in' | 'second_factor'> {
+    this.dropSession()
+    const session = await this.env.makeSession(this.driver)
+    let out: string
+    try {
+      out = await session.signIn(email, password)
+    } catch (e) {
+      session.free?.()
+      throw e
+    }
+    this.session = session
+    await this.env.local.set({ email })
+    if (out === 'second_factor') {
+      this.pendingPassword = password
+      return out
+    }
+    await this.openSealed(password)
+    return 'signed_in'
+  }
+
+  /** Signing in proves the password, never the key: the vaults open only from the sealed key (or the phrase). */
+  private async openSealed(password: string) {
+    const sealed = await this.sealedBytes()
+    if (sealed && this.session) {
+      try { this.session.unlockSealed(sealed, password) } catch (e) { this.dropSession(); throw e }
+      this.touch()
+    }
+  }
+
+  private async sealedBytes(): Promise<Uint8Array | undefined> {
+    const d = (await this.env.local.get(['sealed'])).sealed as { email: string; b64: string } | undefined
+    if (!d || d.email !== (await this.email()).toLowerCase()) return undefined
+    return Uint8Array.from(atob(d.b64), (c) => c.charCodeAt(0))
+  }
+
+  async needsPhrase(): Promise<boolean> {
+    return !(await this.sealedBytes())
+  }
+
+  async verifySecondFactor(code: string): Promise<void> {
+    if (!this.session) throw new NotSignedIn()
+    await this.session.verifySecondFactor(code)
+    const pw = this.pendingPassword
+    this.pendingPassword = undefined
+    if (pw) await this.openSealed(pw)
+  }
+
+  async unlockWithPhrase(phrase: string, password: string): Promise<void> {
+    if (!this.session || !this.session.isSignedIn()) throw new NotSignedIn()
+    if (!this.env.sealMasterKey) throw new Error('sealing unavailable')
+    const sealed = await this.env.sealMasterKey(phrase, password) // rejects an invalid phrase
+    this.session.unlockWithRecoveryPhrase(phrase)
+    try {
+      await this.session.listVaults() // a wrong phrase derives another key: the vault keys fail to unwrap
+    } catch {
+      this.session.lock()
+      throw new Error('That recovery phrase does not open this account.')
+    }
+    const email = (await this.email()).toLowerCase()
+    await this.env.local.set({ sealed: { email, b64: btoa(String.fromCharCode(...sealed)) } })
+    this.touch()
+  }
+
+  /** Unlocking re-runs the password sign-in; the sealed key then opens. Without one, the phrase is needed first. */
+  async unlock(password: string): Promise<'signed_in' | 'second_factor'> {
+    const email = await this.email()
+    if (!email) throw new NotSignedIn()
+    return this.signIn(email, password)
+  }
+
+  /** Call on user activity: pushes the auto-lock out. */
+  touch() {
+    this.env.scheduleLock(DEFAULT_AUTOLOCK_MIN)
+  }
+
+  private dropSession() {
+    this.session?.signOut()
+    this.session?.free?.()
+    this.session = undefined
+    this.pendingPassword = undefined
+    this.env.cancelLock()
+  }
+
+  /** Auto-lock and manual lock. The wasm session is dropped, so keys, token and cache are gone; unlock signs in again. */
+  async lock(): Promise<void> {
+    this.dropSession()
+  }
+
+  async signOut(): Promise<void> {
+    this.dropSession()
+    await this.env.local.remove(['email', 'sealed'])
+  }
+
+  private s(): SessionLike {
+    if (!this.session || !this.session.isUnlocked()) throw new Locked()
+    this.touch()
+    return this.session
+  }
+
+  async vaults(): Promise<Vault[]> {
+    return (await this.s().listVaults()) as Vault[]
+  }
+
+  async items(vaultId: string): Promise<ItemRow[]> {
+    const r = await this.s().pullItems(vaultId, 0)
+    return (r.items as any[])
+      .filter((i) => !i.deleted && i.item)
+      .map((i) => ({ id: i.id, revision: i.revision, item: i.item as Item }))
+  }
+
+  // ---- browser fill / save (used by the background worker for the content script) ----
+
+  /** Logins whose saved website matches the page, across all vaults. Locked → throws Locked. */
+  async matches(pageUrl: string): Promise<LoginMatch[]> {
+    if (!fillableUrl(pageUrl)) return []
+    const out: LoginMatch[] = []
+    for (const v of await this.vaults()) {
+      for (const row of await this.items(v.id)) {
+        if (row.item.type === 'login' && row.item.urls.some((u) => urlMatches(u, pageUrl))) out.push({ vaultId: v.id, row })
+      }
+    }
+    return out.sort((a, b) => a.row.item.title.localeCompare(b.row.item.title))
+  }
+
+  /** The secret to fill. Re-checks the site match, so a compromised page cannot ask for another site's login. */
+  async fillData(vaultId: string, itemId: string, pageUrl: string): Promise<FillData> {
+    const m = (await this.matches(pageUrl)).find((x) => x.vaultId === vaultId && x.row.id === itemId)
+    if (!m) throw new Error('no matching login for this site')
+    return { ...loginCreds(m.row.item) }
+  }
+
+  /** `new` → offer save, `update` → offer to change the password, `none` → nothing to do. */
+  async saveDecision(pageUrl: string, username: string, password: string): Promise<SaveDecision> {
+    return decideSave(await this.matches(pageUrl), username, password)
+  }
+
+  async saveLogin(pageUrl: string, username: string, password: string): Promise<void> {
+    const vault = (await this.vaults())[0]
+    if (!vault) throw new Error('no vault to save into')
+    const host = hostOf(pageUrl)
+    const now = Date.now()
+    const item: Item = {
+      type: 'login', title: host.replace(/^www\./, ''), urls: [new URL(pageUrl).origin], notes: '', created: now, updated: now,
+      fields: [
+        { id: 'username', name: 'Username', kind: 'text', value: username },
+        { id: 'password', name: 'Password', kind: 'hidden', value: password },
+      ],
+    }
+    await this.s().saveItem(vault.id, crypto.randomUUID(), item, 0)
+  }
+
+  async updatePassword(pageUrl: string, vaultId: string, itemId: string, password: string): Promise<void> {
+    const m = (await this.matches(pageUrl)).find((x) => x.vaultId === vaultId && x.row.id === itemId)
+    if (!m) throw new Error('no matching login for this site')
+    const item: Item = { ...m.row.item, updated: Date.now(),
+      fields: m.row.item.fields.map((f) => (f.id === credFields(m.row.item).pw?.id ? { ...f, value: password } : f)) }
+    await this.s().saveItem(vaultId, itemId, item, m.row.revision)
+  }
+
+  async generate(o: GenOptions = DEFAULT_GEN): Promise<string> {
+    if (!this.env.generate) throw new Error('password generator unavailable')
+    return this.env.generate(o)
+  }
+
+  async neverOfferList(): Promise<string[]> {
+    return (await this.env.local.get(['neverOffer'])).neverOffer ?? []
+  }
+  async setNeverOffer(host: string, on: boolean): Promise<string[]> {
+    const h = host.toLowerCase()
+    const cur = (await this.neverOfferList()).filter((x) => x !== h)
+    const next = on ? [...cur, h].sort() : cur
+    await this.env.local.set({ neverOffer: next })
+    return next
+  }
+
+  async copy(text: string): Promise<void> {
+    this.touch()
+    await this.env.writeClipboard(text)
+  }
+}
+
+export function errMessage(text: string): string {
+  try {
+    const j = JSON.parse(text)
+    return j.message ?? j.error ?? ''
+  } catch {
+    return ''
+  }
+}
+
+// ---- pure helpers for the screens ----
+
+export function filterItems(rows: ItemRow[], type: ItemType | 'all', q: string): ItemRow[] {
+  const n = q.trim().toLowerCase()
+  return rows
+    .filter((r) => type === 'all' || r.item.type === type)
+    .filter((r) =>
+      !n ||
+      [r.item.title, ...r.item.urls, ...r.item.fields.map((f) => f.name),
+        ...r.item.fields.filter((f) => f.kind !== 'hidden' && f.name.toLowerCase().includes('user')).map((f) => f.value),
+      ].some((s) => s.toLowerCase().includes(n)),
+    )
+    .sort((a, b) => a.item.title.localeCompare(b.item.title, undefined, { sensitivity: 'base' }))
+}
+
+export function groupByLetter(rows: ItemRow[]): [string, ItemRow[]][] {
+  const m = new Map<string, ItemRow[]>()
+  for (const r of rows) {
+    const c = r.item.title.trim()[0]?.toUpperCase() ?? '#'
+    const k = /[A-Z]/.test(c) ? c : '#'
+    m.set(k, [...(m.get(k) ?? []), r])
+  }
+  return [...m.entries()]
+}
+
+export function subtitle(item: Item): string {
+  const u = item.fields.find((f) => /user|email/i.test(f.name) && f.kind !== 'hidden')
+  return u?.value || item.urls[0] || item.type
+}
+
+// ---- browser fill helpers ----
+
+export interface LoginMatch { vaultId: string; row: ItemRow }
+export interface FillData { username: string; password: string }
+export type SaveDecision = { kind: 'none' } | { kind: 'new' } | { kind: 'update'; vaultId: string; itemId: string; title: string }
+
+export function credFields(item: Item): { user?: Field; pw?: Field } {
+  const user = item.fields.find((f) => f.kind !== 'hidden' && /user|e-?mail|login/i.test(f.name))
+  const pw = item.fields.find((f) => f.kind === 'hidden' && /pass/i.test(f.name)) ?? item.fields.find((f) => f.kind === 'hidden')
+  return { user, pw }
+}
+export function loginCreds(item: Item): FillData {
+  const { user, pw } = credFields(item)
+  return { username: user?.value ?? '', password: pw?.value ?? '' }
+}
+
+/** Same username + same password: nothing. Same username (or no username match) + new password: update. Else save new. */
+export function decideSave(matches: LoginMatch[], username: string, password: string): SaveDecision {
+  if (!password) return { kind: 'none' }
+  const creds = matches.map((m) => ({ m, c: loginCreds(m.row.item) }))
+  if (creds.some((x) => x.c.password === password && (!username || x.c.username === username))) return { kind: 'none' }
+  const same = creds.find((x) => x.c.username === username) ?? (!username && creds.length === 1 ? creds[0] : undefined)
+  if (same) return { kind: 'update', vaultId: same.m.vaultId, itemId: same.m.row.id, title: same.m.row.item.title }
+  return { kind: 'new' }
+}

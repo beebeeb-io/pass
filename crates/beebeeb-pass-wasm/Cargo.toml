@@ -1,0 +1,33 @@
+[package]
+name = "beebeeb-pass-wasm"
+description = "WebAssembly bindings for Beebeeb Pass: model, envelope, vault key and sync (the shared beebeeb-pass client) over a JS fetch driver, plus totp, generator and import"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+beebeeb-pass = { path = "../beebeeb-pass" }
+beebeeb-pass-import = { path = "../beebeeb-pass-import" }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", branch = "main", default-features = false }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+zeroize = "1"
+serde.workspace = true
+serde_json.workspace = true
+uuid = { version = "1", features = ["v4", "serde", "js"] }
+# Randomness on wasm32-unknown-unknown (crypto.getRandomValues), for rand 0.8 / OsRng and core.
+getrandom = { version = "0.2", features = ["js"] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = [
+    "--enable-bulk-memory",
+    "--enable-sign-ext",
+    "--enable-mutable-globals",
+    "--enable-nontrapping-float-to-int",
+    "-O",
+]

@@ -1,0 +1,20 @@
+//! Beebeeb Pass for Windows: the native app on Drive's Rune stack (no web view, no Tauri).
+//! Sign-in and sync through the Beebeeb session API, unlock with Windows Hello (key bound to the credential) or
+//! the password, an offline copy of the last synced vault, item create/edit/delete with one-time codes, generator,
+//! import and a global quick-access panel over `beebeeb-pass` envelopes.
+
+mod app;
+mod draft;
+mod flow;
+mod importer;
+mod keybag;
+mod net;
+mod session;
+mod ui;
+mod hello;
+mod store;
+mod tokens;
+
+fn main() {
+    app::run();
+}

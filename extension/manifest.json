@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Beebeeb Pass",
+  "version": "0.1.0",
+  "description": "Your passwords, end-to-end encrypted. Made in Europe.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwTkIwcrvmmR/WzaZDZpozXTGh9xNXIn+tczrCeTBdqK+9tiVcpQtd29/ag+6G+gaxLEgmYtvGQWKVeLKZZWa+/dsm8UkK2cSMKxQokF1MfmPqE1L9fV+4vKm6jGqjPa4TAhDJSK0J2UHSpRzdymXPUhP/XBgcGnoUL0QqkdIeq4PwVW694/r7avruu/4YZRp7UzbWtM6kt3dZ5vbn6MWhDF8nN9VnPr2X9cpAPTgUEDsm1F88EyzreY8zMsusZT0aKijk2JZP3LnZxFcELPPovnDuKdmjn4pPG74V3OI/3FQHWNzdRj4GlYTi7l/6Y/o2vj7cGcC8Z0yvWJMnF2FlQIDAQAB",
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Beebeeb Pass"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "storage",
+    "alarms",
+    "clipboardWrite"
+  ],
+  "host_permissions": [
+    "https://api.beebeeb.io/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+[package]
+name = "beebeeb-pass-e2e"
+description = "Beebeeb Pass end-to-end tests against the localhost dev server (all #[ignore] by default)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+beebeeb-pass = { path = "../beebeeb-pass", features = ["native-http"] }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", branch = "main", default-features = false }
+serde_json.workspace = true
+uuid = { version = "1", features = ["v4"] }

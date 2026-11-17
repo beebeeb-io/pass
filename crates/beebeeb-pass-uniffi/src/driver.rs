@@ -1,0 +1,72 @@
+//! The host's HTTP: a foreign callback wrapped as the shared [`HttpDriver`].
+
+use std::sync::{Arc, Mutex};
+
+use beebeeb_pass::TransportError;
+use beebeeb_pass::http::HttpDriver;
+use zeroize::Zeroizing;
+
+#[derive(uniffi::Record)]
+pub struct HttpReply {
+    pub status: u16,
+    pub body: String,
+}
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum FetchError {
+    #[error("network: {message}")]
+    Network { message: String },
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for FetchError {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Network { message: e.reason }
+    }
+}
+
+/// Implemented by the host (URLSession, OkHttp). It adds the API base URL; `path` starts with `/v1/`.
+/// `token` is the session token after `sign_in` (None before it, and for hosts that add auth themselves).
+/// Blocking: return when the response is in. Non-2xx statuses are replies, not errors.
+#[uniffi::export(with_foreign)]
+pub trait HttpFetch: Send + Sync {
+    fn request(
+        &self,
+        method: String,
+        path: String,
+        body: Option<String>,
+        token: Option<String>,
+    ) -> Result<HttpReply, FetchError>;
+}
+
+/// Cheap to clone: clones share the callback and the token, like the wasm driver.
+#[derive(Clone)]
+pub(crate) struct NativeDriver {
+    fetch: Arc<dyn HttpFetch>,
+    token: Arc<Mutex<Option<Zeroizing<String>>>>,
+}
+
+impl NativeDriver {
+    pub(crate) fn new(fetch: Arc<dyn HttpFetch>) -> Self {
+        Self { fetch, token: Arc::new(Mutex::new(None)) }
+    }
+}
+
+impl HttpDriver for NativeDriver {
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
+        let token = self.token.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|t| t.to_string());
+        let r = self
+            .fetch
+            .request(method.into(), path.into(), body, token)
+            .map_err(|FetchError::Network { message }| TransportError::Network(message))?;
+        Ok((r.status, r.body))
+    }
+
+    fn set_session_token(&self, token: Option<&str>) {
+        *self.token.lock().unwrap_or_else(|e| e.into_inner()) = token.map(|t| Zeroizing::new(t.to_string()));
+    }
+}

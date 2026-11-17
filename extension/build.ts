@@ -1,0 +1,25 @@
+import { cp, mkdir, rm } from 'node:fs/promises'
+
+const pkg = '../crates/beebeeb-pass-wasm/pkg'
+await rm('dist', { recursive: true, force: true })
+await mkdir('dist', { recursive: true })
+const res = await Bun.build({
+  entrypoints: ['src/popup.ts', 'src/background.ts', 'src/content.ts'],
+  outdir: 'dist',
+  target: 'browser',
+  format: 'esm',
+  minify: false,
+  // Dev builds only: BB_API_URL=http://localhost:3001/api. Unset → production API.
+  define: { BB_API_URL: JSON.stringify(process.env.BB_API_URL ?? '') },
+})
+if (!res.success) {
+  for (const l of res.logs) console.error(l)
+  process.exit(1)
+}
+// A dev API origin gets its host permission in the built manifest only; the committed manifest stays production-only.
+const manifest = JSON.parse(await Bun.file('manifest.json').text())
+if (process.env.BB_API_URL) manifest.host_permissions.push(`${new URL(process.env.BB_API_URL).origin}/*`)
+await Bun.write('dist/manifest.json', JSON.stringify(manifest, null, 2))
+for (const f of ['popup.html', 'popup.css']) await cp(f, `dist/${f}`)
+await cp(`${pkg}/beebeeb_pass_wasm_bg.wasm`, 'dist/beebeeb_pass_wasm_bg.wasm')
+console.log('built dist/')
