@@ -23,7 +23,7 @@ if (!headers['Content-Security-Policy']) {
 const apiUrl = process.env.BB_API_URL
 if (apiUrl) {
   const origin = new URL(apiUrl).origin
-  headers['Content-Security-Policy'] = headers['Content-Security-Policy'].replace(/connect-src [^;]*/, `connect-src ${origin}`)
+  headers['Content-Security-Policy'] = headers['Content-Security-Policy'].replace(/connect-src [^;]*/, `connect-src 'self' ${origin}`)
 }
 
 const server = Bun.serve({
