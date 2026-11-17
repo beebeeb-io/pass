@@ -153,6 +153,7 @@ pub fn now_ms() -> i64 {
 impl State {
     pub fn new() -> Self {
         let api = net::api_base();
+        #[allow(unused_mut)] // only the debug demo hook below mutates it
         let mut s = Self::with(keybag::data_dir(), Net::live(&api), api, hello::availability() == hello::Availability::Available);
         #[cfg(debug_assertions)]
         if let Ok(name) = std::env::var("BEEBEEB_PASS_DEMO") {
