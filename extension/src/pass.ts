@@ -6,6 +6,8 @@ export const API_URL = 'https://api.beebeeb.io'
 const LOCK_ALARM = 'bb-pass-autolock'
 export const DEFAULT_AUTOLOCK_MIN = 15
 
+import { fillableUrl, hostOf, urlMatches } from './detect.ts'
+
 export type ItemType = 'login' | 'note' | 'card' | 'identity'
 export interface Field { id: string; name: string; kind: string; value: string }
 export interface Item {
@@ -53,7 +55,11 @@ export interface Env {
   scheduleLock(minutes: number): void
   cancelLock(): void
   writeClipboard(text: string): Promise<void>
+  /** Password generator (wasm in the browser). Optional so tests need not provide it. */
+  generate?(o: GenOptions): Promise<string>
 }
+export interface GenOptions { length: number; lower: boolean; upper: boolean; digits: boolean; symbols: boolean }
+export const DEFAULT_GEN: GenOptions = { length: 20, lower: true, upper: true, digits: true, symbols: true }
 
 const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b))
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
@@ -81,6 +87,15 @@ async function wasmSession(masterKey: Uint8Array, driver: FetchDriver): Promise<
   return new mod.PassSession(masterKey, driver) as unknown as SessionLike
 }
 
+let wasmReady: Promise<typeof import('../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm.js')> | undefined
+function wasmTools() {
+  return (wasmReady ??= (async () => {
+    const mod = await import('../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm.js')
+    await mod.default({ module_or_path: chrome.runtime.getURL('beebeeb_pass_wasm_bg.wasm') })
+    return mod
+  })())
+}
+
 export function chromeEnv(auth: AuthProvider = new NotWiredAuth()): Env {
   return {
     local: chromeKV(chrome.storage.local),
@@ -91,6 +106,7 @@ export function chromeEnv(auth: AuthProvider = new NotWiredAuth()): Env {
     scheduleLock: (m) => void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 1) }),
     cancelLock: () => void chrome.alarms.clear(LOCK_ALARM),
     writeClipboard: (t) => navigator.clipboard.writeText(t),
+    generate: async (o) => (await wasmTools()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
   }
 }
 
@@ -189,6 +205,71 @@ export class Pass {
       .map((i) => ({ id: i.id, revision: i.revision, item: i.item as Item }))
   }
 
+  // ---- browser fill / save (used by the background worker for the content script) ----
+
+  /** Logins whose saved website matches the page, across all vaults. Locked → throws Locked. */
+  async matches(pageUrl: string): Promise<LoginMatch[]> {
+    if (!fillableUrl(pageUrl)) return []
+    const out: LoginMatch[] = []
+    for (const v of await this.vaults()) {
+      for (const row of await this.items(v.id)) {
+        if (row.item.type === 'login' && row.item.urls.some((u) => urlMatches(u, pageUrl))) out.push({ vaultId: v.id, row })
+      }
+    }
+    return out.sort((a, b) => a.row.item.title.localeCompare(b.row.item.title))
+  }
+
+  /** The secret to fill. Re-checks the site match, so a compromised page cannot ask for another site's login. */
+  async fillData(vaultId: string, itemId: string, pageUrl: string): Promise<FillData> {
+    const m = (await this.matches(pageUrl)).find((x) => x.vaultId === vaultId && x.row.id === itemId)
+    if (!m) throw new Error('no matching login for this site')
+    return { ...loginCreds(m.row.item) }
+  }
+
+  /** `new` → offer save, `update` → offer to change the password, `none` → nothing to do. */
+  async saveDecision(pageUrl: string, username: string, password: string): Promise<SaveDecision> {
+    return decideSave(await this.matches(pageUrl), username, password)
+  }
+
+  async saveLogin(pageUrl: string, username: string, password: string): Promise<void> {
+    const vault = (await this.vaults())[0]
+    if (!vault) throw new Error('no vault to save into')
+    const host = hostOf(pageUrl)
+    const now = Date.now()
+    const item: Item = {
+      type: 'login', title: host.replace(/^www\./, ''), urls: [new URL(pageUrl).origin], notes: '', created: now, updated: now,
+      fields: [
+        { id: 'username', name: 'Username', kind: 'text', value: username },
+        { id: 'password', name: 'Password', kind: 'hidden', value: password },
+      ],
+    }
+    await this.s().saveItem(vault.id, crypto.randomUUID(), item, 0)
+  }
+
+  async updatePassword(pageUrl: string, vaultId: string, itemId: string, password: string): Promise<void> {
+    const m = (await this.matches(pageUrl)).find((x) => x.vaultId === vaultId && x.row.id === itemId)
+    if (!m) throw new Error('no matching login for this site')
+    const item: Item = { ...m.row.item, updated: Date.now(),
+      fields: m.row.item.fields.map((f) => (f.id === credFields(m.row.item).pw?.id ? { ...f, value: password } : f)) }
+    await this.s().saveItem(vaultId, itemId, item, m.row.revision)
+  }
+
+  async generate(o: GenOptions = DEFAULT_GEN): Promise<string> {
+    if (!this.env.generate) throw new Error('password generator unavailable')
+    return this.env.generate(o)
+  }
+
+  async neverOfferList(): Promise<string[]> {
+    return (await this.env.local.get(['neverOffer'])).neverOffer ?? []
+  }
+  async setNeverOffer(host: string, on: boolean): Promise<string[]> {
+    const h = host.toLowerCase()
+    const cur = (await this.neverOfferList()).filter((x) => x !== h)
+    const next = on ? [...cur, h].sort() : cur
+    await this.env.local.set({ neverOffer: next })
+    return next
+  }
+
   async copy(text: string): Promise<void> {
     this.touch()
     await this.env.writeClipboard(text)
@@ -232,4 +313,30 @@ export function groupByLetter(rows: ItemRow[]): [string, ItemRow[]][] {
 export function subtitle(item: Item): string {
   const u = item.fields.find((f) => /user|email/i.test(f.name) && f.kind !== 'hidden')
   return u?.value || item.urls[0] || item.type
+}
+
+// ---- browser fill helpers ----
+
+export interface LoginMatch { vaultId: string; row: ItemRow }
+export interface FillData { username: string; password: string }
+export type SaveDecision = { kind: 'none' } | { kind: 'new' } | { kind: 'update'; vaultId: string; itemId: string; title: string }
+
+export function credFields(item: Item): { user?: Field; pw?: Field } {
+  const user = item.fields.find((f) => f.kind !== 'hidden' && /user|e-?mail|login/i.test(f.name))
+  const pw = item.fields.find((f) => f.kind === 'hidden' && /pass/i.test(f.name)) ?? item.fields.find((f) => f.kind === 'hidden')
+  return { user, pw }
+}
+export function loginCreds(item: Item): FillData {
+  const { user, pw } = credFields(item)
+  return { username: user?.value ?? '', password: pw?.value ?? '' }
+}
+
+/** Same username + same password: nothing. Same username (or no username match) + new password: update. Else save new. */
+export function decideSave(matches: LoginMatch[], username: string, password: string): SaveDecision {
+  if (!password) return { kind: 'none' }
+  const creds = matches.map((m) => ({ m, c: loginCreds(m.row.item) }))
+  if (creds.some((x) => x.c.password === password && (!username || x.c.username === username))) return { kind: 'none' }
+  const same = creds.find((x) => x.c.username === username) ?? (!username && creds.length === 1 ? creds[0] : undefined)
+  if (same) return { kind: 'update', vaultId: same.m.vaultId, itemId: same.m.row.id, title: same.m.row.item.title }
+  return { kind: 'new' }
 }
