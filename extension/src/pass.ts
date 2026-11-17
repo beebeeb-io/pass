@@ -3,7 +3,8 @@
 // chrome.storage.session (memory only, cleared on lock / browser close).
 
 export const API_URL = 'https://api.beebeeb.io'
-const LOCK_ALARM = 'bb-pass-autolock'
+export const LOCK_ALARM = 'bb-pass-autolock'
+export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
 export const DEFAULT_AUTOLOCK_MIN = 15
 
 import { fillableUrl, hostOf, urlMatches } from './detect.ts'
@@ -17,29 +18,23 @@ export interface Item {
 export interface Vault { id: string; role: string; revision: number; name: string; icon: string }
 export interface ItemRow { id: string; revision: number; item: Item }
 
-/** Result of the OPAQUE sign-in: session token plus the 32-byte account master key. */
-export interface SignInResult { userId: string; sessionToken: string; masterKey: Uint8Array }
-export interface SignInError { requires2fa: true; partialToken: string }
-
-/**
- * OPAQUE + master-key derivation live in beebeeb-core's wasm (web: lib/crypto opaqueLoginStart/Finish +
- * unlockProvenVault). The pass wasm does not export them yet, so the real provider is injected here.
- */
-export interface AuthProvider {
-  signIn(email: string, password: string, post: ApiPost): Promise<SignInResult>
-}
-export type ApiPost = (path: string, body: unknown) => Promise<any>
-
-/** The slice of PassSession the adapter uses (lets tests run without wasm). */
+/** The slice of the wasm PassSession the adapter uses (lets tests run without wasm). */
 export interface SessionLike {
+  signIn(email: string, password: string): Promise<string>
+  verifySecondFactor(code: string): Promise<void>
+  lock(): void
+  signOut(): void
+  isSignedIn(): boolean
+  isUnlocked(): boolean
   listVaults(): Promise<any>
   pullItems(vaultId: string, since: number): Promise<any>
   saveItem(vaultId: string, itemId: string, item: unknown, baseRevision: number): Promise<number>
   deleteItem(vaultId: string, itemId: string, baseRevision: number): Promise<number>
   free?(): void
 }
-export type SessionFactory = (masterKey: Uint8Array, fetchDriver: FetchDriver) => Promise<SessionLike>
-export type FetchDriver = (method: string, path: string, body?: string) => Promise<{ status: number; body: string }>
+/** The wasm calls this as (method, path, body, token); we add the base URL and the bearer token. */
+export type FetchDriver = (method: string, path: string, body?: string, token?: string) => Promise<{ status: number; body: string }>
+export type SessionFactory = (driver: FetchDriver) => Promise<SessionLike>
 
 export interface KV {
   get(keys: string[]): Promise<Record<string, any>>
@@ -47,10 +42,8 @@ export interface KV {
   remove(keys: string[]): Promise<void>
 }
 export interface Env {
-  local: KV // persistent: email, session token
-  session: KV // memory only: master key
+  local: KV // persistent: email and the never-offer list. Never a token, never a key.
   fetch: (url: string, init?: RequestInit) => Promise<Response>
-  auth: AuthProvider
   makeSession: SessionFactory
   scheduleLock(minutes: number): void
   cancelLock(): void
@@ -61,17 +54,8 @@ export interface Env {
 export interface GenOptions { length: number; lower: boolean; upper: boolean; digits: boolean; symbols: boolean }
 export const DEFAULT_GEN: GenOptions = { length: 20, lower: true, upper: true, digits: true, symbols: true }
 
-const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b))
-const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
-
 export class NotSignedIn extends Error { constructor() { super('not signed in') } }
 export class Locked extends Error { constructor() { super('locked') } }
-
-export class NotWiredAuth implements AuthProvider {
-  async signIn(): Promise<SignInResult> {
-    throw new Error('OPAQUE sign-in is not wired: beebeeb-pass-wasm does not export the OPAQUE client yet')
-  }
-}
 
 function chromeKV(area: chrome.storage.StorageArea): KV {
   return {
@@ -81,10 +65,9 @@ function chromeKV(area: chrome.storage.StorageArea): KV {
   }
 }
 
-async function wasmSession(masterKey: Uint8Array, driver: FetchDriver): Promise<SessionLike> {
-  const mod = await import('../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm.js')
-  await mod.default({ module_or_path: chrome.runtime.getURL('beebeeb_pass_wasm_bg.wasm') })
-  return new mod.PassSession(masterKey, driver) as unknown as SessionLike
+async function wasmSession(driver: FetchDriver): Promise<SessionLike> {
+  const mod = await wasmTools()
+  return mod.PassSession.signedOut(driver) as unknown as SessionLike
 }
 
 let wasmReady: Promise<typeof import('../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm.js')> | undefined
@@ -96,79 +79,92 @@ function wasmTools() {
   })())
 }
 
-export function chromeEnv(auth: AuthProvider = new NotWiredAuth()): Env {
+export function chromeEnv(): Env {
   return {
     local: chromeKV(chrome.storage.local),
-    session: chromeKV(chrome.storage.session),
     fetch: (u, i) => fetch(u, i),
-    auth,
     makeSession: wasmSession,
-    scheduleLock: (m) => void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 1) }),
-    cancelLock: () => void chrome.alarms.clear(LOCK_ALARM),
+    scheduleLock: (m) => {
+      void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 1) })
+      void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 }) // keeps the worker (and the session) alive
+    },
+    cancelLock: () => {
+      void chrome.alarms.clear(LOCK_ALARM)
+      void chrome.alarms.clear(KEEPALIVE_ALARM)
+    },
     writeClipboard: (t) => navigator.clipboard.writeText(t),
     generate: async (o) => (await wasmTools()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
   }
 }
 
-export class Pass {
+export type PassState = 'signed-out' | 'locked' | 'unlocked'
+/** What the popup calls. `Pass` implements it in the service worker; the popup uses a message proxy. */
+export interface PassApi {
+  state(): Promise<PassState>
+  email(): Promise<string>
+  /** `second_factor` → call verifySecondFactor next. */
+  signIn(email: string, password: string): Promise<'signed_in' | 'second_factor'>
+  verifySecondFactor(code: string): Promise<void>
+  unlock(password: string): Promise<'signed_in' | 'second_factor'>
+  touch(): void | Promise<void>
+  lock(): Promise<void>
+  signOut(): Promise<void>
+  vaults(): Promise<Vault[]>
+  items(vaultId: string): Promise<ItemRow[]>
+}
+
+/** Lives in the service worker only. The session (token, pass_root, vault keys) is the wasm object in memory:
+ *  worker stop, lock or sign-out drops it. Nothing secret is written to chrome.storage. */
+export class Pass implements PassApi {
   private session?: SessionLike
   constructor(private env: Env) {}
 
-  private async post(path: string, body: unknown, token?: string) {
+  private driver: FetchDriver = async (method, path, body, token) => {
     const r = await this.env.fetch(API_URL + path, {
-      method: 'POST',
+      method,
       headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify(body),
+      body,
     })
-    const text = await r.text()
-    if (!r.ok) throw new Error(errMessage(text) || `request failed (${r.status})`)
-    return JSON.parse(text)
+    return { status: r.status, body: await r.text() }
   }
 
-  /** `signed-out` → sign in; `locked` → unlock; `unlocked` → vaults. */
-  async state(): Promise<'signed-out' | 'locked' | 'unlocked'> {
-    const { token } = await this.env.local.get(['token'])
-    if (!token) return 'signed-out'
-    if (this.session) return 'unlocked'
-    const { mk } = await this.env.session.get(['mk'])
-    if (mk) {
-      await this.open(unb64(mk), token)
-      return 'unlocked'
-    }
-    return 'locked'
+  async state(): Promise<PassState> {
+    if (!this.session || !this.session.isSignedIn()) return 'signed-out'
+    return this.session.isUnlocked() ? 'unlocked' : 'locked'
   }
 
   async email(): Promise<string> {
     return (await this.env.local.get(['email'])).email ?? ''
   }
 
-  async signIn(email: string, password: string): Promise<void> {
-    const res = await this.env.auth.signIn(email, password, (p, b) => this.post(p, b))
-    await this.env.local.set({ token: res.sessionToken, email, userId: res.userId })
-    await this.open(res.masterKey, res.sessionToken)
+  async signIn(email: string, password: string): Promise<'signed_in' | 'second_factor'> {
+    this.dropSession()
+    const session = await this.env.makeSession(this.driver)
+    let out: string
+    try {
+      out = await session.signIn(email, password)
+    } catch (e) {
+      session.free?.()
+      throw e
+    }
+    this.session = session
+    await this.env.local.set({ email })
+    if (out === 'second_factor') return out
+    this.touch()
+    return 'signed_in'
   }
 
-  /** Same password check as sign-in; the master key is re-derived, never stored on disk. */
-  async unlock(password: string): Promise<void> {
+  async verifySecondFactor(code: string): Promise<void> {
+    if (!this.session) throw new NotSignedIn()
+    await this.session.verifySecondFactor(code)
+    this.touch()
+  }
+
+  /** The master key is never stored, so unlocking re-runs the password sign-in. */
+  async unlock(password: string): Promise<'signed_in' | 'second_factor'> {
     const email = await this.email()
     if (!email) throw new NotSignedIn()
-    const res = await this.env.auth.signIn(email, password, (p, b) => this.post(p, b))
-    await this.env.local.set({ token: res.sessionToken })
-    await this.open(res.masterKey, res.sessionToken)
-  }
-
-  private async open(masterKey: Uint8Array, token: string) {
-    const driver: FetchDriver = async (method, path, body) => {
-      const r = await this.env.fetch(API_URL + path, {
-        method,
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-        body,
-      })
-      return { status: r.status, body: await r.text() }
-    }
-    this.session = await this.env.makeSession(masterKey, driver)
-    await this.env.session.set({ mk: b64(masterKey) })
-    this.touch()
+    return this.signIn(email, password)
   }
 
   /** Call on user activity: pushes the auto-lock out. */
@@ -176,20 +172,25 @@ export class Pass {
     this.env.scheduleLock(DEFAULT_AUTOLOCK_MIN)
   }
 
-  async lock(): Promise<void> {
+  private dropSession() {
+    this.session?.signOut()
     this.session?.free?.()
     this.session = undefined
     this.env.cancelLock()
-    await this.env.session.remove(['mk'])
+  }
+
+  /** Auto-lock and manual lock. The wasm session is dropped, so keys, token and cache are gone; unlock signs in again. */
+  async lock(): Promise<void> {
+    this.dropSession()
   }
 
   async signOut(): Promise<void> {
-    await this.lock()
-    await this.env.local.remove(['token', 'email', 'userId'])
+    this.dropSession()
+    await this.env.local.remove(['email'])
   }
 
   private s(): SessionLike {
-    if (!this.session) throw new Locked()
+    if (!this.session || !this.session.isUnlocked()) throw new Locked()
     this.touch()
     return this.session
   }

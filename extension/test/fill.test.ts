@@ -64,12 +64,13 @@ function setup() {
     { id: 'b', revision: 1, deleted: false, item: { ...login('x', 'y').row.item, title: 'Other', urls: ['https://other.org'] } },
   ]
   const sess: SessionLike = {
+    signIn: async () => 'signed_in', verifySecondFactor: async () => {}, lock() {}, signOut() {},
+    isSignedIn: () => true, isUnlocked: () => true,
     listVaults: async () => [{ id: 'v', role: 'owner', revision: 1, name: 'P', icon: '' }],
     pullItems: async () => ({ revision: 1, items }),
     saveItem: async (v, id, item, base) => { saved.push({ v, id, item, base }); return base + 1 }, deleteItem: async () => 1,
   }
-  const e: Env = { local: kv(), session: kv(), fetch: (async () => new Response('{}')) as any,
-    auth: { signIn: async () => ({ userId: 'u', sessionToken: 't', masterKey: new Uint8Array(32) }) },
+  const e: Env = { local: kv(), fetch: (async () => new Response('{}')) as any,
     makeSession: async () => sess, scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {},
     generate: async (o) => 'x'.repeat(o.length) }
   return { p: new Pass(e), saved }

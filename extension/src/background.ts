@@ -1,15 +1,17 @@
-// Service worker: auto-lock, and the broker for the content script. The popup owns the main wasm session; the
-// master key sits in chrome.storage.session, so locking = removing it, and Pass.state() re-opens from it here.
-import { chromeEnv, DEFAULT_GEN, Locked, Pass } from './pass.ts'
+// Service worker: owns the one Pass session (wasm, in memory only), auto-lock, and the broker for the popup and
+// the content script. Locking or stopping the worker drops the session; nothing secret is persisted.
+import { chromeEnv, DEFAULT_GEN, KEEPALIVE_ALARM, Locked, LOCK_ALARM, Pass } from './pass.ts'
 import { fillableUrl, hostOf, isNeverOffer } from './detect.ts'
-import type { Msg, Reply } from './messages.ts'
-
-chrome.alarms.onAlarm.addListener((a) => {
-  if (a.name === 'bb-pass-autolock') void chrome.storage.session.remove(['mk'])
-})
-chrome.runtime.onInstalled.addListener(() => void chrome.storage.session.remove(['mk']))
+import { POPUP_OPS } from './messages.ts'
+import type { Msg, PopupMsg, PopupReply, Reply } from './messages.ts'
 
 const pass = new Pass(chromeEnv())
+
+chrome.alarms.onAlarm.addListener((a) => {
+  if (a.name === LOCK_ALARM) void pass.lock()
+  else if (a.name === KEEPALIVE_ALARM) void pass.state() // the wake-up itself keeps the worker alive
+})
+chrome.runtime.onInstalled.addListener(() => void pass.lock())
 const PENDING_TTL_MS = 120_000
 
 interface Pending { at: number; url: string; username: string; password: string }
@@ -70,10 +72,24 @@ async function handle(m: Msg, url: string, tab: number): Promise<Reply> {
   return { ok: false, error: 'unknown message' }
 }
 
-chrome.runtime.onMessage.addListener((m: Msg, sender, send) => {
+const isPopup = (s: chrome.runtime.MessageSender) =>
+  s.id === chrome.runtime.id && !s.tab && !!s.url && s.url.startsWith(chrome.runtime.getURL('popup.html'))
+
+async function handlePopup(m: PopupMsg): Promise<PopupReply> {
+  if (!POPUP_OPS.includes(m.op)) return { ok: false, error: 'unknown message' }
+  const args = Array.isArray(m.args) ? m.args : []
+  return { ok: true, value: await (pass as any)[m.op](...args) }
+}
+
+chrome.runtime.onMessage.addListener((m: Msg | PopupMsg, sender, send) => {
+  if (m && (m as PopupMsg).t === 'popup') {
+    if (!isPopup(sender)) return false
+    handlePopup(m as PopupMsg).then(send, (e) => send({ ok: false, error: (e as Error).message } satisfies PopupReply))
+    return true
+  }
   const url = senderUrl(sender)
   if (!url || !m || typeof m.t !== 'string') return false
-  handle(m, url, sender.tab!.id!).then(send, (e) =>
+  handle(m as Msg, url, sender.tab!.id!).then(send, (e) =>
     send({ ok: false, error: e instanceof Locked ? 'locked' : (e as Error).message } satisfies Reply))
   return true
 })

@@ -1,7 +1,8 @@
-import { chromeEnv, errMessage, filterItems, groupByLetter, Pass, subtitle } from './pass.ts'
+import { errMessage, filterItems, groupByLetter, subtitle } from './pass.ts'
+import { remotePass } from './remote.ts'
 import type { Item, ItemRow, ItemType, Vault } from './pass.ts'
 
-const pass = new Pass(chromeEnv())
+const pass = remotePass()
 const app = document.getElementById('app')!
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, any> = {}, ...kids: (Node | string)[]) {
@@ -33,7 +34,8 @@ function authForm(kind: 'sign-in' | 'unlock', email: string) {
     ev.preventDefault()
     go.setAttribute('disabled', '')
     try {
-      await (kind === 'sign-in' ? pass.signIn(em.value.trim(), pw.value) : pass.unlock(pw.value))
+      const out = await (kind === 'sign-in' ? pass.signIn(em.value.trim(), pw.value) : pass.unlock(pw.value))
+      if (out === 'second_factor') return secondFactorScreen()
       await render()
     } catch (e) {
       err.textContent = errMessage((e as Error).message) || (e as Error).message
@@ -52,6 +54,27 @@ async function unlockScreen() {
   show(lockup(), h('h1', {}, 'Locked'), h('p', { class: 'sub' }, 'Enter your password to unlock Pass.'),
     authForm('unlock', await pass.email()),
     h('button', { class: 'link', onclick: async () => { await pass.signOut(); await render() } }, 'Use another account'))
+}
+
+function secondFactorScreen() {
+  const err = h('div', { class: 'error', hidden: '' })
+  const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', autofocus: '' })
+  const go = h('button', { class: 'primary', type: 'submit' }, 'Verify')
+  const form = h('form', { class: 'screen', style: 'padding:0;min-height:0' }, h('label', {}, 'Code', code), err, go)
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault()
+    go.setAttribute('disabled', '')
+    try {
+      await pass.verifySecondFactor(code.value.trim())
+      await render()
+    } catch (e) {
+      err.textContent = errMessage((e as Error).message) || (e as Error).message
+      err.removeAttribute('hidden')
+      go.removeAttribute('disabled')
+    }
+  })
+  show(lockup(), h('h1', {}, 'Two-step check'), h('p', { class: 'sub' }, 'Enter the 6-digit code from your app, or a backup code.'), form,
+    h('button', { class: 'link', onclick: async () => { await pass.signOut(); await render() } }, 'Cancel'))
 }
 
 async function vaultScreen() {
@@ -105,7 +128,7 @@ function itemScreen(r: ItemRow, back: () => void) {
         h('div', { class: 'actions' },
           ...(hidden ? [h('button', { onclick: () => { revealed.has(id) ? revealed.delete(id) : revealed.add(id); draw() } },
             revealed.has(id) ? 'Hide' : 'Reveal')] : []),
-          h('button', { onclick: async () => { await pass.copy(value); toast('Copied') } }, 'Copy')))
+          h('button', { onclick: async () => { await navigator.clipboard.writeText(value); await pass.touch(); toast('Copied') } }, 'Copy')))
     show(
       h('div', { class: 'bar' }, h('button', { class: 'link', onclick: back }, '‹ Back'), lockBtn()),
       h('h1', {}, it.title),
