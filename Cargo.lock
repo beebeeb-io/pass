@@ -517,6 +517,7 @@ version = "0.1.0"
 dependencies = [
  "beebeeb-core",
  "beebeeb-pass",
+ "beebeeb-pass-import",
  "rune",
  "uuid",
  "zeroize",
