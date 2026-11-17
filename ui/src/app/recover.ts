@@ -1,0 +1,9 @@
+// Stub (task 32): replaced by this module's own task.
+import type { PassApi } from '../pass.ts'
+import type { AppOptions } from './ctx.ts'
+import { h } from './dom.ts'
+import { t } from '../i18n.ts'
+
+export function recoverScreen(root: HTMLElement, _pass: PassApi, _opts: AppOptions, _done: () => Promise<void>): void {
+  root.replaceChildren(h('div', { class: 'auth' }, t('recover.title')))
+}
