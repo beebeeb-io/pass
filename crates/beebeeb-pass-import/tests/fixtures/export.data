@@ -1,0 +1,10 @@
+{"accounts":[{"vaults":[{"items":[
+{"item":{"uuid":"1","createdAt":1700000000,"updatedAt":1710000000,"trashed":false,"categoryUuid":"001",
+ "overview":{"title":"Bank","url":"https://bank.test","urls":[{"label":"x","url":"https://bank.test/app"}]},
+ "details":{"loginFields":[{"value":"alice","name":"username","designation":"username","fieldType":"T"},{"value":"pw1","name":"password","designation":"password","fieldType":"P"}],
+  "notesPlain":"note","sections":[{"title":"","fields":[{"title":"one-time password","id":"totp","value":{"totp":"otpauth://totp/b?secret=ABC"}},{"title":"Support email","id":"e","value":{"email":"s@bank.test"}},{"title":"empty","id":"z","value":{"string":""}}]}]}}},
+{"item":{"uuid":"2","categoryUuid":"003","overview":{"title":"Note"},"details":{"notesPlain":"hello","sections":[]}}},
+{"item":{"uuid":"3","categoryUuid":"002","overview":{"title":"Card"},"details":{"sections":[{"fields":[{"title":"number","id":"ccnum","value":{"creditCardNumber":"4111"}}]}]}}},
+{"item":{"uuid":"4","trashed":true,"categoryUuid":"001","overview":{"title":"Old"},"details":{}}},
+{"item":{"uuid":"5","categoryUuid":"102","overview":{"title":"Pic"},"details":{}}}
+]}]}]}

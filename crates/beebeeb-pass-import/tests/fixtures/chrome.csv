@@ -1,0 +1,5 @@
+name,url,username,password,note
+example.com,https://example.com/login,alice,hunter2,"first line
+second line"
+,https://nameless.test,bob,pw,
+,,,,
