@@ -42,6 +42,12 @@ pub fn availability() -> Availability {
     imp::availability()
 }
 
+/// The last Windows error text behind a `HelloError::Failed`, for logs and screenshot runs (empty off Windows).
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+pub fn detail() -> String {
+    imp::detail()
+}
+
 #[cfg(windows)]
 mod imp {
     use super::{Availability, HelloError};
@@ -55,7 +61,20 @@ mod imp {
     const CREDENTIAL: &str = "beebeeb-pass-unlock";
     const CHALLENGE: &[u8] = b"beebeeb/pass/hello-unlock/v1";
 
-    fn failed<E>(_: E) -> HelloError {
+    static DETAIL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+    pub fn detail() -> String {
+        DETAIL.lock().map(|d| d.clone()).unwrap_or_default()
+    }
+
+    fn say(what: String) {
+        if let Ok(mut d) = DETAIL.lock() {
+            *d = what;
+        }
+    }
+
+    fn failed<E: std::fmt::Debug>(e: E) -> HelloError {
+        say(format!("{e:?}"));
         HelloError::Failed
     }
 
@@ -71,7 +90,10 @@ mod imp {
             KeyCredentialStatus::Success => Ok(()),
             KeyCredentialStatus::UserCanceled => Err(HelloError::Cancelled),
             KeyCredentialStatus::NotFound | KeyCredentialStatus::UserPrefersPassword => Err(HelloError::Unavailable),
-            _ => Err(HelloError::Failed),
+            other => {
+                say(format!("KeyCredentialStatus {}", other.0));
+                Err(HelloError::Failed)
+            }
         }
     }
 
@@ -116,6 +138,10 @@ mod imp {
 
     pub fn availability() -> Availability {
         Availability::Unavailable
+    }
+
+    pub fn detail() -> String {
+        String::new()
     }
 
     pub fn secret(_enroll: bool) -> Result<Zeroizing<[u8; 32]>, HelloError> {

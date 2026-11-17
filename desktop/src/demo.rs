@@ -4,7 +4,11 @@
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType};
 use uuid::Uuid;
 
-use crate::app::{Screen, State};
+use crate::app::{Done, Screen, State};
+use crate::flow::{Fail, Opened};
+use crate::hello;
+use crate::keybag::{Keybag, KeyError};
+use beebeeb_core::kdf::MasterKey;
 use crate::store::OpenVault;
 
 fn field(name: &str, kind: FieldKind, value: &str) -> Field {
@@ -48,6 +52,14 @@ pub fn apply(s: &mut State, name: &str) {
         "2fa" => s.screen = Screen::SecondFactor,
         "recovery" => s.screen = Screen::Recovery,
         "locked" => s.screen = Screen::Locked,
+        // Windows Hello without a server: enrolling asks Hello for a credential and seals a throwaway key under
+        // it; the vault opens on a sample. "Lock now", then "Unlock with Windows Hello" asks Hello again.
+        "hello" => {
+            s.demo_hello = true;
+            s.hello_ok = true;
+            let dir = s.dir.clone();
+            s.spawn(move || Done::Opened(enroll_hello(&dir)));
+        }
         "vault" => vault(s),
         "vault-revealed" => {
             vault(s);
@@ -89,4 +101,32 @@ pub fn apply(s: &mut State, name: &str) {
         }
         _ => {}
     }
+}
+
+/// Debug trail next to the demo keybag, so a screenshot run can tell a refused prompt from a bug.
+fn note(dir: &std::path::Path, line: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("hello-demo.log")) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+const DEMO_MASTER: [u8; 32] = [42u8; 32];
+
+fn enroll_hello(dir: &std::path::Path) -> Result<Opened, Fail> {
+    let secret = hello::secret(true).inspect_err(|e| note(dir, &format!("enroll: {e:?} {}", hello::detail()))).map_err(Fail::Hello)?;
+    note(dir, "enroll: Hello gave a secret");
+    let bag = Keybag::create("http://127.0.0.1:1/api", "demo@beebeeb.io", &MasterKey::from_bytes(DEMO_MASTER), "demo-token", "demo-password-for-the-hello-run", Some(&secret))
+        .inspect_err(|e| note(dir, &format!("keybag: {e:?}")))
+        .map_err(|_| Fail::Failed)?;
+    bag.save(dir).inspect_err(|e| note(dir, &format!("save: {e}"))).map_err(|_| Fail::Disk)?;
+    Ok(Opened { vault: sample(), keybag: Some(bag), note: Some("Windows Hello enrolled (demo).") })
+}
+
+/// The Hello half of an unlock: the credential signs, the keybag opens. No network.
+pub fn unlock_hello(dir: &std::path::Path, bag: &Keybag) -> Result<Opened, Fail> {
+    let secret = hello::secret(false).inspect_err(|e| note(dir, &format!("unlock: {e:?} {}", hello::detail()))).map_err(Fail::Hello)?;
+    note(dir, "unlock: Hello gave a secret");
+    bag.open_hello(&secret).map_err(|e| if e == KeyError::Wrong { Fail::WrongPassword } else { Fail::Failed })?;
+    Ok(Opened { vault: sample(), keybag: None, note: Some("Unlocked with Windows Hello (demo).") })
 }
