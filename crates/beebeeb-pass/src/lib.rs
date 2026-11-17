@@ -8,6 +8,7 @@ pub mod cache;
 pub mod envelope;
 pub mod error;
 pub mod generator;
+pub mod http;
 pub mod merge;
 pub mod model;
 pub mod sync;

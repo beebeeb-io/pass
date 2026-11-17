@@ -1,10 +1,13 @@
+//! The one sync client (native and wasm): async over [`PassTransport`], same merge and cache.
 //! Sync client: pull since a revision, push with `base_revision`, and on 409 refetch and merge.
 
 use std::collections::HashMap;
 
 use uuid::Uuid;
 
-use crate::api::{CreateVault, PassTransport, PutItem, UpdateVault, b64, unb64};
+use beebeeb_core::product_keys::ProductKey;
+
+use crate::api::{CreateVault, PassTransport, PutItem, Role, UpdateVault, b64, unb64};
 use crate::cache::{CachedItem, PassCache};
 use crate::envelope::{
     self, VaultKey, decrypt_item, decrypt_vault_meta, encrypt_item, encrypt_vault_meta,
@@ -12,6 +15,8 @@ use crate::envelope::{
 use crate::error::{PassError, TransportError};
 use crate::merge::{MergePolicy, merge_items};
 use crate::model::{Item, VaultMeta};
+
+use serde::Serialize;
 
 const MAX_ATTEMPTS: usize = 4;
 /// Server limit per vault.
@@ -30,6 +35,25 @@ pub struct Saved {
     pub item: Item,
     pub revision: u64,
     pub merged: bool,
+}
+
+/// A vault as listed by the server, with its key unwrapped and its meta opened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VaultInfo {
+    pub id: Uuid,
+    pub role: Role,
+    pub revision: u64,
+    pub name: String,
+    pub icon: String,
+}
+
+/// One row of a stateless pull: the opened item, or a tombstone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RemoteItem {
+    pub id: Uuid,
+    pub revision: u64,
+    pub deleted: bool,
+    pub item: Option<Item>,
 }
 
 pub struct SyncClient<T: PassTransport, C: PassCache> {
@@ -71,7 +95,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     }
 
     /// Create a vault: the caller passes the key already wrapped (`wrap_vault_key`). Returns its revision.
-    pub fn create_vault(
+    pub async fn create_vault(
         &mut self,
         id: Uuid,
         key: VaultKey,
@@ -83,14 +107,14 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             id,
             wrapped_key: b64(wrapped_key),
             encrypted_meta: b64(&encrypted_meta),
-        })?;
+        }).await?;
         self.keys.insert(id, key);
         Ok(rev)
     }
 
     /// Rename or re-icon a vault. A 409 is surfaced: meta has no field merge.
-    pub fn update_vault_meta(
-        &mut self,
+    pub async fn update_vault_meta(
+        &self,
         id: &Uuid,
         meta: &VaultMeta,
         base_revision: u64,
@@ -102,7 +126,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                 encrypted_meta: b64(&sealed),
                 base_revision,
             },
-        )?)
+        ).await?)
     }
 
     pub fn open_vault_meta(
@@ -113,11 +137,106 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         decrypt_vault_meta(self.key(id)?, id, &unb64(encrypted_meta_b64)?)
     }
 
+    /// List the account's vaults, unwrapping each vault key under `pass_root` and opening its meta.
+    pub async fn list_vaults(&mut self, pass_root: &ProductKey) -> Result<Vec<VaultInfo>, PassError> {
+        let list = self.transport.list_vaults().await?;
+        let mut out = Vec::with_capacity(list.vaults.len());
+        for row in list.vaults {
+            let key = envelope::unwrap_vault_key(pass_root, &row.id, &unb64(&row.wrapped_key)?)?;
+            let meta = decrypt_vault_meta(&key, &row.id, &unb64(&row.encrypted_meta)?)?;
+            self.keys.insert(row.id, key);
+            out.push(VaultInfo {
+                id: row.id,
+                role: row.role,
+                revision: row.revision,
+                name: meta.name,
+                icon: meta.icon,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Create a vault with a fresh key wrapped under `pass_root`. Returns `(id, revision)`.
+    pub async fn create_new_vault(
+        &mut self,
+        pass_root: &ProductKey,
+        meta: &VaultMeta,
+    ) -> Result<(Uuid, u64), PassError> {
+        let id = Uuid::new_v4();
+        let key = VaultKey::generate();
+        let wrapped = envelope::wrap_vault_key(pass_root, &id, &key)?;
+        let rev = self.create_vault(id, key, &wrapped, meta).await?;
+        Ok((id, rev))
+    }
+
+    /// Register a fresh vault key without network; returns the wrapped key.
+    pub fn new_local_vault(&mut self, pass_root: &ProductKey, id: Uuid) -> Result<Vec<u8>, PassError> {
+        let key = VaultKey::generate();
+        let wrapped = envelope::wrap_vault_key(pass_root, &id, &key)?;
+        self.keys.insert(id, key);
+        Ok(wrapped)
+    }
+
+    pub fn seal_item(&self, vault_id: &Uuid, item_id: &Uuid, item: &Item) -> Result<Vec<u8>, PassError> {
+        encrypt_item(self.key(vault_id)?, vault_id, item_id, item)
+    }
+
+    pub fn open_item(&self, vault_id: &Uuid, item_id: &Uuid, sealed: &[u8]) -> Result<Item, PassError> {
+        decrypt_item(self.key(vault_id)?, vault_id, item_id, sealed)
+    }
+
+    /// Stateless fetch of everything since `since`, opened. Touches neither cache nor revision.
+    /// Returns `(vault revision, rows)`.
+    pub async fn fetch_since(
+        &self,
+        vault_id: &Uuid,
+        since: u64,
+    ) -> Result<(u64, Vec<RemoteItem>), PassError> {
+        let resp = self.transport.list_items(vault_id, since).await?;
+        let mut rows = Vec::with_capacity(resp.items.len());
+        for row in &resp.items {
+            let item = match (&row.ciphertext, row.deleted) {
+                (Some(ct), false) => {
+                    Some(decrypt_item(self.key(vault_id)?, vault_id, &row.id, &unb64(ct)?)?)
+                }
+                (None, false) => {
+                    return Err(PassError::Format("live item without ciphertext".into()));
+                }
+                _ => None,
+            };
+            rows.push(RemoteItem { id: row.id, revision: row.revision, deleted: row.deleted, item });
+        }
+        Ok((resp.revision, rows))
+    }
+
+    /// One PUT at an explicit base revision (0 creates); a 409 is returned as is, with no merge.
+    pub async fn put_at(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        item: &Item,
+        base_revision: u64,
+    ) -> Result<u64, PassError> {
+        let sealed = encrypt_item(self.key(vault_id)?, vault_id, item_id, item)?;
+        let body = PutItem { ciphertext: b64(&sealed), base_revision };
+        Ok(self.transport.put_item(vault_id, item_id, &body).await?)
+    }
+
+    /// One DELETE at an explicit base revision; a 409 is returned as is.
+    pub async fn delete_at(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        base_revision: u64,
+    ) -> Result<u64, PassError> {
+        Ok(self.transport.delete_item(vault_id, item_id, base_revision).await?)
+    }
+
     /// Fetch everything changed since the cached revision and apply it. All-or-nothing on the revision:
     /// if any item fails to open, the cached revision does not advance and the error is returned.
-    pub fn pull(&mut self, vault_id: &Uuid) -> Result<PullReport, PassError> {
+    pub async fn pull(&mut self, vault_id: &Uuid) -> Result<PullReport, PassError> {
         let since = self.cache.vault_revision(vault_id)?;
-        let resp = self.transport.list_items(vault_id, since)?;
+        let resp = self.transport.list_items(vault_id, since).await?;
         let mut report = PullReport {
             revision: resp.revision,
             ..Default::default()
@@ -164,7 +283,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
 
     /// Create or update an item. `base_revision` comes from the cache (0 if not cached). On 409 it pulls,
     /// merges field by field with the cached base, and retries; under `Surface` a real conflict is an error.
-    pub fn save_item(
+    pub async fn save_item(
         &mut self,
         vault_id: &Uuid,
         item_id: &Uuid,
@@ -194,7 +313,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                 ciphertext: b64(&sealed),
                 base_revision: base_rev,
             };
-            match self.transport.put_item(vault_id, item_id, &body) {
+            match self.transport.put_item(vault_id, item_id, &body).await {
                 Ok(rev) => {
                     self.tombstones.remove(&(*vault_id, *item_id));
                     self.cache.put_item(
@@ -212,7 +331,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                     });
                 }
                 Err(TransportError::Conflict { .. }) => {
-                    self.pull(vault_id)?;
+                    self.pull(vault_id).await?;
                     merged = true;
                     match self.cache.get_item(vault_id, item_id)? {
                         Some(remote) => {
@@ -238,7 +357,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                                 });
                             }
                             // Recreate over the tombstone: its revision is the base (0 would be a 409).
-                            base_rev = self.tombstone_revision(vault_id, item_id)?;
+                            base_rev = self.tombstone_revision(vault_id, item_id).await?;
                         }
                     }
                 }
@@ -252,11 +371,11 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
 
     /// The tombstone revision for an item: as seen by this client, else found with a full listing
     /// (e.g. after a restart, when the cached vault revision is already past it). 0 = no tombstone.
-    fn tombstone_revision(&mut self, vault_id: &Uuid, item_id: &Uuid) -> Result<u64, PassError> {
+    async fn tombstone_revision(&mut self, vault_id: &Uuid, item_id: &Uuid) -> Result<u64, PassError> {
         if let Some(r) = self.tombstones.get(&(*vault_id, *item_id)) {
             return Ok(*r);
         }
-        let resp = self.transport.list_items(vault_id, 0)?;
+        let resp = self.transport.list_items(vault_id, 0).await?;
         let rev = resp
             .items
             .iter()
@@ -271,14 +390,14 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
 
     /// Hard-delete an item (the server keeps a tombstone). A 409 means someone edited it: pull, and retry
     /// against the new revision only under last-writer-wins (the delete is the later action).
-    pub fn delete_item(&mut self, vault_id: &Uuid, item_id: &Uuid) -> Result<u64, PassError> {
+    pub async fn delete_item(&mut self, vault_id: &Uuid, item_id: &Uuid) -> Result<u64, PassError> {
         let mut base_rev = self
             .cache
             .get_item(vault_id, item_id)?
             .map(|c| c.revision)
             .unwrap_or(0);
         for _ in 0..MAX_ATTEMPTS {
-            match self.transport.delete_item(vault_id, item_id, base_rev) {
+            match self.transport.delete_item(vault_id, item_id, base_rev).await {
                 Ok(rev) => {
                     self.cache.remove_item(vault_id, item_id)?;
                     self.tombstones.insert((*vault_id, *item_id), rev);
@@ -287,14 +406,14 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                 Err(TransportError::Conflict { .. })
                     if self.policy == MergePolicy::LastWriterWins =>
                 {
-                    self.pull(vault_id)?;
+                    self.pull(vault_id).await?;
                     match self.cache.get_item(vault_id, item_id)? {
                         Some(c) => base_rev = c.revision,
                         None => return self.cache.vault_revision(vault_id),
                     }
                 }
                 Err(TransportError::Conflict { .. }) => {
-                    self.pull(vault_id)?;
+                    self.pull(vault_id).await?;
                     return Err(PassError::Conflict {
                         item_id: *item_id,
                         fields: vec!["edited".into()],

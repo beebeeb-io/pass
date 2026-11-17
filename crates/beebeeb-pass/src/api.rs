@@ -1,5 +1,5 @@
 //! HTTP wire types (JSON, bytes as standard base64) and the transport the sync client talks through.
-//! The HTTP implementation lives in the client crate; tests use a fake server.
+//! The HTTP implementation is `http::HttpTransport`; tests use a fake server.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -90,19 +90,22 @@ pub struct ConflictBody {
     pub current_revision: u64,
 }
 
+/// Async so the wasm fetch driver and a blocking native driver share one sync client.
+/// Futures are not required to be `Send` (JS futures are not).
+#[allow(async_fn_in_trait)]
 pub trait PassTransport {
-    fn list_vaults(&self) -> Result<VaultList, TransportError>;
+    async fn list_vaults(&self) -> Result<VaultList, TransportError>;
     /// 201 `{id, revision}`; returns the revision.
-    fn create_vault(&self, body: &CreateVault) -> Result<u64, TransportError>;
-    fn update_vault(&self, vault_id: &Uuid, body: &UpdateVault) -> Result<u64, TransportError>;
-    fn list_items(&self, vault_id: &Uuid, since: u64) -> Result<ItemsResponse, TransportError>;
-    fn put_item(
+    async fn create_vault(&self, body: &CreateVault) -> Result<u64, TransportError>;
+    async fn update_vault(&self, vault_id: &Uuid, body: &UpdateVault) -> Result<u64, TransportError>;
+    async fn list_items(&self, vault_id: &Uuid, since: u64) -> Result<ItemsResponse, TransportError>;
+    async fn put_item(
         &self,
         vault_id: &Uuid,
         item_id: &Uuid,
         body: &PutItem,
     ) -> Result<u64, TransportError>;
-    fn delete_item(
+    async fn delete_item(
         &self,
         vault_id: &Uuid,
         item_id: &Uuid,

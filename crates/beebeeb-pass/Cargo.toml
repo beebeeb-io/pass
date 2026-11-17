@@ -5,7 +5,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Blocking ureq driver for native clients (the wasm crate brings its own fetch driver).
+native-http = ["dep:ureq"]
+
 [dependencies]
+ureq = { version = "3", optional = true }
 beebeeb-core = { git = "https://github.com/beebeeb-io/core", default-features = false }
 aes-gcm = { version = "0.10", features = ["zeroize"] }
 base64 = "0.23"

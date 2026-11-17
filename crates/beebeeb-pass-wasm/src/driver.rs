@@ -1,14 +1,13 @@
-//! Fetch driver: async JSON-over-HTTP through a JS callback.
+//! Fetch driver: the wasm [`HttpDriver`], async JSON-over-HTTP through a JS callback.
 //!
 //! The callback is `(method: string, path: string, body: string | undefined) =>
 //! Promise<{status: number, body: string}>`. It adds the session auth and base URL, so this crate never
-//! sees credentials. Pass `fetchDriver` built from the web client's authenticated `fetch`.
+//! sees credentials. The REST mapping, 409 handling and the sync client are the shared ones in
+//! `beebeeb-pass`; only the transport of bytes lives here.
 
 use beebeeb_pass::TransportError;
-use beebeeb_pass::api::ConflictBody;
+use beebeeb_pass::http::HttpDriver;
 use js_sys::{Function, Reflect};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
@@ -18,9 +17,15 @@ impl FetchDriver {
     pub fn new(f: Function) -> Self {
         Self(f)
     }
+}
 
-    /// Returns `(status, body)`.
-    async fn raw(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
+impl HttpDriver for FetchDriver {
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         let net = |e: JsValue| TransportError::Network(format!("{e:?}"));
         let body_js = body.map(JsValue::from).unwrap_or(JsValue::UNDEFINED);
         let ret = self
@@ -39,30 +44,4 @@ impl FetchDriver {
             .unwrap_or_default();
         Ok((status, text))
     }
-
-    pub async fn call<B: Serialize, R: DeserializeOwned>(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&B>,
-    ) -> Result<R, TransportError> {
-        let body = body
-            .map(|b| serde_json::to_string(b).map_err(|e| TransportError::Network(e.to_string())))
-            .transpose()?;
-        let (status, text) = self.raw(method, path, body).await?;
-        parse(status, &text)
-    }
-}
-
-pub fn parse<R: DeserializeOwned>(status: u16, text: &str) -> Result<R, TransportError> {
-    if (200..300).contains(&status) {
-        return serde_json::from_str(text)
-            .map_err(|e| TransportError::Network(format!("bad response: {e}")));
-    }
-    if status == 409
-        && let Ok(c) = serde_json::from_str::<ConflictBody>(text)
-    {
-        return Err(TransportError::Conflict { current_revision: c.current_revision });
-    }
-    Err(TransportError::Http { status, body: text.to_string() })
 }

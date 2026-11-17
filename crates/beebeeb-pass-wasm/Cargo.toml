@@ -1,6 +1,6 @@
 [package]
 name = "beebeeb-pass-wasm"
-description = "WebAssembly bindings for Beebeeb Pass: model, envelope, vault key and sync over a JS fetch driver"
+description = "WebAssembly bindings for Beebeeb Pass: model, envelope, vault key and sync (the shared beebeeb-pass client) over a JS fetch driver, plus totp, generator and import"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 beebeeb-pass = { path = "../beebeeb-pass" }
+beebeeb-pass-import = { path = "../beebeeb-pass-import" }
 beebeeb-core = { git = "https://github.com/beebeeb-io/core", default-features = false }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"

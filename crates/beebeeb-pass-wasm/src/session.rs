@@ -1,22 +1,22 @@
-//! `PassSession`: the JS-facing handle. Holds `pass_root` and the unwrapped vault keys.
-
-use std::collections::HashMap;
+//! `PassSession`: the JS-facing handle. Holds `pass_root` and the shared [`SyncClient`], which holds the
+//! unwrapped vault keys, the cache and the merge policy.
 
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
-use beebeeb_pass::api::{
-    CreateVault, ItemsResponse, PutItem, RevisionResponse, UpdateVault, VaultList, b64, unb64,
-};
-use beebeeb_pass::envelope::{self, VaultKey};
-use beebeeb_pass::error::PassError;
+use beebeeb_pass::PassError;
+use beebeeb_pass::cache::MemoryCache;
+use beebeeb_pass::http::HttpTransport;
+use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, VaultMeta};
+use beebeeb_pass::sync::SyncClient;
 use js_sys::Function;
 use uuid::Uuid;
 use wasm_bindgen::prelude::*;
 
 use crate::driver::FetchDriver;
+use crate::tools::{parse_import, preview_json};
 
-fn err<E: std::fmt::Display>(e: E) -> JsError {
+pub(crate) fn err<E: std::fmt::Display>(e: E) -> JsError {
     JsError::new(&e.to_string())
 }
 fn pe(e: PassError) -> JsError {
@@ -28,22 +28,30 @@ fn pe(e: PassError) -> JsError {
         e => err(e),
     }
 }
-fn te(e: beebeeb_pass::TransportError) -> JsError {
-    pe(PassError::Transport(e))
-}
 fn uuid(s: &str) -> Result<Uuid, JsError> {
     Uuid::parse_str(s).map_err(err)
 }
-fn to_js<T: serde::Serialize>(v: &T) -> Result<JsValue, JsError> {
+pub(crate) fn to_js<T: serde::Serialize>(v: &T) -> Result<JsValue, JsError> {
     // JSON round trip keeps maps/objects plain and u64 revisions as numbers.
     js_sys::JSON::parse(&serde_json::to_string(v).map_err(err)?).map_err(|e| err(format!("{e:?}")))
 }
+fn item_from_js(item: &JsValue) -> Result<Item, JsError> {
+    let json = js_sys::JSON::stringify(item)
+        .map_err(|e| err(format!("{e:?}")))?
+        .as_string()
+        .ok_or_else(|| err("item is not JSON"))?;
+    serde_json::from_str(&json).map_err(err)
+}
+fn now_ms() -> i64 {
+    js_sys::Date::now() as i64
+}
+
+type Client = SyncClient<HttpTransport<FetchDriver>, MemoryCache>;
 
 #[wasm_bindgen]
 pub struct PassSession {
     pass_root: ProductKey,
-    driver: FetchDriver,
-    keys: HashMap<Uuid, VaultKey>,
+    client: Client,
 }
 
 #[wasm_bindgen]
@@ -54,46 +62,28 @@ impl PassSession {
         let mk: [u8; 32] = master_key.try_into().map_err(|_| err("master key must be 32 bytes"))?;
         let master = MasterKey::from_bytes(mk);
         let pass_root = derive_product_key(&master, Product::Pass).map_err(err)?;
-        Ok(Self { pass_root, driver: FetchDriver::new(fetch), keys: HashMap::new() })
+        let client = SyncClient::new(
+            HttpTransport(FetchDriver::new(fetch)),
+            MemoryCache::new(),
+            MergePolicy::LastWriterWins,
+        );
+        Ok(Self { pass_root, client })
     }
 
     /// Lists vaults and unwraps their keys. Returns `[{id, role, revision, name, icon}]`.
     #[wasm_bindgen(js_name = listVaults)]
     pub async fn list_vaults(&mut self) -> Result<JsValue, JsError> {
-        let list: VaultList = self
-            .driver
-            .call::<(), _>("GET", "/v1/pass/vaults", None)
-            .await
-            .map_err(te)?;
-        let mut out = vec![];
-        for row in list.vaults {
-            let wrapped = unb64(&row.wrapped_key).map_err(pe)?;
-            let key = envelope::unwrap_vault_key(&self.pass_root, &row.id, &wrapped).map_err(pe)?;
-            let meta =
-                envelope::decrypt_vault_meta(&key, &row.id, &unb64(&row.encrypted_meta).map_err(pe)?)
-                    .map_err(pe)?;
-            self.keys.insert(row.id, key);
-            out.push(serde_json::json!({
-                "id": row.id, "role": row.role, "revision": row.revision,
-                "name": meta.name, "icon": meta.icon,
-            }));
-        }
-        to_js(&out)
+        let vaults = self.client.list_vaults(&self.pass_root).await.map_err(pe)?;
+        to_js(&vaults)
     }
 
     /// Creates a vault with a fresh key, wrapped under `pass_root`. Returns `{id, revision}`.
     #[wasm_bindgen(js_name = createVault)]
     pub async fn create_vault(&mut self, name: &str, icon: &str) -> Result<JsValue, JsError> {
-        let id = Uuid::new_v4();
-        let key = VaultKey::generate();
-        let wrapped = envelope::wrap_vault_key(&self.pass_root, &id, &key).map_err(pe)?;
         let meta = VaultMeta { name: name.into(), icon: icon.into() };
-        let sealed = envelope::encrypt_vault_meta(&key, &id, &meta).map_err(pe)?;
-        let body = CreateVault { id, wrapped_key: b64(&wrapped), encrypted_meta: b64(&sealed) };
-        let r: RevisionResponse =
-            self.driver.call("POST", "/v1/pass/vaults", Some(&body)).await.map_err(te)?;
-        self.keys.insert(id, key);
-        to_js(&serde_json::json!({"id": id, "revision": r.revision}))
+        let (id, revision) =
+            self.client.create_new_vault(&self.pass_root, &meta).await.map_err(pe)?;
+        to_js(&serde_json::json!({"id": id, "revision": revision}))
     }
 
     #[wasm_bindgen(js_name = updateVaultMeta)]
@@ -104,48 +94,26 @@ impl PassSession {
         icon: &str,
         base_revision: f64,
     ) -> Result<f64, JsError> {
-        let id = uuid(vault_id)?;
-        let key = self.key(&id)?;
         let meta = VaultMeta { name: name.into(), icon: icon.into() };
-        let body = UpdateVault {
-            encrypted_meta: b64(&envelope::encrypt_vault_meta(key, &id, &meta).map_err(pe)?),
-            base_revision: base_revision as u64,
-        };
-        let r: RevisionResponse = self
-            .driver
-            .call("PUT", &format!("/v1/pass/vaults/{id}"), Some(&body))
+        let rev = self
+            .client
+            .update_vault_meta(&uuid(vault_id)?, &meta, base_revision as u64)
             .await
-            .map_err(te)?;
-        Ok(r.revision as f64)
+            .map_err(pe)?;
+        Ok(rev as f64)
     }
 
-    /// Pulls changes since `since`. Returns `{revision, items: [{id, revision, deleted, item?}]}`.
+    /// Stateless pull since `since`. Returns `{revision, items: [{id, revision, deleted, item?}]}`.
+    /// The session cache is untouched; use `syncVault` for the cached, incremental pull.
     #[wasm_bindgen(js_name = pullItems)]
     pub async fn pull_items(&self, vault_id: &str, since: f64) -> Result<JsValue, JsError> {
-        let id = uuid(vault_id)?;
-        let key = self.key(&id)?;
-        let resp: ItemsResponse = self
-            .driver
-            .call::<(), _>("GET", &format!("/v1/pass/vaults/{id}/items?since={}", since as u64), None)
-            .await
-            .map_err(te)?;
-        let mut items = vec![];
-        for row in resp.items {
-            let item = match (&row.ciphertext, row.deleted) {
-                (Some(ct), false) => {
-                    Some(envelope::decrypt_item(key, &id, &row.id, &unb64(ct).map_err(pe)?).map_err(pe)?)
-                }
-                _ => None,
-            };
-            items.push(serde_json::json!({
-                "id": row.id, "revision": row.revision, "deleted": row.deleted, "item": item,
-            }));
-        }
-        to_js(&serde_json::json!({"revision": resp.revision, "items": items}))
+        let (revision, items) =
+            self.client.fetch_since(&uuid(vault_id)?, since as u64).await.map_err(pe)?;
+        to_js(&serde_json::json!({"revision": revision, "items": items}))
     }
 
     /// Seals and PUTs an item (`item` is the item JSON). `base_revision` 0 creates. Returns the new revision.
-    /// A stale revision rejects with `conflict:<current_revision>`.
+    /// A stale revision rejects with `conflict:<current_revision>` (no merge; see `saveItemMerged`).
     #[wasm_bindgen(js_name = saveItem)]
     pub async fn save_item(
         &self,
@@ -154,21 +122,13 @@ impl PassSession {
         item: JsValue,
         base_revision: f64,
     ) -> Result<f64, JsError> {
-        let (vid, iid) = (uuid(vault_id)?, uuid(item_id)?);
-        let key = self.key(&vid)?;
-        let json = js_sys::JSON::stringify(&item)
-            .map_err(|e| err(format!("{e:?}")))?
-            .as_string()
-            .ok_or_else(|| err("item is not JSON"))?;
-        let item: Item = serde_json::from_str(&json).map_err(err)?;
-        let sealed = envelope::encrypt_item(key, &vid, &iid, &item).map_err(pe)?;
-        let body = PutItem { ciphertext: b64(&sealed), base_revision: base_revision as u64 };
-        let r: RevisionResponse = self
-            .driver
-            .call("PUT", &format!("/v1/pass/vaults/{vid}/items/{iid}"), Some(&body))
+        let item = item_from_js(&item)?;
+        let rev = self
+            .client
+            .put_at(&uuid(vault_id)?, &uuid(item_id)?, &item, base_revision as u64)
             .await
-            .map_err(te)?;
-        Ok(r.revision as f64)
+            .map_err(pe)?;
+        Ok(rev as f64)
     }
 
     #[wasm_bindgen(js_name = deleteItem)]
@@ -178,56 +138,98 @@ impl PassSession {
         item_id: &str,
         base_revision: f64,
     ) -> Result<f64, JsError> {
-        let (vid, iid) = (uuid(vault_id)?, uuid(item_id)?);
-        let r: RevisionResponse = self
-            .driver
-            .call::<(), _>(
-                "DELETE",
-                &format!("/v1/pass/vaults/{vid}/items/{iid}?base_revision={}", base_revision as u64),
-                None,
-            )
+        let rev = self
+            .client
+            .delete_at(&uuid(vault_id)?, &uuid(item_id)?, base_revision as u64)
             .await
-            .map_err(te)?;
-        Ok(r.revision as f64)
+            .map_err(pe)?;
+        Ok(rev as f64)
+    }
+
+    /// Cached incremental pull. Returns `{revision, updated: [id], deleted: [id]}`.
+    #[wasm_bindgen(js_name = syncVault)]
+    pub async fn sync_vault(&mut self, vault_id: &str) -> Result<JsValue, JsError> {
+        let r = self.client.pull(&uuid(vault_id)?).await.map_err(pe)?;
+        to_js(&serde_json::json!({
+            "revision": r.revision, "updated": r.updated, "deleted": r.deleted,
+        }))
+    }
+
+    /// Saves through the shared merge: on a stale revision it pulls, merges field by field and retries.
+    /// Returns `{item, revision, merged}`.
+    #[wasm_bindgen(js_name = saveItemMerged)]
+    pub async fn save_item_merged(
+        &mut self,
+        vault_id: &str,
+        item_id: &str,
+        item: JsValue,
+    ) -> Result<JsValue, JsError> {
+        let item = item_from_js(&item)?;
+        let saved = self
+            .client
+            .save_item(&uuid(vault_id)?, &uuid(item_id)?, item)
+            .await
+            .map_err(pe)?;
+        to_js(&serde_json::json!({
+            "item": saved.item, "revision": saved.revision, "merged": saved.merged,
+        }))
+    }
+
+    /// Writes an import into `vault_id` as new items (fresh ids). Pulls first so the vault limit holds.
+    /// Returns `{imported, failed: [{label, reason}], preview}`; one failing item does not stop the rest.
+    #[wasm_bindgen(js_name = importCommit)]
+    pub async fn import_commit(
+        &mut self,
+        vault_id: &str,
+        format: &str,
+        data: &[u8],
+    ) -> Result<JsValue, JsError> {
+        let vid = uuid(vault_id)?;
+        let import = parse_import(format, data)?;
+        self.client.pull(&vid).await.map_err(pe)?;
+        let (mut imported, mut failed) = (0usize, Vec::new());
+        let stamp = now_ms();
+        for mut item in import.items.iter().cloned() {
+            item.created = stamp;
+            item.updated = stamp;
+            let label = item.title.clone();
+            match self.client.save_item(&vid, &Uuid::new_v4(), item).await {
+                Ok(_) => imported += 1,
+                Err(e) => failed.push(serde_json::json!({"label": label, "reason": e.to_string()})),
+            }
+        }
+        to_js(&serde_json::json!({
+            "imported": imported, "failed": failed, "preview": preview_json(&import),
+        }))
     }
 
     // ---- Pure envelope helpers (no network), used by tests and offline code ----
 
-    /// Seals `item` (JSON) to envelope bytes under a fresh-or-known vault key held by this session.
+    /// Seals `item` (JSON) to envelope bytes under a vault key held by this session.
     #[wasm_bindgen(js_name = sealItem)]
     pub fn seal_item(&self, vault_id: &str, item_id: &str, item: JsValue) -> Result<Vec<u8>, JsError> {
-        let (vid, iid) = (uuid(vault_id)?, uuid(item_id)?);
-        let json = js_sys::JSON::stringify(&item).map_err(|e| err(format!("{e:?}")))?.as_string().unwrap_or_default();
-        let item: Item = serde_json::from_str(&json).map_err(err)?;
-        envelope::encrypt_item(self.key(&vid)?, &vid, &iid, &item).map_err(pe)
+        let item = item_from_js(&item)?;
+        self.client.seal_item(&uuid(vault_id)?, &uuid(item_id)?, &item).map_err(pe)
     }
 
     #[wasm_bindgen(js_name = openItem)]
     pub fn open_item(&self, vault_id: &str, item_id: &str, envelope_bytes: &[u8]) -> Result<JsValue, JsError> {
-        let (vid, iid) = (uuid(vault_id)?, uuid(item_id)?);
-        let item = envelope::decrypt_item(self.key(&vid)?, &vid, &iid, envelope_bytes).map_err(pe)?;
+        let item = self
+            .client
+            .open_item(&uuid(vault_id)?, &uuid(item_id)?, envelope_bytes)
+            .map_err(pe)?;
         to_js(&item)
     }
 
     /// Creates a vault key locally (no network) and registers it; returns the wrapped key bytes.
     #[wasm_bindgen(js_name = newLocalVault)]
     pub fn new_local_vault(&mut self, vault_id: &str) -> Result<Vec<u8>, JsError> {
-        let id = uuid(vault_id)?;
-        let key = VaultKey::generate();
-        let wrapped = envelope::wrap_vault_key(&self.pass_root, &id, &key).map_err(pe)?;
-        self.keys.insert(id, key);
-        Ok(wrapped)
+        self.client.new_local_vault(&self.pass_root, uuid(vault_id)?).map_err(pe)
     }
 
     /// A fresh UUIDv4 for vaults and items.
     #[wasm_bindgen(js_name = newId)]
     pub fn new_id() -> String {
         Uuid::new_v4().to_string()
-    }
-}
-
-impl PassSession {
-    fn key(&self, id: &Uuid) -> Result<&VaultKey, JsError> {
-        self.keys.get(id).ok_or_else(|| pe(PassError::UnknownVault(*id)))
     }
 }

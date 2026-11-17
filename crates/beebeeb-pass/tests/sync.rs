@@ -13,6 +13,17 @@ use beebeeb_pass::sync::SyncClient;
 use beebeeb_pass::{PassError, TransportError};
 use uuid::Uuid;
 
+/// Minimal executor: the fake transport never pends.
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut f = std::pin::pin!(f);
+    loop {
+        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
 #[derive(Default)]
 struct VaultState {
     wrapped_key: String,
@@ -32,7 +43,7 @@ struct Server {
 struct Fake(Rc<RefCell<Server>>);
 
 impl PassTransport for Fake {
-    fn list_vaults(&self) -> Result<VaultList, TransportError> {
+    async fn list_vaults(&self) -> Result<VaultList, TransportError> {
         let s = self.0.borrow();
         Ok(VaultList {
             vaults: s
@@ -48,7 +59,7 @@ impl PassTransport for Fake {
                 .collect(),
         })
     }
-    fn create_vault(&self, b: &CreateVault) -> Result<u64, TransportError> {
+    async fn create_vault(&self, b: &CreateVault) -> Result<u64, TransportError> {
         let mut s = self.0.borrow_mut();
         s.vaults.insert(
             b.id,
@@ -61,7 +72,7 @@ impl PassTransport for Fake {
         );
         Ok(1)
     }
-    fn update_vault(&self, id: &Uuid, b: &UpdateVault) -> Result<u64, TransportError> {
+    async fn update_vault(&self, id: &Uuid, b: &UpdateVault) -> Result<u64, TransportError> {
         let mut s = self.0.borrow_mut();
         let v = s.vaults.get_mut(id).unwrap();
         if b.base_revision != v.revision {
@@ -73,7 +84,7 @@ impl PassTransport for Fake {
         v.meta = b.encrypted_meta.clone();
         Ok(v.revision)
     }
-    fn list_items(&self, id: &Uuid, since: u64) -> Result<ItemsResponse, TransportError> {
+    async fn list_items(&self, id: &Uuid, since: u64) -> Result<ItemsResponse, TransportError> {
         let mut s = self.0.borrow_mut();
         if let Some(e) = s.fail_next.take() {
             return Err(e);
@@ -94,7 +105,7 @@ impl PassTransport for Fake {
             revision: v.revision,
         })
     }
-    fn put_item(&self, id: &Uuid, item: &Uuid, b: &PutItem) -> Result<u64, TransportError> {
+    async fn put_item(&self, id: &Uuid, item: &Uuid, b: &PutItem) -> Result<u64, TransportError> {
         let mut s = self.0.borrow_mut();
         let v = s.vaults.get_mut(id).unwrap();
         // Contract: base = live revision, or the tombstone's revision to recreate (0 over a tombstone = 409).
@@ -109,7 +120,7 @@ impl PassTransport for Fake {
             .insert(*item, (v.revision, Some(b.ciphertext.clone())));
         Ok(v.revision)
     }
-    fn delete_item(&self, id: &Uuid, item: &Uuid, base: u64) -> Result<u64, TransportError> {
+    async fn delete_item(&self, id: &Uuid, item: &Uuid, base: u64) -> Result<u64, TransportError> {
         let mut s = self.0.borrow_mut();
         let v = s.vaults.get_mut(id).unwrap();
         let cur = v
@@ -141,7 +152,7 @@ fn field(id: &str, name: &str, value: &str) -> Field {
 }
 
 /// Two devices of one account on one server, same vault key.
-fn two_devices(policy: MergePolicy) -> (Fake, Client, Client, Uuid) {
+async fn two_devices(policy: MergePolicy) -> (Fake, Client, Client, Uuid) {
     let server = Fake::default();
     let vid = Uuid::new_v4();
     let mut a = SyncClient::new(server.clone(), MemoryCache::new(), policy);
@@ -155,7 +166,7 @@ fn two_devices(policy: MergePolicy) -> (Fake, Client, Client, Uuid) {
             name: "P".into(),
             icon: String::new(),
         },
-    )
+    ).await
     .unwrap();
     b.add_vault_key(vid, VaultKey::from_bytes(key));
     (server, a, b, vid)
@@ -163,100 +174,107 @@ fn two_devices(policy: MergePolicy) -> (Fake, Client, Client, Uuid) {
 
 #[test]
 fn create_pull_update_delete() {
-    let (_s, mut a, mut b, v) = two_devices(MergePolicy::LastWriterWins);
+    block_on(async {
+    let (_s, mut a, mut b, v) = two_devices(MergePolicy::LastWriterWins).await;
     let id = Uuid::new_v4();
     let mut it = Item::new(ItemType::Login, "Mail", 100);
     it.fields.push(field("u", "Username", "me"));
-    let saved = a.save_item(&v, &id, it.clone()).unwrap();
+    let saved = a.save_item(&v, &id, it.clone()).await.unwrap();
     assert!(!saved.merged);
 
-    let r = b.pull(&v).unwrap();
+    let r = b.pull(&v).await.unwrap();
     assert_eq!(r.updated, vec![id]);
     assert_eq!(b.cache().get_item(&v, &id).unwrap().unwrap().item, it);
     // Nothing new: empty pull.
-    assert!(b.pull(&v).unwrap().updated.is_empty());
+    assert!(b.pull(&v).await.unwrap().updated.is_empty());
 
     it.title = "Mail 2".into();
     it.updated = 200;
-    b.save_item(&v, &id, it.clone()).unwrap();
-    a.pull(&v).unwrap();
+    b.save_item(&v, &id, it.clone()).await.unwrap();
+    a.pull(&v).await.unwrap();
     assert_eq!(
         a.cache().get_item(&v, &id).unwrap().unwrap().item.title,
         "Mail 2"
     );
 
-    a.delete_item(&v, &id).unwrap();
-    let r = b.pull(&v).unwrap();
+    a.delete_item(&v, &id).await.unwrap();
+    let r = b.pull(&v).await.unwrap();
     assert_eq!(r.deleted, vec![id]);
     assert!(b.cache().get_item(&v, &id).unwrap().is_none());
+    })
 }
 
 #[test]
 fn conflict_on_different_fields_merges_both() {
-    let (_s, mut a, mut b, v) = two_devices(MergePolicy::Surface);
+    block_on(async {
+    let (_s, mut a, mut b, v) = two_devices(MergePolicy::Surface).await;
     let id = Uuid::new_v4();
     let base = Item::new(ItemType::Login, "Mail", 100);
-    a.save_item(&v, &id, base.clone()).unwrap();
-    b.pull(&v).unwrap();
+    a.save_item(&v, &id, base.clone()).await.unwrap();
+    b.pull(&v).await.unwrap();
 
     let mut ea = base.clone();
     ea.title = "Mail (work)".into();
     ea.updated = 200;
-    a.save_item(&v, &id, ea).unwrap();
+    a.save_item(&v, &id, ea).await.unwrap();
 
     let mut eb = base.clone();
     eb.notes = "2fa on phone".into();
     eb.fields.push(field("x", "PIN", "1234"));
     eb.updated = 150;
-    let saved = b.save_item(&v, &id, eb).unwrap();
+    let saved = b.save_item(&v, &id, eb).await.unwrap();
     assert!(saved.merged);
     assert_eq!(saved.item.title, "Mail (work)");
     assert_eq!(saved.item.notes, "2fa on phone");
     assert_eq!(saved.item.fields.len(), 1);
     assert_eq!(saved.item.updated, 200);
 
-    a.pull(&v).unwrap();
+    a.pull(&v).await.unwrap();
     assert_eq!(
         a.cache().get_item(&v, &id).unwrap().unwrap().item,
         saved.item
     );
+    })
 }
 
 #[test]
 fn same_field_last_writer_wins_by_updated() {
-    let (_s, mut a, mut b, v) = two_devices(MergePolicy::LastWriterWins);
+    block_on(async {
+    let (_s, mut a, mut b, v) = two_devices(MergePolicy::LastWriterWins).await;
     let id = Uuid::new_v4();
     let base = Item::new(ItemType::Login, "T", 100);
-    a.save_item(&v, &id, base.clone()).unwrap();
-    b.pull(&v).unwrap();
+    a.save_item(&v, &id, base.clone()).await.unwrap();
+    b.pull(&v).await.unwrap();
     let mut ea = base.clone();
     ea.title = "from a".into();
     ea.updated = 300;
-    a.save_item(&v, &id, ea).unwrap();
+    a.save_item(&v, &id, ea).await.unwrap();
     // b edited earlier in wall-clock terms but pushes later: a's later edit wins.
     let mut eb = base.clone();
     eb.title = "from b".into();
     eb.updated = 200;
-    let saved = b.save_item(&v, &id, eb).unwrap();
+    let saved = b.save_item(&v, &id, eb).await.unwrap();
     assert_eq!(saved.item.title, "from a");
+    })
 }
 
 #[test]
 fn same_field_surfaces_conflict_and_changes_nothing_remote() {
-    let (server, mut a, mut b, v) = two_devices(MergePolicy::Surface);
+    block_on(async {
+    let (server, mut a, mut b, v) = two_devices(MergePolicy::Surface).await;
     let id = Uuid::new_v4();
     let base = Item::new(ItemType::Login, "T", 100);
-    a.save_item(&v, &id, base.clone()).unwrap();
-    b.pull(&v).unwrap();
+    a.save_item(&v, &id, base.clone()).await.unwrap();
+    b.pull(&v).await.unwrap();
     let mut ea = base.clone();
     ea.title = "from a".into();
     ea.updated = 200;
-    a.save_item(&v, &id, ea).unwrap();
+    a.save_item(&v, &id, ea).await.unwrap();
     let rev_before = server.0.borrow().vaults[&v].revision;
     let mut eb = base.clone();
     eb.title = "from b".into();
     eb.updated = 300;
-    match b.save_item(&v, &id, eb) {
+    match b.save_item(&v, &id, eb).await {
         Err(PassError::Conflict { item_id, fields }) => {
             assert_eq!(item_id, id);
             assert_eq!(fields, vec!["title".to_string()]);
@@ -269,34 +287,38 @@ fn same_field_surfaces_conflict_and_changes_nothing_remote() {
         b.cache().get_item(&v, &id).unwrap().unwrap().item.title,
         "from a"
     );
+    })
 }
 
 #[test]
 fn edit_after_remote_delete_recreates_or_surfaces() {
+    block_on(async {
     for (policy, recreated) in [
         (MergePolicy::LastWriterWins, true),
         (MergePolicy::Surface, false),
     ] {
-        let (_s, mut a, mut b, v) = two_devices(policy);
+        let (_s, mut a, mut b, v) = two_devices(policy).await;
         let id = Uuid::new_v4();
         let base = Item::new(ItemType::Note, "N", 100);
-        a.save_item(&v, &id, base.clone()).unwrap();
-        b.pull(&v).unwrap();
-        a.delete_item(&v, &id).unwrap();
+        a.save_item(&v, &id, base.clone()).await.unwrap();
+        b.pull(&v).await.unwrap();
+        a.delete_item(&v, &id).await.unwrap();
         let mut e = base.clone();
         e.notes = "keep me".into();
-        let res = b.save_item(&v, &id, e);
+        let res = b.save_item(&v, &id, e).await;
         assert_eq!(res.is_ok(), recreated);
     }
+    })
 }
 
 #[test]
 fn server_sees_only_ciphertext() {
-    let (server, mut a, _b, v) = two_devices(MergePolicy::LastWriterWins);
+    block_on(async {
+    let (server, mut a, _b, v) = two_devices(MergePolicy::LastWriterWins).await;
     let id = Uuid::new_v4();
     let mut it = Item::new(ItemType::Login, "Super secret title", 1);
     it.notes = "hunter2".into();
-    a.save_item(&v, &id, it).unwrap();
+    a.save_item(&v, &id, it).await.unwrap();
     let s = server.0.borrow();
     let ct = s.vaults[&v].items[&id].1.clone().unwrap();
     let raw = unb64(&ct).unwrap();
@@ -304,30 +326,34 @@ fn server_sees_only_ciphertext() {
     assert!(!String::from_utf8_lossy(&raw).contains("hunter2"));
     assert!(!ct.contains("hunter2"));
     assert!(!s.vaults[&v].meta.contains("P\""));
+    })
 }
 
 #[test]
 fn failed_pull_does_not_advance_revision() {
-    let (server, mut a, mut b, v) = two_devices(MergePolicy::LastWriterWins);
-    a.save_item(&v, &Uuid::new_v4(), Item::new(ItemType::Note, "x", 1))
+    block_on(async {
+    let (server, mut a, mut b, v) = two_devices(MergePolicy::LastWriterWins).await;
+    a.save_item(&v, &Uuid::new_v4(), Item::new(ItemType::Note, "x", 1)).await
         .unwrap();
     server.0.borrow_mut().fail_next = Some(TransportError::Network("down".into()));
     assert!(matches!(
-        b.pull(&v),
+        b.pull(&v).await,
         Err(PassError::Transport(TransportError::Network(_)))
     ));
     assert_eq!(b.cache().vault_revision(&v).unwrap(), 0);
     // A corrupt item (wrong key on this device) fails the whole pull and leaves the cache alone.
     let mut c = SyncClient::new(server.clone(), MemoryCache::new(), MergePolicy::Surface);
     c.add_vault_key(v, VaultKey::from_bytes([1u8; 32]));
-    assert!(matches!(c.pull(&v), Err(PassError::Decrypt)));
+    assert!(matches!(c.pull(&v).await, Err(PassError::Decrypt)));
     assert_eq!(c.cache().vault_revision(&v).unwrap(), 0);
     assert!(c.cache().list_items(&v).unwrap().is_empty());
-    assert_eq!(b.pull(&v).unwrap().updated.len(), 1);
+    assert_eq!(b.pull(&v).await.unwrap().updated.len(), 1);
+    })
 }
 
 #[test]
 fn personal_vault_key_roundtrip_through_the_server() {
+    block_on(async {
     use beebeeb_core::kdf::MasterKey;
     use beebeeb_core::product_keys::{Product, derive_product_key};
     let root = derive_product_key(&MasterKey::from_bytes([3u8; 32]), Product::Pass).unwrap();
@@ -344,14 +370,14 @@ fn personal_vault_key_roundtrip_through_the_server() {
             name: "Personal".into(),
             icon: "key".into(),
         },
-    )
+    ).await
     .unwrap();
     let id = Uuid::new_v4();
-    a.save_item(&vid, &id, Item::new(ItemType::Note, "n", 1))
+    a.save_item(&vid, &id, Item::new(ItemType::Note, "n", 1)).await
         .unwrap();
 
     // A new device: list vaults, unwrap with pass_root, read meta and items.
-    let row = server.list_vaults().unwrap().vaults.remove(0);
+    let row = server.list_vaults().await.unwrap().vaults.remove(0);
     let k =
         beebeeb_pass::envelope::unwrap_vault_key(&root, &row.id, &unb64(&row.wrapped_key).unwrap())
             .unwrap();
@@ -363,11 +389,13 @@ fn personal_vault_key_roundtrip_through_the_server() {
             .name,
         "Personal"
     );
-    assert_eq!(d.pull(&row.id).unwrap().updated, vec![id]);
+    assert_eq!(d.pull(&row.id).await.unwrap().updated, vec![id]);
+    })
 }
 
 #[test]
 fn wire_shapes() {
+    block_on(async {
     let row: ItemsResponse = serde_json::from_str(
         r#"{"items":[{"id":"00000000-0000-0000-0000-000000000001","revision":3,"deleted":true}],"revision":3}"#,
     )
@@ -387,25 +415,28 @@ fn wire_shapes() {
         put,
         serde_json::json!({"ciphertext":"AA==","base_revision":0})
     );
+    })
 }
 
 #[test]
 fn recreate_over_tombstone_uses_tombstone_revision() {
-    let (_s, mut a, mut b, v) = two_devices(MergePolicy::LastWriterWins);
+    block_on(async {
+    let (_s, mut a, mut b, v) = two_devices(MergePolicy::LastWriterWins).await;
     let id = Uuid::new_v4();
-    a.save_item(&v, &id, Item::new(ItemType::Note, "n", 1))
+    a.save_item(&v, &id, Item::new(ItemType::Note, "n", 1)).await
         .unwrap();
-    let tomb = a.delete_item(&v, &id).unwrap();
+    let tomb = a.delete_item(&v, &id).await.unwrap();
     // Same client: the delete's revision is the base for a fresh save.
     let again = a
-        .save_item(&v, &id, Item::new(ItemType::Note, "n2", 2))
+        .save_item(&v, &id, Item::new(ItemType::Note, "n2", 2)).await
         .unwrap();
     assert!(again.revision > tomb);
     // Another client that only learns of the tombstone via pull recreates too.
-    b.pull(&v).unwrap();
-    b.delete_item(&v, &id).unwrap();
+    b.pull(&v).await.unwrap();
+    b.delete_item(&v, &id).await.unwrap();
     let r = b
-        .save_item(&v, &id, Item::new(ItemType::Note, "n3", 3))
+        .save_item(&v, &id, Item::new(ItemType::Note, "n3", 3)).await
         .unwrap();
     assert!(r.revision > again.revision);
+    })
 }
