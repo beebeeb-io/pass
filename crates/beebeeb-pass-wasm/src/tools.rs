@@ -2,7 +2,7 @@
 
 use beebeeb_pass::generator::GeneratorOptions;
 use beebeeb_pass::totp::Totp;
-use beebeeb_pass_import::{Import, ImportError};
+use beebeeb_pass_import::{Format, Import};
 use wasm_bindgen::prelude::*;
 
 use crate::session::{err, to_js};
@@ -58,16 +58,32 @@ pub fn password_entropy(
     options(length, lower, upper, digits, symbols).entropy_bits().map_err(err)
 }
 
-/// Parse an export. `format`: `1pux` | `1password-csv` | `bitwarden-json` | `chrome-csv`.
+/// Parse an export through the registry. `format` is a `Format::id()` (see `importFormats`).
 pub(crate) fn parse_import(format: &str, data: &[u8], now_ms: i64) -> Result<Import, JsError> {
-    let r: Result<Import, ImportError> = match format {
-        "1pux" => beebeeb_pass_import::import_1pux(data, now_ms),
-        "1password-csv" => beebeeb_pass_import::import_1password_csv(data, now_ms),
-        "bitwarden-json" => beebeeb_pass_import::import_bitwarden_json(data, now_ms),
-        "chrome-csv" => beebeeb_pass_import::import_chrome_csv(data, now_ms),
-        other => return Err(err(format!("unknown import format: {other}"))),
-    };
-    r.map_err(err)
+    let f = Format::from_id(format).ok_or_else(|| err(format!("unknown import format: {format}")))?;
+    beebeeb_pass_import::import(f, data, now_ms, None).map_err(err)
+}
+
+/// `[{id, label, extensions, needsPassword}]` for the import source picker.
+#[wasm_bindgen(js_name = importFormats)]
+pub fn import_formats() -> Result<JsValue, JsError> {
+    to_js(
+        &Format::ALL
+            .iter()
+            .map(|f| {
+                serde_json::json!({
+                    "id": f.id(), "label": f.label(), "extensions": f.extensions(),
+                    "needsPassword": f.needs_password(),
+                })
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Format id guessed from the file name and its first bytes, or `undefined`.
+#[wasm_bindgen(js_name = guessImportFormat)]
+pub fn guess_import_format(file_name: &str, first_bytes: &[u8]) -> Option<String> {
+    beebeeb_pass_import::guess(file_name, first_bytes).map(|f| f.id().to_string())
 }
 
 pub(crate) fn preview_json(import: &Import) -> serde_json::Value {

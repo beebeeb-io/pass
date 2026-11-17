@@ -5,9 +5,24 @@
 //! dropped silently. The caller passes `now_ms` (unix ms) for the created/updated stamps: there is no
 //! clock here, so the crate builds on wasm32.
 
+mod beebeeb;
 mod bitwarden;
+mod bitwarden_csv;
 mod chrome;
+mod dashlane_csv;
+mod dashlane_json;
+mod firefox;
+mod kdbx;
+mod keeper_csv;
+mod keeper_json;
+mod keepass_csv;
+mod keepass_xml;
+mod lastpass;
+mod nordpass;
 mod onepassword;
+mod proton_csv;
+mod proton_json;
+mod safari;
 mod time;
 
 use std::collections::BTreeMap;
@@ -107,4 +122,223 @@ pub(crate) fn add_url(item: &mut Item, url: &str) {
     if !url.is_empty() && !item.urls.iter().any(|u| u == url) {
         item.urls.push(url.to_string());
     }
+}
+
+/// Every import source. `id()` is the stable string the web layer uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Format {
+    OnePux,
+    OnePasswordCsv,
+    BitwardenJson,
+    BitwardenCsv,
+    /// Chrome, Edge, Brave, Opera and Vivaldi share one csv layout.
+    ChromeCsv,
+    FirefoxCsv,
+    SafariCsv,
+    LastpassCsv,
+    DashlaneCsv,
+    DashlaneJson,
+    KeeperCsv,
+    KeeperJson,
+    NordpassCsv,
+    KeepassXml,
+    KeepassCsv,
+    Kdbx,
+    ProtonJson,
+    ProtonCsv,
+    Beebeeb,
+}
+
+impl Format {
+    pub const ALL: [Format; 19] = [
+        Format::OnePux,
+        Format::OnePasswordCsv,
+        Format::BitwardenJson,
+        Format::BitwardenCsv,
+        Format::ChromeCsv,
+        Format::FirefoxCsv,
+        Format::SafariCsv,
+        Format::LastpassCsv,
+        Format::DashlaneCsv,
+        Format::DashlaneJson,
+        Format::KeeperCsv,
+        Format::KeeperJson,
+        Format::NordpassCsv,
+        Format::KeepassXml,
+        Format::KeepassCsv,
+        Format::Kdbx,
+        Format::ProtonJson,
+        Format::ProtonCsv,
+        Format::Beebeeb,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Format::OnePux => "1pux",
+            Format::OnePasswordCsv => "1password-csv",
+            Format::BitwardenJson => "bitwarden-json",
+            Format::BitwardenCsv => "bitwarden-csv",
+            Format::ChromeCsv => "chrome-csv",
+            Format::FirefoxCsv => "firefox-csv",
+            Format::SafariCsv => "safari-csv",
+            Format::LastpassCsv => "lastpass-csv",
+            Format::DashlaneCsv => "dashlane-csv",
+            Format::DashlaneJson => "dashlane-json",
+            Format::KeeperCsv => "keeper-csv",
+            Format::KeeperJson => "keeper-json",
+            Format::NordpassCsv => "nordpass-csv",
+            Format::KeepassXml => "keepass-xml",
+            Format::KeepassCsv => "keepass-csv",
+            Format::Kdbx => "kdbx",
+            Format::ProtonJson => "proton-json",
+            Format::ProtonCsv => "proton-csv",
+            Format::Beebeeb => "beebeeb",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Format::OnePux => "1Password (.1pux)",
+            Format::OnePasswordCsv => "1Password (csv)",
+            Format::BitwardenJson => "Bitwarden (json)",
+            Format::BitwardenCsv => "Bitwarden (csv)",
+            Format::ChromeCsv => "Chrome, Edge, Brave, Opera, Vivaldi (csv)",
+            Format::FirefoxCsv => "Firefox (csv)",
+            Format::SafariCsv => "Safari (csv)",
+            Format::LastpassCsv => "LastPass (csv)",
+            Format::DashlaneCsv => "Dashlane (csv)",
+            Format::DashlaneJson => "Dashlane (json)",
+            Format::KeeperCsv => "Keeper (csv)",
+            Format::KeeperJson => "Keeper (json)",
+            Format::NordpassCsv => "NordPass (csv)",
+            Format::KeepassXml => "KeePass (xml)",
+            Format::KeepassCsv => "KeePass (csv)",
+            Format::Kdbx => "KeePass database (.kdbx)",
+            Format::ProtonJson => "Proton Pass (json)",
+            Format::ProtonCsv => "Proton Pass (csv)",
+            Format::Beebeeb => "Beebeeb Pass (encrypted export)",
+        }
+    }
+
+    /// Lower-case file extensions without the dot.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Format::OnePux => &["1pux"],
+            Format::BitwardenJson | Format::DashlaneJson | Format::KeeperJson | Format::ProtonJson => &["json"],
+            Format::KeepassXml => &["xml"],
+            Format::Kdbx => &["kdbx"],
+            Format::Beebeeb => &["bbpass", "zip"],
+            _ => &["csv"],
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Format> {
+        Format::ALL.into_iter().find(|f| f.id() == id)
+    }
+
+    /// Only `Kdbx` and `Beebeeb` (encrypted containers) use the password.
+    pub fn needs_password(self) -> bool {
+        matches!(self, Format::Kdbx | Format::Beebeeb)
+    }
+}
+
+/// Parse `bytes` as `format`. `password` is only read by formats that need one.
+pub fn import(format: Format, bytes: &[u8], now_ms: i64, password: Option<&str>) -> Result<Import, ImportError> {
+    match format {
+        Format::OnePux => import_1pux(bytes, now_ms),
+        Format::OnePasswordCsv => import_1password_csv(bytes, now_ms),
+        Format::BitwardenJson => import_bitwarden_json(bytes, now_ms),
+        Format::BitwardenCsv => bitwarden_csv::import(bytes, now_ms, password),
+        Format::ChromeCsv => import_chrome_csv(bytes, now_ms),
+        Format::FirefoxCsv => firefox::import(bytes, now_ms, password),
+        Format::SafariCsv => safari::import(bytes, now_ms, password),
+        Format::LastpassCsv => lastpass::import(bytes, now_ms, password),
+        Format::DashlaneCsv => dashlane_csv::import(bytes, now_ms, password),
+        Format::DashlaneJson => dashlane_json::import(bytes, now_ms, password),
+        Format::KeeperCsv => keeper_csv::import(bytes, now_ms, password),
+        Format::KeeperJson => keeper_json::import(bytes, now_ms, password),
+        Format::NordpassCsv => nordpass::import(bytes, now_ms, password),
+        Format::KeepassXml => keepass_xml::import(bytes, now_ms, password),
+        Format::KeepassCsv => keepass_csv::import(bytes, now_ms, password),
+        Format::Kdbx => kdbx::import(bytes, now_ms, password),
+        Format::ProtonJson => proton_json::import(bytes, now_ms, password),
+        Format::ProtonCsv => proton_csv::import(bytes, now_ms, password),
+        Format::Beebeeb => beebeeb::import(bytes, now_ms, password),
+    }
+}
+
+/// Best guess of the format from the file name and its first bytes (a few KiB is enough). `None` when
+/// nothing matches; the caller then asks the user to pick a source.
+pub fn guess(file_name: &str, first_bytes: &[u8]) -> Option<Format> {
+    let name = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name).to_lowercase();
+    let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    let has = |s: &str| name.contains(s);
+    match ext {
+        "1pux" => return Some(Format::OnePux),
+        "kdbx" => return Some(Format::Kdbx),
+        "bbpass" => return Some(Format::Beebeeb),
+        _ => {}
+    }
+    // zip container: 1pux (has export.data) or our own encrypted export
+    if first_bytes.starts_with(b"PK") {
+        return Some(if has("beebeeb") || has("bbpass") { Format::Beebeeb } else { Format::OnePux });
+    }
+    let text = String::from_utf8_lossy(&first_bytes[..first_bytes.len().min(8192)]);
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    let low = text.to_lowercase();
+    if text.starts_with('<') || ext == "xml" {
+        return (low.contains("<keepassfile") || has("keepass") || text.starts_with('<')).then_some(Format::KeepassXml);
+    }
+    if text.starts_with('{') || text.starts_with('[') || ext == "json" {
+        let compact: String = low.chars().filter(|c| !c.is_whitespace()).collect();
+        let f = if compact.starts_with("{\"accounts\"") {
+            Format::OnePux // export.data inside a 1pux
+        } else if compact.contains("\"encrypted\":")
+            && (compact.contains("\"folders\"") || compact.contains("\"items\"") || compact.contains("enckeyvalidation")) {
+            Format::BitwardenJson
+        } else if compact.contains("\"records\"") || has("keeper") {
+            Format::KeeperJson
+        } else if compact.contains("\"vaults\"") && (has("proton") || compact.contains("\"userid\"")) || has("proton") {
+            Format::ProtonJson
+        } else if has("dashlane") || compact.contains("\"authentifiants\"") {
+            Format::DashlaneJson
+        } else if has("bitwarden") {
+            Format::BitwardenJson
+        } else {
+            return None;
+        };
+        return Some(f);
+    }
+    let header = low.lines().next().unwrap_or("");
+    if header.is_empty() && ext != "csv" {
+        return None;
+    }
+    let cols: Vec<&str> = header.split(',').map(|c| c.trim().trim_matches('"')).collect();
+    let col = |c: &str| cols.contains(&c);
+    let f = if col("login_uri") && col("folder") {
+        Format::BitwardenCsv
+    } else if col("httprealm") {
+        Format::FirefoxCsv
+    } else if col("grouping") && col("extra") {
+        Format::LastpassCsv
+    } else if col("otpauth") && col("title") && col("url") {
+        Format::SafariCsv
+    } else if col("otpauth") && col("title") && col("website") {
+        Format::OnePasswordCsv
+    } else if col("otpsecret") || (col("title") && col("note") && col("category") && col("username")) {
+        Format::DashlaneCsv
+    } else if col("cardholdername") || col("cardnumber") {
+        Format::NordpassCsv
+    } else if col("account") && col("login name") && col("web site") {
+        Format::KeepassCsv
+    } else if col("email") && col("vault") && col("username") && col("password") {
+        Format::ProtonCsv
+    } else if col("name") && col("url") && col("username") && col("password") {
+        Format::ChromeCsv
+    } else if has("keeper") {
+        Format::KeeperCsv // keeper csv has no header row
+    } else {
+        return None;
+    };
+    Some(f)
 }
