@@ -142,6 +142,14 @@ impl PassSession {
         self.auth.sign_out();
     }
 
+    /// Locks, revokes the session on the server and forgets it locally. Resolves even when the server
+    /// call fails: the session is signed out either way.
+    #[wasm_bindgen(js_name = signOutRemote)]
+    pub async fn sign_out_remote(&mut self) {
+        self.lock();
+        self.auth.sign_out_remote().await;
+    }
+
     #[wasm_bindgen(js_name = isSignedIn)]
     pub fn is_signed_in(&self) -> bool {
         self.auth.is_signed_in()

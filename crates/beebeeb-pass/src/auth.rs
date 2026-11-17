@@ -133,6 +133,17 @@ impl<D: HttpDriver> AuthSession<D> {
         self.driver.set_session_token(None);
     }
 
+    /// Revokes the session on the server (`POST /v1/auth/logout`, authenticated by the driver's session
+    /// token), then signs out locally. The local sign-out happens whatever the call returns: a transport
+    /// error or a non-2xx answer is swallowed, because the user must always end up signed out here.
+    pub async fn sign_out_remote(&mut self) {
+        if self.signed_in {
+            // Best effort; the result is deliberately ignored. The token is never logged.
+            let _ = self.driver.request("POST", "/v1/auth/logout", None).await;
+        }
+        self.sign_out();
+    }
+
     pub fn is_signed_in(&self) -> bool {
         self.signed_in
     }
