@@ -31,7 +31,7 @@ function setValue(el: HTMLInputElement, v: string) {
 // ---- shadow UI (board style: paper / ink / amber, Inter, one amber primary) ----
 const CSS = `
 :host{all:initial}
-*{box-sizing:border-box;font:13px/1.4 Inter,ui-sans-serif,system-ui,sans-serif}
+*{box-sizing:border-box;font:13px/1.4 'BB Inter',Inter,ui-sans-serif,system-ui,sans-serif}
 .card{position:fixed;z-index:2147483647;background:oklch(.985 .004 85);color:oklch(.18 .01 70);border:1px solid oklch(.90 .008 82);
  border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.14);min-width:240px;max-width:340px;overflow:hidden}
 @media(prefers-color-scheme:dark){.card{background:oklch(.20 .012 72);color:oklch(.92 .006 85);border-color:oklch(.30 .012 72)}}
@@ -44,14 +44,30 @@ button:hover,button:focus-visible{background:oklch(.94 .008 82)}
 .tx{display:flex;flex-direction:column;min-width:0}
 .tile{flex:none;width:28px;height:28px;border-radius:8px;background:oklch(.94 .008 82);color:oklch(.38 .01 72);display:grid;place-items:center;font-weight:600;font-size:12px}
 @media(prefers-color-scheme:dark){.tile{background:oklch(.28 .014 74);color:oklch(.78 .008 82)}}
-.s{opacity:.6;font-size:12px}.muted{padding:10px 12px;opacity:.65}
+.s{opacity:.6;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.t{font-weight:500}
+.ret{margin-left:auto;flex:none;width:22px;height:22px;border-radius:7px;border:1px solid oklch(.90 .008 82);display:none;place-items:center;opacity:.7}
+button:hover .ret,button:focus-visible .ret{display:grid}
+.hint{display:flex;gap:14px;padding:8px 12px;font-size:12px;opacity:.65}.hint kbd{font:11px 'BB Mono',ui-monospace,monospace;border:1px solid oklch(.90 .008 82);border-radius:6px;padding:1px 6px;margin-right:4px}
+.lbl{padding:8px 12px 2px;font-size:12px;opacity:.6}.muted{padding:10px 12px;opacity:.65}
 .row{display:flex;gap:8px;padding:8px 12px 12px;justify-content:flex-end}
 .row button{width:auto;justify-content:center;border:1px solid oklch(.90 .008 82);border-radius:12px;padding:7px 14px}
 .row button.primary{background:oklch(.82 .17 84);border-color:oklch(.82 .17 84);color:oklch(.18 .01 70);font-weight:600}
 .body{padding:10px 12px}
 .foot{border-top:1px solid oklch(.90 .008 82);font-size:12px;opacity:.7}
-@media(prefers-color-scheme:dark){.foot,.hd{border-color:oklch(.30 .012 72)}.row button{border-color:oklch(.30 .012 72)}}
+@media(prefers-color-scheme:dark){.foot,.hd,.ret,.hint kbd{border-color:oklch(.30 .012 72)}.row button{border-color:oklch(.30 .012 72)}}
 `
+// @font-face does not apply inside a shadow root, so the bundled fonts are declared once on the page itself.
+// They are extension files (web_accessible_resources); a page CSP that blocks them just falls back to system fonts.
+function pageFonts() {
+  if (document.getElementById('bb-pass-fonts')) return
+  const u = (f: string) => chrome.runtime.getURL(`fonts/${f}.woff2`)
+  const st = document.createElement('style')
+  st.id = 'bb-pass-fonts'
+  st.textContent = [[400, 'inter'], [500, 'inter'], [600, 'inter']].map(([w, n]) =>
+    `@font-face{font-family:'BB Inter';font-weight:${w};font-display:swap;src:url(${u(`${n}-latin-${w}-normal`)}) format('woff2')}`).join('') +
+    `@font-face{font-family:'BB Mono';font-weight:400;font-display:swap;src:url(${u('jetbrains-mono-latin-400-normal')}) format('woff2')}`
+  try { (document.head ?? document.documentElement).append(st) } catch { /* no fonts, system fallback */ }
+}
 let host: HTMLElement | undefined
 let root: ShadowRoot | undefined
 function ui(): ShadowRoot {
@@ -62,6 +78,7 @@ function ui(): ShadowRoot {
     st.textContent = CSS
     root.append(st)
     document.documentElement.append(host)
+    pageFonts()
   }
   return root
 }
@@ -91,6 +108,7 @@ function toast(msg: string) {
 
 // ---- inline menu ----
 let neverHere = false
+const RET = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v7a3 3 0 0 1-3 3H5m0 0 4-4m-4 4 4 4"/></svg>'
 
 async function openMenu(input: HTMLInputElement, role: Role) {
   closeMenu()
@@ -132,12 +150,15 @@ async function openMenu(input: HTMLInputElement, role: Role) {
     addFoot(); return
   }
   if (!r.items?.length) { body.append(el('div', 'muted', 'No saved logins for this site.')); addFoot(); return }
+  body.append(el('div', 'lbl', 'Logins for this site'))
   for (const it of r.items) {
     const b = el('button', '', '', () => void fillFrom(it))
-    const tx = el('span', 'tx'); tx.append(el('span', '', it.title)); if (it.sub) tx.append(el('span', 's', it.sub))
-    b.append(el('span', 'tile', (it.title.trim()[0] ?? '?').toUpperCase()), tx)
+    const tx = el('span', 'tx'); tx.append(el('span', 't', it.title)); if (it.sub) tx.append(el('span', 's', it.sub))
+    const ret = el('span', 'ret'); ret.innerHTML = RET
+    b.append(el('span', 'tile', (it.title.trim()[0] ?? '?').toUpperCase()), tx, ret)
     body.append(b)
   }
+  const hint = el('div', 'hint'); hint.innerHTML = '<span><kbd>↵</kbd>Fill</span><span><kbd>Esc</kbd>Close</span>'; card.append(hint)
   addFoot()
 }
 

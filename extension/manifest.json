@@ -36,5 +36,20 @@
       "run_at": "document_idle",
       "all_frames": false
     }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "fonts/inter-latin-400-normal.woff2",
+        "fonts/inter-latin-500-normal.woff2",
+        "fonts/inter-latin-600-normal.woff2",
+        "fonts/jetbrains-mono-latin-400-normal.woff2"
+      ],
+      "matches": [
+        "https://*/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ]
+    }
   ]
 }

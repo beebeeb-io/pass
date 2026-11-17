@@ -1,3 +1,9 @@
+@font-face { font-family: 'Inter'; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/inter-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Inter'; font-weight: 500; font-style: normal; font-display: swap; src: url(fonts/inter-latin-500-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Inter'; font-weight: 600; font-style: normal; font-display: swap; src: url(fonts/inter-latin-600-normal.woff2) format('woff2'); }
+@font-face { font-family: 'Inter'; font-weight: 700; font-style: normal; font-display: swap; src: url(fonts/inter-latin-700-normal.woff2) format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-weight: 400; font-style: normal; font-display: swap; src: url(fonts/jetbrains-mono-latin-400-normal.woff2) format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-weight: 500; font-style: normal; font-display: swap; src: url(fonts/jetbrains-mono-latin-500-normal.woff2) format('woff2'); }
 :root {
   --paper: oklch(0.985 0.004 85); --paper-2: oklch(0.968 0.006 85); --paper-3: oklch(0.94 0.008 82);
   --line: oklch(0.90 0.008 82); --ink: oklch(0.18 0.01 70); --ink-2: oklch(0.38 0.01 72);
@@ -24,7 +30,9 @@ p.sub { margin: 0; color: var(--ink-3); }
 label { font-size: 12px; color: var(--ink-3); display: flex; flex-direction: column; gap: 6px; }
 input, textarea { font: inherit; padding: 11px 12px; border: 1px solid transparent; border-radius: 12px;
   background: var(--paper-3); color: var(--ink); }
-input[type=search] { padding-left: 12px; }
+input[type=search] { padding-left: 38px; width: 100%; -webkit-appearance: none; }
+.search { position: relative; } .search .ic { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--ink-3); pointer-events: none; }
+.ic { flex: none; display: block; }
 input:focus, textarea:focus { outline: 2px solid var(--amber); outline-offset: 0; }
 button { font: inherit; cursor: pointer; border-radius: 12px; padding: 10px 14px; border: 1px solid var(--line);
   background: var(--card); color: var(--ink); }
@@ -33,7 +41,7 @@ button.primary { background: var(--amber); border-color: var(--amber); color: ok
 button.link { border: 0; background: none; color: var(--ink-3); padding: 4px; }
 .error { background: var(--red-bg); color: var(--red); border-radius: 12px; padding: 10px 12px; font-size: 13px; }
 .bar { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
-.chips { display: flex; gap: 6px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--paper-3); border: 0; color: var(--ink-2); }
 .chip.on { background: var(--ink); color: var(--paper); }
 .list { display: flex; flex-direction: column; gap: 4px; }
@@ -63,3 +71,21 @@ button.link { border: 0; background: none; color: var(--ink-3); padding: 4px; }
 .note { color: var(--ink-3); font-size: 12px; display: flex; gap: 6px; align-items: center; }
 .toast { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); background: var(--ink);
   color: var(--paper); padding: 6px 12px; border-radius: 999px; font-size: 12px; }
+
+.tile .ic { color: var(--ink-2); }
+.bar-r { display: flex; align-items: center; gap: 4px; }
+button.link.back, button.edit { display: inline-flex; align-items: center; gap: 4px; }
+button.edit { border: 0; background: var(--paper-3); color: var(--ink-2); border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 600; }
+button.edit:hover { color: var(--ink); }
+.field .actions button.ib { display: grid; place-items: center; padding: 6px; border-radius: 8px; }
+.field .actions button.ib:hover { background: var(--paper-2); }
+.v.big { font-size: 20px; letter-spacing: 0.04em; font-weight: 500; word-break: normal; }
+.codebox, .live { display: inline-flex; align-items: center; gap: 12px; }
+.row { justify-content: flex-start; } .row .txt { flex: 1; } .row > .live { margin-left: auto; }
+.row .s.code { font-family: var(--mono); font-size: 13px; letter-spacing: 0.04em; color: var(--ink-2); }
+.ring { position: relative; display: inline-grid; place-items: center; width: 28px; height: 28px; }
+.ring svg { position: absolute; inset: 0; } .ring b { font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ring .trk { fill: none; stroke: var(--line); stroke-width: 2.5; }
+.ring .arc { fill: none; stroke: var(--ink); stroke-width: 2.5; stroke-linecap: round; transition: stroke-dashoffset .9s linear; }
+.ring.low .arc { stroke: var(--red); } .ring.low b { color: var(--red); }
+.bad { color: var(--red); font-size: 12px; }

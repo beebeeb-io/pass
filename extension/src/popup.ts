@@ -1,4 +1,5 @@
-import { errMessage, filterItems, groupByLetter, subtitle } from './pass.ts'
+import { chipKinds, errMessage, filterItems, groupByKind, groupByLetter, GROUP_LABEL, subtitle, TYPE_LABEL } from './pass.ts'
+import { groupCode, totpState } from './totp.ts'
 import { remotePass } from './remote.ts'
 import type { Item, ItemRow, ItemType, Vault } from './pass.ts'
 
@@ -16,7 +17,49 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, 
   return e
 }
 const lockup = () => h('div', { class: 'lockup' }, h('span', { class: 'dot' }), 'Beebeeb', h('span', { class: 'product' }, 'Pass'))
-const tile = (title: string, big = false) => h('span', { class: 'tile' + (big ? ' lg' : '') }, (title.trim()[0] ?? '?').toUpperCase())
+const ICONS: Record<string, string> = {
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15"/>',
+  eye: '<path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  'eye-off': '<path d="M3 3l18 18"/><path d="M10.6 5.7A10 10 0 0 1 12 5.5c6.4 0 10 6.5 10 6.5a17 17 0 0 1-3.2 3.9M6.4 7.4A16.5 16.5 0 0 0 2 12s3.6 6.5 10 6.5a9.6 9.6 0 0 0 4-.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>',
+  card: '<rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h3"/>',
+  identity: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="9" cy="11" r="2"/><path d="M6 16c.6-1.4 1.8-2 3-2s2.4.6 3 2M14.5 10h4M14.5 13.5h3"/>',
+  note: '<path d="M6 3.5h8l4 4V20a.5.5 0 0 1-.5.5h-11A.5.5 0 0 1 6 20Z"/><path d="M14 3.5v4h4M9 12h6M9 15.5h6"/>',
+  edit: '<path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17Z"/><path d="m14.5 7.5 3 3"/>',
+  lock: '<rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>',
+  back: '<path d="m15 5-7 7 7 7"/>',
+}
+/** Static, trusted markup only (never user data). */
+function icon(name: keyof typeof ICONS | string, size = 16): SVGSVGElement {
+  const t = document.createElement('template')
+  t.innerHTML = `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`
+  return t.content.firstChild as SVGSVGElement
+}
+const iconBtn = (name: string, label: string, on: () => void) =>
+  h('button', { class: 'ib', type: 'button', title: label, 'aria-label': label, onclick: on }, icon(name))
+const tile = (item: { title: string; type?: string }, big = false) =>
+  h('span', { class: 'tile' + (big ? ' lg' : '') }, item.type && ICONS[item.type] && item.type !== 'login' ? icon(item.type, big ? 22 : 16) : (item.title.trim()[0] ?? '?').toUpperCase())
+
+/** Countdown ring: the arc shrinks as the code ages, the number is seconds left. */
+function ring(remaining: number, period: number) {
+  const r = 11, c = 2 * Math.PI * r
+  const t = document.createElement('template')
+  t.innerHTML = `<span class="ring${remaining <= 5 ? ' low' : ''}"><svg width="28" height="28" viewBox="0 0 28 28"><circle cx="14" cy="14" r="${r}" class="trk"/><circle cx="14" cy="14" r="${r}" class="arc" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - remaining / period)}" transform="rotate(-90 14 14)"/></svg><b>${remaining}</b></span>`
+  return t.content.firstChild as HTMLElement
+}
+/** One code + ring that re-renders itself every second while attached. */
+function totpLive(secret: string, mk: (code: string, ringEl: HTMLElement) => Node): HTMLElement {
+  const box = h('span', { class: 'live' })
+  const tick = async () => {
+    if (!box.isConnected && box.dataset.seen) return clearInterval(timer)
+    box.dataset.seen = '1'
+    try { const st = await totpState(secret); box.replaceChildren(mk(st.code, ring(st.remaining, st.period))) }
+    catch { box.replaceChildren(h('span', { class: 'bad' }, 'Invalid secret')); clearInterval(timer) }
+  }
+  const timer = setInterval(() => void tick(), 1000)
+  void tick()
+  return box
+}
 const show = (...n: Node[]) => app.replaceChildren(h('div', { class: 'screen' }, ...n))
 function toast(msg: string) {
   const t = h('div', { class: 'toast' }, msg)
@@ -115,55 +158,71 @@ async function vaultScreen() {
   }
   const vault = vaults[0]!
   let rows: ItemRow[] = []
-  let type: ItemType | 'all' = 'all'
+  let type: ItemType | 'all' | 'codes' = 'all'
   let q = ''
   try { rows = await pass.items(vault.id) } catch (e) {
     return show(lockup(), h('div', { class: 'error' }, (e as Error).message), h('button', { onclick: () => render() }, 'Try again'))
   }
   const list = h('div', { class: 'list' })
   const chips = h('div', { class: 'chips' })
+  const hasCodes = rows.some((r) => r.item.totp)
+  const kinds: (ItemType | 'all' | 'codes')[] = [...chipKinds(rows), ...(hasCodes ? ['codes' as const] : [])]
+  const chipLabel = (t: string) => (t === 'all' ? 'All' : t === 'codes' ? 'Codes' : GROUP_LABEL[t as ItemType])
+  const row = (r: ItemRow, code = false) => h('button', { class: 'row', onclick: () => itemScreen(r, back) },
+    tile(r.item), h('span', { class: 'txt' }, h('span', { class: 't' }, r.item.title),
+      code && r.item.totp ? totpLive(r.item.totp, (c) => h('span', { class: 's code' }, groupCode(c))) : h('span', { class: 's' }, subtitle(r.item))),
+    ...(code && r.item.totp ? [totpLive(r.item.totp, (_c, rg) => rg)] : []))
   const draw = () => {
-    chips.replaceChildren(...(['all', 'login', 'note'] as const).map((t) =>
-      h('button', { class: 'chip' + (type === t ? ' on' : ''), onclick: () => { type = t; draw() } },
-        t === 'all' ? 'All' : t === 'login' ? 'Logins' : 'Notes')))
-    const shown = filterItems(rows, type, q)
+    chips.replaceChildren(...kinds.map((t) =>
+      h('button', { class: 'chip' + (type === t ? ' on' : ''), onclick: () => { type = t; draw() } }, chipLabel(t))))
+    const shown = filterItems(rows, type === 'codes' ? 'all' : type, q).filter((r) => type !== 'codes' || r.item.totp)
     if (!shown.length) return list.replaceChildren(h('div', { class: 'empty' }, rows.length ? 'No result' : 'This vault is empty'))
-    list.replaceChildren(...groupByLetter(shown).flatMap(([l, rs]) => [
-      h('div', { class: 'letter' }, l),
-      h('div', { class: 'group' }, ...rs.map((r) => h('button', { class: 'row', onclick: () => itemScreen(r, back) },
-        tile(r.item.title), h('span', { class: 'txt' }, h('span', { class: 't' }, r.item.title), h('span', { class: 's' }, subtitle(r.item)))))),
-    ]))
+    if (type === 'codes') return list.replaceChildren(h('div', { class: 'letter' }, 'One-time codes'), h('div', { class: 'group' }, ...shown.map((r) => row(r, true))))
+    // All: logins by letter, then Cards / Identities / Notes as their own sections. A single kind: by letter.
+    const sections: [string, ItemRow[]][] = type === 'all'
+      ? groupByKind(shown).flatMap(([k, rs]) => (k === 'login' ? groupByLetter(rs) : [[GROUP_LABEL[k], rs] as [string, ItemRow[]]]))
+      : groupByLetter(shown)
+    list.replaceChildren(...sections.flatMap(([l, rs]) => [h('div', { class: 'letter' }, l), h('div', { class: 'group' }, ...rs.map((r) => row(r)))]))
   }
-  const search = h('input', { type: 'search', placeholder: 'Search' })
+  const search = h('input', { type: 'search', placeholder: 'Search Pass' })
   search.addEventListener('input', () => { q = search.value; draw() })
   const back = () => vaultScreenDraw()
-  const vaultScreenDraw = () => { show(top(), search, chips, list); draw() }
+  const vaultScreenDraw = () => { show(top(), h('div', { class: 'search' }, icon('search', 18), search), chips, list); draw() }
   const top = () => h('div', { class: 'bar' }, lockup(), lockBtn())
   vaultScreenDraw()
 }
 
 const lockBtn = () => h('button', { class: 'link', onclick: async () => { await pass.lock(); await render() } }, 'Lock')
 
+const WEB_APP = 'https://beebeeb.io/pass'
+
 function itemScreen(r: ItemRow, back: () => void) {
   const it: Item = r.item
   const revealed = new Set<string>()
+  const copy = async (value: string) => { await navigator.clipboard.writeText(value); await pass.touch(); toast('Copied') }
   const draw = () => {
-    const field = (id: string, name: string, value: string, hidden: boolean) =>
-      h('div', { class: 'field' }, h('div', { class: 'k' }, name), h('div', { class: 'box' },
-        h('div', { class: 'v' }, hidden && !revealed.has(id) ? '••••••••••••' : value),
+    const field = (id: string, name: string, value: string, hidden: boolean) => {
+      const shownHidden = hidden && !revealed.has(id)
+      return h('div', { class: 'field' }, h('div', { class: 'k' }, name), h('div', { class: 'box' },
+        h('div', { class: 'v' }, shownHidden ? '••••••••••••' : value),
         h('div', { class: 'actions' },
-          ...(hidden ? [h('button', { onclick: () => { revealed.has(id) ? revealed.delete(id) : revealed.add(id); draw() } },
-            revealed.has(id) ? 'Hide' : 'Reveal')] : []),
-          h('button', { onclick: async () => { await navigator.clipboard.writeText(value); await pass.touch(); toast('Copied') } }, 'Copy'))))
+          ...(hidden ? [iconBtn(shownHidden ? 'eye' : 'eye-off', shownHidden ? 'Reveal' : 'Hide', () => { revealed.has(id) ? revealed.delete(id) : revealed.add(id); draw() })] : []),
+          iconBtn('copy', 'Copy', () => void copy(value)))))
+    }
+    const code = (secret: string) => h('div', { class: 'field' }, h('div', { class: 'k' }, 'One-time code'),
+      h('div', { class: 'box' }, totpLive(secret, (c, rg) => h('span', { class: 'codebox' }, h('span', { class: 'v big' }, groupCode(c)), rg)),
+        h('div', { class: 'actions' }, iconBtn('copy', 'Copy code', () => void totpState(secret).then((st) => copy(st.code))))))
     show(
-      h('div', { class: 'bar' }, h('button', { class: 'link', onclick: back }, '‹ Back'), lockBtn()),
-      h('div', { class: 'head' }, tile(it.title, true),
-        h('div', {}, h('h1', {}, it.title), h('span', { class: 'tag' }, it.type === 'login' ? 'Login' : it.type === 'note' ? 'Note' : it.type))),
+      h('div', { class: 'bar' }, h('button', { class: 'link back', onclick: back }, icon('back', 14), 'Back'),
+        h('span', { class: 'bar-r' }, h('button', { class: 'edit', onclick: () => void chrome.tabs.create({ url: WEB_APP }) }, icon('edit', 14), 'Edit'), lockBtn())),
+      h('div', { class: 'head' }, tile(it, true),
+        h('div', {}, h('h1', {}, it.title), h('span', { class: 'tag' }, TYPE_LABEL[it.type] ?? it.type))),
       ...it.fields.map((f) => field(f.id, f.name, f.value, f.kind === 'hidden')),
+      ...(it.totp ? [code(it.totp)] : []),
       ...it.urls.map((u, i) => field(`url${i}`, 'Website', u, false)),
       ...(it.notes ? [field('notes', 'Notes', it.notes, false)] : []),
       h('p', { class: 'sub' }, `Changed ${new Date(it.updated).toLocaleString()}`),
-      h('p', { class: 'note' }, 'Encrypted on this device. Beebeeb can’t read this item.'),
+      h('p', { class: 'note' }, icon('lock', 13), 'Encrypted on this device. Beebeeb can’t read this item.'),
     )
   }
   draw()

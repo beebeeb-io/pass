@@ -365,9 +365,37 @@ export function groupByLetter(rows: ItemRow[]): [string, ItemRow[]][] {
   return [...m.entries()]
 }
 
+const byName = (item: Item, re: RegExp) => item.fields.find((f) => re.test(f.name) && f.value)?.value
 export function subtitle(item: Item): string {
+  if (item.type === 'card') {
+    const digits = (byName(item, /number|card/i) ?? '').replace(/\D/g, '')
+    const exp = byName(item, /exp/i)
+    const parts = [digits ? `•••• ${digits.slice(-4)}` : '', exp ? `exp ${exp}` : ''].filter(Boolean)
+    if (parts.length) return parts.join(' · ')
+  }
+  if (item.type === 'identity') {
+    const parts = [byName(item, /e-?mail/i), byName(item, /address|street|city/i)].filter(Boolean)
+    if (parts.length) return parts.join(', ')
+    return 'Name, email, address'
+  }
   const u = item.fields.find((f) => /user|email/i.test(f.name) && f.kind !== 'hidden')
   return u?.value || item.urls[0] || item.type
+}
+
+export const TYPE_LABEL: Record<ItemType, string> = { login: 'Login', note: 'Note', card: 'Card', identity: 'Identity' }
+export const GROUP_LABEL: Record<ItemType, string> = { login: 'Logins', note: 'Notes', card: 'Cards', identity: 'Identities' }
+
+/** Chip filters shown in the popup: only the kinds the vault actually holds, after "All". */
+export function chipKinds(rows: ItemRow[]): (ItemType | 'all')[] {
+  const present = (['login', 'card', 'identity', 'note'] as const).filter((t) => rows.some((r) => r.item.type === t))
+  return ['all', ...present]
+}
+
+/** "All" lists the kinds in sections (Logins by letter is the legacy view; cards and identities get their own). */
+export function groupByKind(rows: ItemRow[]): [ItemType, ItemRow[]][] {
+  return (['login', 'card', 'identity', 'note'] as const)
+    .map((t) => [t, rows.filter((r) => r.item.type === t)] as [ItemType, ItemRow[]])
+    .filter(([, rs]) => rs.length)
 }
 
 // ---- browser fill helpers ----
