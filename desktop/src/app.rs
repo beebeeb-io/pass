@@ -119,6 +119,8 @@ pub struct State {
     /// The shortcut was pressed while locked: open the quick panel once unlocked.
     pub quick_pending: bool,
     pub quick_query: TextEdit,
+    /// The vault search field (top bar): filters the list by title and visible fields.
+    pub search: TextEdit,
     /// Index into `AUTO_LOCK`.
     pub auto_lock: usize,
     /// Seconds on the frame clock at the last sign of the person, and now.
@@ -197,6 +199,7 @@ impl State {
             quick: false,
             quick_pending: false,
             quick_query: TextEdit::default(),
+            search: TextEdit::default(),
             auto_lock: 1,
             last_activity: 0.0,
             now: 0.0,
@@ -546,6 +549,12 @@ impl State {
             .iter()
             .enumerate()
             .filter(|(_, (_, item))| self.filter.is_none_or(|f| f == item.item_type))
+            .filter(|(_, (_, item))| {
+                let q = self.search.text.trim().to_lowercase();
+                q.is_empty()
+                    || item.title.to_lowercase().contains(&q)
+                    || item.fields.iter().any(|f| f.kind != FieldKind::Hidden && f.value.to_lowercase().contains(&q))
+            })
             .map(|(i, _)| i)
             .collect()
     }
