@@ -2,7 +2,8 @@
 // `submitted` (what the user just typed into the page).
 export type Msg =
   | { t: 'list' }
-  | { t: 'fill'; vaultId: string; id: string }
+  | { t: 'fill'; vaultId: string; id: string; any?: boolean }
+  | { t: 'all' }
   | { t: 'generate' }
   | { t: 'submitted'; username: string; password: string }
   | { t: 'pending' }
@@ -10,8 +11,8 @@ export type Msg =
   | { t: 'dismiss' }
   | { t: 'never'; on: boolean }
 
-export interface MenuItem { vaultId: string; id: string; title: string; sub: string }
-export interface Offer { kind: 'new' | 'update'; username: string; title?: string }
+export interface MenuItem { vaultId: string; id: string; title: string; sub: string; hosts?: string }
+export interface Offer { kind: 'new' | 'update' | 'addurl'; username: string; title?: string; host?: string }
 export interface Reply {
   ok: boolean
   error?: string
@@ -24,7 +25,7 @@ export interface Reply {
 }
 
 /** Popup → service worker. The worker owns the session; the popup only ever holds what it displays. */
-export const POPUP_OPS = ['state', 'email', 'signIn', 'verifySecondFactor', 'needsPhrase', 'unlockWithPhrase', 'unlock', 'touch', 'lock', 'signOut', 'vaults', 'items', 'totp'] as const
+export const POPUP_OPS = ['state', 'email', 'signIn', 'verifySecondFactor', 'needsPhrase', 'unlockWithPhrase', 'unlock', 'touch', 'lock', 'signOut', 'vaults', 'items', 'totp', 'saveItem', 'createItem', 'deleteItem'] as const
 export type PopupOp = (typeof POPUP_OPS)[number]
 export interface PopupMsg { t: 'popup'; op: PopupOp; args: unknown[] }
 export type PopupReply = { ok: true; value: unknown } | { ok: false; error: string }

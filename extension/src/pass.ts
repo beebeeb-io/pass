@@ -10,6 +10,7 @@ export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
 export const DEFAULT_AUTOLOCK_MIN = 15
 
 import { fillableUrl, hostOf, urlMatches } from './detect.ts'
+import { mapConflict, prepareItem, withUrl } from './edit.ts'
 
 export type ItemType = 'login' | 'note' | 'card' | 'identity'
 export interface Field { id: string; name: string; kind: string; value: string }
@@ -130,6 +131,11 @@ export interface PassApi {
   items(vaultId: string): Promise<ItemRow[]>
   /** Current code for a secret or otpauth:// URI (core, wasm). */
   totp(secret: string): Promise<TotpState>
+  /** Update an item at the revision the popup read; resolves to the new revision. A stale revision rejects with CONFLICT_MSG. */
+  saveItem(vaultId: string, itemId: string, item: Item, baseRevision: number): Promise<number>
+  /** Create an item (new id) and push it. */
+  createItem(vaultId: string, item: Item): Promise<string>
+  deleteItem(vaultId: string, itemId: string, baseRevision: number): Promise<void>
 }
 export interface TotpState { code: string; remaining: number; period: number; digits: number }
 
@@ -275,6 +281,27 @@ export class Pass implements PassApi {
       .map((i) => ({ id: i.id, revision: i.revision, item: i.item as Item }))
   }
 
+  /** Edit in the popup: clean the draft, check the one-time secret, push. */
+  async saveItem(vaultId: string, itemId: string, draft: Item, baseRevision: number): Promise<number> {
+    const item = prepareItem(draft)
+    await this.checkTotp(item)
+    try { return await this.s().saveItem(vaultId, itemId, item, baseRevision) } catch (e) { throw mapConflict(e) }
+  }
+  async createItem(vaultId: string, draft: Item): Promise<string> {
+    const item = prepareItem(draft)
+    await this.checkTotp(item)
+    const id = crypto.randomUUID()
+    await this.s().saveItem(vaultId, id, item, 0)
+    return id
+  }
+  async deleteItem(vaultId: string, itemId: string, baseRevision: number): Promise<void> {
+    try { await this.s().deleteItem(vaultId, itemId, baseRevision) } catch (e) { throw mapConflict(e) }
+  }
+  private async checkTotp(item: Item) {
+    if (!item.totp || !this.env.totpState) return
+    try { await this.env.totpState(item.totp, Math.floor(Date.now() / 1000)) } catch { throw new Error('That one-time code secret is not valid.') }
+  }
+
   // ---- browser fill / save (used by the background worker for the content script) ----
 
   /** Logins whose saved website matches the page, across all vaults. Locked → throws Locked. */
@@ -287,6 +314,24 @@ export class Pass implements PassApi {
       }
     }
     return out.sort((a, b) => a.row.item.title.localeCompare(b.row.item.title))
+  }
+
+  /** Every login in every vault (the inline menu's "Search all items"). */
+  async allLogins(): Promise<LoginMatch[]> {
+    const out: LoginMatch[] = []
+    for (const v of await this.vaults()) for (const row of await this.items(v.id)) if (row.item.type === 'login') out.push({ vaultId: v.id, row })
+    return out.sort((a, b) => a.row.item.title.localeCompare(b.row.item.title))
+  }
+  async findLogin(vaultId: string, itemId: string): Promise<LoginMatch | undefined> {
+    return (await this.items(vaultId)).filter((r) => r.id === itemId && r.item.type === 'login').map((row) => ({ vaultId, row }))[0]
+  }
+  /** After filling a login from another site: remember this site on the item and push. */
+  async addSiteTo(pageUrl: string, vaultId: string, itemId: string): Promise<void> {
+    const m = await this.findLogin(vaultId, itemId)
+    if (!m) throw new Error('that login no longer exists')
+    const next = withUrl(m.row.item, new URL(pageUrl).origin)
+    if (next === m.row.item) return
+    try { await this.s().saveItem(vaultId, itemId, next, m.row.revision) } catch (e) { throw mapConflict(e) }
   }
 
   /** The secret to fill. Re-checks the site match, so a compromised page cannot ask for another site's login. */

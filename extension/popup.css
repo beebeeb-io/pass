@@ -96,3 +96,20 @@ button.edit:hover { color: var(--ink); }
 .lockscreen h1 { margin: 4px 0 0; font-size: 22px; }
 .locktile { width: 72px; height: 72px; border-radius: 22px; background: var(--amber-bg); color: var(--amber-deep);
   display: grid; place-items: center; margin-top: 24px; }
+
+/* Editor */
+.ed { display: flex; flex-direction: column; gap: 12px; }
+.ed .k { font-size: 12px; color: var(--ink-3); }
+.ed-sec { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.ed-field { display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 8px; background: var(--card); border-radius: 14px; }
+.ed-line { display: flex; align-items: center; gap: 6px; width: 100%; }
+.ed-line input[type=text], .ed-line input[type=password] { flex: 1; min-width: 0; padding: 9px 10px; }
+.ed-line .ib { display: grid; place-items: center; padding: 6px; border: 0; background: none; color: var(--ink-3); border-radius: 8px; }
+.ed-line .ib:hover { background: var(--paper-3); color: var(--ink); }
+.ed-hide { flex-direction: row; align-items: center; gap: 4px; white-space: nowrap; }
+.ed-hide input { padding: 0; accent-color: var(--ink); }
+.ed .chip { cursor: pointer; }
+.ed .error button.link { margin-left: 8px; color: inherit; text-decoration: underline; }
+.ed-del { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+button.danger { background: var(--red); border-color: var(--red); color: white; font-weight: 600; }
+button.danger-link { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: var(--red); align-self: center; }

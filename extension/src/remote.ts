@@ -23,5 +23,8 @@ export function remotePass(): PassApi {
     vaults: () => call('vaults'),
     items: (v) => call('items', v),
     totp: (s) => call('totp', s),
+    saveItem: (v, i, it, r) => call('saveItem', v, i, it, r),
+    createItem: (v, it) => call('createItem', v, it),
+    deleteItem: (v, i, r) => call('deleteItem', v, i, r),
   }
 }

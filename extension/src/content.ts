@@ -3,7 +3,7 @@
 // closed shadow root, and the background only returns a secret for the site of the tab that asked.
 import { classify, formKind } from './detect.ts'
 import type { FieldInfo, Role } from './detect.ts'
-import type { Msg, Reply } from './messages.ts'
+import type { MenuItem, Msg, Reply } from './messages.ts'
 
 const send = (m: Msg): Promise<Reply> =>
   new Promise((res) => {
@@ -56,6 +56,7 @@ button:hover .ret,button:focus-visible .ret{display:grid}
 .row button{width:auto;justify-content:center;border:1px solid oklch(.90 .008 82);border-radius:12px;padding:7px 14px}
 .row button.primary{background:oklch(.82 .17 84);border-color:oklch(.82 .17 84);color:oklch(.18 .01 70);font-weight:600}
 .body{padding:10px 12px}
+button.all{border-top:1px solid oklch(.90 .008 82);font-size:12px;opacity:.8;justify-content:center}
 .foot{border-top:1px solid oklch(.90 .008 82);font-size:12px;opacity:.7}
 @media(prefers-color-scheme:dark){.foot,.hd,.ret,.hint kbd{border-color:oklch(.30 .012 72)}.row button{border-color:oklch(.30 .012 72)}}
 `
@@ -126,8 +127,8 @@ async function openMenu(input: HTMLInputElement, role: Role) {
       await send({ t: 'never', on: true }); neverHere = true; closeMenu()
     })); card.append(f)
   }
-  const fillFrom = async (it: { vaultId: string; id: string }) => {
-    const r = await send({ t: 'fill', vaultId: it.vaultId, id: it.id })
+  const fillFrom = async (it: { vaultId: string; id: string }, any = false) => {
+    const r = await send({ t: 'fill', vaultId: it.vaultId, id: it.id, ...(any ? { any: true } : {}) })
     closeMenu()
     if (r.ok && r.data) fillLogin(input, r.data.username, r.data.password)
     else toast(r.error === 'locked' ? 'Pass is locked' : 'Could not fill')
@@ -152,32 +153,47 @@ async function openMenu(input: HTMLInputElement, role: Role) {
     body.append(el('div', 'muted', r.state === 'locked' ? 'Pass is locked. Open the Beebeeb Pass icon to unlock.' : 'Sign in with the Beebeeb Pass icon.'))
     addFoot(); return
   }
-  if (!r.items?.length) { body.append(el('div', 'muted', 'No saved logins for this site.')); addFoot(); return }
-  body.append(el('div', 'lbl', 'Logins for this site'))
-  const all = r.items
-  const search = document.createElement('input')
-  search.type = 'search'; search.placeholder = 'Search'; search.className = 'srch'; search.setAttribute('aria-label', 'Search logins')
-  const list = el('div')
-  let shown = all
-  const draw = () => {
-    const q = search.value.trim().toLowerCase()
-    shown = all.filter((it) => !q || `${it.title} ${it.sub}`.toLowerCase().includes(q))
-    list.replaceChildren(...(shown.length ? shown.map((it) => {
-      const b = el('button', '', '', () => void fillFrom(it))
-      const tx = el('span', 'tx'); tx.append(el('span', 't', it.title)); if (it.sub) tx.append(el('span', 's', it.sub))
-      const ret = el('span', 'ret'); ret.innerHTML = RET
-      b.append(el('span', 'tile', (it.title.trim()[0] ?? '?').toUpperCase()), tx, ret)
-      return b
-    }) : [el('div', 'muted', 'No result')]))
+  // Current-site matches are the default view; "Search all items" swaps in every login in the vault.
+  const showList = (all: MenuItem[], label: string, whole: boolean) => {
+    body.replaceChildren()
+    if (!all.length) body.append(el('div', 'muted', whole ? 'No saved logins.' : 'No saved logins for this site.'))
+    else {
+      body.append(el('div', 'lbl', label))
+      const search = document.createElement('input')
+      search.type = 'search'; search.placeholder = 'Search'; search.className = 'srch'; search.setAttribute('aria-label', 'Search logins')
+      const list = el('div')
+      let shown = all
+      const draw = () => {
+        const q = search.value.trim().toLowerCase()
+        shown = all.filter((it) => !q || `${it.title} ${it.sub} ${it.hosts ?? ''}`.toLowerCase().includes(q))
+        list.replaceChildren(...(shown.length ? shown.map((it) => {
+          const b = el('button', '', '', () => void fillFrom(it, whole))
+          const tx = el('span', 'tx'); tx.append(el('span', 't', it.title)); if (it.sub) tx.append(el('span', 's', it.sub))
+          const ret = el('span', 'ret'); ret.innerHTML = RET
+          b.append(el('span', 'tile', (it.title.trim()[0] ?? '?').toUpperCase()), tx, ret)
+          return b
+        }) : [el('div', 'muted', 'No result')]))
+      }
+      search.addEventListener('input', draw)
+      search.addEventListener('keydown', (e) => {
+        e.stopPropagation() // keeps the page's own key handlers from acting on these keys; the page can still observe them (it is not a secrecy boundary)
+        if (e.key === 'Escape') closeMenu()
+        else if (e.key === 'Enter' && e.isTrusted && shown[0]) void fillFrom(shown[0], whole)
+      })
+      body.append(search, list)
+      draw()
+      if (whole) search.focus()
+    }
+    if (!whole) {
+      body.append(el('button', 'all', 'Search all items', async () => {
+        const a = await send({ t: 'all' })
+        if (!menuCard) return
+        if (!a.ok || !a.items) return toast(a.error === 'locked' ? 'Pass is locked' : 'Could not search')
+        showList(a.items, 'All logins', true)
+      }))
+    }
   }
-  search.addEventListener('input', draw)
-  search.addEventListener('keydown', (e) => {
-    e.stopPropagation() // keeps the page's own key handlers from acting on these keys; the page can still observe them (it is not a secrecy boundary)
-    if (e.key === 'Escape') closeMenu()
-    else if (e.key === 'Enter' && e.isTrusted && shown[0]) void fillFrom(shown[0])
-  })
-  body.append(search, list)
-  draw()
+  showList(r.items ?? [], 'Logins for this site', false)
   const hint = el('div', 'hint'); hint.innerHTML = '<span><kbd>↵</kbd>Fill</span><span><kbd>Esc</kbd>Close</span>'; card.append(hint)
   addFoot()
 }
@@ -234,6 +250,18 @@ function showOffer(o: NonNullable<Reply['offer']>) {
   const card = el('div', 'card'); card.style.right = '16px'; card.style.top = '16px'
   card.append(header())
   const who = o.username ? ` for ${o.username}` : ''
+  if (o.kind === 'addurl') {
+    card.append(el('div', 'body', `Add ${o.host} to “${o.title}”?`))
+    const row = el('div', 'row')
+    row.append(
+      el('button', '', 'No', async () => { await send({ t: 'dismiss' }); card.remove() }),
+      el('button', 'primary', 'Add', async () => {
+        const r = await send({ t: 'save' }); card.remove()
+        toast(r.ok ? `Added ${o.host} to “${o.title}”` : r.error?.includes('changed on another') ? 'That item changed on another device. Not saved.' : 'Could not save')
+      }))
+    card.append(row); ui().append(card)
+    return
+  }
   card.append(el('div', 'body', o.kind === 'new' ? `Save this login${who} to Beebeeb Pass?` : `Update the saved password${who} for “${o.title}”?`))
   const row = el('div', 'row')
   const done = () => card.remove()

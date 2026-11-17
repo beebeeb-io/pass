@@ -1,4 +1,5 @@
 import { groupCode, chipKinds, errMessage, filterItems, groupByKind, groupByLetter, GROUP_LABEL, pushRecent, recentRows, siteRows, subtitle, TYPE_LABEL } from './pass.ts'
+import { blankItem, CONFLICT_MSG } from './edit.ts'
 import { remotePass } from './remote.ts'
 import type { Item, ItemRow, ItemType, Vault } from './pass.ts'
 
@@ -27,6 +28,8 @@ const ICONS: Record<string, string> = {
   edit: '<path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17Z"/><path d="m14.5 7.5 3 3"/>',
   lock: '<rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>',
   back: '<path d="m15 5-7 7 7 7"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12.5h10L18 7M9 7V4.5h6V7"/>',
 }
 /** Static, trusted markup only (never user data). */
 function icon(name: keyof typeof ICONS | string, size = 16): SVGSVGElement {
@@ -176,7 +179,7 @@ async function vaultScreen() {
     const next = pushRecent(recentIds, r.id)
     recentIds.splice(0, recentIds.length, ...next)
     void chrome.storage.local.set({ [recentKey]: next })
-    itemScreen(r, back)
+    itemScreen(vault.id, r, back)
   }
   const chips = h('div', { class: 'chips' })
   const hasCodes = rows.some((r) => r.item.totp)
@@ -211,15 +214,14 @@ async function vaultScreen() {
   search.addEventListener('input', () => { q = search.value; draw() })
   const back = () => vaultScreenDraw()
   const vaultScreenDraw = () => { show(top(), h('div', { class: 'search' }, icon('search', 18), search), chips, list); draw() }
-  const top = () => h('div', { class: 'bar' }, lockup(), lockBtn())
+  const top = () => h('div', { class: 'bar' }, lockup(),
+    h('span', { class: 'bar-r' }, h('button', { class: 'edit', onclick: () => newScreen(vault.id, back) }, icon('plus', 14), 'New'), lockBtn()))
   vaultScreenDraw()
 }
 
 const lockBtn = () => h('button', { class: 'link', onclick: async () => { await pass.lock(); await render() } }, 'Lock')
 
-const WEB_APP = 'https://pass.beebeeb.io'
-
-function itemScreen(r: ItemRow, back: () => void) {
+function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
   const it: Item = r.item
   const revealed = new Set<string>()
   const copy = async (value: string) => { await navigator.clipboard.writeText(value); await pass.touch(); toast('Copied') }
@@ -237,7 +239,7 @@ function itemScreen(r: ItemRow, back: () => void) {
         h('div', { class: 'actions' }, iconBtn('copy', 'Copy code', () => void pass.totp(secret).then((st) => copy(st.code))))))
     show(
       h('div', { class: 'bar' }, h('button', { class: 'link back', onclick: back }, icon('back', 14), 'Back'),
-        h('span', { class: 'bar-r' }, h('button', { class: 'edit', onclick: () => void chrome.tabs.create({ url: WEB_APP }) }, icon('edit', 14), 'Edit'), lockBtn())),
+        h('span', { class: 'bar-r' }, h('button', { class: 'edit', onclick: () => editScreen(vaultId, r, r.item.type, () => itemScreen(vaultId, r, back)) }, icon('edit', 14), 'Edit'), lockBtn())),
       h('div', { class: 'head' }, tile(it, true),
         h('div', {}, h('h1', {}, it.title), h('span', { class: 'tag' }, TYPE_LABEL[it.type] ?? it.type))),
       ...it.fields.map((f) => field(f.id, f.name, f.value, f.kind === 'hidden')),
@@ -247,6 +249,81 @@ function itemScreen(r: ItemRow, back: () => void) {
       h('p', { class: 'sub' }, `Changed ${new Date(it.updated).toLocaleString()}`),
       h('p', { class: 'note' }, icon('lock', 13), 'Encrypted on this device. Beebeeb can’t read this item.'),
     )
+  }
+  draw()
+}
+
+const TYPES: ItemType[] = ['login', 'card', 'identity', 'note']
+function newScreen(vaultId: string, back: () => void) {
+  show(h('div', { class: 'bar' }, h('button', { class: 'link back', onclick: back }, icon('back', 14), 'Back'), lockBtn()),
+    h('h1', {}, 'New item'), h('p', { class: 'sub' }, 'What do you want to store?'),
+    h('div', { class: 'group' }, ...TYPES.map((t) => h('button', { class: 'row', onclick: () => editScreen(vaultId, undefined, t, back) },
+      tile({ title: TYPE_LABEL[t], type: t }), h('span', { class: 'txt' }, h('span', { class: 't' }, TYPE_LABEL[t]))))))
+}
+
+/** Edit or create an item: title, fields, websites, one-time secret, notes. Save pushes; a conflict keeps the draft on screen. */
+function editScreen(vaultId: string, row: ItemRow | undefined, type: ItemType, back: () => void) {
+  const draft: Item = row ? structuredClone(row.item) : blankItem(type)
+  const shownPw = new Set<string>()
+  let confirmDelete = false
+  const err = h('div', { class: 'error', hidden: '' })
+  const fail = (msg: string, conflict = false) => {
+    err.replaceChildren(msg, ...(conflict ? [h('button', { class: 'link', type: 'button', onclick: () => void render() }, 'Reload')] : []))
+    err.removeAttribute('hidden')
+  }
+  const input = (value: string, on: (v: string) => void, attrs: Record<string, string> = {}) => {
+    const i = h('input', { type: 'text', value, autocomplete: 'off', spellcheck: 'false', ...attrs })
+    i.addEventListener('input', () => on(i.value))
+    return i
+  }
+  const draw = () => {
+    const fields = draft.fields.map((f, n) => h('div', { class: 'ed-field' },
+      h('div', { class: 'ed-line' },
+        input(f.name, (v) => { f.name = v }, { placeholder: 'Name', 'aria-label': 'Field name' }),
+        iconBtn('trash', 'Remove field', () => { draft.fields.splice(n, 1); draw() })),
+      h('div', { class: 'ed-line' },
+        input(f.value, (v) => { f.value = v }, { placeholder: 'Value', 'aria-label': `${f.name || 'Field'} value`, ...(f.kind === 'hidden' && !shownPw.has(f.id) ? { type: 'password' } : {}) }),
+        ...(f.kind === 'hidden' ? [iconBtn(shownPw.has(f.id) ? 'eye-off' : 'eye', shownPw.has(f.id) ? 'Hide' : 'Reveal', () => { shownPw.has(f.id) ? shownPw.delete(f.id) : shownPw.add(f.id); draw() })] : []),
+        h('label', { class: 'ed-hide' }, (() => { const c = h('input', { type: 'checkbox' }); c.checked = f.kind === 'hidden'; c.addEventListener('change', () => { f.kind = c.checked ? 'hidden' : 'text'; draw() }); return c })(), 'Hidden'))))
+    const urls = draft.urls.map((u, n) => h('div', { class: 'ed-line' },
+      input(u, (v) => { draft.urls[n] = v }, { placeholder: 'https://example.com', 'aria-label': 'Website' }),
+      iconBtn('trash', 'Remove website', () => { draft.urls.splice(n, 1); draw() })))
+    const notes = h('textarea', { rows: '3', 'aria-label': 'Notes' })
+    notes.value = draft.notes
+    notes.addEventListener('input', () => { draft.notes = notes.value })
+    const save = h('button', { class: 'primary', type: 'submit' }, row ? 'Save' : 'Add')
+    const form = h('form', { class: 'ed' },
+      h('label', {}, 'Title', input(draft.title, (v) => { draft.title = v }, { autofocus: '' })),
+      h('div', { class: 'ed-sec' }, h('div', { class: 'k' }, 'Fields'), ...fields,
+        h('button', { class: 'chip', type: 'button', onclick: () => { draft.fields.push({ id: crypto.randomUUID(), name: '', kind: 'text', value: '' }); draw() } }, '+ Add field')),
+      h('div', { class: 'ed-sec' }, h('div', { class: 'k' }, 'Websites'), ...urls,
+        h('button', { class: 'chip', type: 'button', onclick: () => { draft.urls.push(''); draw() } }, '+ Add website')),
+      ...(draft.type === 'login' ? [h('label', {}, 'One-time code secret', input(draft.totp ?? '', (v) => { draft.totp = v }, { placeholder: 'Base32 secret or otpauth:// link', type: 'password' }))] : []),
+      h('label', {}, 'Notes', notes), err, save,
+      ...(row ? [confirmDelete
+        ? h('div', { class: 'ed-del' }, h('span', {}, 'Delete this item for good?'),
+            h('button', { class: 'danger', type: 'button', onclick: del }, 'Delete'), h('button', { class: 'link', type: 'button', onclick: () => { confirmDelete = false; draw() } }, 'Keep'))
+        : h('button', { class: 'danger-link', type: 'button', onclick: () => { confirmDelete = true; draw() } }, icon('trash', 14), 'Delete item')] : []))
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault()
+      save.setAttribute('disabled', '')
+      try {
+        if (row) await pass.saveItem(vaultId, row.id, draft, row.revision)
+        else await pass.createItem(vaultId, draft)
+        await render()
+      } catch (e) {
+        const m = (e as Error).message
+        fail(m, m === CONFLICT_MSG)
+        save.removeAttribute('disabled')
+      }
+    })
+    show(h('div', { class: 'bar' }, h('button', { class: 'link back', onclick: back }, icon('back', 14), 'Cancel'), lockBtn()),
+      h('div', { class: 'head' }, tile({ title: draft.title || '?', type: draft.type }, true), h('div', {}, h('h1', {}, row ? 'Edit item' : `New ${TYPE_LABEL[draft.type].toLowerCase()}`))),
+      form)
+  }
+  const del = async () => {
+    try { await pass.deleteItem(vaultId, row!.id, row!.revision); await render() }
+    catch (e) { const m = (e as Error).message; confirmDelete = false; draw(); fail(m, m === CONFLICT_MSG) }
   }
   draw()
 }
