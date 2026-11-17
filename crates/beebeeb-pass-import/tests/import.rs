@@ -63,3 +63,38 @@ fn onepux() {
     assert_eq!(r2.preview.total(), 3);
     assert!(import_1pux(b"not a zip", NOW).is_err());
 }
+
+#[test]
+fn registry_ids_unique_and_round_trip() {
+    for f in Format::ALL {
+        assert_eq!(Format::from_id(f.id()), Some(f));
+        assert!(!f.extensions().is_empty() && !f.label().is_empty());
+    }
+    assert_eq!(Format::ALL.len(), 19);
+}
+
+#[test]
+fn registry_import_matches_direct() {
+    let a = import(Format::ChromeCsv, &fx("chrome.csv"), NOW, None).unwrap();
+    assert_eq!(a.preview, import_chrome_csv(&fx("chrome.csv"), NOW).unwrap().preview);
+    assert!(matches!(import(Format::Kdbx, b"x", NOW, Some("pw")), Err(ImportError::Format(_, m)) if m == "not yet"));
+}
+
+#[test]
+fn guess_fixtures() {
+    for (name, want) in [
+        ("1password.csv", Format::OnePasswordCsv),
+        ("bitwarden.json", Format::BitwardenJson),
+        ("bitwarden-encrypted.json", Format::BitwardenJson),
+        ("chrome.csv", Format::ChromeCsv),
+        ("export.data", Format::OnePux),
+    ] {
+        assert_eq!(guess(name, &fx(name)), Some(want), "{name}");
+    }
+    assert_eq!(guess("My Vault.1pux", b"PK\x03\x04"), Some(Format::OnePux));
+    assert_eq!(guess("x.kdbx", b"\x03\xd9"), Some(Format::Kdbx));
+    assert_eq!(guess("Safari Passwords.csv", b"Title,URL,Username,Password,Notes,OTPAuth\n"), Some(Format::SafariCsv));
+    assert_eq!(guess("a.csv", b"url,username,password,httpRealm,formActionOrigin\n"), Some(Format::FirefoxCsv));
+    assert_eq!(guess("lp.csv", b"url,username,password,totp,extra,name,grouping,fav\n"), Some(Format::LastpassCsv));
+    assert_eq!(guess("random.bin", b"\x00\x01"), None);
+}
