@@ -3,7 +3,7 @@
 // closed shadow root, and the background only returns a secret for the site of the tab that asked.
 import { classify, formKind } from './detect.ts'
 import type { FieldInfo, Role } from './detect.ts'
-import type { MenuItem, Msg, Reply } from './messages.ts'
+import type { FillPickMsg, MenuItem, Msg, Reply } from './messages.ts'
 
 const send = (m: Msg): Promise<Reply> =>
   new Promise((res) => {
@@ -198,6 +198,21 @@ function fillLogin(origin: HTMLInputElement, username: string, password: string)
   // Two-step logins: only the username is on screen; the password page opens its own menu.
   if (!pw && !user) setValue(origin, username || password)
 }
+
+// Fill data pushed by the background after the user picked a login in the popup / vault tab and confirmed the site.
+// Only the extension itself can reach this (a page cannot send runtime messages); the origin must still be the one confirmed.
+chrome.runtime.onMessage.addListener((m: FillPickMsg, sender, reply) => {
+  if (sender.id !== chrome.runtime.id || sender.tab || !m || m.t !== 'fillpick') return false
+  if (m.origin !== location.origin) { reply({ ok: false, error: 'The tab changed. Pick again.' }); return false }
+  const all = [...document.querySelectorAll('input')].filter((i) => !!roleOf(i))
+  const active = document.activeElement
+  const target = (active instanceof HTMLInputElement && ['username', 'password'].includes(roleOf(active) ?? '') ? active : undefined)
+    ?? all.find((i) => roleOf(i) === 'password') ?? all.find((i) => roleOf(i) === 'username')
+  if (!target) { reply({ ok: false, error: 'No sign-in form on that tab.' }); return false }
+  fillLogin(target, m.username, m.password)
+  reply({ ok: true })
+  return false
+})
 
 document.addEventListener('focusin', (e) => {
   const t = e.target

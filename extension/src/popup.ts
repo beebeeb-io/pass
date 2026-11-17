@@ -1,6 +1,7 @@
 import { groupCode, chipKinds, errMessage, filterItems, groupByKind, groupByLetter, GROUP_LABEL, pushRecent, recentRows, siteRows, subtitle, TYPE_LABEL } from './pass.ts'
 import { blankItem, CONFLICT_MSG } from './edit.ts'
 import { remotePass } from './remote.ts'
+import { pickBlock } from './app/pick.ts'
 import type { Item, ItemRow, ItemType, Vault } from './pass.ts'
 
 const pass = remotePass()
@@ -247,6 +248,7 @@ function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
       ...(it.totp ? [code(it.totp)] : []),
       ...it.urls.map((u, i) => field(`url${i}`, 'Website', u, false)),
       ...(it.notes ? [field('notes', 'Notes', it.notes, false)] : []),
+      pickBlock(pass, vaultId, r, toast),
       h('p', { class: 'sub' }, `Changed ${new Date(it.updated).toLocaleString()}`),
       h('p', { class: 'note' }, icon('lock', 13), 'Encrypted on this device. Beebeeb can’t read this item.'),
     )

@@ -25,6 +25,11 @@ export interface Reply {
 
 /** Popup → service worker. The worker owns the session; the popup only ever holds what it displays. */
 export const POPUP_OPS = ['state', 'email', 'signIn', 'verifySecondFactor', 'needsPhrase', 'unlockWithPhrase', 'unlock', 'touch', 'lock', 'signOut', 'vaults', 'items', 'totp', 'saveItem', 'createItem', 'deleteItem', 'generate', 'entropy', 'importPreview', 'importCommit', 'autoLockMinutes', 'setAutoLockMinutes', 'neverOfferList', 'setNeverOffer'] as const
+/** Fill a login into the tab the user is on, picked from an extension page. Handled by the broker, not by Pass. */
+export const PICK_OPS = ['pickTarget', 'fillPick'] as const
+export interface PickTarget { host: string; url: string }
+/** Broker → content script (never the other way): the chosen login's fill data for the confirmed site. */
+export interface FillPickMsg { t: 'fillpick'; origin: string; username: string; password: string }
 export type PopupOp = (typeof POPUP_OPS)[number]
-export interface PopupMsg { t: 'popup'; op: PopupOp; args: unknown[] }
+export interface PopupMsg { t: 'popup'; op: PopupOp | (typeof PICK_OPS)[number]; args: unknown[] }
 export type PopupReply = { ok: true; value: unknown } | { ok: false; error: string }

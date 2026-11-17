@@ -128,6 +128,10 @@ export function chromeEnv(): Env {
 export type PassState = 'signed-out' | 'locked' | 'unlocked'
 /** What the popup calls. `Pass` implements it in the service worker; the popup uses a message proxy. */
 export interface PassApi {
+  /** Extension pages only (not on the Pass class): the tab "Fill into this tab" would use, or null. */
+  pickTarget?(): Promise<{ host: string; url: string } | null>
+  /** Fill the login into that tab. `host` is what the user confirmed. */
+  fillPick?(vaultId: string, itemId: string, host: string): Promise<void>
   state(): Promise<PassState>
   email(): Promise<string>
   /** `second_factor` → call verifySecondFactor next. */

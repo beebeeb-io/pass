@@ -113,3 +113,6 @@ button.edit:hover { color: var(--ink); }
 .ed-del { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
 button.danger { background: var(--red); border-color: var(--red); color: white; font-weight: 600; }
 button.danger-link { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: var(--red); align-self: center; }
+.pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 2px; }
+.pick:empty { display: none; }
+.pick .sub { flex: 1 1 100%; margin: 0; }

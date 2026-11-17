@@ -44,3 +44,6 @@ select:focus { outline: 2px solid var(--amber); }
 .ed-actions .primary { padding: 10px 28px; } .ed-actions .danger-link { margin-left: auto; }
 .ed-field { background: var(--card); }
 @media (max-width: 900px) { .app { grid-template-columns: 1fr; } .side { position: static; height: auto; } .cols { grid-template-columns: 1fr; } .listcol { height: auto; position: static; } }
+.pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 2px; }
+.pick:empty { display: none; }
+.pick .sub { flex: 1 1 100%; margin: 0; }

@@ -3,6 +3,7 @@
 import { AUTOLOCK_CHOICES, DEFAULT_GEN, chipKinds, errMessage, filterItems, groupByLetter, GROUP_LABEL, groupCode, subtitle, TYPE_LABEL } from '../pass.ts'
 import type { GenOptions, ImportFormat, ImportPreview, Item, ItemRow, ItemType, PassApi, Vault } from '../pass.ts'
 import { blankItem, CONFLICT_MSG } from '../edit.ts'
+import { pickBlock } from './pick.ts'
 import { h, icon, iconBtn, lockup, tile, toast } from './dom.ts'
 import { genLengthOk, IMPORT_FORMATS, importLine, strengthLabel } from './model.ts'
 
@@ -177,6 +178,7 @@ export function mountApp(root: HTMLElement, pass: PassApi) {
         ...(it.totp ? [code] : []),
         ...it.urls.map((u, i) => field(`url${i}`, 'Website', u, false)),
         ...(it.notes ? [field('notes', 'Notes', it.notes, false)] : []),
+        pickBlock(pass, vault.id, r, toast),
         h('p', { class: 'sub' }, `Changed ${new Date(it.updated).toLocaleString()}`))
     }
     function totpLive(secret: string): HTMLElement {
