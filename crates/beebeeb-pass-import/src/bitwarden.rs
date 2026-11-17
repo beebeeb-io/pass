@@ -86,6 +86,7 @@ pub fn import_bitwarden_json(data: &[u8], now_ms: i64) -> Result<Import, ImportE
                 add_field(&mut item, "License", FieldKind::Hidden, s(&i, "licenseNumber"));
             }
             ItemType::Note => {}
+            _ => {}
         }
         for f in e.get("fields").and_then(Value::as_array).into_iter().flatten() {
             let kind = match f.get("type").and_then(Value::as_i64) {

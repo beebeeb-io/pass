@@ -26,5 +26,6 @@ pub fn type_name(t: ItemType) -> &'static str {
         ItemType::Note => "Secure note",
         ItemType::Card => "Card",
         ItemType::Identity => "Identity",
+        other => other.label(),
     }
 }

@@ -857,7 +857,7 @@ mod tests {
     }
 
     fn field(name: &str, kind: FieldKind, value: &str) -> Field {
-        Field { id: Uuid::new_v4().to_string(), name: name.into(), kind, value: value.into() }
+        Field { id: Uuid::new_v4().to_string(), name: name.into(), kind, value: value.into(), requestable: false }
     }
 
     /// Five items, as the old sample vault had, saved through the server.

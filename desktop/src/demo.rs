@@ -12,7 +12,7 @@ use beebeeb_core::kdf::MasterKey;
 use crate::store::OpenVault;
 
 fn field(name: &str, kind: FieldKind, value: &str) -> Field {
-    Field { id: Uuid::new_v4().to_string(), name: name.into(), kind, value: value.into() }
+    Field { id: Uuid::new_v4().to_string(), name: name.into(), kind, value: value.into(), requestable: false }
 }
 
 fn sample() -> OpenVault {

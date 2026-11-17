@@ -325,7 +325,7 @@ mod tests {
     use beebeeb_pass::model::ItemType;
 
     fn item(title: &str, at: i64) -> Item {
-        Item { item_type: ItemType::Note, title: title.into(), fields: vec![], urls: vec![], totp: None, notes: String::new(), created: at, updated: at }
+        Item::new(ItemType::Note, title, at)
     }
 
     #[test]
