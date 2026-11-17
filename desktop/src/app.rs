@@ -131,6 +131,9 @@ pub struct State {
     /// A secret copy may still be on the clipboard: clear it at the next frame.
     pub clear_clip: bool,
     print: u64,
+    /// Debug demo `hello`: the Hello keybag is made and opened against a sample vault, with no server.
+    #[cfg(debug_assertions)]
+    pub demo_hello: bool,
 }
 
 thread_local! {
@@ -206,6 +209,8 @@ impl State {
             unix: unix_now(),
             clear_clip: false,
             print: 0,
+            #[cfg(debug_assertions)]
+            demo_hello: false,
         }
     }
 
@@ -220,7 +225,7 @@ impl State {
 
     // -- sign-in and unlock, off the UI thread --------------------------------------------------------------
 
-    fn spawn(&mut self, work: impl FnOnce() -> Done + Send + 'static) {
+    pub(crate) fn spawn(&mut self, work: impl FnOnce() -> Done + Send + 'static) {
         self.busy = true;
         let inbox = self.inbox.clone();
         let waker = self.waker.clone();
@@ -313,6 +318,11 @@ impl State {
             return;
         }
         self.problem = None;
+        #[cfg(debug_assertions)]
+        if self.demo_hello {
+            self.spawn(move || Done::Opened(crate::demo::unlock_hello(&bag)));
+            return;
+        }
         let (session, dir) = (self.session.clone(), self.dir.clone());
         self.spawn(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Hello)));
     }
