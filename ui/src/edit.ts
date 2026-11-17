@@ -13,6 +13,15 @@ const TEMPLATES: Record<ItemType, [string, string][]> = {
   note: [],
   card: [['Cardholder', 'text'], ['Brand', 'text'], ['Number', 'hidden'], ['Expiry', 'text'], ['CVC', 'hidden']],
   identity: [['Name', 'text'], ['Email', 'text'], ['Phone', 'text'], ['Address', 'text'], ['Company', 'text']],
+  password: [['Password', 'hidden']],
+  custom: [],
+  wifi: [['Network name (SSID)', 'text'], ['Password', 'hidden'], ['Security', 'text']],
+  ssh: [['Host', 'text'], ['User', 'text'], ['Password', 'hidden'], ['Private key', 'hidden'], ['Public key', 'text'], ['Fingerprint', 'text']],
+  passport: [['Full name', 'text'], ['Number', 'text'], ['Country', 'text'], ['Issued', 'text'], ['Expires', 'text']],
+  driver_licence: [['Full name', 'text'], ['Number', 'text'], ['Country', 'text'], ['Issued', 'text'], ['Expires', 'text']],
+  api_credential: [['Key ID', 'text'], ['Secret', 'hidden'], ['Endpoint', 'text']],
+  document: [],
+  passkey: [],
 }
 let seq = 0
 export const newFieldId = () => (globalThis.crypto?.randomUUID?.() ?? `f${Date.now()}${seq++}`)

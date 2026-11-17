@@ -59,8 +59,12 @@ export function recentRows(rows: ItemRow[], ids: string[], max = 3): ItemRow[] {
 }
 export const pushRecent = (ids: string[], id: string, max = 8) => [id, ...ids.filter((i) => i !== id)].slice(0, max)
 
-export const TYPE_LABEL: Record<ItemType, string> = { login: 'Login', note: 'Note', card: 'Card', identity: 'Identity' }
-export const GROUP_LABEL: Record<ItemType, string> = { login: 'Logins', note: 'Notes', card: 'Cards', identity: 'Identities' }
+export const TYPE_LABEL: Record<ItemType, string> = { login: 'Login', note: 'Note', card: 'Card', identity: 'Identity',
+  password: 'Password', custom: 'Custom', wifi: 'Wi-Fi', ssh: 'SSH key', passport: 'Passport',
+  driver_licence: 'Driver licence', api_credential: 'API credential', document: 'Document', passkey: 'Passkey' }
+export const GROUP_LABEL: Record<ItemType, string> = { login: 'Logins', note: 'Notes', card: 'Cards', identity: 'Identities',
+  password: 'Passwords', custom: 'Custom items', wifi: 'Wi-Fi networks', ssh: 'SSH keys', passport: 'Passports',
+  driver_licence: 'Driver licences', api_credential: 'API credentials', document: 'Documents', passkey: 'Passkeys' }
 
 /** Chip filters shown in the popup: only the kinds the vault actually holds, after "All". */
 export function chipKinds(rows: ItemRow[]): (ItemType | 'all')[] {
