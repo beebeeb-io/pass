@@ -55,11 +55,17 @@ try {
     })
   })
   page.on('console', (m) => {
-    if (m.type() === 'error') problems.push(`console: ${m.text()}`)
+    if (m.type() === 'error' && !/status of (401|404)/.test(m.text())) problems.push(`console: ${m.text()}`)
   })
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`))
   page.on('requestfailed', (r) => problems.push(`request failed: ${r.url()} ${r.failure()?.errorText ?? ''}`))
 
+  // The API is not under test here: answer it ourselves (with CORS) so only CSP / script errors count.
+  if (apiUrl) {
+    await page.route(`${new URL(apiUrl).origin}/**`, (route) =>
+      route.fulfill({ status: 401, contentType: 'application/json', headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }, body: '{"error":"csp-check"}' }),
+    )
+  }
   await page.goto(`http://localhost:${server.port}/`, { waitUntil: 'load' })
   await page.waitForTimeout(1500)
   // Click through the sign-in screen: type something, press the primary button.
