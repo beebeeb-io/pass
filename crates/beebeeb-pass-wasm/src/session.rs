@@ -7,14 +7,13 @@ use beebeeb_pass::auth::{AuthSession, SignInOutcome};
 use beebeeb_pass::cache::MemoryCache;
 use beebeeb_pass::http::HttpTransport;
 use beebeeb_pass::merge::MergePolicy;
-use beebeeb_pass::model::{Item, VaultMeta};
+use beebeeb_pass::model::Item;
 use beebeeb_pass::sync::SyncClient;
 use js_sys::Function;
 use uuid::Uuid;
 use wasm_bindgen::prelude::*;
 
 use crate::driver::FetchDriver;
-use crate::tools::{parse_import, preview_json};
 
 pub(crate) fn err<E: std::fmt::Display>(e: E) -> JsError {
     JsError::new(&e.to_string())
