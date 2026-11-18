@@ -6,6 +6,20 @@ import { setClipSecsGetter } from './clipboard.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon, iconBtn, toast } from './dom.ts'
 
+/** Autofill switches, KV key `autofill`. Identical to extension/src/detect.ts (Autofill, AUTOFILL_DEFAULT, normAutofill). */
+export interface Autofill { logins: boolean; cards: boolean; identities: boolean; totp: boolean; savePrompt: boolean }
+export const AUTOFILL_DEFAULT: Autofill = { logins: true, cards: true, identities: true, totp: true, savePrompt: true }
+export function normAutofill(raw: unknown): Autofill {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const o = { ...AUTOFILL_DEFAULT }
+  for (const k of Object.keys(o) as (keyof Autofill)[]) if (typeof r[k] === 'boolean') o[k] = r[k] as boolean
+  return o
+}
+const AF_ROWS: [keyof Autofill, string][] = [['logins', 'login'], ['cards', 'card'], ['identities', 'identity'], ['totp', 'clock'], ['savePrompt', 'import']]
+// PassApi.getSetting/setSetting are typed for the fixed Settings keys; the `autofill` key needs the pass/ layer to accept it (see report).
+type AfKey = Parameters<PassApi['getSetting']>[0]
+const AF = 'autofill' as AfKey
+
 type Tab = 'general' | 'autolock' | 'autofill' | 'data'
 const AUTOLOCK = [1, 5, 15, 30, 60, 240, 0]
 const CLIPS = [15, 30, 90, 0]
@@ -43,8 +57,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const wrap = h('div', { class: 'panel set' })
   const main = h('div', { class: 'set-main' })
   let tab: Tab = panel?.k === 'settings' && panel.tab ? panel.tab : 'general'
-  if (tab === 'autofill' && !ext) tab = 'general'
-  let pinForm: 'none' | 'edit' = 'none'
+    let pinForm: 'none' | 'edit' = 'none'
 
   const saved = (p: Promise<unknown>) => p.then(() => toast(t('settings.saved')), (e) => toast(ctx.fail(e) || t('settings.failed')))
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => saved(pass.setSetting(k, v))
@@ -62,7 +75,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       navBtn(t('settings.nav.devices'), 'key', () => ctx.go({ k: 'account', tab: 'devices' })),
       h('div', { class: 'sec' }, t('settings.sec.pass')),
       T('autolock', 'clock'),
-      ...(ext ? [T('autofill', 'login')] : []),
+      T('autofill', 'login'),
       T('data', 'import'))
   }
 
@@ -126,11 +139,14 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   }
 
   async function autofill(): Promise<Node[]> {
-    const never = await pass.neverOfferList()
+    const [never, raw] = await Promise.all([pass.neverOfferList(), pass.getSetting(AF) as Promise<unknown>])
+    const cur = normAutofill(raw)
+    const switches = AF_ROWS.map(([k, ic]) => row(ic, t(`settings.autofill.${k}`), t(`settings.autofill.${k}.sub`),
+      toggle(t(`settings.autofill.${k}`), cur[k], (on) => { cur[k] = on; void saved(pass.setSetting(AF, { ...cur } as never)) })))
     const add = h('input', { type: 'text', placeholder: 'example.com', 'aria-label': t('settings.never.site'), autocomplete: 'off' }) as HTMLInputElement
     const addForm = h('form', { class: 'ed-line' }, add, h('button', { type: 'submit' }, t('settings.never.add')))
     addForm.addEventListener('submit', async (ev) => { ev.preventDefault(); if (add.value.trim()) { await pass.setNeverOffer(add.value, true); void draw() } })
-    return [h('h1', {}, t('settings.autofill.title')), h('div', { class: 'ed-sec' }, h('div', { class: 'k' }, t('settings.never.title')),
+    return [h('h1', {}, t('settings.autofill.title')), ...group(t('settings.autofill.group'), ...switches), h('div', { class: 'ed-sec' }, h('div', { class: 'k' }, t('settings.never.title')),
       h('p', { class: 'sub' }, t('settings.never.sub')),
       ...(never.length ? [h('div', { class: 'group' }, ...never.map((s) => h('div', { class: 'row static' }, h('span', { class: 'txt' }, h('span', { class: 't' }, s)),
         iconBtn('trash', t('settings.never.again', { site: s }), async () => { await pass.setNeverOffer(s, false); void draw() }))))] : [h('div', { class: 'empty' }, t('settings.never.none'))]),
