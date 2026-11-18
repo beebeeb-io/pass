@@ -1,9 +1,11 @@
 // The broker between the service worker's one Pass session and its two kinds of callers. Kept free of chrome.* globals
 // (everything comes in through `Host`) so the sender rules can be tested with plain objects.
-import { DEFAULT_GEN, Locked, loginCreds } from '../../ui/src/pass.ts'
-import type { KV, Pass } from '../../ui/src/pass.ts'
+import { DEFAULT_GEN, Locked, decideSave, loginCreds } from '../../ui/src/pass.ts'
+import type { Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
 import { fillableUrl, hostOf, isNeverOffer, urlMatches } from '../../ui/src/detect.ts'
 import { PICK_OPS, POPUP_OPS } from './messages.ts'
+import { KIND_MSGS, cardValues, digitsOf, hasTotp, identityValues, live, luhn, normAutofill } from './detect.ts'
+import type { Autofill, CardOffer, FillKind, KindItem, KindMsg, KindReply } from './detect.ts'
 import type { Msg, Offer, PickTarget, PopupMsg, PopupReply, Reply } from './messages.ts'
 
 /** The parts of chrome.runtime.MessageSender the rules look at. */
@@ -33,9 +35,33 @@ function senderUrl(host: Host, s: Sender): string | undefined {
   return u && fillableUrl(u) ? u : undefined
 }
 
+
+const AUTOFILL_KEY = 'autofill'
+/** Autofill settings from the shared settings (KV key `autofill`); missing or malformed → everything on. */
+export async function readAutofill(store: KV): Promise<Autofill> {
+  return normAutofill((await store.get([AUTOFILL_KEY]))[AUTOFILL_KEY])
+}
+/** Logins for this page that may be offered: trashed and archived items never are. */
+async function liveMatches(pass: Pass, url: string): Promise<LoginMatch[]> {
+  return (await pass.matches(url)).filter((x) => live(x.row.item))
+}
+/** A card in the item model. The v2 lists start empty; `createItem` keeps type, title, fields and urls. */
+export function newCard(number: string, name: string, exp: string, csc: string): Item {
+  const now = Date.now(), d = digitsOf(number)
+  return { v: 2, type: 'card', title: `Card ending ${d.slice(-4)}`, urls: [], notes: '', created: now, updated: now, tags: [], favorite: false, sections: [],
+    fields: [{ id: 'holder', name: 'Cardholder', kind: 'text', value: name }, { id: 'brand', name: 'Brand', kind: 'text', value: '' },
+      { id: 'number', name: 'Number', kind: 'hidden', value: d }, { id: 'expiry', name: 'Expiry', kind: 'text', value: exp }, { id: 'cvc', name: 'CVC', kind: 'hidden', value: csc }] }
+}
+async function firstVault(pass: Pass): Promise<string> {
+  const v = (await pass.vaults())[0]
+  if (!v) throw new Error('no vault to save into')
+  return v.id
+}
+
 const addOffer = (p: Pending, title: string): Offer => ({ kind: 'addurl', username: p.username, title, host: hostOf(p.url) })
 
 async function handle(pass: Pass, store: KV, m: Msg, url: string, tab: number): Promise<Reply> {
+  const af = await readAutofill(store)
   const never = await pass.neverOfferList()
   if (m.t === 'never') {
     await pass.setNeverOffer(hostOf(url), m.on)
@@ -44,14 +70,22 @@ async function handle(pass: Pass, store: KV, m: Msg, url: string, tab: number): 
   if (isNeverOffer(never, url)) return { ok: true, never: true }
   if (m.t === 'generate') return { ok: true, password: await pass.generate(DEFAULT_GEN) }
   if (m.t === 'list') {
+    if (!af.logins) return { ok: true, off: true } as Reply
     if ((await pass.state()) !== 'unlocked') return { ok: true, state: await pass.state() }
-    const items = (await pass.matches(url)).map((x) => ({
+    const items = (await liveMatches(pass, url)).map((x) => ({
       vaultId: x.vaultId, id: x.row.id, title: x.row.item.title,
       sub: x.row.item.fields.find((f) => f.kind !== 'hidden' && /user|e-?mail/i.test(f.name))?.value ?? '',
     }))
     return { ok: true, state: 'unlocked', items }
   }
-  if (m.t === 'fill') return { ok: true, data: await pass.fillData(m.vaultId, m.id, url) }
+  if (m.t === 'fill') {
+    if (!af.logins) return { ok: false, error: 'off' }
+    // Re-check the site match here: a compromised page cannot ask for another site's login.
+    const hit = (await liveMatches(pass, url)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
+    if (!hit) throw new Error('no matching login for this site')
+    return { ok: true, data: loginCreds(hit.row.item) }
+  }
+  if ((m.t === 'submitted' || m.t === 'pending') && !af.savePrompt) return { ok: true }
   if (m.t === 'submitted') {
     if ((await pass.state()) !== 'unlocked' || !m.password) return { ok: true }
     const from = (await store.get([fkey(tab)]))[fkey(tab)] as FilledFrom | undefined
@@ -64,7 +98,7 @@ async function handle(pass: Pass, store: KV, m: Msg, url: string, tab: number): 
         return { ok: true, offer: addOffer(p, hit.row.item.title) }
       }
     }
-    const d = await pass.saveDecision(url, m.username, m.password)
+    const d = decideSave(await liveMatches(pass, url), m.username, m.password)
     if (d.kind === 'none') return { ok: true }
     const p: Pending = { at: Date.now(), url: new URL(url).origin, username: m.username, password: m.password }
     await store.set({ [pkey(tab)]: p })
@@ -77,12 +111,12 @@ async function handle(pass: Pass, store: KV, m: Msg, url: string, tab: number): 
       const hit = await pass.findLogin(p.addTo.vaultId, p.addTo.id)
       return hit && !hit.row.item.urls.some((u) => urlMatches(u, url)) ? { ok: true, offer: addOffer(p, hit.row.item.title) } : { ok: true }
     }
-    const d = await pass.saveDecision(url, p.username, p.password)
+    const d = decideSave(await liveMatches(pass, url), p.username, p.password)
     if (d.kind === 'none') return { ok: true }
     return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: p.username } : { kind: 'update', title: d.title, username: p.username } }
   }
   if (m.t === 'dismiss') {
-    await store.remove([pkey(tab), fkey(tab)])
+    await store.remove([pkey(tab), fkey(tab), ckey(tab)])
     return { ok: true }
   }
   if (m.t === 'save') {
@@ -93,7 +127,9 @@ async function handle(pass: Pass, store: KV, m: Msg, url: string, tab: number): 
       await store.remove([pkey(tab), fkey(tab)])
       return { ok: true }
     }
-    const d = await pass.saveDecision(url, p.username, p.password)
+    const d = decideSave(await liveMatches(pass, url), p.username, p.password)
+    // saveLogin writes a plain login (a v1 shape reads as v2 with defaults); updatePassword spreads the stored item, so
+    // tags, sections, passkeys and attachments stay. Neither goes through the popup's prepareItem, which drops them.
     if (d.kind === 'new') await pass.saveLogin(url, p.username, p.password)
     else if (d.kind === 'update') await pass.updatePassword(url, d.vaultId, d.itemId, p.password)
     await store.remove([pkey(tab)])
@@ -102,6 +138,71 @@ async function handle(pass: Pass, store: KV, m: Msg, url: string, tab: number): 
   return { ok: false, error: 'unknown message' }
 }
 
+
+// ---- cards, identities, one-time codes ----
+const ckey = (tab: number) => `pendingcard:${tab}`
+interface PendingCard { at: number; origin: string; number: string; name: string; exp: string; csc: string }
+const KIND_SETTING: Record<FillKind, keyof Autofill> = { card: 'cards', identity: 'identities', totp: 'totp' }
+
+async function listKind(pass: Pass, kind: FillKind, url: string): Promise<KindItem[]> {
+  if (kind === 'totp') {
+    return (await liveMatches(pass, url)).filter((x) => hasTotp(x.row.item)).map((x) => ({
+      vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username }))
+  }
+  const out: KindItem[] = []
+  for (const v of await pass.vaults()) for (const row of await pass.items(v.id)) {
+    const it = row.item
+    if (it.type !== kind || !live(it)) continue
+    const sub = kind === 'card' ? (cardValues(it)['cc-number'] ? `•••• ${cardValues(it)['cc-number']!.slice(-4)}` : '') : (identityValues(it).email ?? identityValues(it).name ?? '')
+    out.push({ vaultId: v.id, id: row.id, title: it.title, sub })
+  }
+  return out.sort((a, b) => a.title.localeCompare(b.title))
+}
+
+async function handleKind(pass: Pass, store: KV, m: KindMsg, url: string, tab: number): Promise<KindReply> {
+  const af = await readAutofill(store)
+  if (isNeverOffer(await pass.neverOfferList(), url)) return { ok: true, never: true }
+  const state = await pass.state()
+  if (m.t === 'listKind' || m.t === 'fillKind') {
+    if (!af[KIND_SETTING[m.kind]]) return { ok: true, off: true }
+    if (state !== 'unlocked') return m.t === 'fillKind' ? { ok: false, error: 'locked' } : { ok: true, state }
+    if (m.t === 'listKind') return { ok: true, state: 'unlocked', items: await listKind(pass, m.kind, url) }
+    if (typeof m.vaultId !== 'string' || typeof m.id !== 'string') return { ok: false, error: 'bad request' }
+    if (m.kind === 'totp') {
+      const hit = (await liveMatches(pass, url)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
+      if (!hit?.row.item.totp) throw new Error('no matching login for this site')
+      return { ok: true, values: { otp: (await pass.totp(hit.row.item.totp)).code } }
+    }
+    const row = (await pass.items(m.vaultId)).find((r) => r.id === m.id && r.item.type === m.kind && live(r.item))
+    if (!row) throw new Error('that item no longer exists')
+    return { ok: true, values: (m.kind === 'card' ? cardValues(row.item) : identityValues(row.item)) as Record<string, string> }
+  }
+  if (state !== 'unlocked' || !af.savePrompt || !af.cards) return { ok: true }
+  const cardOffer = async (p: PendingCard): Promise<CardOffer | undefined> => {
+    // Same number already saved (in any vault, trashed or not): nothing to offer.
+    for (const v of await pass.vaults()) for (const r of await pass.items(v.id)) if (r.item.type === 'card' && cardValues(r.item)['cc-number'] === digitsOf(p.number)) return undefined
+    return { kind: 'newcard', title: `Card ending ${digitsOf(p.number).slice(-4)}` }
+  }
+  if (m.t === 'submittedCard') {
+    if (typeof m.number !== 'string' || !luhn(m.number)) return { ok: true }
+    const p: PendingCard = { at: Date.now(), origin: new URL(url).origin, number: m.number, name: String(m.name ?? ''), exp: String(m.exp ?? ''), csc: String(m.csc ?? '') }
+    const offer = await cardOffer(p)
+    if (offer) await store.set({ [ckey(tab)]: p })
+    return { ok: true, offer }
+  }
+  const p = (await store.get([ckey(tab)]))[ckey(tab)] as PendingCard | undefined
+  if (m.t === 'pendingCard') {
+    if (!p || Date.now() - p.at > PENDING_TTL_MS || new URL(url).origin !== p.origin) return { ok: true }
+    return { ok: true, offer: await cardOffer(p) }
+  }
+  if (m.t === 'saveCard') {
+    if (!p || Date.now() - p.at > PENDING_TTL_MS || new URL(url).origin !== p.origin) throw new Error('nothing to save')
+    await pass.createItem(await firstVault(pass), newCard(p.number, p.name, p.exp, p.csc))
+    await store.remove([ckey(tab)])
+    return { ok: true }
+  }
+  return { ok: false, error: 'unknown message' }
+}
 
 /** An extension page: the popup, or vault.html (which opens in a browser tab, so a tab on the sender is fine). A content
  * script's sender.url is the web page, never one of these two extension URLs. */
@@ -158,7 +259,8 @@ export function createBroker(pass: Pass, host: Host) {
       if (!url || !m || typeof m.t !== 'string') return false
       const tab = sender.tab!.id!
       void host.store.set({ [skey(tab)]: url, [LAST]: tab })
-      handle(pass, host.store, m as Msg, url, tab).then(send, (e) =>
+      const run = (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, m as unknown as KindMsg, url, tab) : handle(pass, host.store, m as Msg, url, tab)
+      run.then(send, (e) =>
         send({ ok: false, error: e instanceof Locked ? 'locked' : (e as Error).message } satisfies Reply))
       return true
     },
@@ -166,6 +268,6 @@ export function createBroker(pass: Pass, host: Host) {
     async activated(tab: number) {
       if ((await host.store.get([skey(tab)]))[skey(tab)]) await host.store.set({ [LAST]: tab })
     },
-    async tabClosed(tab: number) { await host.store.remove([pkey(tab), fkey(tab), skey(tab)]) },
+    async tabClosed(tab: number) { await host.store.remove([pkey(tab), fkey(tab), skey(tab), ckey(tab)]) },
   }
 }
