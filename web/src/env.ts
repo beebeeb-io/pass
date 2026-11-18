@@ -1,11 +1,15 @@
 // Web host adapter: Env for the Pass class. No chrome.*, no TS crypto; everything secret goes through wasm.
 import { API_URL } from '../../ui/src/pass.ts'
 import type { Env, FetchDriver, SessionLike, TotpState, ImportPreview, ImportFormatInfo, Item, Tools } from '../../ui/src/pass.ts'
+import type { AccountWasm, SignUpLike } from '../../ui/src/pass/signup.ts'
 import { autoLock, tabSync } from './lock.ts'
 import { idbKV } from './store.ts'
 import { wasm } from './wasm.ts'
 
 export type WebEnv = Env & {
+  account: AccountWasm
+  revokeWithSecret(deviceId: string, secretB64: string): Promise<void>
+  broadcast(msg: { t: 'signed-out' }): void
   /** Pushes the idle timer out (call on pointer / key activity). */
   activity(): void
   /** Cross-tab messages: lock, signed-out and unlocked. */
@@ -89,6 +93,16 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
     generate: async (o) => (await wasm()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
     tools,
     webauthn,
+    // Sign-up and recovery run in core; the FetchDriver is the same one the session uses.
+    account: {
+      signUpStart: async (email, f) => (await (await wasm()).signUpStart(email, f)) as unknown as SignUpLike,
+      recoverStart: async (email, phrase, f) => (await wasm()).recoverStart(email, phrase, f),
+      recoverFinish: async (pw) => (await (await wasm()).recoverFinish(pw)) as unknown as SessionLike,
+    },
+    // Sign-out revokes this device with the secret kept in KV (base64), no session needed.
+    revokeWithSecret: async (deviceId, secretB64) =>
+      (await wasm()).revokeWithSecret(driver, deviceId, Uint8Array.from(atob(secretB64), (c) => c.charCodeAt(0))),
+    broadcast: () => tabs.signedOut(),
     sendOpen: async (id, key, pw) => (await (await wasm()).sendOpen(driver, id, key, pw ?? null)) as Item,
     activity: timer.activity,
     tabs,
