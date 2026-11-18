@@ -34,7 +34,11 @@ pub(super) fn lock_label(s: &State) -> String {
 }
 
 pub(super) fn vault(s: &State, t: &Theme) -> El {
+    #[cfg(target_os = "macos")]
+    let sidebar = sidebar_mac(s, t);
+    #[cfg(not(target_os = "macos"))]
     let Some(open) = &s.open else { return el() };
+    #[cfg(not(target_os = "macos"))]
     let sidebar = col()
         .w(200.0)
         .h_full()
@@ -73,6 +77,9 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         .child(outline("lock-now", "Lock now", t).on_press(|s: &mut State| s.lock()))
         .child(outline("sign-out", "Sign out", t).on_press(|s: &mut State| s.sign_out()));
 
+    if s.open.is_none() {
+        return el();
+    }
     let visible = s.visible();
     let list = col()
         .w(300.0)
@@ -129,6 +136,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                         .on_edit(|s: &mut State| &mut s.search),
                 ),
         )
+        .children(search_hint(t))
         .child(primary("top-new", "New item", t).on_press(|s: &mut State| s.new_item()));
     row().w_full().h_full().child(sidebar).child(col().w(0.0).grow(1.0).h_full().child(top).child(offline_banner(s, t)).child(row().w_full().grow(1.0).child(list).child(pane)))
 }
@@ -183,6 +191,7 @@ fn chip_name(i: usize, name: &'static str) -> &'static str {
 }
 
 /// Sidebar: favourites, archive, trash and the tags in use.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn views(s: &State, t: &Theme) -> Vec<El> {
     let Some(open) = &s.open else { return vec![] };
     let (all, fav, arc, bin) = counts(&open.items);
@@ -273,6 +282,7 @@ fn item_row(s: &State, i: usize, t: &Theme) -> El {
                 .child(label(&format!("row-{i}-sub"), &subtitle(item), type_::BODY, t.text_secondary)),
         )
         .child(if item.favorite { label(&format!("row-{i}-fav"), "\u{2605}", type_::LABEL, t.text_secondary) } else { el().h(0.0) })
+        .children(chevron(i, t))
         .on_press(move |s: &mut State| s.pick(i))
         .on_secondary_press(move |s: &mut State, press, tx| {
             #[cfg(target_os = "macos")]
@@ -321,4 +331,122 @@ fn rail(s: &State, visible: &[usize], t: &Theme) -> El {
             .child(label(&format!("rail-{letter}-label"), &letter.to_string(), type_::STATUS, t.text_tertiary))
             .on_press(move |s: &mut State| s.pick(first))
     }))
+}
+
+/// Row chevron: macOS only (the Windows list keeps its plain rows).
+fn chevron(i: usize, t: &Theme) -> Vec<El> {
+    if cfg!(target_os = "macos") {
+        vec![label(&format!("row-{i}-chevron"), "\u{203a}", type_::LABEL, t.text_tertiary)]
+    } else {
+        vec![]
+    }
+}
+
+/// The "/" keyboard hint at the end of the search bar: macOS only.
+fn search_hint(t: &Theme) -> Vec<El> {
+    if cfg!(target_os = "macos") {
+        vec![row().h(20.0).px(6.0).radius(5.0).center().fill(t.field).child(label("search-kbd", "\u{2318}K", type_::KBD, t.text_tertiary))]
+    } else {
+        vec![]
+    }
+}
+
+/// macOS sidebar: VAULTS and TOOLS sections with glyphs and counts, a scrolling middle so
+/// nothing is cut off at 640px, and an account footer.
+#[cfg(target_os = "macos")]
+fn sidebar_mac(s: &State, t: &Theme) -> El {
+    let Some(open) = &s.open else { return el() };
+    let (all, fav, arc, bin) = counts(&open.items);
+    let mac_nav = |key: &str, glyph: &str, words: &str, n: Option<usize>, on: bool| {
+        let mut r = row()
+            .key(key.to_string())
+            .role("button")
+            .label(words.to_string())
+            .h(28.0)
+            .px(8.0)
+            .gap(8.0)
+            .items_center()
+            .radius(7.0)
+            .fill(if on { t.selection_row } else { t.sidebar_bg })
+            .hover(t.hover)
+            .focusable(true)
+            .child(label(&format!("{key}-glyph"), glyph, type_::LIST_ITEM, t.text_secondary))
+            .child(label(&format!("{key}-label"), words, type_::LIST_ITEM, t.text))
+            .child(spacer());
+        if let Some(n) = n {
+            r = r.child(label(&format!("{key}-count"), &n.to_string(), type_::BADGE, t.text_tertiary));
+        }
+        r
+    };
+    let on_detail = s.pane == Pane::Detail;
+    let mut scroll = col().w_full().grow(1.0).gap(2.0).scroll(rune::ScrollSpec { stick_bottom: false });
+    scroll = scroll.child(label("side-vault", "VAULTS", type_::SECTION_LABEL, t.text_tertiary));
+    scroll = scroll.child(label("side-vault-name", &open.name, type_::LIST_ITEM, t.text));
+    let glyphs = ["\u{25a4}", "\u{25cf}", "\u{25a0}", "\u{25c6}", "\u{25b2}"];
+    for (i, (name, kind)) in FILTERS.iter().enumerate() {
+        let kind = *kind;
+        let n = match kind {
+            None => all,
+            Some(k) => open.items.iter().filter(|(_, it)| it.item_type == k).count(),
+        };
+        scroll = scroll.child(
+            mac_nav(&format!("filter-{i}"), glyphs[i], name, Some(n), on_detail && s.filter == kind)
+                .on_press(move |s: &mut State| s.set_filter(kind)),
+        );
+    }
+    let entries: [(&str, &str, &str, usize, View); 4] = [
+        ("view-all", "\u{25cb}", "All", all, View::All),
+        ("view-fav", "\u{2605}", "Favourites", fav, View::Favorites),
+        ("view-archive", "\u{25a3}", "Archive", arc, View::Archive),
+        ("view-trash", "\u{2715}", "Trash", bin, View::Trash),
+    ];
+    for (key, g, words, n, view) in entries {
+        let on = s.list.view == view && on_detail;
+        scroll = scroll.child(mac_nav(key, g, words, Some(n), on).on_press(move |s: &mut State| s.set_view(view.clone())));
+    }
+    let tags = tags(&open.items);
+    if !tags.is_empty() {
+        scroll = scroll.child(label("side-tags", "TAGS", type_::SECTION_LABEL, t.text_tertiary));
+        for (i, (name, n)) in tags.into_iter().enumerate() {
+            let view = View::Tag(name.clone());
+            let on = s.list.view == view;
+            scroll = scroll.child(mac_nav(&format!("tag-{i}"), "#", &name, Some(n), on).on_press(move |s: &mut State| s.set_view(view.clone())));
+        }
+    }
+    scroll = scroll.child(el().h(6.0)).child(label("side-tools", "TOOLS", type_::SECTION_LABEL, t.text_tertiary));
+    scroll = scroll
+        .child(mac_nav("nav-new", "+", "New item", None, s.pane == Pane::Edit).on_press(|s: &mut State| s.new_item()))
+        .child(mac_nav("nav-generator", "\u{2735}", "Generator", None, s.pane == Pane::Generator).on_press(|s: &mut State| s.open_generator()))
+        .child(mac_nav("nav-import", "\u{2193}", "Import", None, s.pane == Pane::Import).on_press(|s: &mut State| s.open_import()))
+        .child(mac_nav("nav-send", "\u{2197}", "Send links", None, false).on_press(|s: &mut State| s.open_send()))
+        .child(mac_nav("nav-incoming", "\u{2199}", "Shared with me", None, false).on_press(|s: &mut State| s.open_incoming()))
+        .child(mac_nav("nav-health", "\u{2665}", "Health", None, false).on_press(|s: &mut State| s.open_health()))
+        .child(mac_nav("nav-emergency", "\u{2691}", "Emergency access", None, false).on_press(|s: &mut State| s.open_emergency()))
+        .child(mac_nav("nav-travel", "\u{2708}", "Travel mode", None, false).on_press(|s: &mut State| s.open_travel()))
+        .child(mac_nav("nav-export", "\u{2191}", "Export", None, false).on_press(|s: &mut State| s.open_export()))
+        .child(mac_nav("nav-settings", "\u{2699}", "Settings", None, false).on_press(|s: &mut State| s.open_settings()));
+
+    let small = |key: &str, words: &str| outline(key, words, t).h(28.0).px(8.0).w(0.0).grow(1.0);
+    col()
+        .w(200.0)
+        .h_full()
+        .px(8.0)
+        .py(12.0)
+        .gap(2.0)
+        .fill(t.sidebar_bg)
+        .child(lockup(t))
+        .child(el().h(8.0))
+        .child(scroll)
+        .child(match &s.note {
+            Some(words) if open.online => label("side-note", words, type_::STATUS, t.text_secondary),
+            _ => el().h(0.0),
+        })
+        .child(el().h(1.0).w_full().fill(t.card_border))
+        .child(nav("auto-lock", &lock_label(s), false, t).on_press(|s: &mut State| s.cycle_auto_lock()))
+        .child(
+            row()
+                .gap(6.0)
+                .child(small("lock-now", "Lock now").on_press(|s: &mut State| s.lock()))
+                .child(small("sign-out", "Sign out").on_press(|s: &mut State| s.sign_out())),
+        )
 }
