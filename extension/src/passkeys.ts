@@ -6,6 +6,8 @@ import type { PasskeyRecord } from '../../ui/src/pass/types.ts'
 
 /** What the crate must provide (wasm). Signatures are ASN.1 DER ES256, as WebAuthn wants. */
 export interface PasskeyCrypto {
+  /** False while the crate lacks the passkey exports; the provider then declines before any prompt. Absent = ready. */
+  ready?(): Promise<boolean>
   generate(): Promise<{ pkcs8: string; x: Uint8Array; y: Uint8Array }>
   sign(pkcs8: string, data: Uint8Array): Promise<Uint8Array>
   sha256(data: Uint8Array): Promise<Uint8Array>
@@ -42,13 +44,19 @@ export const unb64u = (s: string): Uint8Array => {
 const utf8 = (s: string) => new TextEncoder().encode(s)
 const cat = (...p: Uint8Array[]) => { const o = new Uint8Array(p.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of p) { o.set(x, i); i += x.length } return o }
 
+/** Small built-in list of common public suffixes (no PSL dependency): a site must not claim one as its rpId. */
+const PUBLIC_SUFFIXES = new Set(['com', 'net', 'org', 'edu', 'gov', 'io', 'app', 'dev', 'nl', 'de', 'fr', 'uk', 'eu', 'us', 'ca', 'au', 'jp', 'cn', 'in', 'br', 'ru',
+  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'me.uk', 'com.au', 'net.au', 'org.au', 'co.jp', 'or.jp', 'ne.jp', 'co.nz', 'co.za', 'co.in', 'com.br', 'com.cn', 'com.mx', 'com.tr',
+  'github.io', 'gitlab.io', 'herokuapp.com', 'vercel.app', 'netlify.app', 'pages.dev', 'workers.dev', 'web.app', 'firebaseapp.com', 'blogspot.com', 'azurewebsites.net',
+  'cloudfront.net', 'amazonaws.com', 's3.amazonaws.com', 'appspot.com'])
+
 /** A page may only use an rpId that is its own host or a registrable-looking parent of it (WebAuthn §5.1.3). */
 export function rpIdAllowed(rpId: string, origin: string): boolean {
   const u = new URL(origin)
   if (u.protocol !== 'https:' && !(u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1'))) return false
   const h = u.hostname
-  if (rpId === h) return true
-  return h.endsWith(`.${rpId}`) && rpId.includes('.') && !/^[\d.]+$/.test(rpId)
+  if (rpId === h) return !PUBLIC_SUFFIXES.has(rpId) || h === 'localhost'
+  return h.endsWith(`.${rpId}`) && rpId.includes('.') && !/^[\d.]+$/.test(rpId) && !PUBLIC_SUFFIXES.has(rpId)
 }
 
 // ---- minimal CBOR (map, bytes, text, ints) for the none attestation and the COSE key ----
