@@ -1,6 +1,6 @@
 // Tasks 17, 66, 74: import every fixture, export + re-import, 6 MiB attachment round trip.
 import { expect, test, type Page } from '@playwright/test'
-import { createItem, openItem, openTool, rnd, signUpWithVault } from './lib/app.ts'
+import { createItem, gotoSettings, openItem, openTool, rnd, signUpWithVault } from './lib/app.ts'
 import { t, tx } from './lib/t.ts'
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -10,10 +10,11 @@ const FIX = join(import.meta.dirname, '../../crates/beebeeb-pass-import/tests/fi
 // fixture file -> text typed in "Search sources". README files and the password-protected / encrypted ones are skipped.
 const SOURCE: Record<string, string> = {
   '1password.csv': '1Password', 'bitwarden.csv': 'Bitwarden', 'bitwarden.json': 'Bitwarden', 'chrome.csv': 'Chrome', 'edge.csv': 'Edge',
-  'firefox.csv': 'Firefox', 'keepass.csv': 'KeePass', 'keepassxc.csv': 'KeePassXC', 'keepass.xml': 'KeePass', 'keeper.csv': 'Keeper',
+  'firefox.csv': 'Firefox', 'keepass.csv': 'KeePass', 'keepassxc.csv': 'KeePass', 'keepass.xml': 'KeePass', 'keeper.csv': 'Keeper',
   'keeper.json': 'Keeper', 'lastpass.csv': 'LastPass', 'nordpass.csv': 'NordPass', 'proton.csv': 'Proton', 'proton.json': 'Proton',
-  'safari.csv': 'Safari', 'dashlane.json': 'Dashlane', 'beebeeb-pass.json': 'Beebeeb',
+  'safari.csv': 'Safari', 'dashlane.json': 'Dashlane',
 }
+// beebeeb-pass.json is the raw content of our encrypted file (the app asks for a password); the export test covers that path.
 const files = readdirSync(FIX).filter((f) => f in SOURCE)
 
 async function importFile(page: Page, source: string, path: string) {
@@ -43,10 +44,11 @@ test.describe('import fixtures (17)', () => {
 test('encrypted export re-imports with the same item count; CSV needs the password (66)', async ({ page }) => {
   const a = await signUpWithVault(page)
   for (let i = 0; i < 3; i++) await createItem(page, 'shell.new.login', `exp-${i}-${rnd()}`, [[/^password/i, 'pw-' + rnd()]])
-  await openTool(page, 'shell.importExport')
-  await page.getByRole('button', { name: t('settings.data.export') }).first().click().catch(() => {})
-  await page.getByLabel(t('export.format.enc')).check()
+  await gotoSettings(page, t('settings.nav.data'))
+  await page.getByRole('button', { name: t('settings.data.export') }).filter({ hasText: t('settings.data.export.sub') }).click()
+  await page.getByRole('button', { name: t('export.format.enc') }).click()
   await page.getByLabel(tx('export.filepw')).fill('export file password 99!')
+  await page.getByLabel(t('export.account')).fill(a.password)
   const dl = page.waitForEvent('download')
   await page.getByRole('button', { name: tx('export.go') }).click()
   const file = join(test.info().outputDir, 'export.zip')
@@ -54,7 +56,7 @@ test('encrypted export re-imports with the same item count; CSV needs the passwo
   await (await dl).saveAs(file)
   await expect(page.getByText(/Exported 1 vault/)).toBeVisible()
   // CSV: no download without the account password
-  await page.getByLabel(t('export.format.csv')).check()
+  await page.getByRole('button', { name: t('export.format.csv') }).click()
   await page.getByRole('button', { name: tx('export.go') }).click()
   await expect(page.getByLabel(t('export.account'))).toBeVisible()
   await page.getByLabel(t('export.account')).fill(a.password)
@@ -64,7 +66,7 @@ test('encrypted export re-imports with the same item count; CSV needs the passwo
   // re-import the encrypted file
   await openTool(page, 'shell.importExport')
   await page.getByLabel(t('import.source.search')).fill('Beebeeb')
-  await page.getByRole('button', { name: /beebeeb/i }).first().click()
+  await page.locator('.imp-src').filter({ hasText: /Beebeeb Pass/ }).first().click()
   await page.getByLabel(t('import.file.label')).setInputFiles(file)
   await page.getByLabel(t('import.password.label')).fill('export file password 99!')
   await page.getByRole('button', { name: t('import.password.open') }).click()
