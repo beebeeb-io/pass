@@ -144,6 +144,11 @@ impl<D: HttpDriver> AuthSession<D> {
         self.sign_out();
     }
 
+    /// The driver the session was built with (authenticated requests outside the OPAQUE flow).
+    pub fn driver(&self) -> &D {
+        &self.driver
+    }
+
     pub fn is_signed_in(&self) -> bool {
         self.signed_in
     }
