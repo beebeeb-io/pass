@@ -8,6 +8,9 @@ test('device link: B shows a code, A approves it, B unlocks without the phrase (
   const b = await newUser(browser)
   await b.page.goto('/')
   await b.page.getByRole('button', { name: t('auth.welcome.signin') }).click()
+  // The server starts a link only for a signed-in session: B signs in with email + password, then shows the code.
+  await b.page.getByLabel(t('auth.field.email')).fill(a.email)
+  await b.page.getByLabel(tx('auth.field.password')).fill(a.password)
   await b.page.getByRole('button', { name: t('auth.signin.device') }).click()
   const code = (await b.page.getByLabel(t('link.code')).or(b.page.locator('[aria-label="' + t('link.code') + '"]')).first().innerText()).replace(/[^A-Z0-9]/gi, '')
   expect(code).toHaveLength(8)
