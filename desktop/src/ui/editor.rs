@@ -2,55 +2,86 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::draft::{is_secret, AddStep, DraftField, Slot, ADDABLE};
 
 pub(super) fn editor(s: &State, t: &Theme) -> El {
     let d: &Draft = &s.draft;
-    let mut body = col()
-        .gap(10.0)
-        .child(label(
-            "edit-heading",
-            if d.id.is_some() { "Edit item" } else { "New item" },
-            type_::TITLE,
-            t.text,
-        ))
-        .child(input("edit-title", "Title", "Name this item", &d.title, t).on_edit(|s: &mut State| &mut s.draft.title));
-    for (n, f) in d.fields.iter().enumerate() {
-        let hidden = f.kind == FieldKind::Hidden;
-        let mut line = row()
-            .gap(8.0)
-            .child(
-                col().w(150.0).child(
-                    input(&format!("edit-f{n}-name"), "Name", "Name this field", &f.name, t)
-                        .on_edit(move |s: &mut State| &mut s.draft.fields[n].name),
-                ),
-            )
-            .child(
-                col().grow(1.0).child(
-                    input(&format!("edit-f{n}-value"), if hidden { "Secret" } else { "Value" }, "Value", &f.value, t)
-                        .on_edit(move |s: &mut State| &mut s.draft.fields[n].value),
-                ),
-            );
-        if hidden {
-            line = line.child(outline(&format!("edit-f{n}-gen"), "Generate", t).on_press(move |s: &mut State| s.generate_into(n)));
+    let mut body = col().gap(10.0).child(label(
+        "edit-heading",
+        if d.id.is_some() { "Edit item" } else { "New item" },
+        type_::TITLE,
+        t.text,
+    ));
+    if d.id.is_none() {
+        // The type menu (PM-07g): a new item can still change type.
+        let mut types = row().gap(6.0).wrap();
+        for ty in ItemType::ALL {
+            types = types.child(toggle(&format!("edit-type-{}", ty.name()), type_name(ty), ty == d.item_type, t).on_press(move |s: &mut State| {
+                s.touch();
+                s.draft.retype(ty);
+            }));
         }
-        line = line.child(outline(&format!("edit-f{n}-remove"), "Remove", t).on_press(move |s: &mut State| {
-            s.touch();
-            s.draft.remove_field(n);
-        }));
-        body = body.child(line);
+        body = body.child(types);
     }
-    body = body
-        .child(
+    body = body.child(input("edit-title", "Title", "Name this item", &d.title, t).on_edit(|s: &mut State| &mut s.draft.title));
+    for (n, f) in d.fields.iter().enumerate() {
+        body = body.child(field_line(d, (None, n), f, t));
+    }
+    for (si, sec) in d.sections.iter().enumerate() {
+        body = body.child(
             row()
                 .gap(8.0)
-                .child(outline("edit-add-text", "Add field", t).on_press(|s: &mut State| s.draft.add_field(FieldKind::Text)))
-                .child(outline("edit-add-secret", "Add secret", t).on_press(|s: &mut State| s.draft.add_field(FieldKind::Hidden))),
-        )
+                .items_center()
+                .child(
+                    col().grow(1.0).child(
+                        input(&format!("edit-s{si}-name"), "Section", "Name this section", &sec.name, t)
+                            .on_edit(move |s: &mut State| &mut s.draft.sections[si].name),
+                    ),
+                )
+                .child(outline(&format!("edit-s{si}-add"), "Add field", t).on_press(move |s: &mut State| {
+                    s.touch();
+                    s.draft.add_to = Some(si);
+                    s.draft.adding = AddStep::Choose;
+                }))
+                .child(outline(&format!("edit-s{si}-remove"), "Remove section", t).on_press(move |s: &mut State| {
+                    s.touch();
+                    s.draft.remove_section(si);
+                })),
+        );
+        for (n, f) in sec.fields.iter().enumerate() {
+            body = body.child(field_line(d, (Some(si), n), f, t));
+        }
+    }
+    body = body.child(add_flow(d, t)).child(
+        row()
+            .gap(8.0)
+            .child(outline("edit-add-field", "Add a field", t).on_press(|s: &mut State| {
+                s.touch();
+                s.draft.add_to = None;
+                s.draft.adding = AddStep::Choose;
+            }))
+            .child(outline("edit-add-section", "Add a section", t).on_press(|s: &mut State| {
+                s.touch();
+                s.draft.add_section("Section");
+            })),
+    );
+    if d.item_type == ItemType::Ssh {
+        // On device: the key pair is made here and sealed with the item; nothing is sent before saving.
+        body = body.child(outline("edit-ssh-generate", "Generate key pair on this PC", t).on_press(|s: &mut State| {
+            s.touch();
+            s.draft.generate_ssh();
+        }));
+        if d.keygen_failed {
+            body = body.child(label("edit-ssh-failed", "The key could not be made. Try again.", type_::STATUS, crate::tokens::red_text(t.dark)));
+        }
+    }
+    body = body
         .child(input("edit-url", "Website", "https://", &d.url, t).on_edit(|s: &mut State| &mut s.draft.url))
         .child(
             input("edit-totp", "One-time password", "Base32 secret or otpauth:// link", &d.totp, t)
                 .on_edit(|s: &mut State| &mut s.draft.totp),
         )
+        .child(totp_check(d, t))
         .child(input("edit-notes", "Notes", "Anything else", &d.notes, t).on_edit(|s: &mut State| &mut s.draft.notes))
         .child(problem(s, t))
         .child(
@@ -60,6 +91,102 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
                 .child(outline("edit-cancel", "Cancel", t).on_press(|s: &mut State| s.cancel_edit())),
         );
     pane_frame(t).scroll(rune::ScrollSpec { stick_bottom: false }).child(body)
+}
+
+/// Tells right away whether the typed one-time password secret reads.
+fn totp_check(d: &Draft, t: &Theme) -> El {
+    let text = d.totp.text.trim();
+    if text.is_empty() {
+        return el().h(0.0);
+    }
+    if beebeeb_pass::totp::Totp::parse(text).is_ok() {
+        label("edit-totp-ok", "Codes will be made from this secret.", type_::CAPTION, t.text_secondary)
+    } else {
+        label("edit-totp-bad", "Not a valid secret or otpauth link.", type_::STATUS, crate::tokens::red_text(t.dark))
+    }
+}
+
+/// One editable field: name, value, move up/down, remove (with a confirmation when it holds something).
+fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
+    let (sec, n) = slot;
+    let key = match sec {
+        Some(si) => format!("edit-s{si}-f{n}"),
+        None => format!("edit-f{n}"),
+    };
+    let secret = is_secret(f.kind);
+    let mut line = row()
+        .gap(8.0)
+        .child(col().w(150.0).child(input(&format!("{key}-name"), "Name", "Name this field", &f.name, t).on_edit(move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").name)))
+        .child(
+            col().grow(1.0).child(
+                input(&format!("{key}-value"), if secret { "Secret" } else { "Value" }, "Value", &f.value, t).on_edit(move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").value),
+            ),
+        );
+    if secret && sec.is_none() {
+        line = line.child(outline(&format!("{key}-gen"), "Generate", t).on_press(move |s: &mut State| s.generate_into(n)));
+    }
+    line = line
+        .child(outline(&format!("{key}-up"), "Up", t).on_press(move |s: &mut State| {
+            s.touch();
+            s.draft.move_field(slot, -1);
+        }))
+        .child(outline(&format!("{key}-down"), "Down", t).on_press(move |s: &mut State| {
+            s.touch();
+            s.draft.move_field(slot, 1);
+        }));
+    if d.confirm_remove == Some(slot) {
+        line = line
+            .child(primary(&format!("{key}-remove-yes"), "Remove it", t).on_press(move |s: &mut State| {
+                s.touch();
+                s.draft.remove_at(slot);
+            }))
+            .child(outline(&format!("{key}-remove-no"), "Keep", t).on_press(|s: &mut State| {
+                s.touch();
+                s.draft.confirm_remove = None;
+            }));
+    } else {
+        line = line.child(outline(&format!("{key}-remove"), "Remove", t).on_press(move |s: &mut State| {
+            s.touch();
+            match s.draft.field_mut(slot) {
+                Some(f) if !f.value.text.is_empty() => s.draft.confirm_remove = Some(slot),
+                _ => s.draft.remove_at(slot),
+            }
+        }));
+    }
+    line
+}
+
+/// The "add a field" steps: choose a type (PM-07h), then name it (PM-07p).
+fn add_flow(d: &Draft, t: &Theme) -> El {
+    match d.adding {
+        AddStep::Closed => el().h(0.0),
+        AddStep::Choose => {
+            let mut kinds = row().gap(6.0).wrap();
+            for (kind, words) in ADDABLE {
+                kinds = kinds.child(outline(&format!("add-kind-{words}"), words, t).on_press(move |s: &mut State| {
+                    s.touch();
+                    s.draft.adding = AddStep::Name(kind);
+                }));
+            }
+            col()
+                .gap(6.0)
+                .child(label("add-title", "What kind of field?", type_::LABEL, t.text))
+                .child(kinds)
+                .child(outline("add-cancel", "Cancel", t).on_press(|s: &mut State| s.draft.cancel_add()))
+        }
+        AddStep::Name(_) => col()
+            .gap(6.0)
+            .child(input("add-name", "Field name", "For example: Recovery code", &d.new_name, t).on_edit(|s: &mut State| &mut s.draft.new_name))
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(primary("add-confirm", "Add field", t).on_press(|s: &mut State| {
+                        s.touch();
+                        s.draft.finish_add();
+                    }))
+                    .child(outline("add-cancel", "Cancel", t).on_press(|s: &mut State| s.draft.cancel_add())),
+            ),
+    }
 }
 
 pub(super) fn toggle(key: &str, words: &str, on: bool, t: &Theme) -> El {
