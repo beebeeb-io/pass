@@ -1,74 +1,157 @@
-//! Sign-up, recovery, step-up, account deletion (task 38). Stubs: every export throws `not_implemented`.
+//! Sign-up, recovery, step-up, account deletion (task 38). Thin exports over `beebeeb_pass::account`.
+//!
+//! The free functions take the host `fetch` callback (see [`crate::driver`]) as the last argument, like
+//! `PassSession.signedOut`: there is no other way to reach the API before a session exists.
 
-#![allow(unused_variables)]
+use std::cell::RefCell;
 
+use beebeeb_pass::account::{self, SignUp};
+use beebeeb_pass::auth::AuthSession;
+use beebeeb_pass::cache::MemoryCache;
+use beebeeb_pass::http::HttpTransport;
+use beebeeb_pass::merge::MergePolicy;
+use beebeeb_pass::sync::SyncClient;
+use js_sys::Function;
 use wasm_bindgen::prelude::*;
 
-use crate::session::PassSession;
+use crate::driver::FetchDriver;
+use crate::session::{PassSession, err, pe};
+
+fn session_from(auth: AuthSession<FetchDriver>, driver: FetchDriver) -> PassSession {
+    let client = SyncClient::new(HttpTransport(driver.clone()), MemoryCache::new(), MergePolicy::LastWriterWins);
+    PassSession { auth, client, driver }
+}
 
 /// Sign-up in progress; the steps run in order (verifyEmail, acceptTerms, setPassword, phrase,
-/// confirmWords, finish).
+/// confirmWords, finish). Errors carry core's code (`wrong_code`, `password_breached`, ...).
 #[wasm_bindgen]
 pub struct PassSignUp {
-    _private: (),
+    inner: Option<SignUp<FetchDriver>>,
+    driver: FetchDriver,
+}
+
+impl PassSignUp {
+    fn su(&mut self) -> Result<&mut SignUp<FetchDriver>, JsError> {
+        self.inner.as_mut().ok_or_else(|| err("wrong_state"))
+    }
 }
 
 #[wasm_bindgen]
 impl PassSignUp {
     #[wasm_bindgen(js_name = verifyEmail)]
     pub async fn verify_email(&mut self, code: &str) -> Result<(), JsError> {
-        Err(JsError::new("not_implemented"))
+        self.su()?.verify_email(code).await.map_err(pe)
+    }
+
+    /// Mails a new code.
+    #[wasm_bindgen(js_name = resendCode)]
+    pub async fn resend_code(&mut self) -> Result<(), JsError> {
+        self.su()?.resend_code().await.map_err(pe)
     }
 
     #[wasm_bindgen(js_name = acceptTerms)]
     pub async fn accept_terms(&mut self) -> Result<(), JsError> {
-        Err(JsError::new("not_implemented"))
+        self.su()?.accept_terms();
+        Ok(())
+    }
+
+    /// The server's minimum password length.
+    #[wasm_bindgen(js_name = minLength)]
+    pub fn min_length(&mut self) -> Result<u32, JsError> {
+        Ok(self.su()?.min_length())
     }
 
     #[wasm_bindgen(js_name = setPassword)]
     pub async fn set_password(&mut self, password: &str) -> Result<(), JsError> {
-        Err(JsError::new("not_implemented"))
+        self.su()?.set_password(password).await.map_err(pe)
     }
 
-    pub fn phrase(&self) -> Result<String, JsError> {
-        Err(JsError::new("not_implemented"))
+    /// The 12 recovery words, space separated; shown once.
+    pub fn phrase(&mut self) -> Result<String, JsError> {
+        let words = self.su()?.phrase();
+        if words.is_empty() {
+            return Err(err("wrong_state"));
+        }
+        Ok(words.join(" "))
     }
 
+    /// The 1-based word positions `confirmWords` asks for.
+    #[wasm_bindgen(js_name = challengePositions)]
+    pub fn challenge_positions(&mut self) -> Result<Vec<u32>, JsError> {
+        Ok(self.su()?.challenge_positions().into_iter().map(|p| p as u32).collect())
+    }
+
+    /// `words` are the answers in the order of `challengePositions()`. Rejects `wrong_words`.
     #[wasm_bindgen(js_name = confirmWords)]
     pub fn confirm_words(&mut self, words: Vec<String>) -> Result<(), JsError> {
-        Err(JsError::new("not_implemented"))
+        let su = self.su()?;
+        let positions = su.challenge_positions();
+        if positions.len() != words.len() {
+            return Err(err("wrong_words"));
+        }
+        let answers: Vec<(usize, String)> = positions.into_iter().zip(words).collect();
+        if su.confirm_words(&answers) { Ok(()) } else { Err(err("wrong_words")) }
     }
 
-    pub async fn finish(&mut self, device_name: &str) -> Result<(), JsError> {
-        Err(JsError::new("not_implemented"))
+    /// Creates the account; resolves the signed-in, unlocked session. The sign-up is spent after this.
+    pub async fn finish(&mut self, device_name: &str) -> Result<PassSession, JsError> {
+        let su = self.inner.take().ok_or_else(|| err("wrong_state"))?;
+        let auth = su.finish(device_name).await.map_err(pe)?;
+        Ok(session_from(auth, self.driver.clone()))
     }
 }
 
 #[wasm_bindgen(js_name = signUpStart)]
-pub async fn sign_up_start(email: &str) -> Result<PassSignUp, JsError> {
-    Err(JsError::new("not_implemented"))
+pub async fn sign_up_start(email: &str, fetch: Function) -> Result<PassSignUp, JsError> {
+    let driver = FetchDriver::new(fetch);
+    let su = SignUp::start(driver.clone(), email).await.map_err(pe)?;
+    Ok(PassSignUp { inner: Some(su), driver })
+}
+
+thread_local! {
+    /// The recovery in progress: its fetch driver and the phrase the user typed (to unlock afterwards).
+    static RECOVERING: RefCell<Option<(FetchDriver, zeroize::Zeroizing<String>)>> = const { RefCell::new(None) };
 }
 
 #[wasm_bindgen(js_name = recoverStart)]
-pub async fn recover_start(email: &str, phrase: &str) -> Result<(), JsError> {
-    Err(JsError::new("not_implemented"))
+pub async fn recover_start(email: &str, phrase: &str, fetch: Function) -> Result<(), JsError> {
+    RECOVERING.with(|r| r.borrow_mut().take());
+    let driver = FetchDriver::new(fetch);
+    account::recover_start(&driver, email, phrase).await.map_err(pe)?;
+    RECOVERING.with(|r| *r.borrow_mut() = Some((driver, zeroize::Zeroizing::new(phrase.to_string()))));
+    Ok(())
 }
 
+/// Sets the new password; resolves the signed-in, unlocked session. Rejects `sign_in_required` when the
+/// account has two-factor on (the password is changed; sign in normally).
 #[wasm_bindgen(js_name = recoverFinish)]
-pub async fn recover_finish(new_password: &str) -> Result<(), JsError> {
-    Err(JsError::new("not_implemented"))
+pub async fn recover_finish(new_password: &str) -> Result<PassSession, JsError> {
+    let (driver, phrase) = RECOVERING
+        .with(|r| r.borrow().as_ref().map(|(d, p)| (d.clone(), p.clone())))
+        .ok_or_else(|| err("wrong_state"))?;
+    account::recover_finish(&driver, new_password).await.map_err(pe)?;
+    RECOVERING.with(|r| r.borrow_mut().take());
+    let mut auth = AuthSession::new(driver.clone());
+    // The driver holds the new session token already.
+    auth.assume_signed_in();
+    auth.unlock_with_recovery_phrase(&phrase).map_err(pe)?;
+    Ok(session_from(auth, driver))
 }
 
 #[wasm_bindgen]
 impl PassSession {
-    /// Re-checks the password; resolves a confirm token for destructive calls.
+    /// Re-checks the password; resolves a confirm token for destructive calls. Rejects
+    /// `invalid_credentials` on a wrong password.
     #[wasm_bindgen(js_name = stepUp)]
     pub async fn step_up(&self, password: &str) -> Result<String, JsError> {
-        Err(JsError::new("not_implemented"))
+        account::step_up_with(&self.driver, password).await.map_err(pe)
     }
 
+    /// Not wired yet: the gated delete call needs the `X-Confirm-Token` header, which the fetch callback
+    /// cannot carry (needs a driver change, see the task report).
     #[wasm_bindgen(js_name = deleteAccount)]
     pub async fn delete_account(&self, confirm_token: &str) -> Result<(), JsError> {
+        let _ = confirm_token;
         Err(JsError::new("not_implemented"))
     }
 }
