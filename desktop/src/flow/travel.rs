@@ -48,6 +48,28 @@ pub fn set_mode(s: &Shared, on: bool, password: Option<Zeroizing<String>>) -> Re
     })
 }
 
+/// Travel mode just went on: the hidden vaults must leave the screen, the memory and the disk. The session
+/// forgets every vault it holds, reads the list again (the server now hides them), and the offline copy is
+/// rewritten from that, or erased when it cannot be. When the reload fails the session is locked and the copy
+/// erased, so nothing hidden stays behind. The shown vault is an empty state when none is visible.
+pub fn hide_after_on(s: &Shared, dir: &Path) -> Result<OpenVault, Fail> {
+    let mut sess = lock(s);
+    sess.forget_vaults();
+    match sess.load_online() {
+        Ok((vault, snap)) => {
+            if snap.save(dir).is_err() {
+                Snapshot::erase(dir);
+            }
+            Ok(vault)
+        }
+        Err(e) => {
+            sess.lock();
+            Snapshot::erase(dir);
+            Err(fail(&e))
+        }
+    }
+}
+
 fn step_fail(e: &PassError) -> Fail {
     match e {
         PassError::Auth(_) | PassError::Format(_) => Fail::WrongPassword,
@@ -81,6 +103,62 @@ pub fn banner_words(hidden: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::fake::Server;
+    use crate::net::{Backend, Net};
+    use crate::session::Session;
+    use beebeeb_core::recovery::{generate_recovery_phrase, recover_from_phrase};
+    use beebeeb_pass::error::TransportError;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// The fake server plus the travel routes: with travel on, the vault list is empty (no vault is safe).
+    #[derive(Clone)]
+    struct Travelling(Server, Arc<AtomicBool>);
+
+    impl Backend for Travelling {
+        fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
+            let on = self.1.load(Ordering::SeqCst);
+            match (method, path) {
+                ("GET", "/v1/pass/settings") => Ok((200, format!("{{\"travel_mode\":{on}}}"))),
+                ("PUT", "/v1/pass/settings/travel") => {
+                    self.1.store(body.unwrap().contains("true"), Ordering::SeqCst);
+                    Ok((200, "{}".into()))
+                }
+                ("GET", "/v1/pass/vaults") if on => Ok((200, "{\"vaults\":[]}".into())),
+                _ => self.0.call(method, path, body),
+            }
+        }
+        fn set_token(&self, t: Option<&str>) {
+            self.0.set_token(t);
+        }
+    }
+
+    #[test]
+    fn travel_on_leaves_no_hidden_vault_in_the_copy_and_creates_none() {
+        let server = Server::default();
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut sess = Session::new(Net::new(Travelling(server.clone(), flag.clone())));
+        sess.adopt_session("tok-1");
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        sess.unlock(&recover_from_phrase(&phrase).unwrap()).unwrap();
+        let (vault, snap) = sess.load_online().unwrap();
+        assert_eq!(vault.name, "Personal");
+        let dir = std::env::temp_dir().join(format!("bbpass-travel-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        snap.save(&dir).unwrap();
+        let before = server.stored_text();
+        assert!(String::from_utf8_lossy(&std::fs::read(dir.join("cache.json")).unwrap()).contains(&vault.vault_id.to_string()));
+
+        let shared: Shared = Arc::new(Mutex::new(sess));
+        set_mode(&shared, true, None).unwrap();
+        let shown = hide_after_on(&shared, &dir).unwrap();
+
+        assert!(shown.items.is_empty() && shown.vault_id.is_nil(), "an empty state, not the hidden vault");
+        let disk = String::from_utf8_lossy(&std::fs::read(dir.join("cache.json")).unwrap()).to_string();
+        assert!(!disk.contains(&vault.vault_id.to_string()), "the hidden vault left the copy on disk");
+        assert_eq!(server.stored_text(), before, "no vault was created while travel is on");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn hidden_count_skips_the_safe_vaults() {
