@@ -37,6 +37,22 @@ pub trait HttpDriver {
         Err(TransportError::Network("binary requests are not supported by this driver".into()))
     }
 
+    /// An authenticated JSON request with extra headers (`X-Confirm-Token` on gated calls). The default
+    /// delegates to [`Self::request`] when there are none and refuses otherwise: a gated call must never
+    /// go out without its header.
+    async fn request_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+        headers: &[(&str, &str)],
+    ) -> Result<(u16, String), TransportError> {
+        if headers.is_empty() {
+            return self.request(method, path, body).await;
+        }
+        Err(TransportError::Network("extra request headers are not supported by this driver".into()))
+    }
+
     /// An unauthenticated JSON request (Send open, device revoke with a secret, PIN unlock): the driver
     /// must not attach the session token. The default errors.
     async fn request_public(
@@ -169,20 +185,44 @@ pub mod native {
             path: &str,
             body: Option<String>,
         ) -> Result<(u16, String), TransportError> {
+            self.request_with_headers(method, path, body, &[]).await
+        }
+
+        async fn request_with_headers(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<String>,
+            headers: &[(&str, &str)],
+        ) -> Result<(u16, String), TransportError> {
             let net = |e: ureq::Error| TransportError::Network(e.to_string());
             let url = format!("{}{path}", self.base_url.trim_end_matches('/'));
             let token = self.token.lock().map(|t| t.clone()).unwrap_or_default();
             // No token (before sign-in): the unauthenticated login legs carry no header.
             let auth = if token.is_empty() { String::new() } else { format!("Bearer {token}") };
             let mut resp = match (method, body) {
-                ("GET", _) => self.agent.get(&url).header("Authorization", &auth).call(),
-                ("DELETE", _) => self.agent.delete(&url).header("Authorization", &auth).call(),
+                ("GET", _) => {
+                    let mut r = self.agent.get(&url).header("Authorization", &auth);
+                    for (k, v) in headers {
+                        r = r.header(*k, *v);
+                    }
+                    r.call()
+                }
+                ("DELETE", _) => {
+                    let mut r = self.agent.delete(&url).header("Authorization", &auth);
+                    for (k, v) in headers {
+                        r = r.header(*k, *v);
+                    }
+                    r.call()
+                }
                 (m, b) => {
                     let b = b.unwrap_or_default();
                     let req = if m == "POST" { self.agent.post(&url) } else { self.agent.put(&url) };
-                    req.header("Authorization", &auth)
-                        .header("Content-Type", "application/json")
-                        .send(b)
+                    let mut r = req.header("Authorization", &auth).header("Content-Type", "application/json");
+                    for (k, v) in headers {
+                        r = r.header(*k, *v);
+                    }
+                    r.send(b)
                 }
             }
             .map_err(net)?;

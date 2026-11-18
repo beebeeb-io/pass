@@ -256,19 +256,34 @@ pub async fn step_up_with<D: HttpDriver>(driver: &D, password: &str) -> Result<S
     }
 }
 
-/// Password step-up; returns the confirm token (delete account, export CSV, travel off).
-///
-/// NOT WIRED: needs the session's driver, which `AuthSession` keeps private (`auth.rs`, task 36). Use
-/// [`step_up_with`] with the driver until `AuthSession` gets a `pub(crate) fn driver(&self) -> &D`.
+/// Password step-up on the session's driver; returns the confirm token (delete account, export CSV,
+/// travel off). A wrong password is `invalid_credentials`.
 pub async fn step_up<D: HttpDriver>(auth: &AuthSession<D>, password: &str) -> Result<String, PassError> {
-    let _ = (auth, password);
-    Err(code_err("not_implemented"))
+    step_up_with(auth.driver(), password).await
 }
 
-/// NOT WIRED: the gated `POST /v1/auth/account/delete-request` needs the `X-Confirm-Token` header and
-/// [`HttpDriver`] has no header channel (`http.rs` and the wasm driver are not owned by task 38), and it
-/// needs the session's driver (see [`step_up`]).
+/// The gated `POST /v1/auth/account/delete-request` through a driver, with `confirm_token` (from
+/// [`step_up_with`]) as `X-Confirm-Token`. The server starts the deletion grace period.
+pub async fn delete_account_with<D: HttpDriver>(driver: &D, confirm_token: &str) -> Result<(), PassError> {
+    if confirm_token.trim().is_empty() {
+        return Err(code_err("confirm_token_required"));
+    }
+    let (status, text) = driver
+        .request_with_headers(
+            "POST",
+            "/v1/auth/account/delete-request",
+            Some("{}".to_string()),
+            &[("X-Confirm-Token", confirm_token)],
+        )
+        .await?;
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(crate::error::TransportError::Http { status, body: text }.into())
+    }
+}
+
+/// Requests account deletion with the confirm token from [`step_up`].
 pub async fn delete_account<D: HttpDriver>(auth: &mut AuthSession<D>, confirm_token: &str) -> Result<(), PassError> {
-    let _ = (auth, confirm_token);
-    Err(code_err("not_implemented"))
+    delete_account_with(auth.driver(), confirm_token).await
 }

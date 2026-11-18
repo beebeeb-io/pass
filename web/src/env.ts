@@ -68,13 +68,28 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
   const timer = autoLock({ onLock })
   const tabs = tabSync({ onLock, onSignedOut, onUnlocked })
   const fetchOmit: Env['fetch'] = (u, i) => fetch(u, { ...i, credentials: 'omit' })
-  const driver: FetchDriver = async (method, path, body, token) => {
+  // (method, path, body, token, contentType?, headers?). A contentType means a binary call: the body is a
+  // Uint8Array and the answer comes back as `bytes`. `headers` are extra request headers (X-Confirm-Token).
+  const driver = async (
+    method: string,
+    path: string,
+    body?: string | Uint8Array,
+    token?: string,
+    contentType?: string,
+    headers?: Record<string, string>,
+  ): Promise<{ status: number; body: string; bytes?: Uint8Array }> => {
     const r = await fetchOmit(API_URL + path, {
       method,
-      headers: { 'content-type': 'application/json', 'x-beebeeb-client': 'pass-web', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-      body,
+      headers: {
+        'content-type': contentType ?? 'application/json',
+        'x-beebeeb-client': 'pass-web',
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(headers ?? {}),
+      },
+      body: body as BodyInit | undefined,
       cache: 'no-store',
     })
+    if (contentType) return { status: r.status, body: '', bytes: new Uint8Array(await r.arrayBuffer()) }
     return { status: r.status, body: await r.text() }
   }
   return {
