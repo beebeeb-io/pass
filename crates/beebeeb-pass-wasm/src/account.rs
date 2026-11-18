@@ -153,11 +153,10 @@ impl PassSession {
         account::step_up_with(&self.driver, password).await.map_err(pe)
     }
 
-    /// Not wired yet: the gated delete call needs the `X-Confirm-Token` header, which the fetch callback
-    /// cannot carry (needs a driver change, see the task report).
+    /// Requests account deletion (`POST /v1/auth/account/delete-request`, `X-Confirm-Token`) with the
+    /// token `stepUp` returned.
     #[wasm_bindgen(js_name = deleteAccount)]
     pub async fn delete_account(&self, confirm_token: &str) -> Result<(), JsError> {
-        let _ = confirm_token;
-        Err(JsError::new("not_implemented"))
+        account::delete_account_with(&self.driver, confirm_token).await.map_err(pe)
     }
 }
