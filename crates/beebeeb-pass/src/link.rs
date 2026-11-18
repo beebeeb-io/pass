@@ -530,15 +530,17 @@ pub async fn link_approve_typed_with_master<D: HttpDriver>(
     Ok(())
 }
 
-/// Approver, by session: needs the master key, which [`AuthSession`] does not keep (it derives
-/// `pass_root` and drops it). Hosts call [`link_approve_typed_with_master`] until the session exposes it.
-#[allow(unused_variables)]
+/// Approver, by session: uses the master key the session holds while unlocked (after sign-up, unlock,
+/// phrase or link). A locked session has none: `master_key_unavailable`.
 pub async fn link_approve_typed<D: HttpDriver>(
     auth: &AuthSession<D>,
     link_id: &str,
     code: &str,
 ) -> Result<(), PassError> {
-    Err(PassError::Auth("master_key_unavailable".into()))
+    let master = auth
+        .master_key()
+        .ok_or_else(|| PassError::Auth("master_key_unavailable".into()))?;
+    link_approve_typed_with_master(auth.driver(), master, link_id, code).await
 }
 
 pub async fn link_deny<D: HttpDriver>(driver: &D, link_id: &str) -> Result<(), PassError> {
