@@ -14,3 +14,5 @@ button.link.back, button.edit { display: inline-flex; align-items: center; gap: 
 .lockscreen .lockup { align-self: flex-start; }
 .lockscreen form { width: 100%; text-align: left; }
 .lockscreen h1 { margin: 4px 0 0; font-size: 22px; }
+.lockscreen input.pin { text-align: center; font-family: var(--mono); font-size: 22px; letter-spacing: 0.5em; width: 11ch; }
+.lockscreen .alt { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }

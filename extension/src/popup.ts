@@ -1,9 +1,9 @@
 import { errMessage } from '../../ui/src/pass.ts'
-import { groupCode, chipKinds, filterItems, groupByKind, groupByLetter, GROUP_LABEL, pushRecent, recentRows, siteRows, subtitle, TYPE_LABEL } from '../../ui/src/list.ts'
+import { groupCode, filterItems, groupByLetter, viewOf, GROUP_LABEL, pushRecent, recentRows, siteRows, subtitle, TYPE_LABEL } from '../../ui/src/list.ts'
 import { blankItem, CONFLICT_MSG } from '../../ui/src/edit.ts'
 import { remotePass } from './remote.ts'
 import { pickBlock } from '../../ui/src/app/pick.ts'
-import type { Item, ItemRow, ItemType, Vault } from '../../ui/src/pass.ts'
+import type { Item, ItemRow, ItemType, LockInfo, Vault } from '../../ui/src/pass.ts'
 
 const pass = remotePass()
 const app = document.getElementById('app')!
@@ -98,15 +98,41 @@ async function signInScreen() {
   show(lockup(), h('h1', {}, 'Sign in'), h('p', { class: 'sub' }, 'Use your Beebeeb account. Same password, same recovery phrase.'),
     authForm('sign-in', await pass.email()))
 }
-async function unlockScreen() {
+const openVaultTab = () => void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') })
+const errText = (e: unknown) => errMessage((e as Error).message) || (e as Error).message
+
+/** Locked: PIN when one is set, else password. A passkey cannot be asked from the popup, so it opens the vault tab. */
+async function unlockScreen(usePassword = false): Promise<void> {
   if (await pass.needsPhrase()) return phraseScreen()
-  show(h('div', { class: 'lockscreen' },
-    lockup(),
-    h('span', { class: 'locktile' }, icon('lock', 34)),
-    h('h1', {}, 'Pass is locked'),
-    h('p', { class: 'sub' }, 'Enter your password to unlock your vaults.'),
-    authForm('unlock', await pass.email())),
+  const info = await pass.lockInfo().catch((): LockInfo => ({ pin: false, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: false }))
+  const email = await pass.email()
+  const out = (...n: Node[]) => show(h('div', { class: 'lockscreen' }, lockup(), h('span', { class: 'locktile' }, icon('lock', 34)),
+    h('h1', {}, 'Pass is locked'), ...n),
     h('button', { class: 'link', onclick: async () => { await pass.signOut(); await render() } }, 'Use another account'))
+  const openPass = () => h('button', { class: 'alt', type: 'button', onclick: openVaultTab }, icon('lock', 16), 'Open Pass')
+  if (info.sessionEnded) return out(h('p', { class: 'sub' }, 'Your session ended. Enter your password to sign in again.'), authForm('unlock', email))
+  if (info.pin && !usePassword) {
+    const err = h('div', { class: 'error', hidden: '' })
+    const pin = h('input', { class: 'pin', type: 'password', inputmode: 'numeric', maxlength: '6', autocomplete: 'off', autofocus: '', 'aria-label': 'PIN' })
+    const go = async () => {
+      pin.setAttribute('disabled', '')
+      try { await pass.unlockWithPin(pin.value); await render() } catch (e) {
+        const m = (e as Error).message
+        if (m === 'pin_gone' || m === 'session_ended') return unlockScreen(true)
+        const left = (e as Error & { attemptsLeft?: number }).attemptsLeft
+        err.textContent = m === 'pin_wrong' ? `Wrong PIN${typeof left === 'number' ? `, ${left} ${left === 1 ? 'try' : 'tries'} left` : ''}` : errText(e)
+        err.removeAttribute('hidden'); pin.value = ''; pin.removeAttribute('disabled'); pin.focus()
+      }
+    }
+    pin.addEventListener('input', () => { pin.value = pin.value.replace(/\D/g, ''); if (pin.value.length === 6) void go() })
+    out(h('p', { class: 'sub' }, 'Enter your 6-digit PIN.'), pin, err,
+      ...(info.passkey ? [openPass()] : []),
+      h('button', { class: 'link', onclick: () => void unlockScreen(true) }, 'Use password'))
+    return pin.focus()
+  }
+  out(h('p', { class: 'sub' }, 'Enter your password to unlock your vaults.'), authForm('unlock', email),
+    ...(info.passkey ? [openPass()] : []),
+    ...(info.pin ? [h('button', { class: 'link', onclick: () => void unlockScreen() }, 'Use PIN')] : []))
 }
 
 /** First unlock on this device: signing in proves the password, but only the recovery phrase opens the vaults. */
@@ -162,13 +188,14 @@ async function vaultScreen() {
       h('button', { onclick: () => render() }, 'Try again'))
   }
   if (!vaults.length) {
-    return show(lockup(), h('div', { class: 'empty' }, 'No vaults yet. Create your first one in the Beebeeb app.'), lockBtn())
+    return show(lockup(), h('div', { class: 'empty' }, 'No vaults yet. Create your first one in Pass.'),
+      h('button', { class: 'primary', onclick: openVaultTab }, 'Create a vault'), lockBtn())
   }
   const vault = vaults[0]!
   let rows: ItemRow[] = []
   let type: ItemType | 'all' | 'codes' = 'all'
   let q = ''
-  try { rows = await pass.items(vault.id) } catch (e) {
+  try { rows = (await pass.items(vault.id)).filter((r) => viewOf(r.item) === 'active') } catch (e) {
     return show(lockup(), h('div', { class: 'error' }, (e as Error).message), h('button', { onclick: () => render() }, 'Try again'))
   }
   const list = h('div', { class: 'list' })
@@ -185,7 +212,7 @@ async function vaultScreen() {
   }
   const chips = h('div', { class: 'chips' })
   const hasCodes = rows.some((r) => r.item.totp)
-  const kinds: (ItemType | 'all' | 'codes')[] = [...chipKinds(rows), ...(hasCodes ? ['codes' as const] : [])]
+  const kinds: (ItemType | 'all' | 'codes')[] = ['all', ...(Object.keys(GROUP_LABEL) as ItemType[]).filter((t) => rows.some((r) => r.item.type === t)), ...(hasCodes ? ['codes' as const] : [])]
   const chipLabel = (t: string) => (t === 'all' ? 'All' : t === 'codes' ? 'Codes' : GROUP_LABEL[t as ItemType])
   const row = (r: ItemRow, code = false) => h('button', { class: 'row', onclick: () => open(r) },
     tile(r.item), h('span', { class: 'txt' }, h('span', { class: 't' }, r.item.title),
@@ -208,7 +235,10 @@ async function vaultScreen() {
     }
     // All: logins by letter, then Cards / Identities / Notes as their own sections. A single kind: by letter.
     const sections: [string, ItemRow[]][] = type === 'all'
-      ? groupByKind(shown).flatMap(([k, rs]) => (k === 'login' ? groupByLetter(rs) : [[GROUP_LABEL[k], rs] as [string, ItemRow[]]]))
+      ? (Object.keys(GROUP_LABEL) as ItemType[]).flatMap((k) => {
+          const rs = shown.filter((r) => r.item.type === k)
+          return !rs.length ? [] : k === 'login' ? groupByLetter(rs) : [[GROUP_LABEL[k], rs] as [string, ItemRow[]]]
+        })
       : groupByLetter(shown)
     list.replaceChildren(...pre, ...sections.flatMap(([l, rs]) => grp(l, rs)))
   }
@@ -218,7 +248,7 @@ async function vaultScreen() {
   const vaultScreenDraw = () => { show(top(), h('div', { class: 'search' }, icon('search', 18), search), chips, list); draw() }
   const top = () => h('div', { class: 'bar' }, lockup(),
     h('span', { class: 'bar-r' }, h('button', { class: 'edit', onclick: () => newScreen(vault.id, back) }, icon('plus', 14), 'New'),
-      h('button', { class: 'link', title: 'Open the full vault in a tab', onclick: () => void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') }) }, 'Open'), lockBtn()))
+      h('button', { class: 'link', title: 'Open the full vault in a tab', onclick: openVaultTab }, 'Open'), lockBtn()))
   vaultScreenDraw()
 }
 
