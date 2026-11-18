@@ -8,7 +8,7 @@ export const en: Record<string, string> = {
   'signup.email.label': 'Email',
   'signup.email.invalid': 'Enter a valid email address.',
   'signup.verify.title': 'Check your email',
-  'signup.verify.sub': 'We sent a 6-digit code to {email}.',
+  'signup.verify.sub': 'We sent a {n}-digit code to {email}.',
   'signup.verify.label': 'Code',
   'signup.verify.wrong': 'That code is wrong or has expired. Check it or ask for a new one.',
   'signup.verify.resend': 'Send a new code',

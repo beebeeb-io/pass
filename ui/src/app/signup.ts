@@ -2,7 +2,7 @@
 // Every key and account step goes through PassApi (wasm); the screen only collects text.
 import type { PassApi } from '../pass.ts'
 import { errMessage } from '../pass.ts'
-import { ConfirmPositions } from '../pass/signup.ts'
+import { ConfirmPositions, EMAIL_CODE_LENGTH } from '../pass/signup.ts'
 import type { AppOptions } from './ctx.ts'
 import { copyText } from './clipboard.ts'
 import { h, icon, lockup } from './dom.ts'
@@ -66,13 +66,13 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
   }
 
   const stepVerify = (notice = '') => {
-    const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '6', required: true })
+    const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: String(EMAIL_CODE_LENGTH), required: true })
     const out = err()
     const info = h('div', { class: 'note', role: 'status', hidden: !notice }, notice)
     const go = h('button', { class: 'primary', type: 'submit' }, t('signup.continue'))
     const run = guard(go, out, async () => { await pass.signUpVerifyEmail(code.value); stepTerms() },
-      (e) => /wrong|expired|invalid|code/.test(raw(e)) ? t('signup.verify.wrong') : errMessage((e as Error).message) || t('signup.error'))
-    draw(back(stepEmail), ...head('verify', t('signup.verify.title'), t('signup.verify.sub', { email })),
+      (e) => /wrong_code/.test(raw(e)) ? t('signup.verify.wrong') : errMessage((e as Error).message) || t('signup.error'))
+    draw(back(stepEmail), ...head('verify', t('signup.verify.title'), t('signup.verify.sub', { n: EMAIL_CODE_LENGTH, email })),
       form(run, h('label', {}, t('signup.verify.label'), code), info, out, go),
       h('button', { class: 'link', type: 'button', onclick: async () => {
         try { await pass.signUpStart(email); stepVerify(t('signup.verify.resent')) } catch (e) { show(out, errMessage((e as Error).message) || t('signup.error')) }

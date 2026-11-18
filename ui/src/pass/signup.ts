@@ -3,6 +3,9 @@
 import type { PassCore } from './core.ts'
 import type { Env, FetchDriver, PassApi, SessionLike } from './types.ts'
 
+/** Digits in the e-mail code. Server `CODE_LENGTH`; core's policy has it but wasm `PassSignUp` does not expose it yet. */
+export const EMAIL_CODE_LENGTH = 8
+
 /** The wasm sign-up object (crate `account.rs`). */
 export interface SignUpLike {
   verifyEmail(code: string): Promise<void>
