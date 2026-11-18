@@ -16,10 +16,10 @@ use crate::driver::{HttpFetch, NativeDriver};
 use crate::tools::{ImportPreview, parse_import, preview_of};
 use crate::{PassFfiError, block_on, now_ms};
 
-type Client = SyncClient<HttpTransport<NativeDriver>, MemoryCache>;
+pub(crate) type Client = SyncClient<HttpTransport<NativeDriver>, MemoryCache>;
 type R<T> = Result<T, PassFfiError>;
 
-fn new_client(driver: &NativeDriver) -> Client {
+pub(crate) fn new_client(driver: &NativeDriver) -> Client {
     SyncClient::new(HttpTransport(driver.clone()), MemoryCache::new(), MergePolicy::LastWriterWins)
 }
 fn uuid(s: &str) -> R<Uuid> {
@@ -59,15 +59,15 @@ pub struct SavedItem {
     pub merged: bool,
 }
 
-struct Inner {
-    auth: AuthSession<NativeDriver>,
-    client: Client,
-    driver: NativeDriver,
+pub(crate) struct Inner {
+    pub(crate) auth: AuthSession<NativeDriver>,
+    pub(crate) client: Client,
+    pub(crate) driver: NativeDriver,
 }
 
 impl Inner {
-    fn lock(&mut self) {
-        self.auth.lock();
+    pub(crate) fn lock(&mut self) {
+        beebeeb_pass::lock::lock(&mut self.auth);
         self.client.lock();
         self.client = new_client(&self.driver);
     }
@@ -79,7 +79,7 @@ pub struct PassSession {
 }
 
 impl PassSession {
-    fn g(&self) -> MutexGuard<'_, Inner> {
+    pub(crate) fn g(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 }

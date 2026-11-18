@@ -66,6 +66,20 @@ impl HttpDriver for NativeDriver {
         Ok((r.status, r.body))
     }
 
+    /// Unauthenticated call (PIN unlock): the host gets `token: None`.
+    async fn request_public(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
+        let r = self
+            .fetch
+            .request(method.into(), path.into(), body, None)
+            .map_err(|FetchError::Network { message }| TransportError::Network(message))?;
+        Ok((r.status, r.body))
+    }
+
     fn set_session_token(&self, token: Option<&str>) {
         *self.token.lock().unwrap_or_else(|e| e.into_inner()) = token.map(|t| Zeroizing::new(t.to_string()));
     }

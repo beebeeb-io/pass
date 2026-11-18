@@ -149,3 +149,133 @@ fn import_commit_writes_sealed_items() {
         assert!(!body.as_deref().unwrap_or("").contains("hunter2"), "password must never leave unsealed");
     }
 }
+
+// ---- Lock, PIN, sealed persistence, snapshot ----
+
+use beebeeb_core::kdf::MasterKey;
+
+const DEVICE: &str = "dev-1";
+
+fn master() -> MasterKey {
+    MasterKey::from_bytes([7u8; 32])
+}
+
+fn share_body() -> String {
+    // base64 of 32 bytes of 0x09.
+    r#"{"server_share":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk="}"#.into()
+}
+
+#[test]
+fn pin_valid_is_exactly_six_digits() {
+    assert!(pin_valid("123456".into()));
+    for bad in ["12345", "1234567", "12345a", "", "１２３４５６"] {
+        assert!(!pin_valid(bad.into()), "{bad}");
+    }
+}
+
+#[test]
+fn pin_set_posts_verifier_and_returns_record_then_remove_deletes() {
+    let (s, log) = session(200, &share_body());
+    assert!(s.pin_set("12345".into(), DEVICE.into()).is_err(), "short pin refused before any request");
+    assert!(log.lock().unwrap().is_empty());
+    let rec = s.pin_set("123456".into(), DEVICE.into()).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&rec).unwrap();
+    assert_eq!(v["v"], 1);
+    assert!(!rec.contains("123456"));
+    {
+        let l = log.lock().unwrap();
+        assert_eq!((l[0].0.as_str(), l[0].1.as_str()), ("POST", "/v1/pass/pin"));
+        assert!(!l[0].2.as_ref().unwrap().contains("123456"), "the PIN itself never leaves the device");
+    }
+    s.pin_remove(DEVICE.into()).unwrap();
+    assert_eq!(log.lock().unwrap()[1].1, format!("/v1/pass/pin/{DEVICE}"));
+    s.lock();
+    assert!(s.pin_set("123456".into(), DEVICE.into()).is_err(), "locked");
+}
+
+#[test]
+fn pin_unlock_wrong_gone_and_success() {
+    // The record comes from an online unlocked session; unlock runs on a locked one.
+    let (a, _) = session(200, &share_body());
+    let rec = a.pin_set("123456".into(), DEVICE.into()).unwrap();
+    let sealed = beebeeb_pass::persist::seal_session(&master(), DEVICE, "tok").unwrap();
+
+    let (l, _) = session(401, r#"{"attempts_left":2}"#);
+    l.lock();
+    let e = l.pin_unlock(rec.clone(), "123456".into(), DEVICE.into(), sealed.clone()).unwrap_err();
+    assert_eq!(e.to_string(), "pin_wrong:attempts_left:2");
+    assert!(!l.is_unlocked());
+
+    let (l, _) = session(410, "{}");
+    l.lock();
+    let e = l.pin_unlock(rec.clone(), "123456".into(), DEVICE.into(), sealed.clone()).unwrap_err();
+    assert_eq!(e.to_string(), "pin_gone");
+
+    let (l, _) = session(200, &share_body());
+    l.lock();
+    assert!(l.pin_unlock("not json".into(), "123456".into(), DEVICE.into(), sealed.clone()).is_err());
+    assert!(l.pin_unlock(rec.clone(), "12".into(), DEVICE.into(), sealed.clone()).is_err());
+    // Wrong device: the sealed session is bound to it.
+    assert!(l.pin_unlock(rec.clone(), "123456".into(), "other".into(), sealed.clone()).is_err());
+    assert!(!l.is_unlocked());
+    l.pin_unlock(rec, "123456".into(), DEVICE.into(), sealed).unwrap();
+    assert!(l.is_unlocked());
+    assert_eq!(l.lock_state(), "open");
+}
+
+#[test]
+fn sealed_session_roundtrip_and_lock_state() {
+    let (s, _) = session(200, "{}");
+    assert!(s.seal_session(DEVICE.into()).is_err(), "no token yet");
+    assert_eq!(s.lock_state(), "open");
+    s.lock();
+    assert_eq!(s.lock_state(), "screen_locked");
+    s.unlock(vec![7; 32]).unwrap();
+    let sealed = beebeeb_pass::persist::seal_session(&master(), DEVICE, "tok").unwrap();
+    assert!(s.resume_sealed(sealed.clone(), "other".into()).is_err());
+    s.resume_sealed(sealed, DEVICE.into()).unwrap();
+    let again = s.seal_session(DEVICE.into()).unwrap();
+    assert_eq!(beebeeb_pass::persist::open_session(&master(), DEVICE, &again).unwrap(), "tok");
+    s.sign_out();
+    assert_eq!(s.lock_state(), "signed_out");
+}
+
+#[test]
+fn password_unlock_with_back_off() {
+    // One test: the attempt counter is process-global.
+    beebeeb_pass::lock::reset_attempts();
+    let (s, _) = session(200, "{}");
+    assert!(s.seal_master_key("pw".into()).is_ok());
+    let sealed = s.seal_master_key("correct horse".into()).unwrap();
+    let sealed_session = beebeeb_pass::persist::seal_session(&master(), DEVICE, "tok").unwrap();
+    assert!(!sealed.windows(7).any(|w| w == [7u8; 7]), "master key not in the blob");
+    s.lock();
+    assert_eq!(s.attempt_state(), AttemptState { failures: 0, wait_until_ms: 0 });
+
+    let e = s.unlock_password(sealed.clone(), "wrong".into(), sealed_session.clone(), DEVICE.into()).unwrap_err();
+    assert_eq!(e.to_string(), "wrong_password", "{e}");
+    assert!(!s.is_unlocked());
+    assert!(s.attempt_state().failures >= 1);
+
+    beebeeb_pass::lock::reset_attempts();
+    s.unlock_password(sealed, "correct horse".into(), sealed_session, DEVICE.into()).unwrap();
+    assert!(s.is_unlocked() && s.lock_state() == "open");
+    assert_eq!(s.attempt_state().failures, 0);
+    s.lock();
+    assert!(s.seal_master_key("x".into()).is_err(), "locked: no master key");
+}
+
+#[test]
+fn snapshot_export_load_roundtrip_records_last_synced() {
+    let (a, _) = session(200, "{}");
+    assert_eq!(a.last_synced(), 0);
+    let snap = a.snapshot_export().unwrap();
+    let text = String::from_utf8_lossy(&snap).to_string();
+    assert!(text.contains("last_synced"));
+    let (b, _) = session(200, "{}");
+    b.snapshot_load(snap.clone()).unwrap();
+    assert!(b.last_synced() > 1_700_000_000_000, "export stamps now");
+    assert!(b.snapshot_load(b"garbage".to_vec()).is_err());
+    b.lock();
+    assert!(b.snapshot_load(snap).is_err(), "locked: no pass_root");
+}
