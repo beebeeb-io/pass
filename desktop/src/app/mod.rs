@@ -682,6 +682,26 @@ mod tests {
     }
 
     #[test]
+    fn link_entry_points_reach_their_screens() {
+        let (mut s, _server, dir, _) = signed_in();
+        s.open_link_approve();
+        assert_eq!(s.screen, Screen::Link);
+        s.close_link();
+        assert_eq!(s.screen, Screen::Vault);
+        s.sign_out();
+        assert_eq!(s.screen, Screen::Welcome);
+        s.go_link_sign_in();
+        assert_eq!(s.screen, Screen::SignIn);
+        // After a password sign-in the recovery step starts the device link.
+        s.signin_password = Some(Zeroizing::new("pw".to_string()));
+        s.screen = Screen::Recovery;
+        s.start_link_new();
+        assert_eq!(s.screen, Screen::Link);
+        s.close_link();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn filter_narrows_the_list() {
         let (mut s, _server, dir, _) = signed_in();
         s.set_filter(Some(ItemType::Login));

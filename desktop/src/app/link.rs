@@ -168,7 +168,6 @@ impl State {
     }
 
     /// Approving device: Account > Approve a sign-in. Needs the open vault (the unlocked account).
-    #[allow(dead_code)] // the Account screen (task 11) calls it
     pub fn open_link_approve(&mut self) {
         if self.open.is_none() {
             return;

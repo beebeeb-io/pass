@@ -23,6 +23,13 @@ impl State {
         self.spawn(move || Done::Auth(flow::sign_in(&session, &email, &pw)));
     }
 
+    /// Welcome > "Sign in with another device". The link needs the account password first (it seals the keybag), so
+    /// this goes to the password step; once signed in, the recovery step offers "Ask another device instead".
+    pub fn go_link_sign_in(&mut self) {
+        self.problem = Some("Sign in with your password, then choose another device instead of the recovery phrase.");
+        self.screen = Screen::SignIn;
+    }
+
     pub fn submit_code(&mut self) {
         if self.busy {
             return;

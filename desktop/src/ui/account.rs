@@ -188,6 +188,9 @@ fn devices(s: &State, t: &Theme) -> El {
         .child(body)
         .child(confirm_card(s, t))
         .child(err(s, t));
+    if s.open.is_some() {
+        c = c.child(row().child(outline("dev-approve", "Approve a new device", t).on_press(|s: &mut State| s.open_link_approve())));
+    }
     if others {
         c = c.child(row().child(outline("dev-out-others", "Sign out everywhere else", t).on_press(|s: &mut State| s.sign_out_others())));
     }
