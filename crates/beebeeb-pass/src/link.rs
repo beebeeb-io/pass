@@ -249,6 +249,12 @@ pub fn link_qr_payload(link_id: &str) -> Option<String> {
     })
 }
 
+/// New device: abandon a link. Drops its state, an approved master key included, so a cancelled or
+/// abandoned link leaves no key in memory. Unknown ids are a no-op.
+pub fn link_cancel(link_id: &str) {
+    NEW.with(|m| m.borrow_mut().remove(link_id));
+}
+
 /// New device: one poll. Also answers the approver's typed-code message when it has arrived.
 /// A wrong code or tampered answer is an error (the state is dropped); the approver side denies the
 /// link, so a poll then reports `Denied`.
@@ -558,8 +564,9 @@ struct ProofStart {
 }
 
 /// Answers the server's fresh account-key challenge for this session (`/v1/auth/key-proof`): the session
-/// becomes `proven`, which approving a device requires.
-async fn prove_key<D: HttpDriver>(driver: &D, master: &MasterKey) -> Result<(), PassError> {
+/// becomes `proven`, which approving a device requires. Public so a host holding the master key itself
+/// (the `link_approve_typed_with_master` path) can prove before approving.
+pub async fn prove_key<D: HttpDriver>(driver: &D, master: &MasterKey) -> Result<(), PassError> {
     use base64::engine::general_purpose::STANDARD_NO_PAD;
     use beebeeb_core::key_proof::{KeyProofBinding, KeyProofChallenge, answer_challenge};
     let st: ProofStart = call(driver, "POST", "/v1/auth/key-proof/start", None).await?;

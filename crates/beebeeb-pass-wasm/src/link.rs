@@ -77,6 +77,12 @@ impl PassSession {
             .map_err(pe)
     }
 
+    /// New browser: abandons a link and drops its state (an approved master key included).
+    #[wasm_bindgen(js_name = linkCancel)]
+    pub fn link_cancel(&self, link_id: &str) {
+        link::link_cancel(link_id)
+    }
+
     #[wasm_bindgen(js_name = linkDeny)]
     pub async fn link_deny(&self, link_id: &str) -> Result<(), JsError> {
         link::link_deny(&self.driver, link_id).await.map_err(pe)
