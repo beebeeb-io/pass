@@ -1,0 +1,3 @@
+type,account_name,account_holder,cc_number,code,expiration_month,expiration_year,note
+visa,Main card,A. Example,4111111111111111,123,08,2030,travel
+bank,Savings,A. Example,,,,,no card number
