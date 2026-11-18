@@ -24,21 +24,6 @@ import { sharePanel, sharedPanel } from './share.ts'
 import { travelPanel } from './travel.ts'
 import { noVaults, vaultNav } from './vaults.ts'
 
-// Icons the shared set lacks; added once under `sh-` names (dom.ts builds them through the Trusted Types policy).
-Object.assign(ICONS, {
-  'sh-star': '<path d="m12 4 2.4 5 5.4.7-4 3.8 1 5.4L12 16.2 7.2 18.9l1-5.4-4-3.8 5.4-.7Z"/>',
-  'sh-archive': '<rect x="3.5" y="5" width="17" height="4" rx="1.5"/><path d="M5 9v9.5h14V9M10 13h4"/>',
-  'sh-heart': '<path d="M12 19s-7-4.3-7-9.5A4 4 0 0 1 12 8a4 4 0 0 1 7 1.5C19 14.7 12 19 12 19Z"/>',
-  'sh-send': '<path d="M20 4 10 14M20 4l-6 16-4-6-6-4Z"/>',
-  'sh-users': '<circle cx="9" cy="9" r="3"/><path d="M3.5 19c.6-3 3-4.5 5.5-4.5s4.9 1.5 5.5 4.5M16 6.5a3 3 0 0 1 0 5.5M18.5 15c1.4.6 2.3 1.8 2.5 4"/>',
-  'sh-plane': '<path d="M3 13.5 21 5l-4.5 15-4.2-5.2L9 18l.5-4.5Z"/>',
-  'sh-terminal': '<path d="m5 8 4 4-4 4M11 17h8"/>',
-  'sh-wifi': '<path d="M3.5 9a13 13 0 0 1 17 0M6.5 12.5a8.5 8.5 0 0 1 11 0M9.5 16a4 4 0 0 1 5 0"/><circle cx="12" cy="19" r=".8"/>',
-  'sh-menu': '<path d="M4 7h16M4 12h16M4 17h16"/>',
-  'sh-chev': '<path d="m9 6 6 6-6 6"/>',
-  'sh-offline': '<path d="M3 3l18 18M8 5.5A9 9 0 0 1 21 11M16.5 12a5 5 0 0 0-3.2-1.4M5 11a9 9 0 0 1 2.2-1.9M8.5 15a5 5 0 0 1 2-1.1M12 19h.01"/>',
-})
-
 const MAIN: ItemType[] = ['login', 'note', 'ssh', 'card', 'identity', 'passkey']
 const MORE: ItemType[] = ['password', 'wifi', 'api_credential', 'passport', 'driver_licence', 'document', 'custom']
 const NEW_TYPES: ItemType[] = ['login', 'note', 'card', 'identity', 'password', 'ssh', 'wifi', 'api_credential', 'passport', 'driver_licence', 'document', 'custom']

@@ -37,4 +37,9 @@ export async function deleteVault(core: PassCore, vaultId: string, baseRevision:
   try { await s.deleteVault(vaultId, baseRevision) } catch (e) { throw mapConflict(e) }
 }
 
-export async function moveItem(_core: PassCore, _from: string, _to: string, _itemId: string): Promise<void> { throw new Error('not implemented') }
+export async function moveItem(core: PassCore, from: string, to: string, itemId: string): Promise<void> {
+  if (from === to) throw new Error('The item is already in that vault.')
+  const s = core.s()
+  if (!s.moveItem) throw new Error('Moving items is not available.')
+  try { await s.moveItem(from, to, itemId) } catch (e) { throw mapConflict(e) }
+}

@@ -162,3 +162,13 @@ test('every PassApi method on Pass has a proxy op, and the driver is credential-
   expect(methods.filter((m) => !(POPUP_OPS as readonly string[]).includes(m))).toEqual([])
   expect(methods.length).toBeGreaterThan(80)
 })
+
+import { moveItem } from '../src/pass/vaults.ts'
+test('moveItem calls the core with (from, to, id) and rejects a same-vault or unsupported move', async () => {
+  const calls: string[][] = []
+  const core = (s: object) => ({ s: () => s }) as never
+  await moveItem(core({ moveItem: async (...a: string[]) => void calls.push(a) }), 'a', 'b', 'i1')
+  expect(calls).toEqual([['a', 'b', 'i1']])
+  await expect(moveItem(core({ moveItem: async () => {} }), 'a', 'a', 'i1')).rejects.toThrow()
+  await expect(moveItem(core({}), 'a', 'b', 'i1')).rejects.toThrow()
+})

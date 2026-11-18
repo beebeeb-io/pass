@@ -6,13 +6,6 @@ import { copyText } from './clipboard.ts'
 import type { Ctx, ListFilter, Panel } from './ctx.ts'
 import { h, ICONS, icon, tile, toast } from './dom.ts'
 
-// Icons this list needs that dom.ts (not owned here) does not have yet; static trusted path data.
-Object.assign(ICONS, {
-  star: '<path d="m12 3.8 2.5 5.1 5.6.8-4 3.9.9 5.6-5-2.6-5 2.6.9-5.6-4-3.9 5.6-.8Z"/>',
-  pin: '<path d="M9 4h6l-1 6 3 3v1.5H7V13l3-3Z"/><path d="M12 14.5V20"/>',
-  more: '<circle cx="5.5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18.5" cy="12" r="1.2"/>',
-})
-
 type Act = { id: string; label: string; run: () => void | Promise<void>; danger?: boolean }
 
 const purged = new WeakMap<Ctx, Set<string>>() // trash purge: once per vault per unlock (a new Ctx = a new unlock)
