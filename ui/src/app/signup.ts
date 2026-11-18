@@ -2,7 +2,7 @@
 // Every key and account step goes through PassApi (wasm); the screen only collects text.
 import type { PassApi } from '../pass.ts'
 import { errMessage } from '../pass.ts'
-import { ConfirmPositions, EMAIL_CODE_LENGTH } from '../pass/signup.ts'
+import { ConfirmPositions } from '../pass/signup.ts'
 import type { AppOptions } from './ctx.ts'
 import { copyText } from './clipboard.ts'
 import { h, icon, lockup } from './dom.ts'
@@ -21,6 +21,7 @@ const raw = (e: unknown): string => {
 export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, done: () => Promise<void>): void {
   void opts
   let email = ''
+  let codeLength = 0 // from core's policy, set by signUpStart
   let phrase: string[] = []
   const draw = (...kids: (Node | string)[]) => root.replaceChildren(h('div', { class: 'auth signup' }, ...kids))
   const bar = (step: Step) => {
@@ -55,7 +56,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     const run = guard(go, out, async () => {
       const v = em.value.trim()
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) throw new Error(t('signup.email.invalid'))
-      await pass.signUpStart(v)
+      codeLength = await pass.signUpStart(v)
       email = v
       stepVerify()
     }, (e) => (e as Error).message === t('signup.email.invalid') ? t('signup.email.invalid') : errMessage((e as Error).message) || t('signup.error'))
@@ -66,16 +67,16 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
   }
 
   const stepVerify = (notice = '') => {
-    const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: String(EMAIL_CODE_LENGTH), required: true })
+    const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: String(codeLength), required: true })
     const out = err()
     const info = h('div', { class: 'note', role: 'status', hidden: !notice }, notice)
     const go = h('button', { class: 'primary', type: 'submit' }, t('signup.continue'))
     const run = guard(go, out, async () => { await pass.signUpVerifyEmail(code.value); stepTerms() },
       (e) => /wrong_code/.test(raw(e)) ? t('signup.verify.wrong') : errMessage((e as Error).message) || t('signup.error'))
-    draw(back(stepEmail), ...head('verify', t('signup.verify.title'), t('signup.verify.sub', { n: EMAIL_CODE_LENGTH, email })),
+    draw(back(stepEmail), ...head('verify', t('signup.verify.title'), t('signup.verify.sub', { n: codeLength, email })),
       form(run, h('label', {}, t('signup.verify.label'), code), info, out, go),
       h('button', { class: 'link', type: 'button', onclick: async () => {
-        try { await pass.signUpStart(email); stepVerify(t('signup.verify.resent')) } catch (e) { show(out, errMessage((e as Error).message) || t('signup.error')) }
+        try { codeLength = await pass.signUpStart(email); stepVerify(t('signup.verify.resent')) } catch (e) { show(out, errMessage((e as Error).message) || t('signup.error')) }
       } }, t('signup.verify.resend')))
     code.focus()
   }

@@ -95,6 +95,11 @@ impl<D: HttpDriver> SignUp<D> {
         self.terms = true;
     }
 
+    /// Digits in the e-mail code (core's sign-up policy, from the server's `/v1/onboarding`).
+    pub fn code_length(&self) -> u32 {
+        self.flow.policy().code_length
+    }
+
     /// The server's minimum password length.
     pub fn min_length(&self) -> u32 {
         self.flow.policy().min_length

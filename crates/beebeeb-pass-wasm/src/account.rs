@@ -55,6 +55,12 @@ impl PassSignUp {
         Ok(())
     }
 
+    /// Digits in the e-mail code (core's sign-up policy).
+    #[wasm_bindgen(js_name = codeLength)]
+    pub fn code_length(&mut self) -> Result<u32, JsError> {
+        Ok(self.su()?.code_length())
+    }
+
     /// The server's minimum password length.
     #[wasm_bindgen(js_name = minLength)]
     pub fn min_length(&mut self) -> Result<u32, JsError> {

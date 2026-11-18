@@ -290,7 +290,8 @@ export interface PassApi {
   linkApprove(linkId: string, code: string): Promise<void>
   linkDeny(linkId: string): Promise<void>
   // sign-up and recovery
-  signUpStart(email: string): Promise<void>
+  /** Resolves the digits in the e-mail code (core's sign-up policy). */
+  signUpStart(email: string): Promise<number>
   signUpVerifyEmail(code: string): Promise<void>
   signUpAcceptTerms(): Promise<void>
   signUpSetPassword(password: string): Promise<void>
