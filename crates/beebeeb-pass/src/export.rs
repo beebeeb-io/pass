@@ -118,8 +118,11 @@ impl ArchiveWriter {
     }
 }
 
+/// One vault as `(id, name, icon, items)`.
+pub type VaultDoc<'a> = (Uuid, &'a str, &'a str, &'a [(Uuid, Item)]);
+
 /// The `beebeeb-pass.json` document for vaults given as `(id, name, icon, items)`.
-pub fn document(vaults: &[(Uuid, &str, &str, &[(Uuid, Item)])]) -> Result<Vec<u8>, PassError> {
+pub fn document(vaults: &[VaultDoc<'_>]) -> Result<Vec<u8>, PassError> {
     let json = serde_json::json!({
         "format": "beebeeb-pass",
         "version": 1,
@@ -144,7 +147,7 @@ pub async fn export_encrypted<D: HttpDriver, T: PassTransport, C: PassCache>(
         return Err(PassError::Format("empty file password".into()));
     }
     let vaults = collect(auth, client, vault_ids).await?;
-    let doc: Vec<(Uuid, &str, &str, &[(Uuid, Item)])> =
+    let doc: Vec<VaultDoc<'_>> =
         vaults.iter().map(|v| (v.id, v.name.as_str(), v.icon.as_str(), v.items.as_slice())).collect();
     let mut out = ArchiveWriter::new(file_password, &document(&doc)?)?;
     for v in &vaults {
