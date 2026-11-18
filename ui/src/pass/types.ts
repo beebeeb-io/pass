@@ -218,7 +218,9 @@ export interface HealthReport { weak: string[]; reused: string[][]; http: string
 export interface EmergencyGrant { id: string; email: string; waitDays: number; state: string; direction: 'grantor' | 'grantee'; requestedAt?: number }
 
 /** Settings in KV (per device). */
-export interface Settings { autoLockMin: number; theme: 'system' | 'light' | 'dark'; lang: string; clipSecs: number; askReveal: boolean }
+/** KV key `autofill`; fixed shape, read by the extension (pass-clients-parity-23). `never` = hosts never offered a save/fill. */
+export interface Autofill { enabled: boolean; offerSave: boolean; never: string[] }
+export interface Settings { autoLockMin: number; theme: 'system' | 'light' | 'dark'; lang: string; clipSecs: number; askReveal: boolean; autofill: Autofill }
 export type SettingKey = keyof Settings
 
 export interface LoginMatch { vaultId: string; row: ItemRow }

@@ -4,7 +4,7 @@ import type { KV } from '../../ui/src/pass.ts'
 const DB = 'bb-pass'
 const STORE = 'kv'
 
-export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer'] as const
+export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'autofill'] as const
 const KEYS = new Set<string>(['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', ...SETTINGS])
 
 /** Only the epic's keys (plus `recent:*`) may touch IndexedDB, so a bare token or key cannot be stored by mistake. */
