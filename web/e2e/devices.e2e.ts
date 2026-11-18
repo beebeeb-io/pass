@@ -27,12 +27,20 @@ test('device link: B shows a code, A approves it, B unlocks without the phrase (
 test('revoking another session signs that browser context out (67)', async ({ page, browser }) => {
   const a = await signUpWithVault(page)
   const b = await newUser(browser)
-  await signIn(b.page, a)
+  await signIn(b.page, a, { restore: true })
   await gotoSettings(page, t('settings.nav.devices'))
   await page.getByRole('button', { name: t('account.devices.signOut') }).first().click()
   await page.getByRole('button', { name: t('account.devices.signOut') }).last().click()
-  await b.page.reload()
-  await expect(b.page.getByLabel(t('auth.field.email')).or(b.page.getByRole('heading', { name: t('lockscreen.endedTitle') }))).toBeVisible({ timeout: 60_000 })
+  // A reload locks the vault; unlocking (or the first request after it) is what finds out the session is gone.
+  await expect(async () => {
+    await b.page.reload()
+    const pw = b.page.getByLabel(t('lockscreen.password'), { exact: true })
+    if (await pw.isVisible({ timeout: 10_000 }).catch(() => false)) {
+      await pw.fill(a.password)
+      await b.page.getByRole('button', { name: t('lockscreen.unlock'), exact: true }).click()
+    }
+    await expect(b.page.getByLabel(t('auth.field.email')).or(b.page.getByText(t('lockscreen.endedTitle')))).toBeVisible({ timeout: 10_000 })
+  }).toPass({ timeout: 90_000 })
   await b.ctx.close()
 })
 
@@ -41,9 +49,12 @@ test('delete account on a throwaway account (67)', async ({ page }) => {
   await page.getByRole('button', { name: t('shell.account.menu') }).click()
   await page.getByRole('menuitem', { name: t('shell.menu.account') }).click()
   await page.getByRole('tab', { name: t('account.tab.delete') }).click()
-  await page.getByLabel(/DELETE/).first().fill('DELETE')
-  await page.getByLabel(/password/i).first().fill(a.password)
-  await page.getByRole('button', { name: /delete account/i }).last().click()
+  await page.getByRole('button', { name: t('account.delete.continue') }).click()
+  await page.getByLabel(t('account.delete.typeLabel'), { exact: true }).fill(t('account.delete.word'))
+  await page.getByLabel(t('account.delete.understand')).check()
+  await page.getByRole('button', { name: t('account.delete.action'), exact: true }).click()
+  await page.getByLabel(t('account.delete.pwLabel'), { exact: true }).fill(a.password)
+  await page.getByRole('button', { name: t('account.delete.action'), exact: true }).click()
   await expect(page.getByLabel(t('auth.field.email')).or(page.getByRole('button', { name: t('auth.welcome.signin') }))).toBeVisible({ timeout: 60_000 })
   await signInExpectDeleted(page, a)
 })
