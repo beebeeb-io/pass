@@ -1,0 +1,26 @@
+.link { max-width: 360px; margin: 8vh auto 0; display: flex; flex-direction: column; align-items: stretch; gap: 12px; padding: 0 16px; }
+.link .lockup { align-self: flex-start; }
+.link h1 { margin: 0; font-size: 22px; }
+.link .back { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; }
+.link-qr { align-self: center; background: #fff; border-radius: 16px; padding: 10px; line-height: 0; }
+.link-qr svg { width: 148px; height: 148px; shape-rendering: crispEdges; }
+.link-qr path { fill: #000; }
+.link-qr.dim { opacity: 0.35; }
+.link-code { align-self: center; font-family: var(--mono); font-size: 22px; font-weight: 600; letter-spacing: 0.12em; }
+.link-meta { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--ink-3); font-size: 13px; }
+.link-pill { background: var(--paper-3); color: var(--ink-2); border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; }
+.link-as { display: flex; justify-content: space-between; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; font-size: 13px; }
+.link-as span:last-child { color: var(--ink-3); }
+.link-note { display: flex; flex-direction: column; gap: 2px; background: var(--amber-bg); border-radius: 12px; padding: 10px 14px; font-size: 13px; }
+.link-note b { font-weight: 600; }
+.link-big { align-self: center; width: 72px; height: 72px; border-radius: 18px; background: var(--paper-3); display: grid; place-items: center; font-size: 30px; color: var(--ink-2); }
+.link-big.ok { background: var(--amber-bg); color: var(--amber-deep); }
+.link-center { text-align: center; }
+.link-center h1 { text-align: center; }
+.link form { display: flex; flex-direction: column; gap: 10px; text-align: left; }
+.approve-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.approve .code-in { font-family: var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.approve-card { max-width: 400px; display: flex; flex-direction: column; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; }
+.approve-card h2 { margin: 0; font-size: 20px; }
+.approve-code { font-family: var(--mono); background: var(--paper-3); border-radius: 10px; padding: 10px 12px; }
+.approve-actions { display: flex; flex-direction: column; gap: 8px; }
