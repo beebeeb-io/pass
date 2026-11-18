@@ -20,6 +20,9 @@ use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, VaultMeta};
 use beebeeb_pass::sync::SyncClient;
 use uuid::Uuid;
 
+/// Passes the strength gate.
+const STRONG: &str = "tulip-gravel-ocean-fabric-hazard";
+
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     let mut f = std::pin::pin!(f);
@@ -183,9 +186,9 @@ fn encrypted_round_trip_with_attachment() {
     let expected = e.writer.cache().get_item(&e.vault, &item_id).unwrap().unwrap().item;
     e.items[0].1 = expected;
 
-    let zip = enc(&e, &[e.vault], "file pw").unwrap();
+    let zip = enc(&e, &[e.vault], STRONG).unwrap();
 
-    let json: serde_json::Value = serde_json::from_slice(&read_entry(&zip, export::JSON_ENTRY, "file pw").unwrap()).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&read_entry(&zip, export::JSON_ENTRY, STRONG).unwrap()).unwrap();
     assert_eq!(json["format"], "beebeeb-pass");
     assert_eq!(json["version"], 1);
     let v = &json["vaults"][0];
@@ -199,7 +202,7 @@ fn encrypted_round_trip_with_attachment() {
         .collect();
     let want: BTreeMap<Uuid, Item> = e.items.iter().cloned().collect();
     assert_eq!(got, want);
-    assert_eq!(read_entry(&zip, &format!("attachments/{item_id}/0"), "file pw").unwrap(), bytes);
+    assert_eq!(read_entry(&zip, &format!("attachments/{item_id}/0"), STRONG).unwrap(), bytes);
 
     // No plaintext in the file, and every entry is AES-encrypted.
     assert!(!zip.windows(4).any(|w| w == b"pw1\0") && !String::from_utf8_lossy(&zip).contains("Bank"));
@@ -213,10 +216,10 @@ fn encrypted_round_trip_with_attachment() {
 #[test]
 fn wrong_password_fails() {
     let e = env(vec![login("Mail", "u", "p", "")]);
-    let zip = enc(&e, &[e.vault], "right").unwrap();
+    let zip = enc(&e, &[e.vault], STRONG).unwrap();
     assert!(read_entry(&zip, export::JSON_ENTRY, "wrong").is_err());
     assert!(read_entry(&zip, export::JSON_ENTRY, "").is_err());
-    assert!(read_entry(&zip, export::JSON_ENTRY, "right").is_ok());
+    assert!(read_entry(&zip, export::JSON_ENTRY, STRONG).is_ok());
     // An empty export password is refused outright.
     let r = enc(&e, &[e.vault], "");
     assert!(matches!(r, Err(PassError::Format(_))));
@@ -226,7 +229,7 @@ fn wrong_password_fails() {
 fn unknown_vault_and_no_vault_are_errors() {
     let e = env(vec![]);
     let other = Uuid::new_v4();
-    let r = enc(&e, &[other], "x");
+    let r = enc(&e, &[other], STRONG);
     assert!(matches!(r, Err(PassError::UnknownVault(v)) if v == other));
     let r = csv_of(&e, &[], "tok");
     assert!(matches!(r, Err(PassError::Format(_))));
@@ -271,4 +274,24 @@ fn csv_needs_token_and_escapes() {
     assert_eq!((&r[0], &r[2], &r[3]), ("'+cmd", "'-user", "'@SUM(A1)"));
     let r = by("Plain");
     assert_eq!((&r[2], &r[3]), ("alice", "s3cret"));
+}
+
+#[test]
+fn weak_file_password_is_refused() {
+    let e = env(vec![login("Mail", "u", "p", "")]);
+    for pw in ["password", "123456", "hunter2", "correct horse", "abc12345"] {
+        let r = enc(&e, &[e.vault], pw);
+        assert!(matches!(&r, Err(PassError::Format(m)) if m.contains("weak")), "{pw:?} was not refused: {r:?}");
+    }
+}
+
+#[test]
+fn generated_passphrase_is_accepted() {
+    use beebeeb_pass::generator::PassphraseOptions;
+    let e = env(vec![login("Mail", "u", "p", "")]);
+    for _ in 0..20 {
+        let pw = PassphraseOptions::default().generate().unwrap();
+        let zip = enc(&e, &[e.vault], &pw).unwrap_or_else(|err| panic!("{pw:?} refused: {err}"));
+        assert!(read_entry(&zip, export::JSON_ENTRY, &pw).is_ok());
+    }
 }
