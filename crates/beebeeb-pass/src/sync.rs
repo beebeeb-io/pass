@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use beebeeb_core::product_keys::ProductKey;
 
-use crate::api::{CreateVault, PassTransport, PutItem, Role, UpdateVault, b64, unb64};
+use crate::api::{CreateVault, VaultRow, PassTransport, PutItem, Role, UpdateVault, b64, unb64};
 use crate::cache::{CachedItem, PassCache};
 use crate::envelope::{
     self, ItemKey, VaultKey, decrypt_item_keyed, decrypt_vault_meta, encrypt_item_with_key,
@@ -68,6 +68,10 @@ pub struct SyncClient<T: PassTransport, C: PassCache> {
     item_keys: HashMap<(Uuid, Uuid), ItemKey>,
     /// Revision of the tombstone the server holds per (vault, item): the base to recreate over it.
     tombstones: HashMap<(Uuid, Uuid), u64>,
+    /// Vault rows (wrapped key, encrypted meta) as last listed, for the offline snapshot.
+    rows: Vec<VaultRow>,
+    /// Unix ms of the last successful sync, set by the host (no clock here: wasm has none); 0 = never.
+    last_synced: u64,
 }
 
 impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
@@ -79,6 +83,8 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             keys: HashMap::new(),
             item_keys: HashMap::new(),
             tombstones: HashMap::new(),
+            rows: Vec::new(),
+            last_synced: 0,
         }
     }
 
@@ -125,6 +131,22 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
 
     pub fn cache(&self) -> &C {
         &self.cache
+    }
+    pub fn cache_mut(&mut self) -> &mut C {
+        &mut self.cache
+    }
+    /// The vault rows as last listed (or loaded from a snapshot).
+    pub fn vault_rows(&self) -> &[VaultRow] {
+        &self.rows
+    }
+    pub fn set_vault_rows(&mut self, rows: Vec<VaultRow>) {
+        self.rows = rows;
+    }
+    pub fn last_synced(&self) -> u64 {
+        self.last_synced
+    }
+    pub fn set_last_synced(&mut self, unix_ms: u64) {
+        self.last_synced = unix_ms;
     }
     pub fn transport(&self) -> &T {
         &self.transport
@@ -188,6 +210,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     pub async fn list_vaults(&mut self, pass_root: &ProductKey) -> Result<Vec<VaultInfo>, PassError> {
         let list = self.transport.list_vaults().await?;
         let mut out = Vec::with_capacity(list.vaults.len());
+        self.rows = list.vaults.clone();
         for row in list.vaults {
             let key = envelope::unwrap_vault_key(pass_root, &row.id, &unb64(&row.wrapped_key)?)?;
             let meta = decrypt_vault_meta(&key, &row.id, &unb64(&row.encrypted_meta)?)?;
