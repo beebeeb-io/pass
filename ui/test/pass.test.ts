@@ -77,13 +77,19 @@ test('sign-in alone never unlocks; the phrase does, once; then the password is e
   expect(await p.state()).toBe('unlocked')
 })
 
-test('a wrong password does not open the sealed key', async () => {
-  const { e } = env()
+test('a wrong password never opens the vault: a server typo is rejected, a changed password discards the stale key', async () => {
+  const { e, local } = env()
   const p = new Pass(e)
   await setup(p)
   await p.lock()
-  await expect(p.signIn('a@b.c', 'other')).rejects.toThrow('wrong_password')
+  await expect(p.signIn('a@b.c', 'bad')).rejects.toThrow('invalid_credentials')
   expect(await p.state()).toBe('signed-out')
+  // The server accepts 'other' (password changed elsewhere), but it cannot open the sealed key: stale, still locked.
+  expect(await p.signIn('a@b.c', 'other')).toBe('signed_in')
+  expect(await p.state()).toBe('locked')
+  expect(await p.staleKey()).toBe(true)
+  expect(local.d.sealed).toBeUndefined()
+  await expect(p.vaults()).rejects.toBeInstanceOf(Locked)
 })
 
 test('failed sign-in leaves nothing behind', async () => {
@@ -109,7 +115,7 @@ test('sign-out wipes the session and the account', async () => {
 test('persisted: email and the password-sealed blob only; no token, no bare key, no phrase', async () => {
   const { e, local } = env()
   await setup(new Pass(e))
-  expect(Object.keys(local.d).sort()).toEqual(['email', 'sealed'])
+  expect(Object.keys(local.d).sort()).toEqual(['device_id', 'email', 'sealed'])
   expect(JSON.stringify(local.d)).not.toContain(PHRASE)
 })
 
