@@ -56,6 +56,9 @@ pub mod quick;
 #[cfg(target_os = "macos")]
 #[path = "../macos/menu.rs"]
 pub mod menu;
+#[cfg(target_os = "macos")]
+#[path = "../macos/window.rs"]
+pub mod window;
 
 
 pub use export::{ExportKind, GenMode};
@@ -471,6 +474,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    let view: fn(&State, &mut rune::Cx<State>) -> rune::El = window::view;
+    #[cfg(not(target_os = "macos"))]
+    let view: fn(&State, &mut rune::Cx<State>) -> rune::El = crate::ui::view;
     let spec = AppSpec::<State> {
         fonts: FONTS,
         families: FAMILIES,
@@ -478,7 +485,7 @@ pub fn run() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("Beebeeb Pass", MAIN_SIZE, State::new, crate::ui::view)
+        ..AppSpec::new("Beebeeb Pass", MAIN_SIZE, State::new, view)
     };
     let app = App::new(spec);
     #[cfg(target_os = "macos")]
