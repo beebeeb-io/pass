@@ -2,9 +2,10 @@
 // (everything comes in through `Host`) so the sender rules can be tested with plain objects.
 import { DEFAULT_GEN, Locked, decideSave, loginCreds } from '../../ui/src/pass.ts'
 import type { Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
+import { normAutofill as normSettingsAutofill } from '../../ui/src/pass/settings.ts'
 import { fillableUrl, hostOf, isNeverOffer, urlMatches } from '../../ui/src/detect.ts'
 import { PICK_OPS, POPUP_OPS } from './messages.ts'
-import { KIND_MSGS, cardValues, digitsOf, hasTotp, identityValues, live, luhn, normAutofill } from './detect.ts'
+import { KIND_MSGS, cardValues, digitsOf, hasTotp, identityValues, live, luhn } from './detect.ts'
 import type { Autofill, CardOffer, FillKind, KindItem, KindMsg, KindReply } from './detect.ts'
 import type { Msg, Offer, PickTarget, PopupMsg, PopupReply, Reply } from './messages.ts'
 
@@ -15,6 +16,8 @@ export interface Host {
   /** Absolute URL of a file in the extension. */
   pageUrl(path: string): string
   store: KV
+  /** The persistent shared settings (chrome.storage.local, the KV Settings writes to): the `autofill` key lives here, not in `store`. */
+  settings: KV
   /** The active tab of the browser window the user is looking at, when it is a web page we may fill. */
   activeWebTab(): Promise<{ tab: number; url: string } | undefined>
   /** Message one tab's content script. Resolves to its reply. */
@@ -37,9 +40,11 @@ function senderUrl(host: Host, s: Sender): string | undefined {
 
 
 const AUTOFILL_KEY = 'autofill'
-/** Autofill settings from the shared settings (KV key `autofill`); missing or malformed → everything on. */
-export async function readAutofill(store: KV): Promise<Autofill> {
-  return normAutofill((await store.get([AUTOFILL_KEY]))[AUTOFILL_KEY])
+/** Autofill switches from the shared settings (KV key `autofill` = { enabled, offerSave, never }, written by Settings).
+ *  `enabled` gates every kind of fill; `offerSave` gates the save prompts. Missing or malformed → everything on. */
+export async function readAutofill(settings: KV): Promise<Autofill> {
+  const a = normSettingsAutofill((await settings.get([AUTOFILL_KEY]))[AUTOFILL_KEY])
+  return { logins: a.enabled, cards: a.enabled, identities: a.enabled, totp: a.enabled, savePrompt: a.offerSave }
 }
 /** Logins for this page that may be offered: trashed and archived items never are. */
 async function liveMatches(pass: Pass, url: string): Promise<LoginMatch[]> {
@@ -60,8 +65,8 @@ async function firstVault(pass: Pass): Promise<string> {
 
 const addOffer = (p: Pending, title: string): Offer => ({ kind: 'addurl', username: p.username, title, host: hostOf(p.url) })
 
-async function handle(pass: Pass, store: KV, m: Msg, url: string, tab: number): Promise<Reply> {
-  const af = await readAutofill(store)
+async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, tab: number): Promise<Reply> {
+  const af = await readAutofill(settings)
   const never = await pass.neverOfferList()
   if (m.t === 'never') {
     await pass.setNeverOffer(hostOf(url), m.on)
@@ -159,8 +164,8 @@ async function listKind(pass: Pass, kind: FillKind, url: string): Promise<KindIt
   return out.sort((a, b) => a.title.localeCompare(b.title))
 }
 
-async function handleKind(pass: Pass, store: KV, m: KindMsg, url: string, tab: number): Promise<KindReply> {
-  const af = await readAutofill(store)
+async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: string, tab: number): Promise<KindReply> {
+  const af = await readAutofill(settings)
   if (isNeverOffer(await pass.neverOfferList(), url)) return { ok: true, never: true }
   const state = await pass.state()
   if (m.t === 'listKind' || m.t === 'fillKind') {
@@ -259,7 +264,7 @@ export function createBroker(pass: Pass, host: Host) {
       if (!url || !m || typeof m.t !== 'string') return false
       const tab = sender.tab!.id!
       void host.store.set({ [skey(tab)]: url, [LAST]: tab })
-      const run = (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, m as unknown as KindMsg, url, tab) : handle(pass, host.store, m as Msg, url, tab)
+      const run = (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab) : handle(pass, host.store, host.settings, m as Msg, url, tab)
       run.then(send, (e) =>
         send({ ok: false, error: e instanceof Locked ? 'locked' : (e as Error).message } satisfies Reply))
       return true

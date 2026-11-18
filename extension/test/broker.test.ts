@@ -36,7 +36,7 @@ async function unlockedPass() {
 function setup(active?: { tab: number; url: string }) {
   const sent: any[] = []
   const host: Host = {
-    extId: EXT, pageUrl: (p) => BASE + p, store: kv(),
+    extId: EXT, pageUrl: (p) => BASE + p, store: kv(), settings: kv(),
     activeWebTab: async () => active,
     sendToTab: async (tab, msg) => { sent.push({ tab, msg }); return { ok: true } },
   }

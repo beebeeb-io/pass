@@ -1,7 +1,7 @@
 // Service worker: owns the one Pass session (wasm, in memory only), auto-lock, and the broker for the popup and
 // the content script. Locking or stopping the worker drops the session; nothing secret is persisted.
 import { Pass } from '../../ui/src/pass.ts'
-import { chromeEnv, KEEPALIVE_ALARM, LOCK_ALARM } from './chrome-env.ts'
+import { chromeEnv, chromeKV, KEEPALIVE_ALARM, LOCK_ALARM } from './chrome-env.ts'
 import { createBroker } from './broker.ts'
 import type { Host } from './broker.ts'
 import { listenPasskeys } from './passkeys-bg.ts'
@@ -27,6 +27,7 @@ const host: Host = {
   extId: chrome.runtime.id,
   pageUrl: (p) => chrome.runtime.getURL(p),
   store: chrome.storage.session as unknown as Host['store'],
+  settings: chromeKV(chrome.storage.local),
   async activeWebTab() {
     const [t] = await chrome.tabs.query({ active: true, currentWindow: true })
     return t?.id !== undefined && t.url ? { tab: t.id, url: t.url } : undefined
