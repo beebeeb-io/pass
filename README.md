@@ -12,7 +12,8 @@ This repository holds **every Pass client in one place** for now, so the clients
 |---|---|---|
 | `mobile/` | iOS and Android | the vault, AutoFill, push approval of agent requests |
 | `desktop/` | macOS and Windows | the vault and approvals at the desk |
-| `web/` | pass.beebeeb.io | the web vault: import, sharing, agent access log |
+| `ui/` | shared by `web/` and `extension/` | the vault app (screens, styles, i18n) and the TypeScript `Pass` API over the wasm crates; no chrome or web-only calls |
+| `web/` | pass.beebeeb.io | the web vault host: bundle, dev server, headers, e2e. See [web/README.md](web/README.md) |
 | `extension/` | Chrome and other Chromium browsers | fill, save and generate on every site |
 
 The directories appear as each client starts. The stack for each client is decided in its spec before any code (contract first), and reuses what the Drive clients already ship wherever it fits.
@@ -31,6 +32,8 @@ flowchart LR
     extension --> core
     core --> server
 ```
+
+Security design (what is stored, what an attacker gets, what the server sees): [docs/security-model.md](docs/security-model.md).
 
 ## Local e2e
 
