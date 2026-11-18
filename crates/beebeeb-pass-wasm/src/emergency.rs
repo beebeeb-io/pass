@@ -1,6 +1,7 @@
 //! Emergency access (task 48): grants, confirm, request, decide, and the grantee's read-only open.
 
 use beebeeb_pass::emergency as core;
+use beebeeb_pass::http::HttpDriver;
 use wasm_bindgen::prelude::*;
 
 use crate::session::{PassSession, pe, to_js};
@@ -22,7 +23,7 @@ impl PassSession {
     /// The confirm screen shows it and waits for an explicit "matches" before `emergencyConfirm`.
     #[wasm_bindgen(js_name = emergencyFingerprint)]
     pub async fn emergency_fingerprint(&self, id: &str) -> Result<String, JsError> {
-        let (st, text) = self.auth.driver().request("GET", "/v1/pass/emergency", None).await.map_err(pe)?;
+        let (st, text) = self.auth.driver().request("GET", "/v1/pass/emergency", None).await.map_err(|e| pe(e.into()))?;
         if !(200..300).contains(&st) {
             return Err(JsError::new("could not load the grant"));
         }
