@@ -33,16 +33,16 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
         add_field(&mut item, "Password", FieldKind::Hidden, pass);
         add_url(&mut item, url);
         add_field(&mut item, "HTTP realm", FieldKind::Text, get(realm_c));
-        if let Ok(ms) = get(created_c).parse::<i64>() {
-            if ms > 0 {
-                item.created = ms;
-                item.updated = ms;
-            }
+        if let Ok(ms) = get(created_c).parse::<i64>()
+            && ms > 0
+        {
+            item.created = ms;
+            item.updated = ms;
         }
-        if let Ok(ms) = get(changed_c).parse::<i64>() {
-            if ms >= item.created {
-                item.updated = ms;
-            }
+        if let Ok(ms) = get(changed_c).parse::<i64>()
+            && ms >= item.created
+        {
+            item.updated = ms;
         }
         b.push(item);
     }

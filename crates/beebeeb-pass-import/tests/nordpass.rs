@@ -1,4 +1,3 @@
-use beebeeb_pass::model::ItemType;
 use beebeeb_pass_import::*;
 
 const NOW: i64 = 1_700_000_000_000;

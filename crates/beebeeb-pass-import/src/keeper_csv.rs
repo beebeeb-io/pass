@@ -13,10 +13,10 @@ pub(crate) fn folder_tag(path: &str) -> Option<String> {
 }
 
 pub(crate) fn add_tag(item: &mut Item, tag: Option<String>) {
-    if let Some(t) = tag {
-        if !item.tags.contains(&t) {
-            item.tags.push(t);
-        }
+    if let Some(t) = tag
+        && !item.tags.contains(&t)
+    {
+        item.tags.push(t);
     }
 }
 
