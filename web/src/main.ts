@@ -1,7 +1,54 @@
 import { mountApp } from '../../ui/src/app/app.ts'
+import { sendViewer } from '../../ui/src/app/send.ts'
+import { setLocale } from '../../ui/src/i18n.ts'
 import { Pass } from '../../ui/src/pass.ts'
 import { webEnv } from './env.ts'
 
-// The session lives in page memory only. An idle or cross-tab lock drops it through Pass.lock().
-const pass: Pass = new Pass(webEnv(() => { void pass.lock() }))
-mountApp(document.getElementById('app')!, pass, { host: 'web', accountUrl: 'https://app.beebeeb.io' })
+const root = document.getElementById('app')!
+const send = /^\/s\/([^/]+)\/?$/.exec(location.pathname)
+
+async function applySettings(pass: Pass): Promise<void> {
+  try {
+    const theme = await pass.getSetting('theme')
+    if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme
+    else delete document.documentElement.dataset.theme
+    setLocale((await pass.getSetting('lang')) || 'en')
+  } catch { /* settings are cosmetic; the defaults stay */ }
+}
+
+if (send) {
+  // A Send link: no session, no KV. The key after # never leaves the page.
+  const key = location.hash.slice(1)
+  history.replaceState(null, '', location.pathname)
+  void sendViewer(root, key)
+} else {
+  // The session lives in page memory only; the sealed key and session in KV are what a reload resumes from
+  // (mountApp shows the lock screen when both exist, else sign-in). Lock keeps them; only sign-out wipes.
+  let app: { render(): Promise<void> } | undefined
+  const redraw = () => { void app?.render() }
+  const env = webEnv(
+    () => { void rawLock().then(redraw) }, // idle timer or another tab locked
+    () => { void rawLock().then(redraw) }, // another tab signed out: this one only drops its memory session
+    redraw, // another tab unlocked: refresh the lock screen
+  )
+  const pass: Pass = new Pass(env)
+  const rawLock = pass.lock.bind(pass)
+  // Tell the other tabs about what this tab does (the receivers call rawLock, so no echo).
+  pass.lock = async () => { await rawLock(); env.tabs.lock() }
+  const rawSignOut = pass.signOut.bind(pass)
+  pass.signOut = async () => { await rawSignOut(); env.tabs.signedOut() }
+  const rawForget = pass.forgetDevice.bind(pass)
+  pass.forgetDevice = async () => { await rawForget(); env.tabs.signedOut() }
+  for (const m of ['unlock', 'unlockWithPhrase', 'unlockWithPin', 'unlockWithPasskey', 'verifySecondFactor'] as const) {
+    const raw = (pass[m] as (...a: unknown[]) => Promise<unknown>).bind(pass)
+    ;(pass as unknown as Record<string, unknown>)[m] = async (...a: unknown[]) => {
+      const r = await raw(...a)
+      if (await pass.state() === 'unlocked') { env.tabs.unlocked(); void applySettings(pass) }
+      return r
+    }
+  }
+  addEventListener('pointerdown', env.activity)
+  addEventListener('keydown', env.activity)
+  void applySettings(pass)
+  app = mountApp(root, pass, { host: 'web', accountUrl: 'https://app.beebeeb.io' })
+}
