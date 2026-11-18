@@ -211,6 +211,11 @@ impl Session {
         block_on(self.sync.save_item(vault, &id, item)).map(|_| ())
     }
 
+    /// The sign-in and the sync client, for the crate's sharing and Send calls (`flow::share`, `flow::send`).
+    pub fn with_parts<R>(&mut self, f: impl FnOnce(&AuthSession<Net>, &mut Client) -> R) -> R {
+        f(&self.auth, &mut self.sync)
+    }
+
     pub fn remove(&mut self, vault: &Uuid, id: &Uuid) -> Result<(), PassError> {
         block_on(self.sync.delete_item(vault, id)).map(|_| ())
     }

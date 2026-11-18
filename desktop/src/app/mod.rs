@@ -44,8 +44,8 @@ mod import;
 mod export;
 mod settings;
 mod account;
-mod share;
-mod send;
+pub mod share;
+pub mod send;
 mod emergency;
 mod travel;
 mod health;
@@ -125,6 +125,8 @@ pub enum Done {
     Changed { result: Result<OpenVault, Fail>, note: Option<String>, select: Option<Uuid>, saved: bool },
     /// A link job moved on: redraw.
     Link,
+    /// A share or Send job finished: what it hands back changes the window state.
+    Share(Box<dyn FnOnce(&mut State) + Send>),
 }
 
 pub struct State {
@@ -165,6 +167,8 @@ pub struct State {
     pub import_preview: Option<Import>,
     pub import_note: Option<String>,
     pub link: link::LinkState,
+    pub share: share::ShareState,
+    pub send: send::SendState,
     pub quick: bool,
     /// The shortcut was pressed while locked: open the quick panel once unlocked.
     pub quick_pending: bool,
@@ -255,6 +259,8 @@ impl State {
             import_preview: None,
             import_note: None,
             link: link::LinkState::new(),
+            share: share::ShareState::new(),
+            send: send::SendState::new(),
             quick: false,
             quick_pending: false,
             quick_query: TextEdit::default(),
@@ -323,6 +329,7 @@ impl State {
                 Done::Opened(Err(f)) => self.unlock_failed(&f),
                 Done::Changed { result, note, select, saved } => self.changed(result, note, select, saved),
                 Done::Link => {}
+                Done::Share(apply) => apply(self),
             }
         }
         changed
