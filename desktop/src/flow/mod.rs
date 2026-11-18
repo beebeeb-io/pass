@@ -44,6 +44,8 @@ pub use lock::*;
 pub use list::*;
 pub use item::*;
 pub use import::*;
+pub use history::*;
+pub use attachments::*;
 
 pub type Shared = Arc<Mutex<Session>>;
 

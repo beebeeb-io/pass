@@ -92,5 +92,5 @@ pub(super) fn detail(s: &State, t: &Theme) -> El {
         );
     }
     let _ = i;
-    pane
+    pane.child(super::attachments::strip(s, t))
 }

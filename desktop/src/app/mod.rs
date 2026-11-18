@@ -121,6 +121,8 @@ pub enum Done {
     Opened(Result<Opened, Fail>),
     /// A save, delete, import or sync finished: the open vault is replaced.
     Changed { result: Result<OpenVault, Fail>, note: Option<String>, select: Option<Uuid>, saved: bool },
+    /// A job that knows how to put its own answer into the window (attachments, history).
+    Apply(Box<dyn FnOnce(&mut State) + Send>),
 }
 
 pub struct State {
@@ -159,6 +161,8 @@ pub struct State {
     pub import_path: TextEdit,
     pub import_preview: Option<Import>,
     pub import_note: Option<String>,
+    pub files: attachments::Files,
+    pub hist: history::Hist,
     pub quick: bool,
     /// The shortcut was pressed while locked: open the quick panel once unlocked.
     pub quick_pending: bool,
@@ -252,6 +256,8 @@ impl State {
             last_activity: 0.0,
             now: 0.0,
             unix: unix_now(),
+            files: attachments::Files::default(),
+            hist: history::Hist::default(),
             clear_clip: false,
             print: 0,
             #[cfg(debug_assertions)]
@@ -310,6 +316,7 @@ impl State {
                 Done::Opened(Ok(o)) => self.opened(o),
                 Done::Opened(Err(f)) => self.problem = Some(f.words()),
                 Done::Changed { result, note, select, saved } => self.changed(result, note, select, saved),
+                Done::Apply(f) => f(self),
             }
         }
         changed
