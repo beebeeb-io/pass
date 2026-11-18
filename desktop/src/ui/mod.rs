@@ -30,6 +30,7 @@ mod history;
 mod attachments;
 mod link;
 mod quick;
+mod syncbar;
 
 use auth::*;
 use lock::*;
@@ -39,6 +40,7 @@ use editor::*;
 use generator::*;
 use import::*;
 use quick::*;
+use syncbar::*;
 use crate::app::quick::{quick_actions, QuickCopy};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {

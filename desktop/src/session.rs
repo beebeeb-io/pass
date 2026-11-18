@@ -35,7 +35,15 @@ pub struct Snapshot(Vec<u8>);
 
 impl Snapshot {
     pub fn load(dir: &Path) -> Option<Self> {
-        std::fs::read(dir.join(SNAPSHOT)).ok().map(Self)
+        let bytes = std::fs::read(dir.join(SNAPSHOT)).ok()?;
+        match upgrade(&bytes) {
+            Some(new) => {
+                // An old-format copy loads once and is rewritten in the current format.
+                let _ = write_atomic(&dir.join(SNAPSHOT), &new);
+                Some(Self(new))
+            }
+            None => Some(Self(bytes)),
+        }
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
@@ -45,6 +53,19 @@ impl Snapshot {
     pub fn erase(dir: &Path) {
         let _ = std::fs::remove_file(dir.join(SNAPSHOT));
     }
+}
+
+/// A copy from before the crate snapshot is `{"vaults":[..]}` with no `v` and no `last_synced`; the rest is
+/// the same shape. Returns the current form, or None when it is not an old copy.
+fn upgrade(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut v: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let o = v.as_object_mut()?;
+    if o.contains_key("v") || !o.contains_key("vaults") {
+        return None;
+    }
+    o.insert("v".into(), 1.into());
+    o.entry("last_synced").or_insert(0.into());
+    serde_json::to_vec(&v).ok()
 }
 
 pub struct Session {
@@ -196,5 +217,19 @@ impl Session {
     #[cfg(test)]
     pub fn is_unlocked(&self) -> bool {
         self.auth.is_unlocked()
+    }
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use super::upgrade;
+
+    #[test]
+    fn an_old_copy_gains_a_version_and_a_never_synced_time() {
+        let new = upgrade(br#"{"vaults":[]}"#).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&new).unwrap();
+        assert_eq!((v["v"].as_u64(), v["last_synced"].as_u64()), (Some(1), Some(0)));
+        assert!(upgrade(&new).is_none(), "a current copy is left alone");
+        assert!(upgrade(b"not json").is_none());
     }
 }

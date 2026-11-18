@@ -65,13 +65,9 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         .child(nav("nav-settings", "Settings", false, t).on_press(|s: &mut State| s.open_settings()))
         .child(spacer())
         .child(match &s.note {
-            Some(words) => label("side-note", words, type_::STATUS, t.text_secondary),
-            None => el().h(0.0),
-        })
-        .child(if open.online {
-            el().h(0.0)
-        } else {
-            outline("sync-now", "Sync now", t).on_press(|s: &mut State| s.resync())
+            // Offline, the banner above the list carries the reason.
+            Some(words) if open.online => label("side-note", words, type_::STATUS, t.text_secondary),
+            _ => el().h(0.0),
         })
         .child(nav("auto-lock", &lock_label(s), false, t).on_press(|s: &mut State| s.cycle_auto_lock()))
         .child(outline("lock-now", "Lock now", t).on_press(|s: &mut State| s.lock()))
@@ -133,7 +129,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                 ),
         )
         .child(primary("top-new", "New item", t).on_press(|s: &mut State| s.new_item()));
-    row().w_full().h_full().child(sidebar).child(col().grow(1.0).h_full().child(top).child(row().w_full().grow(1.0).child(list).child(pane)))
+    row().w_full().h_full().child(sidebar).child(col().grow(1.0).h_full().child(top).child(offline_banner(s, t)).child(row().w_full().grow(1.0).child(list).child(pane)))
 }
 
 /// A square initial tile, as on the board's list rows and detail header.
