@@ -226,10 +226,6 @@ impl<D: HttpDriver> AuthSession<D> {
         &mut self.flow
     }
 
-    pub(crate) fn driver(&self) -> &D {
-        &self.driver
-    }
-
     pub(crate) fn core_state(&self) -> CoreLockState {
         if self.ended.load(Ordering::SeqCst) && self.flow.state() != CoreLockState::SignedOut {
             return CoreLockState::VaultClosed;
@@ -267,11 +263,6 @@ impl<D: HttpDriver> AuthSession<D> {
             let _ = self.driver.request("POST", "/v1/auth/logout", None).await;
         }
         self.sign_out();
-    }
-
-    /// The driver the session was built with (authenticated requests outside the OPAQUE flow).
-    pub fn driver(&self) -> &D {
-        &self.driver
     }
 
     pub fn is_signed_in(&self) -> bool {
