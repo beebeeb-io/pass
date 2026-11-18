@@ -117,7 +117,8 @@ export interface SessionLike {
   // emergency / travel
   emergencyList?(): Promise<EmergencyGrant[]>
   emergencyInvite?(email: string, waitDays: number): Promise<void>
-  emergencyConfirm?(id: string): Promise<void>
+  emergencyConfirm?(id: string, safetyMatches: boolean): Promise<void>
+  emergencyFingerprint?(id: string): Promise<string>
   emergencyRequest?(id: string): Promise<void>
   emergencyDecide?(id: string, approve: boolean): Promise<void>
   emergencyOpen?(id: string): Promise<Vault[]>
@@ -355,7 +356,8 @@ export interface PassApi {
   emergencyInvite(email: string, waitDays: number): Promise<void>
   /** The invited contact says yes. Optional: the extension proxy has no op for it. */
   emergencyAccept?(id: string): Promise<void>
-  emergencyConfirm(id: string): Promise<void>
+  emergencyConfirm(id: string, safetyMatches: boolean): Promise<void>
+  emergencyFingerprint(id: string): Promise<string>
   emergencyRequest(id: string): Promise<void>
   emergencyDecide(id: string, approve: boolean): Promise<void>
   emergencyOpen(id: string): Promise<Vault[]>
