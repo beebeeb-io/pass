@@ -47,7 +47,7 @@ test('Cmd/Ctrl-K, type, Enter opens the item (64)', async ({ page }) => {
   await expect(page.getByRole('dialog', { name: t('cmdk.label') })).toBeVisible()
   await page.getByPlaceholder(t('cmdk.placeholder')).fill(title)
   await page.keyboard.press('Enter')
-  await expect(page.getByRole('button', { name: t('item.edit') })).toBeVisible()
+  await expect(page.getByRole('button', { name: t('item.edit'), exact: true })).toBeVisible()
   await expect(page.getByText(title).first()).toBeVisible()
 })
 

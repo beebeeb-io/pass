@@ -41,7 +41,7 @@ test('Send link opens once in a fresh context; second open says used up; server 
   const title = 'send-' + rnd()
   await createItem(page, 'shell.new.login', title, [[/^password/i, 'secret-' + rnd()]])
   await openItem(page, title)
-  await page.getByRole('button', { name: t('item.act.send') }).click()
+  await page.getByRole('button', { name: t('item.act.send'), exact: true }).click()
   await page.getByLabel(t('send.form.opens')).selectOption({ label: t('send.max.1') })
   await page.getByRole('button', { name: t('send.form.create') }).click()
   const url = await page.getByLabel(t('send.ready.link')).inputValue().catch(async () => (await page.getByText(/\/s\/[^#\s]+#\S+/).first().innerText()))

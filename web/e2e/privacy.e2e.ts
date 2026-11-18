@@ -16,7 +16,7 @@ test('no request carries a Send key, the PIN, or a plaintext title', async ({ pa
   await page.getByRole('button', { name: t('settings.pin.save') }).click()
   await page.getByRole('button', { name: t('settings.back') }).click()
   await openItem(page, title)
-  await page.getByRole('button', { name: t('item.act.send') }).click()
+  await page.getByRole('button', { name: t('item.act.send'), exact: true }).click()
   await page.getByRole('button', { name: t('send.form.create') }).click()
   const url = await page.getByLabel(t('send.ready.link')).inputValue().catch(async () => await page.getByText(/\/s\/[^#\s]+#\S+/).first().innerText())
   const key = url.split('#')[1]!
