@@ -42,6 +42,7 @@ pub fn apply(s: &mut State, name: &str) {
         s.pick(0);
     };
     match name {
+        n if n.starts_with("link-") => s.demo_link(n),
         "welcome" => s.screen = Screen::Welcome,
         "signin" => s.screen = Screen::SignIn,
         "signin-bad" => {
