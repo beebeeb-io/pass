@@ -11,6 +11,7 @@ struct BeebeebPassApp: App {
                 case .signedOut: SignInView()
                 case .secondFactor: SecondFactorView()
                 case .recovery: RecoveryView()
+                case .faceIdOffer: FaceIdOfferView()
                 case .locked: UnlockView()
                 case .unlocked: VaultListView()
                 }
