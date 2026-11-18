@@ -1,14 +1,189 @@
-// Lock, PIN and passkey unlock. Stubs: a later task fills them in.
+// Lock, unlock (password / PIN / passkey), PIN and passkey enrolment. Every key step is a wasm PassSession call; this file
+// only moves opaque blobs between the session and the KV (`sealed`, `session`, `pin`, `passkey`, `device_id`).
 import type { PassCore } from './core.ts'
-import type { PassApi } from './types.ts'
+import * as auth from './auth.ts'
+import type { LockInfo, SessionLike } from './types.ts'
 
-export const lockInfo = async (_core: PassCore, ..._a: Parameters<PassApi['lockInfo']>): ReturnType<PassApi['lockInfo']> => { throw new Error('not implemented') }
-export const setPin = async (_core: PassCore, ..._a: Parameters<PassApi['setPin']>): ReturnType<PassApi['setPin']> => { throw new Error('not implemented') }
-export const removePin = async (_core: PassCore, ..._a: Parameters<PassApi['removePin']>): ReturnType<PassApi['removePin']> => { throw new Error('not implemented') }
-export const unlockWithPin = async (_core: PassCore, ..._a: Parameters<PassApi['unlockWithPin']>): ReturnType<PassApi['unlockWithPin']> => { throw new Error('not implemented') }
-export const enrollPasskey = async (_core: PassCore, ..._a: Parameters<PassApi['enrollPasskey']>): ReturnType<PassApi['enrollPasskey']> => { throw new Error('not implemented') }
-export const removePasskey = async (_core: PassCore, ..._a: Parameters<PassApi['removePasskey']>): ReturnType<PassApi['removePasskey']> => { throw new Error('not implemented') }
-export const unlockWithPasskey = async (_core: PassCore, ..._a: Parameters<PassApi['unlockWithPasskey']>): ReturnType<PassApi['unlockWithPasskey']> => { throw new Error('not implemented') }
-export const signInWithPasskey = async (_core: PassCore, ..._a: Parameters<PassApi['signInWithPasskey']>): ReturnType<PassApi['signInWithPasskey']> => { throw new Error('not implemented') }
-export const online = async (_core: PassCore, ..._a: Parameters<PassApi['online']>): ReturnType<PassApi['online']> => { throw new Error('not implemented') }
-export const lastSynced = async (_core: PassCore, ..._a: Parameters<PassApi['lastSynced']>): ReturnType<PassApi['lastSynced']> => { throw new Error('not implemented') }
+/** The server deleted the PIN on the 3rd wrong try (410). `pin` + `session` are already wiped: sign in in full. */
+export class PinGone extends Error { constructor() { super('pin_gone') } }
+/** A wrong PIN; `attemptsLeft` of 3 remain. */
+export class PinWrong extends Error { constructor(public attemptsLeft: number) { super('pin_wrong') } }
+/** The server refused the stored session (401): password + 2FA again; `sealed` stays, so no phrase. */
+export class SessionEnded extends Error { constructor() { super('session_ended') } }
+export class PasskeyUnavailable extends Error { constructor(why: string) { super(why) } }
+
+/** The locked session that survives failed tries (core's back-off counter lives in it); dropped on lock, sign-out, success. */
+const held = new WeakMap<PassCore, SessionLike>()
+
+/** A PIN try is wrong (401 with attempts_left), gone (410, or the server's own words) or something else. */
+export function classifyPinError(e: unknown): PinGone | PinWrong | undefined {
+  const m = e instanceof Error ? e.message : String(e)
+  if (/pin_gone|exhausted|\b410\b/i.test(m)) return new PinGone()
+  const left = /attempts_left\D{0,4}(\d+)/i.exec(m)
+  if (left) return new PinWrong(Number(left[1]))
+  if (/pin_wrong/i.test(m)) return new PinWrong(0)
+  return undefined
+}
+const endedError = (e: unknown): boolean => /session_ended|vault_closed|\b401\b/i.test(e instanceof Error ? e.message : String(e))
+
+async function deviceId(core: PassCore): Promise<string> {
+  const have = (await core.env.local.get(['device_id'])).device_id as string | undefined
+  if (have) return have
+  const id = crypto.randomUUID()
+  await core.env.local.set({ device_id: id })
+  return id
+}
+const sealedSession = async (core: PassCore): Promise<Uint8Array | undefined> =>
+  (await core.env.local.get(['session'])).session as Uint8Array | undefined
+const need = <T>(f: T | undefined, name: string): T => { if (!f) throw new Error(`${name} unavailable`); return f }
+
+/** Auto-lock: 0 (or less) = never while open, so nothing is scheduled and a pending alarm is cancelled. */
+export function armAutoLock(core: PassCore, minutes: number = core.autoLock): void {
+  if (!(minutes > 0)) core.env.cancelLock()
+  else core.env.scheduleLock(minutes)
+}
+
+function release(core: PassCore) {
+  const s = held.get(core)
+  held.delete(core)
+  s?.free?.()
+}
+async function lockedSession(core: PassCore): Promise<SessionLike> {
+  let s = held.get(core)
+  if (!s) { s = await core.env.makeSession(core.driver); held.set(core, s) }
+  return s
+}
+async function adopt(core: PassCore, s: SessionLike) {
+  held.delete(core)
+  if (core.session && core.session !== s) { core.session.free?.() }
+  core.session = s
+  await core.loadAutoLock()
+  armAutoLock(core)
+}
+/** The sealed session was refused or its PIN is gone: forget it so the next unlock is a full sign-in. */
+async function endSession(core: PassCore, alsoPin = false) {
+  release(core)
+  await core.env.local.remove(alsoPin ? ['pin', 'session'] : ['session'])
+}
+
+/** Writes the opaque `session` blob (token under a key from the master key) so a reload can resume. Call after an unlock. */
+export async function persistSession(core: PassCore): Promise<void> {
+  const s = core.session
+  if (!s || !s.isUnlocked() || !s.sealSession) return
+  await core.env.local.set({ session: s.sealSession(await deviceId(core)) })
+}
+
+/** Lock keeps `sealed` and the stored `session` blob and drops the wasm session object: keys, token and cache are gone. */
+export async function lock(core: PassCore): Promise<void> {
+  try { await persistSession(core) } catch { /* a dead session just means a full sign-in next */ }
+  release(core)
+  core.dropSession()
+}
+
+export async function lockInfo(core: PassCore): Promise<LockInfo> {
+  const kv = await core.env.local.get(['pin', 'passkey', 'session', 'sealed'])
+  const s = held.get(core) ?? core.session
+  const st = s?.attemptState?.() ?? { failures: 0, waitUntilMs: 0 }
+  return {
+    pin: !!kv.pin, passkey: !!kv.passkey, attempts: st.failures, waitUntilMs: st.waitUntilMs,
+    sessionEnded: !!kv.sealed && !kv.session && !(core.session?.isUnlocked()),
+  }
+}
+
+/** Password unlock: the password opens `sealed`, the stored session resumes. A wrong password keeps the locked session
+ *  (core's back-off). Without a stored session (ended, or first run) it is a full sign-in. */
+export async function unlock(core: PassCore, password: string): Promise<'signed_in' | 'second_factor'> {
+  const sealed = await core.sealedBytes()
+  const ss = await sealedSession(core)
+  if (!sealed || !ss || !(await core.email())) {
+    const out = await auth.unlock(core, password)
+    if (out === 'signed_in') await persistSession(core)
+    return out
+  }
+  const s = await lockedSession(core)
+  try {
+    await need(s.unlockPassword?.bind(s), 'unlockPassword')(sealed, password, ss, await deviceId(core))
+  } catch (e) {
+    if (endedError(e)) { await endSession(core); throw new SessionEnded() }
+    throw e
+  }
+  await adopt(core, s)
+  return 'signed_in'
+}
+export const unlockPassword = unlock
+
+export async function setPin(core: PassCore, pin: string): Promise<void> {
+  if (!(await need(core.env.tools, 'tools').pinValid(pin))) throw new Error('pin_invalid')
+  const s = core.s()
+  const rec = await need(s.pinSet?.bind(s), 'pinSet')(pin, await deviceId(core))
+  await core.env.local.set({ pin: rec })
+}
+
+export async function removePin(core: PassCore): Promise<void> {
+  const s = core.session
+  if (s?.isUnlocked() && s.pinRemove) await s.pinRemove(await deviceId(core))
+  await core.env.local.remove(['pin'])
+}
+
+export async function unlockWithPin(core: PassCore, pin: string): Promise<void> {
+  const rec = (await core.env.local.get(['pin'])).pin
+  const ss = await sealedSession(core)
+  if (!rec) throw new Error('pin_not_set')
+  if (!ss) throw new SessionEnded()
+  const s = await lockedSession(core)
+  try {
+    await need(s.pinUnlock?.bind(s), 'pinUnlock')(rec, pin, await deviceId(core), ss)
+  } catch (e) {
+    const c = classifyPinError(e)
+    if (c instanceof PinGone) { await endSession(core, true); throw c } // wipe pin + session; sealed stays
+    if (c) throw c
+    if (endedError(e)) { await endSession(core); throw new SessionEnded() }
+    throw e
+  }
+  await adopt(core, s)
+}
+
+export async function enrollPasskey(core: PassCore): Promise<void> {
+  const s = core.s()
+  const wa = need(core.env.webauthn, 'webauthn')
+  const made = await wa.create(await need(s.passkeyEnrollOptions?.bind(s), 'passkeyEnrollOptions')())
+  if (!made.prf) throw new PasskeyUnavailable('passkey_no_prf') // this authenticator cannot unlock, only sign in
+  const record = need(s.passkeySeal?.bind(s), 'passkeySeal')(made.prf, made.credentialId)
+  await core.env.local.set({ passkey: { record, credentialId: made.credentialId } })
+}
+
+export async function removePasskey(core: PassCore): Promise<void> {
+  await core.env.local.remove(['passkey'])
+}
+
+export async function unlockWithPasskey(core: PassCore): Promise<void> {
+  const stored = (await core.env.local.get(['passkey'])).passkey as { record: unknown; credentialId: string } | undefined
+  const ss = await sealedSession(core)
+  if (!stored) throw new Error('passkey_not_set')
+  if (!ss) throw new SessionEnded()
+  const wa = need(core.env.webauthn, 'webauthn')
+  const challenge = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  const opts = JSON.stringify({ publicKey: { challenge, allowCredentials: [{ type: 'public-key', id: stored.credentialId }], userVerification: 'required' } })
+  const got = await wa.get(opts)
+  if (!got.prf) throw new PasskeyUnavailable('passkey_no_prf')
+  const s = await lockedSession(core)
+  try {
+    await need(s.passkeyUnlock?.bind(s), 'passkeyUnlock')(stored.record, got.prf, ss, await deviceId(core))
+  } catch (e) {
+    if (endedError(e)) { await endSession(core); throw new SessionEnded() }
+    throw e
+  }
+  await adopt(core, s)
+}
+
+/** Passkey sign-in (task 39): needs the server's login-start answer, which no session export fetches yet. */
+export const signInWithPasskey = async (_core: PassCore, _email: string): Promise<'signed_in' | 'second_factor'> => { throw new Error('not implemented') }
+
+export async function online(core: PassCore): Promise<boolean> {
+  const s = core.session ?? held.get(core)
+  return s?.isOnline ? s.isOnline() : (typeof navigator === 'undefined' ? true : navigator.onLine !== false)
+}
+
+export async function lastSynced(core: PassCore): Promise<number> {
+  return core.session?.lastSynced?.() ?? 0
+}
