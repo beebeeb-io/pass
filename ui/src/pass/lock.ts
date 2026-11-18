@@ -77,6 +77,12 @@ export async function persistSession(core: PassCore): Promise<string | undefined
 /** Lock keeps `sealed` and the stored `session` blob and drops the wasm session object: keys, token and cache are gone. */
 export async function lock(core: PassCore): Promise<void> {
   try { await persistSession(core) } catch { /* a dead session just means a full sign-in next */ }
+  dropWithoutPersist(core)
+}
+
+/** Drops the in-memory session and writes nothing to KV. For a sign-out seen from another tab: that tab already wiped
+ *  the KV, and persisting here would put the session, device_id and revoke secret back. */
+export function dropWithoutPersist(core: PassCore): void {
   release(core)
   core.dropSession()
 }
