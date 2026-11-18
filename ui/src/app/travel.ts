@@ -49,7 +49,9 @@ export function travelPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   const body = h('div', { class: 'travel-body' }, h('p', { class: 'sub' }, t('travel.loading')))
   const root = h('div', { class: 'panel travel' }, h('h1', {}, t('travel.title')), body)
 
-  const refresh = async () => { await ctx.reloadVaults(); ctx.go({ k: 'travel' }) }
+  // Core's session is one `&mut` object: a call made while another is in flight fails with "recursive use of an object". So run
+  // the steps in order: reload the vaults, reload the items (setVault draws the sidebar too), and only then reopen this panel.
+  const refresh = async () => { await ctx.reloadVaults(); await ctx.setVault(ctx.vault); ctx.go({ k: 'travel' }) }
   const failWith = (x: unknown) => { const e = h('div', { class: 'error', role: 'alert' }, ctx.fail(x)); body.prepend(e) }
 
   const draw = (on: boolean) => {
@@ -62,7 +64,6 @@ export function travelPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
         if (next) await ctx.pass.travelSet(true)
         else if (!(await confirmOff(ctx))) { return void (main.checked = true) }
         await refresh()
-        await ctx.render()
       } catch (x) { main.checked = on; failWith(x) }
     })
     const top = h('div', { class: 'tv-card' }, h('div', { class: 'tv-row' },
@@ -81,7 +82,7 @@ export function travelPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
         try {
           await ctx.pass.vaultTravelSafe(v.id, safe)
           const m = safeSet.get(ctx) ?? new Map<string, boolean>(); m.set(v.id, safe); safeSet.set(ctx, m)
-          await refresh(); if (on) await ctx.render() } catch (x) { toggle.checked = !safe; toggle.disabled = false; failWith(x) }
+          await refresh() } catch (x) { toggle.checked = !safe; toggle.disabled = false; failWith(x) }
       })
       const sub = safeNow ? t('travel.safe.yes') : t(on ? 'travel.safe.no' : 'travel.safe.pending')
       return h('div', { class: 'tv-row' }, h('span', { class: 'tv-ic' }, icon(v.icon && v.icon !== '' ? v.icon : 'vault', 16)),
