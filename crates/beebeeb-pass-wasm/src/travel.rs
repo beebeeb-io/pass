@@ -1,27 +1,26 @@
-//! Travel mode (task 48). Stubs: every export throws `not_implemented` until its task lands.
+//! Travel mode (task 48).
 
-#![allow(unused_variables)]
-
+use beebeeb_pass::travel as core;
 use wasm_bindgen::prelude::*;
 
-use crate::session::PassSession;
+use crate::session::{PassSession, pe, uuid};
 
 #[wasm_bindgen]
 impl PassSession {
+    /// Whether travel mode is on.
     #[wasm_bindgen(js_name = travelState)]
-    pub async fn travel_state(&self) -> Result<JsValue, JsError> {
-        Err(JsError::new("not_implemented"))
+    pub async fn travel_state(&self) -> Result<bool, JsError> {
+        core::travel_state(&self.auth).await.map_err(pe)
     }
 
+    /// Turning it off needs `confirm_token` from a step-up.
     #[wasm_bindgen(js_name = travelSet)]
     pub async fn travel_set(&self, on: bool, confirm_token: Option<String>) -> Result<(), JsError> {
-        let _ = (on, confirm_token);
-        Err(JsError::new("not_implemented"))
+        core::travel_set(&self.auth, on, confirm_token.as_deref()).await.map_err(pe)
     }
 
     #[wasm_bindgen(js_name = vaultTravelSafe)]
     pub async fn vault_travel_safe(&self, vault_id: &str, safe: bool) -> Result<(), JsError> {
-        let _ = (vault_id, safe);
-        Err(JsError::new("not_implemented"))
+        core::vault_travel_safe(&self.auth, &uuid(vault_id)?, safe).await.map_err(pe)
     }
 }
