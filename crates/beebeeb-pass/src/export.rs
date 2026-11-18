@@ -1,31 +1,179 @@
-#![allow(unused_variables, clippy::too_many_arguments)]
 //! Export: encrypted Pass file (ZIP, AES-256 entries, 7-Zip compatible) and unencrypted CSV.
 //!
-//! The ZIP holds `beebeeb-pass.json` (all chosen vaults, items v2) plus attachments; re-importable (format `beebeeb`).
+//! # Encrypted Pass file (format `beebeeb`, version 1; task 60 imports it)
+//!
+//! A ZIP archive. Every entry is deflated and encrypted with WinZip AES-256 (AE-2) under the password the
+//! user typed for the export (the zip crate derives the key with PBKDF2-HMAC-SHA1 and a random salt per
+//! entry, as 7-Zip and WinZip do). A wrong password fails the entry's password check on read. Entries:
+//!
+//! * `beebeeb-pass.json`, always first:
+//!   `{"format":"beebeeb-pass","version":1,"vaults":[{"id":"<uuid>","name":"…","icon":"…",
+//!   "items":[{"id":"<uuid>","item":<Item v2 exactly as stored>}]}]}`.
+//!   Vaults are in the order requested. All items are included, archived and trashed ones too (their
+//!   `archived` / `trashed` stamps travel with them). `item.attachments[].key` is the key of the server
+//!   blob and is obsolete in the file: an importer uploads the bytes again under a new key.
+//! * `attachments/<item id>/<n>`: the plaintext bytes of `item.attachments[n]`, `n` counted from 0 in the
+//!   order of that array (so no name from the data ever becomes a path).
+//!
+//! Item ids are unique per file; an importer should still create fresh ids. Unknown JSON keys must be
+//! ignored (and `Item.extra` is kept), so later versions can add keys.
+//!
+//! # CSV
+//!
+//! Header `title,type,username,password,url,totp,notes,tags,vault`, one row per item that is not in the
+//! trash, UTF-8, `\n` line ends, fields quoted when they hold `,` `"` or a line break (quotes doubled).
+//! `username` and `password` are the item's fields named `Username` (else `User`, `Email`) and `Password`;
+//! `url` is the first URL; `tags` are joined with `;`. Spreadsheet formula injection: a cell that starts
+//! with `=`, `+`, `-`, `@`, tab or CR gets a leading `'`, so a password that starts with `-` is changed in
+//! the CSV. The CSV is lossy by design (custom fields, passkeys and attachments are left out); the
+//! encrypted file is the lossless backup. CSV is plaintext, so it needs a step-up confirm token.
+use std::io::{Cursor, Write};
+
 use uuid::Uuid;
+use zip::write::SimpleFileOptions;
+use zip::{AesMode, CompressionMethod, ZipWriter};
 
 use crate::api::PassTransport;
+use crate::attach;
 use crate::auth::AuthSession;
 use crate::cache::PassCache;
 use crate::error::PassError;
 use crate::http::HttpDriver;
+use crate::model::Item;
 use crate::sync::SyncClient;
 
+/// Name of the JSON entry in the encrypted file.
+pub const JSON_ENTRY: &str = "beebeeb-pass.json";
+/// The CSV header.
+pub const CSV_HEADER: [&str; 9] =
+    ["title", "type", "username", "password", "url", "totp", "notes", "tags", "vault"];
+
+struct ExVault {
+    id: Uuid,
+    name: String,
+    icon: String,
+    items: Vec<(Uuid, Item)>,
+}
+
+/// Pulls the chosen vaults (in the order given; an unknown id is [`PassError::UnknownVault`]) and returns
+/// their items, sorted by creation time then id for a stable file.
+async fn collect<D: HttpDriver, T: PassTransport, C: PassCache>(
+    auth: &AuthSession<D>,
+    client: &mut SyncClient<T, C>,
+    vault_ids: &[Uuid],
+) -> Result<Vec<ExVault>, PassError> {
+    if vault_ids.is_empty() {
+        return Err(PassError::Format("no vault chosen".into()));
+    }
+    let infos = client.list_vaults(auth.pass_root()?).await?;
+    let mut out = Vec::with_capacity(vault_ids.len());
+    for id in vault_ids {
+        let info = infos.iter().find(|v| v.id == *id).ok_or(PassError::UnknownVault(*id))?;
+        client.pull(id).await?;
+        let mut items: Vec<(Uuid, Item)> =
+            client.cache().list_items(id)?.into_iter().map(|(i, c)| (i, c.item)).collect();
+        items.sort_by(|a, b| (a.1.created, a.0).cmp(&(b.1.created, b.0)));
+        out.push(ExVault { id: *id, name: info.name.clone(), icon: info.icon.clone(), items });
+    }
+    Ok(out)
+}
+
+fn zip_err<E: std::fmt::Display>(e: E) -> PassError {
+    PassError::Encrypt(format!("zip: {e}"))
+}
+
+/// The encrypted Pass file (see the module docs) for `vault_ids`, protected by `file_password`.
 pub async fn export_encrypted<D: HttpDriver, T: PassTransport, C: PassCache>(
     auth: &AuthSession<D>,
     client: &mut SyncClient<T, C>,
     vault_ids: &[Uuid],
     file_password: &str,
 ) -> Result<Vec<u8>, PassError> {
-    todo!("pass-web-47")
+    if file_password.is_empty() {
+        return Err(PassError::Format("empty file password".into()));
+    }
+    let vaults = collect(auth, client, vault_ids).await?;
+    let opts = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .with_aes_encryption(AesMode::Aes256, file_password);
+
+    let json = serde_json::json!({
+        "format": "beebeeb-pass",
+        "version": 1,
+        "vaults": vaults.iter().map(|v| serde_json::json!({
+            "id": v.id,
+            "name": v.name,
+            "icon": v.icon,
+            "items": v.items.iter().map(|(id, item)| serde_json::json!({"id": id, "item": item})).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    });
+    let json = serde_json::to_vec(&json).map_err(|e| PassError::Format(e.to_string()))?;
+
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file(JSON_ENTRY, opts.clone()).map_err(zip_err)?;
+    zip.write_all(&json).map_err(zip_err)?;
+    for v in &vaults {
+        for (item_id, item) in &v.items {
+            for (n, att) in item.attachments.iter().enumerate() {
+                let bytes = attach::attach_download(auth, client, &v.id, item_id, &att.id).await?;
+                zip.start_file(format!("attachments/{item_id}/{n}"), opts.clone()).map_err(zip_err)?;
+                zip.write_all(&bytes).map_err(zip_err)?;
+            }
+        }
+    }
+    Ok(zip.finish().map_err(zip_err)?.into_inner())
+}
+
+/// Neutralises spreadsheet formulas: a leading `=`, `+`, `-`, `@`, tab or CR gets a `'` in front.
+fn defuse(s: &str) -> String {
+    if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{s}")
+    } else {
+        s.to_string()
+    }
+}
+
+fn field<'a>(item: &'a Item, names: &[&str]) -> &'a str {
+    names
+        .iter()
+        .find_map(|n| item.fields.iter().find(|f| f.name.eq_ignore_ascii_case(n) && !f.value.is_empty()))
+        .map(|f| f.value.as_str())
+        .unwrap_or("")
 }
 
 /// Header `title,type,username,password,url,totp,notes,tags,vault`; needs a step-up token.
+///
+/// The token is the result of the password step-up (`account::step_up_with`). It is not checked against the
+/// server here (the export reads only data this device already holds); an empty one is refused so the UI
+/// cannot skip the step.
 pub async fn export_csv<D: HttpDriver, T: PassTransport, C: PassCache>(
     auth: &AuthSession<D>,
     client: &mut SyncClient<T, C>,
     vault_ids: &[Uuid],
     confirm_token: &str,
 ) -> Result<Vec<u8>, PassError> {
-    todo!("pass-web-47")
+    if confirm_token.trim().is_empty() {
+        return Err(PassError::Auth("step_up_required".into()));
+    }
+    let vaults = collect(auth, client, vault_ids).await?;
+    let mut w = csv::WriterBuilder::new().from_writer(Vec::new());
+    let fail = |e: csv::Error| PassError::Format(e.to_string());
+    w.write_record(CSV_HEADER).map_err(fail)?;
+    for v in &vaults {
+        for (_, item) in v.items.iter().filter(|(_, i)| i.trashed.is_none()) {
+            let row = [
+                item.title.clone(),
+                item.item_type.name(),
+                field(item, &["Username", "User", "Email"]).to_string(),
+                field(item, &["Password"]).to_string(),
+                item.urls.first().cloned().unwrap_or_default(),
+                item.totp.clone().unwrap_or_default(),
+                item.notes.clone(),
+                item.tags.join(";"),
+                v.name.clone(),
+            ];
+            w.write_record(row.iter().map(|c| defuse(c))).map_err(fail)?;
+        }
+    }
+    w.into_inner().map_err(|e| PassError::Format(e.to_string()))
 }
