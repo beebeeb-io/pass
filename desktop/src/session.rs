@@ -129,7 +129,7 @@ impl Session {
         let mut list = block_on(self.sync.transport().list_vaults())?;
         if !list.vaults.iter().any(|r| r.role == Role::Owner) {
             let root = self.auth.pass_root()?;
-            block_on(self.sync.create_new_vault(root, &VaultMeta { name: PERSONAL.into(), icon: String::new() }))?;
+            block_on(self.sync.create_new_vault(root, &VaultMeta { name: PERSONAL.into(), icon: String::new(), color: String::new() }))?;
             list = block_on(self.sync.transport().list_vaults())?;
         }
         for row in &list.vaults {

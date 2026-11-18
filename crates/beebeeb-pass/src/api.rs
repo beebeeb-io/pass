@@ -90,6 +90,19 @@ pub struct ConflictBody {
     pub current_revision: u64,
 }
 
+/// One kept past revision of an item (`GET .../items/{id}/history`), newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryRow {
+    pub revision: u64,
+    pub ciphertext: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryResponse {
+    pub revisions: Vec<HistoryRow>,
+}
+
 /// Async so the wasm fetch driver and a blocking native driver share one sync client.
 /// Futures are not required to be `Send` (JS futures are not).
 #[allow(async_fn_in_trait)]
@@ -111,4 +124,16 @@ pub trait PassTransport {
         item_id: &Uuid,
         base_revision: u64,
     ) -> Result<u64, TransportError>;
+    /// Past revisions of an item. Defaults to unsupported so existing fakes keep compiling.
+    async fn item_history(
+        &self,
+        _vault_id: &Uuid,
+        _item_id: &Uuid,
+    ) -> Result<HistoryResponse, TransportError> {
+        Err(TransportError::Network("item history is not supported by this transport".into()))
+    }
+    /// Deletes a vault (owner only). Defaults to unsupported.
+    async fn delete_vault(&self, _vault_id: &Uuid, _base_revision: u64) -> Result<(), TransportError> {
+        Err(TransportError::Network("vault delete is not supported by this transport".into()))
+    }
 }

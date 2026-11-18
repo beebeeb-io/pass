@@ -166,6 +166,7 @@ async fn two_devices(policy: MergePolicy) -> (Fake, Client, Client, Uuid) {
         &VaultMeta {
             name: "P".into(),
             icon: String::new(),
+            color: String::new(),
         },
     ).await
     .unwrap();
@@ -370,6 +371,7 @@ fn personal_vault_key_roundtrip_through_the_server() {
         &VaultMeta {
             name: "Personal".into(),
             icon: "key".into(),
+            color: String::new(),
         },
     ).await
     .unwrap();

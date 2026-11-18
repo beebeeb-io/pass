@@ -401,6 +401,7 @@ mod tests {
         let m = VaultMeta {
             name: "Personal".into(),
             icon: "key".into(),
+            color: "teal".into(),
         };
         let env = encrypt_vault_meta(&key, &v, &m).unwrap();
         assert_eq!(decrypt_vault_meta(&key, &v, &env).unwrap(), m);

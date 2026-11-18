@@ -98,7 +98,7 @@ fn token_key(master: &MasterKey) -> VaultKey {
 }
 
 fn seal_token(master: &MasterKey, token: &str) -> Result<String, KeyError> {
-    let meta = VaultMeta { name: token.to_string(), icon: String::new() };
+    let meta = VaultMeta { name: token.to_string(), icon: String::new(), color: String::new() };
     let sealed = encrypt_vault_meta(&token_key(master), &TOKEN_CONTEXT, &meta).map_err(|_| KeyError::Failed)?;
     Ok(b64(&sealed))
 }
