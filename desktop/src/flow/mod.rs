@@ -1,0 +1,119 @@
+//! The jobs behind the buttons. Each one blocks on the network or on Argon2, so the app runs them on a worker
+//! thread (`app::State::spawn`) and takes the answer from its inbox. Plain functions over a shared `Session`
+//! and the data folder, so the tests drive them directly.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use beebeeb_core::recovery::recover_from_phrase;
+use beebeeb_core::retry::{RetryOutcome, RetryPolicy};
+use beebeeb_pass::auth::SignInOutcome;
+use beebeeb_pass::error::PassError;
+use beebeeb_pass::model::Item;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::hello::{self, HelloError};
+use crate::keybag::{KeyError, Keybag};
+use crate::session::{Session, Snapshot, is_offline, is_unauthorized};
+use beebeeb_pass::error::TransportError;
+use crate::store::OpenVault;
+
+mod auth;
+mod lock;
+mod list;
+mod item;
+mod editor;
+mod generator;
+mod import;
+mod export;
+mod settings;
+mod account;
+mod share;
+mod send;
+mod emergency;
+mod travel;
+mod health;
+mod history;
+mod attachments;
+mod link;
+mod quick;
+
+pub use auth::*;
+pub use lock::*;
+pub use list::*;
+pub use item::*;
+pub use import::*;
+
+pub type Shared = Arc<Mutex<Session>>;
+
+/// Why a job failed, in terms the person can act on.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Fail {
+    WrongPassword,
+    /// Sign-in refused (wrong email or password, or the server said no).
+    Auth,
+    WrongCode,
+    BadPhrase,
+    /// The phrase is valid but does not open this account's vault.
+    WrongKey,
+    NoNetwork,
+    /// A change could not reach the server.
+    NotSaved,
+    Hello(HelloError),
+    Expired,
+    Disk,
+    Failed,
+}
+
+impl Fail {
+    pub fn words(&self) -> &'static str {
+        match self {
+            Fail::WrongPassword => "That password isn't right.",
+            Fail::Auth => "Beebeeb couldn't sign you in. Check your email and password.",
+            Fail::WrongCode => "That code isn't right.",
+            Fail::BadPhrase => "That isn't a valid recovery phrase. Check the 12 words.",
+            Fail::WrongKey => "That recovery phrase doesn't open this account's vault.",
+            Fail::NoNetwork => "Beebeeb can't be reached. Check your connection.",
+            Fail::NotSaved => "You're offline. That change wasn't saved.",
+            Fail::Hello(HelloError::Cancelled) => "Windows Hello was cancelled. Use your password instead.",
+            Fail::Hello(_) => "Windows Hello couldn't unlock Pass. Use your password instead.",
+            Fail::Expired => "Your session ended. Sign out and sign in again.",
+            Fail::Disk => "Beebeeb couldn't save the local copy on this PC.",
+            Fail::Failed => "Beebeeb couldn't open the vault. Nothing was unlocked.",
+        }
+    }
+}
+
+fn fail(e: &PassError) -> Fail {
+    match e {
+        _ if is_offline(e) => Fail::NoNetwork,
+        _ if is_unauthorized(e) => Fail::Expired,
+        PassError::Decrypt => Fail::WrongKey,
+        PassError::Auth(_) => Fail::Auth,
+        _ => Fail::Failed,
+    }
+}
+
+fn fail_write(e: &PassError) -> Fail {
+    if is_offline(e) { Fail::NotSaved } else { fail(e) }
+}
+
+fn lock(s: &Shared) -> MutexGuard<'_, Session> {
+    s.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What an unlock or sign-in hands back to the window.
+pub struct Opened {
+    pub vault: OpenVault,
+    /// Set when a keybag was written (first sign-in) or re-sealed (new session token).
+    pub keybag: Option<Keybag>,
+    /// A line to show beside the vault (offline copy, session ended).
+    pub note: Option<&'static str>,
+}
+
+fn persist(dir: &Path, result: Result<(OpenVault, Snapshot), PassError>) -> Result<OpenVault, Fail> {
+    let (vault, snap) = result.map_err(|e| fail_write(&e))?;
+    let _ = snap.save(dir);
+    Ok(vault)
+}

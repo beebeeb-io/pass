@@ -1,0 +1,84 @@
+//! The auth area of the window state.
+
+#[allow(unused_imports)]
+use super::*;
+
+impl State {
+    /// Sign-in: email and password go to the server (OPAQUE, through core); the password never leaves this call
+    /// except to be sealed into the keybag once the recovery step finishes.
+    pub fn sign_in(&mut self) {
+        if self.busy {
+            return;
+        }
+        let email = self.email.text.trim().to_string();
+        if email.is_empty() || self.password.text.is_empty() {
+            self.problem = Some("Enter your email and password.");
+            return;
+        }
+        let pw = Zeroizing::new(self.password.text.clone());
+        self.password.clear();
+        self.problem = None;
+        self.signin_password = Some(pw.clone());
+        let session = self.session.clone();
+        self.spawn(move || Done::Auth(flow::sign_in(&session, &email, &pw)));
+    }
+
+    pub fn submit_code(&mut self) {
+        if self.busy {
+            return;
+        }
+        let code = self.code.text.trim().to_string();
+        if code.is_empty() {
+            self.problem = Some("Enter the code.");
+            return;
+        }
+        self.code.clear();
+        self.problem = None;
+        let session = self.session.clone();
+        self.spawn(move || Done::Code(flow::second_factor(&session, &code)));
+    }
+
+    /// The recovery phrase opens the master key; the vault loads; the keybag is written.
+    pub fn submit_recovery(&mut self) {
+        if self.busy {
+            return;
+        }
+        let Some(password) = self.signin_password.clone() else {
+            self.problem = Some("Sign in again to continue.");
+            self.screen = Screen::SignIn;
+            return;
+        };
+        let phrase = Zeroizing::new(self.phrase.text.clone());
+        if phrase.trim().is_empty() {
+            self.problem = Some("Enter your recovery phrase.");
+            return;
+        }
+        self.phrase.clear();
+        self.problem = None;
+        let (session, dir, api, email, hello) =
+            (self.session.clone(), self.dir.clone(), self.api.clone(), self.email.text.clone(), self.hello_ok);
+        self.spawn(move || Done::Opened(flow::recover(&session, &dir, &api, &email, &password, &phrase, hello)));
+    }
+
+    /// Forget this account on this PC: the keybag and the offline copy go, the session ends.
+    pub fn sign_out(&mut self) {
+        Keybag::erase(&self.dir);
+        Snapshot::erase(&self.dir);
+        self.keybag = None;
+        self.signin_password = None;
+        self.open = None;
+        self.selected = None;
+        self.quick = false;
+        self.search.clear();
+        self.password.clear();
+        self.phrase.clear();
+        self.code.clear();
+        self.problem = None;
+        self.note = None;
+        self.clear_clip = true;
+        self.screen = Screen::Welcome;
+        let session = self.session.clone();
+        let _ = rune::task::spawn("pass-sign-out", move || flow::sign_out_session(&session));
+    }
+
+}

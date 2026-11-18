@@ -32,13 +32,34 @@ use crate::net::{self, Net};
 use crate::session::{Session, Snapshot};
 use crate::store::OpenVault;
 
+mod auth;
+mod lock;
+mod list;
+mod item;
+mod editor;
+mod generator;
+mod import;
+mod export;
+mod settings;
+mod account;
+mod share;
+mod send;
+mod emergency;
+mod travel;
+mod health;
+mod history;
+mod attachments;
+mod link;
+mod quick;
+
+
 pub const FAMILIES: (&str, &str) = ("Inter", "JetBrains Mono");
 
 pub static FONTS: &[&[u8]] = &[
-    include_bytes!("../assets/fonts/inter-latin-variable-opsz-wght.ttf"),
-    include_bytes!("../assets/fonts/jetbrains-mono-latin-400-normal.ttf"),
-    include_bytes!("../assets/fonts/jetbrains-mono-latin-500-normal.ttf"),
-    include_bytes!("../assets/fonts/jetbrains-mono-latin-600-normal.ttf"),
+    include_bytes!("../../assets/fonts/inter-latin-variable-opsz-wght.ttf"),
+    include_bytes!("../../assets/fonts/jetbrains-mono-latin-400-normal.ttf"),
+    include_bytes!("../../assets/fonts/jetbrains-mono-latin-500-normal.ttf"),
+    include_bytes!("../../assets/fonts/jetbrains-mono-latin-600-normal.ttf"),
 ];
 
 /// How long a copied secret stays on the clipboard.
@@ -49,6 +70,7 @@ const QUICK_SIZE: (f32, f32) = (520.0, 440.0);
 const MAIN_SIZE: (f32, f32) = (960.0, 640.0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // wave 2 constructs the new area screens
 pub enum Screen {
     Welcome,
     SignIn,
@@ -58,6 +80,28 @@ pub enum Screen {
     Recovery,
     Locked,
     Vault,
+    /// Export area (wave 2 fills it in).
+    Export,
+    /// Settings area (wave 2 fills it in).
+    Settings,
+    /// Account area (wave 2 fills it in).
+    Account,
+    /// Share area (wave 2 fills it in).
+    Share,
+    /// Send area (wave 2 fills it in).
+    Send,
+    /// Emergency area (wave 2 fills it in).
+    Emergency,
+    /// Travel area (wave 2 fills it in).
+    Travel,
+    /// Health area (wave 2 fills it in).
+    Health,
+    /// History area (wave 2 fills it in).
+    History,
+    /// Attachments area (wave 2 fills it in).
+    Attachments,
+    /// Link area (wave 2 fills it in).
+    Link,
 }
 
 /// What the right-hand pane of the vault shows.
@@ -243,92 +287,6 @@ impl State {
         }
     }
 
-    /// Sign-in: email and password go to the server (OPAQUE, through core); the password never leaves this call
-    /// except to be sealed into the keybag once the recovery step finishes.
-    pub fn sign_in(&mut self) {
-        if self.busy {
-            return;
-        }
-        let email = self.email.text.trim().to_string();
-        if email.is_empty() || self.password.text.is_empty() {
-            self.problem = Some("Enter your email and password.");
-            return;
-        }
-        let pw = Zeroizing::new(self.password.text.clone());
-        self.password.clear();
-        self.problem = None;
-        self.signin_password = Some(pw.clone());
-        let session = self.session.clone();
-        self.spawn(move || Done::Auth(flow::sign_in(&session, &email, &pw)));
-    }
-
-    pub fn submit_code(&mut self) {
-        if self.busy {
-            return;
-        }
-        let code = self.code.text.trim().to_string();
-        if code.is_empty() {
-            self.problem = Some("Enter the code.");
-            return;
-        }
-        self.code.clear();
-        self.problem = None;
-        let session = self.session.clone();
-        self.spawn(move || Done::Code(flow::second_factor(&session, &code)));
-    }
-
-    /// The recovery phrase opens the master key; the vault loads; the keybag is written.
-    pub fn submit_recovery(&mut self) {
-        if self.busy {
-            return;
-        }
-        let Some(password) = self.signin_password.clone() else {
-            self.problem = Some("Sign in again to continue.");
-            self.screen = Screen::SignIn;
-            return;
-        };
-        let phrase = Zeroizing::new(self.phrase.text.clone());
-        if phrase.trim().is_empty() {
-            self.problem = Some("Enter your recovery phrase.");
-            return;
-        }
-        self.phrase.clear();
-        self.problem = None;
-        let (session, dir, api, email, hello) =
-            (self.session.clone(), self.dir.clone(), self.api.clone(), self.email.text.clone(), self.hello_ok);
-        self.spawn(move || Done::Opened(flow::recover(&session, &dir, &api, &email, &password, &phrase, hello)));
-    }
-
-    /// Unlock: the typed password opens the keybag and is wiped at once.
-    pub fn submit_unlock(&mut self) {
-        let Some(bag) = self.keybag.clone() else { return };
-        if self.busy {
-            return;
-        }
-        let pw = Zeroizing::new(self.password.text.clone());
-        self.password.clear();
-        self.problem = None;
-        let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Password(pw))));
-    }
-
-    /// Unlock with Windows Hello: the prompt runs on the worker, the key is bound to the credential.
-    pub fn unlock_hello(&mut self) {
-        let Some(bag) = self.keybag.clone() else { return };
-        if self.busy {
-            return;
-        }
-        self.problem = None;
-        #[cfg(debug_assertions)]
-        if self.demo_hello {
-            let dir = self.dir.clone();
-            self.spawn(move || Done::Opened(crate::demo::unlock_hello(&dir, &bag)));
-            return;
-        }
-        let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Hello)));
-    }
-
     /// Take what workers finished. True when state changed.
     pub fn drain(&mut self) -> bool {
         let done: Vec<Done> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
@@ -410,363 +368,6 @@ impl State {
         }
     }
 
-    /// Lock now: the plaintext goes from the window and, on a worker, from the session; the keybag stays.
-    pub fn lock(&mut self) {
-        // The window only shows "locked" once the session has really let go of its keys. A worker does it
-        // (the session may be busy with the network); when none can start, try it here; when neither works the
-        // vault stays open with the reason.
-        let session = self.session.clone();
-        let started = rune::task::spawn("pass-lock", move || flow::lock_session(&session)).is_ok();
-        if !started && !flow::try_lock_session(&self.session) {
-            self.problem = Some("Beebeeb couldn't lock the vault. It is still open; close the app to be safe.");
-            return;
-        }
-        self.open = None;
-        self.selected = None;
-        self.pane = Pane::Detail;
-        self.draft = Draft::blank();
-        self.confirm_delete = false;
-        self.gen_out.clear();
-        self.import_preview = None;
-        self.import_note = None;
-        self.quick = false;
-        self.quick_query.clear();
-        self.search.clear();
-        self.revealed.clear();
-        self.password.clear();
-        self.problem = None;
-        self.note = None;
-        self.clear_clip = true;
-        self.screen = Screen::Locked;
-    }
-
-    /// Forget this account on this PC: the keybag and the offline copy go, the session ends.
-    pub fn sign_out(&mut self) {
-        Keybag::erase(&self.dir);
-        Snapshot::erase(&self.dir);
-        self.keybag = None;
-        self.signin_password = None;
-        self.open = None;
-        self.selected = None;
-        self.quick = false;
-        self.search.clear();
-        self.password.clear();
-        self.phrase.clear();
-        self.code.clear();
-        self.problem = None;
-        self.note = None;
-        self.clear_clip = true;
-        self.screen = Screen::Welcome;
-        let session = self.session.clone();
-        let _ = rune::task::spawn("pass-sign-out", move || flow::sign_out_session(&session));
-    }
-
-    /// Retry the server from an offline copy.
-    pub fn resync(&mut self) {
-        if self.busy {
-            return;
-        }
-        self.touch();
-        let (session, dir) = (self.session.clone(), self.dir.clone());
-        let select = self.selected_id();
-        self.spawn(move || {
-            Done::Changed { result: flow::resync(&session, &dir), note: None, select, saved: false }
-        });
-    }
-
-    fn selected_id(&self) -> Option<Uuid> {
-        self.open.as_ref()?.items.get(self.selected?).map(|(id, _)| *id)
-    }
-
-    /// Writes need the server: an offline copy is read-only.
-    fn writable(&mut self) -> Option<Uuid> {
-        let open = self.open.as_ref()?;
-        if !open.online {
-            self.problem = Some(Fail::NotSaved.words());
-            self.note = Some(Fail::NotSaved.words().to_string());
-            return None;
-        }
-        Some(open.vault_id)
-    }
-
-    // -- auto-lock and the frame clock --------------------------------------------------------------------
-
-    pub fn auto_lock_secs(&self) -> Option<f64> {
-        AUTO_LOCK[self.auto_lock % AUTO_LOCK.len()]
-    }
-
-    pub fn cycle_auto_lock(&mut self) {
-        self.auto_lock = (self.auto_lock + 1) % AUTO_LOCK.len();
-        self.touch();
-    }
-
-    /// Everything the person can edit, folded to a number: a change means they are still here.
-    fn fingerprint(&self) -> u64 {
-        let mut n = self.selected.map_or(0, |i| i as u64 + 1) + (self.pane as u64) * 7 + u64::from(self.quick) * 11;
-        let mut add = |e: &TextEdit| n = n.wrapping_mul(31).wrapping_add(e.text.len() as u64 * 17 + e.focus as u64);
-        for e in [&self.search, &self.quick_query, &self.import_path, &self.draft.title, &self.draft.url, &self.draft.totp, &self.draft.notes] {
-            add(e);
-        }
-        for f in &self.draft.fields {
-            add(&f.name);
-            add(&f.value);
-        }
-        n
-    }
-
-    /// One step of the clock: lock when idle for too long, note the wall clock for one-time codes.
-    /// True when something the screen shows changed.
-    pub fn tick(&mut self, now: f64, unix: u64) -> bool {
-        self.now = now;
-        let print = self.fingerprint();
-        if print != self.print {
-            self.print = print;
-            self.touch();
-        }
-        if self.open.is_some() && self.auto_lock_secs().is_some_and(|limit| now - self.last_activity >= limit) {
-            self.lock();
-            return true;
-        }
-        let rolled = unix != self.unix;
-        self.unix = unix;
-        rolled && self.totp_shown()
-    }
-
-    /// Seconds until the clock must run again, or `None` when nothing is due.
-    pub fn next_due(&self) -> Option<f64> {
-        self.open.as_ref()?;
-        let lock = self.auto_lock_secs().map(|l| (l - (self.now - self.last_activity)).max(0.1));
-        let code = self.totp_shown().then_some(1.0);
-        [lock, code].into_iter().flatten().reduce(f64::min)
-    }
-
-    fn totp_shown(&self) -> bool {
-        self.pane == Pane::Detail && self.shown_item().is_some_and(|i| i.totp.is_some())
-    }
-
-    pub fn shown_item(&self) -> Option<&Item> {
-        self.open.as_ref()?.items.get(self.selected?).map(|(_, i)| i)
-    }
-
-    /// The current one-time code and the seconds it has left, for the shown item.
-    pub fn totp_now(&self) -> Option<(String, u64)> {
-        let t = Totp::parse(self.shown_item()?.totp.as_deref()?).ok()?;
-        Some((t.code_at(self.unix), t.remaining(self.unix)))
-    }
-
-    // -- list ----------------------------------------------------------------------------------------------
-
-    /// Indices into the open vault's items that pass the type filter.
-    pub fn visible(&self) -> Vec<usize> {
-        let Some(open) = &self.open else { return vec![] };
-        open.items
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, item))| self.filter.is_none_or(|f| f == item.item_type))
-            .filter(|(_, (_, item))| {
-                let q = self.search.text.trim().to_lowercase();
-                q.is_empty()
-                    || item.title.to_lowercase().contains(&q)
-                    || item.fields.iter().any(|f| f.kind != FieldKind::Hidden && f.value.to_lowercase().contains(&q))
-            })
-            .map(|(i, _)| i)
-            .collect()
-    }
-
-    pub fn pick(&mut self, index: usize) {
-        self.touch();
-        self.revealed.clear();
-        self.confirm_delete = false;
-        self.selected = Some(index);
-        self.pane = Pane::Detail;
-    }
-
-    pub fn set_filter(&mut self, kind: Option<ItemType>) {
-        self.touch();
-        self.filter = kind;
-        self.selected = None;
-        self.pane = Pane::Detail;
-        self.revealed.clear();
-    }
-
-    // -- create, edit, delete ------------------------------------------------------------------------------
-
-    pub fn new_item(&mut self) {
-        self.touch();
-        self.draft = Draft::new_of(self.filter.unwrap_or(ItemType::Login));
-        self.problem = None;
-        self.pane = Pane::Edit;
-    }
-
-    pub fn edit_item(&mut self) {
-        let Some(open) = &self.open else { return };
-        let Some((id, item)) = self.selected.and_then(|i| open.items.get(i)) else { return };
-        self.draft = Draft::from_item(*id, item);
-        self.touch();
-        self.problem = None;
-        self.pane = Pane::Edit;
-    }
-
-    pub fn cancel_edit(&mut self) {
-        self.touch();
-        self.draft = Draft::blank();
-        self.problem = None;
-        self.pane = Pane::Detail;
-    }
-
-    pub fn save_item(&mut self) {
-        self.touch();
-        if self.busy {
-            return;
-        }
-        let item = match self.draft.to_item(now_ms()) {
-            Ok(i) => i,
-            Err(words) => {
-                self.problem = Some(words);
-                return;
-            }
-        };
-        let Some(vault) = self.writable() else { return };
-        let id = self.draft.id.unwrap_or_else(Uuid::new_v4);
-        self.problem = None;
-        let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || Done::Changed {
-            result: flow::save(&session, &dir, vault, id, item),
-            note: None,
-            select: Some(id),
-            saved: true,
-        });
-    }
-
-    /// Delete asks twice: the first press arms it, the second removes the item.
-    pub fn delete_item(&mut self) {
-        self.touch();
-        if self.busy {
-            return;
-        }
-        if !self.confirm_delete {
-            self.confirm_delete = true;
-            return;
-        }
-        let Some(id) = self.selected_id() else { return };
-        let Some(vault) = self.writable() else { return };
-        let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || Done::Changed {
-            result: flow::delete(&session, &dir, vault, id),
-            note: None,
-            select: None,
-            saved: false,
-        });
-    }
-
-    // -- generator -----------------------------------------------------------------------------------------
-
-    pub fn regenerate(&mut self) {
-        self.touch();
-        self.gen_out = self.gen_opts.generate().unwrap_or_default();
-    }
-
-    pub fn open_generator(&mut self) {
-        self.pane = Pane::Generator;
-        self.regenerate();
-    }
-
-    /// Put a fresh password in the editor's nth field.
-    pub fn generate_into(&mut self, n: usize) {
-        self.touch();
-        if let (Ok(pw), Some(f)) = (self.gen_opts.generate(), self.draft.fields.get_mut(n)) {
-            f.value.replace_text(pw);
-        }
-    }
-
-    // -- import --------------------------------------------------------------------------------------------
-
-    pub fn open_import(&mut self) {
-        self.touch();
-        self.import_preview = None;
-        self.import_note = None;
-        self.pane = Pane::Import;
-    }
-
-    pub fn preview_import(&mut self) {
-        self.touch();
-        match importer::read_and_parse(self.import_format, &self.import_path.text) {
-            Ok(i) => {
-                self.import_note = None;
-                self.import_preview = Some(i);
-            }
-            Err(words) => {
-                self.import_note = Some(words.to_string());
-                self.import_preview = None;
-            }
-        }
-    }
-
-    pub fn confirm_import(&mut self) {
-        self.touch();
-        if self.busy {
-            return;
-        }
-        let Some(vault) = self.writable() else { return };
-        let Some(import) = self.import_preview.take() else { return };
-        let total = import.items.len();
-        let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.import_note = Some(format!("Importing {total} items…"));
-        self.spawn(move || {
-            let done = flow::import(&session, &dir, vault, import.items);
-            let (added, failed) = (done.added, done.failed);
-            let note = if failed == 0 {
-                format!("Imported {added} items.")
-            } else {
-                format!("Imported {added} of {total} items; {failed} couldn't be saved. Import the file again to add them.")
-            };
-            Done::Changed { result: done.vault, note: Some(note), select: None, saved: false }
-        });
-    }
-
-    // -- quick access --------------------------------------------------------------------------------------
-
-    pub fn quick_matches(&self) -> Vec<usize> {
-        let Some(open) = &self.open else { return vec![] };
-        let q = self.quick_query.text.trim().to_lowercase();
-        open.items
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, it))| {
-                q.is_empty()
-                    || it.title.to_lowercase().contains(&q)
-                    || it.urls.iter().any(|u| u.to_lowercase().contains(&q))
-            })
-            .map(|(i, _)| i)
-            .take(8)
-            .collect()
-    }
-
-    pub fn open_quick(&mut self, tx: &mut Tx) {
-        if self.open.is_some() {
-            self.touch();
-            self.quick = true;
-            self.quick_query.clear();
-            tx.resize_window(QUICK_SIZE);
-        } else {
-            self.quick_pending = true;
-        }
-    }
-
-    pub fn close_quick(&mut self, tx: &mut Tx) {
-        if self.quick {
-            self.quick = false;
-            self.quick_query.clear();
-            tx.resize_window(MAIN_SIZE);
-        }
-        self.quick_pending = false;
-    }
-
-    /// Copy a field of an item for the clipboard timer; `hidden` picks the first hidden field, else the first plain one.
-    pub fn copy_value(&self, index: usize, hidden: bool) -> Option<String> {
-        let item = &self.open.as_ref()?.items.get(index)?.1;
-        item.fields.iter().find(|f| (f.kind == FieldKind::Hidden) == hidden).map(|f| f.value.clone())
-    }
 }
 
 pub fn copy_secret(tx: &mut Tx, value: String) {
