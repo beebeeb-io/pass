@@ -20,7 +20,7 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   let loading = false
   let shared = new Map<string, string>() // itemId -> who shared it
   let menu: HTMLElement | undefined
-  const root = h('section', { class: 'listcol il', 'aria-label': t('itemlist.title') })
+  const root = h('div', { class: 'listcol il' }) // shell owns the Items landmark
   const body = h('div', { class: 'il-body' })
   const search = h('input', { type: 'search', placeholder: t('itemlist.search', { n: ctx.rows.length }), 'aria-label': t('itemlist.searchLabel'), value: f.q ?? '' })
   search.addEventListener('input', () => { f = { ...f, q: search.value || undefined }; draw() })

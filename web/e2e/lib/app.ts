@@ -68,13 +68,18 @@ export async function createFirstVault(page: Page, name = 'Personal') {
 }
 
 /** Email + password sign-in from the welcome screen. */
-export async function signIn(page: Page, a: Pick<Account, 'email' | 'password'>) {
+export async function signIn(page: Page, a: Pick<Account, 'email' | 'password'> & Partial<Pick<Account, 'phrase'>>, opts: { restore?: boolean } = {}) {
   await page.goto('/')
   const welcome = page.getByRole('button', { name: t('auth.welcome.signin') })
   if (await welcome.isVisible().catch(() => false)) await welcome.click()
   await page.getByLabel(t('auth.field.email')).fill(a.email)
   await page.getByLabel(tx('auth.field.password')).fill(a.password)
   await page.getByRole('button', { name: tx('auth.signin.submit') }).click()
+  // A browser whose keys were wiped (sign-out) asks for the 12 words before it opens the vault.
+  if (opts.restore && a.phrase) {
+    for (let i = 0; i < 12; i++) await page.getByLabel(t('auth.phrase.word', { n: i + 1 }), { exact: true }).fill(a.phrase[i]!)
+    await page.getByRole('button', { name: t('auth.phrase.submit') }).click()
+  }
   await expect(page.getByRole('region', { name: t('itemlist.title') })).toBeVisible({ timeout: 60_000 })
 }
 
