@@ -1,0 +1,8 @@
+appId: io.beebeeb.pass.ios
+---
+- tapOn: { id: email }
+- inputText: ${EMAIL}
+- tapOn: { id: password }
+- inputText: not-the-password-1
+- pressKey: Enter
+- extendedWaitUntil: { visible: { id: error }, timeout: 20000 }
