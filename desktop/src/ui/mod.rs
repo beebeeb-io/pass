@@ -116,6 +116,7 @@ fn input(key: &str, name: &str, hint: &str, edit: &TextEdit, t: &Theme) -> El {
             row()
                 .h(36.0)
                 .px(10.0)
+                .center_y()
                 .radius(6.0)
                 .fill(t.field)
                 .border(1.0, t.card_border)
