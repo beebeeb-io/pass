@@ -134,9 +134,9 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                         .placeholder("Search Pass".to_string(), t.text_tertiary)
                         .grow(1.0)
                         .on_edit(|s: &mut State| &mut s.search),
-                ),
+                )
+                .children(search_hint(t)),
         )
-        .children(search_hint(t))
         .child(primary("top-new", "New item", t).on_press(|s: &mut State| s.new_item()));
     row().w_full().h_full().child(sidebar).child(col().w(0.0).grow(1.0).h_full().child(top).child(offline_banner(s, t)).child(row().w_full().grow(1.0).child(list).child(pane)))
 }
@@ -252,8 +252,20 @@ fn rows(s: &State, visible: &[usize], t: &Theme) -> Vec<El> {
             type_::SECTION_LABEL,
             t.text_tertiary,
         )));
-        for i in idx {
-            out.push(item_row(s, i, t));
+        if cfg!(target_os = "macos") {
+            let mut card = col().mx(14.0).radius(10.0).fill(t.field).border(1.0, t.card_border);
+            for (k, i) in idx.into_iter().enumerate() {
+                if k > 0 {
+                    card = card.child(el().h(1.0).w_full().fill(t.card_border));
+                }
+                card = card.child(item_row(s, i, t));
+            }
+            out.push(card);
+            out.push(el().h(6.0));
+        } else {
+            for i in idx {
+                out.push(item_row(s, i, t));
+            }
         }
     }
     out
@@ -268,7 +280,7 @@ fn item_row(s: &State, i: usize, t: &Theme) -> El {
         .label(item.title.clone())
         .h(48.0)
         .px(14.0)
-        .fill(if on { t.selection_row } else { t.bg })
+        .fill(if on { t.selection_row } else if cfg!(target_os = "macos") { t.field } else { t.bg })
         .hover(t.hover)
         .focusable(true)
         .gap(10.0)
@@ -381,7 +393,7 @@ fn sidebar_mac(s: &State, t: &Theme) -> El {
     let on_detail = s.pane == Pane::Detail;
     let mut scroll = col().w_full().grow(1.0).gap(2.0).scroll(rune::ScrollSpec { stick_bottom: false });
     scroll = scroll.child(label("side-vault", "VAULTS", type_::SECTION_LABEL, t.text_tertiary));
-    scroll = scroll.child(label("side-vault-name", &open.name, type_::LIST_ITEM, t.text));
+    scroll = scroll.child(label("side-vault-name", &open.name, type_::LIST_ITEM, t.text)).child(el().h(6.0));
     let glyphs = ["\u{25a4}", "\u{25cf}", "\u{25a0}", "\u{25c6}", "\u{25b2}"];
     for (i, (name, kind)) in FILTERS.iter().enumerate() {
         let kind = *kind;
@@ -390,12 +402,11 @@ fn sidebar_mac(s: &State, t: &Theme) -> El {
             Some(k) => open.items.iter().filter(|(_, it)| it.item_type == k).count(),
         };
         scroll = scroll.child(
-            mac_nav(&format!("filter-{i}"), glyphs[i], name, Some(n), on_detail && s.filter == kind)
+            mac_nav(&format!("filter-{i}"), glyphs[i], name, Some(n), on_detail && s.list.view == View::All && s.filter == kind)
                 .on_press(move |s: &mut State| s.set_filter(kind)),
         );
     }
-    let entries: [(&str, &str, &str, usize, View); 4] = [
-        ("view-all", "\u{25cb}", "All", all, View::All),
+    let entries: [(&str, &str, &str, usize, View); 3] = [
         ("view-fav", "\u{2605}", "Favourites", fav, View::Favorites),
         ("view-archive", "\u{25a3}", "Archive", arc, View::Archive),
         ("view-trash", "\u{2715}", "Trash", bin, View::Trash),
