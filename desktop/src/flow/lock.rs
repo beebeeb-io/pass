@@ -24,9 +24,6 @@ impl PinFile {
     pub fn load(dir: &Path) -> Option<Self> {
         serde_json::from_slice(&std::fs::read(dir.join(PIN_FILE)).ok()?).ok()
     }
-    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        crate::keybag::write_atomic(&dir.join(PIN_FILE), &serde_json::to_vec(self).map_err(std::io::Error::other)?)
-    }
     pub fn erase(dir: &Path) {
         let _ = std::fs::remove_file(dir.join(PIN_FILE));
     }
