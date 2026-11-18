@@ -148,6 +148,7 @@ pub fn approve(net: &Net, bag: &Keybag, proof: &Proof, link_id: &str, code: &str
         KeyError::Failed if matches!(proof, Proof::Hello) => Ended::Failed(Fail2::Hello),
         KeyError::Failed => Ended::Failed(Fail2::Other),
     })?;
+    block_on(crate_link::prove_key(net, &master)).map_err(|e| approve_end(&e))?;
     let started = Instant::now();
     loop {
         match block_on(crate_link::link_approve_typed_with_master(net, &master, link_id, code.trim())) {
@@ -207,7 +208,7 @@ pub fn finish(
 ) -> Result<Opened, Fail> {
     let mut auth = AuthSession::new(net.clone());
     if let Some(t) = net.token() {
-        auth.adopt_token_only(&t);
+        auth.adopt_session(&t);
     }
     let sealed = block_on(crate_link::link_finish(&mut auth, link_id, password)).map_err(|e| fail(&e))?;
     let master = open_master(&sealed, password).map_err(|_| Fail::Failed)?;
@@ -264,5 +265,120 @@ mod tests {
         assert_eq!(approve_end(&PassError::Auth("confirmation_failed".into())), Ended::Denied);
         assert_eq!(approve_end(&PassError::Format("link: link is no longer pending".into())), Ended::Expired);
         assert_eq!(approve_end(&PassError::Auth("other".into())), Ended::Failed(Fail2::Other));
+    }
+
+    // -- finish: a full typed-code handshake over a fake relay (the `/v1/devices/link/*` shapes) -----------
+
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use beebeeb_core::kdf::MasterKey;
+    use beebeeb_pass::error::TransportError;
+    use serde_json::{Value, json};
+
+    use crate::net::Backend;
+
+    #[derive(Default)]
+    struct Row {
+        start: Value,
+        status: String,
+        approver_pake: Option<String>,
+        new_pake: Option<String>,
+        approval: Option<Value>,
+    }
+
+    /// The link relay, with every other route answered by the in-memory Pass server.
+    #[derive(Clone, Default)]
+    struct Relay {
+        rows: Arc<Mutex<HashMap<String, Row>>>,
+        rest: crate::net::fake::Server,
+    }
+
+    impl Backend for Relay {
+        fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
+            let Some(rest) = path.strip_prefix("/v1/devices/link") else { return self.rest.call(method, path, body) };
+            let body: Value = body.map(|b| serde_json::from_str(&b).unwrap()).unwrap_or(Value::Null);
+            let ok = |v: Value| Ok((200, v.to_string()));
+            let mut rows = self.rows.lock().unwrap();
+            if (method, rest) == ("POST", "/start") {
+                rows.insert("lnk-1".into(), Row { start: body, status: "pending".into(), ..Default::default() });
+                return ok(json!({"id": "lnk-1", "expires_at": "2026-11-18T10:05:00Z"}));
+            }
+            let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
+            let (id, action) = rest.trim_start_matches('/').split_once('/').map_or((rest.trim_start_matches('/'), None), |(a, b)| (a, Some(b)));
+            let Some(row) = rows.get_mut(id) else { return Ok((404, "{}".into())) };
+            match (method, action) {
+                ("GET", None) => ok(json!({"id": id, "session_id": row.start["session_id"], "public_key": row.start["public_key"],
+                    "device_name": row.start["device_name"], "reported_by_device": true, "status": row.status,
+                    "expires_at": "2026-11-18T10:05:00Z"})),
+                ("GET", Some("result")) => {
+                    let mut v = json!({"status": row.status});
+                    if row.status == "approved" {
+                        for (k, x) in row.approval.as_ref().unwrap().as_object().unwrap() {
+                            v[k] = x.clone();
+                        }
+                    }
+                    ok(v)
+                }
+                ("POST", Some("approve")) if row.status == "pending" => {
+                    row.status = "approved".into();
+                    row.approval = Some(body);
+                    ok(json!({"ok": true}))
+                }
+                ("POST", Some("deny")) => {
+                    row.status = "denied".into();
+                    ok(json!({"ok": true}))
+                }
+                ("POST", Some("ack")) => {
+                    row.status = "acked".into();
+                    ok(json!({"ok": true}))
+                }
+                ("POST", Some("pake")) => {
+                    let m = body["message"].as_str().unwrap().to_string();
+                    if body["role"] == "approver" { row.approver_pake = Some(m) } else { row.new_pake = Some(m) }
+                    ok(json!({"ok": true}))
+                }
+                ("GET", Some("pake")) => {
+                    let m = if query.contains("role=new_device") { &row.approver_pake } else { &row.new_pake };
+                    match m {
+                        Some(m) => ok(json!({"status": "ready", "message": m})),
+                        None => ok(json!({"status": "pending"})),
+                    }
+                }
+                _ => Ok((409, "{}".into())),
+            }
+        }
+
+        fn set_token(&self, token: Option<&str>) {
+            self.rest.set_token(token);
+        }
+    }
+
+    #[test]
+    fn finish_signs_in_by_link_and_opens_the_vault() {
+        let relay = Relay::default();
+        let net = Net::new(relay.clone());
+        net.set_token(Some("tok-link"));
+        let dir = std::env::temp_dir().join(format!("bbpass-link-{}", uuid::Uuid::new_v4()));
+        let master = MasterKey::from_bytes([0x5a; 32]);
+
+        // The new device starts; the approver and the new device take turns, all on this one thread.
+        let st = block_on(crate_link::link_start(&net, "Beebeeb Pass on Windows")).unwrap();
+        let waiting = |r: Result<(), PassError>| matches!(r, Err(PassError::Auth(c)) if c == LINK_WAITING);
+        assert!(waiting(block_on(crate_link::link_approve_typed_with_master(&net, &master, &st.link_id, &st.code))));
+        assert_eq!(block_on(crate_link::link_poll(&net, &st.link_id)).unwrap(), LinkStatus::Waiting);
+        block_on(crate_link::link_approve_typed_with_master(&net, &master, &st.link_id, &st.code)).unwrap();
+        assert_eq!(block_on(crate_link::link_poll(&net, &st.link_id)).unwrap(), LinkStatus::Approved);
+
+        let shared: Shared = Arc::new(Mutex::new(crate::session::Session::new(net.clone())));
+        // The password sign-in that came before the link.
+        lock(&shared).adopt_session("tok-link");
+        let opened = finish(&shared, &net, &dir, "http://t/api", "a@b.c", "correct horse", &st.link_id, false)
+            .unwrap_or_else(|f| panic!("link finish failed: {f:?}"));
+        assert!(opened.keybag.is_some(), "the keybag is written");
+        assert!(crate::keybag::Keybag::load(&dir).is_some());
+        assert_eq!(relay.rows.lock().unwrap()["lnk-1"].status, "acked");
+        assert!(lock(&shared).token().is_some(), "the session is signed in and keeps its token");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
