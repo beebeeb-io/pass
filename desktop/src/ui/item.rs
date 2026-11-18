@@ -14,8 +14,12 @@ pub(super) fn detail(s: &State, t: &Theme) -> El {
                 .gap(12.0)
                 .items_center()
                 .child(avatar("detail-initial", &item.title, 40.0, t))
-                .child(label("detail-title", &item.title, type_::TITLE, t.text))
-                .child(spacer())
+                .child(label("detail-title", &item.title, type_::TITLE, t.text).wrap()),
+        )
+        .child(
+            // Actions on their own row so four buttons never push past a narrow pane.
+            row()
+                .gap(8.0)
                 .child(outline("item-share", "Share", t).on_press(|s: &mut State| s.open_share()))
                 .child(outline("item-send", "Send", t).on_press(|s: &mut State| s.new_send()))
                 .child(outline("item-edit", "Edit", t).on_press(|s: &mut State| s.edit_item()))
