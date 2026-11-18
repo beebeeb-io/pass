@@ -3,6 +3,13 @@ import { h, icon, toast } from './dom.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import type { EmergencyGrant, Item } from '../pass.ts'
 import { t } from '../i18n.ts'
+import { fpGroups } from './share.ts'
+
+/** The confirm step: the grantor must have seen the safety number and said it matches, else nothing is sent. */
+export async function confirmWithSafety(pass: Pick<Ctx['pass'], 'emergencyConfirm'>, id: string, seen: boolean, matches: boolean): Promise<void> {
+  if (!seen || !matches) throw new Error(t('emergency.safety.required'))
+  await pass.emergencyConfirm(id, true)
+}
 
 const DAY = 86_400_000
 const initials = (email: string) => (email.split('@')[0] ?? '?').split(/[._-]+/).filter(Boolean).slice(0, 2).map((p) => p[0]!.toUpperCase()).join('') || '?'
@@ -102,8 +109,24 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     const parts: Node[] = [backBtn()]
     if (g.direction === 'grantor') {
       if (s === 'accepted') {
+        let seen = false
+        const fp = h('div', { class: 'em-info' }, h('small', {}, t('emergency.safety.loading')))
+        const ok = h('input', { type: 'checkbox', disabled: true, 'aria-label': t('emergency.safety.matches') })
+        const go = h('button', { class: 'primary', type: 'button', disabled: true }, t('emergency.confirm'))
+        const sync = () => { go.disabled = !(seen && ok.checked) }
+        ok.addEventListener('change', sync)
+        go.addEventListener('click', () => void act(() => confirmWithSafety(ctx.pass, g.id, seen, ok.checked)))
+        void (async () => {
+          try {
+            const grp = fpGroups(await ctx.pass.emergencyFingerprint(g.id))
+            fp.replaceChildren(h('b', {}, t('emergency.safety.title', { email: g.email })),
+              h('div', { class: 'shr-groups', 'aria-label': grp.join(' ') }, ...grp.map((x) => h('span', {}, x))),
+              h('small', {}, t('emergency.safety.help', { email: g.email })))
+            seen = true; ok.disabled = false; sync()
+          } catch (e) { fp.replaceChildren(); fail(e) }
+        })()
         parts.push(who, h('div', { class: 'em-info' }, h('b', {}, t('emergency.confirm.title', { email: g.email })), h('p', {}, t('emergency.confirm.body'))),
-          h('button', { class: 'primary', type: 'button', onclick: () => void act(() => ctx.pass.emergencyConfirm(g.id)) }, t('emergency.confirm')))
+          fp, h('label', {}, ok, t('emergency.safety.matches')), go)
       } else if (s === 'requested') {
         const n = daysLeft(g)
         const title = n === 0 ? t('emergency.opensSoon') : n === 1 ? t('emergency.opensIn1') : t('emergency.opensIn', { n })

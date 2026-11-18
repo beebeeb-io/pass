@@ -120,7 +120,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         (v) => void saved(pass.setAutoLockMinutes(Number(v))))),
       row('key', t('settings.pin'), info.pin ? t('settings.pin.on') : t('settings.pin.off'), pinCtl),
       ...(pinForm === 'edit' ? [pinBox()] : []),
-      row('identity', t('settings.passkey'), t('settings.passkey.sub'), pk),
+      ...(info.passkeyAvailable ? [row('identity', t('settings.passkey'), t('settings.passkey.sub'), pk)] : []),
       row('eye', t('settings.ask'), t('settings.ask.sub'), toggle(t('settings.ask'), ask, (on) => void set('askReveal', on))),
       lockRow),
     h('p', { class: 'note' }, t('settings.autolock.note'))]

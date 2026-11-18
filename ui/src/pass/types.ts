@@ -117,7 +117,8 @@ export interface SessionLike {
   // emergency / travel
   emergencyList?(): Promise<EmergencyGrant[]>
   emergencyInvite?(email: string, waitDays: number): Promise<void>
-  emergencyConfirm?(id: string): Promise<void>
+  emergencyConfirm?(id: string, safetyMatches: boolean): Promise<void>
+  emergencyFingerprint?(id: string): Promise<string>
   emergencyRequest?(id: string): Promise<void>
   emergencyDecide?(id: string, approve: boolean): Promise<void>
   emergencyOpen?(id: string): Promise<Vault[]>
@@ -198,7 +199,7 @@ export class NotSignedIn extends Error { constructor() { super('not signed in') 
 export class Locked extends Error { constructor() { super('locked') } }
 
 export type PassState = 'signed-out' | 'locked' | 'unlocked'
-export interface LockInfo { pin: boolean; passkey: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean }
+export interface LockInfo { pin: boolean; passkey: boolean; /** The wasm build can unlock with a passkey (probed at runtime). Offers need it. */ passkeyAvailable?: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean }
 export type Role = 'owner' | 'manager' | 'editor' | 'viewer'
 
 export interface LinkStart { linkId: string; qrSvgPath: string; size: number; code: string }
@@ -355,7 +356,8 @@ export interface PassApi {
   emergencyInvite(email: string, waitDays: number): Promise<void>
   /** The invited contact says yes. Optional: the extension proxy has no op for it. */
   emergencyAccept?(id: string): Promise<void>
-  emergencyConfirm(id: string): Promise<void>
+  emergencyConfirm(id: string, safetyMatches: boolean): Promise<void>
+  emergencyFingerprint(id: string): Promise<string>
   emergencyRequest(id: string): Promise<void>
   emergencyDecide(id: string, approve: boolean): Promise<void>
   emergencyOpen(id: string): Promise<Vault[]>

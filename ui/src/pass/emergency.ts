@@ -8,6 +8,7 @@ type Wasm = {
   emergencyInvite(email: string, waitDays: number): Promise<void>
   emergencyAccept(id: string): Promise<void>
   emergencyConfirm(id: string): Promise<void>
+  emergencyFingerprint(id: string): Promise<string>
   emergencyRequest(id: string): Promise<void>
   emergencyDecide(id: string, approve: boolean): Promise<void>
   emergencyOpen(id: string): Promise<unknown>
@@ -32,7 +33,13 @@ export const emergencyInvite = async (core: PassCore, email: string, waitDays: n
   await w(core).emergencyInvite(email.trim(), d)
 }
 export const emergencyAccept = async (core: PassCore, id: string): Promise<void> => w(core).emergencyAccept(id)
-export const emergencyConfirm = async (core: PassCore, id: string): Promise<void> => w(core).emergencyConfirm(id)
+/** The grantee's safety number for the confirm step. */
+export const emergencyFingerprint = async (core: PassCore, id: string): Promise<string> => w(core).emergencyFingerprint(id)
+/** Confirming wraps the vault key to the grantee: refused unless the grantor said the safety number matches. */
+export const emergencyConfirm = async (core: PassCore, id: string, safetyMatches: boolean): Promise<void> => {
+  if (safetyMatches !== true) throw new Error('Check the safety number with your contact first.')
+  await w(core).emergencyConfirm(id)
+}
 export const emergencyRequest = async (core: PassCore, id: string): Promise<void> => w(core).emergencyRequest(id)
 export const emergencyDecide = async (core: PassCore, id: string, approve: boolean): Promise<void> => w(core).emergencyDecide(id, approve)
 export async function emergencyOpen(core: PassCore, id: string): Promise<Vault[]> {
