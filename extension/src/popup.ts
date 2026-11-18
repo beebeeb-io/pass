@@ -3,7 +3,8 @@ import { groupCode, chipKinds, filterItems, groupByKind, groupByLetter, GROUP_LA
 import { blankItem, CONFLICT_MSG } from '../../ui/src/edit.ts'
 import { remotePass } from './remote.ts'
 import { pickBlock } from '../../ui/src/app/pick.ts'
-import type { Item, ItemRow, ItemType, Vault } from '../../ui/src/pass.ts'
+import { DEFAULT_GEN } from '../../ui/src/pass.ts'
+import type { GenOptions, HealthReport, Item, ItemRow, ItemType, Vault } from '../../ui/src/pass.ts'
 
 const pass = remotePass()
 const app = document.getElementById('app')!
@@ -31,6 +32,9 @@ const ICONS: Record<string, string> = {
   lock: '<rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>',
   back: '<path d="m15 5-7 7 7 7"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  gen: '<path d="M20 12a8 8 0 1 1-2.5-5.8M20 4v4.5h-4.5"/>',
+  shield: '<path d="M12 3.5 5 6v5.5c0 4.2 2.8 7.4 7 9 4.2-1.6 7-4.8 7-9V6Z"/>',
+  send: '<path d="M21 3 10 14M21 3l-7 18-4-7-7-4Z"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12.5h10L18 7M9 7V4.5h6V7"/>',
 }
 /** Static, trusted markup only (never user data). */
@@ -187,10 +191,14 @@ async function vaultScreen() {
   const hasCodes = rows.some((r) => r.item.totp)
   const kinds: (ItemType | 'all' | 'codes')[] = [...chipKinds(rows), ...(hasCodes ? ['codes' as const] : [])]
   const chipLabel = (t: string) => (t === 'all' ? 'All' : t === 'codes' ? 'Codes' : GROUP_LABEL[t as ItemType])
-  const row = (r: ItemRow, code = false) => h('button', { class: 'row', onclick: () => open(r) },
+  const quickCopy = async (r: ItemRow) => {
+    try { const st = await pass.totp(r.item.totp!); await navigator.clipboard.writeText(st.code); await pass.touch(); toast('Code copied') }
+    catch { toast('Could not copy') }
+  }
+  const row = (r: ItemRow, code = false) => h('button', { class: 'row' + (code ? ' quick' : ''), title: code ? 'Copy code' : '', onclick: () => (code && r.item.totp ? void quickCopy(r) : open(r)) },
     tile(r.item), h('span', { class: 'txt' }, h('span', { class: 't' }, r.item.title),
       code && r.item.totp ? totpLive(r.item.totp, (c) => h('span', { class: 's code' }, groupCode(c))) : h('span', { class: 's' }, subtitle(r.item))),
-    ...(code && r.item.totp ? [totpLive(r.item.totp, (_c, rg) => rg)] : []))
+    ...(code && r.item.totp ? [totpLive(r.item.totp, (_c, rg) => rg), icon('copy', 15)] : []))
   const draw = () => {
     chips.replaceChildren(...kinds.map((t) =>
       h('button', { class: 'chip' + (type === t ? ' on' : ''), onclick: () => { type = t; draw() } }, chipLabel(t))))
@@ -215,11 +223,68 @@ async function vaultScreen() {
   const search = h('input', { type: 'search', placeholder: 'Search Pass' })
   search.addEventListener('input', () => { q = search.value; draw() })
   const back = () => vaultScreenDraw()
+  const healthBadge = h('button', { class: 'ib health', type: 'button', hidden: '', title: 'Password health', 'aria-label': 'Password health', onclick: () => void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') }) })
+  void pass.healthReport(vaults.map((v) => v.id)).then((rep) => {
+    const n = healthCount(rep)
+    if (!n) return
+    healthBadge.replaceChildren(icon('shield'), h('span', { class: 'badge' }, n > 99 ? '99+' : String(n)))
+    healthBadge.setAttribute('title', `${n} password ${n === 1 ? 'issue' : 'issues'}`)
+    healthBadge.removeAttribute('hidden')
+  }).catch(() => { /* health is optional in the popup */ })
   const vaultScreenDraw = () => { show(top(), h('div', { class: 'search' }, icon('search', 18), search), chips, list); draw() }
   const top = () => h('div', { class: 'bar' }, lockup(),
-    h('span', { class: 'bar-r' }, h('button', { class: 'edit', onclick: () => newScreen(vault.id, back) }, icon('plus', 14), 'New'),
+    h('span', { class: 'bar-r' }, healthBadge, iconBtn('gen', 'Generator', () => generatorScreen(back)),
+      h('button', { class: 'edit', onclick: () => newScreen(vault.id, back) }, icon('plus', 14), 'New'),
       h('button', { class: 'link', title: 'Open the full vault in a tab', onclick: () => void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') }) }, 'Open'), lockBtn()))
   vaultScreenDraw()
+}
+
+/** Items needing attention: each item counted once, however many checks it fails. */
+export function healthCount(rep: HealthReport): number {
+  return new Set([...rep.weak, ...rep.reused.flat(), ...rep.http, ...rep.missing2fa, ...rep.old, ...rep.breached]).size
+}
+
+type GenMode = 'password' | 'passphrase' | 'pin'
+function generatorScreen(back: () => void) {
+  let mode: GenMode = 'password'
+  const o: GenOptions = { ...DEFAULT_GEN }
+  let words = 5, pinLen = 6, value = ''
+  const out = h('div', { class: 'v big gen-out', 'aria-live': 'polite' })
+  const err = h('div', { class: 'error', hidden: '' })
+  const opts = h('div', { class: 'opts' })
+  const make = async () => {
+    err.setAttribute('hidden', '')
+    try {
+      value = mode === 'password' ? await pass.generate(o) : mode === 'passphrase' ? await pass.generatePassphrase(words, '-', true, true) : await pass.generatePin(pinLen)
+      out.textContent = value
+    } catch (e) { err.textContent = (e as Error).message; err.removeAttribute('hidden') }
+  }
+  const range = (label: string, min: number, max: number, v: number, on: (n: number) => void) => {
+    const i = h('input', { type: 'range', min: String(min), max: String(max), value: String(v), 'aria-label': label })
+    const n = h('span', {}, String(v))
+    i.addEventListener('input', () => { on(Number(i.value)); n.textContent = i.value; void make() })
+    return h('label', { class: 'range' }, h('span', {}, label + ' ', n), i)
+  }
+  const box = (key: 'lower' | 'upper' | 'digits' | 'symbols', text: string) => {
+    const c = h('input', { type: 'checkbox' }); c.checked = o[key]
+    c.addEventListener('change', () => { o[key] = c.checked; if (!(o.lower || o.upper || o.digits || o.symbols)) { o[key] = true; c.checked = true } void make() })
+    return h('label', { class: 'ed-hide' }, c, text)
+  }
+  const tabs = h('div', { class: 'chips' })
+  const draw = () => {
+    tabs.replaceChildren(...(['password', 'passphrase', 'pin'] as GenMode[]).map((m) =>
+      h('button', { class: 'chip' + (mode === m ? ' on' : ''), type: 'button', onclick: () => { mode = m; draw(); void make() } }, m === 'pin' ? 'PIN' : m[0]!.toUpperCase() + m.slice(1))))
+    opts.replaceChildren(...(mode === 'password'
+      ? [range('Length', 8, 40, o.length, (n) => { o.length = n }), h('div', { class: 'opts' }, box('lower', 'a-z'), box('upper', 'A-Z'), box('digits', '0-9'), box('symbols', '!@#'))]
+      : mode === 'passphrase' ? [range('Words', 3, 10, words, (n) => { words = n })] : [range('Digits', 4, 12, pinLen, (n) => { pinLen = n })]))
+  }
+  show(h('div', { class: 'bar' }, h('button', { class: 'link back', onclick: back }, icon('back', 14), 'Back'), lockBtn()),
+    h('h1', {}, 'Generator'), h('p', { class: 'sub' }, 'Made on this device. Nothing is sent anywhere.'), tabs,
+    h('div', { class: 'box gen' }, out, h('div', { class: 'actions' }, iconBtn('gen', 'New', () => void make()),
+      iconBtn('copy', 'Copy', () => { if (value) void navigator.clipboard.writeText(value).then(() => pass.touch()).then(() => toast('Copied')) }))),
+    err, opts)
+  draw()
+  void make()
 }
 
 const lockBtn = () => h('button', { class: 'link', onclick: async () => { await pass.lock(); await render() } }, 'Lock')
@@ -228,6 +293,12 @@ function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
   const it: Item = r.item
   const revealed = new Set<string>()
   const copy = async (value: string) => { await navigator.clipboard.writeText(value); await pass.touch(); toast('Copied') }
+  const sendLink = async () => {
+    try {
+      const l = await pass.sendCreate(vaultId, r.id, 86400, 1)
+      await navigator.clipboard.writeText(l.url); await pass.touch(); toast('Send link copied (1 view, 24 h)')
+    } catch (e) { toast(errMessage((e as Error).message) || 'Could not create link') }
+  }
   const draw = () => {
     const field = (id: string, name: string, value: string, hidden: boolean) => {
       const shownHidden = hidden && !revealed.has(id)
@@ -242,7 +313,7 @@ function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
         h('div', { class: 'actions' }, iconBtn('copy', 'Copy code', () => void pass.totp(secret).then((st) => copy(st.code))))))
     show(
       h('div', { class: 'bar' }, h('button', { class: 'link back', onclick: back }, icon('back', 14), 'Back'),
-        h('span', { class: 'bar-r' }, h('button', { class: 'edit', onclick: () => editScreen(vaultId, r, r.item.type, () => itemScreen(vaultId, r, back)) }, icon('edit', 14), 'Edit'), lockBtn())),
+        h('span', { class: 'bar-r' }, iconBtn('send', 'Copy a one-time Send link', () => void sendLink()), h('button', { class: 'edit', onclick: () => editScreen(vaultId, r, r.item.type, () => itemScreen(vaultId, r, back)) }, icon('edit', 14), 'Edit'), lockBtn())),
       h('div', { class: 'head' }, tile(it, true),
         h('div', {}, h('h1', {}, it.title), h('span', { class: 'tag' }, TYPE_LABEL[it.type] ?? it.type))),
       ...it.fields.map((f) => field(f.id, f.name, f.value, f.kind === 'hidden')),
