@@ -1,0 +1,143 @@
+//! Touch ID as a key, not a gate (macOS).
+//!
+//! A random 32-byte secret lives in the Keychain as a generic password whose access control is
+//! `biometryCurrentSet`: reading it makes the system ask for Touch ID, and enrolling or removing a finger
+//! invalidates it (the item is gone, so the password is the way in again). The secret is what core's
+//! `seal_master_key` wraps the master key under (see `keybag`), exactly like the Windows Hello secret.
+//! The calls block until the person answers: run them on a worker thread, never the UI thread.
+
+use super::{Availability, HelloError};
+use objc2_local_authentication::{LAContext, LAPolicy};
+use security_framework::passwords::{
+    PasswordOptions, delete_generic_password_options, generic_password, set_generic_password_options,
+};
+use security_framework::passwords_options::AccessControlOptions;
+use security_framework::random::SecRandom;
+use std::sync::Mutex;
+use zeroize::Zeroizing;
+
+const SERVICE: &str = "io.beebeeb.pass.touchid";
+const DEMO_SERVICE: &str = "io.beebeeb.pass.touchid.demo";
+const ACCOUNT: &str = "unlock-secret";
+
+// OSStatus values the Keychain answers with (Security/SecBase.h).
+const ERR_USER_CANCELED: i32 = -128;
+const ERR_AUTH_FAILED: i32 = -25293;
+const ERR_ITEM_NOT_FOUND: i32 = -25300;
+
+static DETAIL: Mutex<String> = Mutex::new(String::new());
+
+pub fn detail() -> String {
+    DETAIL.lock().map(|d| d.clone()).unwrap_or_default()
+}
+
+fn say(what: String) {
+    if let Ok(mut d) = DETAIL.lock() {
+        *d = what;
+    }
+}
+
+/// Which Keychain answer means what to the person: dismissing the prompt is `Cancelled`; a missing item (never
+/// enrolled, or a finger was added or removed since) is `Unavailable`; everything else is `Failed`.
+fn map_status(code: i32) -> HelloError {
+    match code {
+        ERR_USER_CANCELED | ERR_AUTH_FAILED => HelloError::Cancelled,
+        ERR_ITEM_NOT_FOUND => HelloError::Unavailable,
+        _ => HelloError::Failed,
+    }
+}
+
+fn failed(e: security_framework::base::Error) -> HelloError {
+    say(format!("{e}"));
+    map_status(e.code())
+}
+
+/// Exactly 32 bytes or nothing: a short or long item was not made by us.
+fn to_secret(bytes: &[u8]) -> Result<Zeroizing<[u8; 32]>, HelloError> {
+    let fixed: [u8; 32] = bytes.try_into().map_err(|_| HelloError::Failed)?;
+    Ok(Zeroizing::new(fixed))
+}
+
+fn service() -> &'static str {
+    #[cfg(debug_assertions)]
+    if super::DEMO_CREDENTIAL.load(std::sync::atomic::Ordering::Relaxed) {
+        return DEMO_SERVICE;
+    }
+    SERVICE
+}
+
+fn options(service: &str) -> PasswordOptions {
+    let mut o = PasswordOptions::new_generic_password(service, ACCOUNT);
+    o.use_protected_keychain();
+    o
+}
+
+pub fn availability() -> Availability {
+    let context = unsafe { LAContext::new() };
+    match unsafe { context.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthenticationWithBiometrics) } {
+        Ok(()) => Availability::Available,
+        Err(_) => Availability::Unavailable,
+    }
+}
+
+pub fn secret(enroll: bool) -> Result<Zeroizing<[u8; 32]>, HelloError> {
+    if availability() != Availability::Available {
+        return Err(HelloError::Unavailable);
+    }
+    if enroll { create(service()) } else { read(service()) }
+}
+
+fn create(service: &str) -> Result<Zeroizing<[u8; 32]>, HelloError> {
+    let mut fresh = Zeroizing::new([0u8; 32]);
+    SecRandom::default().copy_bytes(&mut fresh[..]).map_err(|_| HelloError::Failed)?;
+    // A new enrolment replaces any old secret; a missing one is fine.
+    if let Err(e) = delete_generic_password_options(options(service)) {
+        if e.code() != ERR_ITEM_NOT_FOUND {
+            return Err(failed(e));
+        }
+    }
+    let mut o = options(service);
+    o.set_access_control_options(AccessControlOptions::BIOMETRY_CURRENT_SET);
+    set_generic_password_options(&fresh[..], o).map_err(failed)?;
+    Ok(fresh)
+}
+
+fn read(service: &str) -> Result<Zeroizing<[u8; 32]>, HelloError> {
+    let bytes = Zeroizing::new(generic_password(options(service)).map_err(failed)?);
+    to_secret(&bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_the_prompt_is_cancelled_so_the_password_takes_over() {
+        assert_eq!(map_status(ERR_USER_CANCELED), HelloError::Cancelled);
+        assert_eq!(map_status(ERR_AUTH_FAILED), HelloError::Cancelled);
+    }
+
+    #[test]
+    fn a_missing_item_is_unavailable_and_the_rest_failed() {
+        assert_eq!(map_status(ERR_ITEM_NOT_FOUND), HelloError::Unavailable);
+        assert_eq!(map_status(-34018), HelloError::Failed);
+    }
+
+    #[test]
+    fn only_32_bytes_make_a_secret() {
+        assert_eq!(&*to_secret(&[7u8; 32]).unwrap(), &[7u8; 32]);
+        assert_eq!(to_secret(&[7u8; 31]).err(), Some(HelloError::Failed));
+        assert_eq!(to_secret(&[7u8; 33]).err(), Some(HelloError::Failed));
+        assert_eq!(to_secret(&[]).err(), Some(HelloError::Failed));
+    }
+
+    /// Needs a signed build with Keychain entitlements and a finger on the sensor: run by hand.
+    #[test]
+    #[ignore]
+    fn enrol_then_unlock_with_touch_id() {
+        let made = create("io.beebeeb.pass.touchid.test").unwrap_or_else(|e| panic!("{e:?} {}", detail()));
+        let again = read("io.beebeeb.pass.touchid.test").unwrap();
+        assert_eq!(*made, *again);
+        let _ = delete_generic_password_options(options("io.beebeeb.pass.touchid.test"));
+    }
+}
