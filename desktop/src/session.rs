@@ -7,16 +7,16 @@
 use std::path::Path;
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_pass::api::{PassTransport, Role, VaultRow, b64, unb64};
+use beebeeb_pass::api::{PassTransport, Role, VaultRow, unb64};
 use beebeeb_pass::auth::{AuthSession, SignInOutcome};
-use beebeeb_pass::cache::{CachedItem, MemoryCache, PassCache};
-use beebeeb_pass::envelope::{decrypt_item, unwrap_vault_key};
+use beebeeb_pass::cache::{MemoryCache, PassCache};
+use beebeeb_pass::envelope::unwrap_vault_key;
+use beebeeb_pass::snapshot::{last_synced, snapshot_export, snapshot_load};
 use beebeeb_pass::error::{PassError, TransportError};
 use beebeeb_pass::http::HttpTransport;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, VaultMeta};
 use beebeeb_pass::sync::SyncClient;
-use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::keybag::write_atomic;
@@ -28,34 +28,18 @@ const PERSONAL: &str = "Personal";
 
 type Client = SyncClient<HttpTransport<Net>, MemoryCache>;
 
-#[derive(Serialize, Deserialize, Clone, Default)]
-pub struct SnapItem {
-    pub id: Uuid,
-    pub revision: u64,
-    pub ciphertext: String,
-}
-
-#[derive(Serialize, Deserialize, Clone)]
-pub struct SnapVault {
-    pub row: VaultRow,
-    /// The vault's item revision when the copy was taken.
-    pub revision: u64,
-    pub items: Vec<SnapItem>,
-}
-
-/// The offline copy: envelopes as the server holds them, no plaintext and no key.
-#[derive(Serialize, Deserialize, Clone, Default)]
-pub struct Snapshot {
-    pub vaults: Vec<SnapVault>,
-}
+/// The offline copy: the crate's snapshot bytes (envelopes as the server holds them and the time of the last
+/// sync; no plaintext and no key).
+#[derive(Clone, Default)]
+pub struct Snapshot(Vec<u8>);
 
 impl Snapshot {
     pub fn load(dir: &Path) -> Option<Self> {
-        serde_json::from_slice(&std::fs::read(dir.join(SNAPSHOT)).ok()?).ok()
+        std::fs::read(dir.join(SNAPSHOT)).ok().map(Self)
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        write_atomic(&dir.join(SNAPSHOT), &serde_json::to_vec(self).map_err(std::io::Error::other)?)
+        write_atomic(&dir.join(SNAPSHOT), &self.0)
     }
 
     pub fn erase(dir: &Path) {
@@ -72,6 +56,10 @@ pub struct Session {
 
 fn new_client(net: &Net) -> Client {
     SyncClient::new(HttpTransport(net.clone()), MemoryCache::new(), MergePolicy::LastWriterWins)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Is this the network being away (as opposed to the server refusing)?
@@ -159,30 +147,18 @@ impl Session {
             block_on(self.sync.pull(&row.id))?;
         }
         self.rows = list.vaults;
+        self.sync.set_vault_rows(self.rows.clone());
+        self.sync.set_last_synced(now_ms());
         self.current(true)
     }
 
     /// Rebuild from the offline copy: nothing goes over the network. The client is built around a cache filled
     /// from the copy, so a later online pull only fetches what changed since.
     pub fn load_offline(&mut self, snap: &Snapshot) -> Result<(OpenVault, Snapshot), PassError> {
-        let mut cache = MemoryCache::new();
-        let mut keys = Vec::new();
-        let mut rows = Vec::new();
-        for v in &snap.vaults {
-            let key = unwrap_vault_key(self.auth.pass_root()?, &v.row.id, &unb64(&v.row.wrapped_key)?)?;
-            for it in &v.items {
-                let item = decrypt_item(&key, &v.row.id, &it.id, &unb64(&it.ciphertext)?)?;
-                cache.put_item(&v.row.id, &it.id, CachedItem { revision: it.revision, item })?;
-            }
-            cache.set_vault_revision(&v.row.id, v.revision)?;
-            keys.push((v.row.id, key));
-            rows.push(v.row.clone());
-        }
-        self.sync = SyncClient::new(HttpTransport(self.net.clone()), cache, MergePolicy::LastWriterWins);
-        for (id, key) in keys {
-            self.sync.add_vault_key(id, key);
-        }
-        self.rows = rows;
+        let mut client = new_client(&self.net);
+        snapshot_load(&mut client, self.auth.pass_root()?, &snap.0)?;
+        self.rows = client.vault_rows().to_vec();
+        self.sync = client;
         self.current(false)
     }
 
@@ -191,19 +167,11 @@ impl Session {
         let row = self.rows.iter().find(|r| r.role == Role::Owner).ok_or(PassError::Format("no vault".into()))?;
         let meta = self.sync.open_vault_meta(&row.id, &row.encrypted_meta)?;
         let items = self.sync.cache().list_items(&row.id)?.into_iter().map(|(id, c)| (id, c.item)).collect();
-        Ok(OpenVault::new(meta.name, row.id, items, online))
+        Ok(OpenVault::new(meta.name, row.id, items, online).synced(last_synced(&self.sync)))
     }
 
     fn snapshot(&self) -> Result<Snapshot, PassError> {
-        let mut vaults = Vec::new();
-        for row in &self.rows {
-            let mut items = Vec::new();
-            for (id, c) in self.sync.cache().list_items(&row.id)? {
-                items.push(SnapItem { id, revision: c.revision, ciphertext: b64(&self.sync.seal_item(&row.id, &id, &c.item)?) });
-            }
-            vaults.push(SnapVault { row: row.clone(), revision: self.sync.cache().vault_revision(&row.id)?, items });
-        }
-        Ok(Snapshot { vaults })
+        snapshot_export(&self.sync).map(Snapshot)
     }
 
     /// The vault the screens show, and the offline copy of everything, from what is in memory now.
