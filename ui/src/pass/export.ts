@@ -1,6 +1,17 @@
-// Encrypted and CSV export. Stubs: a later task fills them in.
+// Encrypted and CSV export through core (wasm). The bytes go back to the caller, who drops them after the download.
 import type { PassCore } from './core.ts'
-import type { PassApi } from './types.ts'
 
-export const exportEncrypted = async (_core: PassCore, ..._a: Parameters<PassApi['exportEncrypted']>): ReturnType<PassApi['exportEncrypted']> => { throw new Error('not implemented') }
-export const exportCsv = async (_core: PassCore, ..._a: Parameters<PassApi['exportCsv']>): ReturnType<PassApi['exportCsv']> => { throw new Error('not implemented') }
+export async function exportEncrypted(core: PassCore, vaultIds: string[], filePassword: string): Promise<Uint8Array> {
+  const s = core.s()
+  if (!s.exportEncrypted) throw new Error('export unavailable')
+  if (!vaultIds.length) throw new Error('no vault chosen')
+  if (!filePassword) throw new Error('file password needed')
+  return s.exportEncrypted(vaultIds, filePassword)
+}
+export async function exportCsv(core: PassCore, vaultIds: string[], confirmToken: string): Promise<Uint8Array> {
+  const s = core.s()
+  if (!s.exportCsv) throw new Error('export unavailable')
+  if (!vaultIds.length) throw new Error('no vault chosen')
+  if (!confirmToken) throw new Error('step-up needed')
+  return s.exportCsv(vaultIds, confirmToken)
+}
