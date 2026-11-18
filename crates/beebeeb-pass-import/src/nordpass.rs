@@ -121,7 +121,7 @@ fn custom_fields(item: &mut Item, s: &str) {
     }
     let parts: Vec<&str> = s.split(',').collect();
     let known = |t: &str| matches!(t.trim(), "text" | "hidden" | "email" | "date" | "phone" | "url" | "number" | "password");
-    if parts.len() % 3 == 0 && parts.chunks(3).all(|c| known(c[1])) {
+    if parts.len().is_multiple_of(3) && parts.chunks(3).all(|c| known(c[1])) {
         for c in parts.chunks(3) {
             let kind = match c[1].trim() {
                 "hidden" | "password" => FieldKind::Hidden,
