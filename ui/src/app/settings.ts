@@ -1,24 +1,12 @@
 // Settings (PM-15, 15c, 15e, 15f): a view with its own sidebar. General, Auto-lock, Autofill (extension) and Data live here;
 // Account, Security and Devices open the account panel. Every key step is a PassApi call; this file only draws.
 import { t } from '../i18n.ts'
-import type { PassApi, Settings } from '../pass.ts'
+import type { Autofill, Settings } from '../pass.ts'
 import { setClipSecsGetter } from './clipboard.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon, iconBtn, toast } from './dom.ts'
 
-/** Autofill switches, KV key `autofill`. Identical to extension/src/detect.ts (Autofill, AUTOFILL_DEFAULT, normAutofill). */
-export interface Autofill { logins: boolean; cards: boolean; identities: boolean; totp: boolean; savePrompt: boolean }
-export const AUTOFILL_DEFAULT: Autofill = { logins: true, cards: true, identities: true, totp: true, savePrompt: true }
-export function normAutofill(raw: unknown): Autofill {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-  const o = { ...AUTOFILL_DEFAULT }
-  for (const k of Object.keys(o) as (keyof Autofill)[]) if (typeof r[k] === 'boolean') o[k] = r[k] as boolean
-  return o
-}
-const AF_ROWS: [keyof Autofill, string][] = [['logins', 'login'], ['cards', 'card'], ['identities', 'identity'], ['totp', 'clock'], ['savePrompt', 'import']]
-// PassApi.getSetting/setSetting are typed for the fixed Settings keys; the `autofill` key needs the pass/ layer to accept it (see report).
-type AfKey = Parameters<PassApi['getSetting']>[0]
-const AF = 'autofill' as AfKey
+const AF_ROWS: [Exclude<keyof Autofill, 'never'>, string, string][] = [['enabled', 'login', 'logins'], ['offerSave', 'import', 'savePrompt']] // [field, icon, i18n suffix]
 
 type Tab = 'general' | 'autolock' | 'autofill' | 'data'
 const AUTOLOCK = [1, 5, 15, 30, 60, 240, 0]
@@ -132,17 +120,16 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         (v) => void saved(pass.setAutoLockMinutes(Number(v))))),
       row('key', t('settings.pin'), info.pin ? t('settings.pin.on') : t('settings.pin.off'), pinCtl),
       ...(pinForm === 'edit' ? [pinBox()] : []),
-      row('identity', t('settings.passkey'), t('settings.passkey.sub'), pk),
+      ...(info.passkeyAvailable ? [row('identity', t('settings.passkey'), t('settings.passkey.sub'), pk)] : []),
       row('eye', t('settings.ask'), t('settings.ask.sub'), toggle(t('settings.ask'), ask, (on) => void set('askReveal', on))),
       lockRow),
     h('p', { class: 'note' }, t('settings.autolock.note'))]
   }
 
   async function autofill(): Promise<Node[]> {
-    const [never, raw] = await Promise.all([pass.neverOfferList(), pass.getSetting(AF) as Promise<unknown>])
-    const cur = normAutofill(raw)
-    const switches = AF_ROWS.map(([k, ic]) => row(ic, t(`settings.autofill.${k}`), t(`settings.autofill.${k}.sub`),
-      toggle(t(`settings.autofill.${k}`), cur[k], (on) => { cur[k] = on; void saved(pass.setSetting(AF, { ...cur } as never)) })))
+    const [never, cur] = await Promise.all([pass.neverOfferList(), pass.getSetting('autofill')])
+    const switches = AF_ROWS.map(([k, ic, i]) => row(ic, t(`settings.autofill.${i}`), t(`settings.autofill.${i}.sub`),
+      toggle(t(`settings.autofill.${i}`), cur[k], (on) => { cur[k] = on; void saved(pass.setSetting('autofill', { ...cur })) })))
     const add = h('input', { type: 'text', placeholder: 'example.com', 'aria-label': t('settings.never.site'), autocomplete: 'off' }) as HTMLInputElement
     const addForm = h('form', { class: 'ed-line' }, add, h('button', { type: 'submit' }, t('settings.never.add')))
     addForm.addEventListener('submit', async (ev) => { ev.preventDefault(); if (add.value.trim()) { await pass.setNeverOffer(add.value, true); void draw() } })

@@ -2,6 +2,8 @@ import { mountApp } from '../../ui/src/app/app.ts'
 import { sendViewer } from '../../ui/src/app/send.ts'
 import { setLocale } from '../../ui/src/i18n.ts'
 import { Pass } from '../../ui/src/pass.ts'
+import type { PassCore } from '../../ui/src/pass/core.ts'
+import { dropWithoutPersist } from '../../ui/src/pass/lock.ts'
 import { webEnv } from './env.ts'
 
 const root = document.getElementById('app')!
@@ -29,7 +31,7 @@ if (send) {
   const redraw = () => { void app?.render() }
   const env = webEnv(
     () => { void rawLock().then(redraw) }, // idle timer or another tab locked
-    () => { void rawLock().then(redraw) }, // another tab signed out: this one only drops its memory session
+    () => { dropWithoutPersist((pass as unknown as { core: PassCore }).core); redraw() }, // another tab signed out: drop the memory session, write nothing (its KV wipe must stay)
     redraw, // another tab unlocked: refresh the lock screen
   )
   const pass: Pass = new Pass(env)

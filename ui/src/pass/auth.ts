@@ -14,6 +14,7 @@ type EnvX = Env & {
 const KEY_LIST = ['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke']
 const SETTING_LIST = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer']
 const stale = new WeakMap<PassCore, boolean>()
+const registered = new WeakSet<object>() // sessions (one token each) already bound to this device
 const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b))
 
 export async function state(core: PassCore): Promise<PassState> {
@@ -65,7 +66,8 @@ async function openSealed(core: PassCore, password: string) {
   }
 }
 
-/** Registers this device once (revoke secret, base64 string) and seals the session token for reloads (`session`, raw bytes:
+/** Registers this device on every new session token (the server rebinds the device to it; a 401 then sign-in is a new token),
+ *  once per session (revoke secret, base64 string) and seals the session token for reloads (`session`, raw bytes:
  *  the form lock.ts reads). Best effort for the user, never silent: the cause lands in `core.deviceError` and is returned. */
 export async function registerDevice(core: PassCore): Promise<string | undefined> {
   const s = core.session
@@ -77,7 +79,11 @@ export async function registerDevice(core: PassCore): Promise<string | undefined
     const kv = await core.env.local.get(['device_id', 'revoke'])
     id = kv.device_id ?? globalThis.crypto.randomUUID()
     if (!kv.device_id) await core.env.local.set({ device_id: id })
-    if (!kv.revoke && s.registerDevice) await core.env.local.set({ revoke: b64(await s.registerDevice(id!)) })
+    if (s.registerDevice && !registered.has(s)) {
+      const secret = b64(await s.registerDevice(id!))
+      registered.add(s)
+      await core.env.local.set({ revoke: secret })
+    }
   } catch (e) { errs.push('register: ' + (e instanceof Error ? e.message : String(e))) }
   try {
     if (id && s.sealSession && s.isUnlocked()) await core.env.local.set({ session: s.sealSession(id) })

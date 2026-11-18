@@ -149,6 +149,18 @@ fn share_err<E: std::fmt::Display>(e: E) -> PassError {
     PassError::Auth(e.to_string())
 }
 
+/// Safety number (12 groups of 5 digits) of the grantee of one of my grants, for the grantor to compare before
+/// `emergency_confirm`. Core `share_flow::safety`, via `share::fingerprint`.
+pub async fn emergency_safety_number<D: HttpDriver>(auth: &AuthSession<D>, id: &str) -> Result<String, PassError> {
+    let id = grant_id(id)?;
+    let row = rows(auth).await?.into_iter().find(|r| r.grant.id == id).ok_or_else(|| bad("grant not found"))?;
+    if !row.grant.mine {
+        return Err(PassError::Format("only the grantor confirms".into()));
+    }
+    let grantee = row.grantee_id.ok_or_else(|| bad("grantee_id"))?;
+    crate::share::fingerprint(auth, &grantee).await
+}
+
 /// Grantor confirms an accepted grantee: wraps `pass_root` to them.
 pub async fn emergency_confirm<D: HttpDriver>(auth: &AuthSession<D>, id: &str) -> Result<(), PassError> {
     let id = grant_id(id)?;

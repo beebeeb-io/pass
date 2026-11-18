@@ -77,8 +77,30 @@ export async function persistSession(core: PassCore): Promise<string | undefined
 /** Lock keeps `sealed` and the stored `session` blob and drops the wasm session object: keys, token and cache are gone. */
 export async function lock(core: PassCore): Promise<void> {
   try { await persistSession(core) } catch { /* a dead session just means a full sign-in next */ }
+  dropWithoutPersist(core)
+}
+
+/** Drops the in-memory session and writes nothing to KV. For a sign-out seen from another tab: that tab already wiped
+ *  the KV, and persisting here would put the session, device_id and revoke secret back. */
+export function dropWithoutPersist(core: PassCore): void {
   release(core)
   core.dropSession()
+}
+
+const probed = new WeakMap<SessionLike, boolean>()
+/** Passkey unlock exists in this wasm build? The stubs answer `not_implemented` whatever the state, so ask one, on the LIVE
+ *  session only: wasm keeps ONE "session ended" flag, owned by the newest session made, so any extra session made just to probe
+ *  (even the held locked one, early) can take it and a revoked session is then never seen. Locked: a stored passkey proves the
+ *  enrol worked, so it exists; no stored passkey means no offer to show there anyway. */
+export async function passkeyAvailable(core: PassCore, enrolled = false): Promise<boolean> {
+  const s = core.session
+  if (!s || !s.isUnlocked()) return enrolled
+  const hit = probed.get(s)
+  if (hit !== undefined) return hit
+  let ok = !!(s.passkeyEnrollOptions && s.passkeyUnlock && core.env.webauthn)
+  if (ok) try { await s.passkeyEnrollOptions!() } catch (e) { ok = !/not_implemented/i.test(e instanceof Error ? e.message : String(e)) }
+  probed.set(s, ok)
+  return ok
 }
 
 export async function lockInfo(core: PassCore): Promise<LockInfo> {
@@ -86,7 +108,7 @@ export async function lockInfo(core: PassCore): Promise<LockInfo> {
   const s = held.get(core) ?? core.session
   const st = s?.attemptState?.() ?? { failures: 0, waitUntilMs: 0 }
   return {
-    pin: !!kv.pin, passkey: !!kv.passkey, attempts: st.failures, waitUntilMs: st.waitUntilMs,
+    pin: !!kv.pin, passkey: !!kv.passkey, passkeyAvailable: await passkeyAvailable(core, !!kv.passkey), attempts: st.failures, waitUntilMs: st.waitUntilMs,
     sessionEnded: !!kv.sealed && !kv.session && !(core.session?.isUnlocked()),
   }
 }

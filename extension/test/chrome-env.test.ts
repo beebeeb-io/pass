@@ -11,7 +11,7 @@ const area = () => {
 }
 
 test('allowlist mirrors the web store', () => {
-  for (const k of ['email', 'sealed', 'pin', 'passkey', 'snapshot', 'autoLockMin', 'recent:abc']) expect(allowed(k)).toBe(true)
+  for (const k of ['email', 'sealed', 'pin', 'passkey', 'snapshot', 'autoLockMin', 'autofill', 'recent:abc']) expect(allowed(k)).toBe(true)
   for (const k of ['token', 'masterKey', 'recent:', 'recovery']) expect(allowed(k)).toBe(false)
 })
 

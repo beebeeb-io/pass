@@ -17,6 +17,7 @@ use beebeeb_pass::http::HttpTransport;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, VaultMeta};
 use beebeeb_pass::sync::SyncClient;
+use beebeeb_pass::travel::travel_state;
 use uuid::Uuid;
 
 use crate::keybag::write_atomic;
@@ -158,6 +159,16 @@ impl Session {
     pub fn load_online(&mut self) -> Result<(OpenVault, Snapshot), PassError> {
         let mut list = block_on(self.sync.transport().list_vaults())?;
         if !list.vaults.iter().any(|r| r.role == Role::Owner) {
+            // Travel mode hides vaults from the list: an empty list then is not a new account. Never create
+            // "Personal" over it; show an empty state.
+            // A server without the settings route (404) has no travel mode; any other failure stops here.
+            let travelling = match block_on(travel_state(&self.auth)) {
+                Err(PassError::Transport(TransportError::Http { status: 404, .. })) => false,
+                other => other?,
+            };
+            if travelling {
+                return self.travel_empty(list.vaults);
+            }
             let root = self.auth.pass_root()?;
             block_on(self.sync.create_new_vault(root, &VaultMeta { name: PERSONAL.into(), icon: String::new(), color: String::new() }))?;
             list = block_on(self.sync.transport().list_vaults())?;
@@ -171,6 +182,27 @@ impl Session {
         self.sync.set_vault_rows(self.rows.clone());
         self.sync.set_last_synced(now_ms());
         self.current(true)
+    }
+
+    /// Travel mode on and no vault of ours is visible: nothing is shown, and the copy holds only what the
+    /// server still lists (the safe vaults, if any).
+    fn travel_empty(&mut self, rows: Vec<VaultRow>) -> Result<(OpenVault, Snapshot), PassError> {
+        for row in &rows {
+            let key = unwrap_vault_key(self.auth.pass_root()?, &row.id, &unb64(&row.wrapped_key)?)?;
+            self.sync.add_vault_key(row.id, key);
+            block_on(self.sync.pull(&row.id))?;
+        }
+        self.rows = rows;
+        self.sync.set_vault_rows(self.rows.clone());
+        self.sync.set_last_synced(now_ms());
+        Ok((OpenVault::new("Travel mode".into(), Uuid::nil(), Vec::new(), true).synced(last_synced(&self.sync)), self.snapshot()?))
+    }
+
+    /// Forget every vault and item held in memory; the keys of the sign-in stay (unlike `lock`).
+    pub fn forget_vaults(&mut self) {
+        self.sync.lock();
+        self.sync = new_client(&self.net);
+        self.rows.clear();
     }
 
     /// Rebuild from the offline copy: nothing goes over the network. The client is built around a cache filled

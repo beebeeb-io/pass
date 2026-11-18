@@ -405,3 +405,20 @@ fn qr_path_stays_inside_its_box() {
         assert!(x.parse::<u32>().unwrap() + run <= size && y.parse::<u32>().unwrap() < size);
     }
 }
+
+#[test]
+fn link_cancel_drops_an_approved_key() {
+    let relay = Fake::default();
+    let link = block_on(link_start(&relay, "Firefox on Linux")).unwrap();
+    let payload = link_qr_payload(&link.link_id).unwrap();
+    approve_qr(&relay, &link, &payload, &link.code);
+    assert_eq!(
+        block_on(link_poll(&relay, &link.link_id)).unwrap(),
+        LinkStatus::Approved
+    );
+    link_cancel(&link.link_id);
+    // The approved master key is gone: finishing is refused as an unknown link.
+    assert!(block_on(link_finish(&mut signed_in(&relay), &link.link_id, "pw")).is_err());
+    assert!(block_on(link_poll(&relay, &link.link_id)).is_err());
+    link_cancel(&link.link_id); // idempotent
+}

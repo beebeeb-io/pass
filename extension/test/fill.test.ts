@@ -59,7 +59,7 @@ const EXT = 'abcdefghijklmnopabcdefghijklmnop'
 const kv = (): KV => { const d: Record<string, any> = {}; return { get: async (k) => Object.fromEntries(k.filter((x) => x in d).map((x) => [x, d[x]])), set: async (i) => void Object.assign(d, i), remove: async (k) => void k.forEach((x) => delete d[x]) } }
 const login = (title: string, url: string, extra: Partial<Item> = {}): Item => ({ type: 'login', title, urls: [url], notes: '', created: 1, updated: 2, fields: [
   { id: 'u', name: 'Username', kind: 'text', value: 'me' }, { id: 'p', name: 'Password', kind: 'hidden', value: 'pw-' + title }], ...extra })
-async function setup(autofill?: unknown) {
+async function setup() {
   const saved: any[] = []
   const rows = [
     { id: 'shop', item: login('Shop', 'https://shop.example', { totp: 'JBSWY3DP', tags: ['work'], favorite: true }) },
@@ -74,16 +74,16 @@ async function setup(autofill?: unknown) {
     listVaults: async () => [{ id: 'v', role: 'owner', revision: 1, name: 'P', icon: '' }], pullItems: async () => ({ revision: 1, items: rows }),
     saveItem: async (v: string, id: string, item: any, rev: number) => { saved.push({ v, id, item, rev }); return rev + 1 }, deleteItem: async () => 1, free() {},
   } as SessionLike
-  const env: Env = { local: kv(), fetch: (async () => new Response('{}')) as any, makeSession: async () => sess, scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {}, sealMasterKey: async () => new Uint8Array(),
+  const local = kv() // the shared settings KV: Settings (pass.setSetting) writes it, the broker reads it
+  const env: Env = { local, fetch: (async () => new Response('{}')) as any, makeSession: async () => sess, scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {}, sealMasterKey: async () => new Uint8Array(),
     totpState: async (s: string) => ({ code: s === 'JBSWY3DP' ? '123456' : '000000', remaining: 10, period: 30, digits: 6 }) } as Env
   const pass = new Pass(env)
   await pass.signIn('a@b.c', 'pw'); await pass.unlockWithPhrase('x', 'pw')
-  const host: Host = { extId: EXT, pageUrl: (p) => `chrome-extension://${EXT}/${p}`, store: kv(), activeWebTab: async () => undefined, sendToTab: async () => ({ ok: true }) }
-  if (autofill) await host.store.set({ autofill })
+  const host: Host = { extId: EXT, pageUrl: (p) => `chrome-extension://${EXT}/${p}`, store: kv(), settings: local, activeWebTab: async () => undefined, sendToTab: async () => ({ ok: true }) }
   const b = createBroker(pass, host)
   const web = (url: string): Sender => ({ id: EXT, url, frameId: 0, tab: { id: 7, url } })
   const call = (m: any, url = 'https://shop.example/pay') => new Promise<any>((res) => { if (!b.onMessage(m, web(url), res)) res('REFUSED') })
-  return { call, saved, host }
+  return { call, saved, host, pass }
 }
 
 test('cards and identities list and fill; a trashed login is neither listed nor offered a code', async () => {
@@ -100,14 +100,21 @@ test('cards and identities list and fill; a trashed login is neither listed nor 
   expect((await call({ t: 'fillKind', kind: 'totp', vaultId: 'v', id: 'shop' }, 'https://evil.example/')).ok).toBe(false) // other site
   expect((await call({ t: 'list' })).items.map((i: any) => i.id)).toEqual(['shop'])
 })
-test('autofill settings switch each kind and the save prompt off', async () => {
-  const { call, host } = await setup({ cards: false, identities: false, totp: false, logins: false, savePrompt: false })
+test('a setting written through Settings changes what the broker does', async () => {
+  const { call, host, pass } = await setup()
+  expect((await call({ t: 'list' })).items.map((i: any) => i.id)).toEqual(['shop']) // default: on
+  await pass.setSetting('autofill', { enabled: false, offerSave: false, never: [] }) // exactly what the Settings view writes
   for (const kind of ['card', 'identity', 'totp']) expect((await call({ t: 'listKind', kind })).off).toBe(true)
   expect((await call({ t: 'list' })).off).toBe(true)
   expect((await call({ t: 'fill', vaultId: 'v', id: 'shop' })).ok).toBe(false)
   expect((await call({ t: 'submitted', username: 'me', password: 'brand-new' })).offer).toBeUndefined()
   expect((await call({ t: 'submittedCard', number: '5555555555554444', name: '', exp: '', csc: '' })).offer).toBeUndefined()
-  expect(await readAutofill(host.store)).toMatchObject({ cards: false, savePrompt: false })
+  expect(await readAutofill(host.settings)).toMatchObject({ logins: false, cards: false, savePrompt: false })
+  await pass.setSetting('autofill', { enabled: true, offerSave: false, never: [] }) // fill back on, save prompt still off
+  expect((await call({ t: 'list' })).items.map((i: any) => i.id)).toEqual(['shop'])
+  expect((await call({ t: 'submitted', username: 'me', password: 'brand-new' })).offer).toBeUndefined()
+  await pass.setSetting('autofill', { enabled: true, offerSave: true, never: [] })
+  expect((await call({ t: 'submitted', username: 'me', password: 'brand-new' })).offer).toBeDefined()
 })
 test('save prompts: new card once, known card never; update goes through updatePassword', async () => {
   const { call, saved } = await setup()

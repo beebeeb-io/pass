@@ -201,9 +201,27 @@ impl State {
         self.lock_ui.pin.clear();
         self.lock_ui.pin_mode = false;
         self.lock_ui.has_pin = flow::PinFile::load(&self.dir).is_some();
+        self.wipe_sensitive();
         self.screen = Screen::Locked;
     }
 
+    /// Everything decrypted or secret that the other screens hold, gone on lock. An open link is cancelled:
+    /// its worker sees `cancel`, drops the handshake (`link_cancel`) and with it any key that arrived.
+    fn wipe_sensitive(&mut self) {
+        self.hist.clear();
+        self.send.created = None;
+        self.send.created_words.clear();
+        self.send.password.clear();
+        self.quick_gen.clear();
+        self.health.report = None;
+        self.share = share::ShareState::new();
+        self.emergency.released = None;
+        self.travel.password.clear();
+        self.link.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.link.code.clear();
+        self.link.password.clear();
+        self.link.problem = None;
+    }
 
     // -- auto-lock and the frame clock --------------------------------------------------------------------
 
@@ -326,5 +344,36 @@ mod tests {
     #[test]
     fn pins_are_six_digits() {
         assert!(pin_ok("012345") && !pin_ok("12345") && !pin_ok("12345a") && !pin_ok("1234567"));
+    }
+
+    #[test]
+    fn lock_empties_what_other_screens_hold() {
+        use crate::net::{Net, fake::Server};
+        let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", uuid::Uuid::new_v4()));
+        let mut s = State::with(dir, Net::new(Server::default()), "http://t/api".into(), false);
+        s.hist.revisions = Some(Vec::new());
+        s.hist.confirm = Some(3);
+        s.send.created = Some(beebeeb_pass::send::SendCreated { id: "i".into(), url: "https://x/#key".into() });
+        s.send.created_words = "Link created".into();
+        s.send.password.text = "pw-send".into();
+        s.quick_gen = "generated".into();
+        s.health.report = Some(Default::default());
+        s.share.password.text = "pw-share".into();
+        s.share.members = vec![];
+        s.share.waiting_for = Some("x@y.z".into());
+        s.emergency.released = Some(vec![("Vault".into(), 2)]);
+        s.travel.password.text = "pw-travel".into();
+        s.link.code.text = "ABCD1234".into();
+        s.link.password.text = "pw-link".into();
+        let cancel = s.link.cancel.clone();
+        s.lock();
+        assert!(s.hist.revisions.is_none() && s.hist.confirm.is_none());
+        assert!(s.send.created.is_none() && s.send.created_words.is_empty() && s.send.password.text.is_empty());
+        assert!(s.quick_gen.is_empty() && s.health.report.is_none());
+        assert!(s.share.password.text.is_empty() && s.share.waiting_for.is_none());
+        assert!(s.emergency.released.is_none() && s.travel.password.text.is_empty());
+        assert!(s.link.code.text.is_empty() && s.link.password.text.is_empty());
+        assert!(cancel.load(std::sync::atomic::Ordering::Relaxed), "an open link's worker is told to stop");
+        assert_eq!(s.screen, Screen::Locked);
     }
 }

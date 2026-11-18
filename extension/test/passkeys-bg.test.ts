@@ -29,9 +29,9 @@ function fakePass(state = 'unlocked') {
   return { items, state: async () => state, vaults: async () => [{ id: 'v1' }], items_: items,
     createItem: async (_v: string, item: unknown) => { items.push({ id: String(items.length), item }) } } as any
 }
-function fakePort(url = 'https://webauthn.test/login', frameId = 0) {
+function fakePort(url = 'https://webauthn.test/login', frameId = 0, tabUrl = url) {
   const out: PkOut[] = []; let onMsg!: (m: PkStart | PkIn) => void
-  const port = { name: 'bb-passkey', sender: { id: 'ext', frameId, tab: { url } }, onDisconnect: { addListener() {} },
+  const port = { name: 'bb-passkey', sender: { id: 'ext', frameId, url, tab: { url: tabUrl } }, onDisconnect: { addListener() {} },
     onMessage: { addListener: (f: typeof onMsg) => { onMsg = f } }, postMessage: (m: PkOut) => { out.push(m) }, disconnect() {} }
   const tick = () => new Promise((r) => setTimeout(r, 20))
   return { port, out, send: async (m: PkStart | PkIn) => { onMsg(m); await tick() } }
@@ -72,6 +72,27 @@ test('worker declines: locked, cancelled, foreign rp, sub-frame, missing wasm', 
   const sub = fakePort('https://webauthn.test/', 3); await runPasskey(pass, dbl, 'ext', sub.port as any)
   await sub.send({ op: 'create', req: reqC }); expect(sub.out[0].t).toBe('decline')
   const miss = fakePort(); await runPasskey(pass, wasmPasskeyCrypto(async () => ({})), 'ext', miss.port as any)
-  await miss.send({ op: 'create', req: reqC }); await miss.send({ t: 'ok' })
-  expect(miss.out[1]).toMatchObject({ t: 'decline' }); expect((miss.out[1] as any).why).toContain('missing from the wasm')
+  await miss.send({ op: 'create', req: reqC })
+  expect(miss.out).toHaveLength(1); expect(miss.out[0]).toMatchObject({ t: 'decline' })
+})
+
+test('no prompt and no work while the wasm lacks the passkey exports', async () => {
+  const pass = withItems(fakePass())
+  const p = fakePort(); await runPasskey(pass, wasmPasskeyCrypto(async () => ({})), 'ext', p.port as any)
+  await p.send({ op: 'create', req: reqC })
+  expect(p.out).toHaveLength(1); expect(p.out[0].t).toBe('decline')
+  const g = fakePort(); await runPasskey(pass, wasmPasskeyCrypto(async () => ({ passkeyGenerate: () => null as any })), 'ext', g.port as any)
+  await g.send({ op: 'get', req: { challenge: 'x' } }); expect(g.out.map((m) => m.t)).toEqual(['decline'])
+  const ok = wasmPasskeyCrypto(async () => ({ passkeyGenerate: () => null as any, passkeySign: () => null as any, passkeySha256: () => null as any }))
+  expect(await ok.ready!()).toBe(true)
+})
+
+test('origin comes from sender.url, not sender.tab.url', async () => {
+  const pass = withItems(fakePass())
+  // frame on webauthn.test inside a tab whose top URL is evil.com: rp webauthn.test is allowed by the frame's own url
+  const a = fakePort('https://webauthn.test/login', 0, 'https://evil.com/'); await runPasskey(pass, dbl, 'ext', a.port as any)
+  await a.send({ op: 'create', req: reqC }); expect(a.out[0].t).toBe('confirm')
+  // tab says webauthn.test but the sender is evil.com: refused
+  const b = fakePort('https://evil.com/', 0, 'https://webauthn.test/'); await runPasskey(pass, dbl, 'ext', b.port as any)
+  await b.send({ op: 'create', req: reqC }); expect(b.out[0].t).toBe('decline')
 })

@@ -34,6 +34,8 @@ export function wasmPasskeyCrypto(w: () => Promise<WasmPasskey>): PasskeyCrypto 
     return f as NonNullable<WasmPasskey[K]>
   }
   return {
+    // Detected at runtime: every export the flow needs must exist, else the provider stays silent.
+    ready: async () => { try { const m = await w(); return !!(m.passkeyGenerate && m.passkeySign && m.passkeySha256) } catch { return false } },
     generate: async () => (await need('passkeyGenerate'))(),
     sign: async (k, d) => (await need('passkeySign'))(k, d),
     sha256: async (d) => (await need('passkeySha256'))(d),
@@ -65,10 +67,19 @@ export function passStore(pass: Pass): PasskeyStore {
 interface PortLike { name: string; sender?: chrome.runtime.MessageSender
   onMessage: { addListener(f: (m: PkIn | PkStart) => void): void }; onDisconnect: { addListener(f: () => void): void }; postMessage(m: PkOut): void; disconnect(): void }
 
+/** The frame's origin as the browser reports it for the port (sender.origin, else sender.url); never tab.url (the top
+ *  frame's URL, which is not this frame's) and never anything the page says. */
+export function senderOrigin(s: Pick<chrome.runtime.MessageSender, 'origin' | 'url'>): string | undefined {
+  try {
+    const o = s.origin && s.origin !== 'null' ? s.origin : s.url ? new URL(s.url).origin : undefined
+    return o && o !== 'null' ? o : undefined
+  } catch { return undefined }
+}
+
 /** One request: validate sender, run the flow, answer, close. */
 export async function runPasskey(pass: Pass, c: PasskeyCrypto, extId: string, port: PortLike): Promise<void> {
   const s = port.sender
-  const origin = s?.id === extId && s.frameId === 0 && s.tab?.url ? new URL(s.tab.url).origin : undefined
+  const origin = s?.id === extId && s.frameId === 0 ? senderOrigin(s) : undefined
   const end = (m: PkOut) => { try { port.postMessage(m); port.disconnect() } catch { /* closed */ } }
   let closed = false
   const inbox: ((m: PkIn) => void)[] = []
@@ -88,6 +99,8 @@ export async function runPasskey(pass: Pass, c: PasskeyCrypto, extId: string, po
   })
   async function go() {
     if (!origin || !start || (start.op !== 'create' && start.op !== 'get')) throw new PasskeyDecline('not a web page')
+    // The wasm has no passkey exports yet: do nothing at all (no prompt), so the page's own flow runs.
+    if (c.ready && !(await c.ready())) throw new PasskeyDecline('passkey crypto not available')
     if ((await pass.state()) !== 'unlocked') throw new PasskeyDecline('locked')
     const store = passStore(pass)
     if (start.op === 'create') {

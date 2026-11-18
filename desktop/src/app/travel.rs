@@ -83,8 +83,29 @@ impl State {
             self.travel.asking = true;
             return;
         }
-        self.tools_job(|s| match ft::set_mode(s, true, None) {
-            Ok(()) => Box::new(|st| st.travel.on = true),
+        let dir = self.dir.clone();
+        self.tools_job(move |s| match ft::set_mode(s, true, None) {
+            Ok(()) => match ft::hide_after_on(s, &dir) {
+                Ok(vault) => Box::new(move |st| {
+                    st.travel.on = true;
+                    if st.open.is_some() {
+                        st.open = Some(vault);
+                        st.selected = None;
+                        st.revealed.clear();
+                    }
+                }),
+                Err(f) => {
+                    let words = f.words().to_string();
+                    Box::new(move |st| {
+                        st.travel.on = true;
+                        st.open = None;
+                        st.selected = None;
+                        st.revealed.clear();
+                        st.screen = Screen::Locked;
+                        st.travel.problem = Some(words);
+                    })
+                }
+            },
             Err(f) => {
                 let words = f.words().to_string();
                 Box::new(move |st| st.travel.problem = Some(words))

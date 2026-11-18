@@ -1,5 +1,5 @@
 // Tasks 69, 70, 71: share across two accounts, Send link opens once, emergency access.
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { createItem, newUser, openItem, openTool, recordRequests, rnd, signUpWithVault, unlockWithPassword } from './lib/app.ts'
 import { t, tx } from './lib/t.ts'
 
@@ -91,6 +91,13 @@ test('Send link opens once in a fresh context; second open says used up; server 
   await fresh.ctx.close(); await again.ctx.close()
 })
 
+// A password unlock puts the "Unlock faster" card over the bottom of the page, where the emergency actions sit: say "Not now" first.
+async function unlockClear(page: Page, password: string) {
+  await unlockWithPassword(page, password)
+  await page.locator('.lock-offer-banner').getByRole('button', { name: t('lockscreen.notNow') }).click()
+  await expect(page.locator('.lock-offer-banner')).toHaveCount(0)
+}
+
 test('emergency access: grant, request, approve sooner, grantee reads an item (71)', async ({ page, browser }) => {
   const a = await signUpWithVault(page, 'Legacy')
   const title = 'legacy-' + rnd()
@@ -107,24 +114,31 @@ test('emergency access: grant, request, approve sooner, grantee reads an item (7
   await b.page.getByRole('button', { name: t('emergency.accept'), exact: true }).first().click()
   await expect(b.page.getByText(t('emergency.accepted'))).toBeVisible()
   await page.reload()
-  await unlockWithPassword(page, a.password)
+  await unlockClear(page, a.password)
   await openTool(page, 'shell.emergency')
   await page.getByRole('button', { name: bAcct.email }).first().click() // list rows open the grant
-  await page.getByRole('button', { name: t('emergency.confirm') }).first().click()
+  // The confirm step shows the grantee's safety number; Confirm stays disabled until it is shown and ticked as matching.
+  const confirmBtn = page.getByRole('button', { name: t('emergency.confirm'), exact: true })
+  await expect(confirmBtn).toBeDisabled()
+  const groups = page.locator('.shr-groups').first()
+  await expect(groups).toBeVisible()
+  expect(((await groups.textContent()) ?? '').replace(/\D/g, '').length).toBeGreaterThan(0)
+  await page.getByLabel(t('emergency.safety.matches')).check()
+  await confirmBtn.click()
   await b.page.reload()
-  await unlockWithPassword(b.page, bAcct.password)
+  await unlockClear(b.page, bAcct.password)
   await openTool(b.page, 'shell.emergency')
   await b.page.getByRole('button', { name: a.email }).first().click()
   await b.page.getByRole('button', { name: t('emergency.request') }).click()
   await expect(b.page.getByText(t('emergency.requested'))).toBeVisible()
   await page.reload()
-  await unlockWithPassword(page, a.password)
+  await unlockClear(page, a.password)
   await openTool(page, 'shell.emergency')
   await page.getByRole('button', { name: bAcct.email }).first().click()
   await expect(page.getByText(t('emergency.asked', { email: bAcct.email }))).toBeVisible()
   await page.getByRole('button', { name: t('emergency.allow') }).click()
   await b.page.reload()
-  await unlockWithPassword(b.page, bAcct.password)
+  await unlockClear(b.page, bAcct.password)
   await openTool(b.page, 'shell.emergency')
   await b.page.getByRole('button', { name: a.email }).first().click()
   await b.page.getByRole('button', { name: t('emergency.open') }).click()

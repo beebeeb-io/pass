@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { PassCore } from '../src/pass/core.ts'
-import { PinGone, PinWrong, SessionEnded, armAutoLock, lock, unlockWithPin, unlockPassword, lockInfo } from '../src/pass/lock.ts'
+import { PinGone, PinWrong, SessionEnded, armAutoLock, lock, dropWithoutPersist, unlockWithPin, unlockPassword, lockInfo } from '../src/pass/lock.ts'
 import type { Env, KV, SessionLike } from '../src/pass/types.ts'
 
 const kv = (init: Record<string, any> = {}): KV & { d: Record<string, any> } => {
@@ -76,4 +76,19 @@ test('0 = never: nothing is scheduled and a pending alarm is cancelled; >0 sched
   expect(cancels()).toBe(1)
   armAutoLock(core, 15)
   expect(sched).toEqual([15])
+})
+
+test('signed-out in another tab: this tab drops its session and leaves the KV empty', async () => {
+  const { core, local } = setup({ session: new Uint8Array([9]) })
+  await unlockPassword(core, 'pw')
+  await local.remove(['sealed', 'session', 'device_id', 'revoke', 'email']) // tab A's sign-out wipe
+  dropWithoutPersist(core)
+  expect(core.session).toBeUndefined()
+  expect(Object.keys(local.d)).toEqual([])
+  // the old path would have written them back
+  const b = setup({ session: new Uint8Array([9]) })
+  await unlockPassword(b.core, 'pw')
+  await b.local.remove(['session', 'device_id'])
+  await lock(b.core)
+  expect('session' in b.local.d).toBe(true)
 })

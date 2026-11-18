@@ -12,6 +12,8 @@ pub enum Mode {
     Add,
     /// A contact's request (grant id).
     Request(String),
+    /// The grantor compares the grantee's safety number before confirming (grant id).
+    Safety(String),
 }
 
 pub struct EmergencyState {
@@ -23,9 +25,23 @@ pub struct EmergencyState {
     /// Names and item counts of a released grant's vaults; the items themselves are never kept.
     pub released: Option<Vec<(String, usize)>>,
     pub problem: Option<String>,
+    /// The safety number being compared: (grant id, groups). Set only by a successful read.
+    pub safety: Option<(String, String)>,
+    /// The grantor said the numbers match, for the grant in `safety`.
+    pub safety_matched: bool,
 }
 
 impl EmergencyState {
+    /// A confirm may go out only for the grant whose safety number was shown and said to match.
+    pub fn may_confirm(&self, id: &str) -> bool {
+        self.safety_matched && self.safety.as_ref().is_some_and(|(g, _)| g == id)
+    }
+
+    fn clear_safety(&mut self) {
+        self.safety = None;
+        self.safety_matched = false;
+    }
+
     pub fn new() -> Self {
         EmergencyState {
             mode: Mode::List,
@@ -35,6 +51,8 @@ impl EmergencyState {
             wait_days: 7,
             released: None,
             problem: None,
+            safety: None,
+            safety_matched: false,
         }
     }
 
@@ -75,6 +93,7 @@ impl State {
         self.emergency.mode = Mode::List;
         self.emergency.problem = None;
         self.emergency.released = None;
+        self.emergency.clear_safety();
         self.screen = Screen::Emergency;
         self.tools_job(|s| listed(fe::list(s), Mode::List));
     }
@@ -83,6 +102,7 @@ impl State {
         self.emergency.email.clear();
         self.emergency.problem = None;
         self.emergency.released = None;
+        self.emergency.clear_safety();
         self.screen = if self.open.is_some() { Screen::Vault } else { Screen::Locked };
     }
 
@@ -90,6 +110,7 @@ impl State {
     pub fn emergency_back(&mut self) {
         self.emergency.mode = Mode::List;
         self.emergency.problem = None;
+        self.emergency.clear_safety();
         self.emergency.email.clear();
     }
 
@@ -128,10 +149,37 @@ impl State {
         });
     }
 
-    /// Give an accepted contact the key (the grantor's confirm).
-    pub fn emergency_confirm(&mut self, id: String) {
+    /// Step one of the grantor's confirm: read the contact's safety number and show it.
+    pub fn emergency_safety(&mut self, id: String) {
         self.touch();
         self.emergency.problem = None;
+        self.emergency.clear_safety();
+        self.tools_job(move |s| match fe::safety_number(s, &id) {
+            Ok(n) => Box::new(move |st| {
+                st.emergency.safety = Some((id.clone(), n));
+                st.emergency.mode = Mode::Safety(id);
+            }),
+            Err(f) => error(&f),
+        });
+    }
+
+    /// The grantor read the numbers out and they match.
+    pub fn emergency_safety_matches(&mut self) {
+        if self.emergency.safety.is_some() {
+            self.emergency.safety_matched = true;
+        }
+    }
+
+    /// Give an accepted contact the key (the grantor's confirm). Refused until the safety number was shown and
+    /// said to match.
+    pub fn emergency_confirm(&mut self, id: String) {
+        self.touch();
+        if !self.emergency.may_confirm(&id) {
+            self.emergency.problem = Some("Compare the safety number with your contact first.".into());
+            return;
+        }
+        self.emergency.problem = None;
+        self.emergency.clear_safety();
         self.tools_job(move |s| listed(fe::confirm(s, &id), Mode::List));
     }
 
@@ -160,5 +208,23 @@ impl State {
             }
             Err(f) => error(&f),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirm_is_refused_without_the_safety_step() {
+        let mut e = EmergencyState::new();
+        assert!(!e.may_confirm("g1"), "nothing shown yet");
+        e.safety = Some(("g1".into(), "11111 22222".into()));
+        assert!(!e.may_confirm("g1"), "shown but not said to match");
+        e.safety_matched = true;
+        assert!(e.may_confirm("g1"));
+        assert!(!e.may_confirm("g2"), "a match for one grant never confirms another");
+        e.clear_safety();
+        assert!(!e.may_confirm("g1"), "leaving the step forgets the match");
     }
 }
