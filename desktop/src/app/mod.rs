@@ -44,9 +44,9 @@ mod settings;
 mod account;
 mod share;
 mod send;
-mod emergency;
-mod travel;
-mod health;
+pub mod emergency;
+pub mod travel;
+pub mod health;
 mod history;
 mod attachments;
 mod link;
@@ -121,6 +121,8 @@ pub enum Done {
     Opened(Result<Opened, Fail>),
     /// A save, delete, import or sync finished: the open vault is replaced.
     Changed { result: Result<OpenVault, Fail>, note: Option<String>, select: Option<Uuid>, saved: bool },
+    /// An emergency, travel or health job finished: what it hands back changes the window state.
+    Tools(Box<dyn FnOnce(&mut State) + Send>),
 }
 
 pub struct State {
@@ -159,6 +161,9 @@ pub struct State {
     pub import_path: TextEdit,
     pub import_preview: Option<Import>,
     pub import_note: Option<String>,
+    pub emergency: emergency::EmergencyState,
+    pub travel: travel::TravelState,
+    pub health: health::HealthState,
     pub quick: bool,
     /// The shortcut was pressed while locked: open the quick panel once unlocked.
     pub quick_pending: bool,
@@ -244,6 +249,9 @@ impl State {
             import_path: TextEdit::default(),
             import_preview: None,
             import_note: None,
+            emergency: emergency::EmergencyState::new(),
+            travel: travel::TravelState::new(),
+            health: health::HealthState::new(),
             quick: false,
             quick_pending: false,
             quick_query: TextEdit::default(),
@@ -310,6 +318,7 @@ impl State {
                 Done::Opened(Ok(o)) => self.opened(o),
                 Done::Opened(Err(f)) => self.problem = Some(f.words()),
                 Done::Changed { result, note, select, saved } => self.changed(result, note, select, saved),
+                Done::Tools(apply) => apply(self),
             }
         }
         changed

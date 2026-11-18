@@ -100,6 +100,48 @@ pub fn apply(s: &mut State, name: &str) {
             vault(s);
             s.open_import();
         }
+        // Emergency, travel and health (PM-24..26): sample data in the state, no network and no job.
+        "emergency" | "emergency-request" => {
+            vault(s);
+            let ms = |d: i64| 1_793_609_400_000 + d * 86_400_000;
+            let g = |id: &str, email: &str, status: &str, req: Option<i64>| beebeeb_pass::emergency::Grant {
+                id: id.into(), email: email.into(), mine: true, wait_days: 7, status: status.into(), requested_at: req,
+            };
+            s.emergency.grants = vec![g("g1", "mara.jansen@northwind.studio", "active", None), g("g2", "jonas.meier@northwind.studio", "invited", None)];
+            if name == "emergency-request" {
+                s.emergency.grants[0].status = "requested".into();
+                s.emergency.grants[0].requested_at = Some(crate::app::now_ms() - ms(0) % 86_400_000 - 2 * 86_400_000);
+                s.emergency.mode = crate::app::emergency::Mode::Request("g1".into());
+            }
+            s.emergency.loaded = true;
+            s.screen = Screen::Emergency;
+        }
+        "health" | "health-reused" => {
+            vault(s);
+            let items = &s.open.as_ref().unwrap().items;
+            let vid = s.open.as_ref().unwrap().vault_id;
+            let flag = |i: usize| beebeeb_pass::health::Flag { vault_id: vid, item_id: items[i].0 };
+            s.health.report = Some(beebeeb_pass::health::HealthReport {
+                weak: vec![flag(1)],
+                reused: vec![vec![flag(0), flag(1)]],
+                ..Default::default()
+            });
+            s.health.total = items.len();
+            s.health.at_ms = crate::app::now_ms();
+            if name == "health-reused" {
+                s.health.detail = Some(crate::flow::health::Kind::Reused);
+            }
+            s.screen = Screen::Health;
+        }
+        "travel-on" => {
+            vault(s);
+            let v = s.open.as_ref().unwrap().vault_id;
+            s.travel.vaults = vec![(v, "Personal".into()), (Uuid::new_v4(), "Studio team".into()), (Uuid::new_v4(), "Northwind Studio".into())];
+            s.travel.safe.insert(v);
+            s.travel.on = true;
+            s.travel.loaded = true;
+            s.screen = Screen::Travel;
+        }
         "quick" => {
             vault(s);
             s.quick = true;
