@@ -99,7 +99,7 @@ test('a typo on unlock never discards the sealed key', async () => {
   expect(await p.state()).toBe('unlocked')
 })
 
-test('first unlock registers the device and writes the sealed session; later unlocks do not register again', async () => {
+test('first unlock registers the device and writes the sealed session; every later sign-in (new token) registers again', async () => {
   const { e, local, calls } = env()
   const p = new Pass(e)
   await setup(p)
@@ -109,7 +109,16 @@ test('first unlock registers the device and writes the sealed session; later unl
   expect(local.d.session).toBeInstanceOf(Uint8Array)
   await p.lock()
   await p.unlock('pw')
+  expect(calls.registered).toBe(2)
+})
+
+test('sign-in after a 401 (new session token) calls register again', async () => {
+  const { e, calls } = env()
+  const p = new Pass(e)
+  await setup(p)
   expect(calls.registered).toBe(1)
+  await p.signIn('a@b.c', 'pw') // the old token was refused with 401; the app signs in again
+  expect(calls.registered).toBe(2)
 })
 
 test('sign-out leaves no key in KV and revokes once even when the call rejects', async () => {
