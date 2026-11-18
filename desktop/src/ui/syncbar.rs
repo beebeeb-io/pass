@@ -30,19 +30,20 @@ pub(super) fn offline_banner(s: &State, t: &Theme) -> El {
         return el().h(0.0);
     }
     let reason = s.note.as_deref().unwrap_or("You're offline. This is your last synced copy; changes can't be saved.");
-    row()
+    // Stacked: the text takes the full width and wraps, the button sits under it, so a narrow window
+    // (962 px) never pushes "Try again" out of view.
+    col()
         .key("offline-banner".to_string())
         .w_full()
         .px(14.0)
         .py(8.0)
-        .gap(12.0)
-        .items_center()
+        .gap(8.0)
         .fill(t.selection_row)
         .child(
             col()
-                .grow(1.0)
+                .w_full()
                 .gap(2.0)
-                .child(label("offline-synced", &synced_words(open.last_synced, now_ms()), type_::STATUS_STRONG, t.text))
+                .child(label("offline-synced", &synced_words(open.last_synced, now_ms()), type_::STATUS_STRONG, t.text).wrap())
                 .child(label("offline-reason", reason, type_::STATUS, t.text_secondary).wrap()),
         )
         .child(primary("sync-now", "Try again", t).on_press(|s: &mut State| s.resync()))
