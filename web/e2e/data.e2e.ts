@@ -20,7 +20,11 @@ async function importFile(page: Page, source: string, path: string) {
   await openTool(page, 'shell.importExport')
   await page.getByRole('button', { name: t('settings.data.import') }).first().click().catch(() => {})
   await page.getByLabel(t('import.source.search')).fill(source)
-  await page.getByRole('button', { name: new RegExp(source, 'i') }).first().click()
+  // The source rows are <button role=listitem> (no accessible name), so match them by class and text.
+  const rows = page.locator('.imp-src').filter({ hasText: new RegExp(source, 'i') })
+  const ext = path.split('.').pop()!
+  const exact = rows.filter({ hasText: `(${ext})` })
+  await ((await exact.count()) ? exact : rows).first().click()
   await page.getByLabel(t('import.file.label')).setInputFiles(path)
   await expect(page.getByRole('heading', { name: t('import.preview.title') })).toBeVisible({ timeout: 60_000 })
   await page.getByRole('button', { name: /^Import \d+ items? into/ }).click()
