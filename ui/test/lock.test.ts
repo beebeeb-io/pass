@@ -92,3 +92,57 @@ test('signed-out in another tab: this tab drops its session and leaves the KV em
   await lock(b.core)
   expect('session' in b.local.d).toBe(true)
 })
+
+import { signOut } from '../src/pass/auth.ts'
+
+function offlineSetup(online: boolean, snap?: Uint8Array) {
+  const s = setup({ session: new Uint8Array([1]), ...(snap ? { snapshot: snap } : {}) })
+  let loaded: Uint8Array | undefined
+  let saves = 0
+  const mk = async (): Promise<SessionLike> => {
+    let unlocked = false
+    return {
+      listVaults: async () => [], pullItems: async () => ({ items: [] }), saveItem: async () => { saves++; return 1 }, deleteItem: async () => 1,
+      createVault: async () => ({ id: 'v', revision: 1 }), updateVaultMeta: async () => 1, signOutRemote: async () => {}, signOut() {},
+      lock: () => void (unlocked = false), isSignedIn: () => true, isUnlocked: () => unlocked, isOnline: () => online,
+      sealSession: () => new Uint8Array([9]), unlockPassword: async () => { unlocked = true },
+      travelSet: async () => {}, snapshotExport: () => new Uint8Array([7, 7]), snapshotLoad: (b: Uint8Array) => { loaded = b },
+    } as unknown as SessionLike
+  }
+  s.core.env.makeSession = mk
+  return { ...s, loaded: () => loaded, saves: () => saves }
+}
+
+test('offline password unlock loads the snapshot and the session is read-only', async () => {
+  const t = offlineSetup(false, new Uint8Array([1, 2, 3]))
+  expect(await unlockPassword(t.core, 'pw')).toBe('signed_in')
+  expect(t.loaded()).toEqual(new Uint8Array([1, 2, 3]))
+  await expect(t.core.s().pullItems('v', 0)).resolves.toBeDefined() // the list reads
+  await expect(t.core.s().saveItem('v', 'i', {}, 1)).rejects.toThrow('offline_read_only')
+  expect(t.saves()).toBe(0)
+  expect(t.local.d.snapshot).toEqual(new Uint8Array([1, 2, 3])) // a read-only copy does not overwrite the last sync
+})
+
+test('online: a sync writes the snapshot and nothing is loaded', async () => {
+  const t = offlineSetup(true, new Uint8Array([1]))
+  await unlockPassword(t.core, 'pw')
+  expect(t.loaded()).toBeUndefined()
+  await t.core.s().pullItems('v', 0)
+  expect(t.local.d.snapshot).toEqual(new Uint8Array([7, 7]))
+  await t.core.s().saveItem('v', 'i', {}, 1)
+  expect(t.saves()).toBe(1)
+})
+
+test('sign-out wipes the snapshot', async () => {
+  const t = offlineSetup(true, new Uint8Array([1]))
+  await unlockPassword(t.core, 'pw')
+  await signOut(t.core)
+  expect('snapshot' in t.local.d).toBe(false)
+})
+
+test('turning travel mode on wipes the snapshot', async () => {
+  const t = offlineSetup(true, new Uint8Array([1]))
+  await unlockPassword(t.core, 'pw')
+  await t.core.s().travelSet!(true)
+  expect('snapshot' in t.local.d).toBe(false)
+})
