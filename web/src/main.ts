@@ -20,7 +20,8 @@ if (send) {
   // A Send link: no session, no KV. The key after # never leaves the page.
   const key = location.hash.slice(1)
   history.replaceState(null, '', location.pathname)
-  void sendViewer(root, key)
+  const pass = new Pass(webEnv())
+  void sendViewer(root, key, (id, k, pw) => pass.sendOpen(id, k, pw))
 } else {
   // The session lives in page memory only; the sealed key and session in KV are what a reload resumes from
   // (mountApp shows the lock screen when both exist, else sign-in). Lock keeps them; only sign-out wipes.
