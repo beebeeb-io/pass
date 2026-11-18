@@ -31,13 +31,23 @@ function entry(ctx: Ctx, r: ItemRow, a: Attachment, canWrite: boolean): HTMLElem
   const thumb = h('div', { class: 'thumb' })
   thumb.hidden = true
   const err = h('span', { class: 'err', role: 'alert' })
+  const ask = h('span', { class: 'att-ask', role: 'alertdialog', 'aria-label': t('attachments.deleteConfirm', { name: a.name }) })
+  ask.hidden = true
   const del = h('button', {
     class: 'ib', type: 'button', title: t('attachments.deleteFile', { name: a.name }), 'aria-label': t('attachments.deleteFile', { name: a.name }),
-    onclick: async () => {
-      if (!confirm(t('attachments.deleteConfirm', { name: a.name }))) return
-      try { await ctx.pass.attachDelete(ctx.vault.id, r.id, a.id); toast(t('attachments.deleted')); await ctx.load(); ctx.drawAll() } catch (e) { err.textContent = ctx.fail(e) }
-    },
+    onclick: () => { err.textContent = ''; del.hidden = true; ask.hidden = false },
   }, icon('trash'))
+  // In-page confirm (a native confirm() is blocked or auto-dismissed in embedded and automated browsers).
+  ask.append(
+    h('span', { class: 't' }, t('attachments.deleteConfirm', { name: a.name })),
+    h('button', {
+      class: 'danger', type: 'button',
+      onclick: async () => {
+        try { await ctx.pass.attachDelete(ctx.vault.id, r.id, a.id); toast(t('attachments.deleted')); await ctx.load(); ctx.drawAll() } catch (e) { err.textContent = ctx.fail(e); ask.hidden = true; del.hidden = false }
+      },
+    }, t('attachments.delete')),
+    h('button', { class: 'link', type: 'button', onclick: () => { ask.hidden = true; del.hidden = false } }, t('attachments.cancel')),
+  )
   const dl = h('button', {
     class: 'ib', type: 'button', title: t('attachments.downloadFile', { name: a.name }), 'aria-label': t('attachments.downloadFile', { name: a.name }),
     onclick: async () => {
@@ -45,7 +55,7 @@ function entry(ctx: Ctx, r: ItemRow, a: Attachment, canWrite: boolean): HTMLElem
       try { save(a, await ctx.pass.attachDownload(ctx.vault.id, r.id, a.id)) } catch (e) { err.textContent = ctx.fail(e) }
     },
   }, icon('import'))
-  row.append(h('div', { class: 'line' }, icon('note'), h('span', { class: 'name' }, a.name), h('span', { class: 'size' }, fmtSize(a.size)), dl, ...(canWrite ? [del] : [])), thumb, err)
+  row.append(h('div', { class: 'line' }, icon('note'), h('span', { class: 'name' }, a.name), h('span', { class: 'size' }, fmtSize(a.size)), dl, ...(canWrite ? [del, ask] : [])), thumb, err)
   if (PREVIEW.has(a.mime)) void preview(ctx, r, a, thumb, err)
   return row
 }
