@@ -109,14 +109,14 @@ fn outline(key: &str, words: &str, t: &Theme) -> El {
 }
 
 fn input(key: &str, name: &str, hint: &str, edit: &TextEdit, t: &Theme) -> El {
+    let field_row = row().h(36.0).px(10.0);
+    #[cfg(target_os = "macos")]
+    let field_row = field_row.center_y();
     col()
         .gap(4.0)
         .child(label(&format!("{key}-name"), name, type_::CAPTION, t.text_secondary))
         .child(
-            row()
-                .h(36.0)
-                .px(10.0)
-                .center_y()
+            field_row
                 .radius(6.0)
                 .fill(t.field)
                 .border(1.0, t.card_border)
