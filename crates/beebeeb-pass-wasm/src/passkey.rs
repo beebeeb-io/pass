@@ -44,3 +44,9 @@ pub fn passkey_enroll_options_from_answer(answer: &str, expected_rp_id: &str, al
 pub fn passkey_sign_in_options(answer: &str, expected_rp_id: &str, allow_localhost: bool) -> Result<String, JsError> {
     beebeeb_pass::passkey::sign_in_options_json(answer, expected_rp_id, allow_localhost).map_err(|e| JsError::new(&e.to_string()))
 }
+
+/// SHA-256 of `data`.
+#[wasm_bindgen(js_name = passkeySha256)]
+pub fn passkey_sha256(data: &[u8]) -> Vec<u8> {
+    beebeeb_pass::passkey::sha256(data).to_vec()
+}

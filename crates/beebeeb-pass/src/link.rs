@@ -296,10 +296,11 @@ async fn poll_step<D: HttpDriver>(
     let NewState::Started(link) = state else {
         return (Ok(LinkStatus::Waiting), Some(state));
     };
+    // `role` names the caller, not the message: the relay answers with the other side's message.
     let pake: PakeAnswer = match call(
         driver,
         "GET",
-        &format!("/v1/devices/link/{id}/pake?role=approver"),
+        &format!("/v1/devices/link/{id}/pake?role=new_device"),
         None,
     )
     .await
@@ -483,7 +484,7 @@ pub async fn link_approve_typed_with_master<D: HttpDriver>(
     let pake: PakeAnswer = call(
         driver,
         "GET",
-        &format!("/v1/devices/link/{id}/pake?role=new_device"),
+        &format!("/v1/devices/link/{id}/pake?role=approver"),
         None,
     )
     .await?;
@@ -530,15 +531,60 @@ pub async fn link_approve_typed_with_master<D: HttpDriver>(
     Ok(())
 }
 
-/// Approver, by session: needs the master key, which [`AuthSession`] does not keep (it derives
-/// `pass_root` and drops it). Hosts call [`link_approve_typed_with_master`] until the session exposes it.
-#[allow(unused_variables)]
+/// Approver, by session: uses the master key the session holds while unlocked (after sign-up, unlock,
+/// phrase or link). A locked session has none: `master_key_unavailable`.
 pub async fn link_approve_typed<D: HttpDriver>(
     auth: &AuthSession<D>,
     link_id: &str,
     code: &str,
 ) -> Result<(), PassError> {
-    Err(PassError::Auth("master_key_unavailable".into()))
+    let master = auth
+        .master_key()
+        .ok_or_else(|| PassError::Auth("master_key_unavailable".into()))?;
+    // The server lets only a key-proven session approve: prove once, before the first message of this link.
+    let id = seg(link_id)?;
+    if !APPROVERS.with(|m| m.borrow().contains_key(id)) {
+        prove_key(auth.driver(), master).await?;
+    }
+    link_approve_typed_with_master(auth.driver(), master, link_id, code).await
+}
+
+#[derive(Deserialize)]
+struct ProofStart {
+    session_id: String,
+    account_id: String,
+    nonce: String,
+    server_public_key: String,
+}
+
+/// Answers the server's fresh account-key challenge for this session (`/v1/auth/key-proof`): the session
+/// becomes `proven`, which approving a device requires.
+async fn prove_key<D: HttpDriver>(driver: &D, master: &MasterKey) -> Result<(), PassError> {
+    use base64::engine::general_purpose::STANDARD_NO_PAD;
+    use beebeeb_core::key_proof::{KeyProofBinding, KeyProofChallenge, answer_challenge};
+    let st: ProofStart = call(driver, "POST", "/v1/auth/key-proof/start", None).await?;
+    let fixed = |v: &str| -> Result<[u8; 32], PassError> {
+        STANDARD_NO_PAD
+            .decode(v.trim_end_matches('='))
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .ok_or_else(|| bad("key proof: bad challenge"))
+    };
+    let challenge = KeyProofChallenge::from_parts(fixed(&st.nonce)?, fixed(&st.server_public_key)?);
+    let session = Uuid::parse_str(&st.session_id).map_err(|_| bad("key proof: bad session id"))?;
+    let account = Uuid::parse_str(&st.account_id).map_err(|_| bad("key proof: bad account id"))?;
+    let resp = answer_challenge(
+        master,
+        KeyProofBinding::Session {
+            session_id: session.as_bytes(),
+            account_id: account.as_bytes(),
+        },
+        &challenge,
+    )
+    .map_err(core_err)?;
+    let body = serde_json::json!({ "response": STANDARD_NO_PAD.encode(resp.as_bytes()) });
+    call::<D, serde_json::Value>(driver, "POST", "/v1/auth/key-proof/finish", Some(body)).await?;
+    Ok(())
 }
 
 pub async fn link_deny<D: HttpDriver>(driver: &D, link_id: &str) -> Result<(), PassError> {

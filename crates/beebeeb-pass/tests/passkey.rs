@@ -82,3 +82,12 @@ fn sign_in_options_and_finish() {
     assert!(sign_in_finish(r#"{"credential":{},"auth_state":"s","user_id":"u"}"#).is_ok());
     assert!(sign_in_finish(r#"{"credential":{}}"#).is_err());
 }
+
+#[test]
+fn sha256_known_vector() {
+    let h = beebeeb_pass::passkey::sha256(b"abc");
+    assert_eq!(
+        h.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}

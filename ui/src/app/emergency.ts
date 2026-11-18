@@ -1,5 +1,5 @@
 // PM-24 / PM-24b: emergency access. Trusted contacts (grantor) and access to someone else's vaults (grantee).
-import { h, icon } from './dom.ts'
+import { h, icon, toast } from './dom.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import type { EmergencyGrant, Item } from '../pass.ts'
 import { t } from '../i18n.ts'
@@ -25,6 +25,7 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     err.hidden = true
     let grants: EmergencyGrant[]
     try { grants = await ctx.pass.emergencyList() } catch (e) { root.replaceChildren(head(), err); fail(e); return }
+    grants = grants.map((g) => (g.email ? g : { ...g, email: t('emergency.unknownContact') }))
     const body =
       view.k === 'add' ? addView()
       : view.k === 'grant' ? grantView(grants.find((g) => g.id === (view as { id: string }).id))
@@ -35,12 +36,36 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   const to = (v: typeof view) => { view = v; void draw() }
   const act = async (fn: () => Promise<void>, next: typeof view = { k: 'list' }) => { try { await fn(); view = next; await draw() } catch (e) { fail(e) } }
 
+  async function invite(addr: string, days: number) {
+    try {
+      await ctx.pass.emergencyInvite(addr, days)
+      toast(t('emergency.invited', { email: addr }))
+      view = { k: 'list' }; await draw()
+    } catch (e) { fail(e) }
+  }
+
   const head = () => h('div', { class: 'em-head' }, h('h1', {}, t('emergency.title')), h('p', { class: 'sub' }, t('emergency.sub')))
 
   function row(g: EmergencyGrant, go: () => void) {
     const meta = t('emergency.meta.' + state(g), { wait: t('emergency.waitMeta', { n: g.waitDays }) })
     return h('button', { class: 'em-row', type: 'button', onclick: go },
       avatar(g.email), h('span', { class: 'em-who' }, h('b', {}, g.email), h('small', {}, meta)), pill(g), icon('back', 14))
+  }
+
+  /** A grant someone offered me that I have not answered: not a link to a detail view, it carries the Accept button. */
+  function inviteRow(g: EmergencyGrant) {
+    const btn = h('button', { class: 'primary sm', type: 'button' }, t('emergency.accept'))
+    btn.addEventListener('click', async () => {
+      btn.disabled = true
+      try {
+        if (!ctx.pass.emergencyAccept) throw new Error(t('emergency.acceptHere'))
+        await ctx.pass.emergencyAccept(g.id)
+        toast(t('emergency.accepted'))
+        await draw()
+      } catch (e) { btn.disabled = false; fail(e) }
+    })
+    return h('div', { class: 'em-row em-invite' },
+      avatar(g.email), h('span', { class: 'em-who' }, h('b', {}, g.email), h('small', {}, t('emergency.meta.invitedYou', { wait: t('emergency.waitMeta', { n: g.waitDays }) }))), btn)
   }
 
   function listView(grants: EmergencyGrant[]) {
@@ -52,7 +77,7 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       mine.length ? h('div', { class: 'em-card' }, ...mine.map((g) => row(g, () => to({ k: 'grant', id: g.id })))) : h('p', { class: 'em-empty' }, t('emergency.none')),
       h('button', { class: 'em-add', type: 'button', onclick: () => to({ k: 'add' }) }, icon('plus', 15), t('emergency.add')),
       h('p', { class: 'em-foot' }, t('emergency.foot')),
-      ...(theirs.length ? [h('div', { class: 'em-sec' }, t('emergency.asGrantee')), h('div', { class: 'em-card' }, ...theirs.map((g) => row(g, () => to({ k: 'grant', id: g.id }))))] : []))
+      ...(theirs.length ? [h('div', { class: 'em-sec' }, t('emergency.asGrantee')), h('div', { class: 'em-card' }, ...theirs.map((g) => (state(g) === 'invited' ? inviteRow(g) : row(g, () => to({ k: 'grant', id: g.id })))))] : []))
   }
 
   function addView() {
@@ -63,7 +88,7 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       h('div', { class: 'em-actions' },
         h('button', { class: 'primary', type: 'submit' }, t('emergency.invite')),
         h('button', { type: 'button', onclick: () => to({ k: 'list' }) }, t('emergency.cancel'))))
-    form.addEventListener('submit', (e) => { e.preventDefault(); void act(() => ctx.pass.emergencyInvite(email.value.trim(), Number(wait.value))) })
+    form.addEventListener('submit', (e) => { e.preventDefault(); void invite(email.value.trim(), Number(wait.value)) })
     queueMicrotask(() => email.focus())
     return form
   }
@@ -94,7 +119,7 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     } else {
       parts.push(who, h('div', { class: 'em-sec' }, t('emergency.yourAccess')))
       if (s === 'active') {
-        parts.push(h('button', { class: 'primary', type: 'button', onclick: () => void act(() => ctx.pass.emergencyRequest(g.id), { k: 'grant', id: g.id }) }, t('emergency.request')))
+        parts.push(h('button', { class: 'primary', type: 'button', onclick: () => void act(async () => { await ctx.pass.emergencyRequest(g.id); toast(t('emergency.requested')) }, { k: 'grant', id: g.id }) }, t('emergency.request')))
       } else if (s === 'requested') {
         const n = daysLeft(g)
         parts.push(h('div', { class: 'em-info' }, icon('clock', 18), h('p', {}, n === 0 ? t('emergency.waitingNow') : n === 1 ? t('emergency.waiting1') : t('emergency.waiting', { n }))),

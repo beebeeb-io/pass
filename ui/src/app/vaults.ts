@@ -106,9 +106,9 @@ function vaultDialog(ctx: Ctx, vault?: Vault) {
   const form = h('form', {}, h('h3', {}, vault ? t('vaults.edit') : t('vaults.new')),
     h('label', {}, t('vaults.name'), name), ...pickers(vault, state), err, h('div', { class: 'row2' }, ...(del ? [del] : []), cancel, save))
   const m = overlay('vmodal', form)
-  const show = (msg: string) => {
+  const show = (msg: string, conflict = false) => {
     err.hidden = false
-    err.replaceChildren(msg, ...(msg === CONFLICT_MSG || isConflict(msg) ? [h('button', { class: 'link', type: 'button', onclick: async () => { m.close(); await ctx.reloadVaults(); ctx.drawAll() } }, t('vaults.reload'))] : []))
+    err.replaceChildren(msg, ...(conflict ? [h('button', { class: 'link', type: 'button', onclick: async () => { m.close(); await ctx.reloadVaults(); ctx.drawAll() } }, t('vaults.reload'))] : []))
   }
   form.addEventListener('submit', async (e) => {
     e.preventDefault()
@@ -127,9 +127,12 @@ function vaultDialog(ctx: Ctx, vault?: Vault) {
       await ctx.reloadVaults()
       const cur = ctx.vaults.find((x) => x.id === id)
       if (cur && (!vault || vault.id === ctx.vault.id)) await ctx.setVault(cur); else ctx.drawAll()
-    } catch (x) { show(x instanceof Error && x.message === CONFLICT_MSG ? CONFLICT_MSG : ctx.fail(x)); save.disabled = false }
+    } catch (x) { vaultConflict(x) ? show(t('vaults.conflict'), true) : show(ctx.fail(x)); save.disabled = false }
   })
 }
+
+/** A stale vault revision, however it surfaced (raw `conflict:<rev>` or already mapped to the item wording). */
+const vaultConflict = (x: unknown) => isConflict(x) || (x instanceof Error && x.message === CONFLICT_MSG)
 
 function deleteDialog(ctx: Ctx, vault: Vault) {
   const typed = h('input', { type: 'text', autocomplete: 'off', 'aria-label': t('vaults.delete.type') })
@@ -155,7 +158,7 @@ function deleteDialog(ctx: Ctx, vault: Vault) {
       if (!ctx.vaults.length) await ctx.render(); else if (vault.id === ctx.vault.id && next) await ctx.setVault(next); else ctx.drawAll()
     } catch (x) {
       err.hidden = false
-      err.replaceChildren(ctx.fail(x), ...(isConflict(x) || (x instanceof Error && x.message === CONFLICT_MSG)
+      err.replaceChildren(vaultConflict(x) ? t('vaults.conflict') : ctx.fail(x), ...(vaultConflict(x)
         ? [h('button', { class: 'link', type: 'button', onclick: async () => { m.close(); await ctx.reloadVaults(); ctx.drawAll() } }, t('vaults.reload'))] : []))
       ok.disabled = typed.value !== vault.name
     }

@@ -1,0 +1,87 @@
+# Pass security model
+
+What Pass keeps, where, and what each party can read. Crypto is done by Beebeeb core and the Pass crates (Rust,
+compiled to wasm for the browser). Clients never implement their own.
+
+## Keys at rest in the browser
+Everything is in IndexedDB on the pass origin (db `bb-pass`, store `kv`, a fixed list of allowed keys). No
+localStorage, sessionStorage or cookie. The API token is sent as a bearer header; the pass origin never sends or
+receives the API cookie.
+
+| Entry | Holds | Protected by |
+|---|---|---|
+| `sealed` | the master key | AES-256-GCM under a key from the account password (Argon2id, 256 MiB, t=4, p=2, random salt) |
+| `session` | the session token | AES-256-GCM under a key derived from the master key, bound to the per-browser device id |
+| `pin` | the master key, PIN-wrapped | key from the PIN (Argon2id) combined with a 32-byte share only the server holds |
+| `passkey` | the master key, authenticator-wrapped | WebAuthn PRF output |
+| `revoke` | a random secret | lets a locked browser revoke its own session at sign-out; the server keeps only its hash |
+| `snapshot` | vault list and item envelopes | ciphertext only (they are already encrypted) |
+
+Keys and the token live in wasm memory only while unlocked. Reload, a new tab or a browser restart start locked.
+
+### What an attacker with a copy of the browser storage gets
+| Attacker has | Gets |
+|---|---|
+| IndexedDB copy, nothing else | ciphertext; no usable session token (it opens only with the master key) |
+| plus time and hardware | an offline Argon2id search against the account password through `sealed` (256 MiB per guess) |
+| the PIN record | nothing offline: the PIN key needs the server's share, released only for a correct verifier; 3 wrong tries delete the PIN server-side and revoke the session |
+| the passkey record | nothing without the authenticator |
+| a server database copy | the PIN share and a hash of the verifier, but not the local salt or blob |
+| the unlocked page (XSS, malicious extension) | everything the open vault shows; this is why the CSP forbids inline script, `unsafe-eval` and untrusted DOM sinks (Trusted Types) |
+
+## Lock and sign-out
+Lock is not sign-out. It maps to the Screen level of core's two-level lock (`flows::lock`, I/O-free) with a stricter
+host: the master key, vault keys and token are dropped from memory, not just hidden.
+- **Unlock** by password (opens `sealed`; wrong tries back off through core's attempt state), 6-digit PIN or
+  passkey. PIN and passkey count as a platform check: they open the screen level only. PIN and passkey need the
+  network; password unlock works offline and read-only from `snapshot`.
+- **Server rejects the token (401):** full sign-in (password and 2FA). The sealed key stays, so no recovery phrase.
+- **3 wrong PINs:** the server deletes the PIN and revokes the session; the client wipes `pin` and `session` and
+  shows sign-in.
+- **Sign-out** revokes the session and wipes every key above except settings. A new browser needs the recovery
+  phrase once, or approval from a signed-in device (QR and code).
+- **Auto-lock** is a per-device preset; "never while open" means no idle timer. Lock and sign-out propagate across
+  tabs over a BroadcastChannel; an unlock does not unlock other tabs.
+- Core's contract is the source of truth: neither level is encryption of the data, and the vault-closed level opens
+  only through a strong install. The web host implements the screen level only.
+
+## Envelopes
+- **Item:** a random item key per item, wrapped by the vault key; the item JSON is AEAD-encrypted with the item key,
+  with vault id and item id bound as associated data, so a ciphertext cannot be moved to another item or vault. The
+  key survives edits; history revisions open with it. Older envelopes still open; the next save upgrades them.
+  Unknown fields are kept and written back.
+- **Vault metadata** (name, icon, colour) is encrypted too.
+- **Attachments:** 4 MiB chunks encrypted with a per-attachment key stored in the item.
+- Titles, tags, favourites, trash and archive state are inside the encrypted item.
+
+## Sharing
+Sharing a vault or one item wraps the vault key (or item key) to the recipient's public key with core's member-key
+seal. The recipient opens it once and re-wraps it under their own root. Roles are owner, manager, editor, viewer.
+Both sides see a safety number of the two public keys to compare out of band. Inviting is blind: the server does not
+reveal whether an address has an account. Revoking removes the member's access to new data (a key the member already
+held cannot be un-seen; rotate secrets you shared).
+
+## Send links
+A random 32-byte link key encrypts a snapshot of the item (no attachments). The link is
+`https://pass.beebeeb.io/s/<id>#<key>`: the key sits after `#` and never reaches the server. Links expire (1 hour to
+30 days), can limit opens, and can need a password (checked server-side with Argon2 and lockout). The viewer is the
+same bundle and needs no sign-in. Revoking deletes the ciphertext.
+
+## Export
+- **Encrypted file:** a ZIP with AES-256 entries (readable by 7-Zip), password chosen by the user, containing all
+  chosen vaults and attachments. Pass can re-import it.
+- **CSV:** unencrypted, one row per item, only after a password step-up. It is plaintext on disk; the user is warned.
+
+## Emergency access
+The grantee receives the account's Pass root wrapped to their public key. The server releases it only after the
+wait period passes without the grantor declining, or when the grantor approves.
+
+## What the server sees
+- **Sees:** account email, device and session metadata (client name, times, IP as in the activity log), vault and
+  item ids, ciphertext sizes and timing, sharing relations and roles, attachment sizes (counted in quota), Send
+  link expiry and open counts, and the first five hex characters of a password hash when you check a password for
+  breaches (k-anonymity against our own range endpoint, never a third party).
+- **Cannot read:** item contents, titles, tags, vault names, attachments, the master key, the recovery phrase,
+  passwords, the Send link key, or the local PIN salt and blob.
+- **Travel mode:** vaults not marked safe vanish from the list and item routes while it is on; this is access
+  control on top of encryption, not a replacement for it.

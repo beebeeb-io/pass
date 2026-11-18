@@ -1,7 +1,8 @@
 //! Fetch driver: the wasm [`HttpDriver`], async JSON-over-HTTP through a JS callback.
 //!
 //! The callback is `(method: string, path: string, body: string | undefined, token: string | undefined)
-//! => Promise<{status: number, body: string}>`. It adds the base URL and the session auth: `token` is the
+//! => Promise<{status: number, body: string, bytes?: Uint8Array | ArrayBuffer}>`; binary calls add `contentType`
+//! (5th) and extra request headers (6th, an object) go on gated calls. It adds the base URL and the session auth: `token` is the
 //! session token after `signIn` (undefined before it and for hosts that pass `undefined` auth themselves). The REST mapping, 409 handling and the sync client are the shared ones in
 //! `beebeeb-pass`; only the transport of bytes lives here.
 
@@ -39,7 +40,7 @@ impl FetchDriver {
         body: Option<&[u8]>,
     ) -> Result<(u16, Vec<u8>), TransportError> {
         let token = self.token.borrow().as_ref().map(|t| JsValue::from_str(t));
-        self.call_bytes(method, path, body, token).await
+        self.call_bytes(method, path, body, token, None).await
     }
 
     /// Public call: never sends the session token (Send viewer, device revoke by secret).
@@ -49,7 +50,7 @@ impl FetchDriver {
         path: &str,
         body: Option<String>,
     ) -> Result<(u16, String), TransportError> {
-        self.call_text(method, path, body, None).await
+        self.call_text(method, path, body, None, &[]).await
     }
 
     async fn call_text(
@@ -58,11 +59,20 @@ impl FetchDriver {
         path: &str,
         body: Option<String>,
         token: Option<JsValue>,
+        headers: &[(&str, &str)],
     ) -> Result<(u16, String), TransportError> {
         let net = |e: JsValue| TransportError::Network(format!("{e:?}"));
         let body_js = body.map(JsValue::from).unwrap_or(JsValue::UNDEFINED);
         let token_js = token.unwrap_or(JsValue::UNDEFINED);
         let args = js_sys::Array::of4(&method.into(), &path.into(), &body_js, &token_js);
+        if !headers.is_empty() {
+            let h = js_sys::Object::new();
+            for (k, v) in headers {
+                Reflect::set(&h, &(*k).into(), &(*v).into()).map_err(net)?;
+            }
+            args.push(&JsValue::UNDEFINED);
+            args.push(&h);
+        }
         let resp = self.call(args).await?;
         let status = status_of(&resp)?;
         let text = Reflect::get(&resp, &"body".into()).map_err(net)?.as_string().unwrap_or_default();
@@ -75,6 +85,7 @@ impl FetchDriver {
         path: &str,
         body: Option<&[u8]>,
         token: Option<JsValue>,
+        content_type: Option<&str>,
     ) -> Result<(u16, Vec<u8>), TransportError> {
         let net = |e: JsValue| TransportError::Network(format!("{e:?}"));
         let body_js = match body {
@@ -86,7 +97,7 @@ impl FetchDriver {
         args.push(&path.into());
         args.push(&body_js);
         args.push(&token.unwrap_or(JsValue::UNDEFINED));
-        args.push(&"application/octet-stream".into());
+        args.push(&content_type.unwrap_or("application/octet-stream").into());
         let resp = self.call(args).await?;
         let status = status_of(&resp)?;
         let raw = Reflect::get(&resp, &"bytes".into()).map_err(net)?;
@@ -122,7 +133,39 @@ impl HttpDriver for FetchDriver {
         body: Option<String>,
     ) -> Result<(u16, String), TransportError> {
         let token = self.token.borrow().as_ref().map(|t| JsValue::from_str(t));
-        self.call_text(method, path, body, token).await
+        self.call_text(method, path, body, token, &[]).await
+    }
+
+    async fn request_public(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
+        // The inherent method (no session token) wins over this trait method in path resolution.
+        FetchDriver::request_public(self, method, path, body).await
+    }
+
+    async fn request_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+        headers: &[(&str, &str)],
+    ) -> Result<(u16, String), TransportError> {
+        let token = self.token.borrow().as_ref().map(|t| JsValue::from_str(t));
+        self.call_text(method, path, body, token, headers).await
+    }
+
+    async fn request_bytes(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        content_type: Option<&str>,
+    ) -> Result<(u16, Vec<u8>), TransportError> {
+        let token = self.token.borrow().as_ref().map(|t| JsValue::from_str(t));
+        self.call_bytes(method, path, body.as_deref(), token, content_type).await
     }
 
     fn set_session_token(&self, token: Option<&str>) {

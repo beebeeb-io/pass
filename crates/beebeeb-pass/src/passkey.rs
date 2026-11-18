@@ -169,3 +169,9 @@ pub async fn passkey_unlock<D: HttpDriver>(
     auth.adopt_session(&token);
     auth.unlock(&master)
 }
+
+/// SHA-256 of `data` (clientDataHash for the extension passkey provider).
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data).into()
+}

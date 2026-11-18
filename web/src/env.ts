@@ -68,13 +68,28 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
   const timer = autoLock({ onLock })
   const tabs = tabSync({ onLock, onSignedOut, onUnlocked })
   const fetchOmit: Env['fetch'] = (u, i) => fetch(u, { ...i, credentials: 'omit' })
-  const driver: FetchDriver = async (method, path, body, token) => {
+  // (method, path, body, token, contentType?, headers?). A contentType means a binary call: the body is a
+  // Uint8Array and the answer comes back as `bytes`. `headers` are extra request headers (X-Confirm-Token).
+  const driver = async (
+    method: string,
+    path: string,
+    body?: string | Uint8Array,
+    token?: string,
+    contentType?: string,
+    headers?: Record<string, string>,
+  ): Promise<{ status: number; body: string; bytes?: Uint8Array }> => {
     const r = await fetchOmit(API_URL + path, {
       method,
-      headers: { 'content-type': 'application/json', 'x-beebeeb-client': 'pass-web', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-      body,
+      headers: {
+        'content-type': contentType ?? 'application/json',
+        'x-beebeeb-client': 'pass-web',
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(headers ?? {}),
+      },
+      body: body as BodyInit | undefined,
       cache: 'no-store',
     })
+    if (contentType) return { status: r.status, body: '', bytes: new Uint8Array(await r.arrayBuffer()) }
     return { status: r.status, body: await r.text() }
   }
   return {
@@ -82,21 +97,23 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
     local: idbKV(),
     // The pass origin never sends or receives the api cookie.
     fetch: fetchOmit,
-    makeSession: async (d: FetchDriver) => (await wasm()).PassSession.signedOut(d) as unknown as SessionLike,
+    // The core's own driver (`d`) is JSON-only: it drops binary bodies/answers and extra headers
+    // (X-Confirm-Token). The session always runs on this env's full driver.
+    makeSession: async (_d: FetchDriver) => (await wasm()).PassSession.signedOut(driver) as unknown as SessionLike,
     scheduleLock: (m) => timer.schedule(m), // 0 = never
     cancelLock: () => timer.cancel(),
     writeClipboard: (t) => navigator.clipboard.writeText(t),
     sealMasterKey: async (phrase, password) => (await wasm()).PassSession.sealMasterKey(phrase, password),
     totpState: async (s, t) => (await wasm()).totpState(s, t) as TotpState,
-    importPreview: async (f, d) => (await wasm()).importPreview(f, d) as ImportPreview,
+    importPreview: async (f, d, p?: string) => (await wasm()).importPreview(f, d, p) as ImportPreview,
     entropy: async (o) => (await wasm()).passwordEntropy(o.length, o.lower, o.upper, o.digits, o.symbols),
     generate: async (o) => (await wasm()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
     tools,
     webauthn,
     // Sign-up and recovery run in core; the FetchDriver is the same one the session uses.
     account: {
-      signUpStart: async (email, f) => (await (await wasm()).signUpStart(email, f)) as unknown as SignUpLike,
-      recoverStart: async (email, phrase, f) => (await wasm()).recoverStart(email, phrase, f),
+      signUpStart: async (email, _f) => (await (await wasm()).signUpStart(email, driver)) as unknown as SignUpLike,
+      recoverStart: async (email, phrase, _f) => (await wasm()).recoverStart(email, phrase, driver),
       recoverFinish: async (pw) => (await (await wasm()).recoverFinish(pw)) as unknown as SessionLike,
     },
     // Sign-out revokes this device with the secret kept in KV (base64), no session needed.

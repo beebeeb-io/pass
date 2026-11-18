@@ -31,6 +31,9 @@ export { credFields, loginCreds, decideSave } from './items.ts'
 export class Pass implements PassApi {
   private core: PassCore
   constructor(env: ConstructorParameters<typeof PassCore>[0]) { this.core = new PassCore(env) }
+  // Web only (optional on PassApi): instance fields, not prototype methods, because the extension proxy has no op for them.
+  vaultInvites = (vaultId: string) => share.vaultInvites(this.core, vaultId)
+  emergencyAccept = (id: string) => emergency.emergencyAccept(this.core, id)
 
   /** Call on user activity: pushes the auto-lock out. */
   touch() { this.core.touch() }

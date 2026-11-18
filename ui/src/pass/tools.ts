@@ -1,8 +1,14 @@
-// Free wasm tools. Stubs: a later task fills them in.
+// Free wasm tools: no session needed. They run through `env.tools`, which the host wires to the wasm exports.
 import type { PassCore } from './core.ts'
-import type { PassApi } from './types.ts'
+import type { PassApi, Tools } from './types.ts'
 
-export const generatePassphrase = async (_core: PassCore, ..._a: Parameters<PassApi['generatePassphrase']>): ReturnType<PassApi['generatePassphrase']> => { throw new Error('not implemented') }
-export const generatePin = async (_core: PassCore, ..._a: Parameters<PassApi['generatePin']>): ReturnType<PassApi['generatePin']> => { throw new Error('not implemented') }
-export const sshKeygen = async (_core: PassCore, ..._a: Parameters<PassApi['sshKeygen']>): ReturnType<PassApi['sshKeygen']> => { throw new Error('not implemented') }
-export const pinValid = async (_core: PassCore, ..._a: Parameters<PassApi['pinValid']>): ReturnType<PassApi['pinValid']> => { throw new Error('not implemented') }
+const tool = <K extends keyof Tools>(core: PassCore, k: K): Tools[K] => {
+  const f = core.env.tools?.[k]
+  if (!f) throw new Error('tool unavailable')
+  return f
+}
+
+export const generatePassphrase = (core: PassCore, ...a: Parameters<PassApi['generatePassphrase']>): ReturnType<PassApi['generatePassphrase']> => tool(core, 'generatePassphrase')(...a)
+export const generatePin = (core: PassCore, ...a: Parameters<PassApi['generatePin']>): ReturnType<PassApi['generatePin']> => tool(core, 'generatePin')(...a)
+export const sshKeygen = (core: PassCore, ...a: Parameters<PassApi['sshKeygen']>): ReturnType<PassApi['sshKeygen']> => tool(core, 'sshKeygen')(...a)
+export const pinValid = (core: PassCore, ...a: Parameters<PassApi['pinValid']>): ReturnType<PassApi['pinValid']> => tool(core, 'pinValid')(...a)

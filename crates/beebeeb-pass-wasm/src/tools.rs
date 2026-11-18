@@ -90,10 +90,11 @@ pub fn ssh_keygen(comment: &str) -> Result<JsValue, JsError> {
     to_js(&beebeeb_pass::ssh::ssh_keygen(comment).map_err(err)?)
 }
 
-/// Parse an export through the registry. `format` is a `Format::id()` (see `importFormats`).
-pub(crate) fn parse_import(format: &str, data: &[u8], now_ms: i64) -> Result<Import, JsError> {
+/// Parse an export through the registry. `format` is a `Format::id()` (see `importFormats`). `password`
+/// opens the encrypted containers (`needsPassword`); it is passed on as typed.
+pub(crate) fn parse_import(format: &str, data: &[u8], now_ms: i64, password: Option<&str>) -> Result<Import, JsError> {
     let f = Format::from_id(format).ok_or_else(|| err(format!("unknown import format: {format}")))?;
-    beebeeb_pass_import::import(f, data, now_ms, None).map_err(err)
+    beebeeb_pass_import::import(f, data, now_ms, password).map_err(err)
 }
 
 /// `[{id, label, extensions, needsPassword}]` for the import source picker.
@@ -130,8 +131,9 @@ pub(crate) fn preview_json(import: &Import) -> serde_json::Value {
 }
 
 /// What an import would add: `{total, counts: {login, note, card, identity}, skipped: [{label, reason}]}`.
-/// Nothing is stored; call `PassSession.importCommit` to write it.
+/// Nothing is stored; call `PassSession.importCommit` to write it. `password` (optional) is the file
+/// password of a format with `needsPassword`.
 #[wasm_bindgen(js_name = importPreview)]
-pub fn import_preview(format: &str, data: &[u8]) -> Result<JsValue, JsError> {
-    to_js(&preview_json(&parse_import(format, data, js_sys::Date::now() as i64)?))
+pub fn import_preview(format: &str, data: &[u8], password: Option<String>) -> Result<JsValue, JsError> {
+    to_js(&preview_json(&parse_import(format, data, js_sys::Date::now() as i64, password.as_deref())?))
 }

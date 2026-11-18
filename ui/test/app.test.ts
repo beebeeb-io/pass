@@ -55,3 +55,11 @@ test('totp needs an unlocked session', async () => {
   const p = new Pass({ local: kv(), fetch: (async () => new Response('{}')) as any, makeSession: async () => { throw new Error('x') }, scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {}, totpState: async () => ({}) as any })
   await expect(p.totp('JBSWY3DPEHPK3PXP')).rejects.toThrow('locked')
 })
+
+test('send viewer: a 410 that mentions used-up is "used up", a bare expiry is "expired"', async () => {
+  const { goneIsExpired } = await import('../src/app/send.ts')
+  expect(goneIsExpired('http 410: send expired or used up')).toBe(false)
+  expect(goneIsExpired('http 410: views exhausted')).toBe(false)
+  expect(goneIsExpired('http 410: gone')).toBe(false)
+  expect(goneIsExpired('http 410: link expired')).toBe(true)
+})

@@ -39,19 +39,25 @@ function build(ctx: Ctx, extra: (get: () => string) => HTMLElement): { root: HTM
     const my = ++seq
     err.setAttribute('hidden', '')
     try {
-      let v: string, bits: number
-      if (mode === 'random') { v = await pass.generate(o); bits = await pass.entropy(o) }
-      else {
-        v = mode === 'passphrase' ? await pass.generatePassphrase(words, sep, cap, num) : await pass.generatePin(pinLen)
-        bits = (await pass.strength(v)).bits
-      }
+      let v: string
+      if (mode === 'random') v = await pass.generate(o)
+      else v = mode === 'passphrase' ? await pass.generatePassphrase(words, sep, cap, num) : await pass.generatePin(pinLen)
       if (my !== seq) return
+      // Show the value first: the strength estimate can be slow (passphrases) or fail, and must never hold the value back.
       value = v
       out.textContent = v
+      let bits: number
+      try { bits = mode === 'random' ? await pass.entropy(o) : (await pass.strength(v)).bits } catch { bits = NaN }
+      if (my !== seq) return
+      if (!Number.isFinite(bits)) { meter.className = 'gen-meter s0'; meterText.textContent = ''; return }
       const s = strengthOf(bits)
       meter.className = `gen-meter s${s.level}`
       meterText.textContent = t('generator.bits', { word: s.word, bits: Math.round(bits) })
-    } catch (e) { if (my === seq) { err.textContent = ctx.fail(e); err.removeAttribute('hidden') } }
+    } catch (e) {
+      if (my !== seq) return
+      value = ''; out.textContent = ''
+      err.textContent = ctx.fail(e); err.removeAttribute('hidden')
+    }
   }
 
   const slider = (label: string, min: number, max: number, get: () => number, set: (n: number) => void, key: string) => {
@@ -91,7 +97,7 @@ function build(ctx: Ctx, extra: (get: () => string) => HTMLElement): { root: HTM
   const drawTabs = () => {
     tabs.replaceChildren(...MODES.map((m) => h('button', {
       class: 'chip gen-tab' + (m === mode ? ' on' : ''), type: 'button', role: 'tab', 'aria-selected': m === mode ? 'true' : 'false', 'data-mode': m,
-      onclick: () => { mode = m; drawTabs(); drawOpts(); void make() },
+      onclick: () => { mode = m; value = ''; out.textContent = ''; drawTabs(); drawOpts(); void make() },
     }, t(`generator.tab.${m}`))))
   }
   drawTabs(); drawOpts(); void make()

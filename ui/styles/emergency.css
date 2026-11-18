@@ -25,3 +25,4 @@
 .em-field { display: flex; gap: 8px; align-items: baseline; font-size: 13px; } .em-k { color: var(--ink-3); min-width: 110px; }
 .em-val { font-family: var(--mono); word-break: break-all; } .em-reveal { border: 0; background: none; color: var(--amber-deep); font-size: 12px; padding: 0; }
 .em-notes { margin: 4px 0 0; font-size: 13px; color: var(--ink-2); white-space: pre-wrap; }
+.em-invite:hover { background: none; } .em-invite > button { flex: none; }

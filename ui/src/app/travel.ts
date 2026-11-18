@@ -4,6 +4,11 @@ import type { Ctx, Panel } from './ctx.ts'
 import type { Vault } from '../pass.ts'
 import { t } from '../i18n.ts'
 
+/** The vault list from core carries no travel flag, so the flags this session set are kept here. While travel mode is on the
+ *  server lists only safe vaults, so every listed vault is safe then. */
+const safeSet = new WeakMap<Ctx, Map<string, boolean>>()
+const isSafe = (ctx: Ctx, v: Vault, on: boolean): boolean => v.travel_safe ?? safeSet.get(ctx)?.get(v.id) ?? on
+
 const sw = (on: boolean, label: string, disabled: boolean, fn: (on: boolean) => void) => {
   const el = h('input', { class: 'tv-switch', type: 'checkbox', role: 'switch', 'aria-label': label, disabled }) as HTMLInputElement
   el.checked = on
@@ -44,12 +49,14 @@ export function travelPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   const body = h('div', { class: 'travel-body' }, h('p', { class: 'sub' }, t('travel.loading')))
   const root = h('div', { class: 'panel travel' }, h('h1', {}, t('travel.title')), body)
 
-  const refresh = async () => { await ctx.reloadVaults(); ctx.go({ k: 'travel' }) }
+  // Core's session is one `&mut` object: a call made while another is in flight fails with "recursive use of an object". So run
+  // the steps in order: reload the vaults, reload the items (setVault draws the sidebar too), and only then reopen this panel.
+  const refresh = async () => { await ctx.reloadVaults(); await ctx.setVault(ctx.vault); ctx.go({ k: 'travel' }) }
   const failWith = (x: unknown) => { const e = h('div', { class: 'error', role: 'alert' }, ctx.fail(x)); body.prepend(e) }
 
   const draw = (on: boolean) => {
     const vaults: Vault[] = ctx.vaults
-    const safeCount = vaults.filter((v) => v.travel_safe).length
+    const safeCount = vaults.filter((v) => isSafe(ctx, v, on)).length
     const canOn = safeCount > 0
 
     const main = sw(on, t('travel.toggle.label'), !on && !canOn, async (next) => {
@@ -57,7 +64,6 @@ export function travelPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
         if (next) await ctx.pass.travelSet(true)
         else if (!(await confirmOff(ctx))) { return void (main.checked = true) }
         await refresh()
-        await ctx.render()
       } catch (x) { main.checked = on; failWith(x) }
     })
     const top = h('div', { class: 'tv-card' }, h('div', { class: 'tv-row' },
@@ -69,12 +75,16 @@ export function travelPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
 
     const rows = vaults.map((v) => {
       const name = v.name || t('travel.vault.default')
-      const last = on && !!v.travel_safe && safeCount === 1
-      const toggle = sw(!!v.travel_safe, t('travel.safe.toggle', { name }), last, async (safe) => {
+      const safeNow = isSafe(ctx, v, on)
+      const last = on && safeNow && safeCount === 1
+      const toggle = sw(safeNow, t('travel.safe.toggle', { name }), last, async (safe) => {
         toggle.disabled = true
-        try { await ctx.pass.vaultTravelSafe(v.id, safe); await refresh(); if (on) await ctx.render() } catch (x) { toggle.checked = !safe; toggle.disabled = false; failWith(x) }
+        try {
+          await ctx.pass.vaultTravelSafe(v.id, safe)
+          const m = safeSet.get(ctx) ?? new Map<string, boolean>(); m.set(v.id, safe); safeSet.set(ctx, m)
+          await refresh() } catch (x) { toggle.checked = !safe; toggle.disabled = false; failWith(x) }
       })
-      const sub = v.travel_safe ? t('travel.safe.yes') : t(on ? 'travel.safe.no' : 'travel.safe.pending')
+      const sub = safeNow ? t('travel.safe.yes') : t(on ? 'travel.safe.no' : 'travel.safe.pending')
       return h('div', { class: 'tv-row' }, h('span', { class: 'tv-ic' }, icon(v.icon && v.icon !== '' ? v.icon : 'vault', 16)),
         h('span', { class: 'tv-tx' }, name, h('small', {}, last ? t('travel.safe.last') : sub)), toggle)
     })

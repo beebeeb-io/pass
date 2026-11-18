@@ -105,11 +105,26 @@ export async function unlock(core: PassCore, password: string): Promise<'signed_
     await need(s.unlockPassword?.bind(s), 'unlockPassword')(sealed, password, ss, await deviceId(core))
   } catch (e) {
     if (endedError(e)) { await endSession(core); throw new SessionEnded() }
+    if (!/rate_limited|local_check_off/i.test(e instanceof Error ? e.message : String(e))) {
+      const out = await staleCheck(core, password)
+      if (out) return out
+    }
     throw e
   }
   await adopt(core, s)
   await persistSession(core)
   return 'signed_in'
+}
+
+/** The sealed key did not open with this password. Ask the server: if it accepts the password, the password was changed
+ *  elsewhere and `sealed` is stale. The full sign-in then drops `sealed` (stale flag set), and the stored session and PIN
+ *  (both made under the old key) go too, so the app shows the phrase set-up. A server refusal is a plain typo: undefined. */
+async function staleCheck(core: PassCore, password: string): Promise<'signed_in' | 'second_factor' | undefined> {
+  release(core)
+  let out: 'signed_in' | 'second_factor'
+  try { out = await auth.unlock(core, password) } catch { return undefined }
+  if (!(await core.sealedBytes())) await core.env.local.remove(['session', 'pin'])
+  return out
 }
 export const unlockPassword = unlock
 

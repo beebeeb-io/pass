@@ -6,6 +6,7 @@ interface WasmShare {
   members(vaultId: string): Promise<{ user_id: string; email?: string; role: Role }[]>
   invite(vaultId: string, email: string, role: string): Promise<void>
   invites(): Promise<{ id: string; vault_id: string; vault_name?: string | null; role: Role; inviter_email?: string; status: string }[]>
+  vaultInvites(vaultId: string): Promise<{ id: string; vault_id: string; role: Role; status: string }[]>
   acceptInvite(id: string): Promise<void>
   approveInvite(vaultId: string, inviteId: string): Promise<void>
   finishInvite(inviteId: string): Promise<void>
@@ -43,6 +44,11 @@ export async function invites(core: PassCore): Promise<Invite[]> {
     out.push({ id: i.id, vaultId: i.vault_id, vaultName: i.vault_name ?? undefined, email: i.inviter_email ?? '', role: i.role, state })
   }
   return out
+}
+
+/** The open invites of one vault, for its owner or manager. The server gives no address back: `email` is empty. */
+export async function vaultInvites(core: PassCore, vaultId: string): Promise<Invite[]> {
+  return (await w(core).vaultInvites(vaultId)).map((i) => ({ id: i.id, vaultId: i.vault_id, email: '', role: i.role, state: i.status }))
 }
 
 export async function acceptInvite(core: PassCore, id: string): Promise<void> { await w(core).acceptInvite(id) }

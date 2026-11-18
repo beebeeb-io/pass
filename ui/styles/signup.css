@@ -1,5 +1,5 @@
 /* Create an account (PM-A31..A44). Tokens come from base.css. */
-.auth.signup { text-align: left; align-items: stretch; margin-top: 8vh; }
+.auth.signup { text-align: left; align-items: stretch; margin: 8vh auto 0; padding: 0 16px 32px; box-sizing: border-box; max-width: 376px; }
 .signup .lockup { align-self: flex-start; }
 .signup h1 { margin: 6px 0 0; font-size: 28px; letter-spacing: -0.02em; }
 .signup .locktile, .signup .su-spin { align-self: center; }

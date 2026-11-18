@@ -46,9 +46,9 @@ export function importPanel(ctx: Ctx): HTMLElement {
     const search = h('input', { type: 'search', class: 'imp-search', value: query, placeholder: t('import.source.search'), 'aria-label': t('import.source.search') })
     search.addEventListener('input', () => { query = search.value; draw(); wrap.querySelector<HTMLInputElement>('.imp-search')?.focus() })
     return [head(t('import.title')), h('p', { class: 'sub' }, t('import.sub')), h('h2', {}, t('import.source.title')), search,
-      list.length ? h('div', { class: 'group imp-sources', role: 'list' }, ...list.map((f) =>
-        h('button', { class: 'imp-src', type: 'button', role: 'listitem', onclick: () => { format = f; err = ''; go('file') } },
-          h('span', { class: 'tx' }, sourceName(f.label), h('small', {}, f.label), h('small', { class: 'how' }, t('import.how.' + f.id))))))
+      list.length ? h('ul', { class: 'group imp-sources' }, ...list.map((f) =>
+        h('li', {}, h('button', { class: 'imp-src', type: 'button', 'aria-label': f.label, onclick: () => { format = f; err = ''; go('file') } },
+          h('span', { class: 'tx' }, sourceName(f.label), h('small', {}, f.label), h('small', { class: 'how' }, t('import.how.' + f.id)))))))
         : h('p', { class: 'sub' }, t('import.source.none'))]
   }
 

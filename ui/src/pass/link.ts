@@ -37,7 +37,14 @@ export async function linkPending(core: PassCore): ReturnType<PassApi['linkPendi
 }
 
 export async function linkApprove(core: PassCore, linkId: string, code: string): Promise<void> {
-  await need(core.s(), 'linkApproveTyped')(linkId, code)
+  // The first call sends the approver's message; the new device answers within a poll or two (`link_waiting`).
+  const approve = need(core.s(), 'linkApproveTyped')
+  for (let i = 0; ; i++) {
+    try { return await approve(linkId, code) } catch (e) {
+      if (!/link_waiting/.test((e as Error).message ?? String(e)) || i >= 40) throw e
+      await new Promise((r) => setTimeout(r, 1500))
+    }
+  }
 }
 
 export async function linkDeny(core: PassCore, linkId: string): Promise<void> {
