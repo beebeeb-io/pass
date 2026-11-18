@@ -61,3 +61,44 @@ fn own_export_password_errors() {
     let other = pack("p", br#"{"format":"other","version":1,"vaults":[]}"#);
     assert!(import(Format::Beebeeb, &other, NOW, Some("p")).is_err());
 }
+
+/// The file the export really writes (`beebeeb_pass::export`), opened by the importer with the same
+/// password: every item comes back. This is the e2e case "encrypted export re-imports with the same item
+/// count (66)", password and count included.
+#[test]
+fn real_export_re_imports_with_the_same_item_count() {
+    use beebeeb_pass::export::{ArchiveWriter, document};
+    use beebeeb_pass::model::Item;
+    use uuid::Uuid;
+
+    const PW: &str = "export file password 99!";
+    let root: serde_json::Value = serde_json::from_slice(&fx("beebeeb-pass.json")).unwrap();
+    let login: Item = serde_json::from_value(root["vaults"][0]["items"][0]["item"].clone()).unwrap();
+    let items = |n: usize, tag: &str| -> Vec<(Uuid, Item)> {
+        (0..n).map(|i| (Uuid::new_v4(), Item { title: format!("{tag} {i}"), ..login.clone() })).collect()
+    };
+    let (a, b) = (items(60, "Personal item"), items(6, "Work item"));
+    let json = document(&[
+        (Uuid::new_v4(), "Personal", "key", a.as_slice()),
+        (Uuid::new_v4(), "Work", "briefcase", b.as_slice()),
+    ])
+    .unwrap();
+    let mut w = ArchiveWriter::new(PW, &json).unwrap();
+    w.attachment(&a[0].0, 0, b"attachment bytes").unwrap();
+    let file = w.finish().unwrap();
+
+    assert_eq!(guess("beebeeb-pass-export.zip", &file[..file.len().min(4096)]), Some(Format::Beebeeb));
+    let r = import(Format::Beebeeb, &file, NOW, Some(PW)).unwrap();
+    assert_eq!(r.items.len(), 66);
+    assert_eq!(r.preview.total(), 66);
+    assert_eq!(r.items[0].title, "Personal item 0");
+    assert_eq!(r.items[0].fields[1].value, "pw-fixture");
+    assert_eq!(r.items[65].title, "Work item 5");
+
+    // Without the password (what the wasm binding passed before the fix), or with another one, it fails.
+    assert!(import(Format::Beebeeb, &file, NOW, None).is_err());
+    assert!(import(Format::Beebeeb, &file, NOW, Some("export file password 99")).is_err());
+    // A non-ASCII password round-trips too (bytes as typed on both sides).
+    let file = ArchiveWriter::new("wächtwoord 🐝", &json).unwrap().finish().unwrap();
+    assert_eq!(import(Format::Beebeeb, &file, NOW, Some("wächtwoord 🐝")).unwrap().items.len(), 66);
+}
