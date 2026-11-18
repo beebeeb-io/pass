@@ -11,6 +11,12 @@ type SendSession = Omit<SessionLike, 'sendCreate' | 'sendList'> & {
 const need = <T>(f: T | undefined): T => { if (!f) throw new Error('Send links are not available here.'); return f }
 /** Seconds or milliseconds since the epoch, either way to milliseconds. */
 const ms = (n: number) => (n < 1e12 ? n * 1000 : n)
+/** ISO-8601 string (server) or epoch number, to milliseconds. */
+const when = (v: unknown): number => {
+  if (typeof v === 'number') return ms(v)
+  const t = Date.parse(String(v ?? ''))
+  return Number.isNaN(t) ? 0 : t
+}
 
 export const sendCreate = async (core: PassCore, ...[vaultId, itemId, expiresSecs, maxViews, password]: Parameters<PassApi['sendCreate']>): Promise<SendLink> => {
   const s = core.s() as unknown as SendSession
@@ -23,10 +29,13 @@ export const sendList = async (core: PassCore): Promise<SendInfo[]> => {
   const rows = await need(s.sendList?.bind(s))()
   return rows.map((r) => {
     const id = String(r.id)
+    const status = String(r.status ?? 'active')
+    // Revoked, expired or used-up links are finished: clamp expiry so the screen files them under finished.
+    const exp = when(r.expiresAt ?? r.expires_at)
     return {
       id,
       itemTitle: String(r.itemTitle ?? r.item_title ?? ''),
-      expiresAt: ms(Number(r.expiresAt ?? r.expires_at ?? 0)),
+      expiresAt: status === 'active' ? exp : Math.min(exp, Date.now()),
       maxViews: Number(r.maxViews ?? r.max_views ?? 0) || 0,
       views: Number(r.views ?? 0),
       hasPassword: Boolean(r.hasPassword ?? r.has_password),

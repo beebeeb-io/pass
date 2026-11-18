@@ -35,10 +35,16 @@ pub struct SendCreated {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendInfo {
     pub id: String,
-    pub expires_at: i64,
+    /// ISO-8601 UTC, as the server sends it.
+    #[serde(default)]
+    pub created_at: String,
+    pub expires_at: String,
     pub max_views: Option<u32>,
     pub views: u32,
     pub has_password: bool,
+    /// `active|expired|used_up|revoked`.
+    #[serde(default)]
+    pub status: String,
 }
 
 #[derive(Serialize)]
@@ -60,6 +66,7 @@ struct Opened {
 #[serde(untagged)]
 enum ListBody {
     Plain(Vec<SendInfo>),
+    Links { links: Vec<SendInfo> },
     Wrapped { sends: Vec<SendInfo> },
 }
 
@@ -132,7 +139,7 @@ pub async fn send_create<D: HttpDriver, T: PassTransport, C: PassCache>(
 pub async fn send_list<D: HttpDriver>(auth: &AuthSession<D>) -> Result<Vec<SendInfo>, PassError> {
     let (status, text) = auth.driver().request("GET", "/v1/pass/send", None).await?;
     Ok(match parse::<ListBody>(status, &text)? {
-        ListBody::Plain(v) | ListBody::Wrapped { sends: v } => v,
+        ListBody::Plain(v) | ListBody::Links { links: v } | ListBody::Wrapped { sends: v } => v,
     })
 }
 
