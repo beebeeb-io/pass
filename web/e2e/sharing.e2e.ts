@@ -9,9 +9,10 @@ test('user A shares a vault with B, B sees the item; revoke removes it (69)', as
   await createItem(page, 'shell.new.login', title, [[/^password/i, 'pw-' + rnd()]])
   const b = await newUser(browser)
   const bAcct = await signUpWithVault(b.page, 'Mine')
-  // no UI entry shares a whole vault (sharePanel without itemId is unreachable); share via the item's Share action
+  // the item's Share action opens on 'This item'; the invite / accept / approve flow below is the whole-vault path
   await openItem(page, title)
   await page.getByRole('button', { name: t('item.act.share'), exact: true }).click()
+  await page.getByRole('button', { name: t('share.scope.vault'), exact: true }).click()
   await page.getByLabel(t('share.email')).fill(bAcct.email)
   await page.getByRole('button', { name: tx('share.send') }).click()
   await expect(page.getByText(t('share.sentVault', { email: bAcct.email }))).toBeVisible()
