@@ -110,7 +110,14 @@ test('emergency access: grant, request, approve sooner, grantee reads an item (7
   await unlockWithPassword(page, a.password)
   await openTool(page, 'shell.emergency')
   await page.getByRole('button', { name: bAcct.email }).first().click() // list rows open the grant
-  await page.getByRole('button', { name: t('emergency.confirm') }).first().click()
+  // The confirm step shows the grantee's safety number; Confirm stays disabled until it is shown and ticked as matching.
+  const confirmBtn = page.getByRole('button', { name: t('emergency.confirm'), exact: true })
+  await expect(confirmBtn).toBeDisabled()
+  const groups = page.locator('.shr-groups').first()
+  await expect(groups).toBeVisible()
+  expect(((await groups.textContent()) ?? '').replace(/\D/g, '').length).toBeGreaterThan(0)
+  await page.getByLabel(t('emergency.safety.matches')).check()
+  await confirmBtn.click()
   await b.page.reload()
   await unlockWithPassword(b.page, bAcct.password)
   await openTool(b.page, 'shell.emergency')
