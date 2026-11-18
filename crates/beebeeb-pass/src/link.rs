@@ -296,10 +296,11 @@ async fn poll_step<D: HttpDriver>(
     let NewState::Started(link) = state else {
         return (Ok(LinkStatus::Waiting), Some(state));
     };
+    // `role` names the caller, not the message: the relay answers with the other side's message.
     let pake: PakeAnswer = match call(
         driver,
         "GET",
-        &format!("/v1/devices/link/{id}/pake?role=approver"),
+        &format!("/v1/devices/link/{id}/pake?role=new_device"),
         None,
     )
     .await
@@ -483,7 +484,7 @@ pub async fn link_approve_typed_with_master<D: HttpDriver>(
     let pake: PakeAnswer = call(
         driver,
         "GET",
-        &format!("/v1/devices/link/{id}/pake?role=new_device"),
+        &format!("/v1/devices/link/{id}/pake?role=approver"),
         None,
     )
     .await?;

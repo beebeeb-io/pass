@@ -157,10 +157,13 @@ impl HttpDriver for Fake {
                 ok(json!({"ok": true}))
             }
             ("GET", Some("pake")) => {
-                let m = if query.contains("approver") {
+                // Like the server: `role` is the caller's own role, the answer is the other side's message.
+                let m = if query.contains("role=new_device") {
                     &row.approver_pake
-                } else {
+                } else if query.contains("role=approver") {
                     &row.new_pake
+                } else {
+                    return Ok((400, "{}".into()));
                 };
                 match m {
                     Some(m) => ok(json!({"status": "ready", "message": m})),
