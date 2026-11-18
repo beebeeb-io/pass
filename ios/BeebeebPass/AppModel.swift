@@ -22,7 +22,7 @@ final class AppModel: ObservableObject {
     @Published var selected: VaultInfo?
     @Published var unlockWait: Date?
 
-    private let session: PassSession
+    let session: PassSession
     private let fetch: URLSessionFetch
     private var password = ""
     private let store = SealedStore()

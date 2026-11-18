@@ -6,6 +6,7 @@ struct VaultListView: View {
     @Environment(\.theme) private var t
     @State private var query = ""
     @State private var openItem: VaultItem?
+    @State private var adding = false
 
     private var filtered: [VaultItem] {
         query.isEmpty ? app.items : app.items.filter {
@@ -21,7 +22,14 @@ struct VaultListView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.md) {
-                    Text("Vault").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, 6)
+                    HStack {
+                        Text("Vault").font(.system(size: 34, weight: .bold)).tracking(-0.8)
+                        Spacer()
+                        Button { adding = true } label: {
+                            Image(systemName: "plus").font(.system(size: 18, weight: .semibold)).frame(width: 40, height: 40)
+                                .background(t.accent, in: Circle()).foregroundStyle(t.accentTextOn)
+                        }.accessibilityIdentifier("add-item").accessibilityLabel("New item")
+                    }.padding(.top, 6)
                     Text("\(app.selected?.name ?? "Personal") · \(app.items.count) items")
                         .font(.system(size: 17)).foregroundStyle(t.textSecondary).accessibilityIdentifier("vault-subtitle")
                     HStack(spacing: 8) {
@@ -51,6 +59,7 @@ struct VaultListView: View {
             .refreshable { await app.loadItems() }
             .background(t.surface)
             .navigationDestination(item: $openItem) { ItemView(row: $0) }
+            .sheet(isPresented: $adding) { NewItemFlow() }
             .safeAreaInset(edge: .bottom) { TabBar() }
         }
     }
@@ -108,11 +117,19 @@ struct ItemView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     let row: VaultItem
+    @Environment(\.dismiss) private var dismiss
     @State private var reveal = false
+    @State private var revealed: Set<String> = []
+    @State private var editing: Draft?
+    @State private var confirmDelete = false
     @State private var now = Date()
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
-    var item: PassItem { row.item }
+    /// The current copy (a save reloads the list), falling back to the row we were opened with.
+    var item: PassItem { app.items.first { $0.id == row.id }?.item ?? row.item }
+    private var shownFields: [ItemField] {
+        item.fields.filter { !["username", "password"].contains($0.name) && !$0.value.isEmpty }
+    }
 
     var body: some View {
         ScrollView {
@@ -141,6 +158,16 @@ struct ItemView: View {
                                 .stroke(t.text, lineWidth: 2).rotationEffect(.degrees(-90)))
                     }
                 }
+                ForEach(shownFields) { f in
+                    let hide = (f.kind == "hidden" || f.kind == "pin") && !revealed.contains(f.id)
+                    fieldRow(f.name, hide ? String(repeating: "•", count: min(max(f.value.count, 8), 16)) : f.value,
+                             mono: f.kind == "hidden" || f.kind == "pin", id: "field-\(f.name)", copy: f.value) {
+                        if f.kind == "hidden" || f.kind == "pin" {
+                            Button { if revealed.contains(f.id) { revealed.remove(f.id) } else { revealed.insert(f.id) } }
+                            label: { Image(systemName: hide ? "eye" : "eye.slash") }
+                        }
+                    }
+                }
                 if let w = item.urls.first { fieldRow("Website", w, mono: true, id: "field-url", copy: w) }
                 if !item.notes.isEmpty { fieldRow("Notes", item.notes, id: "field-notes", copy: item.notes) }
                 VStack(alignment: .leading, spacing: 2) {
@@ -153,6 +180,19 @@ struct ItemView: View {
         }
         .background(t.surface).navigationBarTitleDisplayMode(.inline)
         .onReceive(tick) { now = $0 }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button("Edit", systemImage: "pencil") { Task { editing = await app.draft(for: row) } }.accessibilityIdentifier("edit")
+                    Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }.accessibilityIdentifier("delete")
+                } label: { Image(systemName: "ellipsis.circle") }.accessibilityIdentifier("item-menu")
+            }
+        }
+        .sheet(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) } }
+        .confirmationDialog("Delete \"\(item.title)\"?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { Task { if await app.delete(row) { dismiss() } } }.accessibilityIdentifier("confirm-delete")
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("This removes it from every device.") }
     }
 
     private func spaced(_ c: String) -> String {
@@ -183,5 +223,13 @@ struct ItemView: View {
             .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
         }
+    }
+}
+
+struct DraftBox: Identifiable { let draft: Draft; var id: String { draft.itemId } }
+extension Binding where Value == Draft? {
+    /// A sheet(item:) binding for an optional draft.
+    var asIdentified: Binding<DraftBox?> {
+        Binding<DraftBox?>(get: { wrappedValue.map { DraftBox(draft: $0) } }, set: { if $0 == nil { wrappedValue = nil } })
     }
 }
