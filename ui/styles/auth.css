@@ -1,4 +1,47 @@
-.auth { max-width: 380px; margin: 12vh auto 0; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding: 0 16px; }
+.auth-shell { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 320px) minmax(0, 1fr); }
+.auth-aside { background: var(--card); border-right: 1px solid var(--line); padding: 28px 27px; display: flex; flex-direction: column; justify-content: space-between; gap: 24px; }
+.auth-aside .tagline { color: var(--ink-3); margin: 10px 0 0; }
+.auth-notes { display: flex; flex-direction: column; gap: 14px; color: var(--ink-2); font-size: 13px; }
+.auth-notes > div { display: flex; gap: 10px; align-items: flex-start; }
+.auth-notes .ic { color: var(--ink-3); margin-top: 1px; }
+.auth-main { display: flex; align-items: center; justify-content: center; padding: 32px 16px; }
+.auth { width: 100%; max-width: 344px; margin: 0; display: flex; flex-direction: column; align-items: stretch; text-align: left; gap: 12px; padding: 0; }
+.auth h1 { margin: 2px 0 0; }
 .auth .lockup { align-self: flex-start; }
+.auth .locktile { margin: 12px 0 0; align-self: center; }
 .auth-form { width: 100%; display: flex; flex-direction: column; gap: 12px; text-align: left; }
-.auth .locktile { margin-top: 12px; }
+.auth-back { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; padding: 0; color: var(--ink-3); font-size: 13px; }
+.auth-back:hover { color: var(--ink); }
+.auth button.wide { width: 100%; }
+.auth button:disabled { opacity: .55; cursor: default; }
+.auth-or { display: flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: 12px; }
+.auth-or::before, .auth-or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.auth-pw { position: relative; display: flex; align-items: center; }
+.auth-pw input { flex: 1; min-width: 0; padding-right: 42px; }
+.auth-pw .ib { position: absolute; right: 6px; border: 0; background: none; padding: 6px; color: var(--ink-3); display: grid; place-items: center; }
+.auth-row2 { display: flex; justify-content: space-between; align-items: center; }
+.auth a, .auth button.text { color: var(--ink-2); text-decoration: underline; }
+.auth button.text { border: 0; background: none; padding: 0; font-size: inherit; }
+.auth-foot { text-align: center; color: var(--ink-3); font-size: 13px; }
+.auth input[aria-invalid=true] { border-color: var(--red); background: var(--red-bg); }
+.auth .error[hidden], .auth .auth-banner[hidden] { display: none; }
+.auth .error b { display: block; }
+.auth-banner { background: var(--paper-3); color: var(--ink-2); border-radius: 12px; padding: 10px 12px; font-size: 13px; display: flex; gap: 10px; align-items: flex-start; }
+.auth-banner b { display: block; color: var(--ink); }
+.auth-banner.ok { background: var(--amber-bg); }
+.auth-banner.warn { background: var(--amber-bg); color: var(--ink); }
+.auth-code { font-family: var(--mono); font-size: 24px; letter-spacing: .5em; text-align: center; }
+.auth-code.backup { font-size: 18px; letter-spacing: .2em; }
+.auth-hint { color: var(--ink-3); font-size: 12px; text-align: center; margin: 0; }
+.auth-words { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.auth-word { flex-direction: row; align-items: center; gap: 6px; padding: 0 10px; background: var(--paper-3); border-radius: 12px; }
+.auth-word span { font-size: 11px; color: var(--ink-3); min-width: 14px; }
+.auth-word input { flex: 1; min-width: 0; padding: 10px 0; background: none; border: 0; font-family: var(--mono); font-size: 13px; }
+.auth-word:focus-within { outline: 2px solid var(--focus); }
+.auth-word.bad { outline: 1px solid var(--red); }
+.auth-list { background: var(--card); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; }
+.auth-list a { display: flex; flex-direction: column; padding: 10px 14px; text-decoration: none; color: var(--ink); }
+.auth-list a + a { border-top: 1px solid var(--line); }
+.auth-list a small { color: var(--ink-3); font-size: 12px; }
+.auth-list a.danger-row b { color: var(--red); }
+@media (max-width: 760px) { .auth-shell { grid-template-columns: 1fr; } .auth-aside { display: none; } }

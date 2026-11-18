@@ -1,7 +1,20 @@
-// Sign-in, second factor, unlock, sign-out. Task 11 fills the rest (stale key, forget device).
+// Sign-in, second factor, unlock, sign-out, stale key, forget device.
+// Rules that must not break: a server-proven sign-in whose password cannot open the sealed key discards `sealed` and asks
+// for the phrase; a typo on unlock is rejected by the server first and never discards; `pendingPassword` dies with the
+// session, a sign-out and an ended 2FA flow; sign-out leaves no key in KV and revokes once, even when the call rejects.
 import type { PassCore } from './core.ts'
 import { NotSignedIn } from './types.ts'
-import type { PassState } from './types.ts'
+import type { Env, PassState } from './types.ts'
+
+/** Hooks a host may add to Env (web: wasm free `revokeWithSecret`, the BroadcastChannel). Both optional, both best effort. */
+type EnvX = Env & {
+  revokeWithSecret?(deviceId: string, secretB64: string): Promise<void>
+  broadcast?(msg: { t: 'signed-out' }): void
+}
+const KEY_LIST = ['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke']
+const SETTING_LIST = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer']
+const stale = new WeakMap<PassCore, boolean>()
+const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b))
 
 export async function state(core: PassCore): Promise<PassState> {
   await core.loadAutoLock()
@@ -13,6 +26,7 @@ export const email = (core: PassCore): Promise<string> => core.email()
 
 export async function signIn(core: PassCore, email: string, password: string): Promise<'signed_in' | 'second_factor'> {
   core.dropSession()
+  stale.delete(core)
   const session = await core.env.makeSession(core.driver)
   let out: string
   try {
@@ -31,13 +45,33 @@ export async function signIn(core: PassCore, email: string, password: string): P
   return 'signed_in'
 }
 
-/** Signing in proves the password, never the key: the vaults open only from the sealed key (or the phrase). */
+/** Signing in proves the password, never the key: the vaults open only from the sealed key (or the phrase).
+ *  The server has accepted the password here. A sealed key it cannot open is therefore stale (the password changed
+ *  elsewhere): discard it and stay signed in so the phrase screen can follow. A typo never gets this far. */
 async function openSealed(core: PassCore, password: string) {
   const sealed = await core.sealedBytes()
   if (sealed && core.session) {
-    try { core.session.unlockSealed(sealed, password) } catch (e) { core.dropSession(); throw e }
+    try { core.session.unlockSealed(sealed, password) } catch {
+      await core.env.local.remove(['sealed'])
+      stale.set(core, true)
+      return
+    }
     core.touch()
+    await registerDevice(core)
   }
+}
+
+/** First unlock on this device registers it (revoke secret) and every unlock refreshes the sealed session. Best effort. */
+async function registerDevice(core: PassCore) {
+  const s = core.session
+  if (!s) return
+  try {
+    const kv = await core.env.local.get(['device_id', 'revoke'])
+    const id: string = kv.device_id ?? globalThis.crypto.randomUUID()
+    if (!kv.device_id) await core.env.local.set({ device_id: id })
+    if (!kv.revoke && s.registerDevice) await core.env.local.set({ revoke: b64(await s.registerDevice(id)) })
+    if (s.sealSession) await core.env.local.set({ session: b64(s.sealSession(id)) })
+  } catch { /* offline or not supported: the next unlock tries again */ }
 }
 
 export async function needsPhrase(core: PassCore): Promise<boolean> {
@@ -46,7 +80,13 @@ export async function needsPhrase(core: PassCore): Promise<boolean> {
 
 export async function verifySecondFactor(core: PassCore, code: string): Promise<void> {
   if (!core.session) throw new NotSignedIn()
-  await core.session.verifySecondFactor(code)
+  try {
+    await core.session.verifySecondFactor(code)
+  } catch (e) {
+    // A wrong code may be retried; any other failure ends the flow and the password goes with it.
+    if (!/code|invalid|wrong|otp/i.test((e as Error).message)) core.pendingPassword = undefined
+    throw e
+  }
   const pw = core.pendingPassword
   core.pendingPassword = undefined
   if (pw) await openSealed(core, pw)
@@ -64,8 +104,10 @@ export async function unlockWithPhrase(core: PassCore, phrase: string, password:
     throw new Error('That recovery phrase does not open this account.')
   }
   const em = (await core.email()).toLowerCase()
-  await core.env.local.set({ sealed: { email: em, b64: btoa(String.fromCharCode(...sealed)) } })
+  await core.env.local.set({ sealed: { email: em, b64: b64(sealed) } })
+  stale.delete(core)
   core.touch()
+  await registerDevice(core)
 }
 
 /** Unlocking re-runs the password sign-in; the sealed key then opens. Without one, the phrase is needed first. */
@@ -80,11 +122,29 @@ export async function lock(core: PassCore): Promise<void> {
   core.dropSession()
 }
 
+/** Remote revoke (the token while signed in, else the stored secret), then every key leaves KV except the settings. */
 export async function signOut(core: PassCore): Promise<void> {
+  const env = core.env as EnvX
+  const s = core.session
+  try {
+    if (s && s.isSignedIn()) await s.signOutRemote()
+    else {
+      const kv = await env.local.get(['device_id', 'revoke'])
+      if (kv.device_id && kv.revoke && env.revokeWithSecret) await env.revokeWithSecret(kv.device_id, kv.revoke)
+    }
+  } catch { /* best effort: the wipe below is what protects this device */ }
   core.dropSession()
-  const recent = ((await core.env.local.keys?.()) ?? []).filter((k) => k.startsWith('recent:'))
-  await core.env.local.remove(['email', 'sealed', ...recent])
+  stale.delete(core)
+  const recent = ((await env.local.keys?.()) ?? []).filter((k) => k.startsWith('recent:'))
+  await env.local.remove([...KEY_LIST, ...recent])
+  try { env.broadcast?.({ t: 'signed-out' }) } catch { /* no other tab to tell */ }
 }
 
-export async function forgetDevice(_core: PassCore): Promise<void> { throw new Error('not implemented') }
-export async function staleKey(_core: PassCore): Promise<boolean> { throw new Error('not implemented') }
+/** Sign out remotely, then drop email, sealed key and the device settings too. */
+export async function forgetDevice(core: PassCore): Promise<void> {
+  await signOut(core)
+  await core.env.local.remove(SETTING_LIST)
+  core.autoLockLoaded = false
+}
+
+export async function staleKey(core: PassCore): Promise<boolean> { return stale.get(core) === true }
