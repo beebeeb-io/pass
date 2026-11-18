@@ -77,7 +77,7 @@ fn registry_ids_unique_and_round_trip() {
 fn registry_import_matches_direct() {
     let a = import(Format::ChromeCsv, &fx("chrome.csv"), NOW, None).unwrap();
     assert_eq!(a.preview, import_chrome_csv(&fx("chrome.csv"), NOW).unwrap().preview);
-    assert!(matches!(import(Format::Kdbx, b"x", NOW, Some("pw")), Err(ImportError::Format(_, m)) if m == "not yet"));
+    assert!(matches!(import(Format::Kdbx, b"x", NOW, Some("pw")), Err(ImportError::Format("kdbx", _))));
 }
 
 #[test]
