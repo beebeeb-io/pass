@@ -113,15 +113,31 @@ impl Session {
 
     /// Drop every key and every plaintext item; the sign-in stays.
     pub fn lock(&mut self) {
-        self.auth.lock();
+        beebeeb_pass::lock::lock(&mut self.auth);
         self.sync.lock();
         self.sync = new_client(&self.net);
         self.rows.clear();
     }
 
+    /// Unlock with the PIN: the server counts the tries. `Ok(Err(..))` is a wrong or exhausted PIN.
+    pub fn pin_unlock(
+        &self,
+        record: &beebeeb_pass::pin::PinRecord,
+        pin: &str,
+        device_id: &str,
+    ) -> Result<Result<MasterKey, beebeeb_pass::pin::PinFailure>, PassError> {
+        block_on(beebeeb_pass::pin::pin_unlock(self.auth.driver(), record, pin, device_id))
+    }
+
+    /// Set a PIN: the server keeps a share, the record stays on this PC.
+    pub fn pin_set(&self, master: &MasterKey, pin: &str, device_id: &str) -> Result<beebeeb_pass::pin::PinRecord, PassError> {
+        block_on(beebeeb_pass::pin::pin_set(self.auth.driver(), master, pin, device_id))
+    }
+
     pub fn sign_out(&mut self) {
         self.lock();
-        self.auth.sign_out();
+        // Revokes the session on the server (best effort), then forgets it here.
+        block_on(self.auth.sign_out_remote());
     }
 
     /// Pull the server's vaults (creating "Personal" on a new account) and show the first one you own.

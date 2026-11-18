@@ -147,7 +147,7 @@ impl Keybag {
         Ok((master, token))
     }
 
-    fn open_token(&self, master: &MasterKey) -> Result<String, KeyError> {
+    pub fn open_token(&self, master: &MasterKey) -> Result<String, KeyError> {
         let bytes = unb64(&self.token_blob).map_err(|_| KeyError::Failed)?;
         decrypt_vault_meta(&token_key(master), &TOKEN_CONTEXT, &bytes).map(|m| m.name).map_err(|_| KeyError::Failed)
     }

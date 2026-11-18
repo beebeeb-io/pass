@@ -34,6 +34,7 @@ use crate::store::OpenVault;
 
 mod auth;
 mod lock;
+pub use lock::{LockUi, Step, auto_lock_words};
 mod list;
 mod item;
 mod editor;
@@ -65,7 +66,7 @@ pub static FONTS: &[&[u8]] = &[
 /// How long a copied secret stays on the clipboard.
 pub const CLIPBOARD_SECS: u64 = 30;
 /// The auto-lock choices the sidebar cycles through (`None`: never).
-pub const AUTO_LOCK: [Option<f64>; 4] = [Some(60.0), Some(300.0), Some(900.0), None];
+pub const AUTO_LOCK: [Option<f64>; 6] = [Some(60.0), Some(300.0), Some(900.0), Some(1800.0), Some(3600.0), None];
 const QUICK_SIZE: (f32, f32) = (520.0, 440.0);
 const MAIN_SIZE: (f32, f32) = (960.0, 640.0);
 
@@ -175,6 +176,8 @@ pub struct State {
     /// A secret copy may still be on the clipboard: clear it at the next frame.
     pub clear_clip: bool,
     print: u64,
+    /// The lock screen's own state: notice, Hello tries, PIN.
+    pub lock_ui: LockUi,
     /// Debug demo `hello`: the Hello keybag is made and opened against a sample vault, with no server.
     #[cfg(debug_assertions)]
     pub demo_hello: bool,
@@ -214,6 +217,7 @@ impl State {
         if let Some(k) = &keybag {
             email.text = k.email.clone();
         }
+        let lock_ui = LockUi::load(&dir);
         State {
             screen: if keybag.is_some() { Screen::Locked } else { Screen::Welcome },
             email,
@@ -254,6 +258,7 @@ impl State {
             unix: unix_now(),
             clear_clip: false,
             print: 0,
+            lock_ui,
             #[cfg(debug_assertions)]
             demo_hello: false,
         }
@@ -308,7 +313,7 @@ impl State {
                 }
                 Done::Code(Err(f)) => self.problem = Some(f.words()),
                 Done::Opened(Ok(o)) => self.opened(o),
-                Done::Opened(Err(f)) => self.problem = Some(f.words()),
+                Done::Opened(Err(f)) => self.unlock_failed(&f),
                 Done::Changed { result, note, select, saved } => self.changed(result, note, select, saved),
             }
         }
@@ -320,6 +325,7 @@ impl State {
             self.keybag = o.keybag;
         }
         self.signin_password = None;
+        self.lock_ui.opened();
         self.phrase.clear();
         self.code.clear();
         self.open = Some(o.vault);
@@ -693,7 +699,7 @@ mod tests {
         assert!(!s.tick(69.0, 2) && s.open.is_some());
         assert!(s.tick(71.0, 3));
         assert!(s.open.is_none() && s.screen == Screen::Locked);
-        s.auto_lock = 3; // never
+        s.auto_lock = AUTO_LOCK.len() - 1; // never
         assert_eq!(s.auto_lock_secs(), None);
         let _ = std::fs::remove_dir_all(dir);
     }

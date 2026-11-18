@@ -2,8 +2,143 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::hello::HelloError;
+use std::path::Path;
+
+/// Wrong or cancelled Hello checks before it pauses and the lock screen asks for the password (or PIN).
+pub const HELLO_TRIES: u8 = 5;
+
+/// The Windows Hello step shown from the lock screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// "Turn on Windows Hello": asks for the password once.
+    Offer,
+    /// Hello isn't set up on this PC, or Pass isn't allowed to use it.
+    Unavailable,
+}
+
+/// What only the lock screen knows.
+pub struct LockUi {
+    /// Failed Hello checks since the last good unlock.
+    pub hello_fails: u8,
+    /// The server ended the session: only the password (a full sign-in) opens the vault now.
+    pub ended: bool,
+    pub step: Option<Step>,
+    pub has_pin: bool,
+    /// The PIN field is showing instead of the password.
+    pub pin_mode: bool,
+    pub pin: TextEdit,
+}
+
+impl Default for LockUi {
+    fn default() -> Self {
+        Self { hello_fails: 0, ended: false, step: None, has_pin: false, pin_mode: false, pin: TextEdit::default().secure() }
+    }
+}
+
+impl LockUi {
+    pub fn load(dir: &Path) -> Self {
+        Self { has_pin: flow::PinFile::load(dir).is_some(), ..Self::default() }
+    }
+
+    pub fn hello_paused(&self) -> bool {
+        self.hello_fails >= HELLO_TRIES
+    }
+
+    /// Fold a failed unlock into the screen's state. Cancelling the prompt is a choice, not a failed try.
+    pub fn failed(&mut self, f: &Fail) {
+        match f {
+            Fail::Hello(HelloError::Cancelled) => {}
+            Fail::Hello(HelloError::Unavailable) => self.step = Some(Step::Unavailable),
+            Fail::Hello(HelloError::Failed) => self.hello_fails = self.hello_fails.saturating_add(1),
+            Fail::Expired => self.ended = true,
+            Fail::PinGone => {
+                self.has_pin = false;
+                self.pin_mode = false;
+                self.ended = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// A vault opened: every counter starts again.
+    pub fn opened(&mut self) {
+        let has_pin = self.has_pin;
+        *self = Self { has_pin, ..Self::default() };
+    }
+}
+
+/// The picker's words for each `AUTO_LOCK` preset.
+pub fn auto_lock_words(i: usize) -> String {
+    match AUTO_LOCK[i % AUTO_LOCK.len()] {
+        None => "Never".to_string(),
+        Some(s) if s < 3600.0 => {
+            let m = (s / 60.0).round() as u32;
+            format!("After {m} minute{}", if m == 1 { "" } else { "s" })
+        }
+        Some(s) => {
+            let h = (s / 3600.0).round() as u32;
+            format!("After {h} hour{}", if h == 1 { "" } else { "s" })
+        }
+    }
+}
 
 impl State {
+    /// An unlock (or the Hello step) failed: say why, and count it.
+    pub fn unlock_failed(&mut self, f: &Fail) {
+        self.problem = Some(f.words());
+        if self.screen == Screen::Locked {
+            self.lock_ui.failed(f);
+        }
+    }
+
+    /// Unlock with the PIN typed in the PIN field; wiped at once.
+    pub fn submit_pin(&mut self) {
+        let Some(bag) = self.keybag.clone() else { return };
+        if self.busy || !pin_ok(&self.lock_ui.pin.text) {
+            return;
+        }
+        let pin = Zeroizing::new(self.lock_ui.pin.text.clone());
+        self.lock_ui.pin.clear();
+        self.problem = None;
+        let (session, dir) = (self.session.clone(), self.dir.clone());
+        self.spawn(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Pin(pin))));
+    }
+
+    pub fn toggle_pin_mode(&mut self) {
+        self.lock_ui.pin_mode = !self.lock_ui.pin_mode && self.lock_ui.has_pin;
+        self.lock_ui.pin.clear();
+        self.password.clear();
+        self.problem = None;
+    }
+
+    /// The Hello step: show it, or leave it for the password screen.
+    pub fn show_hello_step(&mut self, on: bool) {
+        self.lock_ui.step = on.then_some(if self.hello_ok { Step::Offer } else { Step::Unavailable });
+        self.password.clear();
+        self.problem = None;
+    }
+
+    /// Turn Hello on: the password opens the vault and binds the key to this PC.
+    pub fn turn_on_hello(&mut self) {
+        let Some(bag) = self.keybag.clone() else { return };
+        if self.busy {
+            return;
+        }
+        let pw = Zeroizing::new(self.password.text.clone());
+        self.password.clear();
+        self.problem = None;
+        let (session, dir) = (self.session.clone(), self.dir.clone());
+        self.spawn(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::PasswordTurnOnHello(pw))));
+    }
+
+    pub fn set_auto_lock(&mut self, i: usize) {
+        if i < AUTO_LOCK.len() {
+            self.auto_lock = i;
+            self.touch();
+        }
+    }
+
     /// Unlock: the typed password opens the keybag and is wiped at once.
     pub fn submit_unlock(&mut self) {
         let Some(bag) = self.keybag.clone() else { return };
@@ -61,6 +196,9 @@ impl State {
         self.problem = None;
         self.note = None;
         self.clear_clip = true;
+        self.lock_ui.pin.clear();
+        self.lock_ui.pin_mode = false;
+        self.lock_ui.has_pin = flow::PinFile::load(&self.dir).is_some();
         self.screen = Screen::Locked;
     }
 
@@ -130,4 +268,61 @@ impl State {
         Some((t.code_at(self.unix), t.remaining(self.unix)))
     }
 
+}
+
+/// Six ASCII digits, the same rule the crate enforces.
+pub fn pin_ok(pin: &str) -> bool {
+    beebeeb_pass::pin::pin_valid(pin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn five_failed_hello_checks_pause_it_but_cancel_does_not_count() {
+        let mut u = LockUi::default();
+        for _ in 0..10 {
+            u.failed(&Fail::Hello(HelloError::Cancelled));
+        }
+        assert!(!u.hello_paused());
+        for _ in 0..HELLO_TRIES - 1 {
+            u.failed(&Fail::Hello(HelloError::Failed));
+        }
+        assert!(!u.hello_paused());
+        u.failed(&Fail::Hello(HelloError::Failed));
+        assert!(u.hello_paused());
+        u.opened();
+        assert!(!u.hello_paused());
+    }
+
+    #[test]
+    fn expired_session_and_spent_pin_show_the_sign_in_notice() {
+        let mut u = LockUi { has_pin: true, pin_mode: true, ..LockUi::default() };
+        u.failed(&Fail::PinGone);
+        assert!(u.ended && !u.has_pin && !u.pin_mode);
+        let mut u = LockUi::default();
+        u.failed(&Fail::Expired);
+        assert!(u.ended);
+        u.opened();
+        assert!(!u.ended);
+    }
+
+    #[test]
+    fn unavailable_hello_opens_its_own_step() {
+        let mut u = LockUi::default();
+        u.failed(&Fail::Hello(HelloError::Unavailable));
+        assert_eq!(u.step, Some(Step::Unavailable));
+    }
+
+    #[test]
+    fn every_preset_has_words() {
+        let all: Vec<String> = (0..AUTO_LOCK.len()).map(auto_lock_words).collect();
+        assert_eq!(all, ["After 1 minute", "After 5 minutes", "After 15 minutes", "After 30 minutes", "After 1 hour", "Never"]);
+    }
+
+    #[test]
+    fn pins_are_six_digits() {
+        assert!(pin_ok("012345") && !pin_ok("12345") && !pin_ok("12345a") && !pin_ok("1234567"));
+    }
 }

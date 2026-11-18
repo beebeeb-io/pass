@@ -62,6 +62,10 @@ pub enum Fail {
     NotSaved,
     Hello(HelloError),
     Expired,
+    /// Wrong PIN; this many of 3 tries are left.
+    WrongPin(u8),
+    /// Third wrong PIN: the server deleted it and ended the session.
+    PinGone,
     Disk,
     Failed,
 }
@@ -78,6 +82,10 @@ impl Fail {
             Fail::NotSaved => "You're offline. That change wasn't saved.",
             Fail::Hello(HelloError::Cancelled) => "Windows Hello was cancelled. Use your password instead.",
             Fail::Hello(_) => "Windows Hello couldn't unlock Pass. Use your password instead.",
+            Fail::WrongPin(2) => "That PIN isn't right. 2 tries left.",
+            Fail::WrongPin(1) => "That PIN isn't right. 1 try left.",
+            Fail::WrongPin(_) => "That PIN isn't right.",
+            Fail::PinGone => "Too many wrong PINs. The PIN was removed; use your password.",
             Fail::Expired => "Your session ended. Sign out and sign in again.",
             Fail::Disk => "Beebeeb couldn't save the local copy on this PC.",
             Fail::Failed => "Beebeeb couldn't open the vault. Nothing was unlocked.",

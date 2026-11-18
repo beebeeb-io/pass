@@ -34,7 +34,6 @@ pub(super) fn lock_label(s: &State) -> String {
 
 pub(super) fn vault(s: &State, t: &Theme) -> El {
     let Some(open) = &s.open else { return el() };
-    debug_assert_eq!(AUTO_LOCK.len(), 4);
     let sidebar = col()
         .w(200.0)
         .h_full()
