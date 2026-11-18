@@ -1,4 +1,5 @@
-//! Passkeys (task 39). Stubs: every export throws `not_implemented` until its task lands.
+//! Passkeys (task 39). The server-calling exports stay stubs until `AuthSession` exposes its driver and master
+//! key (see `beebeeb-pass/src/passkey.rs`); the option builders are free functions and work now.
 
 #![allow(unused_variables)]
 
@@ -30,4 +31,16 @@ impl PassSession {
         let _ = (record, prf_output, sealed_session, device_id);
         Err(JsError::new("not_implemented"))
     }
+}
+
+/// `register-start`'s answer -> creation options JSON (`{reg_id, publicKey}`, PRF requested, binary fields base64url).
+#[wasm_bindgen(js_name = passkeyEnrollOptionsFromAnswer)]
+pub fn passkey_enroll_options_from_answer(answer: &str, expected_rp_id: &str, allow_localhost: bool) -> Result<String, JsError> {
+    beebeeb_pass::passkey::enroll_options_json(answer, expected_rp_id, allow_localhost).map_err(|e| JsError::new(&e.to_string()))
+}
+
+/// `login-start`'s answer -> request options JSON (`{auth_state, user_id, publicKey}`, PRF requested).
+#[wasm_bindgen(js_name = passkeySignInOptions)]
+pub fn passkey_sign_in_options(answer: &str, expected_rp_id: &str, allow_localhost: bool) -> Result<String, JsError> {
+    beebeeb_pass::passkey::sign_in_options_json(answer, expected_rp_id, allow_localhost).map_err(|e| JsError::new(&e.to_string()))
 }
