@@ -6,6 +6,7 @@ import type { EmergencyGrant, Item, Vault } from './types.ts'
 type Wasm = {
   emergencyList(): Promise<unknown>
   emergencyInvite(email: string, waitDays: number): Promise<void>
+  emergencyAccept(id: string): Promise<void>
   emergencyConfirm(id: string): Promise<void>
   emergencyRequest(id: string): Promise<void>
   emergencyDecide(id: string, approve: boolean): Promise<void>
@@ -30,6 +31,7 @@ export const emergencyInvite = async (core: PassCore, email: string, waitDays: n
   if (!(d >= 1 && d <= 30)) throw new Error('The wait is 1 to 30 days.')
   await w(core).emergencyInvite(email.trim(), d)
 }
+export const emergencyAccept = async (core: PassCore, id: string): Promise<void> => w(core).emergencyAccept(id)
 export const emergencyConfirm = async (core: PassCore, id: string): Promise<void> => w(core).emergencyConfirm(id)
 export const emergencyRequest = async (core: PassCore, id: string): Promise<void> => w(core).emergencyRequest(id)
 export const emergencyDecide = async (core: PassCore, id: string, approve: boolean): Promise<void> => w(core).emergencyDecide(id, approve)

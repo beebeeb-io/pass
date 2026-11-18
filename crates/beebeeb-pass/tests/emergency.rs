@@ -33,6 +33,7 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 }
 
 const GRANT: &str = "11111111-1111-4111-8111-111111111111";
+const GRANT2: &str = "22222222-2222-4222-8222-222222222222";
 const GRANTOR: &str = "user-grantor";
 const GRANTEE: &str = "user-grantee";
 
@@ -59,7 +60,7 @@ impl HttpDriver for Server {
         let ok = |t: String| Ok((200, t));
         match (m, p) {
             ("GET", "/v1/pass/emergency") => ok(format!(
-                r#"{{"grants":[{{"id":"{GRANT}","grantor_id":"{GRANTOR}","grantor_email":"a@x.io","grantee_id":"{GRANTEE}","grantee_email":"b@x.io","mine":true,"wait_days":7,"status":"accepted","requested_at":"1970-01-01T00:00:01Z"}}]}}"#
+                r#"{{"granted":[{{"id":"{GRANT}","wait_days":7,"status":"accepted","created_at":0,"requested_at":1,"release_at":604801,"released":false,"grantee_id":"{GRANTEE}"}}],"received":[{{"id":"{GRANT2}","wait_days":3,"status":"approved","created_at":0,"requested_at":null,"release_at":null,"released":true,"grantor_id":"{GRANTOR}"}}]}}"#
             )),
             ("GET", "/v1/auth/public-key/user-grantor") => ok(format!(r#"{{"user_id":"{GRANTOR}","public_key":"{}"}}"#, pubkey(&grantor_master()))),
             ("GET", "/v1/auth/public-key/user-grantee") => ok(format!(r#"{{"user_id":"{GRANTEE}","public_key":"{}"}}"#, pubkey(&grantee_master()))),
@@ -142,8 +143,9 @@ fn grantee_reads_only_after_the_server_releases_the_key() {
     let grantee = session(&srv, &grantee_master());
 
     let grants = block_on(emergency::emergency_list(&grantor)).unwrap();
-    assert_eq!((grants[0].email.as_str(), grants[0].mine, grants[0].wait_days), ("b@x.io", true, 7));
+    assert_eq!((grants[0].mine, grants[0].wait_days, grants[0].status.as_str()), (true, 7, "accepted"));
     assert_eq!(grants[0].requested_at, Some(1000));
+    assert_eq!((grants[1].id.as_str(), grants[1].mine, grants[1].status.as_str(), grants[1].requested_at), (GRANT2, false, "released", None));
 
     block_on(emergency::emergency_confirm(&grantor, GRANT)).unwrap();
     // The wrapped root is opaque to the server: it is not the raw pass_root.
@@ -169,6 +171,15 @@ fn grantee_reads_only_after_the_server_releases_the_key() {
     // A third account cannot open the same grant with the wrapped key.
     let other = session(&srv, &MasterKey::from_bytes([3u8; 32]));
     assert!(block_on(emergency::emergency_open(&other, &mut c, GRANT)).is_err());
+}
+
+#[test]
+fn accept_posts_to_the_grant() {
+    let srv = Server::default();
+    let a = session(&srv, &grantee_master());
+    let _ = block_on(emergency::emergency_accept(&a, GRANT)); // the stub answers 404; only the call matters
+    let c = srv.0.borrow().calls.last().cloned().unwrap();
+    assert_eq!((c.0.as_str(), c.1.as_str(), c.2), ("POST", format!("/v1/pass/emergency/{GRANT}/accept").as_str(), None));
 }
 
 #[test]
