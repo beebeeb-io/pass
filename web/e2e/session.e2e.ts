@@ -45,11 +45,12 @@ test('3 wrong PINs remove it and end at sign-in (62)', async ({ page }) => {
   await page.reload()
   for (let i = 0; i < 3; i++) {
     await typePin(page, '111222')
-    if (i < 2) await expect(page.getByText(t('lockscreen.pinWrong'))).toBeVisible()
+    if (i < 2) await expect(page.getByText(t('lockscreen.pinWrong'), { exact: true })).toBeVisible()
   }
-  await expect(page.getByText(t('lockscreen.pinGoneTitle'))).toBeVisible()
-  await page.getByRole('button', { name: t('lockscreen.signIn') }).click()
-  await expect(page.getByLabel(t('auth.field.email'))).toBeVisible()
+  await expect(page.getByText(t('lockscreen.pinGoneTitle'), { exact: true })).toBeVisible()
+  // The device keeps its email, so the full sign-in is the password form of the lock screen (no email field).
+  await expect(page.getByLabel(tx('lockscreen.password'))).toBeVisible()
+  await expect(page.getByRole('button', { name: t('lockscreen.signIn'), exact: true })).toBeVisible()
 })
 
 test('lock in tab A locks tab B (10, 12)', async ({ page }) => {
