@@ -1,17 +1,6 @@
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon } from './dom.ts'
-import { addCatalog, t } from '../i18n.ts'
-
-addCatalog('en', {
-  'export.gen.title': 'Your file password',
-  'export.gen.note': 'Store it somewhere safe. Without it the file cannot be opened, and we cannot recover it.',
-  'export.gen.copy': 'Copy',
-  'export.gen.copied': 'Copied',
-  'export.gen.new': 'New passphrase',
-  'export.gen.own': 'Use my own password instead',
-  'export.gen.use': 'Use a generated passphrase instead',
-  'export.own.hint': 'The file key is derived cheaply, so the password must be Strong. Longer is better.',
-})
+import { t } from '../i18n.ts'
 
 type Format = 'enc' | 'csv'
 

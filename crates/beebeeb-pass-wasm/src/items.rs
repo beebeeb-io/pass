@@ -9,11 +9,15 @@ use crate::tools::{parse_import, preview_json};
 #[wasm_bindgen]
 impl PassSession {
     /// Stateless pull since `since`. Returns `{revision, items: [{id, revision, deleted, item?}]}`.
-    /// The session cache is untouched; use `syncVault` for the cached, incremental pull.
+    /// A full pull (`since` 0) is mirrored into the cache (the offline snapshot is exported from it); use `syncVault`
+    /// for the cached, incremental pull.
     #[wasm_bindgen(js_name = pullItems)]
-    pub async fn pull_items(&self, vault_id: &str, since: f64) -> Result<JsValue, JsError> {
-        let (revision, items) =
-            self.client.fetch_since(&uuid(vault_id)?, since as u64).await.map_err(pe)?;
+    pub async fn pull_items(&mut self, vault_id: &str, since: f64) -> Result<JsValue, JsError> {
+        let id = uuid(vault_id)?;
+        let (revision, items) = self.client.fetch_since(&id, since as u64).await.map_err(pe)?;
+        if since == 0.0 {
+            self.client.record_full_fetch(&id, revision, &items).map_err(pe)?;
+        }
         to_js(&serde_json::json!({"revision": revision, "items": items}))
     }
 
