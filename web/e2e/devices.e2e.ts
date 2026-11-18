@@ -59,14 +59,17 @@ test('delete account on a throwaway account (67)', async ({ page }) => {
   await page.getByLabel(t('account.delete.pwLabel'), { exact: true }).fill(a.password)
   await page.getByRole('button', { name: t('account.delete.action'), exact: true }).click()
   await expect(page.getByLabel(t('auth.field.email')).or(page.getByRole('button', { name: t('auth.welcome.signin') }))).toBeVisible({ timeout: 60_000 })
-  await signInExpectDeleted(page, a)
+  await signInAfterDeleteRequest(page, a)
 })
-async function signInExpectDeleted(page: import('@playwright/test').Page, a: { email: string; password: string }) {
+// Deleting is a request: the account is shredded only after the emailed link is confirmed, so signing in
+// again still works. What the app must have done is wipe this browser: no sealed key, so it asks to set the device up.
+async function signInAfterDeleteRequest(page: import('@playwright/test').Page, a: { email: string; password: string }) {
   await page.goto('/')
   const w = page.getByRole('button', { name: t('auth.welcome.signin') })
   if (await w.isVisible().catch(() => false)) await w.click()
   await page.getByLabel(t('auth.field.email')).fill(a.email)
   await page.getByLabel(tx('auth.field.password')).fill(a.password)
   await page.getByRole('button', { name: tx('auth.signin.submit') }).click()
-  await expect(page.getByText(t('auth.err.wrong')).or(page.getByText(t('auth.err.deleted')))).toBeVisible()
+  await expect(page.getByRole('heading', { name: t('auth.phrase.title') })).toBeVisible()
+  await expect(inShell(page)).toHaveCount(0)
 }
