@@ -1,10 +1,13 @@
-//! Device PIN (task 35). Stubs: every export throws `not_implemented` until its task lands.
-
-#![allow(unused_variables)]
+//! Device PIN (task 35): thin wrappers over `beebeeb_pass::pin`.
+//!
+//! `pinValid` and `pinRemove` are final. `pinSet` and `pinUnlock` need session state task 35 does not own:
+//! `PassSession` keeps only `pass_root`, never the master key `pin_set` seals, and `pinUnlock` must unlock
+//! `auth` (`&mut`) and open `sealed_session` (`persist::open_session`, task 31). Until `session.rs` exposes a
+//! master-key accessor they reject with `not_implemented`; the core functions are ready for them.
 
 use wasm_bindgen::prelude::*;
 
-use crate::session::PassSession;
+use crate::session::{PassSession, pe};
 
 #[wasm_bindgen]
 impl PassSession {
@@ -22,13 +25,11 @@ impl PassSession {
 
     #[wasm_bindgen(js_name = pinRemove)]
     pub async fn pin_remove(&self, device_id: &str) -> Result<(), JsError> {
-        let _ = (device_id,);
-        Err(JsError::new("not_implemented"))
+        beebeeb_pass::pin::pin_remove(&self.driver, device_id).await.map_err(pe)
     }
 }
 
 #[wasm_bindgen(js_name = pinValid)]
 pub fn pin_valid(pin: &str) -> Result<bool, JsError> {
-    let _ = (pin,);
-    Err(JsError::new("not_implemented"))
+    Ok(beebeeb_pass::pin::pin_valid(pin))
 }
