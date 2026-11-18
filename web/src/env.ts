@@ -105,7 +105,7 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
     writeClipboard: (t) => navigator.clipboard.writeText(t),
     sealMasterKey: async (phrase, password) => (await wasm()).PassSession.sealMasterKey(phrase, password),
     totpState: async (s, t) => (await wasm()).totpState(s, t) as TotpState,
-    importPreview: async (f, d) => (await wasm()).importPreview(f, d) as ImportPreview,
+    importPreview: async (f, d, p?: string) => (await wasm()).importPreview(f, d, p) as ImportPreview,
     entropy: async (o) => (await wasm()).passwordEntropy(o.length, o.lower, o.upper, o.digits, o.symbols),
     generate: async (o) => (await wasm()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
     tools,
