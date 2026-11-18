@@ -44,19 +44,12 @@ pub struct Keybag {
     token_blob: String,
 }
 
-/// The data folder: `BEEBEEB_PASS_DIR`, else `%APPDATA%\Beebeeb Pass` on Windows, else the XDG data home.
+/// The data folder: `BEEBEEB_PASS_DIR`, else the OS data folder (`platform::data_dir`).
 pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("BEEBEEB_PASS_DIR") {
         return PathBuf::from(d);
     }
-    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if cfg!(windows) {
-        return var("APPDATA").unwrap_or_else(std::env::temp_dir).join("Beebeeb Pass");
-    }
-    var("XDG_DATA_HOME")
-        .or_else(|| var("HOME").map(|h| h.join(".local").join("share")))
-        .unwrap_or_else(std::env::temp_dir)
-        .join("beebeeb-pass")
+    crate::platform::data_dir()
 }
 
 /// Write `bytes` to `path` through a temp file and a rename, so a crash never leaves half a file.
