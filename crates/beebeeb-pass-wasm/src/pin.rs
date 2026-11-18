@@ -3,9 +3,25 @@
 
 use wasm_bindgen::prelude::*;
 
+use crate::driver::FetchDriver;
 use crate::session::{PassSession, pe, to_js};
+use beebeeb_pass::TransportError;
+use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::lock::{self, LockState, Proof};
 use beebeeb_pass::pin::{PinFailure, PinRecord};
+
+/// `FetchDriver`'s trait impl leaves `request_public` at its erroring default (it is an inherent method); the PIN unlock
+/// is a public call (no token: the session is still locked), so route the trait call to the inherent one.
+struct PublicCalls(FetchDriver);
+
+impl HttpDriver for PublicCalls {
+    async fn request(&self, m: &str, p: &str, b: Option<String>) -> Result<(u16, String), TransportError> {
+        self.0.request_public(m, p, b).await
+    }
+    async fn request_public(&self, m: &str, p: &str, b: Option<String>) -> Result<(u16, String), TransportError> {
+        self.0.request_public(m, p, b).await
+    }
+}
 
 #[wasm_bindgen]
 impl PassSession {
@@ -26,7 +42,7 @@ impl PassSession {
             .as_string()
             .ok_or_else(|| JsError::new("bad pin record"))?;
         let rec: PinRecord = serde_json::from_str(&json).map_err(|_| JsError::new("bad pin record"))?;
-        let master = match beebeeb_pass::pin::pin_unlock(&self.driver, &rec, pin, device_id).await.map_err(pe)? {
+        let master = match beebeeb_pass::pin::pin_unlock(&PublicCalls(self.driver.clone()), &rec, pin, device_id).await.map_err(pe)? {
             Ok(m) => m,
             Err(PinFailure::Wrong { attempts_left }) => return Err(JsError::new(&format!("pin_wrong:attempts_left:{attempts_left}"))),
             Err(PinFailure::Exhausted) => return Err(JsError::new("pin_gone")),
