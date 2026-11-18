@@ -161,3 +161,13 @@ test('trash, restore, purge, move, favourite go through core at the revision rea
   expect(await items.purgeTrash(core, 'v')).toBe(1)
   expect(calls[5]).toEqual(['del', 'v', 'old', 2])
 })
+
+test('prepareItem round-trips tags, sections and flags', () => {
+  const draft = it({ tags: ['Work', 'work', ' mail '], sections: [{ id: 's', name: ' Extra ', fields: [{ id: 'k', name: 'Key', kind: 'text', value: 'v' }] }],
+    favorite: true, pinned: true, archived: 5, trashed: 6 })
+  const out = prepareItem(draft, 9)
+  expect(out.sections?.[0]?.name).toBe('Extra')
+  expect(out.sections?.[0]?.fields[0]?.value).toBe('v')
+  expect(out.tags?.length).toBeGreaterThan(0)
+  expect([out.favorite, out.pinned, out.archived, out.trashed]).toEqual([true, true, 5, 6])
+})
