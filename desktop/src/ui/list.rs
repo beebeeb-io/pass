@@ -62,6 +62,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         .child(nav("nav-emergency", "Emergency access", false, t).on_press(|s: &mut State| s.open_emergency()))
         .child(nav("nav-travel", "Travel mode", false, t).on_press(|s: &mut State| s.open_travel()))
         .child(nav("nav-export", "Export", false, t).on_press(|s: &mut State| s.open_export()))
+        .child(nav("nav-settings", "Settings", false, t).on_press(|s: &mut State| s.open_settings()))
         .child(spacer())
         .child(match &s.note {
             Some(words) => label("side-note", words, type_::STATUS, t.text_secondary),

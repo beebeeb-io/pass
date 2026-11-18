@@ -43,6 +43,7 @@ pub fn apply(s: &mut State, name: &str) {
     };
     match name {
         n if n.starts_with("link-") => s.demo_link(n),
+        n if n.starts_with("acct-") => crate::app::account::demo(s, &n[5..], sample()),
         "welcome" => s.screen = Screen::Welcome,
         "signin" => s.screen = Screen::SignIn,
         "signin-bad" => {

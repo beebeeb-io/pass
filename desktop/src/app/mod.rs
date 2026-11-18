@@ -46,6 +46,10 @@ mod settings;
 mod account;
 pub mod share;
 pub mod send;
+pub mod settings;
+pub mod account;
+mod share;
+mod send;
 mod emergency;
 mod travel;
 mod health;
@@ -136,6 +140,7 @@ pub enum Done {
     Share(Box<dyn FnOnce(&mut State) + Send>),
     /// An emergency, travel or health job finished: what it hands back changes the window state.
     Tools(Box<dyn FnOnce(&mut State) + Send>),
+    Account(account::AcctDone),
 }
 
 pub struct State {
@@ -183,6 +188,7 @@ pub struct State {
     pub health: health::HealthState,
     /// Generator modes, import password and the export form (the data area).
     pub data: export::DataState,
+    pub acct: account::Acct,
     pub quick: bool,
     /// The shortcut was pressed while locked: open the quick panel once unlocked.
     pub quick_pending: bool,
@@ -236,6 +242,7 @@ impl State {
     /// Windows Hello: tests pass false, since a real Hello prompt never gets answered there and its worker blocks.
     pub fn with(dir: PathBuf, net: Net, api: String, hello_ok: bool) -> Self {
         let keybag = Keybag::load(&dir);
+        let acct = account::Acct::load(&dir);
         let mut email = TextEdit::default();
         if let Some(k) = &keybag {
             email.text = k.email.clone();
@@ -279,6 +286,7 @@ impl State {
             travel: travel::TravelState::new(),
             health: health::HealthState::new(),
             data: export::DataState::default(),
+            acct,
             quick: false,
             quick_pending: false,
             quick_query: TextEdit::default(),
@@ -349,6 +357,7 @@ impl State {
                 Done::Link => {}
                 Done::Share(apply) => apply(self),
                 Done::Tools(apply) => apply(self),
+                Done::Account(a) => self.account_done(a),
             }
         }
         changed
@@ -412,7 +421,7 @@ impl State {
 }
 
 pub fn copy_secret(tx: &mut Tx, value: String) {
-    let _ = tx.copy_secret(value, Duration::from_secs(CLIPBOARD_SECS));
+    let _ = tx.copy_secret(value, Duration::from_secs(settings::clip_secs()));
 }
 
 fn on_global_shortcut(s: &mut State, tx: &mut Tx) {

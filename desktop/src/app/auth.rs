@@ -62,6 +62,7 @@ impl State {
 
     /// Forget this account on this PC: the keybag and the offline copy go, the session ends.
     pub fn sign_out(&mut self) {
+        self.acct.reset();
         Keybag::erase(&self.dir);
         Snapshot::erase(&self.dir);
         self.keybag = None;

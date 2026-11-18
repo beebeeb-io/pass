@@ -50,6 +50,7 @@ pub use list::*;
 pub use item::*;
 pub use import::*;
 pub use export::*;
+pub use account::*;
 
 pub type Shared = Arc<Mutex<Session>>;
 
@@ -78,6 +79,8 @@ pub enum Fail {
     PinGone,
     Disk,
     Failed,
+    /// The server call exists but this app cannot make it yet.
+    Unavailable,
 }
 
 impl Fail {
@@ -101,6 +104,7 @@ impl Fail {
             Fail::Expired => "Your session ended. Sign out and sign in again.",
             Fail::Disk => "Beebeeb couldn't save the local copy on this PC.",
             Fail::Failed => "Beebeeb couldn't open the vault. Nothing was unlocked.",
+            Fail::Unavailable => "Deleting your account isn't available in this app yet. Nothing was deleted.",
         }
     }
 }
