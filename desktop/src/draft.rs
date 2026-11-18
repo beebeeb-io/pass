@@ -153,6 +153,7 @@ impl Draft {
         }
     }
 
+    #[cfg(test)]
     pub fn add_field(&mut self, kind: FieldKind) {
         self.fields.push(DraftField::new("", kind, ""));
     }
@@ -207,10 +208,10 @@ impl Draft {
     }
 
     pub fn remove_at(&mut self, (section, n): Slot) {
-        if let Some(list) = self.list_mut(section) {
-            if n < list.len() {
-                list.remove(n);
-            }
+        if let Some(list) = self.list_mut(section)
+            && n < list.len()
+        {
+            list.remove(n);
         }
         self.confirm_remove = None;
     }

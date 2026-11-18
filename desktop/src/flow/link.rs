@@ -194,6 +194,7 @@ pub fn wait(net: &Net, link_id: &str, cancel: &AtomicBool) -> Result<(), Ended> 
 }
 
 /// New device, step 3: seal the key under the password, open the vault, write the keybag (as the recovery step does).
+#[allow(clippy::too_many_arguments)]
 pub fn finish(
     s: &Shared,
     net: &Net,
