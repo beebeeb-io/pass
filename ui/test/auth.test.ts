@@ -29,6 +29,11 @@ function env(opts: { remoteRejects?: boolean } = {}) {
         if (new TextDecoder().decode(b) !== `sealed:${pw === '2fa' ? 'pw' : pw}`) throw new Error('wrong_password')
         unlocked = true
       },
+      unlockPassword: async (b, pw) => { // the real one: the server refuses a typo, then the sealed key opens
+        if (pw === 'bad') throw new Error('invalid_credentials')
+        if (new TextDecoder().decode(b) !== `sealed:${pw}`) throw new Error('wrong_password')
+        signed = true; unlocked = true
+      },
       registerDevice: async () => { calls.registered++; return new Uint8Array([1, 2, 3]) },
       sealSession: () => new Uint8Array([9, 9]),
       lock: () => void (unlocked = false),
@@ -101,7 +106,7 @@ test('first unlock registers the device and writes the sealed session; later unl
   expect(calls.registered).toBe(1)
   expect(local.d.device_id).toMatch(/^[0-9a-f-]{36}$/)
   expect(typeof local.d.revoke).toBe('string')
-  expect(typeof local.d.session).toBe('string')
+  expect(local.d.session).toBeInstanceOf(Uint8Array)
   await p.lock()
   await p.unlock('pw')
   expect(calls.registered).toBe(1)

@@ -18,7 +18,11 @@ const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b))
 
 export async function state(core: PassCore): Promise<PassState> {
   await core.loadAutoLock()
-  if (!core.session || !core.session.isSignedIn()) return 'signed-out'
+  if (!core.session || !core.session.isSignedIn()) {
+    // A reload or a lock drops the wasm session; `sealed` + `session` + email in KV still mean a locked device, not a signed-out one.
+    const kv = await core.env.local.get(['sealed', 'session', 'email'])
+    return kv.sealed && kv.session && kv.email ? 'locked' : 'signed-out'
+  }
   return core.session.isUnlocked() ? 'unlocked' : 'locked'
 }
 
@@ -61,17 +65,25 @@ async function openSealed(core: PassCore, password: string) {
   }
 }
 
-/** First unlock on this device registers it (revoke secret) and every unlock refreshes the sealed session. Best effort. */
-async function registerDevice(core: PassCore) {
+/** Registers this device once (revoke secret, base64 string) and seals the session token for reloads (`session`, raw bytes:
+ *  the form lock.ts reads). Best effort for the user, never silent: the cause lands in `core.deviceError` and is returned. */
+export async function registerDevice(core: PassCore): Promise<string | undefined> {
   const s = core.session
-  if (!s) return
+  core.deviceError = undefined
+  if (!s) return undefined
+  const errs: string[] = []
+  let id: string | undefined
   try {
     const kv = await core.env.local.get(['device_id', 'revoke'])
-    const id: string = kv.device_id ?? globalThis.crypto.randomUUID()
+    id = kv.device_id ?? globalThis.crypto.randomUUID()
     if (!kv.device_id) await core.env.local.set({ device_id: id })
-    if (!kv.revoke && s.registerDevice) await core.env.local.set({ revoke: b64(await s.registerDevice(id)) })
-    if (s.sealSession) await core.env.local.set({ session: b64(s.sealSession(id)) })
-  } catch { /* offline or not supported: the next unlock tries again */ }
+    if (!kv.revoke && s.registerDevice) await core.env.local.set({ revoke: b64(await s.registerDevice(id!)) })
+  } catch (e) { errs.push('register: ' + (e instanceof Error ? e.message : String(e))) }
+  try {
+    if (id && s.sealSession && s.isUnlocked()) await core.env.local.set({ session: s.sealSession(id) })
+  } catch (e) { errs.push('seal: ' + (e instanceof Error ? e.message : String(e))) }
+  core.deviceError = errs.length ? errs.join('; ') : undefined
+  return core.deviceError
 }
 
 export async function needsPhrase(core: PassCore): Promise<boolean> {

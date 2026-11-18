@@ -41,7 +41,7 @@ export class Pass implements PassApi {
   verifySecondFactor(...a: Parameters<PassApi['verifySecondFactor']>): ReturnType<PassApi['verifySecondFactor']> { return auth.verifySecondFactor(this.core, ...a) }
   needsPhrase(...a: Parameters<PassApi['needsPhrase']>): ReturnType<PassApi['needsPhrase']> { return auth.needsPhrase(this.core, ...a) }
   unlockWithPhrase(...a: Parameters<PassApi['unlockWithPhrase']>): ReturnType<PassApi['unlockWithPhrase']> { return auth.unlockWithPhrase(this.core, ...a) }
-  unlock(...a: Parameters<PassApi['unlock']>): ReturnType<PassApi['unlock']> { return auth.unlock(this.core, ...a) }
+  unlock(...a: Parameters<PassApi['unlock']>): ReturnType<PassApi['unlock']> { return lockA.unlock(this.core, ...a) }
   lock(...a: Parameters<PassApi['lock']>): ReturnType<PassApi['lock']> { return auth.lock(this.core, ...a) }
   signOut(...a: Parameters<PassApi['signOut']>): ReturnType<PassApi['signOut']> { return auth.signOut(this.core, ...a) }
   vaults(...a: Parameters<PassApi['vaults']>): ReturnType<PassApi['vaults']> { return vaults.vaults(this.core, ...a) }
