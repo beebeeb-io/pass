@@ -4,9 +4,6 @@ import { registerDevice } from './auth.ts'
 import type { PassCore } from './core.ts'
 import type { Env, FetchDriver, PassApi, SessionLike } from './types.ts'
 
-/** Digits in the e-mail code. Server `CODE_LENGTH`; core's policy has it but wasm `PassSignUp` does not expose it yet. */
-export const EMAIL_CODE_LENGTH = 8
-
 /** The wasm sign-up object (crate `account.rs`). */
 export interface SignUpLike {
   verifyEmail(code: string): Promise<void>
@@ -14,6 +11,8 @@ export interface SignUpLike {
   acceptTerms(): Promise<void>
   setPassword(password: string): Promise<void>
   minLength?(): number
+  /** Digits in the e-mail code: core's sign-up policy. */
+  codeLength(): number
   phrase(): string
   challengePositions(): ArrayLike<number>
   confirmWords(words: string[]): void
@@ -59,12 +58,13 @@ async function adopt(core: PassCore, session: SessionLike, email: string, phrase
   await registerDevice(core)
 }
 
-export async function signUpStart(core: PassCore, email: string): Promise<void> {
+export async function signUpStart(core: PassCore, email: string): Promise<number> {
   const f = flow(core)
   f.su?.free?.()
   const em = email.trim()
   f.su = await account(core).signUpStart(em, core.driver)
   Object.assign(f, { email: em, password: undefined, phrase: undefined })
+  return f.su.codeLength()
 }
 export const signUpVerifyEmail = (core: PassCore, code: string): Promise<void> => su(core).verifyEmail(code.trim())
 export const signUpAcceptTerms = (core: PassCore): Promise<void> => su(core).acceptTerms()
