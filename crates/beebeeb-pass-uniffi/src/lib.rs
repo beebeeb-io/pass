@@ -10,11 +10,13 @@
 //! background thread / coroutine.
 
 mod driver;
+mod lock;
 mod session;
 mod tools;
 
 pub use driver::{FetchError, HttpFetch, HttpReply};
 pub use session::{ImportOutcome, PassSession, new_id, SavedItem, SignInResult, SyncResult, VaultCreated};
+pub use lock::{AttemptState, pin_valid};
 pub use tools::*;
 
 uniffi::setup_scaffolding!();
