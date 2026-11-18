@@ -61,7 +61,7 @@ export function travelPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
 
     const main = sw(on, t('travel.toggle.label'), !on && !canOn, async (next) => {
       try {
-        if (next) await ctx.pass.travelSet(true)
+        if (next) { await ctx.pass.travelSet(true); return void ctx.render() } // locked: the unlock screen reopens the session
         else if (!(await confirmOff(ctx))) { return void (main.checked = true) }
         await refresh()
       } catch (x) { main.checked = on; failWith(x) }
