@@ -42,6 +42,25 @@ test('user A shares a vault with B, B sees the item; revoke removes it (69)', as
   await b.ctx.close()
 })
 
+test('user A shares ONE item (scope "This item") with B, who opens it from Shared with me (105)', async ({ page, browser }) => {
+  await signUpWithVault(page, 'Solo')
+  const title = 'one-item-' + rnd()
+  await createItem(page, 'shell.new.login', title, [[/^password/i, 'pw-' + rnd()]])
+  const b = await newUser(browser)
+  const bAcct = await signUpWithVault(b.page, 'Mine')
+  await openItem(page, title)
+  await page.getByRole('button', { name: t('item.act.share'), exact: true }).click()
+  // the dialog opens on "This item": no scope switch, no "item key unknown" error
+  await page.getByLabel(t('share.email')).fill(bAcct.email)
+  await page.getByRole('button', { name: tx('share.send') }).click()
+  await expect(page.getByText(t('share.sentItem', { name: title, email: bAcct.email }))).toBeVisible()
+  await b.page.reload()
+  await unlockWithPassword(b.page, bAcct.password)
+  await openTool(b.page, 'shell.shared')
+  await expect(b.page.getByText(title).first()).toBeVisible({ timeout: 60_000 })
+  await b.ctx.close()
+})
+
 test('Send link opens once in a fresh context; second open says used up; server never gets the key (70)', async ({ page, browser }) => {
   const reqs = recordRequests(page.context())
   await signUpWithVault(page)

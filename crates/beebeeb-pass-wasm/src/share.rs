@@ -79,7 +79,14 @@ impl PassSession {
 
     #[wasm_bindgen(js_name = shareItem)]
     pub async fn share_item(&mut self, vault_id: &str, item_id: &str, email: &str, role_name: &str) -> Result<(), JsError> {
-        share::share_item(&self.auth, &mut self.client, &uuid(vault_id)?, &uuid(item_id)?, email, role(role_name)?)
+        let (vid, iid) = (uuid(vault_id)?, uuid(item_id)?);
+        // The item list is a stateless fetch (it learns no item keys and fills no cache), so the key is
+        // usually unknown here. Re-pull the vault from revision 0 through the stateful client to learn it.
+        if self.client.item_key(&vid, &iid).is_none() {
+            self.client.cache_mut().set_vault_revision(&vid, 0).map_err(pe)?;
+            self.client.pull(&vid).await.map_err(pe)?;
+        }
+        share::share_item(&self.auth, &mut self.client, &vid, &iid, email, role(role_name)?)
             .await
             .map_err(pe)
     }
