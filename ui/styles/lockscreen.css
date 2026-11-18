@@ -20,3 +20,11 @@
 .lock-ring.off { border-color: var(--line); color: var(--ink-3); }
 .lock-offer { align-items: center; text-align: center; }
 .lock-offer .lock-card { text-align: center; }
+.lock-offer-banner { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 40; width: min(640px, calc(100vw - 24px));
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 16px;
+  background: var(--card); border: 1px solid var(--line); box-shadow: 0 8px 28px oklch(0 0 0 / 0.16); font-size: 13px; color: var(--ink-2); }
+.lock-offer-text { flex: 1 1 240px; }
+.lock-offer-text b { display: block; color: var(--ink); font-weight: 600; margin-bottom: 2px; }
+.lock-offer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lock-offer-modal { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: oklch(0 0 0 / 0.4); }
+.lock-offer-modal .lock-card { width: min(380px, calc(100vw - 32px)); padding: 20px; border-radius: 16px; background: var(--card); text-align: center; }
