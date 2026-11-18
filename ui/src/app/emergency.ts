@@ -10,10 +10,6 @@ const fmt = (ms: number) => new Date(ms).toLocaleString(undefined, { day: 'numer
 const fmtDay = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 const opensAt = (g: EmergencyGrant) => (g.requestedAt ?? Date.now()) + g.waitDays * DAY
 const daysLeft = (g: EmergencyGrant) => Math.max(0, Math.ceil((opensAt(g) - Date.now()) / DAY))
-// The list API sends ids, not addresses, so the address typed at invite time is remembered per grant id on this device.
-const KEY = 'bb.pass.emergency.emails'
-const known = (): Record<string, string> => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}') as Record<string, string> } catch { return {} } }
-const remember = (id: string, email: string) => { try { localStorage.setItem(KEY, JSON.stringify({ ...known(), [id]: email })) } catch { /* private mode */ } }
 const STATES = ['invited', 'accepted', 'active', 'requested', 'released']
 const state = (g: EmergencyGrant) => (STATES.includes(g.state) ? g.state : 'invited')
 const avatar = (email: string) => h('span', { class: 'em-av' }, initials(email))
@@ -29,8 +25,7 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     err.hidden = true
     let grants: EmergencyGrant[]
     try { grants = await ctx.pass.emergencyList() } catch (e) { root.replaceChildren(head(), err); fail(e); return }
-    const mem = known()
-    grants = grants.map((g) => (g.email ? g : { ...g, email: mem[g.id] ?? t('emergency.unknownContact') }))
+    grants = grants.map((g) => (g.email ? g : { ...g, email: t('emergency.unknownContact') }))
     const body =
       view.k === 'add' ? addView()
       : view.k === 'grant' ? grantView(grants.find((g) => g.id === (view as { id: string }).id))
@@ -43,10 +38,7 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
 
   async function invite(addr: string, days: number) {
     try {
-      const before = new Set((await ctx.pass.emergencyList()).map((g) => g.id))
       await ctx.pass.emergencyInvite(addr, days)
-      const fresh = (await ctx.pass.emergencyList()).filter((g) => !before.has(g.id) && g.direction === 'grantor')
-      if (fresh.length === 1) remember(fresh[0]!.id, addr)
       toast(t('emergency.invited', { email: addr }))
       view = { k: 'list' }; await draw()
     } catch (e) { fail(e) }

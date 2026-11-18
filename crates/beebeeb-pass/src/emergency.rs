@@ -87,7 +87,7 @@ struct Row {
 }
 
 /// One row of `GET /v1/pass/emergency` (`granted` rows: this account is the grantor; `received`: the grantee).
-/// The server sends ids, not addresses, so `email` stays empty; times are unix seconds.
+/// `email` is the other party's address (the server's `email`; empty when it is unknown); times are unix seconds.
 fn row_of(r: &Value, mine: bool) -> Result<Row, PassError> {
     let status = text(r, "status").unwrap_or_default();
     let released = r.get("released").and_then(Value::as_bool).unwrap_or(false);
@@ -101,7 +101,7 @@ fn row_of(r: &Value, mine: bool) -> Result<Row, PassError> {
     Ok(Row {
         grant: Grant {
             id: text(r, "id").ok_or_else(|| bad("id"))?,
-            email: String::new(),
+            email: text(r, "email").unwrap_or_default(),
             mine,
             wait_days: r.get("wait_days").and_then(Value::as_u64).unwrap_or(0) as u32,
             status,
