@@ -1,0 +1,58 @@
+// Tasks 63, 67: web-to-web device link (typed code), revoke another session, delete account.
+import { expect, test } from '@playwright/test'
+import { gotoSettings, inShell, newUser, signUpWithVault, signIn } from './lib/app.ts'
+import { t, tx } from './lib/t.ts'
+
+test('device link: B shows a code, A approves it, B unlocks without the phrase (63)', async ({ page, browser }) => {
+  const a = await signUpWithVault(page)
+  const b = await newUser(browser)
+  await b.page.goto('/')
+  await b.page.getByRole('button', { name: t('auth.welcome.signin') }).click()
+  await b.page.getByRole('button', { name: t('auth.signin.device') }).click()
+  const code = (await b.page.getByLabel(t('link.code')).or(b.page.locator('[aria-label="' + t('link.code') + '"]')).first().innerText()).replace(/[^A-Z0-9]/gi, '')
+  expect(code).toHaveLength(8)
+  await page.getByRole('button', { name: t('shell.account.menu') }).click()
+  await page.getByRole('menuitem', { name: t('shell.menu.approve') }).click()
+  await page.getByLabel(t('approve.codeLabel')).fill(code)
+  await page.getByRole('button', { name: t('approve.continue') }).click()
+  await page.getByRole('button', { name: t('approve.approve') }).click()
+  await expect(page.getByRole('heading', { name: t('approve.doneTitle') })).toBeVisible()
+  await expect(b.page.getByRole('heading', { name: t('link.approvedTitle') })).toBeVisible({ timeout: 60_000 })
+  await b.page.getByLabel(tx('link.password')).fill(a.password)
+  await b.page.getByRole('button', { name: t('link.open') }).click()
+  await expect(inShell(b.page)).toBeVisible({ timeout: 60_000 })
+  await b.ctx.close()
+})
+
+test('revoking another session signs that browser context out (67)', async ({ page, browser }) => {
+  const a = await signUpWithVault(page)
+  const b = await newUser(browser)
+  await signIn(b.page, a)
+  await gotoSettings(page, t('settings.nav.devices'))
+  await page.getByRole('button', { name: t('account.devices.signOut') }).first().click()
+  await page.getByRole('button', { name: t('account.devices.signOut') }).last().click()
+  await b.page.reload()
+  await expect(b.page.getByLabel(t('auth.field.email')).or(b.page.getByRole('heading', { name: t('lockscreen.endedTitle') }))).toBeVisible({ timeout: 60_000 })
+  await b.ctx.close()
+})
+
+test('delete account on a throwaway account (67)', async ({ page }) => {
+  const a = await signUpWithVault(page)
+  await page.getByRole('button', { name: t('shell.account.menu') }).click()
+  await page.getByRole('menuitem', { name: t('shell.menu.account') }).click()
+  await page.getByRole('tab', { name: t('account.tab.delete') }).click()
+  await page.getByLabel(/DELETE/).first().fill('DELETE')
+  await page.getByLabel(/password/i).first().fill(a.password)
+  await page.getByRole('button', { name: /delete account/i }).last().click()
+  await expect(page.getByLabel(t('auth.field.email')).or(page.getByRole('button', { name: t('auth.welcome.signin') }))).toBeVisible({ timeout: 60_000 })
+  await signInExpectDeleted(page, a)
+})
+async function signInExpectDeleted(page: import('@playwright/test').Page, a: { email: string; password: string }) {
+  await page.goto('/')
+  const w = page.getByRole('button', { name: t('auth.welcome.signin') })
+  if (await w.isVisible().catch(() => false)) await w.click()
+  await page.getByLabel(t('auth.field.email')).fill(a.email)
+  await page.getByLabel(tx('auth.field.password')).fill(a.password)
+  await page.getByRole('button', { name: tx('auth.signin.submit') }).click()
+  await expect(page.getByText(t('auth.err.wrong')).or(page.getByText(t('auth.err.deleted')))).toBeVisible()
+}
