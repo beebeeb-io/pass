@@ -46,6 +46,7 @@ pub struct VaultInfo {
     pub revision: u64,
     pub name: String,
     pub icon: String,
+    pub color: String,
 }
 
 /// One row of a stateless pull: the opened item, or a tombstone.
@@ -197,6 +198,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                 revision: row.revision,
                 name: meta.name,
                 icon: meta.icon,
+                color: meta.color,
             });
         }
         Ok(out)
@@ -484,6 +486,112 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         Err(PassError::Transport(TransportError::Conflict {
             current_revision: base_rev,
         }))
+    }
+}
+
+/// Task 44: vault delete, move between vaults, trash purge, and the raw history fetch.
+impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
+    /// Deletes a vault (owner only) and forgets its key and cached items.
+    pub async fn delete_vault(&mut self, vault_id: &Uuid, base_revision: u64) -> Result<(), PassError> {
+        self.transport.delete_vault(vault_id, base_revision).await?;
+        self.keys.remove(vault_id);
+        self.item_keys.retain(|(v, _), _| v != vault_id);
+        self.tombstones.retain(|(v, _), _| v != vault_id);
+        for (id, _) in self.cache.list_items(vault_id)? {
+            self.cache.remove_item(vault_id, &id)?;
+        }
+        Ok(())
+    }
+
+    /// Past revisions as the server holds them: `(revision, sealed bytes, created_at)`, newest first.
+    pub(crate) async fn fetch_history(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+    ) -> Result<Vec<(u64, Vec<u8>, i64)>, PassError> {
+        let resp = self.transport.item_history(vault_id, item_id).await?;
+        let mut rows = resp
+            .revisions
+            .iter()
+            .map(|r| Ok((r.revision, unb64(&r.ciphertext)?, r.created_at)))
+            .collect::<Result<Vec<_>, PassError>>()?;
+        rows.sort_by(|a, b| b.0.cmp(&a.0));
+        Ok(rows)
+    }
+
+    /// Writes `item` as a new revision of an existing item at the revision the server holds now
+    /// (pulls first). Keeps the item key. Used by restore, which must not merge.
+    pub(crate) async fn put_over_current(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        item: Item,
+        item_key: Option<ItemKey>,
+    ) -> Result<Saved, PassError> {
+        self.pull(vault_id).await?;
+        let cur = self
+            .cache
+            .get_item(vault_id, item_id)?
+            .ok_or_else(|| PassError::Format("item does not exist".into()))?;
+        if let Some(k) = item_key {
+            self.item_keys.insert((*vault_id, *item_id), k);
+        }
+        let rev = self.put_at(vault_id, item_id, &item, cur.revision).await?;
+        self.cache.put_item(vault_id, item_id, CachedItem { revision: rev, item: item.clone() })?;
+        Ok(Saved { item, revision: rev, merged: false })
+    }
+
+    /// Moves an item to another vault: the same item key is re-wrapped under the target vault key
+    /// (the target write comes first, so a failure never loses the item), then the source copy is
+    /// deleted. Returns the item's revision in the target vault.
+    pub async fn move_item(&mut self, from: &Uuid, to: &Uuid, item_id: &Uuid) -> Result<u64, PassError> {
+        if from == to {
+            return Err(PassError::Format("source and target vault are the same".into()));
+        }
+        self.key(to)?;
+        self.pull(from).await?;
+        self.pull(to).await?;
+        let src = self
+            .cache
+            .get_item(from, item_id)?
+            .ok_or_else(|| PassError::Format("item does not exist".into()))?;
+        if self.cache.get_item(to, item_id)?.is_some() {
+            return Err(PassError::Format("item already exists in the target vault".into()));
+        }
+        if self.cache.list_items(to)?.len() >= MAX_ITEMS_PER_VAULT {
+            return Err(PassError::Limit(format!("vault has {MAX_ITEMS_PER_VAULT} items")));
+        }
+        let ik = self
+            .item_keys
+            .get(&(*from, *item_id))
+            .map(|k| ItemKey::from_bytes(*k.as_bytes()))
+            .unwrap_or_else(ItemKey::generate);
+        self.item_keys.insert((*to, *item_id), ik);
+        let base = self.tombstone_revision(to, item_id).await?;
+        let rev = self.put_at(to, item_id, &src.item, base).await?;
+        self.tombstones.remove(&(*to, *item_id));
+        self.cache.put_item(to, item_id, CachedItem { revision: rev, item: src.item })?;
+        self.delete_item(from, item_id).await?;
+        Ok(rev)
+    }
+
+    /// Deletes (normal deletes, tombstoned) every item of the vault trashed at or before `cutoff_ms`.
+    /// Pulls first. Returns the purged ids; younger trash and live items are left alone.
+    pub async fn purge_trash(&mut self, vault_id: &Uuid, cutoff_ms: i64) -> Result<Vec<Uuid>, PassError> {
+        self.pull(vault_id).await?;
+        let due: Vec<Uuid> = self
+            .cache
+            .list_items(vault_id)?
+            .into_iter()
+            .filter(|(_, c)| c.item.trashed.is_some_and(|t| t <= cutoff_ms))
+            .map(|(id, _)| id)
+            .collect();
+        let mut purged = Vec::with_capacity(due.len());
+        for id in due {
+            self.delete_item(vault_id, &id).await?;
+            purged.push(id);
+        }
+        Ok(purged)
     }
 }
 

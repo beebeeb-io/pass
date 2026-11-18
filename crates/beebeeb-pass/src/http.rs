@@ -126,6 +126,21 @@ impl<D: HttpDriver> PassTransport for HttpTransport<D> {
             .await?;
         Ok(r.revision)
     }
+    async fn item_history(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+    ) -> Result<crate::api::HistoryResponse, TransportError> {
+        self.call::<(), _>("GET", &format!("/v1/pass/vaults/{vault_id}/items/{item_id}/history"), None)
+            .await
+    }
+    async fn delete_vault(&self, vault_id: &Uuid, base_revision: u64) -> Result<(), TransportError> {
+        let (status, text) = self
+            .0
+            .request("DELETE", &format!("/v1/pass/vaults/{vault_id}?base_revision={base_revision}"), None)
+            .await?;
+        parse::<serde_json::Value>(status, if text.trim().is_empty() { "null" } else { &text }).map(|_| ())
+    }
 }
 
 /// Blocking native driver (the future resolves immediately). Run it off the UI thread.

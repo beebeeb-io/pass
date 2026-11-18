@@ -126,15 +126,19 @@ impl PassSession {
         to_js(&item)
     }
 
+    /// Moves an item to another vault (item key re-wrapped under the target vault key, source deleted).
+    /// Returns the revision in the target vault.
     #[wasm_bindgen(js_name = moveItem)]
-    pub async fn move_item(&self, from: &str, to: &str, item_id: &str) -> Result<JsValue, JsError> {
-        let _ = (from, to, item_id);
-        Err(JsError::new("not_implemented"))
+    pub async fn move_item(&mut self, from: &str, to: &str, item_id: &str) -> Result<JsValue, JsError> {
+        let rev = self.client.move_item(&uuid(from)?, &uuid(to)?, &uuid(item_id)?).await.map_err(pe)?;
+        to_js(&serde_json::json!({"revision": rev}))
     }
 
+    /// Deletes items trashed more than `older_than_ms` ago (30 days = 2592000000). Returns `{purged: [id]}`.
     #[wasm_bindgen(js_name = purgeTrash)]
-    pub async fn purge_trash(&self, vault_id: &str, older_than_ms: f64) -> Result<JsValue, JsError> {
-        let _ = (vault_id, older_than_ms);
-        Err(JsError::new("not_implemented"))
+    pub async fn purge_trash(&mut self, vault_id: &str, older_than_ms: f64) -> Result<JsValue, JsError> {
+        let cutoff = now_ms().saturating_sub(older_than_ms as i64);
+        let purged = self.client.purge_trash(&uuid(vault_id)?, cutoff).await.map_err(pe)?;
+        to_js(&serde_json::json!({"purged": purged}))
     }
 }

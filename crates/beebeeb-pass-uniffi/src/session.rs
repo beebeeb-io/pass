@@ -172,13 +172,13 @@ impl PassSession {
         let mut g = self.g();
         let g = &mut *g;
         let root = g.auth.pass_root()?;
-        let (id, revision) = block_on(g.client.create_new_vault(root, &VaultMeta { name, icon }))?;
+        let (id, revision) = block_on(g.client.create_new_vault(root, &VaultMeta { name, icon, color: String::new() }))?;
         Ok(VaultCreated { id: id.to_string(), revision })
     }
 
     pub fn update_vault_meta(&self, vault_id: String, name: String, icon: String, base_revision: u64) -> R<u64> {
         let g = self.g();
-        Ok(block_on(g.client.update_vault_meta(&uuid(&vault_id)?, &VaultMeta { name, icon }, base_revision))?)
+        Ok(block_on(g.client.update_vault_meta(&uuid(&vault_id)?, &VaultMeta { name, icon, color: String::new() }, base_revision))?)
     }
 
     /// Stateless pull since `since`. JSON `{revision, items: [{id, revision, deleted, item?}]}`.

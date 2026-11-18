@@ -286,4 +286,7 @@ pub struct VaultMeta {
     pub name: String,
     #[serde(default)]
     pub icon: String,
+    /// One of the 8 vault colour tokens (empty = default).
+    #[serde(default)]
+    pub color: String,
 }

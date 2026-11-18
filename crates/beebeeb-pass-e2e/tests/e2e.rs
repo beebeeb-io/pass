@@ -92,7 +92,7 @@ fn login(title: &str, now: i64) -> Item {
 }
 
 fn meta(name: &str) -> VaultMeta {
-    VaultMeta { name: name.into(), icon: String::new() }
+    VaultMeta { name: name.into(), icon: String::new(), color: String::new() }
 }
 
 #[test]
