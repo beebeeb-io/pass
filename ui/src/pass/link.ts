@@ -1,10 +1,45 @@
-// Device link (new browser by QR + code) and approval from a signed-in device. Stubs: a later task fills them in.
+// Device link: a new browser asks (QR + code), a signed-in device approves. Every key step runs in wasm.
 import type { PassCore } from './core.ts'
-import type { PassApi } from './types.ts'
+import type { PassApi, SessionLike } from './types.ts'
 
-export const linkStart = async (_core: PassCore, ..._a: Parameters<PassApi['linkStart']>): ReturnType<PassApi['linkStart']> => { throw new Error('not implemented') }
-export const linkPoll = async (_core: PassCore, ..._a: Parameters<PassApi['linkPoll']>): ReturnType<PassApi['linkPoll']> => { throw new Error('not implemented') }
-export const linkFinish = async (_core: PassCore, ..._a: Parameters<PassApi['linkFinish']>): ReturnType<PassApi['linkFinish']> => { throw new Error('not implemented') }
-export const linkPending = async (_core: PassCore, ..._a: Parameters<PassApi['linkPending']>): ReturnType<PassApi['linkPending']> => { throw new Error('not implemented') }
-export const linkApprove = async (_core: PassCore, ..._a: Parameters<PassApi['linkApprove']>): ReturnType<PassApi['linkApprove']> => { throw new Error('not implemented') }
-export const linkDeny = async (_core: PassCore, ..._a: Parameters<PassApi['linkDeny']>): ReturnType<PassApi['linkDeny']> => { throw new Error('not implemented') }
+const need = <K extends keyof SessionLike>(s: SessionLike, k: K): NonNullable<SessionLike[K]> => {
+  const f = s[k]
+  if (!f) throw new Error('device link unavailable')
+  return (f as Function).bind(s) as NonNullable<SessionLike[K]>
+}
+
+/** The new browser has no account session yet: make a signed-out one to carry the link. */
+async function linkSession(core: PassCore): Promise<SessionLike> {
+  if (!core.session) core.session = await core.env.makeSession(core.driver)
+  return core.session
+}
+
+export async function linkStart(core: PassCore, deviceName: string): ReturnType<PassApi['linkStart']> {
+  return need(await linkSession(core), 'linkStart')(deviceName)
+}
+
+export async function linkPoll(core: PassCore, linkId: string): ReturnType<PassApi['linkPoll']> {
+  return need(await linkSession(core), 'linkPoll')(linkId)
+}
+
+/** Opens the approved link: wasm returns the master key sealed under the password; it is kept like the phrase-sealed key. */
+export async function linkFinish(core: PassCore, linkId: string, password: string): Promise<void> {
+  const s = await linkSession(core)
+  const sealed = await need(s, 'linkFinish')(linkId, password)
+  if (!s.isUnlocked()) s.unlockSealed(sealed, password)
+  const em = (await core.email()).toLowerCase()
+  await core.env.local.set({ sealed: { email: em, b64: btoa(String.fromCharCode(...sealed)) } })
+  core.touch()
+}
+
+export async function linkPending(core: PassCore): ReturnType<PassApi['linkPending']> {
+  return need(core.s(), 'linkPending')()
+}
+
+export async function linkApprove(core: PassCore, linkId: string, code: string): Promise<void> {
+  await need(core.s(), 'linkApproveTyped')(linkId, code)
+}
+
+export async function linkDeny(core: PassCore, linkId: string): Promise<void> {
+  await need(core.s(), 'linkDeny')(linkId)
+}

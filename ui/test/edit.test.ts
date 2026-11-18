@@ -52,7 +52,7 @@ function setup(opts: { conflict?: boolean } = {}) {
     deleteItem: async (v, id, base) => { if (opts.conflict) throw new Error('conflict:9'); calls.push({ op: 'del', v, id, base }); return base + 1 },
   }
   const e: Env = { local: kv(), fetch: (async () => new Response('{}')) as any, makeSession: async () => sess, scheduleLock() {}, cancelLock() {},
-    writeClipboard: async () => {}, totpState: async (s) => { if (s === 'bad') throw new Error('x'); return { code: '1', remaining: 1, period: 30, digits: 6 } } }
+    writeClipboard: async () => {}, totpState: async (s) => { if (s.toLowerCase() === 'bad') throw new Error('x'); return { code: '1', remaining: 1, period: 30, digits: 6 } } }
   return { p: new Pass(e), calls }
 }
 
@@ -95,4 +95,69 @@ test('prepareItem keeps totp on every item type', () => {
   for (const type of ['login', 'card', 'note', 'identity'] as const) {
     expect(prepareItem({ ...blankItem(type), title: 't', totp: ' JBSWY3DPEHPK3PXP ' }).totp).toBe('JBSWY3DPEHPK3PXP')
   }
+})
+
+import { asArchived, asFavorite, asRestored, asTrashed, isDirty, moveInList, newField, normalizeUrl, NEW_TYPES, TEMPLATES } from '../src/edit.ts'
+import * as items from '../src/pass/items.ts'
+
+test('every type gets its template fields with unique ids', () => {
+  for (const k of NEW_TYPES) {
+    const b = blankItem(k)
+    expect(b.fields.map((f) => [f.name, f.kind])).toEqual(TEMPLATES[k])
+    expect(new Set(b.fields.map((f) => f.id)).size).toBe(b.fields.length)
+  }
+  expect(blankItem('card').fields.map((f) => f.kind)).toEqual(['text', 'hidden', 'month', 'hidden', 'pin'])
+  expect(blankItem('ssh').fields.map((f) => f.kind)).toContain('ssh_private')
+  expect(blankItem('document').fields).toEqual([])
+})
+test('URL rule: trim, add https, refuse other schemes', () => {
+  expect(normalizeUrl('  example.com/a ')).toBe('https://example.com/a')
+  expect(normalizeUrl('http://x.io')).toBe('http://x.io')
+  expect(normalizeUrl('localhost:3000')).toBe('https://localhost:3000')
+  expect(normalizeUrl('   ')).toBe('')
+  for (const bad of ['javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'ftp://x.io', 'mailto:a@b.c']) expect(() => normalizeUrl(bad)).toThrow()
+  expect(prepareItem(it({ urls: ['a.io', 'https://a.io'] })).urls).toEqual(['https://a.io'])
+  expect(() => prepareItem(it({ urls: ['javascript:x'] }))).toThrow()
+})
+test('reordering custom fields keeps the objects and ids', () => {
+  const a = newField('text', 'A'), b = newField('hidden', 'B'), c = newField('url', 'C')
+  const ids = [a.id, b.id, c.id], list = [a, b, c]
+  moveInList(list, 0, 2)
+  expect(list.map((f) => f.name)).toEqual(['B', 'C', 'A'])
+  expect(list[2]).toBe(a)
+  moveInList(list, 5, 0)
+  expect(new Set(list.map((f) => f.id))).toEqual(new Set(ids))
+  const kept = prepareItem(it({ fields: list }))
+  expect(kept.fields.map((f) => f.id)).toEqual([b.id, c.id, a.id])
+})
+test('prepareItem keeps v2 keys, validates month and email, flags requestable', () => {
+  const x = prepareItem({ ...it(), favorite: true, tags: [' work ', 'Work', '#a'], trashed: 5, extraKey: 1, fields: [{ id: 'm', name: 'Expiry', kind: 'month', value: '2028-09', requestable: true }] } as Item)
+  expect(x).toMatchObject({ favorite: true, tags: ['work', 'a'], trashed: 5, extraKey: 1 })
+  expect(x.fields[0]!.requestable).toBe(true)
+  expect(() => prepareItem(it({ fields: [{ id: 'm', name: 'Expiry', kind: 'month', value: '9/28' }] }))).toThrow()
+  expect(() => prepareItem(it({ fields: [{ id: 'e', name: 'Mail', kind: 'email', value: 'nope' }] }))).toThrow()
+})
+test('flags and dirty check', () => {
+  const a = it()
+  expect(asTrashed(a, 7).trashed).toBe(7)
+  expect(asRestored(asTrashed(a, 7), 8).trashed).toBeUndefined()
+  expect(asArchived(asArchived(a, true, 3), false, 4).archived).toBeUndefined()
+  expect(asFavorite(a, true).favorite).toBe(true)
+  expect(isDirty(a, { ...a, updated: 99 })).toBe(false)
+  expect(isDirty(a, { ...a, title: 'x' })).toBe(true)
+})
+test('trash, restore, purge, move, favourite go through core at the revision read', async () => {
+  const calls: any[] = []
+  const core = { s: () => ({ saveItem: async (...a: any[]) => { calls.push(['save', ...a]); return 9 }, deleteItem: async (...a: any[]) => { calls.push(['del', ...a]); return 9 }, moveItem: async (...a: any[]) => { calls.push(['move', ...a]) },
+    pullItems: async () => ({ items: [{ id: 'old', revision: 2, deleted: false, item: it({ trashed: 1 }) }, { id: 'new', revision: 3, deleted: false, item: it({ trashed: Date.now() }) }, { id: 'live', revision: 4, deleted: false, item: it() }] }) }), env: {} } as any
+  const row = { id: 'a', revision: 3, item: it() }
+  await items.trashItem(core, 'v', row)
+  expect(calls[0].slice(0, 2)).toEqual(['save', 'v']); expect(calls[0][4]).toBe(3); expect(calls[0][3].trashed).toBeGreaterThan(0)
+  await items.restoreItem(core, 'v', { ...row, item: asTrashed(row.item) })
+  expect(calls[1][3].trashed).toBeUndefined()
+  await items.setFavorite(core, 'v', row, true); expect(calls[2][3].favorite).toBe(true)
+  await items.purgeItem(core, 'v', row); expect(calls[3]).toEqual(['del', 'v', 'a', 3])
+  await items.moveItem(core, 'v', 'w', 'a'); expect(calls[4]).toEqual(['move', 'v', 'w', 'a'])
+  expect(await items.purgeTrash(core, 'v')).toBe(1)
+  expect(calls[5]).toEqual(['del', 'v', 'old', 2])
 })

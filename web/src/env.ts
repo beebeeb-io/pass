@@ -1,21 +1,89 @@
 // Web host adapter: Env for the Pass class. No chrome.*, no TS crypto; everything secret goes through wasm.
-import type { Env, FetchDriver, SessionLike, TotpState, ImportPreview } from '../../ui/src/pass.ts'
+import { API_URL } from '../../ui/src/pass.ts'
+import type { Env, FetchDriver, SessionLike, TotpState, ImportPreview, ImportFormatInfo, Item, Tools } from '../../ui/src/pass.ts'
+import type { AccountWasm, SignUpLike } from '../../ui/src/pass/signup.ts'
 import { autoLock, tabSync } from './lock.ts'
 import { idbKV } from './store.ts'
 import { wasm } from './wasm.ts'
 
+export type WebEnv = Env & {
+  account: AccountWasm
+  revokeWithSecret(deviceId: string, secretB64: string): Promise<void>
+  broadcast(msg: { t: 'signed-out' }): void
+  /** Pushes the idle timer out (call on pointer / key activity). */
+  activity(): void
+  /** Cross-tab messages: lock, signed-out and unlocked. */
+  tabs: ReturnType<typeof tabSync>
+}
+
+const b64url = (b: ArrayBuffer | Uint8Array): string => {
+  const u = b instanceof Uint8Array ? b : new Uint8Array(b)
+  let s = ''
+  for (const x of u) s += String.fromCharCode(x)
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+const prfOf = (c: PublicKeyCredential): Uint8Array | undefined => {
+  const r = (c.getClientExtensionResults() as { prf?: { results?: { first?: ArrayBuffer } } }).prf?.results?.first
+  return r ? new Uint8Array(r) : undefined
+}
+/** wasm hands `{auth_state, user_id, publicKey}` (or the bare options); the browser wants the options object, JSON form. */
+const optionsOf = (json: string): Record<string, unknown> => {
+  const o = JSON.parse(json) as Record<string, unknown>
+  return (o.publicKey as Record<string, unknown> | undefined) ?? o
+}
+type WithParse = { parseRequestOptionsFromJSON(o: unknown): PublicKeyCredentialRequestOptions; parseCreationOptionsFromJSON(o: unknown): PublicKeyCredentialCreationOptions }
+
+const webauthn: NonNullable<Env['webauthn']> = {
+  async get(optionsJson, prfSalt) {
+    const o = optionsOf(optionsJson)
+    if (prfSalt) {
+      const ext = (o.extensions ?? {}) as Record<string, unknown>
+      o.extensions = { ...ext, prf: { eval: { first: b64url(prfSalt) } } }
+    }
+    const publicKey = (PublicKeyCredential as unknown as WithParse).parseRequestOptionsFromJSON(o)
+    const cred = (await navigator.credentials.get({ publicKey })) as PublicKeyCredential | null
+    if (!cred) throw new Error('passkey cancelled')
+    return { assertionJson: JSON.stringify(cred.toJSON()), prf: prfOf(cred) }
+  },
+  async create(optionsJson) {
+    const publicKey = (PublicKeyCredential as unknown as WithParse).parseCreationOptionsFromJSON(optionsOf(optionsJson))
+    const cred = (await navigator.credentials.create({ publicKey })) as PublicKeyCredential | null
+    if (!cred) throw new Error('passkey cancelled')
+    return { attestationJson: JSON.stringify(cred.toJSON()), credentialId: cred.id, prf: prfOf(cred) }
+  },
+}
+
+const tools: Tools = {
+  generatePassphrase: async (w, s, c, n) => (await wasm()).generatePassphrase(w, s, c, n),
+  generatePin: async (len) => (await wasm()).generatePin(len),
+  sshKeygen: async (comment) => (await wasm()).sshKeygen(comment),
+  importFormats: async () => (await wasm()).importFormats() as ImportFormatInfo[],
+  guessImportFormat: async (name, first) => ((await wasm()).guessImportFormat(name, first) as string | undefined) ?? null,
+  pinValid: async (pin) => (await wasm()).pinValid(pin),
+  strength: async (pw) => (await wasm()).strength(pw) as { score: number; bits: number },
+}
+
 /** `onLock` runs when the idle timer fires or another tab locks. */
-export function webEnv(onLock: () => void = () => {}): Env {
+export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = onLock, onUnlocked?: () => void): WebEnv {
   const timer = autoLock({ onLock })
-  const tabs = tabSync({ onLock, onSignedOut: onLock })
-  addEventListener('pointerdown', timer.activity)
-  addEventListener('keydown', timer.activity)
+  const tabs = tabSync({ onLock, onSignedOut, onUnlocked })
+  const fetchOmit: Env['fetch'] = (u, i) => fetch(u, { ...i, credentials: 'omit' })
+  const driver: FetchDriver = async (method, path, body, token) => {
+    const r = await fetchOmit(API_URL + path, {
+      method,
+      headers: { 'content-type': 'application/json', 'x-beebeeb-client': 'pass-web', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body,
+      cache: 'no-store',
+    })
+    return { status: r.status, body: await r.text() }
+  }
   return {
+    clientName: 'pass-web',
     local: idbKV(),
     // The pass origin never sends or receives the api cookie.
-    fetch: (u, i) => fetch(u, { ...i, credentials: 'omit' }),
-    makeSession: async (driver: FetchDriver) => (await wasm()).PassSession.signedOut(driver) as unknown as SessionLike,
-    scheduleLock: (m) => timer.schedule(m),
+    fetch: fetchOmit,
+    makeSession: async (d: FetchDriver) => (await wasm()).PassSession.signedOut(d) as unknown as SessionLike,
+    scheduleLock: (m) => timer.schedule(m), // 0 = never
     cancelLock: () => timer.cancel(),
     writeClipboard: (t) => navigator.clipboard.writeText(t),
     sealMasterKey: async (phrase, password) => (await wasm()).PassSession.sealMasterKey(phrase, password),
@@ -23,5 +91,20 @@ export function webEnv(onLock: () => void = () => {}): Env {
     importPreview: async (f, d) => (await wasm()).importPreview(f, d) as ImportPreview,
     entropy: async (o) => (await wasm()).passwordEntropy(o.length, o.lower, o.upper, o.digits, o.symbols),
     generate: async (o) => (await wasm()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
+    tools,
+    webauthn,
+    // Sign-up and recovery run in core; the FetchDriver is the same one the session uses.
+    account: {
+      signUpStart: async (email, f) => (await (await wasm()).signUpStart(email, f)) as unknown as SignUpLike,
+      recoverStart: async (email, phrase, f) => (await wasm()).recoverStart(email, phrase, f),
+      recoverFinish: async (pw) => (await (await wasm()).recoverFinish(pw)) as unknown as SessionLike,
+    },
+    // Sign-out revokes this device with the secret kept in KV (base64), no session needed.
+    revokeWithSecret: async (deviceId, secretB64) =>
+      (await wasm()).revokeWithSecret(driver, deviceId, Uint8Array.from(atob(secretB64), (c) => c.charCodeAt(0))),
+    broadcast: () => tabs.signedOut(),
+    sendOpen: async (id, key, pw) => (await (await wasm()).sendOpen(driver, id, key, pw ?? null)) as Item,
+    activity: timer.activity,
+    tabs,
   }
 }

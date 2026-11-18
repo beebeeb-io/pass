@@ -1,0 +1,11 @@
+{
+  "AUTHENTIFIANT": [
+    {"title": "Example Shop", "domain": "https://shop.example.test", "login": "alice", "email": "alice@example.test", "password": "pw-shop-1", "note": "n1", "otpSecret": "JBSWY3DPEHPK3PXP", "category": "Shopping", "Customer number": "C-42"},
+    {"title": "", "domain": "", "login": "", "password": ""}
+  ],
+  "SECURENOTE": [{"title": "Wifi code", "content": "router: 0000"}],
+  "PAYMENTMEANS_CREDITCARD": [{"title": "Main card", "owner": "A. Example", "cardNumber": "4111111111111111", "securityCode": "123", "expirationMonth": "08", "expirationYear": "2030"}],
+  "IDENTITY": [{"firstName": "Alice", "lastName": "Example"}],
+  "PASSPORT": [{"fullname": "Alice Example", "number": "P1234567"}],
+  "SETTINGS": [{"title": "Theme", "value": "dark"}]
+}

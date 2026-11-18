@@ -20,3 +20,5 @@ button.health .badge { position: absolute; top: -4px; right: -4px; min-width: 16
 .gen-out { word-break: break-all; font-family: var(--mono); }
 .range { display: flex; flex-direction: column; gap: 6px; }
 .opts { display: flex; flex-wrap: wrap; gap: 10px; }
+.lockscreen input.pin { text-align: center; font-family: var(--mono); font-size: 22px; letter-spacing: 0.5em; width: 11ch; }
+.lockscreen .alt { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }

@@ -1,17 +1,26 @@
 // Per-device settings in KV: auto-lock, never-offer list; get/set for the rest are task work.
 import type { PassCore } from './core.ts'
-import { normAutoLock, normHost } from './types.ts'
+import { armAutoLock } from './lock.ts'
+import { DEFAULT_AUTOLOCK_MIN, normHost } from './types.ts'
 import type { SettingKey, Settings } from './types.ts'
 
+/** Presets in minutes; 0 = never while this tab is open (no idle timer). types.ts' AUTOLOCK_CHOICES may lack 0, so it is allowed here. */
+const LOCK_OK = [1, 5, 15, 30, 60, 240, 0]
+const lockMin = (m: unknown): number => (LOCK_OK.includes(Number(m)) && m !== null && m !== '' ? Number(m) : DEFAULT_AUTOLOCK_MIN)
+export const CLIP_OK = [15, 30, 90, 0]
+export const DEFAULT_CLIP_SECS = 90
+
 export async function autoLockMinutes(core: PassCore): Promise<number> {
-  await core.loadAutoLock()
+  const raw = (await core.env.local.get(['autoLockMin'])).autoLockMin
+  core.autoLock = raw === undefined ? DEFAULT_AUTOLOCK_MIN : lockMin(raw)
+  core.autoLockLoaded = true
   return core.autoLock
 }
 export async function setAutoLockMinutes(core: PassCore, m: number): Promise<number> {
-  core.autoLock = normAutoLock(m)
+  core.autoLock = lockMin(m)
   core.autoLockLoaded = true
   await core.env.local.set({ autoLockMin: core.autoLock })
-  if (core.session?.isUnlocked()) core.touch() // the new timeout counts from now
+  if (core.session?.isUnlocked()) { core.touch(); armAutoLock(core, core.autoLock) } // the new timeout counts from now; 0 cancels it
   return core.autoLock
 }
 
@@ -27,5 +36,24 @@ export async function setNeverOffer(core: PassCore, host: string, on: boolean): 
   return next
 }
 
-export async function getSetting<K extends SettingKey>(_core: PassCore, _key: K): Promise<Settings[K]> { throw new Error('not implemented') }
-export async function setSetting<K extends SettingKey>(_core: PassCore, _key: K, _value: Settings[K]): Promise<void> { throw new Error('not implemented') }
+export async function getSetting<K extends SettingKey>(core: PassCore, key: K): Promise<Settings[K]> {
+  if (key === 'autoLockMin') return (await autoLockMinutes(core)) as Settings[K]
+  const raw = (await core.env.local.get([key]))[key]
+  switch (key) {
+    case 'theme': return (raw === 'light' || raw === 'dark' ? raw : 'system') as Settings[K]
+    case 'lang': return (typeof raw === 'string' && raw ? raw : 'en') as Settings[K]
+    case 'clipSecs': return (raw === undefined || raw === null || !CLIP_OK.includes(Number(raw)) ? DEFAULT_CLIP_SECS : Number(raw)) as Settings[K]
+    case 'askReveal': return (raw === true) as Settings[K]
+    default: throw new Error(`unknown setting ${String(key)}`)
+  }
+}
+export async function setSetting<K extends SettingKey>(core: PassCore, key: K, value: Settings[K]): Promise<void> {
+  if (key === 'autoLockMin') { await setAutoLockMinutes(core, value as number); return }
+  let v: unknown = value
+  if (key === 'theme') v = value === 'light' || value === 'dark' ? value : 'system'
+  else if (key === 'lang') v = typeof value === 'string' && value ? value : 'en'
+  else if (key === 'clipSecs') v = CLIP_OK.includes(Number(value)) ? Number(value) : DEFAULT_CLIP_SECS
+  else if (key === 'askReveal') v = value === true
+  else throw new Error(`unknown setting ${String(key)}`)
+  await core.env.local.set({ [key]: v })
+}

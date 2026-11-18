@@ -1,0 +1,18 @@
+/* Forgot password (PM-A45..A50). */
+.auth.recover { text-align: left; align-items: stretch; margin-top: 8vh; }
+.recover .lockup { align-self: flex-start; }
+.recover h1 { margin: 6px 0 0; font-size: 28px; letter-spacing: -0.02em; }
+.recover h2 { margin: 10px 0 0; font-size: 17px; }
+.recover .locktile { align-self: center; }
+.recover .su-back { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; color: var(--ink-2); font-weight: 500; }
+.recover .su-note { margin: 0; font-size: 12px; color: var(--ink-3); }
+.rc-opts { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.rc-opt { display: flex; align-items: center; gap: 12px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; color: var(--ink); }
+.rc-opt:hover { background: var(--paper-2); }
+.rc-opt .rc-t { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.rc-opt .rc-t span { font-size: 13px; color: var(--ink-3); }
+.rc-opt > .ic:last-child { transform: scaleX(-1); color: var(--ink-3); }
+.rc-card { display: flex; gap: 10px; background: var(--paper-3); border-radius: 12px; padding: 14px; }
+.rc-card p { margin: 4px 0 0; font-size: 13px; color: var(--ink-2); }
+.rc-mail { color: var(--ink); text-decoration: underline; }
+.rc-secondary { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 13px; font-weight: 600; color: var(--ink); margin-top: 10px; }

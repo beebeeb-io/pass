@@ -1,1 +1,32 @@
 .side .sec { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--ink-3); padding: 14px 8px 4px; }
+.vrow { display: flex; align-items: center; gap: 2px; }
+.vrow .nav { flex: 1; min-width: 0; }
+.vrow .vedit { opacity: 0; padding: 6px; border: 0; background: none; color: var(--ink-3); border-radius: 8px; display: grid; place-items: center; }
+.vrow:hover .vedit, .vrow:focus-within .vedit { opacity: 1; }
+.vrow .vedit:hover { background: var(--paper-3); color: var(--ink); }
+.vrow .shared { color: var(--ink-3); font-size: 11px; font-weight: 600; background: var(--paper-3); border-radius: 999px; padding: 1px 7px; }
+.vc-vault-1 { color: var(--vault-1); } .vc-vault-2 { color: var(--vault-2); } .vc-vault-3 { color: var(--vault-3); } .vc-vault-4 { color: var(--vault-4); }
+.vc-vault-5 { color: var(--vault-5); } .vc-vault-6 { color: var(--vault-6); } .vc-vault-7 { color: var(--vault-7); } .vc-vault-8 { color: var(--vault-8); }
+.vbg-vault-1 { background: var(--vault-1); } .vbg-vault-2 { background: var(--vault-2); } .vbg-vault-3 { background: var(--vault-3); } .vbg-vault-4 { background: var(--vault-4); }
+.vbg-vault-5 { background: var(--vault-5); } .vbg-vault-6 { background: var(--vault-6); } .vbg-vault-7 { background: var(--vault-7); } .vbg-vault-8 { background: var(--vault-8); }
+.vmenu-btn { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; }
+.vmenu { position: fixed; inset: 0; z-index: 40; }
+.vmenu .pop { position: absolute; left: 240px; top: 150px; width: 320px; max-height: 70vh; overflow: auto; background: var(--card); border: 1px solid var(--line);
+  border-radius: 14px; padding: 8px; box-shadow: 0 12px 32px oklch(0 0 0 / .18); display: flex; flex-direction: column; gap: 2px; }
+.vmenu .pop .sec { padding: 8px 8px 4px; }
+.vmenu .pop button { border: 0; background: none; display: flex; align-items: center; gap: 10px; text-align: left; padding: 8px; }
+.vmenu .pop button:hover { background: var(--paper-2); }
+.vmenu .pop .tx { flex: 1; display: flex; flex-direction: column; } .vmenu .pop .tx small { color: var(--ink-3); }
+.vmodal { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: oklch(0 0 0 / .35); }
+.vmodal form { background: var(--card); border-radius: 16px; padding: 22px; width: min(420px, 92vw); display: flex; flex-direction: column; gap: 14px; }
+.vmodal h3 { margin: 0; font-size: 18px; }
+.vmodal p { margin: 0; color: var(--ink-2); font-size: 13px; }
+.vmodal .row2 { display: flex; gap: 8px; justify-content: flex-end; }
+.vpick { display: flex; flex-wrap: wrap; gap: 8px; }
+.vpick button { width: 36px; height: 36px; padding: 0; display: grid; place-items: center; border-radius: 10px; }
+.vpick button[aria-pressed="true"] { outline: 2px solid var(--focus); outline-offset: 1px; }
+.vpick.colors button { border-radius: 999px; border: 2px solid var(--card); }
+button.danger { background: var(--red); border-color: var(--red); color: var(--on-red); font-weight: 600; }
+button.danger:disabled { opacity: .45; cursor: not-allowed; }
+.vnone { max-width: 420px; margin: 12vh auto; display: flex; flex-direction: column; gap: 14px; padding: 0 16px; }
+.vnone h1 { margin: 0; font-size: 24px; }

@@ -9,6 +9,8 @@ export class PassCore {
   pendingPassword?: string
   autoLock = DEFAULT_AUTOLOCK_MIN
   autoLockLoaded = false
+  /** Why the last device registration / session sealing failed (best effort, so sign-in still succeeds). */
+  deviceError?: string
   constructor(public env: Env) {}
 
   driver: FetchDriver = async (method, path, body, token) => {

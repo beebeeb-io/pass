@@ -80,3 +80,85 @@ export function groupByKind(rows: ItemRow[]): [ItemType, ItemRow[]][] {
 }
 
 export const groupCode = (c: string) => (c.length === 6 ? `${c.slice(0, 3)} ${c.slice(3)}` : c.length === 8 ? `${c.slice(0, 4)} ${c.slice(4)}` : c)
+
+// ---- Web list (task 65): ListFilter, pinned on top, expiry, trash purge. All pure, on device. ----
+import type { ListFilter } from './pass/types.ts'
+
+const DAY = 86_400_000
+export const TRASH_DAYS = 30
+export const EXPIRY_DAYS = 60
+const norm = (s: string) => s.trim().toLowerCase()
+
+/** Username-like values: visible fields whose name says user or email. */
+const usernames = (item: Item): string[] =>
+  item.fields.filter((f) => f.kind !== 'hidden' && /user|email/i.test(f.name) && f.value).map((f) => f.value)
+
+/** Query over title, username, urls, field names and tags (never hidden values). */
+export function matchesQuery(item: Item, q: string): boolean {
+  const n = norm(q)
+  if (!n) return true
+  return [item.title, ...usernames(item), ...item.urls, ...item.fields.map((f) => f.name), ...(item.tags ?? [])]
+    .some((s) => s.toLowerCase().includes(n))
+}
+
+/** Which "view" a row is in: trash wins over archive; both stay out of the normal lists. */
+export const viewOf = (item: Item): 'trash' | 'archived' | 'active' => (item.trashed ? 'trash' : item.archived ? 'archived' : 'active')
+
+/** `vaultOf` lets the caller filter rows from several vaults; rows of one vault need no `vaultId` match. */
+export function matchesFilter(r: ItemRow, f: ListFilter, vaultOf?: (r: ItemRow) => string | undefined): boolean {
+  const it = r.item
+  const v = viewOf(it)
+  if (f.trash ? v !== 'trash' : f.archived ? v !== 'archived' : v !== 'active') return false
+  if (f.type && it.type !== f.type) return false
+  if (f.vaultId && vaultOf && vaultOf(r) !== f.vaultId) return false
+  if (f.tag && !(it.tags ?? []).some((x) => norm(x) === norm(f.tag!))) return false
+  if (f.favorites && !it.favorite) return false
+  return matchesQuery(it, f.q ?? '')
+}
+
+const byTitle = (a: ItemRow, b: ItemRow) => a.item.title.localeCompare(b.item.title, undefined, { sensitivity: 'base' })
+/** Pinned first (inside the trash and archive views too), then by title. */
+export const sortRows = (rows: ItemRow[]): ItemRow[] =>
+  [...rows].sort((a, b) => Number(!!b.item.pinned) - Number(!!a.item.pinned) || byTitle(a, b))
+
+export const applyFilter = (rows: ItemRow[], f: ListFilter, vaultOf?: (r: ItemRow) => string | undefined): ItemRow[] =>
+  sortRows(rows.filter((r) => matchesFilter(r, f, vaultOf)))
+
+/** Pinned rows on their own, the rest by letter (a pinned row is not repeated under its letter). */
+export function listSections(rows: ItemRow[]): { pinned: ItemRow[]; letters: [string, ItemRow[]][] } {
+  const pinned = rows.filter((r) => r.item.pinned)
+  return { pinned, letters: groupByLetter(rows.filter((r) => !r.item.pinned)) }
+}
+export const railLetters = (letters: [string, ItemRow[]][]): string[] => letters.map(([l]) => l)
+
+/** End of the expiry day, ms UTC. "YYYY-MM" is valid through the last day of that month. */
+export function expiryEnd(expires: string): number | undefined {
+  const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/.exec(expires.trim())
+  if (!m) return undefined
+  const y = +m[1]!, mo = +m[2]!
+  if (mo < 1 || mo > 12) return undefined
+  if (m[3]) { const d = +m[3]; return d >= 1 && d <= 31 ? Date.UTC(y, mo - 1, d + 1) : undefined }
+  return Date.UTC(y, mo, 1)
+}
+export const EXPIRING_TYPES: ItemType[] = ['card', 'identity', 'passport', 'driver_licence']
+/** Badge rule: a card or ID that has expired, or expires within 60 days. */
+export function expiryState(item: Item, now = Date.now()): 'expired' | 'soon' | undefined {
+  if (!item.expires || !EXPIRING_TYPES.includes(item.type)) return undefined
+  const end = expiryEnd(item.expires)
+  if (end === undefined) return undefined
+  if (end <= now) return 'expired'
+  return end - now <= EXPIRY_DAYS * DAY ? 'soon' : undefined
+}
+
+/** Items trashed more than 30 days ago (purged once per unlock). */
+export const purgeable = (rows: ItemRow[], now = Date.now()): ItemRow[] =>
+  rows.filter((r) => r.item.trashed && now - r.item.trashed > TRASH_DAYS * DAY)
+export const daysLeft = (item: Item, now = Date.now()): number =>
+  Math.max(0, Math.ceil(((item.trashed ?? now) + TRASH_DAYS * DAY - now) / DAY))
+
+/** Counts of the type chips over the rows that are in the current view (before the type filter). */
+export function typeCounts(rows: ItemRow[], f: ListFilter): [ItemType, number][] {
+  const m = new Map<ItemType, number>()
+  for (const r of rows) if (matchesFilter(r, { ...f, type: undefined })) m.set(r.item.type, (m.get(r.item.type) ?? 0) + 1)
+  return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+}

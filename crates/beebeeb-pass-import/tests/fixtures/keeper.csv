@@ -1,0 +1,5 @@
+Personal\Work,Example Shop,alice,pw-shop-1,https://shop.example.test,"line one
+line two",Team Vault,Customer number,C-42,TFC:Keeper,otpauth://totp/Shop:alice?secret=JBSWY3DPEHPK3PXP&issuer=Shop
+,Forum,bob,pw-forum-2,https://forum.example.test,,
+,,,,,,
+,Short

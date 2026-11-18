@@ -24,6 +24,12 @@ impl PassSession {
         core::emergency_confirm(&self.auth, id).await.map_err(pe)
     }
 
+    /// Grantee: accepts an invite.
+    #[wasm_bindgen(js_name = emergencyAccept)]
+    pub async fn emergency_accept(&self, id: &str) -> Result<(), JsError> {
+        core::emergency_accept(&self.auth, id).await.map_err(pe)
+    }
+
     #[wasm_bindgen(js_name = emergencyRequest)]
     pub async fn emergency_request(&self, id: &str) -> Result<(), JsError> {
         core::emergency_request(&self.auth, id).await.map_err(pe)

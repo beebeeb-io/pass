@@ -1,8 +1,124 @@
-// Stub (task 32): replaced by this module's own task.
-import { h } from './dom.ts'
-import type { Ctx, Panel } from './ctx.ts'
+// Item history panel: revisions with time and a field-level diff (names, values masked until revealed), view one, restore.
+import type { Item, ItemRow } from '../pass.ts'
 import { t } from '../i18n.ts'
+import type { Ctx, Panel } from './ctx.ts'
+import { h, icon, iconBtn, toast } from './dom.ts'
 
-export function historyPanel(_ctx: Ctx, _panel?: Panel): HTMLElement {
-  return h('div', { class: 'stub' }, t('history.title'))
+const MASK = '••••••••••••'
+const fmt = (ms: number) => new Date(ms).toLocaleString()
+
+export interface Change { name: string; value: string }
+
+/** Every named value of an item, keyed by a stable identity, so two versions can be compared. */
+export function flatten(it: Item): Map<string, Change> {
+  const m = new Map<string, Change>()
+  const put = (key: string, name: string, value: string) => m.set(key, { name, value })
+  put('title', t('history.f.title'), it.title)
+  put('type', t('history.f.type'), it.type)
+  for (const f of it.fields ?? []) put(`f:${f.id}`, f.name || t('history.f.field'), f.value)
+  for (const s of it.sections ?? []) for (const f of s.fields) put(`s:${s.id}:${f.id}`, `${s.name}: ${f.name || t('history.f.field')}`, f.value)
+  put('urls', t('history.f.url'), (it.urls ?? []).join(', '))
+  put('totp', t('history.f.totp'), it.totp ?? '')
+  put('notes', t('history.f.notes'), it.notes ?? '')
+  put('tags', t('history.f.tags'), (it.tags ?? []).join(', '))
+  put('favorite', t('history.f.favorite'), it.favorite ? '1' : '')
+  put('archived', t('history.f.archived'), it.archived ? String(it.archived) : '')
+  put('trashed', t('history.f.trashed'), it.trashed ? String(it.trashed) : '')
+  put('expires', t('history.f.expires'), it.expires ?? '')
+  put('passkeys', t('history.f.passkeys'), (it.passkeys ?? []).map((p) => p.id).join(', '))
+  put('attachments', t('history.f.attachments'), (it.attachments ?? []).map((a) => a.id + ':' + a.name).join(', '))
+  return m
+}
+
+/** Fields whose value differs between `prev` and `cur` (added, changed or removed). `prev` undefined = creation: nothing to compare. */
+export function diffItems(prev: Item | undefined, cur: Item): Change[] {
+  if (!prev) return []
+  const a = flatten(prev), b = flatten(cur)
+  const out: Change[] = []
+  for (const [k, v] of b) { const o = a.get(k); if ((o?.value ?? '') !== v.value) out.push(v) }
+  for (const [k, v] of a) if (!b.has(k) && v.value) out.push(v)
+  return out
+}
+
+function valueRow(name: string, value: string): HTMLElement {
+  const v = h('span', { class: 'v masked' }, value ? MASK : '')
+  let shown = false
+  const btn = iconBtn('eye', t('history.reveal'), () => {
+    shown = !shown
+    v.textContent = shown ? value : (value ? MASK : '')
+    v.classList.toggle('masked', !shown)
+    btn.replaceChildren(icon(shown ? 'eye-off' : 'eye'))
+    btn.title = btn.ariaLabel = t(shown ? 'history.conceal' : 'history.reveal')
+  })
+  return h('div', { class: 'c' }, h('span', { class: 'n' }, name), v, btn)
+}
+
+export function historyPanel(ctx: Ctx, panel?: Panel): HTMLElement {
+  const row: ItemRow | undefined = panel && panel.k === 'history' ? panel.row : undefined
+  const root = h('div', { class: 'hist' })
+  if (!row) return root
+  const vaultId = ctx.vault.id
+  const trashed = !!row.item.trashed
+  const canWrite = ctx.vault.role !== 'viewer'
+  const list = h('div', { class: 'revs' }, h('p', { class: 'state' }, t('history.loading')))
+  const back = () => ctx.go({ k: 'item' })
+
+  const finish = async (msg: string) => { toast(msg); await ctx.load(); ctx.select(row.id); ctx.drawAll() }
+
+  const untrash = h('button', { type: 'button', onclick: async () => {
+    try {
+      const { trashed: _t, ...rest } = row.item
+      await ctx.pass.saveItem(vaultId, row.id, { ...rest, updated: Date.now() }, row.revision)
+      await finish(t('history.untrash.done'))
+    } catch (e) { toast(ctx.fail(e)) }
+  } }, t('history.untrash'))
+
+  root.append(
+    h('div', { class: 'hd' }, iconBtn('back', t('history.back'), back), h('h1', {}, `${t('history.title')} · ${row.item.title}`)),
+    h('p', { class: 'meta' },
+      h('span', {}, t('history.created', { when: fmt(row.item.created) })),
+      h('span', {}, t('history.changed', { when: fmt(row.item.updated) }))),
+    ...(trashed ? [h('div', { class: 'banner' }, h('span', {}, t('history.trashed')), ...(canWrite ? [untrash] : []))] : []),
+    list)
+
+  const revCard = (rev: { revision: number; createdAt: number; item: Item }, prev: Item | undefined, current: boolean): HTMLElement => {
+    const changes = diffItems(prev, rev.item)
+    const detail = h('div', { class: 'chg' })
+    const slot = h('div', { class: 'slot' })
+    let open = false
+    const viewBtn = h('button', { class: 'link', type: 'button', onclick: () => {
+      open = !open
+      viewBtn.textContent = t(open ? 'history.hide' : 'history.view')
+      if (open) {
+        const m = flatten(rev.item)
+        detail.replaceChildren(...[...m.values()].filter((c) => c.value).map((c) => valueRow(c.name, c.value)))
+      } else detail.replaceChildren()
+    } }, t('history.view'))
+    const restore = () => slot.replaceChildren(h('div', { class: 'inline', role: 'alertdialog' },
+      h('div', { class: 't' }, t('history.restore.confirm', { title: row.item.title })),
+      h('button', { type: 'button', onclick: async () => {
+        try { await ctx.pass.restoreRevision(vaultId, row.id, rev.revision); await finish(t('history.restore.done')) } catch (e) { toast(ctx.fail(e)) }
+      } }, t('history.restore.ok')),
+      h('button', { class: 'link', type: 'button', onclick: () => slot.replaceChildren() }, t('history.cancel'))))
+    return h('div', { class: 'rev' + (current ? ' cur' : '') },
+      h('div', { class: 'row1' },
+        h('b', {}, current ? t('history.current') : t('history.version', { n: rev.revision })),
+        h('span', { class: 'when' }, fmt(rev.createdAt)),
+        viewBtn,
+        ...(!current && canWrite ? [h('button', { class: 'link', type: 'button', onclick: restore }, t('history.restore'))] : [])),
+      ...(prev ? [changes.length
+        ? h('p', { class: 'names' }, t('history.diff', { names: changes.map((c) => c.name).join(', ') }))
+        : h('p', { class: 'names' }, t('history.nochange'))] : [h('p', { class: 'names' }, t('history.first'))]),
+      ...(changes.length ? [h('div', { class: 'chg' }, ...changes.map((c) => valueRow(c.name, c.value)))] : []),
+      detail, slot)
+  }
+
+  ctx.pass.itemHistory(vaultId, row.id).then((revs) => {
+    // Newest first. The row's own revision is the current version; the rest are older saves.
+    const older = revs.filter((r) => r.revision < row.revision)
+    const cards: HTMLElement[] = [revCard({ revision: row.revision, createdAt: row.item.updated, item: row.item }, older[0]?.item, true)]
+    older.forEach((r, i) => cards.push(revCard(r, older[i + 1]?.item, false)))
+    list.replaceChildren(...(older.length ? cards : [cards[0]!, h('p', { class: 'state' }, t('history.empty'))]))
+  }).catch((e) => list.replaceChildren(h('p', { class: 'state' }, ctx.fail(e))))
+  return root
 }

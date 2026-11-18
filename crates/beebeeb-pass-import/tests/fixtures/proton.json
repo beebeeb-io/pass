@@ -1,0 +1,59 @@
+{
+  "version": "1.21.0",
+  "userId": "fixture-user",
+  "encrypted": false,
+  "vaults": {
+    "share-1": {
+      "name": "Personal",
+      "description": "",
+      "items": [
+        {"itemId": "i1", "shareId": "share-1", "state": 1, "aliasEmail": null, "pinned": true,
+         "createTime": 1700000000, "modifyTime": 1700000100, "contentFormatVersion": 6,
+         "data": {"metadata": {"name": "Example login", "note": "a note"},
+                  "extraFields": [{"fieldName": "Recovery", "type": "hidden", "data": {"content": "rc-1"}}],
+                  "type": "login",
+                  "content": {"itemEmail": "me@example.test", "itemUsername": "meuser", "password": "pw-fixture",
+                              "urls": ["https://example.test", "https://login.example.test"],
+                              "totpUri": "otpauth://totp/x?secret=ABC",
+                              "passkeys": [{"keyId": "k1", "content": "ZmFrZS1rZXk=", "domain": "example.test",
+                                            "rpId": "example.test", "userName": "meuser", "userId": "dTE=",
+                                            "credentialId": "Y3JlZDE", "createTime": 1700000050}]}}},
+        {"itemId": "i2", "shareId": "share-1", "state": 1, "aliasEmail": "x.alias@proton.test", "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000000,
+         "data": {"metadata": {"name": "Alias login", "note": ""}, "extraFields": [], "type": "login",
+                  "content": {"itemEmail": "x.alias@proton.test", "itemUsername": "", "password": "pw2", "urls": [], "totpUri": "", "passkeys": []}}},
+        {"itemId": "i3", "shareId": "share-1", "state": 2, "aliasEmail": null, "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000200,
+         "data": {"metadata": {"name": "Plain note", "note": "secret text"}, "extraFields": [], "type": "note", "content": {}}},
+        {"itemId": "i4", "shareId": "share-1", "state": 1, "aliasEmail": "shop.alias@proton.test", "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000000,
+         "data": {"metadata": {"name": "Shop alias", "note": "for shopping"}, "extraFields": [], "type": "alias", "content": {}}}
+      ]
+    },
+    "share-2": {
+      "name": "Work",
+      "description": "",
+      "items": [
+        {"itemId": "i5", "shareId": "share-2", "state": 1, "aliasEmail": null, "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000000,
+         "data": {"metadata": {"name": "Company card", "note": ""}, "extraFields": [], "type": "creditCard",
+                  "content": {"cardholderName": "A Person", "cardType": 0, "number": "4111111111111111",
+                              "verificationNumber": "123", "expirationDate": "2030-05", "pin": "1234"}}},
+        {"itemId": "i6", "shareId": "share-2", "state": 1, "aliasEmail": null, "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000000,
+         "data": {"metadata": {"name": "Me", "note": ""}, "extraFields": [], "type": "identity",
+                  "content": {"fullName": "A Person", "email": "a@example.test", "phoneNumber": "+31000000",
+                              "streetAddress": "Main St 1", "city": "Amsterdam", "countryOrRegion": "NL",
+                              "organization": "Initlabs", "passportNumber": "P123",
+                              "extraSections": [{"sectionName": "Extra", "sectionFields": [{"fieldName": "Badge", "type": "text", "data": {"content": "B-7"}}]}]}}},
+        {"itemId": "i7", "shareId": "share-2", "state": 1, "aliasEmail": null, "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000000,
+         "data": {"metadata": {"name": "Wifi office", "note": ""}, "extraFields": [], "type": "custom",
+                  "content": {"sections": [{"sectionName": "Network", "sectionFields": [{"fieldName": "SSID", "type": "text", "data": {"content": "office"}}, {"fieldName": "Key", "type": "hidden", "data": {"content": "wifi-pw"}}]}]}}},
+        {"itemId": "i8", "shareId": "share-2", "state": 1, "aliasEmail": null, "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000000,
+         "data": {"metadata": {"name": "Future thing", "note": ""}, "extraFields": [], "type": "hologram", "content": {}}}
+      ]
+    }
+  }
+}

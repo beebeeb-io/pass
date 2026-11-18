@@ -68,9 +68,9 @@ impl Fake {
                 let rows: Vec<_> = s
                     .sends
                     .iter()
-                    .map(|(id, _, p, m)| serde_json::json!({"id": id, "expires_at": 1, "max_views": m, "views": 0, "has_password": p.is_some()}))
+                    .map(|(id, _, p, m)| serde_json::json!({"id": id, "created_at": "2026-11-18T10:00:00Z", "expires_at": "2026-11-19T10:00:00Z", "max_views": m, "views": 0, "has_password": p.is_some(), "status": "active"}))
                     .collect();
-                (200, serde_json::json!({"sends": rows}).to_string())
+                (200, serde_json::json!({"links": rows}).to_string())
             }
             ("DELETE", p) if p.starts_with("/v1/pass/send/") => {
                 assert!(!public);
