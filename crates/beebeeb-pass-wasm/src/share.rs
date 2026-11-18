@@ -1,6 +1,7 @@
 //! Vault and item sharing (tasks 41, 78): thin wrappers over `beebeeb_pass::share`.
 
 use beebeeb_pass::api::Role;
+use beebeeb_pass::cache::PassCache;
 use beebeeb_pass::share;
 use wasm_bindgen::prelude::*;
 
