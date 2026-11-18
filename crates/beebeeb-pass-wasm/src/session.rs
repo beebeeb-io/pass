@@ -18,7 +18,27 @@ use crate::driver::FetchDriver;
 pub(crate) fn err<E: std::fmt::Display>(e: E) -> JsError {
     JsError::new(&e.to_string())
 }
+thread_local! {
+    static END_FLAG: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Any 401 on a pass call means the server ended the session: flag it so the session reads as closed
+/// (`vault_closed`) and refuses calls at once. A 401 that carries `attempts_left` is a wrong PIN, not that.
+fn note_401(e: &PassError) {
+    if let PassError::Transport(beebeeb_pass::TransportError::Http { status: 401, body }) = e
+        && !body.contains("attempts_left")
+    {
+        END_FLAG.with(|f| {
+            if let Some(f) = f.borrow().as_ref() {
+                f.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+    }
+}
+
 pub(crate) fn pe(e: PassError) -> JsError {
+    note_401(&e);
     match e {
         // Machine-readable so the UI can re-pull and retry.
         PassError::Transport(beebeeb_pass::TransportError::Conflict { current_revision }) => {
@@ -47,6 +67,8 @@ pub(crate) fn now_ms() -> i64 {
 
 pub(crate) type Client = SyncClient<HttpTransport<FetchDriver>, MemoryCache>;
 
+pub(crate) fn new_client_for(driver: &FetchDriver) -> Client { new_client(driver) }
+
 fn new_client(driver: &FetchDriver) -> Client {
     SyncClient::new(HttpTransport(driver.clone()), MemoryCache::new(), MergePolicy::LastWriterWins)
 }
@@ -74,7 +96,9 @@ impl PassSession {
     #[wasm_bindgen(js_name = signedOut)]
     pub fn signed_out(fetch: Function) -> PassSession {
         let driver = FetchDriver::new(fetch);
-        PassSession { auth: AuthSession::new(driver.clone()), client: new_client(&driver), driver }
+        let auth = AuthSession::new(driver.clone());
+        END_FLAG.with(|f| *f.borrow_mut() = Some(auth.end_flag()));
+        PassSession { auth, client: new_client(&driver), driver }
     }
 
     /// OPAQUE password sign-in (core's flow). Resolves `"signed_in"` or `"second_factor"`; rejects with
@@ -127,9 +151,10 @@ impl PassSession {
         self.auth.unlock(&master).map_err(pe)
     }
 
-    /// Drops `pass_root`, every vault key and the decrypted cache. The sign-in stays.
+    /// Pass "Lock": drops the master key, `pass_root`, every vault key, the token and the decrypted cache
+    /// (core lock state `screen_locked`). The sealed copies in the host's KV resume it.
     pub fn lock(&mut self) {
-        self.auth.lock();
+        beebeeb_pass::lock::lock(&mut self.auth);
         self.client.lock();
         self.client = new_client(&self.driver);
     }
@@ -145,8 +170,9 @@ impl PassSession {
     /// call fails: the session is signed out either way.
     #[wasm_bindgen(js_name = signOutRemote)]
     pub async fn sign_out_remote(&mut self) {
-        self.lock();
+        // Revoke first: a lock drops the token the revoke call needs.
         self.auth.sign_out_remote().await;
+        self.lock();
     }
 
     #[wasm_bindgen(js_name = isSignedIn)]
@@ -159,23 +185,34 @@ impl PassSession {
         self.auth.is_unlocked()
     }
 
-    /// Resumes a sign-in from a blob made by `sealSession` (device-bound). Task 36.
+    /// Gives a session that holds the master key (after `unlock*`) its token back from a blob made by
+    /// `sealSession` (device-bound). Rejects when the master key or `deviceId` differ from the sealing ones.
+    /// A locked session resumes with `unlockPassword` / `pinUnlock` / `passkeyUnlock` instead.
     #[wasm_bindgen(js_name = resumeSealed)]
     pub async fn resume_sealed(&mut self, sealed_session: &[u8], device_id: &str) -> Result<(), JsError> {
-        let _ = (sealed_session, device_id);
-        Err(JsError::new("not_implemented"))
+        let master = self.auth.master_key().ok_or_else(|| err("locked"))?;
+        let token = beebeeb_pass::persist::open_session(master, device_id, sealed_session).map_err(pe)?;
+        self.auth.adopt_token_only(&token);
+        Ok(())
     }
 
-    /// Seals the session token for this device. Task 36.
+    /// Seals the session token for this device (HKDF of the master key, bound to `deviceId`). Needs an
+    /// unlocked session that holds its token.
     #[wasm_bindgen(js_name = sealSession)]
     pub fn seal_session(&self, device_id: &str) -> Result<Vec<u8>, JsError> {
-        let _ = device_id;
-        Err(JsError::new("not_implemented"))
+        let master = self.auth.master_key().ok_or_else(|| err("locked"))?;
+        let token = self.auth.session_token().ok_or_else(|| err("no_session_token"))?;
+        beebeeb_pass::persist::seal_session(master, device_id, token).map_err(pe)
     }
 
+    /// `navigator.onLine`; true when the host has no `navigator`.
     #[wasm_bindgen(js_name = isOnline)]
     pub fn is_online(&self) -> Result<bool, JsError> {
-        Err(JsError::new("not_implemented"))
+        let nav = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("navigator")).unwrap_or(JsValue::UNDEFINED);
+        if nav.is_undefined() || nav.is_null() {
+            return Ok(true);
+        }
+        Ok(js_sys::Reflect::get(&nav, &JsValue::from_str("onLine")).ok().and_then(|v| v.as_bool()).unwrap_or(true))
     }
 
     /// A fresh UUIDv4 for vaults and items.
