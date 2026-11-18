@@ -144,6 +144,8 @@ impl State {
             };
             rep.set(|g| g.new = NewPhase::Waiting(qr));
             if let Err(e) = flow::link::wait(&net, &id, &cancel) {
+                // Drops the handshake (and an approved key) this worker thread holds.
+                beebeeb_pass::link::link_cancel(&id);
                 return end(e);
             }
             rep.set(|g| g.new = NewPhase::Opening);
