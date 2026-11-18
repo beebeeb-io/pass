@@ -11,6 +11,10 @@ use beebeeb_core::auth_flow::sign_in::{PendingSecondFactor, SignIn, SignInStep};
 use beebeeb_core::auth_flow::{AuthFlowError, HttpRequest, HttpResponse, Method};
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
+use core_flows::flows::{LockFlow, LockLevel, LockState as CoreLockState, StartFacts};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use zeroize::Zeroizing;
 
 use crate::error::PassError;
 use crate::http::HttpDriver;
@@ -28,6 +32,22 @@ pub struct AuthSession<D: HttpDriver> {
     second_factor: Option<PendingSecondFactor>,
     signed_in: bool,
     pass_root: Option<ProductKey>,
+    /// Kept only while unlocked, so `sealSession` can seal the token. Dropped by [`Self::lock`].
+    master: Option<MasterKey>,
+    /// The session token, when this session holds one (not when the host adds the auth itself).
+    token: Option<Zeroizing<String>>,
+    flow: LockFlow,
+    /// Set (from any clone of [`Self::end_flag`]) when the server answered 401 to the session token.
+    ended: Arc<AtomicBool>,
+}
+
+fn closed_flow() -> LockFlow {
+    LockFlow::at_start(StartFacts {
+        session_stored: true,
+        ask_password_at_start: None,
+        vault_closed: None,
+        app_lock: None,
+    })
 }
 
 fn auth_err(e: AuthFlowError) -> PassError {
@@ -38,19 +58,50 @@ impl<D: HttpDriver> AuthSession<D> {
     /// `driver` must be the one the sync transport uses (clone a shared handle), so the session token
     /// set here reaches `/v1/pass/...` calls.
     pub fn new(driver: D) -> Self {
-        Self { driver, second_factor: None, signed_in: false, pass_root: None }
+        Self {
+            driver,
+            second_factor: None,
+            signed_in: false,
+            pass_root: None,
+            master: None,
+            token: None,
+            flow: LockFlow::at_start(StartFacts {
+                session_stored: false,
+                ask_password_at_start: None,
+                vault_closed: None,
+                app_lock: None,
+            }),
+            ended: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     /// A host that already holds a session token (extension service worker, CLI) adopts it.
     pub fn adopt_session(&mut self, token: &str) {
         self.driver.set_session_token(Some(token));
+        self.token = Some(Zeroizing::new(token.to_string()));
         self.signed_in = true;
+        self.signed_in_flow();
+    }
+
+    /// A locked but signed-in session gets its token back (the driver sends it again).
+    pub fn adopt_token_only(&mut self, token: &str) {
+        self.driver.set_session_token(Some(token));
+        self.token = Some(Zeroizing::new(token.to_string()));
+    }
+
+    /// A signed-in session with no key yet is a closed vault in core's lock flow.
+    fn signed_in_flow(&mut self) {
+        self.ended.store(false, Ordering::SeqCst);
+        if self.flow.state() == CoreLockState::SignedOut {
+            self.flow = closed_flow();
+        }
     }
 
     /// The host adds the session auth itself (a fetch callback with cookies or a stored token): mark
     /// the session signed in without handing the driver a token.
     pub fn assume_signed_in(&mut self) {
         self.signed_in = true;
+        self.signed_in_flow();
     }
 
     /// Core's request paths are `/api/v1/...`; the driver's base URL already ends at the API root and
@@ -105,11 +156,20 @@ impl<D: HttpDriver> AuthSession<D> {
     /// Unlocks with the account master key. Requires a sign-in: an unlocked, signed-out session would
     /// read nothing.
     pub fn unlock(&mut self, master: &MasterKey) -> Result<(), PassError> {
-        if !self.signed_in {
+        self.install_keys(master)?;
+        // The strongest proof (key from the device store, recovery phrase, device link).
+        let _ = self.flow.known_device_unlocked();
+        Ok(())
+    }
+
+    /// Loads `pass_root` and the master key without touching the lock flow (the caller reports the proof).
+    pub(crate) fn install_keys(&mut self, master: &MasterKey) -> Result<(), PassError> {
+        if !self.signed_in || self.ended.load(Ordering::SeqCst) {
             return Err(auth_err(AuthFlowError::WrongState));
         }
         self.pass_root =
             Some(derive_product_key(master, Product::Pass).map_err(|e| PassError::Auth(e.to_string()))?);
+        self.master = Some(MasterKey::from_bytes(*master.to_bytes()));
         Ok(())
     }
 
@@ -121,8 +181,66 @@ impl<D: HttpDriver> AuthSession<D> {
     }
 
     /// Drops `pass_root` (zeroized on drop); the sign-in stays. The caller also locks its `SyncClient`.
+    /// Pass "Lock": core's screen level, with every key and the token dropped from memory. The sealed
+    /// copies in the host's KV stay. `signed_in` stays (the sealed session can resume it).
     pub fn lock(&mut self) {
         self.pass_root = None;
+        self.master = None;
+        if self.token.take().is_some() {
+            self.driver.set_session_token(None);
+        }
+        let _ = self.flow.lock(LockLevel::Screen);
+    }
+
+    /// The server refused the session token: keys and token are dropped, the lock state is `vault_closed`
+    /// and only a full sign-in opens it again.
+    pub fn session_ended(&mut self) {
+        self.pass_root = None;
+        self.master = None;
+        self.token = None;
+        self.second_factor = None;
+        self.signed_in = false;
+        self.driver.set_session_token(None);
+        self.flow.session_ended();
+        self.ended.store(false, Ordering::SeqCst);
+    }
+
+    /// Applies a 401 reported through [`Self::end_flag`], if one is pending.
+    pub fn apply_ended(&mut self) {
+        if self.ended.load(Ordering::SeqCst) {
+            self.session_ended();
+        }
+    }
+
+    /// Shared flag a transport layer sets on a 401; until [`Self::apply_ended`] runs the session already
+    /// reads as locked and refuses pass calls.
+    pub fn end_flag(&self) -> Arc<AtomicBool> {
+        self.ended.clone()
+    }
+
+    pub(crate) fn flow_mut(&mut self) -> &mut LockFlow {
+        &mut self.flow
+    }
+
+    pub(crate) fn driver(&self) -> &D {
+        &self.driver
+    }
+
+    pub(crate) fn core_state(&self) -> CoreLockState {
+        if self.ended.load(Ordering::SeqCst) && self.flow.state() != CoreLockState::SignedOut {
+            return CoreLockState::VaultClosed;
+        }
+        self.flow.state()
+    }
+
+    /// The master key while unlocked (for sealing); `None` when locked.
+    pub fn master_key(&self) -> Option<&MasterKey> {
+        self.master.as_ref()
+    }
+
+    /// The session token while unlocked and held here; `None` when locked or the host adds the auth.
+    pub fn session_token(&self) -> Option<&str> {
+        self.token.as_ref().map(|t| t.as_str())
     }
 
     /// Locks and forgets the session token locally. Server-side session revocation is the host's call.
@@ -130,7 +248,10 @@ impl<D: HttpDriver> AuthSession<D> {
         self.lock();
         self.second_factor = None;
         self.signed_in = false;
+        self.token = None;
         self.driver.set_session_token(None);
+        self.flow.signed_out();
+        self.ended.store(false, Ordering::SeqCst);
     }
 
     /// Revokes the session on the server (`POST /v1/auth/logout`, authenticated by the driver's session
@@ -149,11 +270,14 @@ impl<D: HttpDriver> AuthSession<D> {
     }
 
     pub fn is_unlocked(&self) -> bool {
-        self.pass_root.is_some()
+        self.pass_root.is_some() && !self.ended.load(Ordering::SeqCst)
     }
 
     /// The vault root for `SyncClient` calls; [`PassError::Locked`] when locked.
     pub fn pass_root(&self) -> Result<&ProductKey, PassError> {
+        if self.ended.load(Ordering::SeqCst) {
+            return Err(PassError::Locked);
+        }
         self.pass_root.as_ref().ok_or(PassError::Locked)
     }
 }
