@@ -463,6 +463,8 @@ fn setup(s: &mut State, waker: Waker) {
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.drain();
     changed |= s.tick(now, unix_now());
+    #[cfg(target_os = "macos")]
+    sync_panel(s, tx);
     if std::mem::take(&mut s.clear_clip) {
         tx.clear_secret_clipboard();
         tx.resize_window(MAIN_SIZE);
@@ -471,6 +473,18 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_secs_f64(secs));
     }
     changed
+}
+
+/// macOS: the window is the compact floating panel while quick access is open (or waiting on the unlock).
+#[cfg(target_os = "macos")]
+fn sync_panel(s: &State, tx: &mut Tx) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PANEL: AtomicBool = AtomicBool::new(false);
+    let want = window::panel_wanted(s);
+    if PANEL.swap(want, Ordering::Relaxed) != want {
+        tx.resize_window(if want { QUICK_SIZE } else { MAIN_SIZE });
+        window::set_panel(want);
+    }
 }
 
 pub fn run() {
