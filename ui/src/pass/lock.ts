@@ -87,12 +87,30 @@ export function dropWithoutPersist(core: PassCore): void {
   core.dropSession()
 }
 
+const probed = new WeakMap<PassCore, boolean>()
+/** Passkey unlock exists in this wasm build? The stubs answer `not_implemented` whatever the state, so ask one on a throwaway
+ *  session (or the live one). Any other answer, even "locked", means the call exists. Cached once known. */
+export async function passkeyAvailable(core: PassCore): Promise<boolean> {
+  const hit = probed.get(core)
+  if (hit !== undefined) return hit
+  let s = held.get(core) ?? core.session
+  const own = !s
+  try {
+    if (!s) s = await core.env.makeSession(core.driver)
+    if (!s.passkeyEnrollOptions || !s.passkeyUnlock || !core.env.webauthn) return false
+    let ok = true
+    try { await s.passkeyEnrollOptions() } catch (e) { ok = !/not_implemented/i.test(e instanceof Error ? e.message : String(e)) }
+    probed.set(core, ok)
+    return ok
+  } catch { return false } finally { if (own) s?.free?.() }
+}
+
 export async function lockInfo(core: PassCore): Promise<LockInfo> {
   const kv = await core.env.local.get(['pin', 'passkey', 'session', 'sealed'])
   const s = held.get(core) ?? core.session
   const st = s?.attemptState?.() ?? { failures: 0, waitUntilMs: 0 }
   return {
-    pin: !!kv.pin, passkey: !!kv.passkey, attempts: st.failures, waitUntilMs: st.waitUntilMs,
+    pin: !!kv.pin, passkey: !!kv.passkey, passkeyAvailable: await passkeyAvailable(core), attempts: st.failures, waitUntilMs: st.waitUntilMs,
     sessionEnded: !!kv.sealed && !kv.session && !(core.session?.isUnlocked()),
   }
 }

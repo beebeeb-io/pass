@@ -84,12 +84,12 @@ export function lockScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, d
 interface Flash { kind?: 'passkey' | 'wrong' | 'pin-gone'; pinLeft?: number; usePassword?: boolean }
 
 async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Done, flash: Flash): Promise<void> {
-  const info = await pass.lockInfo().catch((): LockInfo => ({ pin: false, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: false }))
+  const info = await pass.lockInfo().catch((): LockInfo => ({ pin: false, passkey: false, passkeyAvailable: false, attempts: 0, waitUntilMs: 0, sessionEnded: false }))
   const ended = info.sessionEnded || flash.kind === 'pin-gone'
   const signOut = h('button', { class: 'link', type: 'button', onclick: async () => { await pass.signOut(); await done() } }, t('lockscreen.signOut'))
   const finish = async (fromPassword: boolean) => {
     await done()
-    if (fromPassword && !offered && !info.pin && !info.passkey && !ended) { offered = true; lockOffer(pass) }
+    if (fromPassword && !offered && !info.pin && !info.passkey && !ended) { offered = true; lockOffer(pass, !!info.passkeyAvailable) }
   }
 
   // ---- session ended / PIN gone: full sign-in (PM-02d) ----
@@ -140,7 +140,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
     const msg = h('div', {})
     if (flash.kind === 'passkey') msg.append(note('bad', t('lockscreen.passkeyFailed'), t('lockscreen.passkeyFailedBody')))
     shell(root, t('lockscreen.title'), t('lockscreen.sub'), msg, box.el, h('p', { class: 'sub' }, t('lockscreen.pinHint')),
-      ...(info.passkey ? [passkeyBtn()] : []),
+      ...(info.passkey && info.passkeyAvailable ? [passkeyBtn()] : []),
       h('div', { class: 'lock-links' },
         h('button', { class: 'link', type: 'button', onclick: () => void draw(root, pass, opts, done, { usePassword: true }) }, t('lockscreen.usePassword')), signOut))
     box.focus()
@@ -183,7 +183,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
       else pw.focus()
     }
   })
-  shell(root, t('lockscreen.title'), t('lockscreen.sub'), msg, form, ...(info.passkey ? [passkeyBtn()] : []),
+  shell(root, t('lockscreen.title'), t('lockscreen.sub'), msg, form, ...(info.passkey && info.passkeyAvailable ? [passkeyBtn()] : []),
     h('div', { class: 'lock-links' },
       ...(info.pin ? [h('button', { class: 'link', type: 'button', onclick: () => void draw(root, pass, opts, done, {}) }, t('lockscreen.usePin'))] : []), signOut))
   if (wait()) timer = setInterval(wait, 1000)
@@ -201,7 +201,7 @@ export function dismissOffer(): void {
 }
 
 /** PM-01d/e: after a password unlock the vault list opens at once; this is a dismissible card on top of it. */
-export function lockOffer(pass: PassApi): void {
+export function lockOffer(pass: PassApi, passkeyAvailable = false): void {
   dismissOffer()
   const err = h('div', { class: 'error', hidden: true, role: 'alert' })
   const fail = (e: unknown) => { err.textContent = say(e); err.removeAttribute('hidden') }
@@ -246,7 +246,7 @@ export function lockOffer(pass: PassApi): void {
     h('div', { class: 'lock-offer-text' }, h('b', {}, t('lockscreen.offerPinTitle')), t('lockscreen.offerSub')),
     h('div', { class: 'lock-offer-actions' },
       h('button', { class: 'primary', type: 'button', onclick: pinFlow }, t('lockscreen.offerSetPin')),
-      h('button', { class: 'alt', type: 'button', onclick: () => void passkey() }, icon('key', 16), t('lockscreen.offerPasskey')),
+      ...(passkeyAvailable ? [h('button', { class: 'alt', type: 'button', onclick: () => void passkey() }, icon('key', 16), t('lockscreen.offerPasskey'))] : []),
       h('button', { class: 'link', type: 'button', onclick: close }, t('lockscreen.notNow'))))
   banner = card
   document.body.append(card)

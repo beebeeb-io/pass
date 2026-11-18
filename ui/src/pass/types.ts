@@ -198,7 +198,7 @@ export class NotSignedIn extends Error { constructor() { super('not signed in') 
 export class Locked extends Error { constructor() { super('locked') } }
 
 export type PassState = 'signed-out' | 'locked' | 'unlocked'
-export interface LockInfo { pin: boolean; passkey: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean }
+export interface LockInfo { pin: boolean; passkey: boolean; /** The wasm build can unlock with a passkey (probed at runtime). Offers need it. */ passkeyAvailable?: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean }
 export type Role = 'owner' | 'manager' | 'editor' | 'viewer'
 
 export interface LinkStart { linkId: string; qrSvgPath: string; size: number; code: string }
