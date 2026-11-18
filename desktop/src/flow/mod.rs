@@ -54,6 +54,10 @@ pub enum Fail {
     /// Sign-in refused (wrong email or password, or the server said no).
     Auth,
     WrongCode,
+    /// Sign-in answered 429 (PM-A21).
+    RateLimited,
+    /// Sign-in refused because the account was deleted (PM-A63).
+    AccountDeleted,
     BadPhrase,
     /// The phrase is valid but does not open this account's vault.
     WrongKey,
@@ -72,6 +76,8 @@ impl Fail {
             Fail::WrongPassword => "That password isn't right.",
             Fail::Auth => "Beebeeb couldn't sign you in. Check your email and password.",
             Fail::WrongCode => "That code isn't right.",
+            Fail::RateLimited => "Too many attempts. Wait a minute, then try again.",
+            Fail::AccountDeleted => "This Beebeeb account was deleted.",
             Fail::BadPhrase => "That isn't a valid recovery phrase. Check the 12 words.",
             Fail::WrongKey => "That recovery phrase doesn't open this account's vault.",
             Fail::NoNetwork => "Beebeeb can't be reached. Check your connection.",
