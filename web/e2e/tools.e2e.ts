@@ -86,6 +86,9 @@ test('travel mode: on hides a vault after reload; off with password brings it ba
   await page.getByRole('button', { name: t('vaults.new'), exact: true }).click()
   await page.getByLabel(t('vaults.name')).fill('Secret')
   await page.getByRole('button', { name: t('vaults.add') }).click()
+  // Creating a vault switches to it and resets the panel; open the tool only after that has settled.
+  await expect(inShell(page).getByRole('button', { name: /^Secret/ }).first()).toBeVisible()
+  await expect(page.getByLabel(t('vaults.name'))).toHaveCount(0)
   await openTool(page, 'shell.travel')
   await page.getByRole('switch', { name: t('travel.safe.toggle', { name: 'Safe' }) }).check()
   await expect(page.getByRole('switch', { name: t('travel.toggle.label') })).toBeEnabled()
