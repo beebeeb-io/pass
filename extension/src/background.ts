@@ -9,8 +9,17 @@ const pass = new Pass(chromeEnv())
 
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === LOCK_ALARM) void pass.lock()
-  else if (a.name === KEEPALIVE_ALARM) void pass.state() // the wake-up itself keeps the worker alive
+  else if (a.name === KEEPALIVE_ALARM) void keepAlive()
 })
+// The wake-up itself keeps the worker alive, but only while unlocked: a fresh worker has no session, so a stale
+// keep-alive (left from before a reload) is cleared instead of pinning an empty worker.
+async function keepAlive() {
+  if ((await pass.state()) !== 'unlocked') void chrome.alarms.clear(KEEPALIVE_ALARM)
+}
+// A service-worker (re)start has dropped the in-memory session: locked, never signed out. The sealed key, PIN and
+// passkey records and the snapshot stay in chrome.storage.local.
+void chrome.alarms.clear(KEEPALIVE_ALARM)
+void chrome.alarms.clear(LOCK_ALARM)
 chrome.runtime.onInstalled.addListener(() => void pass.lock())
 
 const host: Host = {

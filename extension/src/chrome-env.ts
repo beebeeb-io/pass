@@ -5,12 +5,47 @@ import type { Env, FetchDriver, ImportPreview, KV, SessionLike, TotpState } from
 export const LOCK_ALARM = 'bb-pass-autolock'
 export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
 
-function chromeKV(area: chrome.storage.StorageArea): KV {
+/** Same keys as web/src/store.ts: only these (plus `recent:*`) may reach chrome.storage.local, so a bare token or key
+ *  cannot be stored by mistake. `pin`, `passkey`, `sealed` and `snapshot` hold sealed records only. */
+export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer'] as const
+const KEYS = new Set<string>(['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', ...SETTINGS])
+export function allowed(k: string): boolean {
+  return KEYS.has(k) || (k.startsWith('recent:') && k.length > 7)
+}
+function check(ks: string[]): void {
+  for (const k of ks) if (!allowed(k)) throw new Error(`store: key not allowed: ${k}`)
+}
+
+// chrome.storage is JSON: bytes (the encrypted snapshot) travel as { __b64 }.
+const B64 = '__b64'
+function enc(v: unknown): unknown {
+  if (v instanceof Uint8Array) {
+    let s = ''
+    for (let i = 0; i < v.length; i += 0x8000) s += String.fromCharCode(...v.subarray(i, i + 0x8000))
+    return { [B64]: btoa(s) }
+  }
+  return v
+}
+function dec(v: any): any {
+  return v && typeof v === 'object' && typeof v[B64] === 'string' ? Uint8Array.from(atob(v[B64]), (c) => c.charCodeAt(0)) : v
+}
+
+export function chromeKV(area: chrome.storage.StorageArea): KV {
   return {
-    get: (keys) => area.get(keys),
-    set: (items) => area.set(items),
-    remove: (keys) => area.remove(keys),
-    keys: async () => Object.keys(await area.get(null)),
+    async get(keys) {
+      check(keys)
+      const r = await area.get(keys)
+      return Object.fromEntries(Object.entries(r).map(([k, v]) => [k, dec(v)]))
+    },
+    set: async (items) => {
+      check(Object.keys(items))
+      await area.set(Object.fromEntries(Object.entries(items).map(([k, v]) => [k, enc(v)])))
+    },
+    remove: async (keys) => {
+      check(keys)
+      await area.remove(keys)
+    },
+    keys: async () => Object.keys(await area.get(null)).filter(allowed),
   }
 }
 
@@ -35,7 +70,7 @@ export function chromeEnv(): Env {
     makeSession: wasmSession,
     scheduleLock: (m) => {
       void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 1) })
-      void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 }) // keeps the worker (and the session) alive
+      void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 }) // only while unlocked: cancelLock clears it
     },
     cancelLock: () => {
       void chrome.alarms.clear(LOCK_ALARM)
