@@ -1,0 +1,5 @@
+Title,URL,Username,Password,Notes,OTPAuth
+example.org (alice),https://example.org,alice,sf-pass-1,"two
+lines",otpauth://totp/example.org:alice?secret=JBSWY3DPEHPK3PXP&issuer=example.org
+bare.test,https://bare.test,bob,sf-pass-2,,
+,,,,,

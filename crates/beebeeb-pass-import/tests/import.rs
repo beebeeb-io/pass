@@ -98,3 +98,45 @@ fn guess_fixtures() {
     assert_eq!(guess("lp.csv", b"url,username,password,totp,extra,name,grouping,fav\n"), Some(Format::LastpassCsv));
     assert_eq!(guess("random.bin", b"\x00\x01"), None);
 }
+
+#[test]
+fn firefox() {
+    let r = import(Format::FirefoxCsv, &fx("firefox.csv"), NOW, None).unwrap();
+    assert_eq!(r.preview.login, 2);
+    assert_eq!(r.preview.skipped.len(), 1);
+    assert_eq!(r.items[0].title, "www.example.org");
+    assert_eq!(r.items[0].created, 1_700_000_000_000);
+    assert_eq!(r.items[0].updated, 1_700_000_200_000);
+    assert!(r.items[1].fields.iter().any(|f| f.name == "HTTP realm" && f.value == "Private Area"));
+}
+
+#[test]
+fn safari_otp_lands_in_totp() {
+    let r = import(Format::SafariCsv, &fx("safari.csv"), NOW, None).unwrap();
+    assert_eq!(r.preview.login, 2);
+    assert_eq!(r.preview.skipped.len(), 1);
+    assert!(r.items[0].totp.as_deref().unwrap().starts_with("otpauth://totp/"));
+    assert_eq!(r.items[0].notes, "two\nlines");
+    assert!(r.items[1].totp.is_none());
+}
+
+#[test]
+fn chrome_family_without_note() {
+    let r = import_chrome_csv(&fx("edge.csv"), NOW).unwrap();
+    assert_eq!(r.preview.login, 1);
+    assert_eq!(r.items[0].urls, vec!["https://example.com"]);
+}
+
+#[test]
+fn bitwarden_csv() {
+    let r = import(Format::BitwardenCsv, &fx("bitwarden.csv"), NOW, None).unwrap();
+    assert_eq!((r.preview.login, r.preview.note), (1, 1));
+    assert_eq!(r.preview.skipped.len(), 1);
+    let l = &r.items[0];
+    assert_eq!(l.tags, vec!["Work/Infra"]);
+    assert!(l.favorite);
+    assert_eq!(l.urls.len(), 2);
+    assert!(l.totp.is_some());
+    assert!(l.fields.iter().any(|f| f.name == "PIN" && f.value == "0000"));
+    assert!(!r.items[1].favorite);
+}
