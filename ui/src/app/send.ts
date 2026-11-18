@@ -147,6 +147,9 @@ export function sendPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   return root
 }
 
+/** A 410 body may say "expired or used up": any hint of views running out wins; only a bare "expired" is expired. */
+export const goneIsExpired = (m: string): boolean => /expired/i.test(m) && !/used|exhaust|views|opens|consumed/i.test(m)
+
 type Opener = (id: string, key: string, password?: string) => Promise<Item>
 
 /** `/s/<id>`: no sign-in. `open` is the host's `pass.sendOpen` (wasm free sendOpen); the key comes from the URL fragment. */
@@ -159,7 +162,11 @@ export async function sendViewer(root: HTMLElement, key: string, open?: Opener):
   if (!id || !key) return state(t('send.view.badKey'), t('send.view.badKeySub'))
   if (!open) return state(t('send.view.error'), t('send.view.errorSub'))
   const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
-  const gone = (m: string) => state(/expired/i.test(m) ? t('send.view.expired') : t('send.view.usedUp'), /expired/i.test(m) ? t('send.view.expiredSub') : t('send.view.usedUpSub'))
+  // A 410 body may say "expired or used up": any hint of views running out wins; only a bare "expired" is expired.
+  const gone = (m: string) => {
+    const expired = goneIsExpired(m)
+    return state(expired ? t('send.view.expired') : t('send.view.usedUp'), expired ? t('send.view.expiredSub') : t('send.view.usedUpSub'))
+  }
 
   const attempt = async (pw?: string): Promise<void> => {
     card(h('p', { class: 'sd-muted', role: 'status' }, t('send.view.opening')))
