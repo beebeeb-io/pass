@@ -78,7 +78,7 @@ test('health: reused pair shown, known-breached password flagged (68)', async ({
   await expect(page.getByText(t('health.group', { n: 1 }))).toBeVisible()
   await page.getByRole('button', { name: t('health.back') }).click().catch(() => {})
   await page.getByText(t('health.breached.title')).first().click()
-  await expect(page.getByText(/pwned-/)).toBeVisible()
+  await expect(page.getByRole('region', { name: t('health.title') }).getByText(/pwned-/)).toBeVisible()
 })
 
 test('travel mode: on hides a vault after reload; off with password brings it back (72)', async ({ page }) => {
