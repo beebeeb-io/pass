@@ -35,6 +35,7 @@ use crate::store::OpenVault;
 mod auth;
 mod lock;
 mod list;
+pub use list::{View, actions_for, counts, groups, tags};
 mod item;
 mod editor;
 mod generator;
@@ -147,6 +148,7 @@ pub struct State {
     pub inbox: Arc<Mutex<Vec<Done>>>,
     pub waker: Option<Waker>,
     pub filter: Option<ItemType>,
+    pub list: list::ListState,
     pub selected: Option<usize>,
     pub pane: Pane,
     /// Ids of hidden fields the person revealed; cleared on lock and when another item is picked.
@@ -233,6 +235,7 @@ impl State {
             inbox: Arc::new(Mutex::new(Vec::new())),
             waker: None,
             filter: None,
+            list: list::ListState::default(),
             selected: None,
             pane: Pane::Detail,
             revealed: HashSet::new(),
@@ -326,6 +329,7 @@ impl State {
         self.note = o.note.map(str::to_string);
         self.selected = None;
         self.filter = None;
+        self.list = list::ListState::default();
         self.pane = Pane::Detail;
         self.problem = None;
         self.screen = Screen::Vault;
@@ -389,6 +393,9 @@ fn on_global_shortcut(s: &mut State, tx: &mut Tx) {
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     s.touch();
+    if s.list_key(ev, tx) {
+        return true;
+    }
     if s.quick && ev.key == rune::Key::Escape {
         s.close_quick(tx);
         return true;

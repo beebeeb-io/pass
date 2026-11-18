@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::app::{View, actions_for, counts, groups, tags};
 
 pub(super) const FILTERS: [(&str, Option<ItemType>); 5] = [
     ("All items", None),
@@ -51,6 +52,8 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                 .on_press(move |s: &mut State| s.set_filter(kind))
         }))
         .child(el().h(8.0))
+        .children(views(s, t))
+        .child(el().h(8.0))
         .child(nav("nav-new", "New item", s.pane == Pane::Edit, t).on_press(|s: &mut State| s.new_item()))
         .child(nav("nav-generator", "Generator", s.pane == Pane::Generator, t).on_press(|s: &mut State| s.open_generator()))
         .child(nav("nav-import", "Import", s.pane == Pane::Import, t).on_press(|s: &mut State| s.open_import()))
@@ -74,37 +77,23 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         .h_full()
         .fill(t.bg)
         .child(
-            row().h(44.0).px(14.0).child(label(
+            row().h(44.0).px(14.0).items_center().child(label(
                 "list-title",
-                &format!("{} items", visible.len()),
+                &format!("{} {}", visible.len(), if visible.len() == 1 { "item" } else { "items" }),
                 type_::TITLE,
                 t.text,
             )),
         )
+        .child(chips(s, t))
+        .child(match s.list.menu {
+            Some(i) => menu(s, i, t),
+            None => el().h(0.0),
+        })
         .child(
-            col().grow(1.0).scroll(rune::ScrollSpec { stick_bottom: false }).children(visible.iter().map(|&i| {
-                let item = &open.items[i].1;
-                let on = s.selected == Some(i);
-                row()
-                    .key(format!("row-{i}"))
-                    .role("button")
-                    .label(item.title.clone())
-                    .h(48.0)
-                    .px(14.0)
-                    .fill(if on { t.selection_row } else { t.bg })
-                    .hover(t.hover)
-                    .focusable(true)
-                    .gap(10.0)
-                    .items_center()
-                    .child(avatar(&format!("row-{i}-initial"), &item.title, 28.0, t))
-                    .child(
-                        col()
-                            .justify_center()
-                            .child(label(&format!("row-{i}-title"), &item.title, type_::ITEM_TITLE, t.text))
-                            .child(label(&format!("row-{i}-sub"), &subtitle(item), type_::BODY, t.text_secondary)),
-                    )
-                    .on_press(move |s: &mut State| s.pick(i))
-            })),
+            row()
+                .grow(1.0)
+                .child(col().grow(1.0).scroll(rune::ScrollSpec { stick_bottom: false }).children(rows(s, &visible, t)))
+                .child(rail(s, &visible, t)),
         );
 
     let pane = match s.pane {
@@ -163,4 +152,162 @@ pub(super) fn subtitle(item: &beebeeb_pass::model::Item) -> String {
 
 pub(super) fn pane_frame(t: &Theme) -> El {
     col().grow(1.0).h_full().fill(t.surface).px(24.0).py(20.0).gap(12.0)
+}
+
+/// The type chips above the list (the board's filter row).
+fn chips(s: &State, t: &Theme) -> El {
+    row().px(14.0).h(34.0).gap(6.0).items_center().children(FILTERS.iter().enumerate().map(|(i, (name, kind))| {
+        let kind = *kind;
+        let on = s.filter == kind;
+        row()
+            .key(format!("chip-{i}"))
+            .role("button")
+            .label(name.to_string())
+            .h(24.0)
+            .px(10.0)
+            .radius(12.0)
+            .fill(if on { t.selection_row } else { t.field })
+            .hover(t.hover)
+            .focusable(true)
+            .items_center()
+            .child(label(&format!("chip-{i}-label"), chip_name(i, name), type_::STATUS, if on { t.text } else { t.text_secondary }))
+            .on_press(move |s: &mut State| s.set_filter(kind))
+    }))
+}
+
+fn chip_name(i: usize, name: &'static str) -> &'static str {
+    ["All", "Logins", "Notes", "Cards", "IDs"].get(i).copied().unwrap_or(name)
+}
+
+/// Sidebar: favourites, archive, trash and the tags in use.
+fn views(s: &State, t: &Theme) -> Vec<El> {
+    let Some(open) = &s.open else { return vec![] };
+    let (all, fav, arc, bin) = counts(&open.items);
+    let mut out = vec![];
+    let entries: [(&str, String, View); 4] = [
+        ("view-all", format!("All ({all})"), View::All),
+        ("view-fav", format!("Favourites ({fav})"), View::Favorites),
+        ("view-archive", format!("Archive ({arc})"), View::Archive),
+        ("view-trash", format!("Trash ({bin})"), View::Trash),
+    ];
+    for (key, words, view) in entries {
+        let on = s.list.view == view && s.pane == Pane::Detail;
+        out.push(nav(key, &words, on, t).on_press(move |s: &mut State| s.set_view(view.clone())));
+    }
+    let tags = tags(&open.items);
+    if !tags.is_empty() {
+        out.push(label("side-tags", "Tags", type_::SECTION_LABEL, t.text_secondary));
+        for (i, (name, n)) in tags.into_iter().enumerate() {
+            let view = View::Tag(name.clone());
+            let on = s.list.view == view;
+            out.push(nav(&format!("tag-{i}"), &format!("{name} ({n})"), on, t).on_press(move |s: &mut State| s.set_view(view.clone())));
+        }
+    }
+    out
+}
+
+/// Letter headers and rows; the board's empty and no-result states when there is nothing to show.
+fn rows(s: &State, visible: &[usize], t: &Theme) -> Vec<El> {
+    let Some(open) = &s.open else { return vec![] };
+    if visible.is_empty() {
+        let (title, hint) = if !s.search.text.trim().is_empty() {
+            ("No results", format!("Nothing matches \u{201c}{}\u{201d}.", s.search.text.trim()))
+        } else if open.items.is_empty() {
+            ("Your vault is empty", "Add your first item, or import from another manager.".to_string())
+        } else {
+            match s.list.view {
+                View::Trash => ("Trash is empty", "Deleted items wait here until you remove them.".to_string()),
+                View::Archive => ("Nothing archived", "Archive keeps old items out of the way.".to_string()),
+                View::Favorites => ("No favourites yet", "Right-click an item to add it.".to_string()),
+                _ => ("Nothing here", "No items match this view.".to_string()),
+            }
+        };
+        return vec![
+            col()
+                .px(20.0)
+                .py(40.0)
+                .gap(6.0)
+                .items_center()
+                .child(label("empty-title", title, type_::TITLE, t.text))
+                .child(label("empty-hint", &hint, type_::BODY, t.text_secondary)),
+        ];
+    }
+    let mut out = vec![];
+    for (letter, idx) in groups(&open.items, visible) {
+        out.push(row().key(format!("group-{letter}")).h(22.0).px(14.0).items_center().child(label(
+            &format!("group-{letter}-label"),
+            &letter.to_string(),
+            type_::SECTION_LABEL,
+            t.text_tertiary,
+        )));
+        for i in idx {
+            out.push(item_row(s, i, t));
+        }
+    }
+    out
+}
+
+fn item_row(s: &State, i: usize, t: &Theme) -> El {
+    let item = &s.open.as_ref().expect("open vault").items[i].1;
+    let on = s.selected == Some(i);
+    row()
+        .key(format!("row-{i}"))
+        .role("button")
+        .label(item.title.clone())
+        .h(48.0)
+        .px(14.0)
+        .fill(if on { t.selection_row } else { t.bg })
+        .hover(t.hover)
+        .focusable(true)
+        .gap(10.0)
+        .items_center()
+        .child(avatar(&format!("row-{i}-initial"), &item.title, 28.0, t))
+        .child(
+            col()
+                .grow(1.0)
+                .justify_center()
+                .child(label(&format!("row-{i}-title"), &item.title, type_::ITEM_TITLE, t.text))
+                .child(label(&format!("row-{i}-sub"), &subtitle(item), type_::BODY, t.text_secondary)),
+        )
+        .child(if item.favorite { label(&format!("row-{i}-fav"), "\u{2605}", type_::LABEL, t.text_secondary) } else { el().h(0.0) })
+        .on_press(move |s: &mut State| s.pick(i))
+        .on_secondary_press(move |s: &mut State, _, _| s.open_menu(i))
+}
+
+/// The right-click menu of a row, drawn at the top of the list.
+fn menu(s: &State, i: usize, t: &Theme) -> El {
+    let Some(item) = s.open.as_ref().and_then(|o| o.items.get(i)).map(|(_, it)| it) else { return el().h(0.0) };
+    col()
+        .key("row-menu".to_string())
+        .mx(10.0)
+        .px(4.0)
+        .py(4.0)
+        .radius(8.0)
+        .fill(t.surface)
+        .children(actions_for(item).into_iter().map(|a| {
+            nav(&format!("menu-{a:?}"), a.label(), false, t).on_press(move |s: &mut State| s.row_action(i, a))
+        }))
+        .child(nav("menu-close", "Close", false, t).on_press(|s: &mut State| s.close_menu()))
+}
+
+/// The index rail: one press per letter present, jumping to its first item.
+fn rail(s: &State, visible: &[usize], t: &Theme) -> El {
+    let Some(open) = &s.open else { return el().h(0.0) };
+    let g = groups(&open.items, visible);
+    if g.len() < 2 {
+        return el().h(0.0);
+    }
+    col().w(18.0).py(4.0).items_center().justify_center().children(g.into_iter().map(|(letter, idx)| {
+        let first = idx[0];
+        row()
+            .key(format!("rail-{letter}"))
+            .role("button")
+            .label(letter.to_string())
+            .w(18.0)
+            .h(16.0)
+            .center()
+            .focusable(true)
+            .child(label(&format!("rail-{letter}-label"), &letter.to_string(), type_::STATUS, t.text_tertiary))
+            .on_press(move |s: &mut State| s.pick(first))
+    }))
 }
