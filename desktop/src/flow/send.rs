@@ -12,13 +12,29 @@ pub const EXPIRES: [(&str, u64); 3] = [("1 hour", 3600), ("1 day", 86_400), ("7 
 /// (words, views) for "Opens at most"; all inside 1..=100.
 pub const VIEWS: [(&str, u32); 3] = [("1 time", 1), ("5 times", 5), ("20 times", 20)];
 
-/// Expiry as the server stores it: seconds, or milliseconds from older rows.
-fn secs(at: i64) -> i64 {
-    if at > 100_000_000_000 { at / 1000 } else { at }
+/// Expiry as epoch seconds from the server's ISO-8601 UTC string ("2026-11-18T10:00:00Z", optional
+/// fraction); a bare number (seconds or milliseconds from older rows) also parses. 0 when unreadable.
+fn secs(at: &str) -> i64 {
+    if let Ok(n) = at.trim().parse::<i64>() {
+        return if n > 100_000_000_000 { n / 1000 } else { n };
+    }
+    let num = |r: std::ops::Range<usize>| at.get(r).and_then(|x| x.parse::<i64>().ok());
+    let (Some(y), Some(m), Some(d), Some(hh), Some(mm), Some(ss)) =
+        (num(0..4), num(5..7), num(8..10), num(11..13), num(14..16), num(17..19))
+    else {
+        return 0;
+    };
+    // days from civil (Howard Hinnant)
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era * 146_097 + doe - 719_468) * 86_400 + hh * 3600 + mm * 60 + ss
 }
 
 pub fn expired(info: &SendInfo, now: i64) -> bool {
-    secs(info.expires_at) <= now
+    secs(&info.expires_at) <= now
 }
 
 /// Opened as often as allowed. A link without a view limit is never "used up".
@@ -37,7 +53,7 @@ pub fn split(list: &[SendInfo], now: i64) -> (Vec<&SendInfo>, Vec<&SendInfo>) {
 
 /// "23 h", "6 d", "12 min": the time left, rounded down to the biggest unit.
 pub fn left_words(info: &SendInfo, now: i64) -> String {
-    let left = (secs(info.expires_at) - now).max(0);
+    let left = (secs(&info.expires_at) - now).max(0);
     match left {
         l if l >= 86_400 => format!("{} d", l / 86_400),
         l if l >= 3600 => format!("{} h", l / 3600),
@@ -112,7 +128,13 @@ mod tests {
     use super::*;
 
     fn info(expires_at: i64, max: Option<u32>, views: u32) -> SendInfo {
-        SendInfo { id: "x".into(), expires_at, max_views: max, views, has_password: false }
+        SendInfo { id: "x".into(), created_at: String::new(), expires_at: expires_at.to_string(), max_views: max, views, has_password: false, status: String::new() }
+    }
+
+    #[test]
+    fn iso_expiry_parses() {
+        assert_eq!(secs("2026-11-18T10:00:00Z"), 1_794_996_000);
+        assert_eq!(secs("1970-01-02T00:00:00.000Z"), 86_400);
     }
 
     #[test]
