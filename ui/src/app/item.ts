@@ -1,5 +1,7 @@
 import { groupCode, TYPE_LABEL } from '../list.ts'
-import type { ItemRow } from '../pass.ts'
+import { t } from '../i18n.ts'
+import type { Field, Item, ItemRow, PassApi, PasskeyRecord } from '../pass.ts'
+import { attachmentsList } from './attachments.ts'
 import { copyText } from './clipboard.ts'
 import type { Ctx } from './ctx.ts'
 import { h, icon, iconBtn, tile, toast } from './dom.ts'
@@ -7,41 +9,242 @@ import { pickBlock } from './pick.ts'
 
 /** Hidden fields the user chose to show. The shell clears it when the selection changes or the app locks. */
 export const revealed = new Set<string>()
+/** Item the "Ask before revealing" proof was given for; reset when another item or revision is shown. */
+let provenFor = ''
+let shown = ''
+
+const MASK = '••••••••••••'
+const SSH_FINGERPRINT = /fingerprint/i
+
+/** A website becomes a link only when it is http or https (a bare host gets https). Anything else stays plain text. */
+export function safeHref(raw: string): string | undefined {
+  const s = raw.trim()
+  if (!s || /[\s<>"]/.test(s)) return undefined
+  let u: URL
+  try {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) u = new URL(s)
+    else if (/^[a-z][a-z0-9+.-]*:/i.test(s) && !/^[^/:]+:\d+(\/|$)/.test(s)) return undefined // javascript:, data:, mailto:, file: ...
+    else u = new URL(`https://${s}`)
+  } catch { return undefined }
+  return (u.protocol === 'http:' || u.protocol === 'https:') && u.hostname ? u.href : undefined
+}
+
+/** SVG dash offset for the TOTP ring: full ring at the start of the period, empty at the end. */
+export function ringOffset(remaining: number, period: number, circ = 2 * Math.PI * 14): number {
+  const p = period > 0 ? period : 30
+  const f = Math.min(1, Math.max(0, remaining / p))
+  return circ * (1 - f)
+}
+
+/** A field is masked until revealed: hidden, PIN and private-key kinds. */
+export const isSecret = (f: Pick<Field, 'kind'>) => f.kind === 'hidden' || f.kind === 'pin' || f.kind === 'ssh_private'
+
+export const isExpired = (expires: string | undefined, now = Date.now()) => {
+  if (!expires) return false
+  const ms = Date.parse(expires)
+  return Number.isFinite(ms) && ms < now
+}
+
+const fmt = (ms: number) => new Date(ms).toLocaleString()
+const fmtDay = (s: string) => { const ms = Date.parse(s); return Number.isFinite(ms) ? new Date(ms).toLocaleDateString() : s }
+const svg = (tag: string, attrs: Record<string, string>) => {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', tag)
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v)
+  return e
+}
+
+/** "Ask before revealing": PIN when the device has one, else the account password. Resolves true when it matched. */
+async function proof(pass: PassApi, secret: string): Promise<boolean> {
+  try {
+    if ((await pass.lockInfo()).pin) await pass.unlockWithPin(secret)
+    else await pass.stepUp(secret)
+    return true
+  } catch { return false }
+}
 
 export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
   const { pass } = ctx
   const it = r.item
-  const field = (id: string, name: string, value: string, hidden: boolean) => {
-    const masked = hidden && !revealed.has(id)
-    return h('div', { class: 'field' }, h('div', { class: 'k' }, name), h('div', { class: 'box' },
-      h('div', { class: 'v' }, masked ? '••••••••••••' : value),
-      h('div', { class: 'actions' },
-        ...(hidden ? [iconBtn(masked ? 'eye' : 'eye-off', masked ? 'Reveal' : 'Hide', () => { revealed.has(id) ? revealed.delete(id) : revealed.add(id); ctx.go({ k: 'item' }) })] : []),
-        iconBtn('copy', `Copy ${name}`, () => void copyText(pass, value, name)))))
+  const key = `${r.id}:${r.revision}`
+  if (shown !== key) { revealed.clear(); provenFor = ''; shown = key }
+  const rid = (id: string) => `${key}:${id}`
+
+  const askBox = h('div', { class: 'ask-slot' })
+  const toggle = async (id: string) => {
+    const k = rid(id)
+    if (revealed.has(k)) { revealed.delete(k); return ctx.go({ k: 'item' }) }
+    let on = false
+    try { on = !!(await pass.getSetting('askReveal')) } catch { /* default off */ }
+    if (!on || provenFor === key) { revealed.add(k); return ctx.go({ k: 'item' }) }
+    const pin = (await pass.lockInfo().catch(() => ({ pin: false }))).pin
+    const input = h('input', { type: 'password', autocomplete: 'off', 'aria-label': t(pin ? 'item.ask.pin' : 'item.ask.password'), placeholder: t(pin ? 'item.ask.pin' : 'item.ask.password') }) as HTMLInputElement
+    const err = h('div', { class: 'error' })
+    err.hidden = true
+    const go = async () => {
+      if (await proof(pass, input.value)) { provenFor = key; revealed.add(k); ctx.go({ k: 'item' }) } else { err.textContent = t('item.ask.bad'); err.hidden = false; input.value = '' }
+    }
+    input.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Enter') void go() })
+    askBox.replaceChildren(h('div', { class: 'ask', role: 'group' }, h('div', { class: 't' }, t('item.ask.title')), input,
+      h('button', { class: 'primary', type: 'button', onclick: () => void go() }, t('item.ask.ok')),
+      h('button', { class: 'link', type: 'button', onclick: () => askBox.replaceChildren() }, t('item.ask.cancel')), err))
+    input.focus()
   }
-  const code = h('div', { class: 'field' }, h('div', { class: 'k' }, 'One-time code'), h('div', { class: 'box' }, totpLive(ctx, it.totp ?? '')))
+
+  const valueNode = (f: Field, masked: boolean): Node => {
+    if (masked) return h('div', { class: f.kind === 'ssh_private' ? 'v hint' : 'v masked' }, f.kind === 'ssh_private' ? t('item.hiddenUntil') : MASK)
+    if (f.kind === 'url') { const href = safeHref(f.value); if (href) return linkNode(href, f.value) }
+    return h('div', { class: 'v' + (f.kind === 'multiline' || f.kind === 'ssh_private' || f.kind === 'ssh_public' ? ' multi' : '') }, f.value)
+  }
+  const field = (f: Field): HTMLElement => {
+    const secret = isSecret(f)
+    const masked = secret && !revealed.has(rid(f.id))
+    return h('div', { class: 'field' }, h('div', { class: 'k' }, f.name), h('div', { class: 'box' },
+      valueNode(f, masked),
+      h('div', { class: 'actions' },
+        ...(secret ? [iconBtn(masked ? 'eye' : 'eye-off', t(masked ? 'item.reveal' : 'item.hide'), () => void toggle(f.id))] : []),
+        iconBtn('copy', t('item.copy', { name: f.name }), () => void copyText(pass, f.value, f.name)))))
+  }
+  const plain = (id: string, name: string, value: string, multi = false): HTMLElement =>
+    h('div', { class: 'field' }, h('div', { class: 'k' }, name), h('div', { class: 'box' },
+      h('div', { class: 'v' + (multi ? ' multi' : '') }, value),
+      h('div', { class: 'actions' }, iconBtn('copy', t('item.copy', { name }), () => void copyText(pass, value, name)))))
+  const website = (u: string): HTMLElement => {
+    const href = safeHref(u)
+    return h('div', { class: 'field' }, h('div', { class: 'k' }, t('item.website')), h('div', { class: 'box' },
+      href ? linkNode(href, u) : h('div', { class: 'v' }, u),
+      h('div', { class: 'actions' }, iconBtn('copy', t('item.copy', { name: t('item.website') }), () => void copyText(pass, u, t('item.website'))))))
+  }
+
+  const isSsh = it.type === 'ssh'
+  const sshKeys = isSsh ? it.fields.filter((f) => f.kind === 'ssh_public' || f.kind === 'ssh_private' || SSH_FINGERPRINT.test(f.name)) : []
+  const main = it.fields.filter((f) => !sshKeys.includes(f))
+  const sshOrder = [...sshKeys].sort((a, b) => rank(a) - rank(b))
+  const ownsPrivate = sshKeys.some((f) => f.kind === 'ssh_private' && f.value)
+  const canWrite = ctx.vault.role !== 'viewer'
+  const trashed = !!it.trashed
+
+  const code = it.totp ? h('div', { class: 'field' }, h('div', { class: 'k' }, t('item.code')), h('div', { class: 'box' }, totpLive(ctx, it.totp))) : undefined
+  const cardNumber = (f: Field) => it.type === 'card' && f.name.trim().toLowerCase() === 'number' && f.kind !== 'hidden'
+  const fieldOrCard = (f: Field) => {
+    if (!cardNumber(f)) return field(f)
+    const digits = f.value.replace(/\D/g, '')
+    const k = rid(f.id), on = revealed.has(k)
+    return h('div', { class: 'field' }, h('div', { class: 'k' }, f.name), h('div', { class: 'box' },
+      h('div', { class: 'v' }, on || !digits ? f.value : t('item.maskedCard', { last4: digits.slice(-4) })),
+      h('div', { class: 'actions' }, iconBtn(on ? 'eye-off' : 'eye', t(on ? 'item.hide' : 'item.reveal'), () => void toggle(f.id)),
+        iconBtn('copy', t('item.copy', { name: f.name }), () => void copyText(pass, f.value, f.name)))))
+  }
+
+  const expLine = it.expires ? h('span', { class: isExpired(it.expires) ? 'warn' : '' }, t(isExpired(it.expires) ? 'item.expired' : 'item.expires', { date: fmtDay(it.expires) })) : undefined
+
+  const shared = h('div', { class: 'who' })
+  shared.hidden = true
+  void loadWho(ctx, shared)
+
   return h('article', { class: 'item' },
-    h('div', { class: 'head' }, tile(it, true), h('div', { class: 'grow' }, h('h1', {}, it.title), h('span', { class: 'tag' }, TYPE_LABEL[it.type] ?? it.type)),
-      h('button', { class: 'edit', type: 'button', onclick: () => ctx.go({ k: 'edit', row: r, type: it.type }) }, icon('edit', 14), 'Edit')),
-    ...it.fields.map((f) => field(f.id, f.name, f.value, f.kind === 'hidden')),
-    ...(it.totp ? [code] : []),
-    ...it.urls.map((u, i) => field(`url${i}`, 'Website', u, false)),
-    ...(it.notes ? [field('notes', 'Notes', it.notes, false)] : []),
+    h('div', { class: 'head' }, tile(it, true),
+      h('div', { class: 'grow' }, h('h1', {}, it.title), h('span', { class: 'tag' }, TYPE_LABEL[it.type] ?? it.type), ...(trashed ? [h('span', { class: 'tag' }, t('item.trashed'))] : [])),
+      ...(canWrite && !trashed ? [h('button', { class: 'edit', type: 'button', onclick: () => ctx.go({ k: 'edit', row: r, type: it.type }) }, icon('edit', 14), t('item.edit'))] : [])),
+    ...(isSsh && ownsPrivate && Date.now() - it.created < 10 * 60_000
+      ? [h('div', { class: 'banner' }, icon('lock', 16), h('div', {}, h('b', {}, t('item.sshMade.title')), h('p', {}, t('item.sshMade.body'))))] : []),
+    askBox,
+    ...main.map(fieldOrCard),
+    ...(code ? [code] : []),
+    ...it.urls.map(website),
+    ...(sshOrder.length ? [h('div', { class: 'sec' }, t('item.sshKey'), ...(sshAlg(it) ? [h('span', { class: 'tag' }, sshAlg(it)!)] : [])), ...sshOrder.map(field)] : []),
+    ...(it.sections ?? []).flatMap((s) => [...(s.name ? [h('div', { class: 'sec' }, s.name)] : []), ...s.fields.map(field)]),
+    ...(it.passkeys?.length ? [h('div', { class: 'sec' }, t('item.passkeys')), ...it.passkeys.map((p) => passkeyCard(ctx, r, p, canWrite))] : []),
+    ...(it.notes ? [plain('notes', t('item.notes'), it.notes, true)] : []),
     pickBlock(pass, ctx.vault.id, r, toast),
-    h('p', { class: 'sub' }, `Changed ${new Date(it.updated).toLocaleString()}`))
+    attachmentsList(ctx, r),
+    shared,
+    h('p', { class: 'meta' }, h('span', {}, t('item.created', { date: fmt(it.created) })), h('span', {}, t('item.changed', { date: fmt(it.updated) })), ...(expLine ? [expLine] : [])),
+    h('p', { class: 'enc' }, icon('lock', 13), t('item.encrypted')),
+    actions(ctx, r, canWrite, trashed))
+}
+
+const rank = (f: Field) => (f.kind === 'ssh_public' ? 0 : SSH_FINGERPRINT.test(f.name) ? 1 : 2)
+function sshAlg(it: Item): string | undefined {
+  const pub = it.fields.find((f) => f.kind === 'ssh_public')?.value.trim() ?? ''
+  const a = /^ssh-(ed25519|rsa)\b/.exec(pub)
+  return a ? (a[1] === 'ed25519' ? 'ed25519' : 'RSA') : undefined
+}
+
+function linkNode(href: string, text: string): HTMLElement {
+  return h('div', { class: 'v' }, h('a', { href, target: '_blank', rel: 'noopener noreferrer', title: t('item.openLink', { url: href }) }, text))
+}
+
+function passkeyCard(ctx: Ctx, r: ItemRow, p: PasskeyRecord, canWrite: boolean): HTMLElement {
+  const slot = h('div', {})
+  const del = async () => {
+    try {
+      await ctx.pass.saveItem(ctx.vault.id, r.id, { ...r.item, passkeys: (r.item.passkeys ?? []).filter((x) => x.id !== p.id), updated: Date.now() }, r.revision)
+      toast(t('item.passkey.deleted'))
+      await ctx.load(); ctx.drawAll()
+    } catch (e) { toast(ctx.fail(e)) }
+  }
+  const ask = () => slot.replaceChildren(h('div', { class: 'inline' }, h('div', { class: 't' }, t('item.passkey.confirm', { site: p.rp_id })),
+    h('button', { class: 'danger', type: 'button', onclick: () => void del() }, t('item.passkey.delete')),
+    h('button', { class: 'link', type: 'button', onclick: () => slot.replaceChildren() }, t('item.cancel'))))
+  return h('div', { class: 'pk' },
+    h('div', { class: 'row1' }, h('div', { class: 'v' }, p.rp_id),
+      ...(canWrite ? [iconBtn('trash', t('item.passkey.delete'), ask)] : [])),
+    h('div', { class: 's' }, `${t('item.passkey.user')}: ${p.user_name}`),
+    h('div', { class: 's' }, t('item.passkey.created', { date: fmt(p.created) })), slot)
+}
+
+async function loadWho(ctx: Ctx, box: HTMLElement): Promise<void> {
+  try {
+    const m = await ctx.pass.members(ctx.vault.id)
+    if (m.length < 2) return
+    box.replaceChildren(h('div', { class: 'k' }, t('item.shared')), ...m.map((x) => h('div', {}, t('item.sharedRole', { email: x.email, role: x.role }))))
+    box.hidden = false
+  } catch { /* not shared, or offline: show nothing */ }
+}
+
+function actions(ctx: Ctx, r: ItemRow, canWrite: boolean, trashed: boolean): HTMLElement {
+  const slot = h('div', {})
+  const btn = (label: string, on: () => void, cls = '') => h('button', { class: cls, type: 'button', onclick: on }, label)
+  const move = () => {
+    const others = ctx.vaults.filter((v) => v.id !== ctx.vault.id && v.role !== 'viewer')
+    const sel = h('select', { 'aria-label': t('item.move.to') }, ...others.map((v) => h('option', { value: v.id }, v.name))) as HTMLSelectElement
+    slot.replaceChildren(h('div', { class: 'inline' }, h('div', { class: 't' }, t('item.move.to')), sel,
+      h('button', { class: 'primary', type: 'button', onclick: async () => {
+        const to = others.find((v) => v.id === sel.value)
+        if (!to) return
+        try { await ctx.pass.moveItem(ctx.vault.id, to.id, r.id); toast(t('item.move.done', { vault: to.name })); ctx.sel = undefined; await ctx.load(); ctx.drawAll() } catch (e) { toast(ctx.fail(e)) }
+      } }, t('item.move.ok')),
+      h('button', { class: 'link', type: 'button', onclick: () => slot.replaceChildren() }, t('item.cancel'))))
+    if (!others.length) slot.replaceChildren()
+  }
+  const trash = () => slot.replaceChildren(h('div', { class: 'inline', role: 'alertdialog' }, h('div', { class: 't' }, t('item.trash.confirm', { title: r.item.title })),
+    h('button', { class: 'danger', type: 'button', onclick: async () => {
+      try { await ctx.pass.saveItem(ctx.vault.id, r.id, { ...r.item, trashed: Date.now(), updated: Date.now() }, r.revision); toast(t('item.trash.done')); ctx.sel = undefined; await ctx.load(); ctx.drawAll() } catch (e) { toast(ctx.fail(e)) }
+    } }, t('item.trash.ok')),
+    h('button', { class: 'link', type: 'button', onclick: () => slot.replaceChildren() }, t('item.cancel'))))
+  return h('div', {}, h('div', { class: 'acts' },
+    ...(canWrite && !trashed ? [btn(t('item.act.share'), () => ctx.go({ k: 'share', vaultId: ctx.vault.id, itemId: r.id}))] : []),
+    btn(t('item.act.history'), () => ctx.go({ k: 'history', row: r })),
+    ...(canWrite && !trashed ? [btn(t('item.act.send'), () => ctx.go({ k: 'send' })), btn(t('item.act.move'), move), btn(t('item.act.trash'), trash, 'warn')] : [])), slot)
 }
 
 function totpLive(ctx: Ctx, secret: string): HTMLElement {
   const { pass } = ctx
   const box = h('span', { class: 'live' })
+  const C = 2 * Math.PI * 14
   const tick = async () => {
     if (!box.isConnected && box.dataset.seen) return clearInterval(timer)
     box.dataset.seen = '1'
     try {
       const st = await pass.totp(secret)
-      box.replaceChildren(h('span', { class: 'v big' }, groupCode(st.code)), h('span', { class: 'ring-n' + (st.remaining <= 5 ? ' low' : '') }, `${st.remaining}s`),
-        iconBtn('copy', 'Copy code', () => void copyText(pass, st.code, 'Code')))
-    } catch { box.replaceChildren(h('span', { class: 'bad' }, 'Invalid secret')); clearInterval(timer) }
+      const low = st.remaining <= 5
+      const arc = svg('circle', { class: 'arc', cx: '16', cy: '16', r: '14', 'stroke-dasharray': String(C), 'stroke-dashoffset': String(ringOffset(st.remaining, st.period, C)) })
+      const ring = svg('svg', { class: 'ring' + (low ? ' low' : ''), viewBox: '0 0 32 32', 'aria-hidden': 'true' })
+      ring.append(svg('circle', { class: 'track', cx: '16', cy: '16', r: '14' }), arc)
+      box.replaceChildren(h('span', { class: 'v big' }, groupCode(st.code)),
+        iconBtn('copy', t('item.copyCode'), () => void copyText(pass, st.code, t('item.code'))),
+        h('span', { class: 'ringwrap', role: 'timer', 'aria-label': `${st.remaining}s` }, ring as unknown as Node, h('span', { class: 'ring-n' + (low ? ' low' : '') }, String(st.remaining))))
+    } catch { box.replaceChildren(h('span', { class: 'bad' }, t('item.codeInvalid'))); clearInterval(timer) }
   }
   const timer = setInterval(() => void tick(), 1000)
   void tick()
