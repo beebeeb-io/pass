@@ -36,7 +36,7 @@ mod travel;
 mod health;
 mod history;
 mod attachments;
-mod link;
+pub mod link;
 mod quick;
 
 pub use auth::*;
