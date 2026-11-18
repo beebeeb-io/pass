@@ -136,6 +136,16 @@ impl HttpDriver for FetchDriver {
         self.call_text(method, path, body, token, &[]).await
     }
 
+    async fn request_public(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
+        // The inherent method (no session token) wins over this trait method in path resolution.
+        FetchDriver::request_public(self, method, path, body).await
+    }
+
     async fn request_with_headers(
         &self,
         method: &str,

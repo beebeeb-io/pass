@@ -97,7 +97,9 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
     local: idbKV(),
     // The pass origin never sends or receives the api cookie.
     fetch: fetchOmit,
-    makeSession: async (d: FetchDriver) => (await wasm()).PassSession.signedOut(d) as unknown as SessionLike,
+    // The core's own driver (`d`) is JSON-only: it drops binary bodies/answers and extra headers
+    // (X-Confirm-Token). The session always runs on this env's full driver.
+    makeSession: async (_d: FetchDriver) => (await wasm()).PassSession.signedOut(driver) as unknown as SessionLike,
     scheduleLock: (m) => timer.schedule(m), // 0 = never
     cancelLock: () => timer.cancel(),
     writeClipboard: (t) => navigator.clipboard.writeText(t),
@@ -110,8 +112,8 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
     webauthn,
     // Sign-up and recovery run in core; the FetchDriver is the same one the session uses.
     account: {
-      signUpStart: async (email, f) => (await (await wasm()).signUpStart(email, f)) as unknown as SignUpLike,
-      recoverStart: async (email, phrase, f) => (await wasm()).recoverStart(email, phrase, f),
+      signUpStart: async (email, _f) => (await (await wasm()).signUpStart(email, driver)) as unknown as SignUpLike,
+      recoverStart: async (email, phrase, _f) => (await wasm()).recoverStart(email, phrase, driver),
       recoverFinish: async (pw) => (await (await wasm()).recoverFinish(pw)) as unknown as SessionLike,
     },
     // Sign-out revokes this device with the secret kept in KV (base64), no session needed.
