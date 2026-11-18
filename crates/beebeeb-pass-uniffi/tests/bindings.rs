@@ -24,6 +24,12 @@ impl HttpFetch for Fake {
         self.log.lock().unwrap().push((method, path, body));
         Ok(HttpReply { status: self.status, body: self.body.clone() })
     }
+    fn request_with_headers(&self, m: String, p: String, b: Option<String>, t: Option<String>, _h: std::collections::HashMap<String, String>) -> Result<HttpReply, FetchError> {
+        self.request(m, p, b, t)
+    }
+    fn request_bytes(&self, _: String, _: String, _: Option<Vec<u8>>, _: Option<String>, _: Option<String>) -> Result<HttpBytesReply, FetchError> {
+        Err(FetchError::Network { message: "unused".into() })
+    }
 }
 
 fn session(status: u16, body: &str) -> (Arc<PassSession>, Log) {
@@ -96,6 +102,12 @@ fn host_network_failure_is_a_failed_error() {
     struct Down;
     impl HttpFetch for Down {
         fn request(&self, _: String, _: String, _: Option<String>, _: Option<String>) -> Result<HttpReply, FetchError> {
+            Err(FetchError::Network { message: "offline".into() })
+        }
+        fn request_with_headers(&self, _: String, _: String, _: Option<String>, _: Option<String>, _: std::collections::HashMap<String, String>) -> Result<HttpReply, FetchError> {
+            Err(FetchError::Network { message: "offline".into() })
+        }
+        fn request_bytes(&self, _: String, _: String, _: Option<Vec<u8>>, _: Option<String>, _: Option<String>) -> Result<HttpBytesReply, FetchError> {
             Err(FetchError::Network { message: "offline".into() })
         }
     }
