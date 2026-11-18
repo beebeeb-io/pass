@@ -1,9 +1,9 @@
 // Items and the browser fill/save logic (used by the background worker for the content script).
 import type { PassCore } from './core.ts'
 import { DEFAULT_GEN } from './types.ts'
-import type { PassApi, Field, FillData, GenOptions, Item, ItemRow, LoginMatch, SaveDecision, TotpState } from './types.ts'
+import type { Field, FillData, GenOptions, Item, ItemRow, LoginMatch, SaveDecision, TotpState } from './types.ts'
 import { fillableUrl, hostOf, urlMatches } from '../detect.ts'
-import { mapConflict, prepareItem, withUrl } from '../edit.ts'
+import { asArchived, asFavorite, asPinned, asRestored, asTrashed, mapConflict, normalizeTotp, prepareItem, TRASH_KEEP_MS, withUrl } from '../edit.ts'
 
 export async function items(core: PassCore, vaultId: string): Promise<ItemRow[]> {
   const r = await core.s().pullItems(vaultId, 0)
@@ -19,8 +19,11 @@ export async function totp(core: PassCore, secret: string): Promise<TotpState> {
 }
 
 async function checkTotp(core: PassCore, item: Item) {
-  if (!item.totp || !core.env.totpState) return
-  try { await core.env.totpState(item.totp, Math.floor(Date.now() / 1000)) } catch { throw new Error('That one-time code secret is not valid.') }
+  if (!core.env.totpState) return
+  const secrets = [item.totp, ...[...item.fields, ...(item.sections ?? []).flatMap((s) => s.fields)].filter((f) => f.kind === 'totp').map((f) => f.value)].filter((x): x is string => !!x)
+  for (const s of secrets) {
+    try { await core.env.totpState(normalizeTotp(s), Math.floor(Date.now() / 1000)) } catch { throw new Error('That one-time code secret is not valid.') }
+  }
 }
 
 /** Edit in the popup: clean the draft, check the one-time secret, push. */
@@ -49,7 +52,34 @@ export async function entropy(core: PassCore, o: GenOptions): Promise<number> {
   return core.env.entropy(o)
 }
 
-export const purgeTrash = async (_core: PassCore, ..._a: Parameters<PassApi['purgeTrash']>): ReturnType<PassApi['purgeTrash']> => { throw new Error('not implemented') }
+// Trash, archive, favourite and pin are item fields: each is one normal save at the revision the caller read.
+async function patch(core: PassCore, vaultId: string, row: ItemRow, next: Item): Promise<number> {
+  try { return await core.s().saveItem(vaultId, row.id, next, row.revision) } catch (e) { throw mapConflict(e) }
+}
+/** Delete = move to the trash (kept 30 days). */
+export const trashItem = (core: PassCore, vaultId: string, row: ItemRow) => patch(core, vaultId, row, asTrashed(row.item))
+export const restoreItem = (core: PassCore, vaultId: string, row: ItemRow) => patch(core, vaultId, row, asRestored(row.item))
+export const setFavorite = (core: PassCore, vaultId: string, row: ItemRow, on: boolean) => patch(core, vaultId, row, asFavorite(row.item, on))
+export const setPinned = (core: PassCore, vaultId: string, row: ItemRow, on: boolean) => patch(core, vaultId, row, asPinned(row.item, on))
+export const setArchived = (core: PassCore, vaultId: string, row: ItemRow, on: boolean) => patch(core, vaultId, row, asArchived(row.item, on))
+/** For good: a normal delete at the revision read. */
+export const purgeItem = (core: PassCore, vaultId: string, row: ItemRow) => deleteItem(core, vaultId, row.id, row.revision)
+/** Same core call as PassApi.moveItem (wasm moveItem(from, to, itemId)). */
+export async function moveItem(core: PassCore, from: string, to: string, itemId: string): Promise<void> {
+  const s = core.s()
+  if (!s.moveItem) throw new Error('Moving items is not available.')
+  await s.moveItem(from, to, itemId)
+}
+
+/** Deletes the trashed items of a vault that were trashed before `Date.now() - olderThanMs` (default 30 days); resolves to the count. */
+export async function purgeTrash(core: PassCore, vaultId: string, olderThanMs: number = TRASH_KEEP_MS): Promise<number> {
+  const cut = Date.now() - olderThanMs
+  let n = 0
+  for (const row of await items(core, vaultId)) {
+    if (row.item.trashed && row.item.trashed <= cut) { await core.s().deleteItem(vaultId, row.id, row.revision); n++ }
+  }
+  return n
+}
 
 // ---- browser fill / save ----
 
