@@ -274,7 +274,15 @@ fn item_row(s: &State, i: usize, t: &Theme) -> El {
         )
         .child(if item.favorite { label(&format!("row-{i}-fav"), "\u{2605}", type_::LABEL, t.text_secondary) } else { el().h(0.0) })
         .on_press(move |s: &mut State| s.pick(i))
-        .on_secondary_press(move |s: &mut State, _, _| s.open_menu(i))
+        .on_secondary_press(move |s: &mut State, press, tx| {
+            #[cfg(target_os = "macos")]
+            crate::app::menu::row_menu(s, tx, i, &press);
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (press, tx);
+                s.open_menu(i)
+            }
+        })
 }
 
 /// The right-click menu of a row, drawn at the top of the list.
