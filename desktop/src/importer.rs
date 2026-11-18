@@ -57,7 +57,27 @@ pub fn pick_file(save: bool, name: &str) -> Option<String> {
         let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (!path.is_empty()).then_some(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSSavePanel};
+        use objc2_foundation::NSString;
+        let mtm = MainThreadMarker::new()?;
+        let url = if save {
+            let panel = NSSavePanel::savePanel(mtm);
+            panel.setNameFieldStringValue(&NSString::from_str(name));
+            panel.setCanCreateDirectories(true);
+            (panel.runModal() == NSModalResponseOK).then(|| panel.URL()).flatten()
+        } else {
+            let panel = NSOpenPanel::openPanel(mtm);
+            panel.setCanChooseFiles(true);
+            panel.setCanChooseDirectories(false);
+            panel.setAllowsMultipleSelection(false);
+            (panel.runModal() == NSModalResponseOK).then(|| panel.URL()).flatten()
+        }?;
+        url.path().map(|p| p.to_string())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (save, name);
         None
