@@ -21,6 +21,7 @@ pub fn unb64(s: &str) -> Result<Vec<u8>, PassError> {
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Owner,
+    Manager,
     Editor,
     Viewer,
 }
