@@ -3,6 +3,10 @@
 #[allow(unused_imports)]
 use super::*;
 
+#[cfg(target_os = "macos")]
+#[path = "../macos/typing.rs"]
+pub mod typing;
+
 /// What one quick-access button copies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuickCopy {
@@ -55,6 +59,10 @@ impl State {
     }
 
     pub fn open_quick(&mut self, tx: &mut Tx) {
+        #[cfg(target_os = "macos")]
+        if !self.quick {
+            typing::remember_front_app();
+        }
         if self.open.is_some() {
             self.touch();
             self.quick = true;
@@ -89,6 +97,24 @@ impl State {
             QuickCopy::Password => self.copy_value(index, true),
             QuickCopy::Totp => Some(Totp::parse(item.totp.as_deref()?).ok()?.code_at(self.unix)),
             QuickCopy::Field(n) => item.fields.get(n).map(|f| f.value.clone()),
+        }
+    }
+
+    /// Type the login at `index` into the app that was in front (macOS). Without the Accessibility permission the
+    /// password is copied instead and the popover stays open with the notice. Returns whether it typed.
+    #[cfg(target_os = "macos")]
+    pub fn quick_fill(&mut self, index: usize, tx: &mut Tx) -> bool {
+        self.touch();
+        let user = self.copy_value(index, false);
+        let pw = self.copy_value(index, true);
+        if typing::fill(user, pw.clone(), false).is_ok() {
+            self.close_quick(tx);
+            true
+        } else {
+            if let Some(v) = pw {
+                copy_secret(tx, v);
+            }
+            false
         }
     }
 
