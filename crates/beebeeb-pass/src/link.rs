@@ -1,4 +1,3 @@
-#![allow(unused_variables, clippy::too_many_arguments)]
 //! Sign in on a new browser by approval from a signed-in device (QR + typed code), core `device_link`.
 use serde::{Deserialize, Serialize};
 
@@ -33,38 +32,519 @@ pub struct PendingLink {
     pub created_at: i64,
 }
 
-/// New device: registers the link request.
-pub async fn link_start<D: HttpDriver>(driver: &D, device_name: &str) -> Result<LinkStart, PassError> {
-    todo!("pass-web-37")
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use beebeeb_core::device_link::{
+    AccountKeyMaterial, NewDeviceLink, PakeSealedAccountKeyMaterial, SealedAccountKeyMaterial,
+    TypedCodeApprover, TypedCodeReceiver,
+};
+use beebeeb_core::kdf::MasterKey;
+use uuid::Uuid;
+
+const SALT_LEN: usize = 16;
+/// `PassError::Auth` code of [`link_approve_typed_with_master`] while the new device has not answered yet:
+/// call it again a moment later (same link id; the typed code is not asked again).
+pub const LINK_WAITING: &str = "link_waiting";
+
+// Link state lives between calls (the exported functions are free functions). The runtime is
+// single-threaded in the browser; elsewhere each thread has its own map.
+enum NewState {
+    /// Started; the QR or typed path may still be taken.
+    Started(NewDeviceLink),
+    /// The approver's typed-code message was answered; waiting for the sealed key.
+    Typed(TypedCodeReceiver),
+    /// Key received, waiting for [`link_finish`].
+    Approved(MasterKey),
 }
 
+struct ApproverState {
+    approver: TypedCodeApprover,
+}
+
+thread_local! {
+    static NEW: RefCell<HashMap<String, NewState>> = RefCell::new(HashMap::new());
+    static APPROVERS: RefCell<HashMap<String, ApproverState>> = RefCell::new(HashMap::new());
+}
+
+fn bad(what: &str) -> PassError {
+    PassError::Format(what.to_string())
+}
+
+fn core_err<E: std::fmt::Display>(e: E) -> PassError {
+    PassError::Auth(e.to_string())
+}
+
+fn b64_fixed<const N: usize>(v: Option<&str>) -> Result<[u8; N], PassError> {
+    b64_vec(v)?
+        .try_into()
+        .map_err(|_| bad("link: bad field length"))
+}
+
+fn b64_vec(v: Option<&str>) -> Result<Vec<u8>, PassError> {
+    STANDARD
+        .decode(v.ok_or_else(|| bad("link: missing field"))?)
+        .map_err(|_| bad("link: bad base64"))
+}
+
+/// A path segment must be one plain id: no `/`, `?`, `..`.
+fn seg(id: &str) -> Result<&str, PassError> {
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(bad("link: bad id"));
+    }
+    Ok(id)
+}
+
+async fn call<D: HttpDriver, R: serde::de::DeserializeOwned>(
+    driver: &D,
+    method: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> Result<R, PassError> {
+    let (status, text) = driver
+        .request(method, path, body.map(|b| b.to_string()))
+        .await?;
+    Ok(crate::http::parse(status, &text)?)
+}
+
+#[derive(Deserialize)]
+struct StartAnswer {
+    #[serde(default)]
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct ResultAnswer {
+    status: String,
+    #[serde(default)]
+    approver_public: Option<String>,
+    #[serde(default)]
+    nonce: Option<String>,
+    #[serde(default)]
+    ciphertext: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PakeAnswer {
+    status: String,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DetailAnswer {
+    session_id: String,
+    device_name: String,
+    status: String,
+}
+
+#[derive(Deserialize)]
+struct PendingAnswer {
+    #[serde(default)]
+    links: Vec<PendingRow>,
+}
+
+#[derive(Deserialize)]
+struct PendingRow {
+    id: String,
+    device_name: String,
+    #[serde(default)]
+    created_at: String,
+}
+
+/// RFC 3339 (`2026-11-17T10:20:30.123Z`) to unix seconds; 0 when it does not parse.
+fn unix_seconds(ts: &str) -> i64 {
+    fn num(s: &str) -> Option<i64> {
+        s.parse().ok()
+    }
+    let parse = || -> Option<i64> {
+        let (date, time) = ts.split_once('T')?;
+        let mut d = date.split('-');
+        let (y, m, dd) = (num(d.next()?)?, num(d.next()?)?, num(d.next()?)?);
+        let mut t = time.get(..8)?.split(':');
+        let (h, mi, sec) = (num(t.next()?)?, num(t.next()?)?, num(t.next()?)?);
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let doy = (153 * ((m + 9) % 12) + 2) / 5 + dd - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        Some((era * 146097 + doe - 719468) * 86400 + h * 3600 + mi * 60 + sec)
+    };
+    parse().unwrap_or(0)
+}
+
+/// The QR as one SVG path (`M x y h<run>v1h-<run>z` per run of dark modules, quiet zone of 4 modules
+/// included) and the side length in modules, for `viewBox="0 0 size size"`.
+fn qr_path(payload: &str) -> Result<(String, u32), PassError> {
+    let code = qrcode::QrCode::new(payload.as_bytes())
+        .map_err(|e| PassError::Format(format!("qr: {e}")))?;
+    let w = code.width();
+    let colors = code.to_colors();
+    let quiet = 4usize;
+    let mut path = String::new();
+    for y in 0..w {
+        let mut x = 0;
+        while x < w {
+            if colors[y * w + x] == qrcode::Color::Dark {
+                let start = x;
+                while x < w && colors[y * w + x] == qrcode::Color::Dark {
+                    x += 1;
+                }
+                let run = x - start;
+                path.push_str(&format!("M{} {}h{run}v1h-{run}z", start + quiet, y + quiet));
+            } else {
+                x += 1;
+            }
+        }
+    }
+    Ok((path, (w + 2 * quiet) as u32))
+}
+
+/// New device: registers the link request. The browser is already signed in with the password (the
+/// driver holds the session); this holds the one-time keypair until [`link_finish`].
+pub async fn link_start<D: HttpDriver>(
+    driver: &D,
+    device_name: &str,
+) -> Result<LinkStart, PassError> {
+    let id = Uuid::new_v4();
+    let link = NewDeviceLink::generate(*id.as_bytes(), device_name)
+        .map_err(|e| PassError::Format(e.to_string()))?;
+    let body = serde_json::json!({
+        "session_id": STANDARD.encode(id.as_bytes()),
+        "public_key": STANDARD.encode(link.public_key()),
+        "device_name": link.device_name(),
+    });
+    let answer: StartAnswer = call(driver, "POST", "/v1/devices/link/start", Some(body)).await?;
+    let link_id = if answer.id.is_empty() {
+        id.to_string()
+    } else {
+        answer.id
+    };
+    seg(&link_id)?;
+    let (qr_svg_path, size) = qr_path(&link.qr_payload())?;
+    let code = link.typed_code().to_string();
+    NEW.with(|m| {
+        m.borrow_mut()
+            .insert(link_id.clone(), NewState::Started(link))
+    });
+    Ok(LinkStart {
+        link_id,
+        qr_svg_path,
+        size,
+        code,
+    })
+}
+
+/// New device: the text behind the QR of a started link (for tests and for hosts that draw it themselves).
+pub fn link_qr_payload(link_id: &str) -> Option<String> {
+    NEW.with(|m| match m.borrow().get(link_id) {
+        Some(NewState::Started(l)) => Some(l.qr_payload()),
+        _ => None,
+    })
+}
+
+/// New device: one poll. Also answers the approver's typed-code message when it has arrived.
+/// A wrong code or tampered answer is an error (the state is dropped); the approver side denies the
+/// link, so a poll then reports `Denied`.
 pub async fn link_poll<D: HttpDriver>(driver: &D, link_id: &str) -> Result<LinkStatus, PassError> {
-    todo!("pass-web-37")
+    let id = seg(link_id)?;
+    let state = NEW
+        .with(|m| m.borrow_mut().remove(id))
+        .ok_or_else(|| bad("link: unknown link"))?;
+    let (res, keep) = poll_step(driver, id, state).await;
+    if let Some(k) = keep {
+        NEW.with(|m| m.borrow_mut().insert(id.to_string(), k));
+    }
+    res
 }
 
-/// New device, after approval: opens the delivered key with the password; returns the `sealed` blob.
+async fn poll_step<D: HttpDriver>(
+    driver: &D,
+    id: &str,
+    state: NewState,
+) -> (Result<LinkStatus, PassError>, Option<NewState>) {
+    let state = match state {
+        // Already received: stays approved until finish.
+        s @ NewState::Approved(_) => return (Ok(LinkStatus::Approved), Some(s)),
+        s => s,
+    };
+    let result: ResultAnswer = match call(
+        driver,
+        "GET",
+        &format!("/v1/devices/link/{id}/result"),
+        None,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => return (Err(e), Some(state)),
+    };
+    match result.status.as_str() {
+        "pending" => {}
+        "denied" => return (Ok(LinkStatus::Denied), None),
+        "expired" => return (Ok(LinkStatus::Expired), None),
+        "approved" => return approved_step(id, state, &result),
+        _ => return (Err(bad("link: link is no longer pending")), None),
+    }
+    // Still pending: a typed-code approver may have spoken first.
+    let NewState::Started(link) = state else {
+        return (Ok(LinkStatus::Waiting), Some(state));
+    };
+    let pake: PakeAnswer = match call(
+        driver,
+        "GET",
+        &format!("/v1/devices/link/{id}/pake?role=approver"),
+        None,
+    )
+    .await
+    {
+        Ok(p) => p,
+        // Cannot tell yet: keep the link.
+        Err(e) => return (Err(e), Some(NewState::Started(link))),
+    };
+    if pake.status != "ready" {
+        return (Ok(LinkStatus::Waiting), Some(NewState::Started(link)));
+    }
+    let message = match b64_vec(pake.message.as_deref()) {
+        Ok(m) => m,
+        Err(e) => return (Err(e), Some(NewState::Started(link))),
+    };
+    let (receiver, outbound) = match link.answer_typed_code(&message) {
+        Ok(x) => x,
+        Err(e) => return (Err(core_err(e)), None),
+    };
+    let body = serde_json::json!({ "role": "new_device", "message": STANDARD.encode(&outbound) });
+    match call::<D, serde_json::Value>(
+        driver,
+        "POST",
+        &format!("/v1/devices/link/{id}/pake"),
+        Some(body),
+    )
+    .await
+    {
+        Ok(_) => (Ok(LinkStatus::Waiting), Some(NewState::Typed(receiver))),
+        // The answer did not reach the relay and the link is consumed: the user starts a new link.
+        Err(e) => (Err(e), None),
+    }
+}
+
+fn approved_step(
+    id: &str,
+    state: NewState,
+    r: &ResultAnswer,
+) -> (Result<LinkStatus, PassError>, Option<NewState>) {
+    let master = (|| -> Result<MasterKey, PassError> {
+        let nonce = b64_fixed::<12>(r.nonce.as_deref())?;
+        let ct = b64_vec(r.ciphertext.as_deref())?;
+        let material: AccountKeyMaterial = match state {
+            NewState::Started(link) => {
+                // QR path: the approver's one-time public key travels with the sealed key.
+                let approver_public = b64_fixed::<32>(r.approver_public.as_deref())?;
+                let sealed = SealedAccountKeyMaterial::from_parts(
+                    *link.qr().session_id(),
+                    *link.public_key(),
+                    approver_public,
+                    nonce,
+                    ct,
+                )
+                .map_err(core_err)?;
+                link.open(sealed).map_err(core_err)?
+            }
+            NewState::Typed(receiver) => {
+                if r.approver_public.is_some() {
+                    return Err(bad("link: malformed answer"));
+                }
+                let sealed =
+                    PakeSealedAccountKeyMaterial::from_parts(nonce, ct).map_err(core_err)?;
+                receiver.open(sealed).map_err(core_err)?
+            }
+            NewState::Approved(_) => unreachable!("handled by the caller"),
+        };
+        Ok(material.into_master_key())
+    })();
+    let _ = id;
+    match master {
+        Ok(m) => (Ok(LinkStatus::Approved), Some(NewState::Approved(m))),
+        Err(e) => (Err(e), None),
+    }
+}
+
+/// `salt(16) || nonce(12) || AES-256-GCM(kek, master)`, `kek = derive_master_key(password, salt)`
+/// (the `persist::seal_master` format).
+fn seal_master_local(password: &str, master: &MasterKey) -> Result<Vec<u8>, PassError> {
+    let mut salt = [0u8; SALT_LEN];
+    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut salt);
+    let kek = beebeeb_core::kdf::derive_master_key(password, &salt).map_err(core_err)?;
+    let blob = beebeeb_core::blob::encrypt_blob(&kek.to_bytes(), &master.to_bytes()[..])
+        .map_err(|e| PassError::Encrypt(e.to_string()))?;
+    let mut out = salt.to_vec();
+    out.extend_from_slice(&blob);
+    Ok(out)
+}
+
+/// New device, after `Approved`: seals the delivered key under `password`, unlocks `auth` with it and returns the `sealed` blob. Needs the browser's password sign-in.
 pub async fn link_finish<D: HttpDriver>(
     auth: &mut AuthSession<D>,
     link_id: &str,
     password: &str,
 ) -> Result<Vec<u8>, PassError> {
-    todo!("pass-web-37")
+    let id = seg(link_id)?;
+    let master = NEW.with(|m| {
+        let mut m = m.borrow_mut();
+        match m.remove(id) {
+            Some(NewState::Approved(k)) => Ok(k),
+            Some(other) => {
+                m.insert(id.to_string(), other);
+                Err(bad("link: not approved yet"))
+            }
+            None => Err(bad("link: unknown link")),
+        }
+    })?;
+    let sealed = seal_master_local(password, &master);
+    let unlocked = sealed.as_ref().ok().map(|_| auth.unlock(&master));
+    match (sealed, unlocked) {
+        (Ok(s), Some(Ok(()))) => Ok(s),
+        (s, u) => {
+            // Keep the key so the user can retry.
+            NEW.with(|m| {
+                m.borrow_mut()
+                    .insert(id.to_string(), NewState::Approved(master))
+            });
+            Err(match (s, u) {
+                (Err(e), _) => e,
+                (_, Some(Err(e))) => e,
+                _ => bad("link: finish failed"),
+            })
+        }
+    }
+}
+
+/// New device, after [`link_finish`]: tells the relay the key was received (it drops the sealed blob).
+/// Best effort for the caller: the key is already here.
+pub async fn link_ack<D: HttpDriver>(driver: &D, link_id: &str) -> Result<(), PassError> {
+    let id = seg(link_id)?;
+    call::<D, serde_json::Value>(driver, "POST", &format!("/v1/devices/link/{id}/ack"), None)
+        .await?;
+    Ok(())
 }
 
 /// Approver: pending requests for this account.
 pub async fn link_pending<D: HttpDriver>(driver: &D) -> Result<Vec<PendingLink>, PassError> {
-    todo!("pass-web-63")
+    let a: PendingAnswer = call(driver, "GET", "/v1/devices/links/pending", None).await?;
+    Ok(a.links
+        .into_iter()
+        .map(|r| PendingLink {
+            link_id: r.id,
+            device_name: r.device_name,
+            created_at: unix_seconds(&r.created_at),
+        })
+        .collect())
 }
 
-/// Approver: approves after the user typed the new device's `code`.
+/// Approver: approves after the user typed the new device's `code`, with the account master key.
+///
+/// Resumable: the first call sends the approver's message; while the new device has not answered it
+/// returns `PassError::Auth(LINK_WAITING)` and the host calls again a moment later (a wrong code ends the
+/// attempt: the link is denied and the error is `confirmation_failed`).
+pub async fn link_approve_typed_with_master<D: HttpDriver>(
+    driver: &D,
+    master: &MasterKey,
+    link_id: &str,
+    code: &str,
+) -> Result<(), PassError> {
+    let id = seg(link_id)?;
+    if !APPROVERS.with(|m| m.borrow().contains_key(id)) {
+        let d: DetailAnswer = call(driver, "GET", &format!("/v1/devices/link/{id}"), None).await?;
+        if d.status != "pending" {
+            return Err(bad("link: link is no longer pending"));
+        }
+        let session_id = b64_fixed::<16>(Some(&d.session_id))?;
+        let (approver, outbound) =
+            TypedCodeApprover::start(code, &session_id, &d.device_name).map_err(core_err)?;
+        let body = serde_json::json!({ "role": "approver", "message": STANDARD.encode(&outbound) });
+        call::<D, serde_json::Value>(
+            driver,
+            "POST",
+            &format!("/v1/devices/link/{id}/pake"),
+            Some(body),
+        )
+        .await?;
+        APPROVERS.with(|m| {
+            m.borrow_mut()
+                .insert(id.to_string(), ApproverState { approver })
+        });
+    }
+    let pake: PakeAnswer = call(
+        driver,
+        "GET",
+        &format!("/v1/devices/link/{id}/pake?role=new_device"),
+        None,
+    )
+    .await?;
+    match pake.status.as_str() {
+        "ready" => {}
+        "pending" => return Err(PassError::Auth(LINK_WAITING.into())),
+        _ => {
+            APPROVERS.with(|m| m.borrow_mut().remove(id));
+            return Err(bad("link: link is no longer pending"));
+        }
+    }
+    let message = b64_vec(pake.message.as_deref())?;
+    let ApproverState { approver } = APPROVERS
+        .with(|m| m.borrow_mut().remove(id))
+        .ok_or_else(|| bad("link: unknown link"))?;
+    let confirmed = match approver.confirm(&message) {
+        Ok(c) => c,
+        Err(e) => {
+            // Wrong code or changed device facts: nothing is sealed and the new device sees the end.
+            let _ = link_deny(driver, id).await;
+            return Err(match e {
+                beebeeb_core::CoreError::Decryption => {
+                    PassError::Auth("confirmation_failed".into())
+                }
+                e => core_err(e),
+            });
+        }
+    };
+    let copy = MasterKey::from_bytes(*master.to_bytes());
+    let sealed = confirmed
+        .seal(AccountKeyMaterial::from_master_key(copy))
+        .map_err(core_err)?;
+    let body = serde_json::json!({
+        "nonce": STANDARD.encode(sealed.nonce()),
+        "ciphertext": STANDARD.encode(sealed.ciphertext()),
+    });
+    call::<D, serde_json::Value>(
+        driver,
+        "POST",
+        &format!("/v1/devices/link/{id}/approve"),
+        Some(body),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Approver, by session: needs the master key, which [`AuthSession`] does not keep (it derives
+/// `pass_root` and drops it). Hosts call [`link_approve_typed_with_master`] until the session exposes it.
+#[allow(unused_variables)]
 pub async fn link_approve_typed<D: HttpDriver>(
     auth: &AuthSession<D>,
     link_id: &str,
     code: &str,
 ) -> Result<(), PassError> {
-    todo!("pass-web-63")
+    Err(PassError::Auth("master_key_unavailable".into()))
 }
 
 pub async fn link_deny<D: HttpDriver>(driver: &D, link_id: &str) -> Result<(), PassError> {
-    todo!("pass-web-63")
+    let id = seg(link_id)?;
+    APPROVERS.with(|m| m.borrow_mut().remove(id));
+    call::<D, serde_json::Value>(driver, "POST", &format!("/v1/devices/link/{id}/deny"), None)
+        .await?;
+    Ok(())
 }
