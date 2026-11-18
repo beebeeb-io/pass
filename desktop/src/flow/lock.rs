@@ -44,15 +44,6 @@ pub fn pin_failure(dir: &Path, f: beebeeb_pass::pin::PinFailure) -> Fail {
     }
 }
 
-/// Set a PIN (6 digits) while the vault is open and online. For the settings area to call.
-#[allow(dead_code)]
-pub fn set_pin(s: &Shared, dir: &Path, bag: &Keybag, password: &str, pin: &str) -> Result<(), Fail> {
-    let (master, _) = bag.open_password(password).map_err(|_| Fail::WrongPassword)?;
-    let device_id = uuid::Uuid::new_v4().to_string();
-    let record = lock(s).pin_set(&master, pin, &device_id).map_err(|e| fail(&e))?;
-    PinFile { device_id, record }.save(dir).map_err(|_| Fail::Disk)
-}
-
 /// Unlock from the keybag. Offline (or with the session gone) the last synced copy opens read-only.
 pub fn unlock(s: &Shared, dir: &Path, bag: &Keybag, how: How) -> Result<Opened, Fail> {
     let key_fail = |e: KeyError| match e {
