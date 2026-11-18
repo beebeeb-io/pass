@@ -17,6 +17,8 @@ test('rename + colour survive reload; delete removes it (13)', async ({ page }) 
   await page.getByLabel(t('vaults.name')).fill('Work renamed')
   await page.getByRole('button', { name: t('vaults.colorN', { n: 3 }), exact: true }).click()
   await page.getByRole('button', { name: t('vaults.save') }).click()
+  // the save is only done once the post-save refresh shows it; reloading earlier interrupts it
+  await expect(page.getByRole('button', { name: t('vaults.edit') + ': Work renamed', exact: true })).toBeVisible()
   await page.reload()
   await unlockWithPassword(page, a.password)
   await expect(page.getByText('Work renamed').first()).toBeVisible()
