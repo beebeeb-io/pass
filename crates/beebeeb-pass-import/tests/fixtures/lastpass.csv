@@ -1,0 +1,46 @@
+url,username,password,totp,extra,name,grouping,fav
+https://example.test/login,alice@example.test,pw-one-fake,JBSWY3DPEHPK3PXP,"remember
+the second line",Example Login,Work\Email,1
+https://plain.test,bob,pw-two-fake,,,Plain Login,,0
+http://sn,,,,"NoteType:Credit Card
+Language:en-US
+Name on Card:Alice Example
+Type:Visa
+Number:4111111111111111
+Security Code:123
+Start Date:January,2020
+Expiration Date:March,2030
+Notes:card line one
+card line two",Test Card,Finance,0
+http://sn,,,,"NoteType:Address
+Language:en-US
+Title:Ms
+First Name:Alice
+Middle Name:
+Last Name:Example
+Username:
+Gender:f
+Birthday:January,2,1980
+Company:Example BV
+Address 1:Teststraat 1
+Address 2:
+Address 3:
+City / Town:Utrecht
+County:
+State:UT
+Zip / Postal Code:1234 AB
+Country:NL
+Timezone:
+Email Address:alice@example.test
+Phone:+31000000000
+Evening Phone:
+Mobile Phone:+31600000000
+Fax:
+Notes:home",Home Address,Personal,0
+http://sn,,,,"NoteType:Bank Account
+Language:en-US
+Bank Name:Fake Bank
+Account Number:000111222
+Notes:",Bank,,0
+http://sn,,,,just a plain note body,Plain Note,Personal,1
+,,,,,,,

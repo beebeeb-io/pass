@@ -1,0 +1,8 @@
+name,url,additional_urls,username,password,note,cardholdername,cardnumber,cvc,pin,expirydate,zipcode,folder,full_name,phone_number,email,address1,address2,city,country,state,type,custom_fields
+Example Login,https://example.test,"[""https://alt.example.test""]",alice@example.test,pw-one-fake,"line one
+line two",,,,,,,Work,,,,,,,,,password,"Recovery,hidden,rc-123"
+Plain Login,https://plain.test,,bob,pw-two-fake,,,,,,,,,,,,,,,,,password,
+Test Card,,,,,,Alice Example,4111111111111111,123,4321,03/30,1234 AB,Finance,,,,,,,,,credit_card,
+Test Identity,,,,,,,,,,,1234 AB,Personal,Alice Example,+31600000000,alice@example.test,Teststraat 1,Flat 2,Utrecht,NL,UT,identity,
+Plain Note,,,,,secret body,,,,,,,Personal,,,,,,,,,note,
+Weird,,,,,,,,,,,,,,,,,,,,,passkey_thing,
