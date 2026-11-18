@@ -82,8 +82,7 @@ test('health: reused pair shown, known-breached password flagged (68)', async ({
 
 test('travel mode: on hides a vault after reload; off with password brings it back (72)', async ({ page }) => {
   const a = await signUpWithVault(page, 'Safe')
-  await page.getByRole('button', { name: t('vaults.menu') }).click()
-  await page.getByRole('button', { name: t('vaults.new') }).click()
+  await page.getByRole('button', { name: t('vaults.new'), exact: true }).click()
   await page.getByLabel(t('vaults.name')).fill('Secret')
   await page.getByRole('button', { name: t('vaults.add') }).click()
   await openTool(page, 'shell.travel')
