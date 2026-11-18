@@ -12,6 +12,7 @@ export const en: Record<string, string> = {
   'emergency.wait': 'Wait period (days, 1 to 30)',
   'emergency.invite': 'Send invite',
   'emergency.cancel': 'Cancel',
+  'emergency.unknownContact': 'Invited contact',
   'emergency.invited': 'Invite sent to {email}.',
   'emergency.waitMeta': '{n}-day wait',
   'emergency.state.invited': 'Pending',
