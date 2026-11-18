@@ -28,7 +28,7 @@ pub(super) fn detail(s: &State, t: &Theme) -> El {
                         .on_press(|s: &mut State| s.delete_item()),
                 ),
         )
-        .child(label("detail-type", type_name(item.item_type), type_::CAPTION, t.text_secondary));
+        .child(chips_row(type_name(item.item_type), s, t));
     for (n, f) in item.fields.iter().enumerate() {
         pane = pane.child(field_view(&format!("field-{n}"), f, s, t));
     }
@@ -50,7 +50,7 @@ pub(super) fn detail(s: &State, t: &Theme) -> El {
                         .child(label("totp-code", &spaced, type_::TITLE, t.text))
                         .child(label("totp-left", &format!("{left}s"), type_::BODY, t.text_secondary))
                         .child(spacer())
-                        .child(outline("totp-copy", "Copy", t).on_press_tx(move |s: &mut State, tx| {
+                        .child(icon_button("totp-copy", "Copy", IconKind::Copy, t, outline("totp-copy", "Copy", t)).on_press_tx(move |s: &mut State, tx| {
                             s.touch();
                             copy_secret(tx, code.clone());
                         })),
@@ -100,7 +100,70 @@ pub(super) fn detail(s: &State, t: &Theme) -> El {
         pane = pane.child(delete_confirm(&item.title, t));
     }
     let _ = i;
-    pane.child(super::attachments::strip(s, t))
+    pane.child(super::attachments::strip(s, t)).children(encrypted_footer(t))
+}
+
+#[derive(Clone, Copy)]
+enum IconKind {
+    Copy,
+    Eye,
+}
+
+/// On macOS the copy and eye buttons are icon-only squares; elsewhere the text `fallback` button.
+#[allow(unused_variables)]
+fn icon_button(key: &str, words: &str, kind: IconKind, t: &Theme, fallback: El) -> El {
+    if !cfg!(target_os = "macos") {
+        return fallback;
+    }
+    let glyph = match kind {
+        IconKind::Copy => row()
+            .w(12.0)
+            .h(12.0)
+            .radius(2.0)
+            .border(1.5, t.text_secondary)
+            .center()
+            .child(el().w(5.0).h(5.0).radius(1.0).border(1.0, t.text_secondary)),
+        IconKind::Eye => row()
+            .w(16.0)
+            .h(10.0)
+            .radius(5.0)
+            .border(1.5, t.text_secondary)
+            .center()
+            .child(el().w(4.0).h(4.0).radius(2.0).fill(t.text_secondary)),
+    };
+    row()
+        .key(key.to_string())
+        .role("button")
+        .label(words.to_string())
+        .w(28.0)
+        .h(28.0)
+        .center()
+        .radius(6.0)
+        .hover(t.hover)
+        .press(t.press)
+        .focusable(true)
+        .child(glyph)
+}
+
+/// Type and vault chips under the title (macOS); other platforms keep the plain type caption.
+fn chips_row(type_words: &str, s: &State, t: &Theme) -> El {
+    if !cfg!(target_os = "macos") {
+        return label("detail-type", type_words, type_::CAPTION, t.text_secondary);
+    }
+    let chip = |key: &str, words: &str| {
+        row().h(20.0).px(8.0).radius(10.0).center().fill(t.field).child(label(key, words, type_::CAPTION, t.text_secondary))
+    };
+    let vault_name = s.open.as_ref().map(|o| o.name.clone()).unwrap_or_default();
+    row().gap(6.0).child(chip("detail-type", type_words)).child(chip("detail-vault", &vault_name))
+}
+
+/// "Encrypted on this device" footer (macOS only).
+fn encrypted_footer(t: &Theme) -> Vec<El> {
+    if cfg!(target_os = "macos") {
+        vec![spacer(), label("detail-encrypted", "Encrypted on this device", type_::STATUS, t.text_tertiary)]
+    } else {
+        vec![]
+    }
 }
 
 /// The delete confirmation (PM-20): says what goes, and that it can't be undone.
@@ -143,14 +206,14 @@ fn field_view(key: &str, f: &beebeeb_pass::model::Field, s: &State, t: &Theme) -
         .child(spacer());
     if secret {
         let words = if hidden { "Reveal" } else { "Hide" };
-        line = line.child(outline(&format!("{key}-toggle"), words, t).on_press(move |s: &mut State| {
+        line = line.child(icon_button(&format!("{key}-toggle"), words, IconKind::Eye, t, outline(&format!("{key}-toggle"), words, t)).on_press(move |s: &mut State| {
             s.touch();
             if !s.revealed.remove(&id) {
                 s.revealed.insert(id.clone());
             }
         }));
     }
-    line = line.child(outline(&format!("{key}-copy"), "Copy", t).on_press_tx(move |s: &mut State, tx| {
+    line = line.child(icon_button(&format!("{key}-copy"), "Copy", IconKind::Copy, t, outline(&format!("{key}-copy"), "Copy", t)).on_press_tx(move |s: &mut State, tx| {
         s.touch();
         copy_secret(tx, value.clone());
     }));
