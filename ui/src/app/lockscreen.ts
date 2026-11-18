@@ -77,6 +77,7 @@ function shell(root: HTMLElement, title: string, sub: string, ...body: Node[]) {
 }
 
 export function lockScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Done): void {
+  dismissOffer()
   void draw(root, pass, opts, done, {})
 }
 
@@ -87,8 +88,8 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
   const ended = info.sessionEnded || flash.kind === 'pin-gone'
   const signOut = h('button', { class: 'link', type: 'button', onclick: async () => { await pass.signOut(); await done() } }, t('lockscreen.signOut'))
   const finish = async (fromPassword: boolean) => {
-    if (fromPassword && !offered && !info.pin && !info.passkey && !ended) { offered = true; return lockOffer(root, pass, done) }
     await done()
+    if (fromPassword && !offered && !info.pin && !info.passkey && !ended) { offered = true; lockOffer(pass) }
   }
 
   // ---- session ended / PIN gone: full sign-in (PM-02d) ----
@@ -189,39 +190,65 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
   else pw.focus()
 }
 
-/** PM-01d style step after the first unlock: "Set a PIN" and "Unlock with a passkey", "Not now". */
-export function lockOffer(root: HTMLElement, pass: PassApi, done: Done, step: 'choose' | 'pin' | 'nopasskey' = 'choose'): void {
+let banner: HTMLElement | undefined
+let bannerTimer: ReturnType<typeof setInterval> | undefined
+/** Remove the offer banner (and any open PIN dialog) once the vault is no longer unlocked. */
+export function dismissOffer(): void {
+  banner?.remove(); banner = undefined
+  document.querySelector('.lock-offer-modal')?.remove()
+  if (bannerTimer) clearInterval(bannerTimer)
+  bannerTimer = undefined
+}
+
+/** PM-01d/e: after a password unlock the vault list opens at once; this is a dismissible card on top of it. */
+export function lockOffer(pass: PassApi): void {
+  dismissOffer()
   const err = h('div', { class: 'error', hidden: true, role: 'alert' })
   const fail = (e: unknown) => { err.textContent = say(e); err.removeAttribute('hidden') }
-  const skip = h('button', { class: 'link', type: 'button', onclick: () => void done() }, t('lockscreen.notNow'))
-  const page = (title: string, sub: string, ...body: Node[]) => {
-    root.replaceChildren(h('div', { class: 'auth lock-offer' }, lockup(), h('span', { class: 'lock-ring' }, icon('key', 34)),
-      h('h1', {}, title), h('p', { class: 'sub' }, sub), h('div', { class: 'lock-card' }, ...body)))
+  const card = h('aside', { class: 'lock-offer-banner', role: 'region', 'aria-label': t('lockscreen.offerPinTitle') })
+  const close = () => dismissOffer()
+  const modal = (...kids: Node[]) => {
+    document.querySelector('.lock-offer-modal')?.remove()
+    const cancel = h('button', { class: 'link', type: 'button', onclick: () => document.querySelector('.lock-offer-modal')?.remove() }, t('lockscreen.notNow'))
+    const m = h('div', { class: 'lock-offer-modal', role: 'dialog', 'aria-modal': 'true' },
+      h('div', { class: 'lock-card' }, ...kids, err, cancel))
+    m.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') m.remove() })
+    document.body.append(m)
+    return m
   }
-  if (step === 'nopasskey') {
-    root.replaceChildren(h('div', { class: 'auth lock-offer' }, lockup(), h('span', { class: 'lock-ring off' }, icon('key', 34)),
-      h('h1', {}, t('lockscreen.offerNoPrfTitle')), h('p', { class: 'sub' }, t('lockscreen.offerNoPrfBody')),
-      h('div', { class: 'lock-card' }, h('button', { class: 'primary', type: 'button', onclick: () => void done() }, t('lockscreen.continue')))))
-    return
-  }
-  if (step === 'pin') {
+  const pinFlow = () => {
     let first = ''
-    const ask = (title: string) => { page(title, t('lockscreen.pinHint'), box.el, err, skip); box.focus() }
+    err.setAttribute('hidden', '')
+    const title = h('h2', {}, t('lockscreen.pinNew'))
+    const hint = h('p', { class: 'sub' }, t('lockscreen.pinHint'))
     const box = pinBoxes(async (pin) => {
       err.setAttribute('hidden', '')
-      if (!first) { first = pin; box.clear(); return ask(t('lockscreen.pinAgain')) }
-      if (pin !== first) { first = ''; box.clear(); fail(new Error(t('lockscreen.pinMismatch'))); return }
+      if (!first) { first = pin; box.clear(); title.textContent = t('lockscreen.pinAgain'); return }
+      if (pin !== first) { first = ''; box.clear(); title.textContent = t('lockscreen.pinNew'); fail(new Error(t('lockscreen.pinMismatch'))); return }
       box.disable(true)
-      try { await pass.setPin(pin); await done() } catch (e) { box.disable(false); box.clear(); first = ''; fail(e) }
+      try { await pass.setPin(pin); close() } catch (e) { box.disable(false); box.clear(); first = ''; title.textContent = t('lockscreen.pinNew'); fail(e) }
     })
-    ask(t('lockscreen.pinNew'))
-    return
+    modal(title, hint, box.el)
+    box.focus()
   }
-  page(t('lockscreen.offerPinTitle'), t('lockscreen.offerSub'),
-    h('button', { class: 'primary', type: 'button', onclick: () => lockOffer(root, pass, done, 'pin') }, t('lockscreen.offerSetPin')),
-    h('button', { class: 'alt', type: 'button', onclick: async () => {
-      try { await pass.enrollPasskey(); await done() } catch (e) {
-        if (/passkey_no_prf|unavailable|NotSupported|NotAllowed/i.test(errName(e))) lockOffer(root, pass, done, 'nopasskey'); else fail(e)
-      }
-    } }, icon('key', 16), t('lockscreen.offerPasskey')), err, skip)
+  const noPasskey = () => {
+    err.setAttribute('hidden', '')
+    const done = h('button', { class: 'primary', type: 'button', onclick: () => document.querySelector('.lock-offer-modal')?.remove() }, t('lockscreen.continue'))
+    modal(h('h2', {}, t('lockscreen.offerNoPrfTitle')), h('p', { class: 'sub' }, t('lockscreen.offerNoPrfBody')), done)
+  }
+  const passkey = async () => {
+    err.setAttribute('hidden', '')
+    try { await pass.enrollPasskey(); close() } catch (e) {
+      if (/passkey_no_prf|unavailable|NotSupported|NotAllowed/i.test(errName(e))) noPasskey(); else fail(e)
+    }
+  }
+  card.append(icon('key', 20),
+    h('div', { class: 'lock-offer-text' }, h('b', {}, t('lockscreen.offerPinTitle')), t('lockscreen.offerSub')),
+    h('div', { class: 'lock-offer-actions' },
+      h('button', { class: 'primary', type: 'button', onclick: pinFlow }, t('lockscreen.offerSetPin')),
+      h('button', { class: 'alt', type: 'button', onclick: () => void passkey() }, icon('key', 16), t('lockscreen.offerPasskey')),
+      h('button', { class: 'link', type: 'button', onclick: close }, t('lockscreen.notNow'))))
+  banner = card
+  document.body.append(card)
+  bannerTimer = setInterval(() => { void pass.state().then((st) => { if (st !== 'unlocked') dismissOffer() }).catch(() => {}) }, 1500)
 }
