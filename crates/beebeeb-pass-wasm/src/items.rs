@@ -82,16 +82,18 @@ impl PassSession {
 
     /// Writes an import into `vault_id` as new items (fresh ids). Pulls first so the vault limit holds.
     /// Returns `{imported, failed: [{label, reason}], preview}`; one failing item does not stop the rest.
+    /// `password` (optional) is the file password of a format with `needsPassword`.
     #[wasm_bindgen(js_name = importCommit)]
     pub async fn import_commit(
         &mut self,
         vault_id: &str,
         format: &str,
         data: &[u8],
+        password: Option<String>,
     ) -> Result<JsValue, JsError> {
         let vid = uuid(vault_id)?;
         let stamp = now_ms();
-        let import = parse_import(format, data, stamp)?;
+        let import = parse_import(format, data, stamp, password.as_deref())?;
         self.client.pull(&vid).await.map_err(pe)?;
         let (mut imported, mut failed) = (0usize, Vec::new());
         for mut item in import.items.iter().cloned() {

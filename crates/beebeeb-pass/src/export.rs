@@ -30,7 +30,6 @@
 use std::io::{Cursor, Write};
 
 use uuid::Uuid;
-use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipWriter};
 
 use crate::api::PassTransport;
@@ -82,6 +81,58 @@ fn zip_err<E: std::fmt::Display>(e: E) -> PassError {
     PassError::Encrypt(format!("zip: {e}"))
 }
 
+/// Writes the encrypted Pass file (see the module docs). The export and the importer's round-trip test
+/// share it, so the file an importer is tested against is the file the export writes.
+pub struct ArchiveWriter {
+    zip: ZipWriter<Cursor<Vec<u8>>>,
+    password: String,
+}
+
+fn entry_opts(password: &str) -> zip::write::FileOptions<'_, 'static, ()> {
+    zip::write::FileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .with_aes_encryption(AesMode::Aes256, password)
+}
+
+impl ArchiveWriter {
+    /// Starts the file with its `beebeeb-pass.json` entry. The password is used as typed (its UTF-8
+    /// bytes, no trimming or normalisation); an empty one is refused.
+    pub fn new(file_password: &str, json: &[u8]) -> Result<Self, PassError> {
+        if file_password.is_empty() {
+            return Err(PassError::Format("empty file password".into()));
+        }
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file(JSON_ENTRY, entry_opts(file_password)).map_err(zip_err)?;
+        zip.write_all(json).map_err(zip_err)?;
+        Ok(Self { zip, password: file_password.to_string() })
+    }
+
+    /// Adds `attachments/<item id>/<n>`.
+    pub fn attachment(&mut self, item_id: &Uuid, n: usize, bytes: &[u8]) -> Result<(), PassError> {
+        self.zip.start_file(format!("attachments/{item_id}/{n}"), entry_opts(&self.password)).map_err(zip_err)?;
+        self.zip.write_all(bytes).map_err(zip_err)
+    }
+
+    pub fn finish(self) -> Result<Vec<u8>, PassError> {
+        Ok(self.zip.finish().map_err(zip_err)?.into_inner())
+    }
+}
+
+/// The `beebeeb-pass.json` document for vaults given as `(id, name, icon, items)`.
+pub fn document(vaults: &[(Uuid, &str, &str, &[(Uuid, Item)])]) -> Result<Vec<u8>, PassError> {
+    let json = serde_json::json!({
+        "format": "beebeeb-pass",
+        "version": 1,
+        "vaults": vaults.iter().map(|(id, name, icon, items)| serde_json::json!({
+            "id": id,
+            "name": name,
+            "icon": icon,
+            "items": items.iter().map(|(id, item)| serde_json::json!({"id": id, "item": item})).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    });
+    serde_json::to_vec(&json).map_err(|e| PassError::Format(e.to_string()))
+}
+
 /// The encrypted Pass file (see the module docs) for `vault_ids`, protected by `file_password`.
 pub async fn export_encrypted<D: HttpDriver, T: PassTransport, C: PassCache>(
     auth: &AuthSession<D>,
@@ -93,35 +144,18 @@ pub async fn export_encrypted<D: HttpDriver, T: PassTransport, C: PassCache>(
         return Err(PassError::Format("empty file password".into()));
     }
     let vaults = collect(auth, client, vault_ids).await?;
-    let opts = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .with_aes_encryption(AesMode::Aes256, file_password);
-
-    let json = serde_json::json!({
-        "format": "beebeeb-pass",
-        "version": 1,
-        "vaults": vaults.iter().map(|v| serde_json::json!({
-            "id": v.id,
-            "name": v.name,
-            "icon": v.icon,
-            "items": v.items.iter().map(|(id, item)| serde_json::json!({"id": id, "item": item})).collect::<Vec<_>>(),
-        })).collect::<Vec<_>>(),
-    });
-    let json = serde_json::to_vec(&json).map_err(|e| PassError::Format(e.to_string()))?;
-
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    zip.start_file(JSON_ENTRY, opts).map_err(zip_err)?;
-    zip.write_all(&json).map_err(zip_err)?;
+    let doc: Vec<(Uuid, &str, &str, &[(Uuid, Item)])> =
+        vaults.iter().map(|v| (v.id, v.name.as_str(), v.icon.as_str(), v.items.as_slice())).collect();
+    let mut out = ArchiveWriter::new(file_password, &document(&doc)?)?;
     for v in &vaults {
         for (item_id, item) in &v.items {
             for (n, att) in item.attachments.iter().enumerate() {
                 let bytes = attach::attach_download(auth, client, &v.id, item_id, &att.id).await?;
-                zip.start_file(format!("attachments/{item_id}/{n}"), opts).map_err(zip_err)?;
-                zip.write_all(&bytes).map_err(zip_err)?;
+                out.attachment(item_id, n, &bytes)?;
             }
         }
     }
-    Ok(zip.finish().map_err(zip_err)?.into_inner())
+    out.finish()
 }
 
 /// Neutralises spreadsheet formulas: a leading `=`, `+`, `-`, `@`, tab or CR gets a `'` in front.
