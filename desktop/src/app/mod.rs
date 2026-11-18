@@ -60,6 +60,8 @@ pub mod link;
 mod quick;
 
 
+pub use export::{ExportKind, GenMode};
+
 pub const FAMILIES: (&str, &str) = ("Inter", "JetBrains Mono");
 
 pub static FONTS: &[&[u8]] = &[
@@ -179,6 +181,8 @@ pub struct State {
     pub emergency: emergency::EmergencyState,
     pub travel: travel::TravelState,
     pub health: health::HealthState,
+    /// Generator modes, import password and the export form (the data area).
+    pub data: export::DataState,
     pub quick: bool,
     /// The shortcut was pressed while locked: open the quick panel once unlocked.
     pub quick_pending: bool,
@@ -264,7 +268,7 @@ impl State {
             confirm_delete: false,
             gen_opts: GeneratorOptions::default(),
             gen_out: String::new(),
-            import_format: Format::Bitwarden,
+            import_format: Format::BitwardenJson,
             import_path: TextEdit::default(),
             import_preview: None,
             import_note: None,
@@ -274,6 +278,7 @@ impl State {
             emergency: emergency::EmergencyState::new(),
             travel: travel::TravelState::new(),
             health: health::HealthState::new(),
+            data: export::DataState::default(),
             quick: false,
             quick_pending: false,
             quick_query: TextEdit::default(),

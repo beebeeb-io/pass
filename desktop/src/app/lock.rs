@@ -188,6 +188,7 @@ impl State {
         self.gen_out.clear();
         self.import_preview = None;
         self.import_note = None;
+        self.data.wipe();
         self.quick = false;
         self.quick_query.clear();
         self.search.clear();

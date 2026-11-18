@@ -13,9 +13,25 @@ impl State {
         self.pane = Pane::Import;
     }
 
+    /// The file dialog; a recognised file also picks its format.
+    pub fn browse_import(&mut self) {
+        self.touch();
+        let Some(path) = importer::pick_file(false, "") else { return };
+        self.import_path.replace_text(path);
+        self.detect_import();
+    }
+
+    pub fn detect_import(&mut self) {
+        if let Some(f) = importer::detect(&self.import_path.text) {
+            self.import_format = f;
+        }
+        self.import_preview = None;
+        self.import_note = None;
+    }
+
     pub fn preview_import(&mut self) {
         self.touch();
-        match importer::read_and_parse(self.import_format, &self.import_path.text) {
+        match importer::read_and_parse(self.import_format, &self.import_path.text, Some(&self.data.import_password.text)) {
             Ok(i) => {
                 self.import_note = None;
                 self.import_preview = Some(i);

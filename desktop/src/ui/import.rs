@@ -8,26 +8,53 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
         .child(label("imp-title", "Import", type_::TITLE, t.text))
         .child(label(
             "imp-lede",
-            "Choose the export file's format and where it is. It is read on this PC and nothing is sent anywhere.",
+            "Choose the file and its source. It is read on this PC and nothing is sent anywhere.",
             type_::BODY,
             t.text_secondary,
         ).wrap())
-        .child(row().gap(8.0).children(FORMATS.iter().enumerate().map(|(i, (f, name))| {
-            let f = *f;
-            toggle(&format!("imp-fmt-{i}"), name, s.import_format == f, t).on_press(move |s: &mut State| {
-                s.touch();
-                s.import_format = f;
-                s.import_preview = None;
-            })
-        })))
         .child(
-            input("imp-path", "File", "C:\\Users\\you\\Downloads\\export.json", &s.import_path, t)
-                .on_edit(|s: &mut State| &mut s.import_path)
-                .on_submit(|s: &mut State, _| s.preview_import()),
+            col().gap(6.0).children(FORMATS.chunks(3).enumerate().map(|(r, fs)| {
+                row().gap(8.0).children(fs.iter().enumerate().map(move |(c, f)| {
+                    let f = *f;
+                    toggle(&format!("imp-fmt-{}", r * 3 + c), f.label(), s.import_format == f, t).on_press(move |s: &mut State| {
+                        s.touch();
+                        s.import_format = f;
+                        s.import_preview = None;
+                        s.import_note = None;
+                    })
+                }))
+            })),
         )
-        .child(primary("imp-preview", "Preview", t).on_press(|s: &mut State| s.preview_import()));
+        .child(
+            row()
+                .gap(8.0)
+                .items_end()
+                .child(
+                    input("imp-path", "File", "C:\\Users\\you\\Downloads\\export.json", &s.import_path, t)
+                        .on_edit(|s: &mut State| &mut s.import_path)
+                        .on_submit(|s: &mut State, _| {
+                            s.detect_import();
+                            s.preview_import()
+                        })
+                        .grow(1.0),
+                )
+                .child(outline("imp-browse", "Choose file…", t).on_press(|s: &mut State| {
+                    s.browse_import();
+                    if !s.import_path.text.is_empty() {
+                        s.preview_import();
+                    }
+                })),
+        );
+    if s.import_format.needs_password() {
+        body = body.child(
+            input("imp-password", "File password", "The password of this file", &s.data.import_password, t)
+                .on_edit(|s: &mut State| &mut s.data.import_password)
+                .on_submit(|s: &mut State, _| s.preview_import()),
+        );
+    }
+    body = body.child(primary("imp-preview", if s.busy { "Working…" } else { "Preview" }, t).on_press(|s: &mut State| s.preview_import()));
     if let Some(note) = &s.import_note {
-        body = body.child(label("imp-note", note, type_::STATUS, t.text_secondary));
+        body = body.child(label("imp-note", note, type_::STATUS, t.text_secondary).wrap());
     }
     if let Some(p) = &s.import_preview {
         let pv = &p.preview;
@@ -51,6 +78,9 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
                 label(&format!("imp-skip-{n}"), &format!("{}: {}", k.label, k.reason), type_::BODY, t.text_secondary)
             })),
         );
+        if pv.skipped.len() > 20 {
+            body = body.child(label("imp-more", &format!("and {} more", pv.skipped.len() - 20), type_::CAPTION, t.text_secondary));
+        }
         if pv.total() > 0 {
             body = body.child(
                 primary("imp-confirm", &format!("Import {} items", pv.total()), t).on_press(|s: &mut State| s.confirm_import()),
