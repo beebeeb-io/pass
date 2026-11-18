@@ -141,6 +141,8 @@ pub enum Done {
     /// An emergency, travel or health job finished: what it hands back changes the window state.
     Tools(Box<dyn FnOnce(&mut State) + Send>),
     Account(account::AcctDone),
+    /// A job that knows how to put its own answer into the window (attachments, history).
+    Apply(Box<dyn FnOnce(&mut State) + Send>),
 }
 
 pub struct State {
@@ -189,6 +191,8 @@ pub struct State {
     /// Generator modes, import password and the export form (the data area).
     pub data: export::DataState,
     pub acct: account::Acct,
+    pub files: attachments::Files,
+    pub hist: history::Hist,
     pub quick: bool,
     /// The shortcut was pressed while locked: open the quick panel once unlocked.
     pub quick_pending: bool,
@@ -295,6 +299,8 @@ impl State {
             last_activity: 0.0,
             now: 0.0,
             unix: unix_now(),
+            files: attachments::Files::default(),
+            hist: history::Hist::default(),
             clear_clip: false,
             print: 0,
             lock_ui,
@@ -358,6 +364,7 @@ impl State {
                 Done::Share(apply) => apply(self),
                 Done::Tools(apply) => apply(self),
                 Done::Account(a) => self.account_done(a),
+                Done::Apply(f) => f(self),
             }
         }
         changed

@@ -96,7 +96,7 @@ pub(super) fn detail(s: &State, t: &Theme) -> El {
         pane = pane.child(delete_confirm(&item.title, t));
     }
     let _ = i;
-    pane
+    pane.child(super::attachments::strip(s, t))
 }
 
 /// The delete confirmation (PM-20): says what goes, and that it can't be undone.
