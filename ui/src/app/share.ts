@@ -162,6 +162,11 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const title = row ? t('share.title', { name: row.item.title }) : t('share.titleVault', { name: vault.name })
   const body: Node[] = canShare ? [form, people] : [h('p', { class: 'sub' }, t('share.noRights')), people]
   void drawPeople()
+  // the other side accepts while this dialog is open: refresh the pending / people lists until the dialog is gone
+  let mounted = false
+  const poll = setInterval(() => {
+    if (people.isConnected) { mounted = true; void drawPeople() } else if (mounted) clearInterval(poll)
+  }, 2500)
   return dialog(title, body, close)
 }
 

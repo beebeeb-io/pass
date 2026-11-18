@@ -103,7 +103,7 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     } else {
       parts.push(who, h('div', { class: 'em-sec' }, t('emergency.yourAccess')))
       if (s === 'active') {
-        parts.push(h('button', { class: 'primary', type: 'button', onclick: () => void act(() => ctx.pass.emergencyRequest(g.id), { k: 'grant', id: g.id }) }, t('emergency.request')))
+        parts.push(h('button', { class: 'primary', type: 'button', onclick: () => void act(async () => { await ctx.pass.emergencyRequest(g.id); toast(t('emergency.requested')) }, { k: 'grant', id: g.id }) }, t('emergency.request')))
       } else if (s === 'requested') {
         const n = daysLeft(g)
         parts.push(h('div', { class: 'em-info' }, icon('clock', 18), h('p', {}, n === 0 ? t('emergency.waitingNow') : n === 1 ? t('emergency.waiting1') : t('emergency.waiting', { n }))),
