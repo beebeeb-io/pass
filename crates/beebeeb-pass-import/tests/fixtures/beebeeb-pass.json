@@ -1,0 +1,16 @@
+{"format":"beebeeb-pass","version":1,"future_key":true,"vaults":[
+ {"id":"00000000-0000-4000-8000-000000000001","name":"Personal","icon":"lock","items":[
+  {"id":"00000000-0000-4000-8000-0000000000a1","item":{"v":2,"type":"login","title":"Example login",
+   "fields":[{"id":"f1","name":"Username","kind":"text","value":"meuser"},{"id":"f2","name":"Password","kind":"hidden","value":"pw-fixture"}],
+   "urls":["https://example.test"],"totp":"otpauth://totp/x?secret=ABC","notes":"n","tags":["bank"],"favorite":true,"pinned":false,
+   "passkeys":[{"id":"p1","rp_id":"example.test","user_name":"meuser","user_handle":"dTE","credential_id":"Y3JlZDE","key":"a2V5","alg":-7,"created":1700000000000}],
+   "attachments":[],"created":1700000000000,"updated":1700000100000,"custom_future":"kept"}},
+  {"id":"00000000-0000-4000-8000-0000000000a2","item":{"v":2,"type":"document","title":"Contract",
+   "fields":[],"sections":[{"id":"s1","name":"Meta","fields":[{"id":"f3","name":"Ref","kind":"text","value":"R-1"}]}],
+   "attachments":[{"id":"at1","name":"c.pdf","mime":"application/pdf","size":3,"chunks":1,"key":"b2Jz"}],
+   "trashed":1700000200000,"created":1700000000000,"updated":1700000200000}}]},
+ {"id":"00000000-0000-4000-8000-000000000002","name":"Work","icon":"briefcase","items":[
+  {"id":"00000000-0000-4000-8000-0000000000a3","item":{"v":2,"type":"card","title":"Company card",
+   "fields":[{"id":"f4","name":"Number","kind":"hidden","value":"4111111111111111"}],"expires":"2030-05","created":1700000000000,"updated":1700000000000}},
+  {"id":"00000000-0000-4000-8000-0000000000a4","item":{"v":2,"type":"hologram","title":"From the future","created":1,"updated":1}}]}
+]}

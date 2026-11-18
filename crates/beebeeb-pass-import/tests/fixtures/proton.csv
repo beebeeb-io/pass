@@ -1,0 +1,6 @@
+type,name,url,email,username,password,note,totp,createTime,modifyTime,vault
+login,Example login,https://example.test,me@example.test,meuser,pw-fixture,a note,otpauth://totp/x?secret=ABC,2023-11-14T22:13:20Z,2023-11-14T22:15:00Z,Personal
+login,Mail only,,only@example.test,,pw2,,,,,Personal
+note,Plain note,,,,,secret text,,,,Work
+alias,Shop alias,,shop.alias@proton.test,,,for shopping,,,,Work
+creditCard,Company card,,,,,,,,,Work
