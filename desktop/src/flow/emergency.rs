@@ -7,6 +7,11 @@ use crate::net::block_on;
 
 use super::*;
 
+/// `12345 67890 …` → rows of four groups, as the share screen lays the safety number out.
+pub fn safety_rows(groups: &str) -> Vec<String> {
+    crate::flow::share::fingerprint_rows(groups, 4)
+}
+
 /// The waits the invite offers, in days.
 pub const WAITS: [u32; 4] = [3, 7, 14, 30];
 
@@ -18,6 +23,11 @@ pub fn list(s: &Shared) -> Result<Vec<Grant>, Fail> {
 pub fn invite(s: &Shared, email: &str, wait_days: u32) -> Result<Vec<Grant>, Fail> {
     lock(s).with_parts(|auth, _| block_on(crate_em::emergency_invite(auth, email, wait_days))).map_err(|e| fail_write(&e))?;
     list(s)
+}
+
+/// The grantee's safety number (12 groups of 5 digits) for the grantor to compare out loud.
+pub fn safety_number(s: &Shared, id: &str) -> Result<String, Fail> {
+    lock(s).with_parts(|auth, _| block_on(crate_em::emergency_safety_number(auth, id))).map_err(|e| fail(&e))
 }
 
 /// The grantor seals the key for an accepted contact.

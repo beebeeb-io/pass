@@ -6,7 +6,7 @@ use super::*;
 use super::travel::{callout, card, page, section};
 use crate::app::emergency::Mode;
 use crate::app::now_ms;
-use crate::flow::emergency::{WAITS, date_words, days_left, initials, opens_on, status_words, sub_words};
+use crate::flow::emergency::{WAITS, date_words, safety_rows, days_left, initials, opens_on, status_words, sub_words};
 use beebeeb_pass::emergency::Grant;
 
 fn badge(key: &str, words: &str, active: bool, t: &Theme) -> El {
@@ -49,6 +49,10 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
             Some(g) => request(s, g, t),
             None => list(s, t),
         },
+        Mode::Safety(id) => match s.emergency.grant(id) {
+            Some(g) => safety(s, g, t),
+            None => list(s, t),
+        },
     }
 }
 
@@ -74,7 +78,7 @@ fn contact_row(i: usize, g: &Grant, t: &Theme) -> El {
         .child(badge(&format!("contact-{i}-status"), status_words(&g.status), g.status == "active", t));
     match (g.mine, g.status.as_str()) {
         (true, "accepted") => {
-            r = r.child(outline(&format!("contact-{i}-confirm"), "Confirm", t).on_press(move |s: &mut State| s.emergency_confirm(id.clone())));
+            r = r.child(outline(&format!("contact-{i}-confirm"), "Review and confirm", t).on_press(move |s: &mut State| s.emergency_safety(id.clone())));
         }
         (true, "requested") => {
             r = r.role("button").label(format!("{} asked for access", g.email)).focusable(true).hover(t.hover).on_press(move |s: &mut State| s.emergency_show(id.clone()));
@@ -221,4 +225,40 @@ fn request(s: &State, g: &Grant, t: &Theme) -> El {
         .child(outline("request-allow", "Allow now", t).on_press(move |s: &mut State| s.emergency_decide(aid.clone(), true)))
         .child(outline("request-back", "Back", t).on_press(|s: &mut State| s.emergency_back()));
     page("emergency", "Emergency access", Some("Someone you trust, if you can't."), close(t), body, t)
+}
+
+fn safety(s: &State, g: &Grant, t: &Theme) -> El {
+    let em = &s.emergency;
+    let id = g.id.clone();
+    let mut numbers = col().key("safety-number").gap(4.0).px(12.0).py(10.0).radius(8.0).border(1.0, t.card_border);
+    if let Some((_, n)) = &em.safety {
+        for (i, r) in safety_rows(n).iter().enumerate() {
+            numbers = numbers.child(label(&format!("safety-row-{i}"), r, type_::META_MONO, t.text));
+        }
+    }
+    let matched = em.safety_matched;
+    let mut confirm = primary("safety-confirm", "Confirm and give access", t);
+    if matched {
+        confirm = confirm.on_press(move |s: &mut State| s.emergency_confirm(id.clone()));
+    }
+    let body = col()
+        .gap(12.0)
+        .child(label("safety-title", &format!("Is this really {}?", g.email), type_::BODY_SEMI, t.text).wrap())
+        .child(numbers)
+        .child(label(
+            "safety-help",
+            "Ask them to read their safety number out loud, by phone or in person. If every group matches, only they can open your vault. If anything differs, don't confirm.",
+            type_::BODY,
+            t.text_secondary,
+        ).wrap())
+        .child(problem_line(s, t))
+        .child(
+            row()
+                .gap(8.0)
+                .child(outline("safety-back", "Back", t).on_press(|s: &mut State| s.emergency_back()))
+                .child(spacer())
+                .child(outline("safety-matches", if matched { "They match ✓" } else { "They match" }, t).on_press(|s: &mut State| s.emergency_safety_matches()))
+                .child(confirm),
+        );
+    page("emergency", "Confirm trusted contact", None, close(t), body, t)
 }
