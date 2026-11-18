@@ -26,7 +26,7 @@ final class AppModel: ObservableObject {
     @Published var faceIdFailed = false
     @Published var biometryAvailable = KeyStore.biometryAvailable
 
-    private let session: PassSession
+    let session: PassSession
     private let fetch: URLSessionFetch
     private var password = ""
     private let store = KeyStore()
