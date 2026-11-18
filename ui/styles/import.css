@@ -5,9 +5,9 @@
 .imp-head { display: flex; align-items: center; gap: 8px; } .imp-head h1 { margin: 0; }
 .imp-panel h2 { margin: 6px 0 0; font-size: 14px; color: var(--ink-3); font-weight: 600; }
 .imp-search { width: 100%; box-sizing: border-box; }
-.imp-sources { max-height: 52vh; overflow-y: auto; }
+.imp-sources { max-height: 52vh; overflow-y: auto; list-style: none; margin: 0; padding: 0; }
 .imp-src { display: flex; width: 100%; text-align: left; background: none; border: 0; border-radius: 0; padding: 10px 14px; cursor: pointer; color: inherit; font: inherit; }
-.imp-src + .imp-src { border-top: 1px solid var(--line); }
+.imp-sources li + li { border-top: 1px solid var(--line); }
 .imp-src:hover, .imp-src:focus-visible { background: var(--amber-bg); }
 .imp-src .tx { display: flex; flex-direction: column; gap: 2px; }
 .imp-src small, .imp-remind small { color: var(--ink-3); font-size: 12px; }
