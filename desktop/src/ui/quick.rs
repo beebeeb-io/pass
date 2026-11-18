@@ -23,21 +23,21 @@ pub(super) fn quick(s: &State, t: &Theme) -> El {
                     .child(label(&format!("quick-{i}-title"), &item.title, type_::ITEM_TITLE, t.text))
                     .child(label(&format!("quick-{i}-sub"), &subtitle(item), type_::BODY, t.text_secondary)),
             );
-        if s.copy_value(i, false).is_some() {
-            line = line.child(outline(&format!("quick-{i}-user"), "Copy user", t).on_press_tx(move |s: &mut State, tx| {
+        for (what, name) in quick_actions(item) {
+            let key = match what {
+                QuickCopy::User => "user".to_string(),
+                QuickCopy::Password => "pw".to_string(),
+                QuickCopy::Totp => "totp".to_string(),
+                QuickCopy::Field(n) => format!("f{n}"),
+            };
+            line = line.child(outline(&format!("quick-{i}-{key}"), &name, t).on_press_tx(move |s: &mut State, tx| {
                 s.touch();
-                if let Some(v) = s.copy_value(i, false) {
+                if let Some(v) = s.quick_value(i, what) {
                     copy_secret(tx, v);
                 }
-            }));
-        }
-        if s.copy_value(i, true).is_some() {
-            line = line.child(outline(&format!("quick-{i}-pw"), "Copy password", t).on_press_tx(move |s: &mut State, tx| {
-                s.touch();
-                if let Some(v) = s.copy_value(i, true) {
-                    copy_secret(tx, v);
+                if what != QuickCopy::User {
+                    s.close_quick(tx);
                 }
-                s.close_quick(tx);
             }));
         }
         list = list.child(line);
@@ -60,6 +60,20 @@ pub(super) fn quick(s: &State, t: &Theme) -> El {
                 .autofocus(),
         )
         .child(list)
+        .child(
+            row()
+                .gap(8.0)
+                .child(outline("quick-generate", "Generate a password", t).on_press(|s: &mut State| s.quick_generate()))
+                .children((!s.quick_gen.is_empty()).then(|| {
+                    row()
+                        .gap(8.0)
+                        .child(label("quick-gen-out", &s.quick_gen, type_::BODY, t.text))
+                        .child(outline("quick-gen-copy", "Copy", t).on_press_tx(|s: &mut State, tx| {
+                            copy_secret(tx, s.quick_gen.clone());
+                            s.close_quick(tx);
+                        }))
+                })),
+        )
         .child(spacer())
         .child(
             row()
