@@ -66,11 +66,12 @@ async function endSession(core: PassCore, alsoPin = false) {
   await core.env.local.remove(alsoPin ? ['pin', 'session'] : ['session'])
 }
 
-/** Writes the opaque `session` blob (token under a key from the master key) so a reload can resume. Call after an unlock. */
-export async function persistSession(core: PassCore): Promise<void> {
+/** Registers the device if needed and writes the opaque `session` blob (token under a key from the master key) so a reload
+ *  can resume. Call after every unlock. Returns the cause when it failed (also in `core.deviceError`). */
+export async function persistSession(core: PassCore): Promise<string | undefined> {
   const s = core.session
-  if (!s || !s.isUnlocked() || !s.sealSession) return
-  await core.env.local.set({ session: s.sealSession(await deviceId(core)) })
+  if (!s || !s.isUnlocked()) return undefined
+  return auth.registerDevice(core)
 }
 
 /** Lock keeps `sealed` and the stored `session` blob and drops the wasm session object: keys, token and cache are gone. */
@@ -97,7 +98,6 @@ export async function unlock(core: PassCore, password: string): Promise<'signed_
   const ss = await sealedSession(core)
   if (!sealed || !ss || !(await core.email())) {
     const out = await auth.unlock(core, password)
-    if (out === 'signed_in') await persistSession(core)
     return out
   }
   const s = await lockedSession(core)
@@ -108,6 +108,7 @@ export async function unlock(core: PassCore, password: string): Promise<'signed_
     throw e
   }
   await adopt(core, s)
+  await persistSession(core)
   return 'signed_in'
 }
 export const unlockPassword = unlock
@@ -141,6 +142,7 @@ export async function unlockWithPin(core: PassCore, pin: string): Promise<void> 
     throw e
   }
   await adopt(core, s)
+  await persistSession(core)
 }
 
 export async function enrollPasskey(core: PassCore): Promise<void> {
@@ -174,6 +176,7 @@ export async function unlockWithPasskey(core: PassCore): Promise<void> {
     throw e
   }
   await adopt(core, s)
+  await persistSession(core)
 }
 
 /** Passkey sign-in (task 39): needs the server's login-start answer, which no session export fetches yet. */

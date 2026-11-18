@@ -1,5 +1,6 @@
 // Sign-up and recovery. The steps run in core (wasm `PassSignUp`, free `recoverStart`/`recoverFinish`); this file keeps the
 // in-progress object between steps, seals the master key on this device at the end, and leaves the unlocked session in core.
+import { registerDevice } from './auth.ts'
 import type { PassCore } from './core.ts'
 import type { Env, FetchDriver, PassApi, SessionLike } from './types.ts'
 
@@ -55,6 +56,7 @@ async function adopt(core: PassCore, session: SessionLike, email: string, phrase
     await core.env.local.set({ sealed: { email: email.toLowerCase(), b64: btoa(String.fromCharCode(...sealed)) } })
   }
   core.touch()
+  await registerDevice(core)
 }
 
 export async function signUpStart(core: PassCore, email: string): Promise<void> {
