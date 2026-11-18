@@ -2,6 +2,7 @@
 // only moves opaque blobs between the session and the KV (`sealed`, `session`, `pin`, `passkey`, `device_id`).
 import type { PassCore } from './core.ts'
 import * as auth from './auth.ts'
+import { attachSnapshot, loadOfflineSnapshot } from './snapshot.ts'
 import type { LockInfo, SessionLike } from './types.ts'
 
 /** The server deleted the PIN on the 3rd wrong try (410). `pin` + `session` are already wiped: sign in in full. */
@@ -59,6 +60,8 @@ async function adopt(core: PassCore, s: SessionLike) {
   core.session = s
   await core.loadAutoLock()
   armAutoLock(core)
+  attachSnapshot(core)
+  await loadOfflineSnapshot(core) // no network: the stored snapshot makes the list readable (read-only)
 }
 /** The sealed session was refused or its PIN is gone: forget it so the next unlock is a full sign-in. */
 async function endSession(core: PassCore, alsoPin = false) {
@@ -120,6 +123,7 @@ export async function unlock(core: PassCore, password: string): Promise<'signed_
   const ss = await sealedSession(core)
   if (!sealed || !ss || !(await core.email())) {
     const out = await auth.unlock(core, password)
+    attachSnapshot(core)
     return out
   }
   const s = await lockedSession(core)
