@@ -112,6 +112,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         .fill(t.bg)
         .child(
             row()
+                .w(0.0)
                 .grow(1.0)
                 .h(32.0)
                 .px(10.0)

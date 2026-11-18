@@ -79,7 +79,13 @@ pub fn apply(s: &mut State, name: &str) {
         }
         "vault-offline" => {
             vault(s);
-            s.open.as_mut().unwrap().online = false;
+            let o = s.open.as_mut().unwrap();
+            o.online = false;
+            // A real last sync (12 min ago), not 0, so the banner reads "Last synced 12 min ago".
+            o.last_synced = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64)
+                .saturating_sub(12 * 60_000);
             s.note = Some("Offline copy from your last sync.".into());
         }
         "vault-confirm-delete" => {
