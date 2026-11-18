@@ -49,6 +49,10 @@ impl<D: HttpDriver> AuthSession<D> {
 
     /// The host adds the session auth itself (a fetch callback with cookies or a stored token): mark
     /// the session signed in without handing the driver a token.
+    pub fn driver(&self) -> &D {
+        &self.driver
+    }
+
     pub fn assume_signed_in(&mut self) {
         self.signed_in = true;
     }
