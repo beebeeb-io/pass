@@ -5,6 +5,7 @@ import { classify, formKind } from '../../ui/src/detect.ts'
 import type { FieldInfo, Role } from '../../ui/src/detect.ts'
 import { classifyFill, formCategory, formatExpiry, isCardRole, parseExpiry } from './detect.ts'
 import type { FillKind, FillRole, KindMsg, KindReply } from './detect.ts'
+import { startPasskeyBridge } from './passkeys-content.ts'
 import type { FillPickMsg, MenuItem, Msg, Reply } from './messages.ts'
 
 const send = (m: Msg): Promise<Reply> =>
@@ -387,3 +388,5 @@ async function checkPending() {
   else if (r.offer) showOffer(r.offer)
 }
 void checkPending()
+// Passkeys: the MAIN-world hook (passkeys-main.js) asks through window.postMessage; this answers over a port to the worker.
+startPasskeyBridge({ ui, el: el as never, header })

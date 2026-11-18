@@ -4,6 +4,7 @@ import { Pass } from '../../ui/src/pass.ts'
 import { chromeEnv, KEEPALIVE_ALARM, LOCK_ALARM } from './chrome-env.ts'
 import { createBroker } from './broker.ts'
 import type { Host } from './broker.ts'
+import { listenPasskeys } from './passkeys-bg.ts'
 
 const pass = new Pass(chromeEnv())
 
@@ -38,3 +39,4 @@ const broker = createBroker(pass, host)
 chrome.runtime.onMessage.addListener((m, sender, send) => broker.onMessage(m, sender, send))
 chrome.tabs.onActivated.addListener((i) => void broker.activated(i.tabId))
 chrome.tabs.onRemoved.addListener((id) => void broker.tabClosed(id))
+listenPasskeys(pass)
