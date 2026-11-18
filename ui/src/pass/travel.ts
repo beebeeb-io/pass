@@ -1,7 +1,23 @@
-// Travel mode. Stubs: a later task fills them in.
+// Travel mode. State and the per-vault flag live on the server; the session (wasm) signs the calls.
 import type { PassCore } from './core.ts'
 import type { PassApi } from './types.ts'
 
-export const travelState = async (_core: PassCore, ..._a: Parameters<PassApi['travelState']>): ReturnType<PassApi['travelState']> => { throw new Error('not implemented') }
-export const travelSet = async (_core: PassCore, ..._a: Parameters<PassApi['travelSet']>): ReturnType<PassApi['travelSet']> => { throw new Error('not implemented') }
-export const vaultTravelSafe = async (_core: PassCore, ..._a: Parameters<PassApi['vaultTravelSafe']>): ReturnType<PassApi['vaultTravelSafe']> => { throw new Error('not implemented') }
+export async function travelState(core: PassCore): ReturnType<PassApi['travelState']> {
+  const s = core.s()
+  if (!s.travelState) throw new Error('Travel mode is not available.')
+  return !!(await s.travelState())
+}
+
+/** Turning it off needs the token from `stepUp(password)`; turning it on does not. */
+export async function travelSet(core: PassCore, ...[on, confirmToken]: Parameters<PassApi['travelSet']>): ReturnType<PassApi['travelSet']> {
+  const s = core.s()
+  if (!s.travelSet) throw new Error('Travel mode is not available.')
+  if (!on && !confirmToken) throw new Error('Confirm with your password to turn travel mode off.')
+  await s.travelSet(on, on ? undefined : confirmToken)
+}
+
+export async function vaultTravelSafe(core: PassCore, ...[vaultId, safe]: Parameters<PassApi['vaultTravelSafe']>): ReturnType<PassApi['vaultTravelSafe']> {
+  const s = core.s()
+  if (!s.vaultTravelSafe) throw new Error('Travel mode is not available.')
+  await s.vaultTravelSafe(vaultId, safe)
+}
