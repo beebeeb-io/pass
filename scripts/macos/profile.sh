@@ -10,7 +10,9 @@ export ASC_KEY_ID="${BB_NOTARY_KEY_ID:-ASC_KEY_ID}"
 export ASC_ISSUER="${BB_NOTARY_ISSUER:-00000000-0000-0000-0000-000000000000}"
 export ASC_KEY_PATH="${BB_NOTARY_KEY_PATH:-$HOME/.private_keys/AuthKey_${ASC_KEY_ID}.p8}"
 export BUNDLE_ID="${PASS_BUNDLE_ID:-io.beebeeb.pass}"
-export HW_UUID="$(system_profiler SPHardwareDataType | awk '/Hardware UUID/{print $3}')"
+# Apple silicon: the dev profile must list the Provisioning UDID (00006021-...), not the Hardware UUID
+export HW_UUID="$(system_profiler SPHardwareDataType | awk '/Provisioning UDID/{print $3}')"
+[[ -n "$HW_UUID" ]] || HW_UUID="$(system_profiler SPHardwareDataType | awk '/Hardware UUID/{print $3}')"
 export OUT_DIR="${PASS_PROFILE_OUT:-$HOME/.beebeeb}"
 [[ -f "$ASC_KEY_PATH" ]] || { echo "App Store Connect key not found: $ASC_KEY_PATH" >&2; exit 1; }
 mkdir -p "$OUT_DIR" "$HOME/Library/MobileDevice/Provisioning Profiles"
@@ -45,9 +47,8 @@ end
 bundle_id = found["id"]
 certs = api("get", "/v1/certificates?filter%5BcertificateType%5D=DEVELOPMENT,MAC_APP_DEVELOPMENT&limit=200")["data"]
 # only certificates whose private key is in this keychain
-local = `security find-identity -v -p codesigning`.scan(/"Apple Development: [^"]+"/).any?
-abort "no Apple Development identity in this keychain" unless local
-local_sha = `security find-certificate -c "Apple Development" -Z`.scan(/SHA-1 hash: (\h{40})/).flatten.map(&:upcase)
+local_sha = `security find-identity -v -p codesigning`.scan(/^\s*\d+\) (\h{40}) "Apple Development: /).flatten.map { |h| h.upcase }
+abort "no Apple Development identity in this keychain" if local_sha.empty?
 certs = certs.select { |c| local_sha.include?(OpenSSL::Digest::SHA1.hexdigest(Base64.decode64(c["attributes"]["certificateContent"])).upcase) }
 abort "no ASC development certificate matches this keychain" if certs.empty?
 devs = api("get", "/v1/devices?filter%5Bplatform%5D=MAC_OS&limit=200")["data"]
