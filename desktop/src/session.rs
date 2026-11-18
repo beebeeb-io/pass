@@ -65,8 +65,8 @@ impl Snapshot {
 
 pub struct Session {
     net: Net,
-    auth: AuthSession<Net>,
-    sync: Client,
+    pub(crate) auth: AuthSession<Net>,
+    pub(crate) sync: Client,
     rows: Vec<VaultRow>,
 }
 

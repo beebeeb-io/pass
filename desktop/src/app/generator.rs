@@ -8,7 +8,12 @@ impl State {
 
     pub fn regenerate(&mut self) {
         self.touch();
-        self.gen_out = self.gen_opts.generate().unwrap_or_default();
+        self.data.gen_copied = false;
+        self.gen_out = export::make(self.data.gen_mode, &self.gen_opts, &self.data.phrase, self.data.pin_len).0.unwrap_or_default();
+    }
+
+    pub fn gen_entropy(&self) -> Result<f64, beebeeb_pass::generator::GeneratorError> {
+        export::make(self.data.gen_mode, &self.gen_opts, &self.data.phrase, self.data.pin_len).1
     }
 
     pub fn open_generator(&mut self) {
