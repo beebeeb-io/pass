@@ -114,7 +114,12 @@ fn every_category_on_a_fixture_vault_and_only_the_prefix_leaves() {
     let r = block_on(health::health_report(&auth, &mut client, &[v], NOW)).unwrap();
 
     assert_eq!(r.weak, vec![flag(v, ids[0])]);
-    assert_eq!(r.reused, vec![vec![flag(v, ids[1]), flag(v, ids[2])]]);
+    // Item ids are random and the cache lists by id, so the order inside a group is not fixed.
+    let mut reused = r.reused.clone();
+    let mut want = vec![flag(v, ids[1]), flag(v, ids[2])];
+    reused.iter_mut().for_each(|g| g.sort_by_key(|f| f.item_id));
+    want.sort_by_key(|f| f.item_id);
+    assert_eq!(reused, vec![want]);
     assert_eq!(r.http, vec![flag(v, ids[3])]);
     assert_eq!(r.missing_2fa, vec![flag(v, ids[4])]);
     assert_eq!(r.old, vec![flag(v, ids[6])]);

@@ -72,7 +72,7 @@ async fn collect<D: HttpDriver, T: PassTransport, C: PassCache>(
         client.pull(id).await?;
         let mut items: Vec<(Uuid, Item)> =
             client.cache().list_items(id)?.into_iter().map(|(i, c)| (i, c.item)).collect();
-        items.sort_by(|a, b| (a.1.created, a.0).cmp(&(b.1.created, b.0)));
+        items.sort_by_key(|(id, item)| (item.created, *id));
         out.push(ExVault { id: *id, name: info.name.clone(), icon: info.icon.clone(), items });
     }
     Ok(out)
@@ -110,13 +110,13 @@ pub async fn export_encrypted<D: HttpDriver, T: PassTransport, C: PassCache>(
     let json = serde_json::to_vec(&json).map_err(|e| PassError::Format(e.to_string()))?;
 
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    zip.start_file(JSON_ENTRY, opts.clone()).map_err(zip_err)?;
+    zip.start_file(JSON_ENTRY, opts).map_err(zip_err)?;
     zip.write_all(&json).map_err(zip_err)?;
     for v in &vaults {
         for (item_id, item) in &v.items {
             for (n, att) in item.attachments.iter().enumerate() {
                 let bytes = attach::attach_download(auth, client, &v.id, item_id, &att.id).await?;
-                zip.start_file(format!("attachments/{item_id}/{n}"), opts.clone()).map_err(zip_err)?;
+                zip.start_file(format!("attachments/{item_id}/{n}"), opts).map_err(zip_err)?;
                 zip.write_all(&bytes).map_err(zip_err)?;
             }
         }

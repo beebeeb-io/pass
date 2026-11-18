@@ -124,7 +124,7 @@ fn seed(srv: &Server) -> Uuid {
     let (vid, iid) = (Uuid::new_v4(), Uuid::new_v4());
     let vk = VaultKey::generate();
     let wrapped = wrap_vault_key(&root, &vid, &vk).unwrap();
-    let meta = encrypt_vault_meta(&vk, &vid, &VaultMeta { name: "Family".into(), icon: String::new() }).unwrap();
+    let meta = encrypt_vault_meta(&vk, &vid, &VaultMeta { name: "Family".into(), icon: String::new(), color: String::new() }).unwrap();
     let item = encrypt_item(&vk, &vid, &iid, &Item::new(ItemType::Login, "Bank", 1)).unwrap();
     srv.0.borrow_mut().vault = Some((vid, STANDARD.encode(wrapped), STANDARD.encode(meta), iid, STANDARD.encode(item)));
     vid

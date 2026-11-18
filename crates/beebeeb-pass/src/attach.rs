@@ -114,6 +114,7 @@ fn open_all(att: &Attachment, frames: &[Vec<u8>]) -> Result<Vec<u8>, PassError> 
 
 /// Encrypts and uploads `bytes`, then saves the item with the new attachment entry.
 /// `on_progress(done_chunks, total_chunks)` is called after each chunk.
+#[allow(clippy::too_many_arguments)] // public API, flat args are the call-site contract
 pub async fn attach_upload<D: HttpDriver, T: PassTransport, C: PassCache>(
     auth: &AuthSession<D>,
     client: &mut SyncClient<T, C>,

@@ -142,7 +142,7 @@ fn env(items: Vec<Item>) -> Env {
     let mut writer = SyncClient::new(server.clone(), MemoryCache::new(), MergePolicy::LastWriterWins);
     let (vault, _) = block_on(writer.create_new_vault(
         auth.pass_root().unwrap(),
-        &VaultMeta { name: "Personal".into(), icon: "key".into() },
+        &VaultMeta { name: "Personal".into(), icon: "key".into(), color: String::new() },
     ))
     .unwrap();
     let mut saved = vec![];

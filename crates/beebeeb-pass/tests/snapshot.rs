@@ -27,6 +27,7 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 
 #[derive(Default)]
 struct S {
+    #[allow(clippy::type_complexity)]
     vaults: BTreeMap<Uuid, (String, String, u64, BTreeMap<Uuid, (u64, String)>)>,
 }
 #[derive(Clone, Default)]
@@ -72,7 +73,7 @@ const TITLE: &str = "Zebra-Bank-Secret-Title";
 fn export_load_opens_offline_and_blob_is_ciphertext() {
     let root = derive_product_key(&MasterKey::from_bytes([7; 32]), Product::Pass).unwrap();
     let mut a = SyncClient::new(Fake::default(), MemoryCache::new(), MergePolicy::LastWriterWins);
-    let (vid, _) = block_on(a.create_new_vault(&root, &VaultMeta { name: "Personal".into(), icon: String::new() })).unwrap();
+    let (vid, _) = block_on(a.create_new_vault(&root, &VaultMeta { name: "Personal".into(), icon: String::new(), color: String::new() })).unwrap();
     let item = Item::new(ItemType::Login, TITLE, 1_000);
     let iid = Uuid::new_v4();
     block_on(a.save_item(&vid, &iid, item.clone())).unwrap();

@@ -538,7 +538,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             .iter()
             .map(|r| Ok((r.revision, unb64(&r.ciphertext)?, r.created_at)))
             .collect::<Result<Vec<_>, PassError>>()?;
-        rows.sort_by(|a, b| b.0.cmp(&a.0));
+        rows.sort_by_key(|r| std::cmp::Reverse(r.0));
         Ok(rows)
     }
 
