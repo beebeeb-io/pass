@@ -130,7 +130,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                 ),
         )
         .child(primary("top-new", "New item", t).on_press(|s: &mut State| s.new_item()));
-    row().w_full().h_full().child(sidebar).child(col().grow(1.0).h_full().child(top).child(offline_banner(s, t)).child(row().w_full().grow(1.0).child(list).child(pane)))
+    row().w_full().h_full().child(sidebar).child(col().w(0.0).grow(1.0).h_full().child(top).child(offline_banner(s, t)).child(row().w_full().grow(1.0).child(list).child(pane)))
 }
 
 /// A square initial tile, as on the board's list rows and detail header.
@@ -154,7 +154,7 @@ pub(super) fn subtitle(item: &beebeeb_pass::model::Item) -> String {
 }
 
 pub(super) fn pane_frame(t: &Theme) -> El {
-    col().grow(1.0).h_full().fill(t.surface).px(24.0).py(20.0).gap(12.0)
+    col().w(0.0).grow(1.0).h_full().fill(t.surface).px(24.0).py(20.0).gap(12.0)
 }
 
 /// The type chips above the list (the board's filter row).
