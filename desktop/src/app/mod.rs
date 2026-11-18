@@ -62,6 +62,8 @@ mod history;
 mod attachments;
 pub mod link;
 mod quick;
+mod link;
+pub mod quick;
 
 
 pub use export::{ExportKind, GenMode};
@@ -197,6 +199,8 @@ pub struct State {
     /// The shortcut was pressed while locked: open the quick panel once unlocked.
     pub quick_pending: bool,
     pub quick_query: TextEdit,
+    /// The password drawn in the quick panel, empty until asked.
+    pub quick_gen: String,
     /// The vault search field (top bar): filters the list by title and visible fields.
     pub search: TextEdit,
     /// Index into `AUTO_LOCK`.
@@ -294,6 +298,7 @@ impl State {
             quick: false,
             quick_pending: false,
             quick_query: TextEdit::default(),
+            quick_gen: String::new(),
             search: TextEdit::default(),
             auto_lock: 1,
             last_activity: 0.0,
