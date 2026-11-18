@@ -16,6 +16,8 @@ pub(super) fn detail(s: &State, t: &Theme) -> El {
                 .child(avatar("detail-initial", &item.title, 40.0, t))
                 .child(label("detail-title", &item.title, type_::TITLE, t.text))
                 .child(spacer())
+                .child(outline("item-share", "Share", t).on_press(|s: &mut State| s.open_share()))
+                .child(outline("item-send", "Send", t).on_press(|s: &mut State| s.new_send()))
                 .child(outline("item-edit", "Edit", t).on_press(|s: &mut State| s.edit_item()))
                 .child(
                     outline("item-delete", if s.confirm_delete { "Press again to delete" } else { "Delete" }, t)
