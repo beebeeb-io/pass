@@ -83,6 +83,7 @@ struct UnlockView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @State private var password = ""
+    @State private var usePassword = false
     private func submit() {
         guard !password.isEmpty, !app.busy else { return }
         let pw = password; password = ""
@@ -98,11 +99,25 @@ struct UnlockView: View {
             Text("Pass is locked").font(.system(size: 26, weight: .bold))
             Text(app.email).font(.system(size: 15)).foregroundStyle(t.textTertiary)
             Spacer()
+            if app.faceIdFailed {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Face ID didn't recognize you").font(.system(size: 14, weight: .semibold))
+                    Text("Nothing was unlocked. Try again, or use your password.").font(.system(size: 14))
+                }.foregroundStyle(t.redText).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("faceid-failed")
+            }
             ErrorLine(text: app.error)
-            BBField(label: "Password", icon: "lock", text: $password, secure: true, id: "unlock-password", onSubmit: submit) { EmptyView() }
-            PrimaryButton(title: "Unlock", busy: app.busy, id: "unlock", action: submit)
-                .disabled(password.isEmpty)
+            if app.faceIdEnabled && !usePassword {
+                PrimaryButton(title: app.faceIdFailed ? "Try Face ID again" : "Unlock with Face ID", busy: app.busy, id: "faceid-unlock") {
+                    Task { await app.unlockWithFaceID() }
+                }
+                Button("Use password") { usePassword = true }.foregroundStyle(t.textTertiary).accessibilityIdentifier("use-password")
+            } else {
+                BBField(label: "Password", icon: "lock", text: $password, secure: true, id: "unlock-password", onSubmit: submit) { EmptyView() }
+                PrimaryButton(title: "Unlock", busy: app.busy, id: "unlock", action: submit)
+                    .disabled(password.isEmpty)
+            }
             Button("Sign out") { Task { await app.signOut() } }.foregroundStyle(t.textTertiary).accessibilityIdentifier("unlock-sign-out")
         }.padding(.horizontal, 20).padding(.bottom, 12)
+        .task { if app.faceIdEnabled { await app.unlockWithFaceID() } }
     }
 }

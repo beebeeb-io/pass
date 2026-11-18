@@ -6,6 +6,7 @@ enum Stage: Equatable {
     case secondFactor
     case recovery      // signed in on this device, master key not here yet
     case locked
+    case faceIdOffer   // PI-01d/e: optional step 2 after the first sign-in
     case unlocked
 }
 
@@ -21,11 +22,14 @@ final class AppModel: ObservableObject {
     @Published var vaults: [VaultInfo] = []
     @Published var selected: VaultInfo?
     @Published var unlockWait: Date?
+    @Published var faceIdEnabled = false
+    @Published var faceIdFailed = false
+    @Published var biometryAvailable = KeyStore.biometryAvailable
 
     private let session: PassSession
     private let fetch: URLSessionFetch
     private var password = ""
-    private let store = SealedStore()
+    private let store = KeyStore()
 
     nonisolated static var apiBase: String {
         ProcessInfo.processInfo.environment["BB_API_BASE"]
@@ -35,7 +39,7 @@ final class AppModel: ObservableObject {
     init() {
         fetch = URLSessionFetch(base: Self.apiBase)
         session = PassSession.signedOut(fetch: fetch)
-        if store.sealed != nil { email = store.email ?? ""; stage = .locked }
+        if store.sealed != nil { email = store.email ?? ""; stage = .locked; faceIdEnabled = store.faceIdEnabled }
     }
 
     private func run<T>(_ work: @escaping @Sendable () throws -> T) async -> T? {
@@ -89,6 +93,48 @@ final class AppModel: ObservableObject {
         guard let (sealed, sealedSession) = ok else { return }
         store.save(sealed: sealed, session: sealedSession, email: email)
         password = ""
+        biometryAvailable = KeyStore.biometryAvailable
+        stage = .faceIdOffer
+    }
+
+    // MARK: Face ID
+
+    /// PI-01d "Turn on Face ID": a random secret behind biometryCurrentSet seals a second master-key blob.
+    func enableFaceID() async {
+        let s = session, st = store
+        let ok: Bool? = await run {
+            try st.enableFaceID { try s.sealMasterKey(password: $0) }
+            return true
+        }
+        faceIdEnabled = ok != nil && store.faceIdEnabled
+        if ok != nil { await finishOffer() }
+    }
+
+    func finishOffer() async {
+        error = nil
+        stage = .unlocked
+        await loadVaults()
+    }
+
+    func disableFaceID() { store.disableFaceID(); faceIdEnabled = false }
+
+    /// PI-02 / 02b: Face ID unlock. A miss leaves the screen locked with the password fallback.
+    func unlockWithFaceID() async {
+        guard faceIdEnabled, !busy, let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { return }
+        let secret: String
+        do { secret = try await store.faceIdSecret(reason: "Unlock Beebeeb Pass") }
+        catch KeyStore.BioError.gone { disableFaceID(); error = "Face ID changed on this iPhone. Use your password."; return }
+        catch { faceIdFailed = true; return }
+        faceIdFailed = false
+        let s = session, device = store.deviceId
+        let ok: Bool? = await run {
+            try s.unlockPassword(sealed: sealedBio, password: secret, sealedSession: sealedSession, deviceId: device)
+            return true
+        }
+        guard ok != nil else {
+            if session.lockState() == "vault_closed" { await signOut() }
+            return
+        }
         stage = .unlocked
         await loadVaults()
     }
@@ -97,6 +143,7 @@ final class AppModel: ObservableObject {
 
     func lock() {
         session.lock(); items = []; vaults = []; selected = nil
+        faceIdFailed = false
         stage = .locked
     }
 
@@ -114,6 +161,7 @@ final class AppModel: ObservableObject {
             return
         }
         unlockWait = nil
+        faceIdFailed = false
         stage = .unlocked
         await loadVaults()
     }
@@ -148,33 +196,7 @@ final class AppModel: ObservableObject {
         session.signOut()
         store.wipe()
         items = []; vaults = []; selected = nil; password = ""; email = ""
+        faceIdEnabled = false; faceIdFailed = false
         stage = .signedOut
-    }
-}
-
-/// The two sealed blobs and the device id, in Application Support (Keychain comes with the Face ID task).
-struct SealedStore {
-    private let dir: URL = {
-        let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
-        return d
-    }()
-    private func url(_ n: String) -> URL { dir.appendingPathComponent(n) }
-    var sealed: Data? { try? Data(contentsOf: url("sealed.bin")) }
-    var sealedSession: Data? { try? Data(contentsOf: url("sealed-session.bin")) }
-    var email: String? { try? String(contentsOf: url("email.txt"), encoding: .utf8) }
-    var deviceId: String {
-        if let s = try? String(contentsOf: url("device-id.txt"), encoding: .utf8) { return s }
-        let id = newId()
-        try? id.write(to: url("device-id.txt"), atomically: true, encoding: .utf8)
-        return id
-    }
-    func save(sealed: Data, session: Data, email: String) {
-        try? sealed.write(to: url("sealed.bin"), options: .completeFileProtection)
-        try? session.write(to: url("sealed-session.bin"), options: .completeFileProtection)
-        try? email.write(to: url("email.txt"), atomically: true, encoding: .utf8)
-    }
-    func wipe() {
-        for n in ["sealed.bin", "sealed-session.bin", "email.txt"] { try? FileManager.default.removeItem(at: url(n)) }
     }
 }
