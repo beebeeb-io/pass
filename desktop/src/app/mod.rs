@@ -49,6 +49,11 @@ pub mod send;
 mod emergency;
 mod travel;
 mod health;
+mod share;
+mod send;
+pub mod emergency;
+pub mod travel;
+pub mod health;
 mod history;
 mod attachments;
 pub mod link;
@@ -127,6 +132,8 @@ pub enum Done {
     Link,
     /// A share or Send job finished: what it hands back changes the window state.
     Share(Box<dyn FnOnce(&mut State) + Send>),
+    /// An emergency, travel or health job finished: what it hands back changes the window state.
+    Tools(Box<dyn FnOnce(&mut State) + Send>),
 }
 
 pub struct State {
@@ -169,6 +176,9 @@ pub struct State {
     pub link: link::LinkState,
     pub share: share::ShareState,
     pub send: send::SendState,
+    pub emergency: emergency::EmergencyState,
+    pub travel: travel::TravelState,
+    pub health: health::HealthState,
     pub quick: bool,
     /// The shortcut was pressed while locked: open the quick panel once unlocked.
     pub quick_pending: bool,
@@ -261,6 +271,9 @@ impl State {
             link: link::LinkState::new(),
             share: share::ShareState::new(),
             send: send::SendState::new(),
+            emergency: emergency::EmergencyState::new(),
+            travel: travel::TravelState::new(),
+            health: health::HealthState::new(),
             quick: false,
             quick_pending: false,
             quick_query: TextEdit::default(),
@@ -330,6 +343,7 @@ impl State {
                 Done::Changed { result, note, select, saved } => self.changed(result, note, select, saved),
                 Done::Link => {}
                 Done::Share(apply) => apply(self),
+                Done::Tools(apply) => apply(self),
             }
         }
         changed

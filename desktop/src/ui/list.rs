@@ -58,6 +58,9 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         .child(nav("nav-import", "Import", s.pane == Pane::Import, t).on_press(|s: &mut State| s.open_import()))
         .child(nav("nav-send", "Send links", false, t).on_press(|s: &mut State| s.open_send()))
         .child(nav("nav-incoming", "Shared with me", false, t).on_press(|s: &mut State| s.open_incoming()))
+        .child(nav("nav-health", "Health", false, t).on_press(|s: &mut State| s.open_health()))
+        .child(nav("nav-emergency", "Emergency access", false, t).on_press(|s: &mut State| s.open_emergency()))
+        .child(nav("nav-travel", "Travel mode", false, t).on_press(|s: &mut State| s.open_travel()))
         .child(spacer())
         .child(match &s.note {
             Some(words) => label("side-note", words, type_::STATUS, t.text_secondary),
