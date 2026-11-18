@@ -22,7 +22,7 @@ export default defineConfig({
   reporter: [['list']],
   use: { baseURL: 'http://localhost:5175', trace: 'retain-on-failure', screenshot: 'only-on-failure', acceptDownloads: true },
   webServer: {
-    command: `BB_API_URL=${API_URL} bun run build && bun run dev`,
+    command: `export BB_API_URL=${API_URL}; bun run build && bun run dev`,
     url: 'http://localhost:5175',
     reuseExistingServer: true,
     timeout: 180_000,
