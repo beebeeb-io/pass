@@ -11,7 +11,9 @@ if (!existsSync(wasmSrc)) {
 }
 
 const hash = (b: string | Uint8Array) => Bun.hash(b).toString(16).padStart(16, '0').slice(0, 10)
-const sha = Bun.spawnSync(['git', 'rev-parse', '--short', 'HEAD']).stdout.toString().trim() || 'dev'
+const sha = (() => {
+  try { return Bun.spawnSync(['git', 'rev-parse', '--short', 'HEAD']).stdout.toString().trim() || 'dev' } catch { return 'dev' }
+})()
 
 await rm('dist', { recursive: true, force: true })
 await mkdir('dist/assets', { recursive: true })

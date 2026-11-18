@@ -1,11 +1,12 @@
 # Beebeeb Pass web vault. Build context: the pass repo ROOT.
 #   docker build -f web/Dockerfile --build-arg BB_API_URL=https://api.beebeeb.io/api -t beebeeb-pass-web .
-FROM rust:1.88-bookworm AS wasm
+FROM rust:1.91-bookworm AS wasm
 RUN rustup target add wasm32-unknown-unknown \
  && cargo install wasm-pack --locked --version 0.13.1
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY desktop ./desktop
 RUN wasm-pack build crates/beebeeb-pass-wasm --release --target web
 
 FROM oven/bun:1 AS web
