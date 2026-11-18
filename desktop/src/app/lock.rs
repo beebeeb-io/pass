@@ -36,6 +36,7 @@ impl State {
 
     /// Lock now: the plaintext goes from the window and, on a worker, from the session; the keybag stays.
     pub fn lock(&mut self) {
+        self.acct.reset();
         // The window only shows "locked" once the session has really let go of its keys. A worker does it
         // (the session may be busy with the network); when none can start, try it here; when neither works the
         // vault stays open with the reason.

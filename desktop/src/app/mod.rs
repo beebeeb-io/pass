@@ -40,8 +40,8 @@ mod editor;
 mod generator;
 mod import;
 mod export;
-mod settings;
-mod account;
+pub mod settings;
+pub mod account;
 mod share;
 mod send;
 mod emergency;
@@ -121,6 +121,7 @@ pub enum Done {
     Opened(Result<Opened, Fail>),
     /// A save, delete, import or sync finished: the open vault is replaced.
     Changed { result: Result<OpenVault, Fail>, note: Option<String>, select: Option<Uuid>, saved: bool },
+    Account(account::AcctDone),
 }
 
 pub struct State {
@@ -159,6 +160,7 @@ pub struct State {
     pub import_path: TextEdit,
     pub import_preview: Option<Import>,
     pub import_note: Option<String>,
+    pub acct: account::Acct,
     pub quick: bool,
     /// The shortcut was pressed while locked: open the quick panel once unlocked.
     pub quick_pending: bool,
@@ -210,6 +212,7 @@ impl State {
     /// Windows Hello: tests pass false, since a real Hello prompt never gets answered there and its worker blocks.
     pub fn with(dir: PathBuf, net: Net, api: String, hello_ok: bool) -> Self {
         let keybag = Keybag::load(&dir);
+        let acct = account::Acct::load(&dir);
         let mut email = TextEdit::default();
         if let Some(k) = &keybag {
             email.text = k.email.clone();
@@ -244,6 +247,7 @@ impl State {
             import_path: TextEdit::default(),
             import_preview: None,
             import_note: None,
+            acct,
             quick: false,
             quick_pending: false,
             quick_query: TextEdit::default(),
@@ -310,6 +314,7 @@ impl State {
                 Done::Opened(Ok(o)) => self.opened(o),
                 Done::Opened(Err(f)) => self.problem = Some(f.words()),
                 Done::Changed { result, note, select, saved } => self.changed(result, note, select, saved),
+                Done::Account(a) => self.account_done(a),
             }
         }
         changed
@@ -371,7 +376,7 @@ impl State {
 }
 
 pub fn copy_secret(tx: &mut Tx, value: String) {
-    let _ = tx.copy_secret(value, Duration::from_secs(CLIPBOARD_SECS));
+    let _ = tx.copy_secret(value, Duration::from_secs(settings::clip_secs()));
 }
 
 fn on_global_shortcut(s: &mut State, tx: &mut Tx) {

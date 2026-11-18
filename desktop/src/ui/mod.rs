@@ -41,7 +41,7 @@ use import::*;
 use quick::*;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let t = theme(cx.system_dark());
+    let t = theme(s.dark(cx.system_dark()));
     let body = match s.screen {
         Screen::Welcome => welcome(&t),
         Screen::SignIn => sign_in(s, &t),

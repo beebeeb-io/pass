@@ -89,6 +89,11 @@ impl Session {
         Self { auth: AuthSession::new(net.clone()), sync: new_client(&net), net, rows: Vec::new() }
     }
 
+    /// The signed-in session, for the account calls (devices, sessions, step-up).
+    pub fn auth(&self) -> &AuthSession<Net> {
+        &self.auth
+    }
+
     pub fn sign_in(&mut self, email: &str, password: &str) -> Result<SignInOutcome, PassError> {
         block_on(self.auth.sign_in(email, password))
     }

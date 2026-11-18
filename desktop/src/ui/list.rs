@@ -54,6 +54,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         .child(nav("nav-new", "New item", s.pane == Pane::Edit, t).on_press(|s: &mut State| s.new_item()))
         .child(nav("nav-generator", "Generator", s.pane == Pane::Generator, t).on_press(|s: &mut State| s.open_generator()))
         .child(nav("nav-import", "Import", s.pane == Pane::Import, t).on_press(|s: &mut State| s.open_import()))
+        .child(nav("nav-settings", "Settings", false, t).on_press(|s: &mut State| s.open_settings()))
         .child(spacer())
         .child(match &s.note {
             Some(words) => label("side-note", words, type_::STATUS, t.text_secondary),
