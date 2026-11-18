@@ -53,6 +53,9 @@ mod history;
 mod attachments;
 pub mod link;
 pub mod quick;
+#[cfg(target_os = "macos")]
+#[path = "../macos/menu.rs"]
+pub mod menu;
 
 
 pub use export::{ExportKind, GenMode};
@@ -477,7 +480,10 @@ pub fn run() {
         on_key: Some(on_key),
         ..AppSpec::new("Beebeeb Pass", MAIN_SIZE, State::new, crate::ui::view)
     };
-    let app = App::new(spec).global_shortcut("ctrl+shift+\\", on_global_shortcut);
+    let app = App::new(spec);
+    #[cfg(target_os = "macos")]
+    let app = menu::install(app);
+    let app = app.global_shortcut(crate::platform::quick_shortcut(), on_global_shortcut);
     APP.with(|a| *a.borrow_mut() = Some(app.handle()));
     app.run();
 }
