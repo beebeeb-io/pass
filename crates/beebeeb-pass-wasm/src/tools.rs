@@ -1,6 +1,6 @@
 //! Stateless exports: TOTP, password generator and import preview. No keys, no network.
 
-use beebeeb_pass::generator::GeneratorOptions;
+use beebeeb_pass::generator::{self, GeneratorOptions, PassphraseOptions};
 use beebeeb_pass::totp::Totp;
 use beebeeb_pass_import::{Format, Import};
 use wasm_bindgen::prelude::*;
@@ -56,6 +56,38 @@ pub fn password_entropy(
     symbols: bool,
 ) -> Result<f64, JsError> {
     options(length, lower, upper, digits, symbols).entropy_bits().map_err(err)
+}
+
+/// Passphrase of 3-12 EFF words, joined by `separator`, optionally capitalised and ending in a digit.
+#[wasm_bindgen(js_name = generatePassphrase)]
+pub fn generate_passphrase(words: u32, separator: &str, capitalize: bool, number: bool) -> Result<String, JsError> {
+    PassphraseOptions { words: words as usize, separator: separator.to_string(), capitalize, number }
+        .generate()
+        .map_err(err)
+}
+
+/// Entropy in bits for the same passphrase options.
+#[wasm_bindgen(js_name = passphraseEntropy)]
+pub fn passphrase_entropy(words: u32, number: bool) -> Result<f64, JsError> {
+    PassphraseOptions { words: words as usize, number, ..Default::default() }.entropy_bits().map_err(err)
+}
+
+/// PIN of 4-12 decimal digits.
+#[wasm_bindgen(js_name = generatePin)]
+pub fn generate_pin(len: u32) -> Result<String, JsError> {
+    generator::generate_pin(len as usize).map_err(err)
+}
+
+/// Entropy in bits of a PIN of `len` digits.
+#[wasm_bindgen(js_name = pinEntropy)]
+pub fn pin_entropy(len: u32) -> Result<f64, JsError> {
+    generator::pin_entropy_bits(len as usize).map_err(err)
+}
+
+/// New ed25519 keypair: `{private, public, fingerprint}` (OpenSSH formats, SHA256 fingerprint).
+#[wasm_bindgen(js_name = sshKeygen)]
+pub fn ssh_keygen(comment: &str) -> Result<JsValue, JsError> {
+    to_js(&beebeeb_pass::ssh::ssh_keygen(comment).map_err(err)?)
 }
 
 /// Parse an export through the registry. `format` is a `Format::id()` (see `importFormats`).
