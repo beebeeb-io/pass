@@ -13,6 +13,8 @@ APP="$OUT/Beebeeb Pass.app"
 MAC="$ROOT/desktop/macos"
 IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
 PROFILE="${MACOS_PASS_PROVISION_PROFILE:-}"
+# scripts/macos/profile.sh writes the Development profile here; embed it automatically when present.
+[[ -z "$PROFILE" && -f "$HOME/.beebeeb/pass-macos-dev.provisionprofile" ]] && PROFILE="$HOME/.beebeeb/pass-macos-dev.provisionprofile"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 [[ -n "$VERSION" ]] || { echo "cannot read workspace version" >&2; exit 1; }
 
