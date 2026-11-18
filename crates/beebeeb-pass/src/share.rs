@@ -137,6 +137,33 @@ pub async fn invites<D: HttpDriver>(auth: &AuthSession<D>) -> Result<Vec<Invite>
         .collect()
 }
 
+/// The open invites of one vault, as its owner or manager sees them (`invites` of the members answer:
+/// `{id, role, status, invitee_id}`). No address comes back: `inviter_email` stays empty. Finished invites
+/// are not listed; `approved` reads "ready" as in [`invites`].
+pub async fn vault_invites<D: HttpDriver>(auth: &AuthSession<D>, vault_id: &Uuid) -> Result<Vec<Invite>, PassError> {
+    let v = call(auth, "GET", &format!("/v1/pass/vaults/{vault_id}/members"), None).await?;
+    v.get("invites")
+        .and_then(Value::as_array)
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+        .iter()
+        .map(|i| {
+            let status = match s(i, "status").as_str() {
+                "approved" => "ready".to_string(),
+                o => o.to_string(),
+            };
+            Ok(Invite {
+                id: s(i, "id"),
+                vault_id: *vault_id,
+                vault_name: None,
+                role: role_of(i)?,
+                inviter_email: String::new(),
+                status,
+            })
+        })
+        .collect()
+}
+
 pub async fn accept_invite<D: HttpDriver>(auth: &AuthSession<D>, invite_id: &str) -> Result<(), PassError> {
     call(auth, "POST", &format!("/v1/pass/invites/{}/accept", id(invite_id)?), None).await.map(|_| ())
 }

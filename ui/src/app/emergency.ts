@@ -52,6 +52,22 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       avatar(g.email), h('span', { class: 'em-who' }, h('b', {}, g.email), h('small', {}, meta)), pill(g), icon('back', 14))
   }
 
+  /** A grant someone offered me that I have not answered: not a link to a detail view, it carries the Accept button. */
+  function inviteRow(g: EmergencyGrant) {
+    const btn = h('button', { class: 'primary sm', type: 'button' }, t('emergency.accept'))
+    btn.addEventListener('click', async () => {
+      btn.disabled = true
+      try {
+        if (!ctx.pass.emergencyAccept) throw new Error(t('emergency.acceptHere'))
+        await ctx.pass.emergencyAccept(g.id)
+        toast(t('emergency.accepted'))
+        await draw()
+      } catch (e) { btn.disabled = false; fail(e) }
+    })
+    return h('div', { class: 'em-row em-invite' },
+      avatar(g.email), h('span', { class: 'em-who' }, h('b', {}, g.email), h('small', {}, t('emergency.meta.invitedYou', { wait: t('emergency.waitMeta', { n: g.waitDays }) }))), btn)
+  }
+
   function listView(grants: EmergencyGrant[]) {
     const mine = grants.filter((g) => g.direction === 'grantor')
     const theirs = grants.filter((g) => g.direction === 'grantee')
@@ -61,7 +77,7 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       mine.length ? h('div', { class: 'em-card' }, ...mine.map((g) => row(g, () => to({ k: 'grant', id: g.id })))) : h('p', { class: 'em-empty' }, t('emergency.none')),
       h('button', { class: 'em-add', type: 'button', onclick: () => to({ k: 'add' }) }, icon('plus', 15), t('emergency.add')),
       h('p', { class: 'em-foot' }, t('emergency.foot')),
-      ...(theirs.length ? [h('div', { class: 'em-sec' }, t('emergency.asGrantee')), h('div', { class: 'em-card' }, ...theirs.map((g) => row(g, () => to({ k: 'grant', id: g.id }))))] : []))
+      ...(theirs.length ? [h('div', { class: 'em-sec' }, t('emergency.asGrantee')), h('div', { class: 'em-card' }, ...theirs.map((g) => (state(g) === 'invited' ? inviteRow(g) : row(g, () => to({ k: 'grant', id: g.id })))))] : []))
   }
 
   function addView() {

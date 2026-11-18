@@ -29,6 +29,12 @@ impl PassSession {
         to_js(&share::invites(&self.auth).await.map_err(pe)?)
     }
 
+    /// The open invites of one vault (owner / manager view): same shape as `invites`, no addresses.
+    #[wasm_bindgen(js_name = vaultInvites)]
+    pub async fn vault_invites(&self, vault_id: &str) -> Result<JsValue, JsError> {
+        to_js(&share::vault_invites(&self.auth, &uuid(vault_id)?).await.map_err(pe)?)
+    }
+
     #[wasm_bindgen(js_name = acceptInvite)]
     pub async fn accept_invite(&self, id: &str) -> Result<(), JsError> {
         share::accept_invite(&self.auth, id).await.map_err(pe)

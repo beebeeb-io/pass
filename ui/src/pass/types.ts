@@ -325,6 +325,8 @@ export interface PassApi {
   members(vaultId: string): Promise<Member[]>
   invite(vaultId: string, email: string, role: Role): Promise<void>
   invites(): Promise<Invite[]>
+  /** The open invites of one vault (owner / manager). Optional: the extension proxy has no op for it. */
+  vaultInvites?(vaultId: string): Promise<Invite[]>
   acceptInvite(id: string): Promise<void>
   approveInvite(vaultId: string, inviteId: string): Promise<void>
   fingerprint(userId: string): Promise<string>
@@ -349,6 +351,8 @@ export interface PassApi {
   // emergency access, travel mode
   emergencyList(): Promise<EmergencyGrant[]>
   emergencyInvite(email: string, waitDays: number): Promise<void>
+  /** The invited contact says yes. Optional: the extension proxy has no op for it. */
+  emergencyAccept?(id: string): Promise<void>
   emergencyConfirm(id: string): Promise<void>
   emergencyRequest(id: string): Promise<void>
   emergencyDecide(id: string, approve: boolean): Promise<void>

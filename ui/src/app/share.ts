@@ -88,7 +88,8 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
     let members: Member[] = []
     let pend: Invite[] = []
     try { members = await ctx.pass.members(vault.id) } catch { /* not shared yet */ }
-    try { pend = (await ctx.pass.invites()).filter((i) => i.vaultId === vault.id) } catch { /* no invites */ }
+    // the invites this vault sent (pass.invites() is the other direction: invites sent to me)
+    if (canShare) try { pend = (await ctx.pass.vaultInvites?.(vault.id)) ?? [] } catch { /* no invites */ }
     const kids: Node[] = []
     if (pend.length) kids.push(h('div', { class: 'shr-sec' }, t('share.pending')), ...pend.map((i) => pendingRow(i)))
     if (members.length) kids.push(h('div', { class: 'shr-sec' }, t('share.people')), ...members.map((m) => memberRow(m)))
@@ -174,10 +175,21 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   const root = h('div', { class: 'shr-page' })
   const failMsg = (x: unknown) => toast(ctx.fail(x) || t('share.error'))
 
+  let first = true
+  let waiting = new Set<string>()
   async function draw() {
     let inv: Invite[] = []
     let items: SharedItem[] = []
     try { inv = await ctx.pass.invites() } catch { /* sharing not available */ }
+    // invites() finishes an approved invite (the vault key is stored): the vault is new in the list then
+    const finished = first || [...waiting].some((id) => !inv.some((i) => i.id === id))
+    first = false
+    waiting = new Set(inv.filter((i) => i.state !== 'pending').map((i) => i.id))
+    if (finished) {
+      const had = ctx.vaults.length
+      try { await ctx.reloadVaults() } catch { /* keeps the old list */ }
+      if (ctx.vaults.length !== had) { ctx.drawAll(); if (!root.isConnected) return }
+    }
     try { items = await ctx.pass.sharedItems() } catch { /* none */ }
     const vaults = ctx.vaults.filter((v) => v.role !== 'owner')
     const sec = (title: string, ...rows: HTMLElement[]) => [h('div', { class: 'shr-sec' }, title), h('div', { class: 'shr-card' }, ...rows)]
@@ -216,5 +228,11 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     })
   }
   void draw()
+  // the owner approves while this page is open: look again until nothing waits or the page is gone
+  let mounted = false
+  let misses = 0
+  const poll = setInterval(() => {
+    if (root.isConnected) { mounted = true; if (waiting.size) void draw() } else if (mounted || ++misses > 2) clearInterval(poll)
+  }, 4000)
   return root
 }

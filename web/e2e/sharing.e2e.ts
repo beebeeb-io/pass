@@ -18,12 +18,15 @@ test('user A shares a vault with B, B sees the item; revoke removes it (69)', as
   await expect(page.getByText(t('share.sentVault', { email: bAcct.email }))).toBeVisible()
   // B accepts
   await openTool(b.page, 'shell.shared')
-  await b.page.getByRole('button', { name: /accept/i }).first().click()
+  await b.page.getByRole('button', { name: t('share.accept'), exact: true }).first().click()
   // A approves (fingerprint verified out of band in the UI)
   await page.getByRole('button', { name: t('share.approve') }).click()
   await expect(page.getByText(t('share.approved'))).toBeVisible()
   await b.page.reload()
   await unlockWithPassword(b.page, bAcct.password)
+  // Shared with me finishes the approved invite (stores the vault key); the vault is then listed there
+  await openTool(b.page, 'shell.shared')
+  await b.page.getByRole('button', { name: /^Team/ }).first().click({ timeout: 60_000 })
   await expect(b.page.getByText(title).first()).toBeVisible({ timeout: 60_000 })
   // revoke
   await page.getByRole('button', { name: t('share.revoke') }).first().click()
@@ -79,7 +82,8 @@ test('emergency access: grant, request, approve sooner, grantee reads an item (7
   await page.getByRole('button', { name: t('emergency.invite') }).click()
   await expect(page.getByText(bAcct.email).first()).toBeVisible()
   await openTool(b.page, 'shell.emergency')
-  await b.page.getByRole('button', { name: /accept/i }).first().click()
+  await b.page.getByRole('button', { name: t('emergency.accept'), exact: true }).first().click()
+  await expect(b.page.getByText(t('emergency.accepted'))).toBeVisible()
   await page.reload()
   await unlockWithPassword(page, a.password)
   await openTool(page, 'shell.emergency')
