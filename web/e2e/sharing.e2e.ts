@@ -36,6 +36,9 @@ test('user A shares a vault with B, B sees the item; revoke removes it (69)', as
   await b.page.reload()
   await unlockWithPassword(b.page, bAcct.password)
   await expect(b.page.getByText(title)).toHaveCount(0)
+  await openTool(b.page, 'shell.shared')
+  await expect(b.page.getByRole('heading', { name: t('share.shared') })).toBeVisible()
+  await expect(b.page.getByRole('button', { name: /^Team/ })).toHaveCount(0)
   await b.ctx.close()
 })
 

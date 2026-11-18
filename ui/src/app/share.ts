@@ -177,14 +177,23 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
 
   let first = true
   let waiting = new Set<string>()
+  let busy = false
+  let again = false
+  /** One draw at a time; a draw asked for meanwhile (after Accept, Leave) runs right after, so nothing stale stays. */
   async function draw() {
+    if (busy) { again = true; return }
+    busy = true
+    try { do { again = false; await drawNow() } while (again && root.isConnected) } finally { busy = false }
+  }
+  async function drawNow() {
     let inv: Invite[] = []
     let items: SharedItem[] = []
-    try { inv = await ctx.pass.invites() } catch { /* sharing not available */ }
+    let listed = false
+    try { inv = await ctx.pass.invites(); listed = true } catch { /* sharing not available */ }
     // invites() finishes an approved invite (the vault key is stored): the vault is new in the list then
-    const finished = first || [...waiting].some((id) => !inv.some((i) => i.id === id))
+    const finished = first || (listed && [...waiting].some((id) => !inv.some((i) => i.id === id)))
     first = false
-    waiting = new Set(inv.filter((i) => i.state !== 'pending').map((i) => i.id))
+    if (listed) waiting = new Set(inv.filter((i) => i.state !== 'pending').map((i) => i.id))
     if (finished) {
       const had = ctx.vaults.length
       try { await ctx.reloadVaults() } catch { /* keeps the old list */ }
