@@ -23,7 +23,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
 }
 
 fn list(s: &State, t: &Theme) -> El {
-    let now = i64::try_from(crate::app::now_ms() / 1000).unwrap_or(0);
+    let now = crate::app::now_ms() / 1000;
     let mut c = col()
         .gap(12.0)
         .child(

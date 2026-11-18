@@ -12,7 +12,7 @@ pub fn sign_in(s: &Shared, email: &str, password: &str) -> Result<SignInOutcome,
 /// PM-A19 and PM-A22 share one honest line; a locked account is told apart only by waiting (`Fail::Auth`).
 pub fn sign_in_fail(e: &PassError) -> Fail {
     if let PassError::Auth(text) = e {
-        return match text.split(|c: char| c == ' ' || c == '(').next().unwrap_or("") {
+        return match text.split([' ', '(']).next().unwrap_or("") {
             "rate_limited" => Fail::RateLimited,
             "account_deleted" => Fail::AccountDeleted,
             _ => Fail::Auth,

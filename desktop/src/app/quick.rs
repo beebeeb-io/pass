@@ -2,7 +2,6 @@
 
 #[allow(unused_imports)]
 use super::*;
-use beebeeb_pass::model::Field;
 
 /// What one quick-access button copies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +102,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use beebeeb_pass::model::Field;
 
     fn item(t: ItemType, fields: Vec<Field>, totp: Option<&str>) -> Item {
         let mut i = Item::new(t, "x", 0);
