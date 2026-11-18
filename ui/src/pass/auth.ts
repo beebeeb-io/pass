@@ -2,6 +2,7 @@
 // Rules that must not break: a server-proven sign-in whose password cannot open the sealed key discards `sealed` and asks
 // for the phrase; a typo on unlock is rejected by the server first and never discards; `pendingPassword` dies with the
 // session, a sign-out and an ended 2FA flow; sign-out leaves no key in KV and revokes once, even when the call rejects.
+import { attachSnapshot } from './snapshot.ts'
 import type { PassCore } from './core.ts'
 import { NotSignedIn } from './types.ts'
 import type { Env, PassState } from './types.ts'
@@ -41,6 +42,7 @@ export async function signIn(core: PassCore, email: string, password: string): P
     throw e
   }
   core.session = session
+  attachSnapshot(core)
   await core.env.local.set({ email })
   if (out === 'second_factor') {
     core.pendingPassword = password
