@@ -163,7 +163,7 @@ fn brand_panel(t: &Theme) -> El {
         .child(lockup(t))
         .child(label("tagline", "Passwords, notes and keys, in one vault.", type_::BODY, t.text_secondary).wrap())
         .child(spacer())
-        .child(trust_line("trust-1", "Encrypted on this PC before anything syncs. Beebeeb can't read it.", t))
+        .child(trust_line("trust-1", &format!("Encrypted on {} before anything syncs. Beebeeb can't read it.", crate::platform::device_name()), t))
         .child(trust_line("trust-2", "One Beebeeb account for Drive, Pass, VPN, Chat and Mail.", t))
         .child(trust_line("trust-3", "Stored in Europe.", t))
 }

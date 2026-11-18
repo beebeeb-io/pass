@@ -67,7 +67,7 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
     );
     if d.item_type == ItemType::Ssh {
         // On device: the key pair is made here and sealed with the item; nothing is sent before saving.
-        body = body.child(outline("edit-ssh-generate", "Generate key pair on this PC", t).on_press(|s: &mut State| {
+        body = body.child(outline("edit-ssh-generate", &format!("Generate key pair on {}", crate::platform::device_name()), t).on_press(|s: &mut State| {
             s.touch();
             s.draft.generate_ssh();
         }));

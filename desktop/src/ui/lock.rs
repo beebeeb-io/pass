@@ -40,13 +40,13 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
     } else if u.hello_paused() {
         c = c.child(notice(
             "paused",
-            "Windows Hello is paused after 5 failed tries",
+            &format!("{} is paused after 5 failed tries", crate::platform::unlock_name()),
             "Enter your password. Nothing was unlocked.",
             true,
             t,
         ));
     } else if u.hello_fails > 0 {
-        c = c.child(notice("hello-failed", "Windows Hello check failed", "Nothing was unlocked. Try again, or use your password.", true, t));
+        c = c.child(notice("hello-failed", &format!("{} check failed", crate::platform::unlock_name()), "Nothing was unlocked. Try again, or use your password.", true, t));
     }
     let pin = u.pin_mode && u.has_pin && !u.ended;
     if pin {
@@ -70,13 +70,13 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
             .child(problem(s, t))
             .child(primary("unlock-submit", if s.busy { "Unlocking…" } else { go }, t).on_press(|s: &mut State| s.submit_unlock()));
         if hello_on {
-            c = c.child(outline("unlock-hello", "Unlock with Windows Hello", t).on_press(|s: &mut State| s.unlock_hello()));
+            c = c.child(outline("unlock-hello", &format!("Unlock with {}", crate::platform::unlock_name()), t).on_press(|s: &mut State| s.unlock_hello()));
         }
         if u.has_pin && !u.ended {
             c = c.child(outline("unlock-use-pin", "Unlock with PIN", t).on_press(|s: &mut State| s.toggle_pin_mode()));
         }
         if s.hello_ok && !u.ended && s.keybag.as_ref().is_some_and(|k| !k.has_hello()) {
-            c = c.child(outline("unlock-hello-offer", "Turn on Windows Hello", t).on_press(|s: &mut State| s.show_hello_step(true)));
+            c = c.child(outline("unlock-hello-offer", &format!("Turn on {}", crate::platform::unlock_name()), t).on_press(|s: &mut State| s.show_hello_step(true)));
         }
     }
     c = c.child(outline("unlock-sign-out", "Sign out", t).on_press(|s: &mut State| s.sign_out()));
@@ -89,11 +89,11 @@ fn hello_offer(s: &State, t: &Theme) -> El {
         t,
         col()
             .gap(12.0)
-            .child(label("hello-title", "Turn on Windows Hello", H1, t.text))
+            .child(label("hello-title", &format!("Turn on {}", crate::platform::unlock_name()), H1, t.text))
             .child(
                 label(
                     "hello-lede",
-                    "Unlock Pass with your face, fingerprint or PIN instead of typing your password. Windows keeps your biometric data; Pass never sees it.",
+                    &format!("Unlock Pass with your face, fingerprint or PIN instead of typing your password. {} keeps your biometric data; Pass never sees it.", crate::platform::os_name()),
                     type_::BODY,
                     t.text_secondary,
                 )
@@ -105,22 +105,22 @@ fn hello_offer(s: &State, t: &Theme) -> El {
                     .on_submit(|s: &mut State, _| s.turn_on_hello()),
             )
             .child(problem(s, t))
-            .child(primary("hello-on", if s.busy { "Turning on…" } else { "Turn on Windows Hello" }, t).on_press(|s: &mut State| s.turn_on_hello()))
+            .child(primary("hello-on", &if s.busy { "Turning on…".to_string() } else { format!("Turn on {}", crate::platform::unlock_name()) }, t).on_press(|s: &mut State| s.turn_on_hello()))
             .child(outline("hello-not-now", "Not now, I'll use my password", t).on_press(|s: &mut State| s.show_hello_step(false))),
     )
 }
 
-/// "Windows Hello isn't available": back to the password.
+/// &format!("{} isn't available", crate::platform::unlock_name()): back to the password.
 fn hello_unavailable(t: &Theme) -> El {
     lock_card(
         t,
         col()
             .gap(12.0)
-            .child(label("hello-off-title", "Windows Hello isn't available", H1, t.text))
+            .child(label("hello-off-title", &format!("{} isn't available", crate::platform::unlock_name()), H1, t.text))
             .child(
                 label(
                     "hello-off-lede",
-                    "This PC has no Windows Hello set up, or Pass isn't allowed to use it. Unlock with your account password.",
+                    &format!("{} has no {} set up, or Pass isn't allowed to use it. Unlock with your account password.", crate::platform::device_name_cap(), crate::platform::unlock_name()),
                     type_::BODY,
                     t.text_secondary,
                 )

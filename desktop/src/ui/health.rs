@@ -77,7 +77,7 @@ fn summary(s: &State, t: &Theme) -> El {
         }
         None => {
             let words = if !h.breach_on {
-                "Turn on Check for breaches to check this vault. Only a short hash prefix of each password leaves this PC."
+                &format!("Turn on Check for breaches to check this vault. Only a short hash prefix of each password leaves {}.", crate::platform::device_name())
             } else if h.problem.is_some() {
                 ""
             } else {

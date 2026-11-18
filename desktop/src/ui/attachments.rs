@@ -110,7 +110,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
         let color = if s.files.failed { crate::tokens::red_text(t.dark) } else { t.text_secondary };
         pane = pane.child(label("files-status", words, type_::STATUS, color).wrap());
     }
-    pane = pane.child(label("files-note", "Files are encrypted on this PC before they upload. Beebeeb can't read them.", type_::CAPTION, t.text_secondary).wrap());
+    pane = pane.child(label("files-note", &format!("Files are encrypted on {} before they upload. Beebeeb can't read them.", crate::platform::device_name()), type_::CAPTION, t.text_secondary).wrap());
     if let Some((used, quota)) = s.files.usage {
         let frac = if quota == 0 { 0.0 } else { (used as f32 / quota as f32).clamp(0.0, 1.0) };
         pane = pane

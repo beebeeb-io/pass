@@ -8,7 +8,7 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
         .child(label("imp-title", "Import", type_::TITLE, t.text))
         .child(label(
             "imp-lede",
-            "Choose the file and its source. It is read on this PC and nothing is sent anywhere.",
+            &format!("Choose the file and its source. It is read on {} and nothing is sent anywhere.", crate::platform::device_name()),
             type_::BODY,
             t.text_secondary,
         ).wrap())

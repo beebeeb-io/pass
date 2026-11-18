@@ -25,6 +25,16 @@ pub fn unlock_name() -> &'static str {
 pub fn device_name() -> &'static str {
     imp::DEVICE_NAME
 }
+/// The OS's name in copy: "macOS" / "Windows".
+pub fn os_name() -> &'static str {
+    imp::OS_NAME
+}
+/// `device_name` at the start of a sentence: "This Mac" / "This PC".
+pub fn device_name_cap() -> String {
+    let d = device_name();
+    let mut c = d.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
 /// The primary modifier's label: "Cmd" / "Ctrl".
 pub fn primary_modifier() -> &'static str {
     imp::PRIMARY_MODIFIER

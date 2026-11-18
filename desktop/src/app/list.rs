@@ -57,6 +57,7 @@ impl State {
     }
 
     /// Right-click (or the Menu key) on a row.
+    #[cfg_attr(target_os = "macos", allow(dead_code))] // macOS opens the native menu instead
     pub fn open_menu(&mut self, index: usize) {
         self.touch();
         self.list.menu = Some(index);

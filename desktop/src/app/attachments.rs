@@ -104,7 +104,7 @@ impl State {
                         s.apply_vault(v, item);
                         s.files.path.clear();
                         s.files.failed = false;
-                        s.files.status = Some("Added. The file was encrypted on this PC before it uploaded.".into());
+                        s.files.status = Some(format!("Added. The file was encrypted on {} before it uploaded.", crate::platform::device_name()));
                         if usage.is_some() {
                             s.files.usage = usage;
                         }

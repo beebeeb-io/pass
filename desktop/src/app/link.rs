@@ -101,7 +101,7 @@ impl Report {
 fn device_name() -> String {
     match std::env::var("COMPUTERNAME") {
         Ok(n) if !n.trim().is_empty() => format!("Beebeeb Pass on {}", n.trim()),
-        _ => "Beebeeb Pass on Windows".to_string(),
+        _ => format!("Beebeeb Pass on {}", crate::platform::os_name()),
     }
 }
 

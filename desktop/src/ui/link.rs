@@ -114,7 +114,7 @@ fn approve(s: &State, phase: &ApprPhase, t: &Theme) -> El {
         ApprPhase::Working { device } => col()
             .gap(12.0)
             .child(label("title", "Approving…", H1, t.text))
-            .child(label("link-working", &format!("Confirming it's you, then sending the key to {device}. Windows Hello may ask."), type_::BODY, t.text_secondary).wrap()),
+            .child(label("link-working", &format!("Confirming it's you, then sending the key to {device}. {} may ask.", crate::platform::unlock_name()), type_::BODY, t.text_secondary).wrap()),
         ApprPhase::Done { device } => col()
             .gap(12.0)
             .child(label("title", "Approved", H1, t.text))
