@@ -82,7 +82,7 @@ impl Fake {
         let u = |x: &str| Uuid::parse_str(x).unwrap();
         let ok = |j: Value| (200, j.to_string());
         match (method, seg.as_slice()) {
-            ("GET", ["v1", "auth", "me"]) => ok(json!({"id": me})),
+            ("GET", ["v1", "auth", "me"]) => ok(json!({"user_id": me})),
             ("GET", ["v1", "auth", "public-key", id]) => {
                 let k = s.keys.iter().find(|k| k.0 == u(id)).unwrap().1.clone();
                 ok(json!({"user_id": id, "public_key": k}))

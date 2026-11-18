@@ -180,7 +180,13 @@ async fn public_key<D: HttpDriver>(auth: &AuthSession<D>, user_id: &str) -> Resu
 }
 
 async fn own_user_id<D: HttpDriver>(auth: &AuthSession<D>) -> Result<String, PassError> {
-    Ok(s(&call(auth, "GET", "/v1/auth/me", None).await?, "id"))
+    // The API's `MeResponse` names it `user_id`; an empty id would only fail later as a vague "user id" error.
+    let me = call(auth, "GET", "/v1/auth/me", None).await?;
+    let id = s(&me, "user_id");
+    if id.is_empty() {
+        return Err(PassError::Format("auth/me carries no user_id".into()));
+    }
+    Ok(id)
 }
 
 fn key32(b64_key: &str) -> Result<[u8; 32], PassError> {
