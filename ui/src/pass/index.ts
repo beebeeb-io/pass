@@ -34,6 +34,8 @@ export class Pass implements PassApi {
   constructor(env: ConstructorParameters<typeof PassCore>[0]) { this.core = new PassCore(env) }
   // Web only (optional on PassApi): instance fields, not prototype methods, because the extension proxy has no op for them.
   vaultInvites = (vaultId: string) => share.vaultInvites(this.core, vaultId)
+  /** Unlock with the handoff the paired desktop app sent (held in the pair object). Worker-side, so no proxy op (instance field). */
+  resumeFromDesktop = (pair: DesktopPairLike) => desktop.resumeFromDesktop(this.core, pair)
   emergencyAccept = (id: string) => emergency.emergencyAccept(this.core, id)
 
   /** Call on user activity: pushes the auto-lock out. */
@@ -77,8 +79,6 @@ export class Pass implements PassApi {
   removePasskey(...a: Parameters<PassApi['removePasskey']>): ReturnType<PassApi['removePasskey']> { return lockA.removePasskey(this.core, ...a) }
   unlockWithPasskey(...a: Parameters<PassApi['unlockWithPasskey']>): ReturnType<PassApi['unlockWithPasskey']> { return lockA.unlockWithPasskey(this.core, ...a) }
   signInWithPasskey(...a: Parameters<PassApi['signInWithPasskey']>): ReturnType<PassApi['signInWithPasskey']> { return lockA.signInWithPasskey(this.core, ...a) }
-  /** Unlock with the handoff the paired desktop app sent (held in the pair object); see desktop.ts. */
-  resumeFromDesktop(pair: DesktopPairLike): Promise<void> { return desktop.resumeFromDesktop(this.core, pair) }
   online(...a: Parameters<PassApi['online']>): ReturnType<PassApi['online']> { return lockA.online(this.core, ...a) }
   lastSynced(...a: Parameters<PassApi['lastSynced']>): ReturnType<PassApi['lastSynced']> { return lockA.lastSynced(this.core, ...a) }
   linkStart(...a: Parameters<PassApi['linkStart']>): ReturnType<PassApi['linkStart']> { return link.linkStart(this.core, ...a) }
