@@ -78,6 +78,8 @@ pub enum Fail {
     Failed,
     /// The server call exists but this app cannot make it yet.
     Unavailable,
+    /// Pass is off for this account (closed beta): 403 `pass_not_enabled`.
+    NotEnabled,
 }
 
 impl Fail {
@@ -101,6 +103,7 @@ impl Fail {
             Fail::Expired => "Your session ended. Sign out and sign in again.",
             Fail::Disk => "Beebeeb couldn't save the local copy on this PC.",
             Fail::Failed => "Beebeeb couldn't open the vault. Nothing was unlocked.",
+            Fail::NotEnabled => "Pass isn't enabled for your account yet.",
             Fail::Unavailable => "Deleting your account isn't available in this app yet. Nothing was deleted.",
         }
     }
@@ -108,6 +111,7 @@ impl Fail {
 
 fn fail(e: &PassError) -> Fail {
     match e {
+        _ if e.is_pass_not_enabled() => Fail::NotEnabled,
         _ if is_offline(e) => Fail::NoNetwork,
         _ if is_unauthorized(e) => Fail::Expired,
         PassError::Decrypt => Fail::WrongKey,

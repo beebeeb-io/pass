@@ -86,6 +86,9 @@ pub fn auto_lock_words(i: usize) -> String {
 impl State {
     /// An unlock (or the Hello step) failed: say why, and count it.
     pub fn unlock_failed(&mut self, f: &Fail) {
+        if *f == Fail::NotEnabled {
+            return self.not_enabled();
+        }
         self.problem = Some(f.words());
         if self.screen == Screen::Locked {
             self.lock_ui.failed(f);

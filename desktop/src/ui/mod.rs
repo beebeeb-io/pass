@@ -50,6 +50,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::SignIn => sign_in(s, &t),
         Screen::SecondFactor => second_factor(s, &t),
         Screen::Recovery => recovery(s, &t),
+        Screen::NotEnabled => not_enabled(s, &t),
         Screen::Locked => locked(s, &t),
         Screen::Vault if s.quick => quick(s, &t),
         Screen::Vault => vault(s, &t),

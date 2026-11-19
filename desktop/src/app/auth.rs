@@ -45,6 +45,31 @@ impl State {
         self.spawn(move || Done::Code(flow::second_factor(&session, &code)));
     }
 
+    /// Ask the server whether this account has Pass (closed beta). Runs on a worker.
+    pub fn check_pass(&mut self) {
+        if self.busy {
+            return;
+        }
+        let session = self.session.clone();
+        self.spawn(move || Done::Pass(flow::check_pass(&session)));
+    }
+
+    /// Pass is off for this account: lock whatever is open and show the not-enabled screen. The keybag and the
+    /// local snapshot stay, so enabling Pass later needs no new sign-in.
+    pub(crate) fn not_enabled(&mut self) {
+        if self.open.is_some() {
+            self.lock();
+        }
+        self.problem = None;
+        self.screen = Screen::NotEnabled;
+    }
+
+    /// Pass is on: continue where the sign-in left off (the recovery step, or the lock screen on a known PC).
+    pub(crate) fn pass_on(&mut self) {
+        self.problem = None;
+        self.screen = if self.signin_password.is_some() || self.keybag.is_none() { Screen::Recovery } else { Screen::Locked };
+    }
+
     /// The recovery phrase opens the master key; the vault loads; the keybag is written.
     pub fn submit_recovery(&mut self) {
         if self.busy {
