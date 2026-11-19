@@ -5,7 +5,6 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use beebeeb_core::recovery::recover_from_phrase;
 use beebeeb_core::retry::{RetryOutcome, RetryPolicy};
 use beebeeb_pass::auth::SignInOutcome;
 use beebeeb_pass::error::PassError;

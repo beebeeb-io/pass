@@ -179,8 +179,7 @@ impl<D: HttpDriver> AuthSession<D> {
 
     /// Unlocks with the 12-word recovery phrase (core derives the master key).
     pub fn unlock_with_recovery_phrase(&mut self, phrase: &str) -> Result<(), PassError> {
-        let master = beebeeb_core::recovery::recover_from_phrase(phrase)
-            .map_err(|e| PassError::Auth(e.to_string()))?;
+        let master = master_from_phrase(phrase)?;
         self.unlock(&master)
     }
 
@@ -288,3 +287,32 @@ impl From<AuthFlowError> for PassError {
     }
 }
 
+
+/// The master key a recovery phrase opens, the way the web client reads it: the phrase is first
+/// normalised through core (trim, lowercase, every run of Unicode whitespace -> one space), then core's
+/// `recover_from_phrase` derives the key. Core's derivation alone is strict (lowercase words, no stray
+/// whitespace), so a phrase typed with a capital, a line break or a non-breaking space from a paste
+/// would be refused here while Drive accepts it. Every Pass host goes through this one function.
+pub fn master_from_phrase(phrase: &str) -> Result<MasterKey, PassError> {
+    let normalized = beebeeb_core::recovery::normalize_phrase(phrase);
+    beebeeb_core::recovery::recover_from_phrase(&normalized).map_err(|e| PassError::Auth(e.to_string()))
+}
+
+#[cfg(test)]
+mod phrase_tests {
+    use super::*;
+    use beebeeb_core::recovery::{generate_recovery_phrase, recover_from_phrase};
+
+    #[test]
+    fn messy_phrase_opens_the_same_key_as_core_on_the_clean_one() {
+        let (phrase, key) = generate_recovery_phrase().unwrap();
+        let mut cap = phrase.to_uppercase();
+        cap = cap.replacen(' ', "\u{00A0}", 1).replacen(' ', "\n", 1);
+        let messy = format!("  {cap}\t ");
+        assert!(recover_from_phrase(&messy).is_err(), "core alone is strict");
+        let got = master_from_phrase(&messy).unwrap();
+        assert_eq!(got.to_bytes(), key.to_bytes());
+        assert_eq!(master_from_phrase(&phrase).unwrap().to_bytes(), key.to_bytes());
+        assert!(master_from_phrase("not a phrase").is_err());
+    }
+}

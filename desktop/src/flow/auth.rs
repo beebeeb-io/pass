@@ -40,7 +40,7 @@ pub fn recover(
     phrase: &str,
     want_hello: bool,
 ) -> Result<Opened, Fail> {
-    let master = recover_from_phrase(phrase).map_err(|_| Fail::BadPhrase)?;
+    let master = beebeeb_pass::auth::master_from_phrase(phrase).map_err(|_| Fail::BadPhrase)?;
     let mut sess = lock(s);
     sess.unlock(&master).map_err(|_| Fail::Failed)?;
     // Whatever goes wrong from here, the keys must not stay in the session: a half-finished sign-in is locked.
