@@ -139,7 +139,13 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                 .children(search_hint(t)),
         )
         .child(primary("top-new", "New item", t).on_press(|s: &mut State| s.new_item()));
-    row().w_full().h_full().child(sidebar).child(col().w(0.0).grow(1.0).h_full().child(top).child(offline_banner(s, t)).child(row().w_full().grow(1.0).child(list).child(pane)))
+    row().w_full().h_full().child(sidebar).child(col().w(0.0).grow(1.0).h_full().child(top).child(offline_banner(s, t)).child(content_row(row().w_full().grow(1.0).child(list).child(pane))))
+}
+
+/// macOS: the list and pane row takes the space left (h 0 + grow), so a tall editor scrolls inside its pane
+/// instead of pushing the sidebar footer (Lock now, Sign out) out of the window.
+fn content_row(r: El) -> El {
+    if cfg!(target_os = "macos") { r.h(0.0) } else { r }
 }
 
 /// A square initial tile, as on the board's list rows and detail header.
