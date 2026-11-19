@@ -82,6 +82,7 @@ for (const headless of [false, true]) {
     test('PRF on chrome-extension://<id>/vault.html', async () => {
       const page = await L.ctx.newPage()
       await page.goto(L.vaultUrl)
+      await page.bringToFront()
       expect(new URL(page.url()).protocol).toBe('chrome-extension:')
       const on = await addVirtualAuthenticator(page, { hasPrf: true })
       const r = await probe(page)

@@ -33,10 +33,18 @@ export async function launchExtension(opts: { headless?: boolean; build?: boolea
   let sw = ctx.serviceWorkers()[0]
   if (!sw) sw = await ctx.waitForEvent('serviceworker', { timeout: 30_000 })
   const extensionId = new URL(sw.url()).host
+  // First install opens vault.html (production onInstalled). Close it so tests own the only pages and focus.
+  const vaultUrl = `chrome-extension://${extensionId}/vault.html`
+  const welcome = ctx.pages().find((p) => p.url().startsWith(vaultUrl))
+    ?? await ctx.waitForEvent('page', { predicate: (p) => p.url().startsWith(vaultUrl) || p.url() === 'about:blank' || p.url() === '', timeout: 5_000 }).catch(() => undefined)
+  if (welcome) {
+    await welcome.waitForURL(`${vaultUrl}*`, { timeout: 5_000 }).catch(() => undefined)
+    if (welcome.url().startsWith(vaultUrl)) await welcome.close()
+  }
   return {
     ctx,
     extensionId,
-    vaultUrl: `chrome-extension://${extensionId}/vault.html`,
+    vaultUrl,
     close: async () => {
       await ctx.close()
       rmSync(profile, { recursive: true, force: true })
