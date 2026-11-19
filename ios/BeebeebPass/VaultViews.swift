@@ -8,6 +8,8 @@ struct VaultListView: View {
     @State private var openItem: VaultItem?
     @State private var adding = false
     @State private var tab = 0
+    @StateObject private var shares = ShareModel()
+    @State private var sharedOpen = false
     @State private var chip = "All"
     private static let chips = ["All", "Logins", "Notes", "Servers", "Cards"]
     private func matches(_ i: VaultItem) -> Bool {
@@ -91,6 +93,23 @@ struct VaultListView: View {
                         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                         .accessibilityIdentifier("health-row")
                     }
+                    if !shares.shared.isEmpty && chip == "All" && query.isEmpty {
+                        Button { sharedOpen = true } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "person.2").foregroundStyle(t.accentDeep).frame(width: 34, height: 34)
+                                    .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Shared with me").font(.system(size: 17, weight: .medium))
+                                    Text("\(shares.shared.count) item\(shares.shared.count == 1 ? "" : "s")").font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                        }.buttonStyle(.plain).accessibilityIdentifier("shared-with-me-row")
+                    }
                     if app.items.isEmpty && !app.busy {
                         Text("No items yet.").foregroundStyle(t.textTertiary).padding(.top, 40).frame(maxWidth: .infinity)
                     }
@@ -98,7 +117,7 @@ struct VaultListView: View {
                         Text(letter).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textTertiary).padding(.top, 8).id(letter)
                         VStack(spacing: 0) {
                             ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
-                                Button { openItem = row } label: { ItemRow(row: row) }.buttonStyle(.plain)
+                                Button { openItem = row } label: { ItemRow(row: row, avatars: shares.avatars(for: row.id, me: app.email)) }.buttonStyle(.plain)
                                     .accessibilityIdentifier("row-\(row.item.title)")
                                 if i < rows.count - 1 { Divider().overlay(t.separator).padding(.leading, 60) }
                             }
@@ -119,11 +138,15 @@ struct VaultListView: View {
                 }.padding(.trailing, 1).accessibilityIdentifier("az-index")
             }
             }
-            .refreshable { await app.loadItems() }
+            .refreshable { await app.loadItems(); await shares.refresh(app: app) }
+            .task(id: app.selected?.id) { await shares.refresh(app: app) }
+            .navigationDestination(isPresented: $sharedOpen) { SharedWithMeView().environmentObject(shares) }
             .background(t.surface)
-            .navigationDestination(item: $openItem) { ItemView(row: $0) }
+            .navigationDestination(item: $openItem) { ItemView(row: $0).environmentObject(shares) }
             .sheet(isPresented: $adding) { NewItemFlow() }
-            .overlay { if tab == 1 { SettingsView().transition(.opacity) } }
+            .overlay { if tab == 1 { ActivityView().transition(.opacity) } }
+            .overlay { if tab == 2 { SettingsView().transition(.opacity) } }
+            .environmentObject(shares)
             .safeAreaInset(edge: .bottom) { TabBar(tab: $tab) }
             .modifier(AutoLockWatcher())
         }
@@ -133,6 +156,7 @@ struct VaultListView: View {
 struct ItemRow: View {
     @Environment(\.theme) private var t
     let row: VaultItem
+    var avatars: [String] = []
     var body: some View {
         HStack(spacing: 12) {
             Text(String(row.item.title.prefix(1)).uppercased()).font(.system(size: 15, weight: .semibold))
@@ -142,6 +166,7 @@ struct ItemRow: View {
                 Text(row.subtitle).font(.system(size: 15)).foregroundStyle(t.textSecondary).lineLimit(1)
             }
             Spacer()
+            SharedAvatars(emails: avatars)
             Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
         }
         .padding(.horizontal, 14).padding(.vertical, 10).contentShape(Rectangle())
@@ -154,7 +179,8 @@ struct TabBar: View {
     var body: some View {
         HStack {
             Button { tab = 0 } label: { item("key", "Vault", on: tab == 0) }.buttonStyle(.plain).accessibilityIdentifier("tab-vault")
-            Button { tab = 1 } label: { item("gearshape", "Settings", on: tab == 1) }.buttonStyle(.plain).accessibilityIdentifier("settings")
+            Button { tab = 1 } label: { item("waveform.path.ecg", "Activity", on: tab == 1) }.buttonStyle(.plain).accessibilityIdentifier("tab-activity")
+            Button { tab = 2 } label: { item("gearshape", "Settings", on: tab == 2) }.buttonStyle(.plain).accessibilityIdentifier("settings")
         }
         .padding(6).background(.regularMaterial, in: Capsule())
         .overlay(Capsule().stroke(t.cardBorder, lineWidth: 0.5))
@@ -181,6 +207,8 @@ struct ItemView: View {
     @State private var revealed: Set<String> = []
     @State private var editing: Draft?
     @State private var confirmDelete = false
+    @State private var sharing = false
+    @EnvironmentObject var shares: ShareModel
     @State private var now = Date()
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -255,6 +283,10 @@ struct ItemView: View {
                 }.foregroundStyle(t.text).accessibilityIdentifier("back")
             }
             ToolbarItem(placement: .primaryAction) {
+                Button { sharing = true } label: { Image(systemName: "square.and.arrow.up") }
+                    .foregroundStyle(t.text).accessibilityIdentifier("share").accessibilityLabel("Share")
+            }
+            ToolbarItem(placement: .primaryAction) {
                 Button("Edit") { Task { editing = await app.draft(for: row) } }.foregroundStyle(t.text).accessibilityIdentifier("edit-header")
             }
             ToolbarItem(placement: .primaryAction) {
@@ -264,6 +296,7 @@ struct ItemView: View {
                 } label: { Image(systemName: "ellipsis.circle") }.foregroundStyle(t.text).accessibilityIdentifier("item-menu")
             }
         }
+        .sheet(isPresented: $sharing) { ShareSheet(row: row).environmentObject(app).environmentObject(shares) }
         .sheet(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) } }
         .confirmationDialog("Delete \"\(item.title)\"?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { Task { if await app.delete(row) { dismiss() } } }.accessibilityIdentifier("confirm-delete")
