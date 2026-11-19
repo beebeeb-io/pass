@@ -1,0 +1,351 @@
+import SwiftUI
+
+/// Client-side settings the crates don't own (the web app keeps the same two in its local store):
+/// the auto-lock preset (minutes) and the "never offer on" host list.
+enum Prefs {
+    static let autoLockChoices = [1, 5, 15, 30, 60, 240]   // = web AUTOLOCK_CHOICES
+    static var autoLockMin: Int {
+        get { let v = UserDefaults.standard.integer(forKey: "autoLockMin"); return autoLockChoices.contains(v) ? v : 15 }
+        set { UserDefaults.standard.set(newValue, forKey: "autoLockMin") }
+    }
+    static var neverOffer: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "neverOffer") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: "neverOffer") }
+    }
+    static func label(_ m: Int) -> String {
+        m == 1 ? "After 1 minute" : m < 60 ? "After \(m) minutes" : m == 60 ? "After 1 hour" : "After \(m / 60) hours"
+    }
+    static func host(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let r = s.range(of: "://") { s = String(s[r.upperBound...]) }
+        s = String(s.prefix { $0 != "/" && $0 != "?" && $0 != "#" })
+        return s.hasPrefix("www.") ? String(s.dropFirst(4)) : s
+    }
+}
+
+/// Locks the vault when the app comes back after longer than the auto-lock preset in the background.
+struct AutoLockWatcher: ViewModifier {
+    @EnvironmentObject var app: AppModel
+    @Environment(\.scenePhase) private var phase
+    @State private var left: Date?
+    func body(content: Content) -> some View {
+        content.onChange(of: phase) { _, p in
+            if p == .background { left = Date() }
+            else if p == .active, let l = left {
+                left = nil
+                if Date().timeIntervalSince(l) >= Double(Prefs.autoLockMin) * 60 { app.lock() }
+            }
+        }
+    }
+}
+
+/// PI-15: Settings tab.
+struct SettingsView: View {
+    @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
+    @State private var autoLock = Prefs.autoLockMin
+    @State private var travel: Bool?
+    @State private var weak: Int?
+    @State private var vaultsSheet = false
+    @State private var confirmSignOut = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.md) {
+                Text("Settings").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, 6)
+                group {
+                    HStack(spacing: 12) {
+                        Text(String(app.email.prefix(2)).uppercased()).font(.system(size: 14, weight: .semibold))
+                            .frame(width: 34, height: 34).background(t.tile, in: Circle())
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Account").font(.system(size: 17, weight: .medium))
+                            Text(app.email).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textSecondary)
+                                .accessibilityIdentifier("settings-email")
+                        }
+                        Spacer()
+                    }.padding(14)
+                }
+                header("Vaults and sharing")
+                group {
+                    Button { vaultsSheet = true } label: { row("lock", "Vaults", "\(app.vaults.count)", chevron: true) }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-vaults")
+                }
+                header("Security")
+                group {
+                    row("clock", "Auto-lock", Prefs.label(autoLock)) {
+                        Picker("", selection: $autoLock) {
+                            ForEach(Prefs.autoLockChoices, id: \.self) { Text(Prefs.label($0)).tag($0) }
+                        }.labelsHidden().accessibilityIdentifier("autolock-picker")
+                    }
+                    divider
+                    row("faceid", "Face ID", nil) {
+                        Toggle("", isOn: Binding(get: { app.faceIdEnabled }, set: { on in
+                            if on { Task { await app.enableFaceID() } } else { app.disableFaceID() }
+                        })).labelsHidden().tint(t.accent).disabled(!app.biometryAvailable && !app.faceIdEnabled)
+                            .accessibilityIdentifier("faceid-toggle")
+                    }
+                    divider
+                    Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
+                    divider
+                    NavigationLink { HealthView() } label: { row("heart", "Health", weak.map { $0 == 0 ? "All good" : "\($0) weak" }, chevron: true) }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-health")
+                    divider
+                    NavigationLink { TravelView() } label: { row("airplane", "Travel mode", travel.map { $0 ? "On" : "Off" }, chevron: true) }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-travel")
+                }
+                header("Autofill")
+                group {
+                    NavigationLink { NeverOfferView() } label: { row("xmark", "Never offer on", "\(Prefs.neverOffer.count) sites", chevron: true) }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-never-offer")
+                }
+                Button(role: .destructive) { confirmSignOut = true } label: {
+                    Text("Sign out").font(.system(size: 17, weight: .semibold)).foregroundStyle(t.redText)
+                        .frame(maxWidth: .infinity).frame(height: 46)
+                        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                }.accessibilityIdentifier("sign-out").padding(.top, 8)
+                Text("Signing out removes your vault and keys from this iPhone.").font(.system(size: 13)).foregroundStyle(t.textTertiary)
+            }.padding(.horizontal, 16).padding(.bottom, 110)
+        }
+        .background(t.surface)
+        .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
+        .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
+        .confirmationDialog("Sign out of Beebeeb Pass?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) { Task { await app.signOut() } }.accessibilityIdentifier("confirm-sign-out")
+            Button("Cancel", role: .cancel) {}
+        }
+        .task {
+            let s = app.session, ids = app.vaults.map(\.id)
+            travel = try? await Task.detached { try s.travelState() }.value
+            if let j = try? await Task.detached(operation: { try s.healthReport(vaultIds: ids) }).value { weak = HealthSummary(json: j).count("weak") }
+        }
+    }
+
+    private var divider: some View { Divider().overlay(t.separator).padding(.leading, 54) }
+    private func header(_ s: String) -> some View {
+        Text(s.uppercased()).font(.system(size: 13)).tracking(0.4).foregroundStyle(t.textTertiary).padding(.top, 8).padding(.leading, 16)
+    }
+    private func group(@ViewBuilder _ c: () -> some View) -> some View {
+        VStack(spacing: 0, content: c)
+            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+    }
+    private func row(_ icon: String, _ title: String, _ value: String?, chevron: Bool = false,
+                     @ViewBuilder trailing: () -> some View = { EmptyView() }) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).frame(width: 22).foregroundStyle(t.textSecondary)
+            Text(title).font(.system(size: 17))
+            Spacer()
+            trailing()
+            if let value { Text(value).font(.system(size: 17)).foregroundStyle(t.textSecondary) }
+            if chevron { Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary) }
+        }.padding(.horizontal, 14).frame(height: 44).contentShape(Rectangle())
+    }
+}
+
+/// Vaults sheet: the vaults of this account, switch and add (PI-15 "Vaults").
+struct VaultsSheet: View {
+    @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var err: String?
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(app.vaults) { v in
+                        Button {
+                            app.selected = v
+                            Task { await app.loadItems() }
+                            dismiss()
+                        } label: {
+                            HStack { Text(v.name); Spacer(); if v.id == app.selected?.id { Image(systemName: "checkmark").foregroundStyle(t.accentDeep) } }
+                        }.accessibilityIdentifier("vault-\(v.name)")
+                    }
+                }
+                Section("New vault") {
+                    TextField("Name", text: $name).accessibilityIdentifier("new-vault-name")
+                    Button("Create vault") {
+                        let s = app.session, n = name.trimmingCharacters(in: .whitespaces)
+                        guard !n.isEmpty else { return }
+                        Task {
+                            do { _ = try await Task.detached { try s.createVault(name: n, icon: "") }.value; name = ""; await app.loadVaults() }
+                            catch { err = AppModel.message(error) }
+                        }
+                    }.accessibilityIdentifier("create-vault")
+                    ErrorLine(text: err)
+                }
+            }
+            .navigationTitle("Vaults").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}
+
+/// Counts out of the health report JSON `{weak, reused, http, missing_2fa, old, breached}` (arrays or numbers).
+struct HealthSummary {
+    let obj: [String: Any]
+    init(json: String) { obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:] }
+    func count(_ k: String) -> Int { (obj[k] as? [Any])?.count ?? (obj[k] as? Int) ?? 0 }
+    var total: Int { ["weak", "reused", "http", "missing_2fa", "old"].reduce(0) { $0 + count($1) } }
+}
+
+/// PI-25: health report.
+struct HealthView: View {
+    @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
+    @State private var sum: HealthSummary?
+    @State private var err: String?
+    private let rows: [(String, String, String)] = [
+        ("weak", "exclamationmark.circle", "Weak passwords"), ("reused", "heart", "Reused passwords"),
+        ("http", "lock.open", "Sites without https"), ("missing_2fa", "clock", "Missing two-factor"), ("old", "clock", "Not changed in a year")]
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.md) {
+                if let sum {
+                    let n = max(app.items.filter { $0.item.password != nil }.count, 1)
+                    let score = max(0, 100 - sum.total * 100 / (n * 2))
+                    ZStack {
+                        Circle().stroke(t.separator, lineWidth: 6)
+                        Circle().trim(from: 0, to: Double(score) / 100).stroke(t.green, style: StrokeStyle(lineWidth: 6, lineCap: .round)).rotationEffect(.degrees(-90))
+                        Text("\(score)%").font(.system(size: 13, weight: .semibold))
+                    }.frame(width: 76, height: 76).accessibilityIdentifier("health-score")
+                    Text("TO FIX").font(.system(size: 13)).foregroundStyle(t.textTertiary)
+                    VStack(spacing: 0) {
+                        ForEach(rows, id: \.0) { k, icon, title in
+                            HStack(spacing: 12) {
+                                Image(systemName: icon).frame(width: 30, height: 30).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                                Text(title).font(.system(size: 17)); Spacer()
+                                Text("\(sum.count(k))").foregroundStyle(t.textSecondary).accessibilityIdentifier("health-\(k)")
+                            }.padding(14)
+                        }
+                    }.background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    Text("BREACHES").font(.system(size: 13)).foregroundStyle(t.textTertiary)
+                    HStack(spacing: 12) {
+                        Image(systemName: "shield").frame(width: 30, height: 30).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                        Text("Found in known breaches").font(.system(size: 17)); Spacer()
+                        Text("\(sum.count("breached"))").foregroundStyle(t.textSecondary).accessibilityIdentifier("health-breached")
+                    }.padding(14).background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    Text("Checks run on this device. Breach look-ups send only a partial hash, never a password.")
+                        .font(.system(size: 13)).foregroundStyle(t.textTertiary)
+                } else if let err { ErrorLine(text: err) } else { ProgressView().frame(maxWidth: .infinity).padding(.top, 60) }
+            }.padding(.horizontal, 16)
+        }
+        .background(t.surface).navigationTitle("Health").navigationBarTitleDisplayMode(.inline)
+        .task {
+            let s = app.session, ids = app.vaults.map(\.id)
+            do { sum = HealthSummary(json: try await Task.detached { try s.healthReport(vaultIds: ids) }.value) }
+            catch { err = AppModel.message(error) }
+        }
+    }
+}
+
+/// PI-26: travel mode.
+struct TravelView: View {
+    @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
+    @State private var on = false
+    @State private var loaded = false
+    @State private var err: String?
+    @State private var askPassword = false
+    @State private var password = ""
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.md) {
+                HStack(spacing: 12) {
+                    Image(systemName: "airplane").frame(width: 34, height: 34).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                    Text("Travel mode").font(.system(size: 17, weight: .medium)); Spacer()
+                    Toggle("", isOn: Binding(get: { on }, set: { v in
+                        if v { Task { await set(true, token: nil) } } else { askPassword = true }
+                    })).labelsHidden().tint(t.accent).disabled(!loaded).accessibilityIdentifier("travel-toggle")
+                }.padding(14).background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                if on {
+                    Label("Travel mode is on. Vaults not marked safe are hidden on every device until you turn it off.", systemImage: "airplane")
+                        .font(.system(size: 15)).padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(t.selection, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityIdentifier("travel-banner")
+                }
+                Text("SAFE TO TRAVEL").font(.system(size: 13)).foregroundStyle(t.textTertiary)
+                VStack(spacing: 0) {
+                    ForEach(app.vaults) { v in SafeRow(vault: v) }
+                }.background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                Text("Turning it off asks for your password. Vaults marked safe stay available while it is on.")
+                    .font(.system(size: 13)).foregroundStyle(t.textTertiary)
+                ErrorLine(text: err)
+            }.padding(.horizontal, 16)
+        }
+        .background(t.surface).navigationTitle("Travel mode").navigationBarTitleDisplayMode(.inline)
+        .alert("Turn off travel mode", isPresented: $askPassword) {
+            SecureField("Password", text: $password)
+            Button("Turn off") {
+                let pw = password; password = ""
+                Task {
+                    let s = app.session
+                    do {
+                        let token = try await Task.detached { try s.stepUp(password: pw) }.value
+                        await set(false, token: token)
+                    } catch { err = AppModel.message(error) }
+                }
+            }
+            Button("Cancel", role: .cancel) { password = "" }
+        } message: { Text("Enter your password to confirm.") }
+        .task {
+            let s = app.session
+            if let v = try? await Task.detached(operation: { try s.travelState() }).value { on = v; loaded = true }
+        }
+    }
+    private func set(_ v: Bool, token: String?) async {
+        let s = app.session
+        do { try await Task.detached { try s.travelSet(on: v, confirmToken: token) }.value; on = v; err = nil }
+        catch { err = AppModel.message(error) }
+    }
+}
+
+private struct SafeRow: View {
+    @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
+    let vault: VaultInfo
+    @State private var safe = false
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "lock").frame(width: 22).foregroundStyle(t.textSecondary)
+            Text(vault.name).font(.system(size: 17)); Spacer()
+            Toggle("", isOn: Binding(get: { safe }, set: { v in
+                let s = app.session, id = vault.id
+                Task {
+                    if (try? await Task.detached { try s.vaultTravelSafe(vaultId: id, safe: v) }.value) != nil {
+                        safe = v; UserDefaults.standard.set(v, forKey: "travelSafe-\(id)")
+                    }
+                }
+            })).labelsHidden().tint(t.accent).accessibilityIdentifier("safe-\(vault.name)")
+        }.padding(.horizontal, 14).frame(height: 48)
+        .onAppear { safe = UserDefaults.standard.bool(forKey: "travelSafe-\(vault.id)") }
+    }
+}
+
+/// PI-15e: sites Pass never offers to save a login for.
+struct NeverOfferView: View {
+    @Environment(\.theme) private var t
+    @State private var hosts = Prefs.neverOffer
+    @State private var entry = ""
+    var body: some View {
+        List {
+            Section {
+                HStack {
+                    TextField("bank.nl", text: $entry).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .keyboardType(.URL).accessibilityIdentifier("never-offer-field")
+                    Button("Add") {
+                        let h = Prefs.host(entry); entry = ""
+                        if !h.isEmpty && !hosts.contains(h) { hosts.append(h); hosts.sort(); Prefs.neverOffer = hosts }
+                    }.accessibilityIdentifier("never-offer-add")
+                }
+            }
+            Section {
+                if hosts.isEmpty { Text("No sites yet.").foregroundStyle(t.textTertiary) }
+                ForEach(hosts, id: \.self) { h in Text(h).font(.bbMono) }
+                    .onDelete { hosts.remove(atOffsets: $0); Prefs.neverOffer = hosts }
+            } footer: { Text("Swipe a site to remove it.") }
+        }
+        .navigationTitle("Never offer on").navigationBarTitleDisplayMode(.inline)
+    }
+}
