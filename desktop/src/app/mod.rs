@@ -91,6 +91,8 @@ pub enum Screen {
     Recovery,
     /// Pass is off for this account (closed beta): "Check again" or "Sign out".
     NotEnabled,
+    /// After the first vault open on this PC: offer the browser extension once.
+    ExtOffer,
     Locked,
     Vault,
     /// Export area (wave 2 fills it in).
@@ -169,6 +171,10 @@ pub struct State {
     /// The password typed at sign-in, kept only until the recovery step has sealed it into the keybag.
     pub signin_password: Option<Zeroizing<String>>,
     pub hello_ok: bool,
+    /// The browser the extension offer is for (set while `Screen::ExtOffer` shows).
+    pub ext_browser: Option<crate::browsers::Browser>,
+    /// Who decides whether the offer applies; tests swap it.
+    pub ext_probe: fn() -> Option<crate::browsers::Browser>,
     /// A job is running on a worker thread.
     pub busy: bool,
     pub inbox: Arc<Mutex<Vec<Done>>>,
@@ -282,6 +288,8 @@ impl State {
             keybag,
             signin_password: None,
             hello_ok,
+            ext_browser: None,
+            ext_probe: crate::browsers::offer_target,
             busy: false,
             inbox: Arc::new(Mutex::new(Vec::new())),
             waker: None,
@@ -396,6 +404,7 @@ impl State {
     }
 
     fn opened(&mut self, o: Opened) {
+        let first_open = o.keybag.is_some();
         if o.keybag.is_some() {
             self.keybag = o.keybag;
         }
@@ -411,6 +420,9 @@ impl State {
         self.pane = Pane::Detail;
         self.problem = None;
         self.screen = Screen::Vault;
+        if first_open {
+            self.offer_extension();
+        }
         self.touch();
         self.browsers_open();
         if std::mem::take(&mut self.quick_pending) {
@@ -948,6 +960,84 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn chrome() -> Option<crate::browsers::Browser> {
+        Some(crate::browsers::Browser::Chrome)
+    }
+
+    fn none() -> Option<crate::browsers::Browser> {
+        None
+    }
+
+    /// A first sign-in on a PC with `probe` deciding whether the extension offer applies.
+    fn first_open(server: &Server, dir: &std::path::Path, probe: fn() -> Option<crate::browsers::Browser>, phrase: &str) -> State {
+        let mut s = app(server, dir);
+        s.ext_probe = probe;
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.email.text = "guus@beebeeb.io".into();
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::Recovery;
+        s.phrase.text = phrase.into();
+        s.submit_recovery();
+        settle(&mut s);
+        s
+    }
+
+    #[test]
+    fn the_first_open_offers_the_extension_once_and_not_now_persists() {
+        let server = Server::default();
+        let dir = temp_dir();
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        let mut s = first_open(&server, &dir, chrome, &phrase);
+        assert_eq!(s.screen, Screen::ExtOffer, "{:?}", s.problem);
+        assert!(s.open.is_some());
+        s.ext_not_now();
+        assert_eq!(s.screen, Screen::Vault);
+        assert!(s.acct.prefs.ext_offer_done);
+        assert!(std::fs::read_to_string(dir.join("prefs.json")).unwrap().contains("\"ext_offer_done\":true"));
+        // A second first open on this PC (the keybag is gone, the prefs stay) does not ask again.
+        Keybag::erase(&dir);
+        let again = first_open(&server, &dir, chrome, &phrase);
+        assert_eq!(again.screen, Screen::Vault, "{:?}", again.problem);
+        assert!(settings::Prefs::load(&dir).ext_offer_done);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn install_also_finishes_the_offer() {
+        let dir = temp_dir();
+        let mut s = first_open(&Server::default(), &dir, chrome, &generate_recovery_phrase().unwrap().0);
+        assert_eq!(s.screen, Screen::ExtOffer);
+        s.ext_install();
+        assert_eq!(s.screen, Screen::Vault);
+        assert!(settings::Prefs::load(&dir).ext_offer_done);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_installed_extension_or_no_store_url_skips_the_offer() {
+        let dir = temp_dir();
+        let s = first_open(&Server::default(), &dir, none, &generate_recovery_phrase().unwrap().0);
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        assert!(!s.acct.prefs.ext_offer_done, "skipping is not answering");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn not_enabled_never_reaches_the_offer() {
+        let dir = temp_dir();
+        let (mut s, _gate) = gated(&dir, false);
+        s.ext_probe = chrome;
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.email.text = "anna@northwind.studio".into();
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::SignIn;
+        s.spawn(|| Done::Auth(Ok(SignInOutcome::SignedIn)));
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::NotEnabled);
+        assert!(s.ext_browser.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn every_screen_lays_out() {
         let (s, _server, dir, _) = signed_in();
@@ -958,6 +1048,7 @@ mod tests {
             (Screen::SecondFactor, Pane::Detail, false),
             (Screen::Recovery, Pane::Detail, false),
             (Screen::NotEnabled, Pane::Detail, false),
+            (Screen::ExtOffer, Pane::Detail, false),
             (Screen::Vault, Pane::Detail, false),
             (Screen::Vault, Pane::Edit, false),
             (Screen::Vault, Pane::Generator, false),
