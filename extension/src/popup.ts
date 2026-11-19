@@ -98,8 +98,28 @@ function authForm(kind: 'sign-in' | 'unlock', email: string) {
   return form
 }
 
+const betaPill = () => h('span', { class: 'beta-pill' }, 'Beta')
+/** The core's state() grows 'not-enabled' with ui 04; compare as a string so this file does not depend on the order of merges. */
+const isNotEnabled = async () => ((await pass.state().catch(() => '')) as string) === 'not-enabled'
+/** For catch sites: when the failure is Pass being off for this account, show that screen instead of the raw error. */
+async function notEnabledInstead(): Promise<boolean> {
+  if (!(await isNotEnabled())) return false
+  await render()
+  return true
+}
+
+async function notEnabledScreen() {
+  const email = await pass.email().catch(() => '')
+  show(lockup(), h('div', { class: 'not-enabled' },
+    h('div', { class: 'title-row' }, h('h1', {}, 'Pass isn\'t enabled for your account yet'), betaPill()),
+    h('p', { class: 'sub' }, 'Beebeeb Pass is in a closed beta. We turn it on for accounts one by one.'),
+    ...(email ? [h('p', { class: 'sub email' }, email)] : []),
+    h('button', { class: 'primary', type: 'button', onclick: () => void render() }, 'Check again'),
+    h('button', { class: 'link', type: 'button', onclick: async () => { await pass.signOut(); await render() } }, 'Sign out')))
+}
+
 async function signInScreen() {
-  show(lockup(), h('h1', {}, 'Sign in'), h('p', { class: 'sub' }, 'Use your Beebeeb account. Same password, same recovery phrase.'),
+  show(lockup(), h('div', { class: 'title-row' }, h('h1', {}, 'Sign in'), betaPill()), h('p', { class: 'sub' }, 'Use your Beebeeb account. Same password, same recovery phrase.'),
     authForm('sign-in', await pass.email()))
 }
 const openVaultTab = () => void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') })
@@ -188,6 +208,7 @@ function secondFactorScreen() {
 async function vaultScreen() {
   let vaults: Vault[]
   try { vaults = await pass.vaults() } catch (e) {
+    if (await notEnabledInstead()) return
     return show(lockup(), h('div', { class: 'error' }, (e as Error).message),
       h('button', { onclick: () => render() }, 'Try again'))
   }
@@ -200,6 +221,7 @@ async function vaultScreen() {
   let type: ItemType | 'all' | 'codes' = 'all'
   let q = ''
   try { rows = (await pass.items(vault.id)).filter((r) => viewOf(r.item) === 'active') } catch (e) {
+    if (await notEnabledInstead()) return
     return show(lockup(), h('div', { class: 'error' }, (e as Error).message), h('button', { onclick: () => render() }, 'Try again'))
   }
   const list = h('div', { class: 'list' })
@@ -417,6 +439,7 @@ function editScreen(vaultId: string, row: ItemRow | undefined, type: ItemType, b
         else await pass.createItem(vaultId, draft)
         await render()
       } catch (e) {
+        if (await notEnabledInstead()) return
         const m = (e as Error).message
         fail(m, m === CONFLICT_MSG)
         save.removeAttribute('disabled')
@@ -428,7 +451,7 @@ function editScreen(vaultId: string, row: ItemRow | undefined, type: ItemType, b
   }
   const del = async () => {
     try { await pass.deleteItem(vaultId, row!.id, row!.revision); await render() }
-    catch (e) { const m = (e as Error).message; confirmDelete = false; draw(); fail(m, m === CONFLICT_MSG) }
+    catch (e) { if (await notEnabledInstead()) return; const m = (e as Error).message; confirmDelete = false; draw(); fail(m, m === CONFLICT_MSG) }
   }
   draw()
 }
@@ -436,8 +459,9 @@ function editScreen(vaultId: string, row: ItemRow | undefined, type: ItemType, b
 async function render() {
   const s = await pass.state()
   if (s === 'signed-out') await signInScreen()
+  else if ((s as string) === 'not-enabled') await notEnabledScreen()
   else if (s === 'locked') await unlockScreen()
   else await vaultScreen()
 }
 
-render().catch((e) => show(lockup(), h('div', { class: 'error' }, String(e))))
+render().catch(async (e) => { if (await notEnabledInstead().catch(() => false)) return; show(lockup(), h('div', { class: 'error' }, String(e))) })

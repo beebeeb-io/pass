@@ -27,3 +27,9 @@ button.health .badge { position: absolute; top: -4px; right: -4px; min-width: 16
 .opts { display: flex; flex-wrap: wrap; gap: 10px; }
 .lockscreen input.pin { text-align: center; font-family: var(--mono); font-size: 22px; letter-spacing: 0.5em; width: 11ch; }
 .lockscreen .alt { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
+
+.title-row { display: flex; align-items: center; gap: 8px; }
+.title-row h1 { margin: 0; }
+.beta-pill { padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; background: rgba(245, 158, 11, 0.16); color: inherit; white-space: nowrap; }
+.not-enabled { display: flex; flex-direction: column; gap: 10px; }
+.not-enabled .email { font-weight: 600; word-break: break-all; }
