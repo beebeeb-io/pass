@@ -72,3 +72,26 @@ test('a host driver that bypasses core.driver (web) still flags it, via the sess
   await expect(w.listVaults()).rejects.toThrow()
   expect(await p.state()).toBe('not-enabled')
 })
+
+test('not-enabled leaves no unlocked session: sealed key not opened, a live key is locked', async () => {
+  const on = { v: false }
+  const p = setup(on)
+  let opened = 0, unlocked = false
+  const core = (p as any).core
+  const mk = core.env.makeSession
+  core.env.makeSession = async (d: any) => {
+    const s = await mk(d)
+    s.unlockSealed = () => { opened++; unlocked = true }
+    s.lock = () => { unlocked = false }
+    s.isUnlocked = () => unlocked
+    return s
+  }
+  await core.env.local.set({ sealed: { email: 'a@b.c', b64: 'AA==' } })
+  await p.signIn('a@b.c', 'pw')
+  expect(opened).toBe(0)
+  expect(unlocked).toBe(false)
+  expect(await p.state()).toBe('not-enabled')
+  unlocked = true // a mid-session 403 on an unlocked session
+  expect(await p.state()).toBe('not-enabled')
+  expect(unlocked).toBe(false)
+})

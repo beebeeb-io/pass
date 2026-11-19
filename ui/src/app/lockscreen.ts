@@ -5,7 +5,8 @@ import { errMessage } from '../pass.ts'
 import type { LockInfo } from '../pass.ts'
 import type { AppOptions } from './ctx.ts'
 import { authScreen } from './auth.ts'
-import { h, icon, lockup } from './dom.ts'
+import { h, icon } from './dom.ts'
+import { betaLockup } from './notenabled.ts'
 import { t } from '../i18n.ts'
 
 type Done = () => Promise<void>
@@ -101,7 +102,7 @@ const note = (kind: 'bad' | 'info', title: string, body: string, live = true) =>
     icon(kind === 'bad' ? 'lock' : 'clock', 16), h('div', {}, h('b', {}, title), body))
 
 function shell(root: HTMLElement, title: string, sub: string, ...body: Node[]) {
-  root.replaceChildren(h('div', { class: 'auth' }, lockup(), h('span', { class: 'locktile' }, icon('lock', 34)),
+  root.replaceChildren(h('div', { class: 'auth' }, betaLockup(), h('span', { class: 'locktile' }, icon('lock', 34)),
     h('h1', {}, title), h('p', { class: 'sub' }, sub), h('div', { class: 'lock-card' }, ...body)))
 }
 

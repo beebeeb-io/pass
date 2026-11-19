@@ -1,7 +1,7 @@
 // Pass entitlement (closed beta): the Beta mark and the not-enabled screen. The local API runs with BB_PASS_FOR_ALL=1,
 // so the real gate is open; the 403 is stubbed with the body the server really sends.
 import { expect, test, type Page } from '@playwright/test'
-import { signUp } from './lib/app.ts'
+import { lockScreen, signUp } from './lib/app.ts'
 import { t as base } from './lib/t.ts'
 import { en as ne } from '../../ui/src/i18n/notenabled.ts' // lib/t.ts is not ours to extend
 
@@ -41,7 +41,7 @@ test('a 403 on /pass/vaults shows the not-enabled screen, not an error; Sign out
 })
 
 test('Check again opens Pass once the account has it', async ({ page }) => {
-  await signUp(page)
+  const acct = await signUp(page)
   await page.route('**/api/v1/pass/**', refuse)
   await page.getByRole('button', { name: t('signup.done.open') }).click()
   await expect(notEnabled(page)).toBeVisible()
@@ -50,5 +50,9 @@ test('Check again opens Pass once the account has it', async ({ page }) => {
   await page.unroute('**/api/v1/pass/**')
   const check = page.getByRole('button', { name: t('notenabled.check') })
   if (await check.isVisible()) await check.click({ timeout: 2000 }).catch(() => {}) // the app may already have re-rendered into Pass
+  // Not-enabled dropped the key, so Pass comes back locked: the password opens it again.
+  await expect(lockScreen(page)).toBeVisible()
+  await page.getByLabel(base('lockscreen.password')).fill(acct.password)
+  await page.getByRole('button', { name: base('lockscreen.unlock') }).click()
   await expect(page.getByLabel(t('vaults.none.name'))).toBeVisible()
 })
