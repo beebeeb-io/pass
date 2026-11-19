@@ -45,11 +45,14 @@ test('Check again opens Pass once the account has it', async ({ page }) => {
   await page.route('**/api/v1/pass/**', refuse)
   await page.getByRole('button', { name: t('signup.done.open') }).click()
   await expect(notEnabled(page)).toBeVisible()
-  await page.getByRole('button', { name: t('notenabled.check') }).click() // /me still lists pass (BB_PASS_FOR_ALL): flag clears, routes refuse again
+  // Check again asks /v1/auth/me; the refused state must come from that answer, not from the screen that was already there.
+  const asked = page.waitForResponse((r) => r.url().endsWith('/v1/auth/me'))
+  await page.getByRole('button', { name: t('notenabled.check') }).click()
+  await asked
+  await expect(page.getByText(t('notenabled.still'))).toBeVisible()
   await expect(notEnabled(page)).toBeVisible()
   await page.unroute('**/api/v1/pass/**')
-  const check = page.getByRole('button', { name: t('notenabled.check') })
-  if (await check.isVisible()) await check.click({ timeout: 2000 }).catch(() => {}) // the app may already have re-rendered into Pass
+  await page.getByRole('button', { name: t('notenabled.check') }).click()
   // Not-enabled dropped the key, so Pass comes back locked: the password opens it again.
   await expect(lockScreen(page)).toBeVisible()
   await page.getByLabel(base('lockscreen.password')).fill(acct.password)

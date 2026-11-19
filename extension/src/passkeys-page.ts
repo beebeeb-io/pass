@@ -45,7 +45,8 @@ export function installPasskeyHook(nav: { credentials: CredentialsContainer }, a
     return c ? (toCredential(c) as unknown as T) : fallback()
   }
   cc.create = (o?: CredentialCreationOptions) => {
-    if (!o?.publicKey || o.signal?.aborted) return create(o)
+    const med = (o as { mediation?: string } | undefined)?.mediation // not in lib.dom's create() options yet
+    if (!o?.publicKey || med === 'silent' || med === 'conditional' || o.signal?.aborted) return create(o)
     return run('create', toCreate(o.publicKey), () => create(o)) as Promise<Credential | null>
   }
   cc.get = (o?: CredentialRequestOptions) => {
