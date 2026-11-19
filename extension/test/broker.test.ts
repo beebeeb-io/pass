@@ -122,3 +122,17 @@ test('login saved for the target site needs no confirmation', () => {
   expect(savedFor({ urls: ['https://shop.example'] }, 'https://shop.example/login')).toBe(true)
   expect(savedFor({ urls: ['https://bank.example'] }, 'https://shop.example/login')).toBe(false)
 })
+
+test('popup passkey finish ops decode the base64 PRF bytes before they reach Pass', async () => {
+  const { host } = setup()
+  const seen: any[] = []
+  const fake = { passkeyEnrollFinish: async (...a: any[]) => void seen.push(['enroll', ...a]), passkeyUnlockFinish: async (...a: any[]) => void seen.push(['unlock', ...a]) } as unknown as Pass
+  const b = createBroker(fake, host)
+  const prf = new Uint8Array(32).map((_, i) => i + 1)
+  const b64 = btoa(String.fromCharCode(...prf))
+  expect((await call(b, { t: 'popup', op: 'passkeyEnrollFinish', args: ['cred', b64] }, popup)).ok).toBe(true)
+  expect((await call(b, { t: 'popup', op: 'passkeyUnlockFinish', args: [b64] }, popup)).ok).toBe(true)
+  expect(seen[0][1]).toBe('cred'); expect(Array.from(seen[0][2])).toEqual(Array.from(prf))
+  expect(Array.from(seen[1][1])).toEqual(Array.from(prf))
+  expect(await call(b, { t: 'popup', op: 'passkeyUnlockFinish', args: [] }, popup)).toEqual({ ok: false, error: 'expected base64 bytes' })
+})

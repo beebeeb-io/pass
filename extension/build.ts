@@ -4,7 +4,7 @@ const pkg = '../crates/beebeeb-pass-wasm/pkg'
 await rm('dist', { recursive: true, force: true })
 await mkdir('dist', { recursive: true })
 const res = await Bun.build({
-  entrypoints: ['src/popup.ts', 'src/vault.ts', 'src/background.ts', 'src/content.ts', 'src/passkeys-main.ts'],
+  entrypoints: ['src/popup.ts', 'src/vault.ts', 'src/background.ts', 'src/content.ts'],
   outdir: 'dist',
   target: 'browser',
   format: 'esm',
@@ -13,8 +13,13 @@ const res = await Bun.build({
   // BB_E2E=1 (Playwright only): the prompt shadow root is open so a test can click it. Production builds leave it closed.
   define: { BB_API_URL: JSON.stringify(process.env.BB_API_URL ?? ''), BB_E2E: JSON.stringify(process.env.BB_E2E ? '1' : '') },
 })
-if (!res.success) {
-  for (const l of res.logs) console.error(l)
+// The MAIN-world hook runs in the page: an IIFE, so none of its top-level names become page globals.
+const main = await Bun.build({
+  entrypoints: ['src/passkeys-main.ts'], outdir: 'dist', target: 'browser', format: 'iife', minify: false,
+  define: { BB_API_URL: JSON.stringify(process.env.BB_API_URL ?? ''), BB_E2E: JSON.stringify(process.env.BB_E2E ? '1' : '') },
+})
+if (!res.success || !main.success) {
+  for (const l of [...res.logs, ...main.logs]) console.error(l)
   process.exit(1)
 }
 // A dev API origin gets its host permission in the built manifest only; the committed manifest stays production-only.
