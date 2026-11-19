@@ -184,12 +184,14 @@ struct ItemEditor: View {
     @State private var addingField = false
     @State private var submitted = false
     @State private var saving = false
+    @State private var original: Draft?
 
     private var titleError: String? { submitted && draft.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Give this item a name." : nil }
     private var totpError: String? {
         let s = draft.totp.trimmingCharacters(in: .whitespaces)
         return submitted && !s.isEmpty && app.totp(s) == nil ? "That isn't a valid authenticator secret." : nil
     }
+    private var titleBlank: Bool { draft.title.trimmingCharacters(in: .whitespaces).isEmpty }
     private var isLogin: Bool { draft.type == "login" }
     private var isNote: Bool { draft.type == "note" }
 
@@ -201,12 +203,12 @@ struct ItemEditor: View {
                 }
                 ForEach($draft.fields) { $f in fieldEditor($f) }
                 if isLogin {
-                    labelled("Website") {
+                    labelled("Website", hint: "Pass offers this login only on this site.", icon: "globe") {
                         TextField("example.com", text: $draft.url).textInputAutocapitalization(.never).autocorrectionDisabled()
                             .keyboardType(.URL).accessibilityIdentifier("edit-url")
                     }
-                    labelled("One-time code secret", error: totpError) {
-                        TextField("Base32 secret or otpauth:// link", text: $draft.totp)
+                    labelled("One-time code", error: totpError, icon: "qrcode.viewfinder") {
+                        TextField("Paste a setup key or otpauth:// link", text: $draft.totp)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().font(.bbMono)
                             .accessibilityIdentifier("edit-totp")
                     }
@@ -230,8 +232,11 @@ struct ItemEditor: View {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("cancel") }
             ToolbarItem(placement: .confirmationAction) {
                 Button { Task { await save() } } label: {
-                    if saving { ProgressView() } else { Text("Save").fontWeight(.semibold) }
-                }.disabled(saving).accessibilityIdentifier("save")
+                    if saving { ProgressView().tint(t.accentTextOn) } else { Text("Save").font(.system(size: 15, weight: .semibold)) }
+                }
+                .foregroundStyle(t.accentTextOn).padding(.horizontal, 14).padding(.vertical, 6)
+                .background(t.accent.opacity(titleBlank ? 0.5 : 1), in: Capsule())
+                .disabled(saving).accessibilityIdentifier("save")
             }
         }
         .sheet(isPresented: $showGenerator) {
@@ -241,11 +246,15 @@ struct ItemEditor: View {
                 }
             }.presentationDetents([.medium, .large])
         }
-        .onAppear { app.error = nil }
+        .onAppear { app.error = nil; if original == nil { original = draft } }
+        .presentationBackground(t.surface)
+        .toolbarBackground(t.surface, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
     }
 
     private func save() async {
         submitted = true
+        if let o = original, !o.isNew, unchanged(o) { dismiss(); return }
         guard titleError == nil, totpError == nil else { return }
         saving = true
         let ok = await app.save(draft)
@@ -253,12 +262,21 @@ struct ItemEditor: View {
         if ok { dismiss() }
     }
 
-    private func labelled<C: View>(_ label: String, error: String? = nil, @ViewBuilder _ content: () -> C) -> some View {
+    /// A save with no edit must not bump 'Changed'.
+    private func unchanged(_ o: Draft) -> Bool {
+        o.title == draft.title && o.url == draft.url && o.totp == draft.totp && o.notes == draft.notes && o.fields == draft.fields
+    }
+
+    private func labelled<C: View>(_ label: String, error: String? = nil, hint: String? = nil, icon: String? = nil, @ViewBuilder _ content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
-            content().font(.system(size: 17)).padding(.horizontal, 14).padding(.vertical, 12)
+            HStack(spacing: 10) {
+                if let icon { Image(systemName: icon).font(.system(size: 15)).foregroundStyle(t.textTertiary) }
+                content()
+            }.font(.system(size: 17)).padding(.horizontal, 14).padding(.vertical, 12)
                 .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
                 .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(error == nil ? t.cardBorder : t.red, lineWidth: error == nil ? 0.5 : 1))
+            if error == nil, let hint { Text(hint).font(.system(size: 13)).foregroundStyle(t.textSecondary).padding(.leading, 4) }
             if let error { Text(error).font(.system(size: 13)).foregroundStyle(t.redText).padding(.leading, 4).accessibilityIdentifier("validation") }
         }
     }
@@ -280,6 +298,7 @@ struct ItemEditor: View {
                 }
             }
             HStack(spacing: 10) {
+                if let ic = Self.icon(key) { Image(systemName: ic).font(.system(size: 15)).foregroundStyle(t.textTertiary) }
                 Group {
                     if field.hidden && !reveal.contains(field.id) { SecureField(field.name, text: f.value) }
                     else if field.kind == "multiline" { TextField(field.name, text: f.value, axis: .vertical).lineLimit(2...6) }
@@ -291,16 +310,29 @@ struct ItemEditor: View {
                 .accessibilityIdentifier(field.standard ? "edit-\(key)" : "edit-custom-\(field.name)")
                 if field.hidden {
                     Button { if reveal.contains(field.id) { reveal.remove(field.id) } else { reveal.insert(field.id) } }
-                    label: { Image(systemName: reveal.contains(field.id) ? "eye.slash" : "eye") }.accessibilityIdentifier("edit-reveal-\(key)")
+                    label: { Image(systemName: reveal.contains(field.id) ? "eye.slash" : "eye").foregroundStyle(t.textSecondary) }.accessibilityIdentifier("edit-reveal-\(key)")
                 }
                 if isLogin && key == "password" {
-                    Button { showGenerator = true } label: { Image(systemName: "wand.and.stars") }.accessibilityIdentifier("generate")
+                    Button { showGenerator = true } label: {
+                        Label("Generate", systemImage: "arrow.clockwise").font(.system(size: 13, weight: .medium)).foregroundStyle(t.text)
+                            .padding(.horizontal, 10).padding(.vertical, 6).background(t.tile, in: Capsule())
+                    }.accessibilityIdentifier("generate")
                 }
             }
             .foregroundStyle(t.text)
             .padding(.horizontal, 14).padding(.vertical, 12)
             .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+        }
+    }
+
+    private static func icon(_ key: String) -> String? {
+        switch key {
+        case "username": return "person"
+        case "password": return "lock"
+        case "email": return "envelope"
+        case "phone": return "phone"
+        default: return nil
         }
     }
 
