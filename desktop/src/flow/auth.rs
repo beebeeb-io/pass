@@ -71,6 +71,53 @@ fn recover_finish(
     Ok(Opened { vault, keybag: Some(bag), note: None })
 }
 
+/// The recovery-phrase step's state. After a failed attempt (bad phrase, disk, network) the entered words stay
+/// here, in memory only, so the screen can show the error and the person can retry without retyping. The words
+/// are zeroised when the step succeeds, is left (`leave`) or is dropped.
+#[derive(Default)]
+pub struct PhraseStep {
+    words: zeroize::Zeroizing<String>,
+    error: Option<Fail>,
+}
+
+impl PhraseStep {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The words to show again in the field.
+    pub fn words(&self) -> &str {
+        &self.words
+    }
+
+    /// The error from the last attempt, to show next to the field.
+    pub fn error(&self) -> Option<&Fail> {
+        self.error.as_ref()
+    }
+
+    /// Run one attempt with the retained words. On failure the words and the error are kept; on success
+    /// the words are wiped.
+    pub fn submit<T>(&mut self, words: &str, attempt: impl FnOnce(&str) -> Result<T, Fail>) -> Result<T, &Fail> {
+        self.words = zeroize::Zeroizing::new(words.to_owned());
+        match attempt(&self.words) {
+            Ok(v) => {
+                self.leave();
+                Ok(v)
+            }
+            Err(e) => {
+                Err(&*self.error.insert(e))
+            }
+        }
+    }
+
+    /// Leaving the step (back, cancel, sign-out): wipe the words and clear the error.
+    pub fn leave(&mut self) {
+        zeroize::Zeroize::zeroize(&mut *self.words);
+        self.words = zeroize::Zeroizing::new(String::new());
+        self.error = None;
+    }
+}
+
 pub fn sign_out_session(s: &Shared) {
     lock(s).sign_out();
 }
@@ -78,6 +125,27 @@ pub fn sign_out_session(s: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phrase_step_keeps_words_on_failure_and_wipes_on_leave() {
+        let mut st = PhraseStep::new();
+        let r = st.submit("one two three", |_| Err::<(), _>(Fail::Disk));
+        assert_eq!(r, Err(&Fail::Disk));
+        assert_eq!(st.words(), "one two three");
+        assert_eq!(st.error(), Some(&Fail::Disk));
+        // Retry sees the retained words.
+        let kept = st.words().to_owned();
+        let r = st.submit(&kept, |w| if w == "one two three" { Ok(()) } else { Err(Fail::BadPhrase) });
+        assert!(r.is_ok());
+        assert_eq!(st.words(), "");
+        assert!(st.error().is_none());
+        // Leave after a failure wipes too.
+        let _ = st.submit("four five", |_| Err::<(), _>(Fail::BadPhrase));
+        assert_eq!(st.words(), "four five");
+        st.leave();
+        assert_eq!(st.words(), "");
+        assert!(st.error().is_none());
+    }
 
     #[test]
     fn sign_in_codes_map_to_states() {
