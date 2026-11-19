@@ -142,6 +142,12 @@ export function remotePass(wa: Webauthn = browserWebauthn): PassApi {
     importFormats: () => call('importFormats'),
     guessImportFormat: (fileName, firstBytes) => call('guessImportFormat', fileName, toB64(firstBytes)),
     pinValid: (pin) => call('pinValid', pin),
+    desktopStatus: () => call('desktopStatus'),
+    desktopPairStart: () => call('desktopPairStart'),
+    desktopPairConfirm: () => call('desktopPairConfirm'),
+    desktopPairCancel: () => call('desktopPairCancel'),
+    desktopUnpair: () => call('desktopUnpair'),
+    unlockWithDesktop: () => call('unlockWithDesktop'),
   }
   return api
 }
