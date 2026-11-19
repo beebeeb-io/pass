@@ -53,6 +53,10 @@ pub fn apply(s: &mut State, name: &str) {
         }
         "2fa" => s.screen = Screen::SecondFactor,
         "recovery" => s.screen = Screen::Recovery,
+        "not-enabled" => {
+            s.email.text = "anna@northwind.studio".into();
+            s.screen = Screen::NotEnabled;
+        }
         "locked" => s.screen = Screen::Locked,
         // Windows Hello without a server: enrolling asks Hello for a credential and seals a throwaway key under
         // it; the vault opens on a sample. "Lock now", then "Unlock with Windows Hello" asks Hello again.

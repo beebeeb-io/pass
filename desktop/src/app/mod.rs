@@ -82,6 +82,8 @@ pub enum Screen {
     SecondFactor,
     /// The recovery phrase, once per PC.
     Recovery,
+    /// Pass is off for this account (closed beta): "Check again" or "Sign out".
+    NotEnabled,
     Locked,
     Vault,
     /// Export area (wave 2 fills it in).
@@ -121,6 +123,8 @@ pub enum Pane {
 pub enum Done {
     Auth(Result<SignInOutcome, Fail>),
     Code(Result<(), Fail>),
+    /// "Does this account have Pass?" came back.
+    Pass(Result<bool, Fail>),
     /// A sign-in or unlock finished: the vault opens.
     Opened(Result<Opened, Fail>),
     /// A save, delete, import or sync finished: the open vault is replaced.
@@ -340,8 +344,11 @@ impl State {
             match d {
                 Done::Auth(Ok(SignInOutcome::SignedIn)) | Done::Code(Ok(())) => {
                     self.problem = None;
-                    self.screen = Screen::Recovery;
+                    self.check_pass();
                 }
+                Done::Pass(Ok(true)) => self.pass_on(),
+                Done::Pass(Ok(false)) => self.not_enabled(),
+                Done::Pass(Err(f)) => self.problem = Some(f.words()),
                 Done::Auth(Ok(SignInOutcome::SecondFactor)) => {
                     self.problem = None;
                     self.screen = Screen::SecondFactor;
@@ -407,6 +414,7 @@ impl State {
                     }
                 }
             }
+            Err(Fail::NotEnabled) => self.not_enabled(),
             Err(f) => {
                 // An edit stays open with the reason; anything else is a line in the sidebar.
                 if self.pane == Pane::Edit {
@@ -562,6 +570,79 @@ mod tests {
         s.submit_unlock();
         assert!(s.password.text.is_empty());
         settle(s);
+    }
+
+    /// The fake server behind a Pass switch: `/v1/auth/me` lists `pass` or not, and `/v1/pass/**` answers 403
+    /// `pass_not_enabled` while it is off.
+    #[derive(Clone)]
+    struct Gate(Server, Arc<std::sync::atomic::AtomicBool>);
+
+    impl crate::net::Backend for Gate {
+        fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), beebeeb_pass::error::TransportError> {
+            let on = self.1.load(Ordering::SeqCst);
+            if path.starts_with("/v1/auth/me") {
+                let products = if on { r#"["drive","pass"]"# } else { r#"["drive"]"# };
+                return Ok((200, format!(r#"{{"products":{products}}}"#)));
+            }
+            if !on && path.starts_with("/v1/pass") {
+                return Ok((403, r#"{"error":"pass_not_enabled","message":"Pass isn't enabled for your account yet."}"#.into()));
+            }
+            self.0.call(method, path, body)
+        }
+        fn set_token(&self, t: Option<&str>) {
+            self.0.set_token(t)
+        }
+    }
+
+    fn gated(dir: &std::path::Path, on: bool) -> (State, Gate) {
+        let gate = Gate(Server::default(), Arc::new(std::sync::atomic::AtomicBool::new(on)));
+        let s = State::with(dir.to_path_buf(), Net::new(gate.clone()), "http://test/api".into(), false);
+        (s, gate)
+    }
+
+    #[test]
+    fn sign_in_without_pass_shows_not_enabled_and_check_again_continues_to_recovery() {
+        let dir = temp_dir();
+        let (mut s, gate) = gated(&dir, false);
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.email.text = "anna@northwind.studio".into();
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::SignIn;
+        s.spawn(|| Done::Auth(Ok(SignInOutcome::SignedIn)));
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::NotEnabled, "{:?}", s.problem);
+        assert_eq!(s.account_email(), "anna@northwind.studio");
+        gate.1.store(true, Ordering::SeqCst);
+        s.check_pass();
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::Recovery, "{:?}", s.problem);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_403_pass_not_enabled_on_a_write_shows_not_enabled_and_keeps_the_keybag() {
+        let dir = temp_dir();
+        let (mut s, gate) = gated(&dir, true);
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.email.text = "guus@beebeeb.io".into();
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::Recovery;
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        s.phrase.text = phrase;
+        s.submit_recovery();
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        assert!(s.keybag.is_some());
+        gate.1.store(false, Ordering::SeqCst);
+        let vault = s.open.as_ref().unwrap().vault_id;
+        let r = flow::save(&s.session, &s.dir, vault, Uuid::new_v4(), Item::new(ItemType::Note, "n", 1));
+        assert_eq!(r.err(), Some(Fail::NotEnabled));
+        s.spawn(move || Done::Changed { result: Err(Fail::NotEnabled), note: None, select: None, saved: false });
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::NotEnabled);
+        assert!(s.open.is_none());
+        assert!(s.keybag.is_some() && Keybag::load(&dir).is_some() && Snapshot::load(&dir).is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -829,6 +910,7 @@ mod tests {
             (Screen::SignIn, Pane::Detail, false),
             (Screen::SecondFactor, Pane::Detail, false),
             (Screen::Recovery, Pane::Detail, false),
+            (Screen::NotEnabled, Pane::Detail, false),
             (Screen::Vault, Pane::Detail, false),
             (Screen::Vault, Pane::Edit, false),
             (Screen::Vault, Pane::Generator, false),
