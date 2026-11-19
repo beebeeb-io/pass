@@ -633,6 +633,7 @@ dependencies = [
  "beebeeb-core",
  "beebeeb-pass",
  "beebeeb-pass-import",
+ "beebeeb-pass-nm",
  "rune",
  "serde",
  "serde_json",
