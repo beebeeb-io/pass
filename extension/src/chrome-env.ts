@@ -6,7 +6,8 @@ export const LOCK_ALARM = 'bb-pass-autolock'
 export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
 
 /** Same keys as web/src/store.ts: only these (plus `recent:*`) may reach chrome.storage.local, so a bare token or key
- *  cannot be stored by mistake. `pin`, `passkey`, `sealed` and `snapshot` hold sealed records only. */
+ *  cannot be stored by mistake. `pin`, `passkey`, `sealed` and `snapshot` hold sealed records; `desktop_pair` holds the raw
+ *  pairing key (see security-model). */
 export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'autofill'] as const
 const KEYS = new Set<string>(['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'desktop_pair', ...SETTINGS])
 export function allowed(k: string): boolean {
