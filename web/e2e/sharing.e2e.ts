@@ -77,7 +77,7 @@ test('owner edits a shared item, B sees the edit after reload (pass-review-bugs 
   await openTool(b.page, 'shell.shared')
   await expect(b.page.getByText(title).first()).toBeVisible({ timeout: 60_000 })
   // the owner edits the title; the refreshed copy is pushed
-  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: t('share.close'), exact: true }).click() // focus is gone after Send, so Escape would not reach the dialog
   await openItem(page, title)
   await page.getByRole('button', { name: t('item.edit'), exact: true }).click()
   await page.getByLabel(t('editor.title')).fill(title + '-edited')
