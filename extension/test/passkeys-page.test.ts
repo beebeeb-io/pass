@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { b64u } from '../src/passkeys.ts'
 import type { CredentialJSON } from '../src/passkeys.ts'
 import { installPasskeyHook, toCredential } from '../src/passkeys-page.ts'
-import { showChoose, showSave } from '../src/passkeys-content.ts'
+import { showChoose, showSave, showVerify } from '../src/passkeys-content.ts'
 import type { Kit } from '../src/passkeys-content.ts'
 
 const bytes = (...n: number[]) => b64u(Uint8Array.from(n))
@@ -69,7 +69,7 @@ function node(tag: string, cls = '', text = '', on?: () => void): N {
 const all = (n: N): N[] => [n, ...n.kids.flatMap(all)]
 function kit() {
   const root = node('root')
-  const k: Kit = { ui: () => root as any, el: ((tag: string, cls?: string, text?: string, on?: () => void) => node(tag, cls, text, on)) as any, header: () => node('div', 'hd') as any }
+  const k: Kit = { ui: () => root as any, el: ((tag: string, cls?: string, text?: string, on?: () => void) => node(tag, cls, text, on)) as any, header: () => node("div", "hd") as any, secret: () => Object.assign(node('input'), { value: 'pw', focus() {} }) as any }
   const said: unknown[] = []
   return { k, root, said, say: (a: unknown) => said.push(a), find: (cls: string) => all(root).filter((n) => n.cls.split(' ').includes(cls)), text: () => all(root).map((n) => n.text).filter(Boolean) }
 }
@@ -102,4 +102,13 @@ test('Cancel ("Use another way") posts {t:cancel} on both prompts', async () => 
 test('Save passkey posts ok', async () => {
   const t = kit(); const s = showSave(t.k, { rp: 'a.test', user: '', vault: 'Mine' }, t.say)
   t.find('primary')[0].on!(); expect(t.said).toEqual([{ t: 'ok' }]); expect(await s.result).toBe(true)
+})
+
+test('verify card posts the typed password; cancel posts cancel', async () => {
+  const t = kit(); const v = showVerify(t.k, { rp: 'a.test' }, t.say)
+  expect(t.text()).toEqual(expect.arrayContaining(['Enter your master password', 'Continue']))
+  t.find('primary')[0].on!(); expect(t.said).toEqual([{ t: 'secret', password: 'pw' }]); expect(await v.result).toBe(true)
+  const u = kit(); const w = showVerify(u.k, { rp: 'a.test', wrong: true }, u.say)
+  expect(u.text().some((x) => x.includes('wrong'))).toBe(true)
+  u.find('row')[0].kids.find((n) => n.text === 'Use another way')!.on!(); expect(u.said).toEqual([{ t: 'cancel' }]); expect(await w.result).toBe(false)
 })

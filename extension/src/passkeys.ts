@@ -7,8 +7,8 @@ import type { PasskeyRecord } from '../../ui/src/pass/types.ts'
 export interface PasskeyProvider {
   /** False while the wasm lacks the three exports; the provider then declines before any prompt. */
   ready(): Promise<boolean>
-  create(requestJson: string, origin: string, nowMs: number): Promise<{ record: PasskeyRecord; credential: CredentialJSON }>
-  get(record: PasskeyRecord, requestJson: string, origin: string): Promise<CredentialJSON>
+  create(requestJson: string, origin: string, nowMs: number, userVerified: boolean): Promise<{ record: PasskeyRecord; credential: CredentialJSON }>
+  get(record: PasskeyRecord, requestJson: string, origin: string, userVerified: boolean): Promise<CredentialJSON>
   rpIdAllowed(rpId: string, origin: string): Promise<boolean>
 }
 /** A passkey of the unlocked vault with the title of the item that holds it. */
@@ -24,12 +24,23 @@ export interface PasskeyStore {
 export interface CreateRequest {
   challenge: string; rp: { id?: string; name?: string }; user: { id: string; name: string; displayName?: string }
   pubKeyCredParams: { type: string; alg: number }[]; excludeCredentials?: { id: string }[]
+  /** The RP's `authenticatorSelection.userVerification`. */
+  userVerification?: string
 }
-export interface GetRequest { challenge: string; rpId?: string; allowCredentials?: { id: string }[] }
+export interface GetRequest { challenge: string; rpId?: string; allowCredentials?: { id: string }[]; userVerification?: string }
 /** Sent back to the page hook; the hook builds the PublicKeyCredential. */
 export interface CredentialJSON {
   id: string; rawId: string; type: 'public-key'; authenticatorAttachment: 'platform'
   response: { clientDataJSON: string; attestationObject?: string; authenticatorData?: string; signature?: string; userHandle?: string; publicKey?: string; publicKeyAlgorithm?: number }
+}
+
+/** The vault counts as user-verified (password, PIN or passkey unlock) for this long. */
+export const UV_FRESH_MS = 5 * 60_000
+/** 'verified': unlocked recently, the UV flag is honest. 'ask': the RP requires UV and the unlock is stale, so ask for the
+ *  password first. 'unverified': the RP does not require it, proceed with the flag off. */
+export function uvPlan(userVerification: string | undefined, verifiedAt: number | undefined, now: number): 'verified' | 'ask' | 'unverified' {
+  if (verifiedAt !== undefined && now - verifiedAt >= 0 && now - verifiedAt <= UV_FRESH_MS) return 'verified'
+  return userVerification === 'required' ? 'ask' : 'unverified'
 }
 
 export class PasskeyDecline extends Error { constructor(why: string) { super(why) } }
@@ -63,16 +74,17 @@ export async function precheckCreate(req: CreateRequest, origin: string, p: Pass
 }
 
 /** Register: the crate makes the key and the "none" attestation; the record goes to the vault. Declines what we cannot do. */
-export async function createPasskey(req: CreateRequest, origin: string, p: PasskeyProvider, store: PasskeyStore, now = Date.now()): Promise<CredentialJSON> {
+export async function createPasskey(req: CreateRequest, origin: string, p: PasskeyProvider, store: PasskeyStore, now = Date.now(), userVerified = false): Promise<CredentialJSON> {
   const { rpId, vault } = await precheckCreate(req, origin, p, store)
-  const { record, credential } = await p.create(JSON.stringify(req), origin, now)
+  const { record, credential } = await p.create(JSON.stringify(req), origin, now, userVerified)
   await store.save(vault.id, record, req.rp.name || rpId)
   return credential
 }
 
 /** Sign in with the passkey the user picked (`pick` chooses when several match; declining throws). */
 export async function getPasskey(req: GetRequest, origin: string, p: PasskeyProvider, store: PasskeyStore,
-  pick: (matches: PasskeyMatch[]) => Promise<PasskeyRecord | undefined> = async (m) => m[0]?.rec): Promise<CredentialJSON> {
+  pick: (matches: PasskeyMatch[]) => Promise<PasskeyRecord | undefined> = async (m) => m[0]?.rec,
+  /** Asked after the user picked; may prompt for the password. */ userVerified: () => boolean | Promise<boolean> = () => false): Promise<CredentialJSON> {
   const rpId = req.rpId ?? hostOf(origin)
   if (!(await rpIdAllowed(p, rpId, origin))) throw new PasskeyDecline('rp id does not match this site')
   const allow = req.allowCredentials
@@ -80,5 +92,5 @@ export async function getPasskey(req: GetRequest, origin: string, p: PasskeyProv
   if (!matches.length) throw new PasskeyDecline('no passkey for this site')
   const rec = await pick(matches)
   if (!rec) throw new PasskeyDecline('declined')
-  return p.get(rec, JSON.stringify(req), origin)
+  return p.get(rec, JSON.stringify(req), origin, await userVerified())
 }
