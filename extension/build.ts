@@ -19,11 +19,16 @@ if (!res.success) {
 }
 // A dev API origin gets its host permission in the built manifest only; the committed manifest stays production-only.
 const manifest = JSON.parse(await Bun.file('manifest.json').text())
-if (process.env.BB_API_URL) manifest.host_permissions.push(`${new URL(process.env.BB_API_URL).origin}/*`)
+if (process.env.BB_API_URL) {
+  manifest.host_permissions.push(`${new URL(process.env.BB_API_URL).origin}/*`)
+  // Dev only: the local web app may say hello too.
+  manifest.externally_connectable.matches.push('http://localhost/*', 'http://127.0.0.1/*')
+}
 await Bun.write('dist/manifest.json', JSON.stringify(manifest, null, 2))
 for (const f of ['popup.html', 'popup.css', 'vault.html']) await cp(f, `dist/${f}`)
 // Shared styles and fonts come from ui/ (flat, so base.css finds fonts/).
 for (const f of new Bun.Glob('*.css').scanSync('../ui/styles')) await cp(`../ui/styles/${f}`, `dist/${f}`)
+await cp('icons', 'dist/icons', { recursive: true })
 await cp('../ui/fonts', 'dist/fonts', { recursive: true })
 await cp(`${pkg}/beebeeb_pass_wasm_bg.wasm`, 'dist/beebeeb_pass_wasm_bg.wasm')
 console.log('built dist/')
