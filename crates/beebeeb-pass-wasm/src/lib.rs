@@ -22,6 +22,7 @@ pub mod items;
 pub mod link;
 pub mod lock;
 pub mod passkey;
+pub mod passkey_provider;
 pub mod pin;
 pub mod products;
 pub mod send;

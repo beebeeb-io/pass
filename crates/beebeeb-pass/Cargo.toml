@@ -31,3 +31,4 @@ qrcode = { version = "0.14", default-features = false }
 csv = "1"
 quick-xml = "0.38"
 keepass = { version = "0.8", default-features = false }
+psl = "2.1.257"
