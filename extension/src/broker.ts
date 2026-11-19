@@ -4,9 +4,10 @@ import { DEFAULT_GEN, Locked, decideSave, loginCreds } from '../../ui/src/pass.t
 import type { Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
 import { normAutofill as normSettingsAutofill } from '../../ui/src/pass/settings.ts'
 import { fillableUrl, hostOf, isNeverOffer, urlMatches } from '../../ui/src/detect.ts'
-import { PICK_OPS, POPUP_OPS } from './messages.ts'
+import { DESKTOP_OPS, PICK_OPS, POPUP_OPS } from './messages.ts'
 import { KIND_MSGS, cardValues, digitsOf, hasTotp, identityValues, live, luhn } from './detect.ts'
 import type { Autofill, CardOffer, FillKind, KindItem, KindMsg, KindReply } from './detect.ts'
+import type { DesktopOps } from './desktop-pair.ts'
 import type { Msg, Offer, PickTarget, PopupMsg, PopupReply, Reply } from './messages.ts'
 
 /** The parts of chrome.runtime.MessageSender the rules look at. */
@@ -244,7 +245,12 @@ async function handlePick(pass: Pass, host: Host, m: PopupMsg): Promise<PopupRep
   return { ok: true, value: null }
 }
 
-async function handlePopup(pass: Pass, host: Host, m: PopupMsg): Promise<PopupReply> {
+async function handlePopup(pass: Pass, host: Host, m: PopupMsg, desktop?: DesktopOps): Promise<PopupReply> {
+  if ((DESKTOP_OPS as readonly string[]).includes(m.op)) {
+    if (!desktop) return { ok: false, error: 'unknown message' }
+    const args = Array.isArray(m.args) ? m.args : []
+    return { ok: true, value: await (desktop as any)[m.op](...args) }
+  }
   if ((PICK_OPS as readonly string[]).includes(m.op)) return handlePick(pass, host, m)
   if (!(POPUP_OPS as readonly string[]).includes(m.op)) return { ok: false, error: 'unknown message' }
   const args = Array.isArray(m.args) ? m.args : []
@@ -252,12 +258,12 @@ async function handlePopup(pass: Pass, host: Host, m: PopupMsg): Promise<PopupRe
 }
 
 /** The one onMessage handler. Returns true when it will answer asynchronously (chrome's contract). */
-export function createBroker(pass: Pass, host: Host) {
+export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
   return {
     onMessage(m: Msg | PopupMsg, sender: Sender, send: (r: unknown) => void): boolean {
       if (m && (m as PopupMsg).t === 'popup') {
         if (!isPopup(host, sender)) return false
-        handlePopup(pass, host, m as PopupMsg).then(send, (e) => send({ ok: false, error: (e as Error).message } satisfies PopupReply))
+        handlePopup(pass, host, m as PopupMsg, desktop).then(send, (e) => send({ ok: false, error: (e as Error).message } satisfies PopupReply))
         return true
       }
       const url = senderUrl(host, sender)

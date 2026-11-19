@@ -1,6 +1,6 @@
 // The extension's host adapter: chrome.storage KV, alarms and the wasm loader. The only file besides web/src/wasm.ts that
 // imports the wasm pkg. ui/ never sees chrome.* or the pkg.
-import type { Env, FetchDriver, ImportPreview, KV, SessionLike, TotpState } from '../../ui/src/pass.ts'
+import type { DesktopPairLike, Env, FetchDriver, ImportPreview, KV, SessionLike, TotpState } from '../../ui/src/pass.ts'
 
 export const LOCK_ALARM = 'bb-pass-autolock'
 export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
@@ -8,7 +8,7 @@ export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
 /** Same keys as web/src/store.ts: only these (plus `recent:*`) may reach chrome.storage.local, so a bare token or key
  *  cannot be stored by mistake. `pin`, `passkey`, `sealed` and `snapshot` hold sealed records only. */
 export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'autofill'] as const
-const KEYS = new Set<string>(['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', ...SETTINGS])
+const KEYS = new Set<string>(['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'desktop_pair', ...SETTINGS])
 export function allowed(k: string): boolean {
   return KEYS.has(k) || (k.startsWith('recent:') && k.length > 7)
 }
@@ -81,6 +81,10 @@ export function chromeEnv(): Env {
     totpState: async (s, t) => (await wasmTools()).totpState(s, t) as TotpState,
     importPreview: async (f, d) => (await wasmTools()).importPreview(f, d) as ImportPreview,
     entropy: async (o) => (await wasmTools()).passwordEntropy(o.length, o.lower, o.upper, o.digits, o.symbols),
+    desktopPair: {
+      create: async (email) => (await wasmTools()).DesktopPair.new(email) as unknown as DesktopPairLike,
+      fromRecord: async (rec, email) => (await wasmTools()).DesktopPair.fromRecord(rec, email) as unknown as DesktopPairLike,
+    },
     generate: async (o) => (await wasmTools()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
   }
 }

@@ -1,0 +1,246 @@
+// Worker side of the desktop link: one native-messaging port to the Pass desktop host, driven by the wasm DesktopPair
+// (sans-IO; all crypto and framing are in the crate). This file moves JSON frames and applies events. It holds no key.
+import type { DesktopPairLike, DesktopStatus, Env } from '../../ui/src/pass/types.ts'
+
+export const HOST_NAME = 'io.beebeeb.pass'
+export const RETRY_ALARM = 'bb-pass-desktop-retry'
+export const RETRY_MINUTES = 0.5
+export const UNLOCK_TIMEOUT_MS = 60_000
+const KEY = 'desktop_pair'
+
+/** The slice of chrome.runtime.Port used here; the background wraps connectNative to this shape. */
+export interface Port {
+  postMessage(m: unknown): void
+  disconnect(): void
+  onMessage: { addListener(cb: (m: unknown) => void): void }
+  /** `error` = chrome.runtime.lastError message, when the browser reported one. */
+  onDisconnect: { addListener(cb: (error?: string) => void): void }
+}
+export interface DesktopAlarms { create(name: string, delayMinutes: number): void; clear(name: string): void }
+export interface DesktopOpts { alarms?: DesktopAlarms; unlockTimeoutMs?: number }
+/** What the link needs from Pass (the real `Pass` satisfies it). */
+export interface DesktopHost {
+  state(): Promise<'signed-out' | 'locked' | 'unlocked'>
+  email(): Promise<string | undefined>
+  lock(): Promise<void>
+  signOut(): Promise<void>
+  resumeFromDesktop(pair: DesktopPairLike): Promise<void>
+}
+export interface DesktopOps {
+  start(): Promise<void>
+  onAlarm(name: string): void
+  /** The worker's install-time lock: never tells the app. */
+  quietLock(): Promise<void>
+  desktopStatus(): Promise<DesktopStatus>
+  desktopPairStart(): Promise<{ code: string }>
+  desktopPairConfirm(): Promise<'paired' | 'refused'>
+  desktopPairCancel(): Promise<void>
+  desktopUnpair(): Promise<void>
+  unlockWithDesktop(): Promise<void>
+}
+
+interface Step { send: string[]; event?: string; code?: string; app?: string; reason?: string }
+interface Waiter<T> { resolve(v: T): void; reject(e: Error): void }
+const chromeAlarms = (): DesktopAlarms => ({
+  create: (n, d) => void chrome.alarms.create(n, { delayInMinutes: d }),
+  clear: (n) => void chrome.alarms.clear(n),
+})
+
+export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Port, opts: DesktopOpts = {}): DesktopOps {
+  const alarms = opts.alarms ?? chromeAlarms()
+  const timeoutMs = opts.unlockTimeoutMs ?? UNLOCK_TIMEOUT_MS
+  // The unwrapped calls: what a received event applies, so nothing is echoed back.
+  const rawLock = pass.lock.bind(pass)
+  const rawSignOut = pass.signOut.bind(pass)
+
+  let port: Port | undefined
+  let pair: DesktopPairLike | undefined
+  let pairing = false
+  let opened = false
+  let app: DesktopStatus['app'] = 'closed'
+  let host = true
+  let browser: string | undefined
+  let codeW: Waiter<{ code: string }> | undefined
+  let confirmW: Waiter<'paired' | 'refused'> | undefined
+  let unlockW: (Waiter<void> & { timer: ReturnType<typeof setTimeout> }) | undefined
+  let wantUnlock = false
+
+  const post = (json: string) => port?.postMessage(JSON.parse(json))
+  const hasRecord = async () => !!(await env.local.get([KEY]))[KEY]
+  const dropRecord = () => env.local.remove([KEY])
+
+  function failWaiters(reason: string) {
+    const e = new Error(reason)
+    codeW?.reject(e); codeW = undefined
+    confirmW?.resolve('refused'); confirmW = undefined
+    if (unlockW) { clearTimeout(unlockW.timer); unlockW.reject(e); unlockW = undefined }
+    wantUnlock = false
+  }
+  function close() {
+    const p = port
+    port = undefined; opened = false; pairing = false
+    try { pair?.free?.() } catch { /* already freed */ }
+    pair = undefined
+    try { p?.disconnect() } catch { /* already gone */ }
+  }
+  async function scheduleRetry() {
+    if (await hasRecord()) alarms.create(RETRY_ALARM, RETRY_MINUTES)
+  }
+
+  function onDisconnect(p: Port, error?: string) {
+    if (port !== p) return
+    if (error && /not found|forbidden|not allowed/i.test(error)) host = false
+    close()
+    app = 'closed'
+    failWaiters('app_closed')
+    void scheduleRetry()
+  }
+
+  async function onFrame(p: Port, msg: unknown) {
+    if (port !== p || !pair) return
+    let step: Step
+    try { step = JSON.parse(pair.receive(JSON.stringify(msg))) } catch { return onDisconnect(p) }
+    for (const f of step.send ?? []) post(f)
+    await apply(p, step)
+  }
+
+  async function apply(p: Port, s: Step) {
+    switch (s.event) {
+      case 'code': codeW?.resolve({ code: s.code ?? '' }); codeW = undefined; break
+      case 'paired': {
+        const rec = pair?.record()
+        if (rec) await env.local.set({ [KEY]: rec })
+        confirmW?.resolve('paired'); confirmW = undefined
+        close() // the pairing connection ends; the session opens on a fresh one with the record
+        await connectSession()
+        break
+      }
+      case 'opened':
+        opened = true; app = 'locked'
+        alarms.clear(RETRY_ALARM)
+        if (wantUnlock) post(pair!.send('request_unlock'))
+        break
+      case 'state': app = (s.app as DesktopStatus['app']) ?? app; break
+      case 'unlock':
+        app = 'open'
+        if ((await pass.state()) === 'unlocked') { settleUnlock(); break }
+        try { await pass.resumeFromDesktop(pair!); settleUnlock() } catch (e) { settleUnlock(e as Error) }
+        break
+      case 'lock':
+        app = 'locked'
+        if ((await pass.state()) === 'unlocked') await rawLock()
+        break
+      case 'signed_out':
+        app = 'signed_out'
+        await dropRecord()
+        close()
+        await rawSignOut()
+        failWaiters('signed_out')
+        break
+      case 'unpair':
+        await dropRecord(); close(); app = 'closed'; failWaiters('unpaired')
+        break
+      case 'refused': {
+        const reason = s.reason ?? 'refused'
+        if (pairing) { codeW?.reject(new Error(reason)); codeW = undefined; confirmW?.resolve('refused'); confirmW = undefined; close() }
+        else if (reason === 'unknown_pair') { await dropRecord(); close(); app = 'closed'; failWaiters(reason) }
+        else failWaiters(reason)
+        break
+      }
+      case 'app_closed':
+        close(); app = 'closed'; failWaiters('app_closed'); await scheduleRetry()
+        break
+    }
+    void p
+  }
+
+  function settleUnlock(e?: Error) {
+    if (!unlockW) return
+    clearTimeout(unlockW.timer)
+    const w = unlockW; unlockW = undefined; wantUnlock = false
+    if (e) w.reject(e); else w.resolve()
+  }
+
+  function attach(p: Port) {
+    port = p
+    p.onMessage.addListener((m) => void onFrame(p, m))
+    p.onDisconnect.addListener((e) => onDisconnect(p, e))
+  }
+
+  /** Opens a session with the stored record. No record or no account: nothing to do. */
+  async function connectSession(): Promise<void> {
+    if (port) return
+    const rec = (await env.local.get([KEY]))[KEY] as Uint8Array | undefined
+    const email = await pass.email()
+    if (!rec || !email || !env.desktopPair) return
+    try { pair = await env.desktopPair.fromRecord(rec, email) } catch { await dropRecord(); return } // another account's record
+    host = true
+    attach(connect())
+    post(pair.begin())
+  }
+
+  const need = <T>(): [Promise<T>, Waiter<T>] => {
+    let w!: Waiter<T>
+    return [new Promise<T>((resolve, reject) => { w = { resolve, reject } }), w]
+  }
+
+  // A user lock, the auto-lock alarm and a sign-out tell the app, on an open session only; a lock only when it was unlocked.
+  pass.lock = async () => {
+    const was = await pass.state()
+    await rawLock()
+    if (was === 'unlocked' && opened && pair) post(pair.send('lock'))
+  }
+  pass.signOut = async () => {
+    try { await rawSignOut() } finally {
+      if (opened && pair) post(pair.send('signed_out'))
+      await dropRecord(); alarms.clear(RETRY_ALARM)
+      failWaiters('signed_out'); close(); app = 'closed'
+    }
+  }
+
+  return {
+    start: connectSession,
+    onAlarm(name) { if (name === RETRY_ALARM) void connectSession() },
+    quietLock: () => rawLock(),
+    async desktopStatus() {
+      return { host, app: port ? app : 'closed', paired: await hasRecord(), browser }
+    },
+    async desktopPairStart() {
+      const email = await pass.email()
+      if (!email || !env.desktopPair) throw new Error('not_signed_in')
+      failWaiters('cancelled'); close()
+      pair = await env.desktopPair.create(email)
+      pairing = true; host = true
+      const [pr, w] = need<{ code: string }>()
+      codeW = w
+      attach(connect())
+      post(pair.begin())
+      return pr
+    },
+    async desktopPairConfirm() {
+      if (!pairing || !pair) throw new Error('not_pairing')
+      const [pr, w] = need<'paired' | 'refused'>()
+      confirmW = w
+      post(pair.confirm())
+      return pr
+    },
+    async desktopPairCancel() { failWaiters('cancelled'); close(); void scheduleRetry() },
+    async desktopUnpair() {
+      if (opened && pair) post(pair.send('unpair'))
+      await dropRecord(); alarms.clear(RETRY_ALARM)
+      failWaiters('unpaired'); close(); app = 'closed'
+    },
+    async unlockWithDesktop() {
+      if ((await pass.state()) === 'unlocked') return
+      if (!(await hasRecord())) throw new Error('not_paired')
+      const [pr, w] = need<void>()
+      const timer = setTimeout(() => { wantUnlock = false; unlockW = undefined; w.reject(new Error('timeout')) }, timeoutMs)
+      unlockW = { ...w, timer }
+      wantUnlock = true
+      if (opened && pair) post(pair.send('request_unlock'))
+      else if (!port) await connectSession()
+      if (!port && unlockW) failWaiters('app_closed') // no record usable
+      return pr
+    },
+  }
+}

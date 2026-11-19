@@ -17,7 +17,8 @@
     "unlimitedStorage",
     "alarms",
     "activeTab",
-    "clipboardWrite"
+    "clipboardWrite",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "https://api.beebeeb.io/*"
