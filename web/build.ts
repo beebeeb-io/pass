@@ -40,7 +40,7 @@ const res = await Bun.build({
     // Store listings of the browser extension. Empty url = not published: no onboarding step, no Settings link.
     // A dev build (BB_API_URL set) defaults both IDs to the extension's manifest-key ID.
     PASS_EXT_CHROME_ID: JSON.stringify(process.env.PASS_EXT_CHROME_ID ?? devId),
-    PASS_EXT_CHROME_URL: JSON.stringify(process.env.PASS_EXT_CHROME_URL ?? ''),
+    PASS_EXT_CHROME_URL: JSON.stringify(process.env.PASS_EXT_CHROME_URL ?? 'https://chromewebstore.google.com/detail/bgeoohifkjnkofoldimneekfmdffebib'),
     PASS_EXT_EDGE_ID: JSON.stringify(process.env.PASS_EXT_EDGE_ID ?? devId),
     PASS_EXT_EDGE_URL: JSON.stringify(process.env.PASS_EXT_EDGE_URL ?? ''),
   },
