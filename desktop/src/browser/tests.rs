@@ -59,7 +59,11 @@ struct Fx {
 fn fx(tag: &str, expect: PathBuf, dir: Option<PathBuf>) -> Fx {
     let g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let d = dir.unwrap_or_else(|| tmp(tag));
-    let sock = d.join("pipe.sock").to_string_lossy().into_owned();
+    let sock = if cfg!(windows) {
+        format!(r"\\.\pipe\bb-pass-test-{tag}-{}", std::process::id())
+    } else {
+        d.join("pipe.sock").to_string_lossy().into_owned()
+    };
     // SAFETY: the tests hold SERIAL, so nothing else reads or writes the environment meanwhile.
     unsafe {
         std::env::set_var("BB_PASS_PIPE", &sock);

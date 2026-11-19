@@ -140,6 +140,9 @@ mod tests {
         if std::env::var_os("BB_PASS_EXPECT_PEER").is_some() {
             return; // the override replaces the path rule
         }
+        if signature_required() {
+            return; // release builds also demand a signature; this test uses unsigned files
+        }
         let d = tempfile::tempdir().unwrap();
         let (host, app) = (d.path().join(HOST_EXE), d.path().join(APP_EXE));
         std::fs::write(&host, b"").unwrap();
