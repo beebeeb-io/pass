@@ -6,7 +6,12 @@ use crate::draft::{is_secret, AddStep, DraftField, Slot, ADDABLE};
 
 pub(super) fn editor(s: &State, t: &Theme) -> El {
     let d: &Draft = &s.draft;
-    let mut body = col().gap(10.0).child(label(
+    // macOS (960x640 default window): the body takes the pane width so wrapping rows wrap and the pane scrolls.
+    let mut body = col().gap(10.0);
+    if cfg!(target_os = "macos") {
+        body = body.w_full();
+    }
+    body = body.child(label(
         "edit-heading",
         if d.id.is_some() { "Edit item" } else { "New item" },
         type_::TITLE,
@@ -15,6 +20,9 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
     if d.id.is_none() {
         // The type menu (PM-07g): a new item can still change type.
         let mut types = row().gap(6.0).wrap();
+        if cfg!(target_os = "macos") {
+            types = types.w_full();
+        }
         for ty in ItemType::ALL {
             types = types.child(toggle(&format!("edit-type-{}", ty.name()), type_name(ty), ty == d.item_type, t).on_press(move |s: &mut State| {
                 s.touch();
@@ -120,30 +128,32 @@ fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
                 input(&format!("{key}-value"), if secret { "Secret" } else { "Value" }, "Value", &f.value, t, move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").value),
             ),
         );
+    // macOS: name + value on the first line, the buttons on a wrapping second line.
+    let mac = cfg!(target_os = "macos");
+    let first = line;
+    let mut acts: Vec<El> = Vec::new();
     if secret && sec.is_none() {
-        line = line.child(outline(&format!("{key}-gen"), "Generate", t).on_press(move |s: &mut State| s.generate_into(n)));
+        acts.push(outline(&format!("{key}-gen"), "Generate", t).on_press(move |s: &mut State| s.generate_into(n)));
     }
-    line = line
-        .child(outline(&format!("{key}-up"), "Up", t).on_press(move |s: &mut State| {
-            s.touch();
-            s.draft.move_field(slot, -1);
-        }))
-        .child(outline(&format!("{key}-down"), "Down", t).on_press(move |s: &mut State| {
-            s.touch();
-            s.draft.move_field(slot, 1);
-        }));
+    acts.push(outline(&format!("{key}-up"), "Up", t).on_press(move |s: &mut State| {
+        s.touch();
+        s.draft.move_field(slot, -1);
+    }));
+    acts.push(outline(&format!("{key}-down"), "Down", t).on_press(move |s: &mut State| {
+        s.touch();
+        s.draft.move_field(slot, 1);
+    }));
     if d.confirm_remove == Some(slot) {
-        line = line
-            .child(primary(&format!("{key}-remove-yes"), "Remove it", t).on_press(move |s: &mut State| {
-                s.touch();
-                s.draft.remove_at(slot);
-            }))
-            .child(outline(&format!("{key}-remove-no"), "Keep", t).on_press(|s: &mut State| {
-                s.touch();
-                s.draft.confirm_remove = None;
-            }));
+        acts.push(primary(&format!("{key}-remove-yes"), "Remove it", t).on_press(move |s: &mut State| {
+            s.touch();
+            s.draft.remove_at(slot);
+        }));
+        acts.push(outline(&format!("{key}-remove-no"), "Keep", t).on_press(|s: &mut State| {
+            s.touch();
+            s.draft.confirm_remove = None;
+        }));
     } else {
-        line = line.child(outline(&format!("{key}-remove"), "Remove", t).on_press(move |s: &mut State| {
+        acts.push(outline(&format!("{key}-remove"), "Remove", t).on_press(move |s: &mut State| {
             s.touch();
             match s.draft.field_mut(slot) {
                 Some(f) if !f.value.text.is_empty() => s.draft.confirm_remove = Some(slot),
@@ -151,7 +161,12 @@ fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
             }
         }));
     }
-    line
+    if mac {
+        col().gap(6.0).w_full().child(first).child(row().gap(8.0).wrap().w_full().children(acts))
+    } else {
+        // Windows: one row, as before.
+        first.children(acts)
+    }
 }
 
 /// The "add a field" steps: choose a type (PM-07h), then name it (PM-07p).
@@ -160,6 +175,9 @@ fn add_flow(d: &Draft, t: &Theme) -> El {
         AddStep::Closed => el().h(0.0),
         AddStep::Choose => {
             let mut kinds = row().gap(6.0).wrap();
+            if cfg!(target_os = "macos") {
+                kinds = kinds.w_full();
+            }
             for (kind, words) in ADDABLE {
                 kinds = kinds.child(outline(&format!("add-kind-{words}"), words, t).on_press(move |s: &mut State| {
                     s.touch();
