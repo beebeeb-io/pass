@@ -85,3 +85,36 @@ wait period passes without the grantor declining, or when the grantor approves.
   passwords, the Send link key, or the local PIN salt and blob.
 - **Travel mode:** vaults not marked safe vanish from the list and item routes while it is on; this is access
   control on top of encryption, not a replacement for it.
+
+## Desktop and browser pairing
+The Pass desktop app and the browser extension (Chrome, Edge, Windows) can unlock, lock and sign out together
+over a local channel: extension <-> native-messaging host <-> app (named pipe). The host only relays frames. All
+crypto is `beebeeb_pass::pair`; the TypeScript code only moves bytes.
+
+**Pairing** needs the app unlocked and the extension signed in to the same account (an account tag,
+`SHA-256(domain || lowercase(email))`, is compared; another account is refused). Both sides make an X25519 key.
+The extension first sends a commitment `SHA-256(ext_pub || salt)`, the app answers with its key, and only then
+does the extension reveal; the commitment stops a man in the middle from grinding 6-digit codes. The code, the
+pair key and the confirmation MACs come from HKDF over ext_pub, app_pub, salt, pair id and account tag. The user
+confirms the same 6 digits on both screens; each side then verifies the peer's MAC, and a pair record exists only
+after that. Two minute timeout.
+
+**What crosses.** Pairing messages (public keys, salt, commitment, MACs) in the clear: none of them is secret.
+After pairing, every connection derives two keys, one per direction, from the pair key and fresh nonces from both
+ends, and sends AES-256-GCM frames with `pair id || seq` as associated data; `seq` starts at 1 and must be exactly
+the last plus one, otherwise the connection closes. A replayed, reordered, truncated, tampered or reflected frame
+fails. On unlock the app sends the master key and the session token inside such a frame; the extension resumes
+with them. The password never crosses. Lock and sign-out are authenticated events; a received one is applied and
+never echoed back.
+
+**Stored where.** App: the pair record (`pair_id`, account tag, pair key) in `browser-pairs.json`, key DPAPI
+(user scope) protected. Extension: the record in `chrome.storage.local` (`desktop_pair`), unsealed, because there
+is nothing to seal it under while locked. Sign-out on either side drops the record on both. Uninstall deletes
+`browser-pairs.json` and keeps the sealed keybag. A debug print of a record, handoff or unlock message is redacted.
+
+**Threat model.** Malware running as the same OS user is out of scope (as for other password managers' browser
+links): it can read the extension's storage and talk to the app's pipe. In scope: other local users (pipe DACL is
+the current user only), another program impersonating the host or the app (path and, in release, Authenticode
+publisher check), a man in the middle during pairing (commit/reveal and the on-screen code), and replay or
+tampering on the channel. A sign-out on one side locks the other and drops the handoff; it never deletes the other
+side's keybag. A session token revoked from the devices page stays revoked for the extension.
