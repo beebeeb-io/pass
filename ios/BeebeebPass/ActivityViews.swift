@@ -13,17 +13,20 @@ final class ActivityModel: ObservableObject {
         let out: [ActivityEntry] = await Task.detached(priority: .userInitiated) {
             var all: [ActivityEntry] = []
             for row in items {
-                guard let json = try? s.itemHistory(vaultId: v.id, itemId: row.id),
-                      let revs = try? Decode.revisions(json) else { continue }
-                // Newest first; each revision is compared with the one before it.
-                for (i, r) in revs.enumerated() {
-                    let prev = i + 1 < revs.count ? revs[i + 1].item : nil
-                    all.append(ActivityEntry(id: "\(row.id)-\(r.revision)", itemId: row.id, title: r.item.title,
+                let revs = ((try? s.itemHistory(vaultId: v.id, itemId: row.id)).flatMap { try? Decode.revisions($0) }) ?? []
+                // History holds the past revisions only; the current copy is the newest line.
+                let head: [(Int64, PassItem)] = revs.first?.item == row.item ? [] : [(row.item.updated, row.item)]
+                let chain: [(Int64, PassItem)] = head + revs.map { ($0.createdAt, $0.item) }
+                for (i, c) in chain.enumerated() {
+                    let prev = i + 1 < chain.count ? chain[i + 1].1 : nil
+                    all.append(ActivityEntry(id: "\(row.id)-\(i)", itemId: row.id, title: c.1.title,
                                              kind: prev == nil ? "created" : "edited",
-                                             detail: Self.describe(r.item, prev), at: r.createdAt))
+                                             detail: Self.describe(c.1, prev), at: prev == nil ? c.1.created : c.0))
                 }
             }
-            return all.sorted { $0.at > $1.at }
+            // The current copy can repeat the newest history row; keep one line per item and time.
+            var seen = Set<String>()
+            return all.sorted { $0.at > $1.at }.filter { seen.insert("\($0.itemId)-\($0.at / 2000)").inserted }
         }.value
         entries = out
     }

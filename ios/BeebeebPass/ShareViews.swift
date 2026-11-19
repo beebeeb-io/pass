@@ -151,7 +151,7 @@ struct SharedWithMeView: View {
                                     .frame(width: 34, height: 34).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item?.title ?? "Shared item").font(.system(size: 17, weight: .medium)).accessibilityIdentifier("shared-title")
-                                    Text("From \(s.fromEmail) · \(s.role == "viewer" ? "can view" : "can edit")")
+                                    Text("From \(s.fromEmail.contains("@") ? s.fromEmail : "another Beebeeb account") · \(s.role == "viewer" ? "can view" : "can edit")")
                                         .font(.system(size: 15)).foregroundStyle(t.textSecondary)
                                 }
                                 Spacer()
@@ -161,7 +161,7 @@ struct SharedWithMeView: View {
                                     Text("\(f.name): \(f.value)").font(.bbMono).foregroundStyle(t.textSecondary).padding(.leading, 46)
                                 }
                             }
-                        }.padding(.horizontal, 14).padding(.vertical, 10).accessibilityIdentifier("shared-row-\(s.fromEmail)")
+                        }.padding(.horizontal, 14).padding(.vertical, 10).accessibilityElement(children: .contain).accessibilityIdentifier("shared-row-\(s.fromEmail)")
                         if i < shares.shared.count - 1 { Divider().overlay(t.separator).padding(.leading, 60) }
                     }
                 }
@@ -182,7 +182,8 @@ struct SharedWithMeView: View {
 extension ShareModel {
     /// Emails to show as avatars on a row: other vault members, plus anyone this item was just shared to.
     func avatars(for itemId: String, me: String) -> [String] {
-        var out = members.map(\.email).filter { $0.lowercased() != me.lowercased() }
+        // Only a vault with more than one member shows member avatars.
+        var out = members.count > 1 ? members.map(\.email).filter { !$0.isEmpty && $0.lowercased() != me.lowercased() } : []
         for e in sharedOut[itemId] ?? [] where !out.contains(e) { out.append(e) }
         return out
     }

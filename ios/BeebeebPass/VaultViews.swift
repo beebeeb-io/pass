@@ -140,9 +140,9 @@ struct VaultListView: View {
             }
             .refreshable { await app.loadItems(); await shares.refresh(app: app) }
             .task(id: app.selected?.id) { await shares.refresh(app: app) }
-            .navigationDestination(isPresented: $sharedOpen) { SharedWithMeView() }
+            .navigationDestination(isPresented: $sharedOpen) { SharedWithMeView().environmentObject(shares) }
             .background(t.surface)
-            .navigationDestination(item: $openItem) { ItemView(row: $0) }
+            .navigationDestination(item: $openItem) { ItemView(row: $0).environmentObject(shares) }
             .sheet(isPresented: $adding) { NewItemFlow() }
             .overlay { if tab == 1 { ActivityView().transition(.opacity) } }
             .overlay { if tab == 2 { SettingsView().transition(.opacity) } }
@@ -296,7 +296,7 @@ struct ItemView: View {
                 } label: { Image(systemName: "ellipsis.circle") }.foregroundStyle(t.text).accessibilityIdentifier("item-menu")
             }
         }
-        .sheet(isPresented: $sharing) { ShareSheet(row: row) }
+        .sheet(isPresented: $sharing) { ShareSheet(row: row).environmentObject(app).environmentObject(shares) }
         .sheet(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) } }
         .confirmationDialog("Delete \"\(item.title)\"?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { Task { if await app.delete(row) { dismiss() } } }.accessibilityIdentifier("confirm-delete")
