@@ -1,8 +1,11 @@
 import Foundation
 import SwiftUI
 
+enum SignUpStep: Int { case email = 1, verify, terms, password, phrase, device, creating, done }
+
 enum Stage: Equatable {
     case signedOut
+    case signUp        // PI-A31..A44 in-app account creation
     case secondFactor
     case recovery      // signed in on this device, master key not here yet
     case locked
@@ -26,7 +29,14 @@ final class AppModel: ObservableObject {
     @Published var faceIdFailed = false
     @Published var biometryAvailable = KeyStore.biometryAvailable
 
-    let session: PassSession
+    private(set) var session: PassSession
+    @Published var signUpStep: SignUpStep = .email
+    @Published var recoveryPhrase: [String] = []
+    @Published var challenge: [Int] = []
+    @Published var minPassword = 12
+    @Published var codeLength = 6
+    @Published var resent = false
+    private var signUp: PassSignUp?
     private let fetch: URLSessionFetch
     private var password = ""
     private let store = KeyStore()
@@ -64,6 +74,10 @@ final class AppModel: ObservableObject {
             return "You're offline. Check your connection and try again."
         }
         if raw.contains("invalid recovery phrase") { return "That phrase doesn't match this account. Check each word and try again." }
+        if raw.contains("wrong_words") { return "Those words don't match your phrase. Check the numbers and try again." }
+        if raw.contains("code") && (raw.contains("invalid") || raw.contains("expired") || raw.contains("wrong")) {
+            return "That code is wrong or expired. Check it or ask for a new one."
+        }
         if raw.contains("rate_limited") { return "Too many tries. Wait a moment and try again." }
         return raw.isEmpty ? "Something went wrong." : raw
     }
@@ -97,6 +111,77 @@ final class AppModel: ObservableObject {
         biometryAvailable = KeyStore.biometryAvailable
         stage = .faceIdOffer
     }
+
+    // MARK: create account (PI-A31..A44)
+
+    func startSignUp() { error = nil; signUp = nil; signUpStep = .email; stage = .signUp }
+
+    func cancelSignUp() {
+        signUp = nil; recoveryPhrase = []; challenge = []; password = ""; error = nil
+        stage = .signedOut
+    }
+
+    func signUpEmail(_ email: String) async {
+        let f = fetch
+        guard let su = await run({ try signUpStart(fetch: f, email: email) }) else { return }
+        signUp = su; self.email = email
+        codeLength = Int((try? su.codeLength()) ?? 6)
+        minPassword = Int((try? su.minLength()) ?? 12)
+        resent = false
+        signUpStep = .verify
+    }
+
+    func signUpVerify(_ code: String) async {
+        guard let su = signUp else { return }
+        guard await run({ try su.verifyEmail(code: code) }) != nil else { return }
+        signUpStep = .terms
+    }
+
+    func signUpResend() async {
+        guard let su = signUp else { return }
+        resent = await run({ try su.resendCode() }) != nil
+    }
+
+    func signUpAcceptTerms() {
+        try? signUp?.acceptTerms()
+        error = nil; signUpStep = .password
+    }
+
+    func signUpPassword(_ pw: String) async {
+        guard let su = signUp else { return }
+        let r: String? = await run { try su.setPassword(password: pw); return try su.phrase() }
+        guard let phrase = r else { return }
+        password = pw
+        recoveryPhrase = phrase.split(separator: " ").map(String.init)
+        challenge = ((try? su.challengePositions()) ?? []).map(Int.init)
+        signUpStep = .phrase
+    }
+
+    func signUpConfirm(_ words: [String]) async {
+        guard let su = signUp else { return }
+        let w = words.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+        guard await run({ try su.confirmWords(words: w) }) != nil else { return }
+        signUpStep = .device
+    }
+
+    func signUpFinish(deviceName: String) async {
+        guard let su = signUp else { return }
+        signUpStep = .creating
+        let pw = password, device = store.deviceId
+        let r: (PassSession, Data, Data)? = await run {
+            let s = try su.finish(deviceName: deviceName)
+            return (s, try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device))
+        }
+        guard let (s, sealed, sealedSession) = r else { signUpStep = .device; return }
+        session = s
+        store.save(sealed: sealed, session: sealedSession, email: email)
+        signUp = nil; recoveryPhrase = []; challenge = []; password = ""
+        biometryAvailable = KeyStore.biometryAvailable
+        signUpStep = .done
+    }
+
+    /// PI-A44 "You're in": on to the Face ID offer.
+    func signUpDone() { stage = .faceIdOffer }
 
     // MARK: Face ID
 

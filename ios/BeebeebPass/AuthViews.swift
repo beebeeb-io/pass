@@ -38,9 +38,8 @@ struct SignInView: View {
             .disabled(email.isEmpty || password.isEmpty)
             HStack(spacing: 4) {
                 Text("New to Beebeeb?").foregroundStyle(t.textTertiary)
-                if let u = URL(string: Self.web + "/signup") {
-                    Link("Create an account", destination: u).underline().foregroundStyle(t.text).accessibilityIdentifier("create-account")
-                }
+                Button("Create an account") { app.startSignUp() }
+                    .underline().foregroundStyle(t.text).accessibilityIdentifier("create-account")
             }.font(.system(size: 15)).frame(maxWidth: .infinity)
         }
         .padding(.horizontal, 20).padding(.bottom, 12)
@@ -213,5 +212,218 @@ struct UnlockView: View {
             Button("Sign out") { Task { await app.signOut() } }.foregroundStyle(t.textTertiary).accessibilityIdentifier("unlock-sign-out")
         }.padding(.horizontal, 20).padding(.bottom, 12)
         .task { if app.faceIdEnabled { await app.unlockWithFaceID() } }
+    }
+}
+
+/// PI-A31..A44: create an account in the app. Steps run in order through the uniffi sign-up; the phrase is
+/// shown once (A39), then three words confirm it (A40/A41).
+struct SignUpView: View {
+    @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
+    @State private var email = ""
+    @State private var code = ""
+    @State private var agreed = false
+    @State private var password = ""
+    @State private var reveal = false
+    @State private var saved = false
+    @State private var confirming = false
+    @State private var answers = ["", "", ""]
+    @State private var device = UIDevice.current.name
+
+    private var step: Int { min(app.signUpStep.rawValue, 6) }
+    private func name(_ s: SignUpStep) -> String {
+        switch s {
+        case .email: "Your email"
+        case .verify: "Verify"
+        case .terms: "Terms"
+        case .password: "Password"
+        case .phrase: confirming ? "Confirm the phrase" : "Recovery phrase"
+        default: "Name this device"
+        }
+    }
+
+    private func back() {
+        app.error = nil
+        switch app.signUpStep {
+        case .password: app.signUpStep = .terms
+        case .device: confirming = true; app.signUpStep = .phrase
+        case .phrase where confirming: confirming = false
+        case .phrase: app.signUpStep = .password
+        default: app.cancelSignUp()
+        }
+    }
+
+    private func title(_ s: String, _ sub: String) -> some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            Text(s).font(.system(size: 34, weight: .bold)).tracking(-0.8)
+            Text(sub).font(.system(size: 17)).foregroundStyle(t.textSecondary)
+        }
+    }
+
+    var body: some View {
+        if app.signUpStep == .done { done } else if app.signUpStep == .creating { creating } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.lg) {
+                    StepHeader(step: step, name: name(app.signUpStep), back: back).padding(.top, Space.lg)
+                    content
+                }.padding(.horizontal, 20).padding(.bottom, 12)
+            }.scrollDismissesKeyboard(.interactively)
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch app.signUpStep {
+        case .email:
+            title("Create your account", "One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
+            BBField(label: "Email", icon: "envelope", text: $email, id: "signup-email", onSubmit: sendEmail) { EmptyView() }
+                .keyboardType(.emailAddress).textContentType(.emailAddress)
+            ErrorLine(text: app.error)
+            PrimaryButton(title: "Continue", busy: app.busy, id: "signup-continue", action: sendEmail).disabled(email.isEmpty)
+        case .verify:
+            title("Verify your email", "We sent a \(app.codeLength)-digit code to \(app.email).")
+            BBField(label: "Code", icon: "number", text: $code, id: "signup-code", onSubmit: verify) { EmptyView() }
+                .keyboardType(.numberPad).textContentType(.oneTimeCode)
+            ErrorLine(text: app.error)
+            if app.resent && app.error == nil {
+                Label("New code sent.", systemImage: "checkmark.circle").font(.system(size: 14)).foregroundStyle(t.textSecondary)
+                    .accessibilityIdentifier("code-resent")
+            }
+            PrimaryButton(title: "Verify", busy: app.busy, id: "signup-verify", action: verify).disabled(code.count < app.codeLength)
+            Button("Send a new code") { Task { await app.signUpResend() } }
+                .underline().font(.system(size: 15)).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
+                .accessibilityIdentifier("signup-resend")
+        case .terms:
+            title("Terms and privacy", "Beebeeb is end-to-end encrypted. We can't read your vault, and we can't recover it for you.")
+            Toggle(isOn: $agreed) {
+                Text("I agree to the Terms of Service and the Privacy Policy.").font(.system(size: 15))
+            }.toggleStyle(CheckToggle()).accessibilityIdentifier("signup-agree")
+            HStack(spacing: 16) {
+                if let u = URL(string: "https://beebeeb.io/terms") { Link("Terms", destination: u).underline() }
+                if let u = URL(string: "https://beebeeb.io/privacy") { Link("Privacy", destination: u).underline() }
+            }.font(.system(size: 15)).foregroundStyle(t.textSecondary)
+            PrimaryButton(title: "Agree and continue", id: "signup-terms") { app.signUpAcceptTerms() }.disabled(!agreed)
+        case .password:
+            title("Set a password", "At least \(app.minPassword) characters. It unlocks Pass on this iPhone.")
+            BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "signup-password", onSubmit: setPassword) {
+                Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
+            }.textContentType(.newPassword)
+            if !password.isEmpty && password.count < app.minPassword {
+                Text("Too short. Use at least \(app.minPassword) characters.").font(.system(size: 14)).foregroundStyle(t.redText)
+                    .accessibilityIdentifier("password-short")
+            }
+            ErrorLine(text: app.error)
+            PrimaryButton(title: "Continue", busy: app.busy, id: "signup-set-password", action: setPassword)
+                .disabled(password.count < app.minPassword)
+        case .phrase:
+            if confirming { confirm } else { phrase }
+        case .device:
+            title("Name this device", "So you can tell your devices apart in Settings.")
+            BBField(label: "Device name", icon: "iphone", text: $device, id: "signup-device", onSubmit: finish) { EmptyView() }
+            ErrorLine(text: app.error)
+            PrimaryButton(title: "Create account", busy: app.busy, id: "signup-create", action: finish)
+                .disabled(device.trimmingCharacters(in: .whitespaces).isEmpty)
+        default: EmptyView()
+        }
+    }
+
+    private var phrase: some View {
+        VStack(alignment: .leading, spacing: Space.lg) {
+            title("Your recovery phrase", "These 12 words are the only way back into your vault. Write them down in order.")
+            VStack(spacing: 8) {
+                ForEach(0..<4, id: \.self) { r in
+                    HStack(spacing: 8) {
+                        ForEach(0..<3, id: \.self) { c in
+                            let i = r * 3 + c
+                            HStack(spacing: 8) {
+                                Text("\(i + 1)").font(.system(size: 11, design: .monospaced)).foregroundStyle(t.textQuaternary)
+                                    .frame(width: 16, alignment: .trailing)
+                                Text(i < app.recoveryPhrase.count ? app.recoveryPhrase[i] : "").font(.bbMono)
+                                    .accessibilityIdentifier("phrase-word-\(i + 1)")
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 10).frame(height: 44)
+                            .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+                            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                        }
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Shown once").font(.system(size: 14, weight: .semibold))
+                Text("Anyone with these words can open your vault. Beebeeb can't show them again or reset them for you.")
+                    .font(.system(size: 14))
+            }.foregroundStyle(t.redText).frame(maxWidth: .infinity, alignment: .leading)
+            Toggle(isOn: $saved) { Text("I have written these words down.").font(.system(size: 15)) }
+                .toggleStyle(CheckToggle()).accessibilityIdentifier("signup-saved")
+            PrimaryButton(title: "Continue", id: "signup-phrase-continue") { answers = ["", "", ""]; app.error = nil; confirming = true }
+                .disabled(!saved)
+        }
+    }
+
+    private var confirm: some View {
+        VStack(alignment: .leading, spacing: Space.lg) {
+            title("Confirm your phrase", "Type the words you wrote down.")
+            ForEach(0..<3, id: \.self) { i in
+                BBField(label: "Word \(i < app.challenge.count ? app.challenge[i] : 0)", icon: "textformat",
+                        text: Binding(get: { answers[i] }, set: { answers[i] = $0 }), id: "signup-word-\(i + 1)") { EmptyView() }
+            }
+            Button("Show the words again") { confirming = false }
+                .underline().font(.system(size: 14)).foregroundStyle(t.textSecondary).accessibilityIdentifier("signup-show-again")
+            ErrorLine(text: app.error)
+            PrimaryButton(title: "Confirm", busy: app.busy, id: "signup-confirm") { Task { await app.signUpConfirm(answers) } }
+                .disabled(answers.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty })
+        }
+    }
+
+    private var creating: some View {
+        VStack(spacing: Space.lg) {
+            Spacer()
+            ProgressView().controlSize(.large)
+            Text("Creating your account").font(.system(size: 22, weight: .bold))
+            Text("Making your keys on this iPhone. This takes a moment.").font(.system(size: 15)).foregroundStyle(t.textSecondary)
+            Spacer()
+        }.padding(.horizontal, 20).accessibilityIdentifier("signup-creating")
+    }
+
+    private var done: some View {
+        VStack(spacing: Space.lg) {
+            Spacer()
+            ZStack {
+                RoundedRectangle(cornerRadius: 18).fill(t.accent).frame(width: 64, height: 64)
+                Image(systemName: "checkmark").font(.system(size: 28, weight: .bold)).foregroundStyle(t.accentTextOn)
+            }
+            Text("You're in").font(.system(size: 26, weight: .bold))
+            Text(app.email).font(.system(size: 15)).foregroundStyle(t.textTertiary)
+            Spacer()
+            PrimaryButton(title: "Continue", id: "signup-done") { app.signUpDone() }
+        }.padding(.horizontal, 20).padding(.bottom, 12)
+    }
+
+    private func sendEmail() {
+        guard !email.isEmpty, !app.busy else { return }
+        Task { await app.signUpEmail(email.trimmingCharacters(in: .whitespaces)) }
+    }
+    private func verify() {
+        guard code.count >= app.codeLength, !app.busy else { return }
+        Task { await app.signUpVerify(code) }
+    }
+    private func setPassword() {
+        guard password.count >= app.minPassword, !app.busy else { return }
+        Task { await app.signUpPassword(password) }
+    }
+    private func finish() {
+        guard !app.busy else { return }
+        Task { await app.signUpFinish(deviceName: device.trimmingCharacters(in: .whitespaces)) }
+    }
+}
+
+struct CheckToggle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack(spacing: 10) {
+                Image(systemName: configuration.isOn ? "checkmark.square.fill" : "square").font(.system(size: 22))
+                configuration.label
+            }
+        }.buttonStyle(.plain)
     }
 }

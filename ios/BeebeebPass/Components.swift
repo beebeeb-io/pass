@@ -77,3 +77,24 @@ struct ErrorLine: View {
         }
     }
 }
+
+/// PI-A31..A43 header: back chevron, six-segment progress and "n of 6".
+struct StepHeader: View {
+    @Environment(\.theme) private var t
+    let step: Int
+    let name: String
+    let back: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            Button(action: back) { Label("Back", systemImage: "chevron.left").font(.system(size: 17)) }
+                .foregroundStyle(t.text).accessibilityIdentifier("signup-back")
+            HStack(spacing: 4) {
+                ForEach(1...6, id: \.self) { i in
+                    Capsule().fill(i <= step ? t.text : t.cardBorder).frame(height: 2)
+                }
+                Text("\(step) of 6  \(name)").font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(t.textTertiary).fixedSize().padding(.leading, 6)
+            }
+        }
+    }
+}
