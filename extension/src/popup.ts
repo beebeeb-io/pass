@@ -236,6 +236,7 @@ async function vaultScreen() {
       h('button', { class: 'primary', onclick: openVaultTab }, 'Create a vault'), lockBtn())
   }
   const vault = vaults[0]!
+  const account = await pass.email().catch(() => '')
   let rows: ItemRow[] = []
   let type: ItemType | 'all' | 'codes' = 'all'
   let q = ''
@@ -302,7 +303,7 @@ async function vaultScreen() {
     healthBadge.setAttribute('title', `${n} password ${n === 1 ? 'issue' : 'issues'}`)
     healthBadge.removeAttribute('hidden')
   }).catch(() => { /* health is optional in the popup */ })
-  const vaultScreenDraw = () => { show(top(), h('div', { class: 'search' }, icon('search', 18), search), chips, list); draw() }
+  const vaultScreenDraw = () => { show(top(), h('div', { class: 'search' }, icon('search', 18), search), chips, list, ...(account ? [h('div', { class: 'account' }, `Signed in as ${account}`)] : [])); draw() }
   const top = () => h('div', { class: 'bar' }, lockup(),
     h('span', { class: 'bar-r' }, healthBadge, iconBtn('gen', 'Generator', () => generatorScreen(back)),
       h('button', { class: 'edit', onclick: () => newScreen(vault.id, back) }, icon('plus', 14), 'New'),
