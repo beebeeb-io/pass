@@ -4,6 +4,7 @@
 //! import and a global quick-access panel over `beebeeb-pass` envelopes.
 
 mod app;
+mod browser;
 #[cfg(debug_assertions)]
 mod demo;
 mod draft;
