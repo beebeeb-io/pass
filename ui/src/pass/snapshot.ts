@@ -51,6 +51,8 @@ export function attachSnapshot(core: PassCore, s: SessionLike | undefined = core
   for (const n of ['attachUpload', 'attachDownload', 'attachDelete', 'usage']) wrap(n)
   wrap('saveItem', forget, guard)
   wrap('deleteItem', forget, guard)
+  wrap('restoreRevision', forget, guard)
+  wrap('pushItemShares') // async &mut self like the rest: outside the queue it fails with "recursive use" next to a lookup
   wrap('createVault', undefined, guard)
   wrap('updateVaultMeta', undefined, guard)
   wrap('travelSet', () => dropSnapshot(core))

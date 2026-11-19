@@ -58,6 +58,19 @@ export class Pass implements PassApi {
     await share.pushItemShares(this.core, a[0], a[1])
     return rev
   }
+  async addSiteTo(pageUrl: string, vaultId: string, itemId: string): Promise<void> {
+    await items.addSiteTo(this.core, pageUrl, vaultId, itemId)
+    await share.pushItemShares(this.core, vaultId, itemId)
+  }
+  async updatePassword(pageUrl: string, vaultId: string, itemId: string, password: string): Promise<void> {
+    await items.updatePassword(this.core, pageUrl, vaultId, itemId, password)
+    await share.pushItemShares(this.core, vaultId, itemId)
+  }
+  async restoreRevision(...a: Parameters<PassApi['restoreRevision']>): ReturnType<PassApi['restoreRevision']> {
+    const rev = await history.restoreRevision(this.core, ...a)
+    await share.pushItemShares(this.core, a[0], a[1])
+    return rev
+  }
   createItem(...a: Parameters<PassApi['createItem']>): ReturnType<PassApi['createItem']> { return items.createItem(this.core, ...a) }
   deleteItem(...a: Parameters<PassApi['deleteItem']>): ReturnType<PassApi['deleteItem']> { return items.deleteItem(this.core, ...a) }
   generate(...a: Parameters<PassApi['generate']>): ReturnType<PassApi['generate']> { return items.generate(this.core, ...a) }
@@ -112,7 +125,6 @@ export class Pass implements PassApi {
   moveItem(...a: Parameters<PassApi['moveItem']>): ReturnType<PassApi['moveItem']> { return vaults.moveItem(this.core, ...a) }
   purgeTrash(...a: Parameters<PassApi['purgeTrash']>): ReturnType<PassApi['purgeTrash']> { return items.purgeTrash(this.core, ...a) }
   itemHistory(...a: Parameters<PassApi['itemHistory']>): ReturnType<PassApi['itemHistory']> { return history.itemHistory(this.core, ...a) }
-  restoreRevision(...a: Parameters<PassApi['restoreRevision']>): ReturnType<PassApi['restoreRevision']> { return history.restoreRevision(this.core, ...a) }
   attachUpload(...a: Parameters<PassApi['attachUpload']>): ReturnType<PassApi['attachUpload']> { return attach.attachUpload(this.core, ...a) }
   attachDownload(...a: Parameters<PassApi['attachDownload']>): ReturnType<PassApi['attachDownload']> { return attach.attachDownload(this.core, ...a) }
   attachDelete(...a: Parameters<PassApi['attachDelete']>): ReturnType<PassApi['attachDelete']> { return attach.attachDelete(this.core, ...a) }
@@ -161,10 +173,8 @@ export class Pass implements PassApi {
   matches(pageUrl: string): Promise<LoginMatch[]> { return items.matches(this.core, pageUrl) }
   allLogins(): Promise<LoginMatch[]> { return items.allLogins(this.core) }
   findLogin(vaultId: string, itemId: string): Promise<LoginMatch | undefined> { return items.findLogin(this.core, vaultId, itemId) }
-  addSiteTo(pageUrl: string, vaultId: string, itemId: string): Promise<void> { return items.addSiteTo(this.core, pageUrl, vaultId, itemId) }
   fillData(vaultId: string, itemId: string, pageUrl: string): Promise<FillData> { return items.fillData(this.core, vaultId, itemId, pageUrl) }
   saveDecision(pageUrl: string, username: string, password: string): Promise<SaveDecision> { return items.saveDecision(this.core, pageUrl, username, password) }
   saveLogin(pageUrl: string, username: string, password: string): Promise<void> { return items.saveLogin(this.core, pageUrl, username, password) }
-  updatePassword(pageUrl: string, vaultId: string, itemId: string, password: string): Promise<void> { return items.updatePassword(this.core, pageUrl, vaultId, itemId, password) }
   copy(text: string): Promise<void> { return items.copy(this.core, text) }
 }

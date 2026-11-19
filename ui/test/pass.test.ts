@@ -172,3 +172,39 @@ test('moveItem calls the core with (from, to, id) and rejects a same-vault or un
   await expect(moveItem(core({ moveItem: async () => {} }), 'a', 'a', 'i1')).rejects.toThrow()
   await expect(moveItem(core({}), 'a', 'b', 'i1')).rejects.toThrow()
 })
+
+test('autofill password update, site add and a restore each reach the shares, through the one call queue', async () => {
+  const { e } = env()
+  const pushed: string[] = []
+  let active = 0, overlap = false
+  const base = e.makeSession
+  e.makeSession = async (...a: any[]) => {
+    const s: any = await (base as any)(...a)
+    s.pushItemShares = async (v: string, i: string) => { active++; overlap ||= active > 1; await new Promise((r) => setTimeout(r, 5)); pushed.push(`${v}/${i}`); active-- ; return 1 }
+    s.restoreRevision = async () => 7
+    const pull = s.pullItems
+    s.pullItems = async (...x: any[]) => { active++; overlap ||= active > 1; await new Promise((r) => setTimeout(r, 5)); active--; return pull(...x) }
+    return s
+  }
+  const p = new Pass(e)
+  await setup(p)
+  await Promise.all([p.vaults(), p.items('v')]) // wrapped session
+  await p.updatePassword('https://x.io/login', 'v', 'a', 'new-pw')
+  expect(pushed).toEqual(['v/a'])
+  await p.addSiteTo('https://other.io/', 'v', 'a')
+  expect(pushed).toEqual(['v/a', 'v/a'])
+  expect(await p.restoreRevision('v', 'a', 1)).toBe(7)
+  expect(pushed).toEqual(['v/a', 'v/a', 'v/a'])
+  await Promise.all([p.items('v'), p.saveItem('v', 'a', item('Zed'), 1)])
+  expect(overlap).toBe(false)
+  expect(pushed.length).toBe(4)
+})
+
+test('a failed share push is thrown, not swallowed', async () => {
+  const { e } = env()
+  const base = e.makeSession
+  e.makeSession = async (...a: any[]) => { const s: any = await (base as any)(...a); s.pushItemShares = async () => { throw new Error('boom') }; return s }
+  const p = new Pass(e)
+  await setup(p)
+  await expect(p.saveItem('v', 'a', item('Zed'), 1)).rejects.toThrow('shared copies were not updated: boom')
+})
