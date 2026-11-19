@@ -47,6 +47,8 @@ export interface SessionLike {
   signIn(email: string, password: string): Promise<string>
   verifySecondFactor(code: string): Promise<void>
   lock(): void
+  /** Keys and cache go, the token and sign-in stay (not-enabled account). Optional: hosts without it fall back to lock(). */
+  dropKeys?(): void
   signOut(): void
   isSignedIn(): boolean
   isUnlocked(): boolean
