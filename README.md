@@ -14,7 +14,7 @@ This repository holds **every Pass client in one place** for now, so the clients
 | `desktop/` | macOS and Windows | the vault and approvals at the desk |
 | `ui/` | shared by `web/` and `extension/` | the vault app (screens, styles, i18n) and the TypeScript `Pass` API over the wasm crates; no chrome or web-only calls |
 | `web/` | pass.beebeeb.io | the web vault host: bundle, dev server, headers, e2e. See [web/README.md](web/README.md) |
-| `extension/` | Chrome and other Chromium browsers | fill, save and generate on every site |
+| `extension/` | Chrome and other Chromium browsers | fill, save and generate on every site; saves and signs in with passkeys; unlock with a passkey in the vault tab (see [docs/security-model.md](docs/security-model.md#passkeys)) |
 
 The directories appear as each client starts. The stack for each client is decided in its spec before any code (contract first), and reuses what the Drive clients already ship wherever it fits.
 
