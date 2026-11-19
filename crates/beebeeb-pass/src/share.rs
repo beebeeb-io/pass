@@ -360,8 +360,8 @@ pub async fn share_item<D: HttpDriver, T: PassTransport, C: PassCache>(
 }
 
 /// Owner side, after saving an item: pushes the refreshed copy to every open share of it
-/// (`PUT /v1/pass/shared-items/{share_id} {ciphertext}`; the sharer's write is last-write-wins, so no
-/// `base_revision`). The caller must have pulled the vault so the saved item and its key are cached.
+/// (`PUT /v1/pass/shared-items/{share_id} {ciphertext, base_revision}`; the sharer's write is last-write-wins
+/// `base_revision` is required by the server but ignored). The caller must have pulled the vault so the saved item and its key are cached.
 /// Returns how many shares were refreshed; one share failing does not stop the rest (first error returned after).
 pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
     auth: &AuthSession<D>,
@@ -388,7 +388,7 @@ pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
     let ciphertext = b64(&seal_item_copy(ik, vault_id, item_id, &item)?);
     let (mut done, mut first_err) = (0, None);
     for share_id in ids {
-        match call(auth, "PUT", &format!("/v1/pass/shared-items/{}", id(&share_id)?), Some(json!({"ciphertext": ciphertext}))).await {
+        match call(auth, "PUT", &format!("/v1/pass/shared-items/{}", id(&share_id)?), Some(json!({"ciphertext": ciphertext, "base_revision": 0}))).await {
             Ok(_) => done += 1,
             Err(e) => {
                 first_err.get_or_insert(e);
