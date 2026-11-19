@@ -12,6 +12,7 @@ use beebeeb_pass::generator::{MAX_LEN, MIN_LEN};
 use beebeeb_pass::model::{FieldKind, ItemType};
 
 mod auth;
+mod onboard;
 mod code_input;
 mod lock;
 mod list;
@@ -53,6 +54,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::SecondFactor => second_factor(s, &t),
         Screen::Recovery => recovery(s, &t),
         Screen::NotEnabled => not_enabled(s, &t),
+        Screen::ExtOffer => onboard::view(s, &t),
         Screen::Locked => locked(s, &t),
         Screen::Vault if s.quick => quick(s, &t),
         Screen::Vault => vault(s, &t),
