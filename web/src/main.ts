@@ -5,6 +5,7 @@ import { Pass } from '../../ui/src/pass.ts'
 import type { PassCore } from '../../ui/src/pass/core.ts'
 import { dropWithoutPersist } from '../../ui/src/pass/lock.ts'
 import { webEnv } from './env.ts'
+import { extension } from './ext.ts'
 
 const root = document.getElementById('app')!
 const send = /^\/s\/([^/]+)\/?$/.exec(location.pathname)
@@ -52,5 +53,5 @@ if (send) {
   addEventListener('pointerdown', env.activity)
   addEventListener('keydown', env.activity)
   void applySettings(pass)
-  app = mountApp(root, pass, { host: 'web', accountUrl: 'https://app.beebeeb.io' })
+  app = mountApp(root, pass, { host: 'web', accountUrl: 'https://app.beebeeb.io', extension })
 }

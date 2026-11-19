@@ -53,6 +53,7 @@ export async function getSetting<K extends SettingKey>(core: PassCore, key: K): 
     case 'clipSecs': return (raw === undefined || raw === null || !CLIP_OK.includes(Number(raw)) ? DEFAULT_CLIP_SECS : Number(raw)) as Settings[K]
     case 'askReveal': return (raw === true) as Settings[K]
     case 'autofill': return normAutofill(raw) as Settings[K]
+    case 'extOffer': case 'extLinkedShown': return (raw === 'done' ? 'done' : '') as Settings[K]
     default: throw new Error(`unknown setting ${String(key)}`)
   }
 }
@@ -64,6 +65,7 @@ export async function setSetting<K extends SettingKey>(core: PassCore, key: K, v
   else if (key === 'clipSecs') v = CLIP_OK.includes(Number(value)) ? Number(value) : DEFAULT_CLIP_SECS
   else if (key === 'askReveal') v = value === true
   else if (key === 'autofill') v = normAutofill(value)
+  else if (key === 'extOffer' || key === 'extLinkedShown') v = value === 'done' ? 'done' : ''
   else throw new Error(`unknown setting ${String(key)}`)
   await core.env.local.set({ [key]: v })
 }
