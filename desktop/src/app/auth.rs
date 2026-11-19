@@ -93,12 +93,12 @@ impl State {
         self.spawn(move || {
             // The attempt goes through PhraseStep: on failure it keeps the words with the error, on success it wipes them.
             let mut step = flow::PhraseStep::new();
-            let result = step.submit(&phrase, |w| flow::recover(&session, &dir, &api, &email, &password, w, hello)).map_err(|f| f.words());
+            let result = step.submit(&phrase, |w| flow::recover(&session, &dir, &api, &email, &password, w, hello)).map_err(|f| (*f == Fail::NotEnabled, f.words()));
             match result {
                 Ok(opened) => Done::Apply(Box::new(move |s: &mut State| s.opened(opened))),
-                Err(fail) => {
+                Err((not_enabled, fail)) => {
                     let words = Zeroizing::new(step.words().to_owned());
-                    Done::Apply(Box::new(move |s: &mut State| s.recovery_failed(fail, &words)))
+                    Done::Apply(Box::new(move |s: &mut State| s.recovery_failed(fail, not_enabled, &words)))
                 }
             }
             // `step` drops here and zeroises its copy of the words.
@@ -107,7 +107,11 @@ impl State {
 
     /// A failed recovery attempt: the error shows next to the field and the words are back in it, so the person
     /// can fix one word or retry (disk, network) without retyping. Gone when the person leaves the screen.
-    fn recovery_failed(&mut self, problem: &'static str, words: &str) {
+    /// Pass being off for the account is not the phrase's fault: that goes to the not-enabled screen.
+    fn recovery_failed(&mut self, problem: &'static str, not_enabled: bool, words: &str) {
+        if not_enabled {
+            return self.not_enabled();
+        }
         if self.screen == Screen::Recovery {
             self.phrase.text = words.to_owned();
         }
@@ -205,6 +209,22 @@ mod tests {
         assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
         assert!(s.phrase.text.is_empty() && s.problem.is_none());
         let _ = (std::fs::remove_dir_all(dir1), std::fs::remove_dir_all(dir2));
+    }
+
+    #[test]
+    fn pass_not_enabled_during_recovery_leaves_the_recovery_screen() {
+        let dir = std::env::temp_dir().join(format!("bbpass-ne-{}", Uuid::new_v4()));
+        let mut s = State::with(dir.clone(), Net::new(crate::net::fake::Server::default()), "http://test/api".into(), false);
+        s.screen = Screen::Recovery;
+        s.recovery_failed(Fail::NotEnabled.words(), true, "some words");
+        assert_eq!(s.screen, Screen::NotEnabled);
+        assert!(s.problem.is_none());
+        // Any other failure stays on the Recovery screen with the error shown.
+        s.screen = Screen::Recovery;
+        s.recovery_failed(Fail::WrongKey.words(), false, "some words");
+        assert_eq!(s.screen, Screen::Recovery);
+        assert_eq!(s.problem, Some(Fail::WrongKey.words()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
