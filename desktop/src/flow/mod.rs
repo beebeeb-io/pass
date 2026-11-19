@@ -94,6 +94,22 @@ pub(crate) fn interned(text: String) -> &'static str {
     s
 }
 
+/// Names the folder Pass tried to write, so a refused write (a sandboxed app, a read-only folder) has a cause.
+/// On macOS only; Windows keeps the plain sentence.
+fn disk_words() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        let dir = crate::keybag::data_dir();
+        interned(format!(
+            "Beebeeb couldn't save the local copy on {} in {}. Check that this app may write to that folder.",
+            crate::platform::device_name(),
+            dir.display()
+        ))
+    }
+    #[cfg(not(target_os = "macos"))]
+    interned(format!("Beebeeb couldn't save the local copy on {}.", crate::platform::device_name()))
+}
+
 impl Fail {
     pub fn words(&self) -> &'static str {
         match self {
@@ -113,7 +129,7 @@ impl Fail {
             Fail::WrongPin(_) => "That PIN isn't right.",
             Fail::PinGone => "Too many wrong PINs. The PIN was removed; use your password.",
             Fail::Expired => "Your session ended. Sign out and sign in again.",
-            Fail::Disk => interned(format!("Beebeeb couldn't save the local copy on {}.", crate::platform::device_name())),
+            Fail::Disk => disk_words(),
             Fail::Failed => "Beebeeb couldn't open the vault. Nothing was unlocked.",
             Fail::NoPassApi => "This Beebeeb server has no Pass API yet, so the vault can't be opened. Your recovery phrase was not the problem.",
             Fail::Unavailable => "Deleting your account isn't available in this app yet. Nothing was deleted.",
