@@ -1,11 +1,13 @@
 //! Software WebAuthn authenticator for the Pass extension provider. P-256 keygen, ES256 and the COSE key come from core
-//! (`webauthn_cred`); this module owns the rpId check, authenticatorData, the "none" attestation and the sealing of the
-//! private key into the item (`model::Passkey.key`, PKCS#8 base64, which the vault encrypts).
+//! (`webauthn_cred`), and so does the PKCS#8 form of the private key (`model::Passkey.key`, base64, which the vault
+//! encrypts) and the SPKI form of the public key; this module owns the rpId check, authenticatorData and the "none"
+//! attestation.
 //!
 //! `request_json` is the extension's `CreateRequest` / `GetRequest` (binary fields base64url); the result is its
-//! `CredentialJSON`. Flags are UP|UV|BE|BS (+AT on create), signCount 0, attestation "none".
+//! `CredentialJSON`. Flags are UP|BE|BS (+AT on create), and UV only when the caller says the user was verified;
+//! signCount 0, attestation "none".
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use beebeeb_core::webauthn_cred::{COSE_ALG_ES256, CredentialKey};
 use rand::RngCore;
 use rand::rngs::OsRng;
@@ -26,17 +28,6 @@ const UV: u8 = 0x04;
 const BE: u8 = 0x08;
 const BS: u8 = 0x10;
 const AT: u8 = 0x40;
-
-/// DER SubjectPublicKeyInfo header for an uncompressed P-256 key (the 65 SEC1 bytes follow).
-const SPKI_P256: [u8; 26] = [
-    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce,
-    0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
-];
-/// PKCS#8 PrivateKeyInfo header for a P-256 key whose ECPrivateKey carries only the scalar (the 32 bytes follow).
-const PKCS8_P256: [u8; 35] = [
-    0x30, 0x41, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
-    0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x27, 0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20,
-];
 
 pub struct Created {
     pub record: Passkey,
@@ -153,19 +144,9 @@ fn client_data(kind: &str, challenge: &str, origin: &str) -> Result<Vec<u8>, Pas
     .into_bytes())
 }
 
-fn pkcs8_wrap(key: &CredentialKey) -> String {
-    let mut der = PKCS8_P256.to_vec();
-    der.extend_from_slice(&key.to_secret_bytes()[..]);
-    STANDARD.encode(der)
-}
-
-fn pkcs8_open(b64: &str) -> Result<CredentialKey, PassError> {
-    let der = STANDARD.decode(b64).map_err(|_| malformed())?;
-    if der.len() != PKCS8_P256.len() + 32 || der[..PKCS8_P256.len()] != PKCS8_P256 {
-        return Err(malformed());
-    }
-    let scalar: [u8; 32] = der[PKCS8_P256.len()..].try_into().map_err(|_| malformed())?;
-    CredentialKey::from_secret_bytes(&scalar).map_err(|_| malformed())
+/// UP|BE|BS, plus UV when the user was verified for this ceremony.
+fn flags(user_verified: bool) -> u8 {
+    UP | BE | BS | if user_verified { UV } else { 0 }
 }
 
 fn rp_hash(rp_id: &str) -> [u8; 32] {
@@ -203,8 +184,9 @@ fn attestation_object(auth_data: &[u8]) -> Vec<u8> {
     o
 }
 
-/// Register: a new key, the passkey record for the vault, and the "none" attestation for the page.
-pub fn create(request_json: &str, origin: &str, now_ms: i64) -> Result<Created, PassError> {
+/// Register: a new key, the passkey record for the vault, and the "none" attestation for the page. `user_verified`
+/// sets the UV flag: true only when the user was verified (password, PIN or biometrics) for this ceremony.
+pub fn create(request_json: &str, origin: &str, now_ms: i64, user_verified: bool) -> Result<Created, PassError> {
     let req: CreateRequest = serde_json::from_str(request_json).map_err(|_| malformed())?;
     let rp_id = resolve_rp(req.rp.id.as_deref(), origin)?;
     if !req.pub_key_cred_params.is_empty()
@@ -227,15 +209,14 @@ pub fn create(request_json: &str, origin: &str, now_ms: i64) -> Result<Created, 
 
     let cose = key.cose_public_key();
     let mut auth = rp_hash(&rp_id).to_vec();
-    auth.push(UP | UV | BE | BS | AT);
+    auth.push(flags(user_verified) | AT);
     auth.extend_from_slice(&[0, 0, 0, 0]);
     auth.extend_from_slice(&AAGUID);
     auth.extend_from_slice(&(cred_id.len() as u16).to_be_bytes());
     auth.extend_from_slice(&cred_id);
     auth.extend_from_slice(&cose);
 
-    let mut spki = SPKI_P256.to_vec();
-    spki.extend_from_slice(&key.public_key_sec1());
+    let spki = key.public_key_spki_der();
 
     let record = Passkey {
         id: b64u(&rec_id),
@@ -243,7 +224,7 @@ pub fn create(request_json: &str, origin: &str, now_ms: i64) -> Result<Created, 
         user_name: req.user.name,
         user_handle: req.user.id,
         credential_id: credential_id.clone(),
-        key: pkcs8_wrap(&key),
+        key: key.to_pkcs8_base64().as_str().to_owned(),
         alg: COSE_ALG_ES256,
         created: now_ms,
     };
@@ -261,8 +242,8 @@ pub fn create(request_json: &str, origin: &str, now_ms: i64) -> Result<Created, 
 }
 
 /// Sign in with a stored passkey: authenticatorData (no AT) and a DER ES256 signature over
-/// `authenticatorData || SHA-256(clientDataJSON)`.
-pub fn get(record: &Passkey, request_json: &str, origin: &str) -> Result<Value, PassError> {
+/// `authenticatorData || SHA-256(clientDataJSON)`. `user_verified` sets the UV flag, as in [`create`].
+pub fn get(record: &Passkey, request_json: &str, origin: &str, user_verified: bool) -> Result<Value, PassError> {
     let req: GetRequest = serde_json::from_str(request_json).map_err(|_| malformed())?;
     let rp_id = resolve_rp(req.rp_id.as_deref(), origin)?;
     if record.rp_id != rp_id {
@@ -274,10 +255,10 @@ pub fn get(record: &Passkey, request_json: &str, origin: &str) -> Result<Value, 
     if !req.allow_credentials.is_empty() && !req.allow_credentials.iter().any(|c| c.id == record.credential_id) {
         return Err(malformed());
     }
-    let key = pkcs8_open(&record.key)?;
+    let key = CredentialKey::from_pkcs8_base64(&record.key).map_err(|_| malformed())?;
     let client_data = client_data("webauthn.get", &req.challenge, origin)?;
     let mut auth = rp_hash(&rp_id).to_vec();
-    auth.push(UP | UV | BE | BS);
+    auth.push(flags(user_verified));
     auth.extend_from_slice(&[0, 0, 0, 0]);
     let hash: [u8; 32] = Sha256::digest(&client_data).into();
     let sig = key.sign(&auth, &hash);

@@ -11,7 +11,7 @@ publish = false
 beebeeb-pass = { path = "../crates/beebeeb-pass", features = ["native-http"] }
 beebeeb-pass-import = { path = "../crates/beebeeb-pass-import" }
 beebeeb-pass-nm = { path = "../crates/beebeeb-pass-nm" }
-beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "b941209d1866c376ee35797d29a222a81e439954", default-features = false }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "d96d4a806d213f9e17de5c1dde0a6adac3bb37f8", default-features = false }
 rune = { git = "https://github.com/anomalyco/rune", rev = "c92e462e", default-features = false, features = ["accessibility"] }
 uuid = { version = "1", features = ["v4"] }
 zeroize = "1"
