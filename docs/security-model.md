@@ -13,7 +13,7 @@ receives the API cookie.
 | `sealed` | the master key | AES-256-GCM under a key from the account password (Argon2id, 256 MiB, t=4, p=2, random salt) |
 | `session` | the session token | AES-256-GCM under a key derived from the master key, bound to the per-browser device id |
 | `pin` | the master key, PIN-wrapped | key from the PIN (Argon2id) combined with a 32-byte share only the server holds |
-| `passkey` | the master key, authenticator-wrapped | WebAuthn PRF output |
+| `passkey` | the master key, authenticator-wrapped (unlock) | WebAuthn PRF output |
 | `revoke` | a random secret | lets a locked browser revoke its own session at sign-out; the server keeps only its hash |
 | `snapshot` | vault list and item envelopes | ciphertext only (they are already encrypted) |
 
@@ -25,7 +25,7 @@ Keys and the token live in wasm memory only while unlocked. Reload, a new tab or
 | IndexedDB copy, nothing else | ciphertext; no usable session token (it opens only with the master key) |
 | plus time and hardware | an offline Argon2id search against the account password through `sealed` (256 MiB per guess) |
 | the PIN record | nothing offline: the PIN key needs the server's share, released only for a correct verifier; 3 wrong tries delete the PIN server-side and revoke the session |
-| the passkey record | nothing without the authenticator |
+| the passkey record | nothing without the authenticator (the PRF output opens it; `crates/beebeeb-pass/src/passkey.rs`) |
 | a server database copy | the PIN share and a hash of the verifier, but not the local salt or blob |
 | the unlocked page (XSS, malicious extension) | everything the open vault shows; this is why the CSP forbids inline script, `unsafe-eval` and untrusted DOM sinks (Trusted Types) |
 
@@ -44,6 +44,72 @@ host: the master key, vault keys and token are dropped from memory, not just hid
   tabs over a BroadcastChannel; an unlock does not unlock other tabs.
 - Core's contract is the source of truth: neither level is encryption of the data, and the vault-closed level opens
   only through a strong install. The web host implements the screen level only.
+
+## Passkeys
+Two separate features: Pass stores passkeys for other sites, and Pass can unlock with a passkey.
+
+### Passkey items (the extension as a passkey provider)
+- **Where the key lives.** A saved passkey is a `passkey` item (`model::Passkey` in `crates/beebeeb-pass/src/model.rs`,
+  `Item.passkeys`). The P-256 private key is in the record as PKCS#8 (base64), inside the item, so the vault encrypts
+  it like any other item field (envelopes below). It is never written anywhere else.
+  The extension saves it with `createItem` in the first vault where the user is owner or editor
+  (`extension/src/passkeys-bg.ts`, `passStore`). Trashed and archived items are not offered.
+- **Where the crypto runs.** Key generation, ES256, authenticatorData and the attestation are Rust
+  (`crates/beebeeb-pass/src/passkey_provider.rs`, P-256 and the COSE key from core `webauthn_cred`), reached through
+  `crates/beebeeb-pass-wasm/src/passkey_provider.rs`. The TypeScript (`extension/src/passkeys.ts`) only moves JSON.
+- **What it signs.** ES256 (alg -7) over `authenticatorData || SHA-256(clientDataJSON)`, DER signature
+  (`passkey_provider::get`). A create request that lists no ES256 gets `passkey_alg_unsupported`; the extension then
+  declines and the browser's own passkeys take over.
+- **Flags, counter, attestation.** UP, UV, BE and BS are always set, AT on create; signCount is always 0; attestation
+  is `"none"` with a fixed Beebeeb Pass AAGUID (`passkey_provider.rs`: `AAGUID`, `create`, `attestation_object`).
+  The flags claim user verification and a backup-eligible, backed-up credential because the vault is unlocked by the
+  user and syncs; signCount 0 means a relying party cannot detect a cloned key by counter.
+- **rpId and origin.** `rp_id_allowed` (`passkey_provider.rs`): https, or http on `localhost` / `127.0.0.1`; the
+  rpId is the page's host or a parent of it; never a public suffix (the `psl` crate), never an IP or an IP parent.
+  `get` also refuses a record whose rpId differs from the request's (`passkey_rp_mismatch`). The origin comes from
+  the browser's report for the message port (`sender.origin`, else `sender.url`), never from the page and never
+  from the tab URL (`extension/src/passkeys-bg.ts`, `senderOrigin`). clientDataJSON is built by the crate from that
+  origin, with `crossOrigin` false.
+- **Top frame only.** The page hook is injected with `all_frames: false` (`extension/manifest.json`) and the worker
+  accepts only `frameId === 0` from this extension (`extension/src/passkeys-bg.ts`). A cross-origin iframe gets the
+  browser's own passkeys.
+- **When it steps aside.** The page hook (`extension/src/passkeys-page.ts`) wraps `navigator.credentials.create` and
+  `get` for `publicKey` requests only. A locked vault, no matching passkey, a declined prompt, an rpId mismatch or a
+  missing wasm export all decline and the original browser call runs. **Conditional (autofill) mediation is not
+  handled:** `mediation: "conditional"` and `"silent"` pass straight to the browser.
+- **Prompts.** The worker asks the page for a `confirm` (save) or `choose` (sign in) answer before it creates or
+  signs (`extension/src/passkeys-bg.ts`, `extension/src/passkeys.ts`).
+
+### Unlock with a passkey
+- **What it is.** The WebAuthn PRF output (input: core's `prf_eval_input`) seals the master key on
+  this device with core `passkey_seal` (`seal_master_key` / `open_master_key`;
+  `crates/beebeeb-pass/src/passkey.rs`, `seal_master`, `open_master`). The record (credential id and the 61-byte
+  sealed key) is the `passkey` entry in the table above. The seal's AAD binds the credential id.
+- **No server part.** The credential is local to Pass: there is no server registration and no server change. Unlike
+  the PIN, there is no server share. A PIN is guessable (10^6 values), so its key needs a server-held share and a
+  3-try limit. The PRF output is a 32-byte secret that exists only inside the authenticator and is released after
+  user verification, so there is nothing to brute-force offline and nothing for the server to hold. The cost:
+  the server cannot revoke or rate-limit a passkey unlock; removing the passkey (or sign-out) deletes the record.
+- **Unlock.** `passkey_unlock` opens the record with the PRF output, opens the sealed session with the master key and
+  resumes it as a platform check (screen level only, like the PIN; `lock::resume` with `Proof::Platform`). A 401 from the server ends the
+  session (full sign-in); offline it resumes.
+- **Enrolment and the no-PRF fallback.** The web flow is `ui/src/pass/passkey-flow.ts`: `create()` with the PRF
+  extension; if the result has no PRF output and the authenticator did not say PRF is enabled, or a following `get()`
+  still has none, it fails with `passkey_no_prf`. Nothing is stored, and the screens (`ui/src/app/lockscreen.ts`,
+  `offerView`; `ui/src/app/settings.ts`) show no passkey offer, only the PIN suggestion. PIN and password
+  stay. The enrolment options ask for user verification, a non-discoverable credential, ES256 and RS256 and set no
+  `rp.id` (`passkey.rs`, `enroll_options_json`).
+- **Extension.** Enrolment and unlock run in the vault tab, not the popup: a WebAuthn prompt cannot be answered from
+  the popup, which shows "Open Pass" instead (`extension/src/popup.ts`). The vault tab runs the same flow
+  (`extension/src/remote.ts`: `enrollPasskeyFlow`, `unlockPasskeyFlow`) and sends the PRF output to the worker as
+  base64 over extension messaging, to `passkeyEnrollFinish` / `passkeyUnlockFinish` (`extension/src/broker.ts`).
+- **Windows desktop** keeps Windows Hello for this.
+
+### Not included
+- **Passkey sign-in to a Beebeeb account.** The wasm `passkeySignIn` is a stub (`not_implemented`) and the button is
+  hidden. Unlock needs a password sign-in on the device first.
+- **Firefox extension unlock** with a passkey.
+- Passkey providers on desktop and iOS.
 
 ## Envelopes
 - **Item:** a random item key per item, wrapped by the vault key; the item JSON is AEAD-encrypted with the item key,
