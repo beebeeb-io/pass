@@ -1,8 +1,8 @@
-//! The local unlock file: the account master key sealed under Windows Hello and under the password.
+//! The local unlock file: the account master key sealed under the platform unlock and under the password.
 //!
 //! The server keeps no password-wrapped master key, so after the first sign-in (password) and recovery phrase the
 //! master key lives only here, sealed twice with core's `seal_master_key`:
-//! - under the Hello secret (`hello::secret`): needs the person's face, finger or PIN on this PC;
+//! - under the Hello secret (`hello::secret`): needs the person's face, finger or PIN on this device;
 //! - under `derive_master_key(password, local salt)`: the fallback when Hello is missing or declined.
 //!
 //! The session token is sealed under a key derived from the master key (HKDF, `beebeeb/pass/keybag/v1`), so nothing usable sits in plaintext on disk.
@@ -97,7 +97,7 @@ fn seal_token(master: &MasterKey, token: &str) -> Result<String, KeyError> {
 }
 
 impl Keybag {
-    /// Seal `master` under the password, and under `hello` when this PC gave a secret.
+    /// Seal `master` under the password, and under `hello` when this device gave a secret.
     pub fn create(
         api: &str,
         email: &str,
@@ -160,7 +160,7 @@ impl Keybag {
         write_atomic(&dir.join(FILE), &json)
     }
 
-    /// Forget this account on this PC (sign-out).
+    /// Forget this account on this device (sign-out).
     pub fn erase(dir: &Path) {
         let _ = std::fs::remove_file(dir.join(FILE));
     }

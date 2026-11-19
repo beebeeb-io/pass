@@ -237,7 +237,7 @@ impl Draft {
         }
     }
 
-    /// Make an ed25519 key on this PC and fill the SSH fields (the key never leaves the device until the item is
+    /// Make an ed25519 key on this device and fill the SSH fields (the key never leaves the device until the item is
     /// sealed). Missing fields are added. Returns false when key generation failed.
     pub fn generate_ssh(&mut self) -> bool {
         let comment = self.title.text.trim().to_string();

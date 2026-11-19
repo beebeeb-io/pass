@@ -28,7 +28,7 @@ pub fn revoke_others(s: &Shared) -> Result<Vec<SessionInfo>, Fail> {
     list_sessions(s)
 }
 
-/// "Sign out of all Beebeeb apps": the server ends every session; the caller then forgets this PC.
+/// "Sign out of all Beebeeb apps": the server ends every session; the caller then forgets this device.
 pub fn revoke_everywhere(s: &Shared) -> Result<(), Fail> {
     block_on(devices::revoke_all(lock(s).auth())).map_err(|e| fail_write(&e))
 }

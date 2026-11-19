@@ -54,8 +54,8 @@ pub fn apply(s: &mut State, name: &str) {
         "2fa" => s.screen = Screen::SecondFactor,
         "recovery" => s.screen = Screen::Recovery,
         "locked" => s.screen = Screen::Locked,
-        // Windows Hello without a server: enrolling asks Hello for a credential and seals a throwaway key under
-        // it; the vault opens on a sample. "Lock now", then "Unlock with Windows Hello" asks Hello again.
+        // the platform unlock (Hello / Touch ID) without a server: enrolling asks Hello for a credential and seals a throwaway key under
+        // it; the vault opens on a sample. "Lock now", then the unlock button asks again.
         "hello" => {
             hello::DEMO_CREDENTIAL.store(true, std::sync::atomic::Ordering::Relaxed);
             s.demo_hello = true;
@@ -175,7 +175,7 @@ fn enroll_hello(dir: &std::path::Path) -> Result<Opened, Fail> {
         .inspect_err(|e| note(dir, &format!("keybag: {e:?}")))
         .map_err(|_| Fail::Failed)?;
     bag.save(dir).inspect_err(|e| note(dir, &format!("save: {e}"))).map_err(|_| Fail::Disk)?;
-    Ok(Opened { vault: sample(), keybag: Some(bag), note: Some("Windows Hello enrolled (demo).") })
+    Ok(Opened { vault: sample(), keybag: Some(bag), note: Some(crate::flow::interned(format!("{} enrolled (demo).", crate::platform::unlock_name()))) })
 }
 
 /// The Hello half of an unlock: the credential signs, the keybag opens. No network.
@@ -183,5 +183,5 @@ pub fn unlock_hello(dir: &std::path::Path, bag: &Keybag) -> Result<Opened, Fail>
     let secret = hello::secret(false).inspect_err(|e| note(dir, &format!("unlock: {e:?} {}", hello::detail()))).map_err(Fail::Hello)?;
     note(dir, "unlock: Hello gave a secret");
     bag.open_hello(&secret).map_err(|e| if e == KeyError::Wrong { Fail::WrongPassword } else { Fail::Failed })?;
-    Ok(Opened { vault: sample(), keybag: None, note: Some("Unlocked with Windows Hello (demo).") })
+    Ok(Opened { vault: sample(), keybag: None, note: Some(crate::flow::interned(format!("Unlocked with {} (demo).", crate::platform::unlock_name()))) })
 }

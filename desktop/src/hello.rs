@@ -1,4 +1,4 @@
-//! Windows Hello as a key, not a gate.
+//! The platform unlock as a key, not a gate.
 //!
 //! Hello creates a hardware-backed RSA key pair (`KeyCredentialManager`); using it asks the person for face,
 //! finger or PIN. We sign one fixed challenge with it. RSA PKCS#1 v1.5 signatures are deterministic, so the same

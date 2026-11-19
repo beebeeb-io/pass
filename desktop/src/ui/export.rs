@@ -12,8 +12,9 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
         .child(label(
             "exp-lede",
             &format!(
-                "Save {} to a file on this PC. Choose the encrypted file to keep a backup, or CSV to move to another app.",
-                s.open.as_ref().map_or("this vault", |o| o.name.as_str())
+                "Save {} to a file on {}. Choose the encrypted file to keep a backup, or CSV to move to another app.",
+                s.open.as_ref().map_or("this vault", |o| o.name.as_str()),
+                crate::platform::device_name()
             ),
             type_::BODY,
             t.text_secondary,

@@ -3,7 +3,7 @@
 //! A random 32-byte secret lives in the Keychain as a generic password whose access control is
 //! `biometryCurrentSet`: reading it makes the system ask for Touch ID, and enrolling or removing a finger
 //! invalidates it (the item is gone, so the password is the way in again). The secret is what core's
-//! `seal_master_key` wraps the master key under (see `keybag`), exactly like the Windows Hello secret.
+//! `seal_master_key` wraps the master key under (see `keybag`), exactly like the platform-unlock secret.
 //! The calls block until the person answers: run them on a worker thread, never the UI thread.
 
 use super::{Availability, HelloError};

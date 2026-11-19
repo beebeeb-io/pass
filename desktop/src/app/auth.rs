@@ -67,7 +67,7 @@ impl State {
         self.spawn(move || Done::Opened(flow::recover(&session, &dir, &api, &email, &password, &phrase, hello)));
     }
 
-    /// Forget this account on this PC: the keybag and the offline copy go, the session ends.
+    /// Forget this account on this device: the keybag and the offline copy go, the session ends.
     pub fn sign_out(&mut self) {
         self.acct.reset();
         let pin_device = forget_pin_file(&self.dir);
@@ -101,7 +101,7 @@ impl State {
 
 }
 
-/// Delete this PC's pin.json; returns the device id the server knows the PIN by, if there was one.
+/// Delete this device's pin.json; returns the device id the server knows the PIN by, if there was one.
 fn forget_pin_file(dir: &std::path::Path) -> Option<String> {
     let id = flow::PinFile::load(dir).map(|f| f.device_id);
     flow::PinFile::erase(dir);

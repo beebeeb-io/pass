@@ -1,4 +1,4 @@
-//! The link jobs: sign in on this PC by approval from another device (QR and typed code), and approve a
+//! The link jobs: sign in on this device by approval from another device (QR and typed code), and approve a
 //! sign-in on another device. All crypto is `beebeeb_pass::link` (core `device_link`); this file only drives it.
 //!
 //! The crate keeps each link's handshake in thread-local state, so one link runs start to finish on ONE worker
@@ -84,7 +84,7 @@ impl Fail2 {
             Fail2::NoNetwork => "Beebeeb can't be reached. Check your connection.",
             Fail2::SessionEnded => "Your session ended. Sign out and sign in again.",
             Fail2::WrongPassword => "That password isn't right.",
-            Fail2::Hello => "Windows Hello couldn't confirm it's you. Use your password instead.",
+            Fail2::Hello => super::interned(format!("{} couldn't confirm it's you. Use your password instead.", crate::platform::unlock_name())),
             Fail2::Other => "That didn't work. Start again.",
         }
     }

@@ -22,7 +22,7 @@ fn notice(key: &str, title: &str, body: &str, bad: bool, t: &Theme) -> El {
         .child(label(&format!("{key}-body"), body, type_::STATUS, t.text_secondary).wrap())
 }
 
-/// The lock screen: password, Windows Hello and PIN where this PC and account have them.
+/// The lock screen: password, the platform unlock and PIN where this device and account have them.
 pub(super) fn locked(s: &State, t: &Theme) -> El {
     let u = &s.lock_ui;
     match u.step {
@@ -83,7 +83,7 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
     lock_card(t, c)
 }
 
-/// "Turn on Windows Hello": the password once, then the key is bound to this PC.
+/// "Turn on" the platform unlock: the password once, then the key is bound to this device.
 fn hello_offer(s: &State, t: &Theme) -> El {
     lock_card(
         t,

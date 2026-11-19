@@ -2,7 +2,7 @@
 //!
 //! Sign-in goes through the session API (`flow`, `session`): email and password (OPAQUE, through core), the second
 //! factor when the account has one, then the recovery phrase once, which opens the master key. From then on the
-//! keybag (`keybag`) holds that key sealed under Windows Hello and under the password, and the last synced vault
+//! keybag (`keybag`) holds that key sealed under the platform unlock and under the password, and the last synced vault
 //! is kept on disk as ciphertext, so a locked or offline PC still opens it. Everything that touches the network
 //! or Argon2 runs on a worker thread and reports back through `inbox`, so the window never freezes. An auto-lock
 //! timer, the quick-access panel on Ctrl+Shift+\ and the item editor, generator and importer live in `State`.
@@ -242,7 +242,7 @@ impl State {
     }
 
     /// The app over `dir` (keybag and offline copy) and a server behind `net`. `hello_ok` says whether to use
-    /// Windows Hello: tests pass false, since a real Hello prompt never gets answered there and its worker blocks.
+    /// The platform unlock: tests pass false, since a real Hello prompt never gets answered there and its worker blocks.
     pub fn with(dir: PathBuf, net: Net, api: String, hello_ok: bool) -> Self {
         let keybag = Keybag::load(&dir);
         let acct = account::Acct::load(&dir);

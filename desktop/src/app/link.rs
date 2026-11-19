@@ -53,7 +53,7 @@ pub struct LinkState {
     pub cancel: Arc<AtomicBool>,
     /// The code typed on the approving device.
     pub code: TextEdit,
-    /// The password, when Windows Hello is not there to prove it is the person.
+    /// The password, when the platform unlock is not there to prove it is the person.
     pub password: TextEdit,
     pub problem: Option<&'static str>,
 }

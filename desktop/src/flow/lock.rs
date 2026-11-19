@@ -7,7 +7,7 @@ pub enum How {
     Password(Zeroizing<String>),
     Hello,
     Pin(Zeroizing<String>),
-    /// The password, and Windows Hello is turned on for next time (the Hello opt-in step).
+    /// The password, and the platform unlock is turned on for next time (the Hello opt-in step).
     PasswordTurnOnHello(Zeroizing<String>),
 }
 

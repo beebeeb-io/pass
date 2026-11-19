@@ -69,12 +69,16 @@ pub(super) fn second_factor(s: &State, t: &Theme) -> El {
     )
 }
 
-/// The master key never leaves your devices: the recovery phrase opens it once, on this PC.
+/// The master key never leaves your devices: the recovery phrase opens it once, on this device.
 pub(super) fn recovery(s: &State, t: &Theme) -> El {
     let hello_line = if s.hello_ok {
-        "Windows Hello will protect the key on this PC; your password stays as the fallback."
+        format!(
+            "{} will protect the key on {}; your password stays as the fallback.",
+            crate::platform::unlock_name(),
+            crate::platform::device_name()
+        )
     } else {
-        "Your password will protect the key on this PC."
+        format!("Your password will protect the key on {}.", crate::platform::device_name())
     };
     auth_card(
         t,
@@ -92,7 +96,7 @@ pub(super) fn recovery(s: &State, t: &Theme) -> El {
                     .on_edit(|s: &mut State| &mut s.phrase)
                     .on_submit(|s: &mut State, _| s.submit_recovery()),
             )
-            .child(label("recovery-hello", hello_line, type_::BODY, t.text_secondary))
+            .child(label("recovery-hello", &hello_line, type_::BODY, t.text_secondary))
             .child(problem(s, t))
             .child(primary("recovery-submit", if s.busy { "Unlocking…" } else { "Unlock" }, t).on_press(|s: &mut State| s.submit_recovery()))
             .child(outline("recovery-link", "Ask another device instead", t).on_press(|s: &mut State| s.start_link_new())),

@@ -30,7 +30,7 @@ pub fn second_factor(s: &Shared, code: &str) -> Result<(), Fail> {
 }
 
 /// First sign-in, last step: the recovery phrase opens the master key, the vault loads, and the keybag is
-/// written so the next unlock needs only Hello or the password. `want_hello` asks Windows Hello to bind a key.
+/// written so the next unlock needs only Hello or the password. `want_hello` asks the platform unlock to bind a key.
 pub fn recover(
     s: &Shared,
     dir: &Path,

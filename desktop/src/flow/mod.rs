@@ -80,6 +80,19 @@ pub enum Fail {
     Unavailable,
 }
 
+/// Copy that names the platform ("Touch ID", "this Mac") is built once per distinct text and kept, so `words`
+/// can stay `&'static str`.
+pub(crate) fn interned(text: String) -> &'static str {
+    static SEEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(s) = seen.iter().find(|s| **s == text) {
+        return s;
+    }
+    let s: &'static str = Box::leak(text.into_boxed_str());
+    seen.push(s);
+    s
+}
+
 impl Fail {
     pub fn words(&self) -> &'static str {
         match self {
@@ -92,14 +105,14 @@ impl Fail {
             Fail::WrongKey => "That recovery phrase doesn't open this account's vault.",
             Fail::NoNetwork => "Beebeeb can't be reached. Check your connection.",
             Fail::NotSaved => "You're offline. That change wasn't saved.",
-            Fail::Hello(HelloError::Cancelled) => "Windows Hello was cancelled. Use your password instead.",
-            Fail::Hello(_) => "Windows Hello couldn't unlock Pass. Use your password instead.",
+            Fail::Hello(HelloError::Cancelled) => interned(format!("{} was cancelled. Use your password instead.", crate::platform::unlock_name())),
+            Fail::Hello(_) => interned(format!("{} couldn't unlock Pass. Use your password instead.", crate::platform::unlock_name())),
             Fail::WrongPin(2) => "That PIN isn't right. 2 tries left.",
             Fail::WrongPin(1) => "That PIN isn't right. 1 try left.",
             Fail::WrongPin(_) => "That PIN isn't right.",
             Fail::PinGone => "Too many wrong PINs. The PIN was removed; use your password.",
             Fail::Expired => "Your session ended. Sign out and sign in again.",
-            Fail::Disk => "Beebeeb couldn't save the local copy on this PC.",
+            Fail::Disk => interned(format!("Beebeeb couldn't save the local copy on {}.", crate::platform::device_name())),
             Fail::Failed => "Beebeeb couldn't open the vault. Nothing was unlocked.",
             Fail::Unavailable => "Deleting your account isn't available in this app yet. Nothing was deleted.",
         }
