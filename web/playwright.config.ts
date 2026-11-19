@@ -22,7 +22,8 @@ export default defineConfig({
   reporter: [['list']],
   use: { baseURL: 'http://localhost:5175', trace: 'retain-on-failure', screenshot: 'only-on-failure', acceptDownloads: true },
   webServer: {
-    command: `export BB_API_URL=${API_URL}; bun run build && bun run dev`,
+    // Dummy store listing so the onboarding step is on (e2e/onboard.e2e.ts); the real build values come from the release env.
+    command: `export BB_API_URL=${API_URL} PASS_EXT_CHROME_URL=https://store.example/chrome PASS_EXT_CHROME_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; bun run build && bun run dev`,
     url: 'http://localhost:5175',
     reuseExistingServer: true,
     timeout: 180_000,
