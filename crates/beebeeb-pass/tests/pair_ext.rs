@@ -174,12 +174,33 @@ fn own_session_wins_else_the_apps_token() {
     block_on(resume_from_handoff(&mut auth, &handoff(EMAIL, "app-tok"), None, DEV, EMAIL)).unwrap();
     assert_eq!(auth.session_token(), Some("app-tok"));
 
-    // an own session sealed under another key or device is ignored
+}
+
+#[test]
+fn unopened_own_session_is_refused_without_falling_back_to_the_apps_token() {
     let wrong = seal_session(&MasterKey::from_bytes([1; 32]), DEV, "stale").unwrap();
     for sealed in [&wrong[..], &seal_session(&master(), "dev-2", "stale").unwrap()[..]] {
-        let mut auth = AuthSession::new(Fake::new(200));
-        block_on(resume_from_handoff(&mut auth, &handoff(EMAIL, "app-tok"), Some(sealed), DEV, EMAIL)).unwrap();
-        assert_eq!(auth.session_token(), Some("app-tok"));
+        let fake = Fake::new(200);
+        let mut auth = AuthSession::new(fake.clone());
+        let r = block_on(resume_from_handoff(&mut auth, &handoff(EMAIL, "app-tok"), Some(sealed), DEV, EMAIL));
+        assert!(r.is_err());
+        assert!(fake.seen.borrow().is_empty(), "no request made");
+        assert_eq!(auth.session_token(), None);
+        assert!(!auth.is_unlocked());
+    }
+}
+
+#[test]
+fn signed_out_and_unpair_clear_handoff_and_record_without_an_open_channel() {
+    for ev in [Event::SignedOut, Event::Unpair] {
+        let (mut ext, mut app) = connected();
+        let w = app.seal(Inner::Unlock(handoff(EMAIL, "t")));
+        ext.receive_at(&w, 1);
+        ext.begin(); // reopening: the channel is no longer open, the handoff is still held
+        let w = ext.send(ev);
+        assert!(matches!(w, Wire::Refused { reason: Reason::Declined }));
+        assert!(ext.record().is_none(), "{ev:?} drops the record");
+        assert!(ext.take_handoff_at(1).is_none(), "{ev:?} drops the handoff");
     }
 }
 
@@ -220,6 +241,37 @@ fn handoff_expires_after_sixty_seconds() {
     let w = app.seal(Inner::Unlock(handoff(EMAIL, "t")));
     ext.receive_at(&w, 1_000);
     assert!(ext.take_handoff_at(1_000 + HANDOFF_TTL_MS).is_some());
+}
+
+#[test]
+fn expired_handoff_is_dropped_on_receive_and_tick_not_only_on_take() {
+    let (mut ext, mut app) = connected();
+    let w = app.seal(Inner::Unlock(handoff(EMAIL, "t")));
+    ext.receive_at(&w, 1_000);
+    // a later frame drops it
+    let w = app.seal(Inner::State(AppState::Open));
+    ext.receive_at(&w, 1_000 + HANDOFF_TTL_MS + 1);
+    assert!(ext.take_handoff_at(1_000 + HANDOFF_TTL_MS + 1).is_none());
+
+    // a timer tick drops it; a take with a clock gone backwards would otherwise still hand it out
+    let w = app.seal(Inner::Unlock(handoff(EMAIL, "t")));
+    ext.receive_at(&w, 5_000);
+    ext.tick(5_000 + HANDOFF_TTL_MS + 1);
+    assert!(ext.take_handoff_at(5_000).is_none());
+}
+
+#[test]
+fn unauthenticated_unknown_pair_is_ignored_on_an_open_channel() {
+    let (mut ext, mut app) = connected();
+    let w = app.seal(Inner::Unlock(handoff(EMAIL, "t")));
+    ext.receive_at(&w, 1);
+    let step = ext.receive_at(&Wire::Refused { reason: Reason::UnknownPair }, 2);
+    assert_eq!(step.event, None);
+    assert!(ext.record().is_some(), "record kept");
+    // the channel still works and the handoff is still held
+    let w = app.seal(Inner::State(AppState::Open));
+    assert_eq!(ext.receive_at(&w, 3).event, Some(ExtEvent::State(AppState::Open)));
+    assert!(ext.take_handoff_at(3).is_some());
 }
 
 #[test]
