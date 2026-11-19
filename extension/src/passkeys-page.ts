@@ -21,17 +21,22 @@ function toGet(o: PublicKeyCredentialRequestOptions): GetRequest {
 export function toCredential(j: CredentialJSON): PublicKeyCredential {
   const r = j.response
   const response: Record<string, unknown> = { clientDataJSON: buf(r.clientDataJSON) }
+  const json: Record<string, unknown> = { id: j.id, rawId: j.id, type: 'public-key', authenticatorAttachment: j.authenticatorAttachment, clientExtensionResults: {} }
   if (r.attestationObject) {
     Object.assign(response, { attestationObject: buf(r.attestationObject), getTransports: () => ['internal', 'hybrid'],
-      getAuthenticatorData: () => buf(r.authenticatorData!), getPublicKey: () => buf(r.publicKey!), getPublicKeyAlgorithm: () => r.publicKeyAlgorithm })
+      getAuthenticatorData: () => buf(r.authenticatorData!), getPublicKey: () => buf(r.publicKey!), getPublicKeyAlgorithm: () => r.publicKeyAlgorithm,
+      toJSON: () => ({ clientDataJSON: r.clientDataJSON, authenticatorData: r.authenticatorData, transports: ['internal', 'hybrid'], publicKey: r.publicKey,
+        publicKeyAlgorithm: r.publicKeyAlgorithm, attestationObject: r.attestationObject }) })
   } else {
-    Object.assign(response, { authenticatorData: buf(r.authenticatorData!), signature: buf(r.signature!), userHandle: r.userHandle ? buf(r.userHandle) : null })
+    Object.assign(response, { authenticatorData: buf(r.authenticatorData!), signature: buf(r.signature!), userHandle: r.userHandle ? buf(r.userHandle) : null,
+      toJSON: () => ({ clientDataJSON: r.clientDataJSON, authenticatorData: r.authenticatorData, signature: r.signature, ...(r.userHandle ? { userHandle: r.userHandle } : {}) }) })
   }
-  return { id: j.id, rawId: buf(j.rawId), type: 'public-key', authenticatorAttachment: j.authenticatorAttachment, response,
-    getClientExtensionResults: () => ({}) } as unknown as PublicKeyCredential
+  const cred = { id: j.id, rawId: buf(j.rawId), type: 'public-key', authenticatorAttachment: j.authenticatorAttachment, response,
+    getClientExtensionResults: () => ({}), toJSON: () => ({ ...json, rawId: j.rawId, response: (response.toJSON as () => unknown)() }) }
+  return cred as unknown as PublicKeyCredential
 }
 
-/** Replace create/get on `nav.credentials`. Only `publicKey` requests are ours; everything else passes straight through. */
+/** Replace create/get on `nav.credentials`. Only `publicKey` requests are ours; everything else passes straight through, and so do `silent` and `conditional` mediation (the browser's own autofill owns those). */
 export function installPasskeyHook(nav: { credentials: CredentialsContainer }, ask: Ask): void {
   const cc = nav.credentials, create = cc.create.bind(cc), get = cc.get.bind(cc)
   const run = async <T>(op: 'create' | 'get', req: CreateRequest | GetRequest, fallback: () => Promise<T>): Promise<T> => {
@@ -44,7 +49,7 @@ export function installPasskeyHook(nav: { credentials: CredentialsContainer }, a
     return run('create', toCreate(o.publicKey), () => create(o)) as Promise<Credential | null>
   }
   cc.get = (o?: CredentialRequestOptions) => {
-    if (!o?.publicKey || o.mediation === 'silent' || o.signal?.aborted) return get(o)
+    if (!o?.publicKey || o.mediation === 'silent' || o.mediation === 'conditional' || o.signal?.aborted) return get(o)
     return run('get', toGet(o.publicKey), () => get(o)) as Promise<Credential | null>
   }
 }
