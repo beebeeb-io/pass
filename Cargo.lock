@@ -678,6 +678,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "beebeeb-pass-setup"
+version = "0.1.0"
+dependencies = [
+ "beebeeb-pass-nm",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "beebeeb-pass-uniffi"
 version = "0.1.0"
 dependencies = [
