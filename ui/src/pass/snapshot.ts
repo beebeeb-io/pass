@@ -17,27 +17,44 @@ export async function writeSnapshot(core: PassCore, s: SessionLike | undefined =
 }
 export const dropSnapshot = (core: PassCore): Promise<void> => core.env.local.remove([KEY])
 
-/** Hooks the session once: a successful pull/list is a sync (snapshot written after it); a travel change wipes the snapshot;
- *  writes are refused while the session came from a snapshot and the server is still unreachable. */
+/** Hooks the session once. wasm-bindgen async methods hold a borrow on the session until they finish, and a second call made
+ *  meanwhile throws "recursive use of an object" (an upload racing the list refresh). So every async session call goes through
+ *  one queue, and the snapshot work (cache mirror, export: sync `&mut` calls) runs inside its call, when nothing else is active.
+ *  A successful pull/list is a sync (snapshot written after it); a travel change wipes the snapshot; writes are refused while
+ *  the session came from a snapshot and the server is still unreachable. */
 export function attachSnapshot(core: PassCore, s: SessionLike | undefined = core.session): void {
   if (!s || wrapped.has(s)) return
   wrapped.add(s)
-  const after = (name: 'listVaults' | 'pullItems' | 'travelSet' | 'vaultTravelSafe', fn: () => Promise<void>) => {
+  let tail: Promise<unknown> = Promise.resolve()
+  const wrap = (name: string, post?: (args: any[], result: any) => Promise<void> | void, pre?: () => void) => {
     const orig = (s as any)[name] as ((...a: any[]) => Promise<any>) | undefined
     if (typeof orig !== 'function') return
-    ;(s as any)[name] = async (...a: any[]) => { const r = await orig.apply(s, a); await fn(); return r }
-  }
-  after('listVaults', () => writeSnapshot(core, s))
-  after('pullItems', () => writeSnapshot(core, s))
-  after('travelSet', () => dropSnapshot(core))
-  after('vaultTravelSafe', () => dropSnapshot(core))
-  for (const name of ['saveItem', 'deleteItem', 'createVault', 'updateVaultMeta'] as const) {
-    const orig = (s as any)[name] as (...a: any[]) => Promise<any>
     ;(s as any)[name] = (...a: any[]) => {
-      if (offlineLoaded.has(s)) { if (!isOnline(s)) return Promise.reject(new OfflineReadOnly()); offlineLoaded.delete(s) }
-      return orig.apply(s, a)
+      const run = tail.then(async () => {
+        pre?.()
+        const r = await orig.apply(s, a)
+        try { await post?.(a, r) } catch { /* snapshot only */ }
+        return r
+      })
+      tail = run.catch(() => undefined)
+      return run
     }
   }
+  const guard = () => { if (offlineLoaded.has(s)) { if (!isOnline(s)) throw new OfflineReadOnly(); offlineLoaded.delete(s) } }
+  const forget = (a: any[]) => { (s as any).forgetCached?.(a[0], a[1]) } // the mirror must not serve the pre-save copy
+  wrap('listVaults', () => writeSnapshot(core, s))
+  wrap('pullItems', async (a, r) => {
+    if (a[1] === 0 && !offlineLoaded.has(s)) (s as any).cacheFetched?.(a[0], JSON.stringify(r)) // the snapshot is exported from the cache
+    await writeSnapshot(core, s)
+  })
+  wrap('syncVault')
+  for (const n of ['attachUpload', 'attachDownload', 'attachDelete', 'usage']) wrap(n)
+  wrap('saveItem', forget, guard)
+  wrap('deleteItem', forget, guard)
+  wrap('createVault', undefined, guard)
+  wrap('updateVaultMeta', undefined, guard)
+  wrap('travelSet', () => dropSnapshot(core))
+  wrap('vaultTravelSafe', () => dropSnapshot(core))
 }
 
 /** After an unlock: with no network, load the stored snapshot so the list is readable. True when it was loaded. */
