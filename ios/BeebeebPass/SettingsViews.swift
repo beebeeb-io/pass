@@ -73,10 +73,10 @@ struct SettingsView: View {
                 }
                 header("Security")
                 group {
-                    row("clock", "Auto-lock", Prefs.label(autoLock)) {
+                    row("clock", "Auto-lock", nil) {
                         Picker("", selection: $autoLock) {
                             ForEach(Prefs.autoLockChoices, id: \.self) { Text(Prefs.label($0)).tag($0) }
-                        }.labelsHidden().accessibilityIdentifier("autolock-picker")
+                        }.labelsHidden().pickerStyle(.menu).tint(t.textSecondary).accessibilityIdentifier("autolock-picker")
                     }
                     divider
                     row("faceid", "Face ID", nil) {
@@ -109,16 +109,14 @@ struct SettingsView: View {
                         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                 }.accessibilityIdentifier("sign-out").padding(.top, 8)
                 Text("Signing out removes your vault and keys from this iPhone.").font(.system(size: 13)).foregroundStyle(t.textTertiary)
-            }.padding(.horizontal, 16).padding(.bottom, 110)
+            }.padding(.horizontal, 16).padding(.bottom, 150)
         }
         .background(t.surface)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
         .sheet(isPresented: $autofillHowTo) { AutoFillSetupView().presentationDetents([.medium, .large]) }
-        .confirmationDialog("Sign out of Beebeeb Pass?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-            Button("Sign out", role: .destructive) { Task { await app.signOut() } }.accessibilityIdentifier("confirm-sign-out")
-            Button("Cancel", role: .cancel) {}
-        }
+        .overlay(alignment: .bottom) { if confirmSignOut { signOutCard } }
+        .animation(.easeOut(duration: 0.2), value: confirmSignOut)
         .task {
             let s = app.session, ids = app.vaults.map(\.id)
             travel = try? await Task.detached { try s.travelState() }.value
@@ -126,6 +124,29 @@ struct SettingsView: View {
         }
     }
 
+    private var signOutCard: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(0.35).ignoresSafeArea().onTapGesture { confirmSignOut = false }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Sign out of Beebeeb Pass?").font(.system(size: 20, weight: .bold))
+                Text("Your vault and keys are removed from this iPhone. Your data stays encrypted on Beebeeb; signing in again opens it. Your other devices stay signed in.")
+                    .font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                HStack(spacing: 12) {
+                    Button { confirmSignOut = false } label: {
+                        Text("Cancel").font(.system(size: 17, weight: .semibold)).foregroundStyle(t.text)
+                            .frame(maxWidth: .infinity).frame(height: 50)
+                            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                    }.accessibilityIdentifier("cancel-sign-out")
+                    Button { confirmSignOut = false; Task { await app.signOut() } } label: {
+                        Text("Sign out").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                            .frame(maxWidth: .infinity).frame(height: 50)
+                            .background(Color(red: 0.93, green: 0.25, blue: 0.27), in: RoundedRectangle(cornerRadius: Radius.xl))
+                    }.accessibilityIdentifier("confirm-sign-out")
+                }.padding(.top, 6)
+            }.padding(18).background(t.surface, in: RoundedRectangle(cornerRadius: 28)).padding(.horizontal, 12).padding(.bottom, 8)
+        }
+    }
     private var divider: some View { Divider().overlay(t.separator).padding(.leading, 54) }
     private func header(_ s: String) -> some View {
         Text(s.uppercased()).font(.system(size: 13)).tracking(0.4).foregroundStyle(t.textTertiary).padding(.top, 8).padding(.leading, 16)
@@ -182,6 +203,8 @@ struct VaultsSheet: View {
                     ErrorLine(text: err)
                 }
             }
+            .scrollContentBackground(.hidden).background(t.surface)
+            .listRowBackground(t.card)
             .navigationTitle("Vaults").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
@@ -203,7 +226,7 @@ struct HealthView: View {
     @State private var sum: HealthSummary?
     @State private var err: String?
     private let rows: [(String, String, String)] = [
-        ("weak", "exclamationmark.circle", "Weak passwords"), ("reused", "heart", "Reused passwords"),
+        ("weak", "exclamationmark.circle", "Weak passwords"), ("reused", "arrow.triangle.2.circlepath", "Reused passwords"),
         ("http", "lock.open", "Sites without https"), ("missing_2fa", "clock", "Missing two-factor"), ("old", "clock", "Not changed in a year")]
     var body: some View {
         ScrollView {
@@ -215,7 +238,7 @@ struct HealthView: View {
                         Circle().stroke(t.separator, lineWidth: 6)
                         Circle().trim(from: 0, to: Double(score) / 100).stroke(t.green, style: StrokeStyle(lineWidth: 6, lineCap: .round)).rotationEffect(.degrees(-90))
                         Text("\(score)%").font(.system(size: 13, weight: .semibold))
-                    }.frame(width: 76, height: 76).accessibilityIdentifier("health-score")
+                    }.frame(width: 96, height: 96).frame(maxWidth: .infinity).accessibilityIdentifier("health-score")
                     Text("TO FIX").font(.system(size: 13)).foregroundStyle(t.textTertiary)
                     VStack(spacing: 0) {
                         ForEach(rows, id: \.0) { k, icon, title in
