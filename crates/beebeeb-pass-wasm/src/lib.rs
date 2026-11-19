@@ -21,6 +21,7 @@ pub mod history;
 pub mod items;
 pub mod link;
 pub mod lock;
+pub mod pair;
 pub mod passkey;
 pub mod passkey_provider;
 pub mod pin;

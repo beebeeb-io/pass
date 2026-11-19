@@ -22,6 +22,7 @@ pub mod lock;
 pub mod merge;
 pub mod model;
 pub mod pair;
+pub mod pair_ext;
 pub mod passkey;
 pub mod passkey_provider;
 pub mod persist;
