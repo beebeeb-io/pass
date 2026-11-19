@@ -25,10 +25,11 @@ function setup(resume: (args: unknown[]) => Promise<void>) {
 const pair = {} as DesktopPairLike
 
 test('resume adopts the session and writes the sealed session', async () => {
-  const { core, d, calls, fake } = setup(async () => {})
+  const { core, d, calls } = setup(async () => {})
   await resumeFromDesktop(core, pair)
   expect(calls[0]).toEqual([pair, SEALED, 'dev', 'a@b.c'])
-  expect(core.session).toBe(fake)
+  expect(core.session).toBeTruthy() // a watch() proxy around `fake`, not `fake` itself
+  expect(core.session!.isUnlocked()).toBe(true)
   expect(d.session).toEqual(NEW_SEALED)
 })
 
