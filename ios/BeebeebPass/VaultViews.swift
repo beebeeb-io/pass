@@ -7,6 +7,7 @@ struct VaultListView: View {
     @State private var query = ""
     @State private var openItem: VaultItem?
     @State private var adding = false
+    @State private var tab = 0
 
     private var filtered: [VaultItem] {
         query.isEmpty ? app.items : app.items.filter {
@@ -60,7 +61,9 @@ struct VaultListView: View {
             .background(t.surface)
             .navigationDestination(item: $openItem) { ItemView(row: $0) }
             .sheet(isPresented: $adding) { NewItemFlow() }
-            .safeAreaInset(edge: .bottom) { TabBar() }
+            .overlay { if tab == 1 { SettingsView().transition(.opacity) } }
+            .safeAreaInset(edge: .bottom) { TabBar(tab: $tab) }
+            .modifier(AutoLockWatcher())
         }
     }
 }
@@ -84,24 +87,18 @@ struct ItemRow: View {
 }
 
 struct TabBar: View {
-    @EnvironmentObject var app: AppModel
+    @Binding var tab: Int
     @Environment(\.theme) private var t
     var body: some View {
         HStack {
-            tab("key", "Vault", on: true)
-            // Activity and Settings come with later tasks; Settings carries Lock and Sign out for now.
-            Menu {
-                Button("Lock", systemImage: "lock") { app.lock() }.accessibilityIdentifier("lock")
-                Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                    Task { await app.signOut() }
-                }.accessibilityIdentifier("sign-out")
-            } label: { tab("gearshape", "Settings", on: false) }.accessibilityIdentifier("settings")
+            Button { tab = 0 } label: { item("key", "Vault", on: tab == 0) }.buttonStyle(.plain).accessibilityIdentifier("tab-vault")
+            Button { tab = 1 } label: { item("gearshape", "Settings", on: tab == 1) }.buttonStyle(.plain).accessibilityIdentifier("settings")
         }
         .padding(6).background(.regularMaterial, in: Capsule())
         .overlay(Capsule().stroke(t.cardBorder, lineWidth: 0.5))
         .padding(.horizontal, 16).padding(.bottom, 4)
     }
-    private func tab(_ icon: String, _ title: String, on: Bool) -> some View {
+    private func item(_ icon: String, _ title: String, on: Bool) -> some View {
         VStack(spacing: 2) {
             Image(systemName: icon).font(.system(size: 20))
             Text(title).font(.system(size: 11, weight: .medium))
