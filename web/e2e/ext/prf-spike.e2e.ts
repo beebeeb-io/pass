@@ -104,7 +104,7 @@ for (const headless of [false, true]) {
 
 test('harness: vault tab signs in against the local API', async ({ page }) => {
   const acct = await signUpWithVault(page) // web page, fresh account (lib helpers, unedited)
-  const L = await launchExtension({ headless: false, build: false })
+  const L = await launchExtension({ headless: false })
   try {
     const v = await L.ctx.newPage()
     await v.goto(L.vaultUrl)
