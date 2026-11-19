@@ -2,6 +2,7 @@ import { errMessage } from '../../ui/src/pass.ts'
 import { groupCode, filterItems, groupByLetter, viewOf, GROUP_LABEL, pushRecent, recentRows, siteRows, subtitle, TYPE_LABEL } from '../../ui/src/list.ts'
 import { blankItem, CONFLICT_MSG } from '../../ui/src/edit.ts'
 import { remotePass } from './remote.ts'
+import { t } from '../../ui/src/i18n.ts'
 import { pickBlock } from '../../ui/src/app/pick.ts'
 import { DEFAULT_GEN } from '../../ui/src/pass.ts'
 import type { GenOptions, HealthReport, Item, ItemRow, ItemType, LockInfo, Vault } from '../../ui/src/pass.ts'
@@ -125,13 +126,31 @@ async function signInScreen() {
 const openVaultTab = () => void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') })
 const errText = (e: unknown) => errMessage((e as Error).message) || (e as Error).message
 
+/** "Unlock with Beebeeb Pass desktop" when paired and the app answers; empty when the worker has no such op. */
+async function desktopButton(): Promise<Node[]> {
+  if (!pass.desktopStatus || !pass.unlockWithDesktop) return []
+  const st = await pass.desktopStatus().catch(() => undefined)
+  if (!st?.host || !st.paired || (st.app !== 'open' && st.app !== 'locked')) return []
+  const msg = h('p', { class: 'sub', role: 'status' })
+  const btn = h('button', { class: 'primary dk-unlock', type: 'button' }, icon('lock', 16), t('lockscreen.desktop'))
+  btn.addEventListener('click', async () => {
+    btn.setAttribute('disabled', ''); msg.textContent = t('lockscreen.desktopWait')
+    try { await pass.unlockWithDesktop!(); await render() } catch (e) {
+      btn.removeAttribute('disabled')
+      msg.textContent = (e as Error).message === 'app_closed' ? t('lockscreen.desktopClosed') : t('lockscreen.desktopFailed')
+    }
+  })
+  return [btn, msg]
+}
+
 /** Locked: PIN when one is set, else password. A passkey cannot be asked from the popup, so it opens the vault tab. */
 async function unlockScreen(usePassword = false): Promise<void> {
   if (await pass.needsPhrase()) return phraseScreen()
   const info = await pass.lockInfo().catch((): LockInfo => ({ pin: false, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: false }))
   const email = await pass.email()
+  const dk = info.sessionEnded ? [] : await desktopButton()
   const out = (...n: Node[]) => show(h('div', { class: 'lockscreen' }, lockup(), h('span', { class: 'locktile' }, icon('lock', 34)),
-    h('h1', {}, 'Pass is locked'), ...n),
+    h('h1', {}, 'Pass is locked'), ...dk, ...n),
     h('button', { class: 'link', onclick: async () => { await pass.signOut(); await render() } }, 'Use another account'))
   const openPass = () => h('button', { class: 'alt', type: 'button', onclick: openVaultTab }, icon('lock', 16), 'Open Pass')
   if (info.sessionEnded) return out(h('p', { class: 'sub' }, 'Your session ended. Enter your password to sign in again.'), authForm('unlock', email))

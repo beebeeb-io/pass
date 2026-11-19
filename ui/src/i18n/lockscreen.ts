@@ -40,4 +40,8 @@ export const en: Record<string, string> = {
   'lockscreen.offerNoPrfBody': 'This passkey or browser cannot unlock Pass. Set a PIN instead; your vault password still works.',
   'lockscreen.continue': 'Continue',
   'lockscreen.pinHint': 'Three wrong PINs remove it and sign you out.',
+  'lockscreen.desktop': 'Unlock with Beebeeb Pass desktop',
+  'lockscreen.desktopWait': 'Confirm on your PC',
+  'lockscreen.desktopClosed': 'Open Beebeeb Pass on this PC',
+  'lockscreen.desktopFailed': 'Beebeeb Pass desktop did not unlock Pass. Use your password.',
 }

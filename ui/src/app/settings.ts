@@ -8,7 +8,7 @@ import { h, icon, iconBtn, toast } from './dom.ts'
 
 const AF_ROWS: [Exclude<keyof Autofill, 'never'>, string, string][] = [['enabled', 'login', 'logins'], ['offerSave', 'import', 'savePrompt']] // [field, icon, i18n suffix]
 
-type Tab = 'general' | 'autolock' | 'autofill' | 'data'
+type Tab = 'general' | 'autolock' | 'autofill' | 'data' | 'desktop'
 const AUTOLOCK = [1, 5, 15, 30, 60, 240, 0]
 const CLIPS = [15, 30, 90, 0]
 
@@ -42,6 +42,7 @@ const group = (label: string | undefined, ...rows: Node[]) =>
 export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const { pass } = ctx
   const ext = ctx.opts.host === 'extension'
+  const hasDesktop = !!(pass.desktopStatus && pass.desktopPairStart)
   const wrap = h('div', { class: 'panel set' })
   const main = h('div', { class: 'set-main' })
   let tab: Tab = panel?.k === 'settings' && panel.tab ? panel.tab : 'general'
@@ -64,7 +65,8 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       h('div', { class: 'sec' }, t('settings.sec.pass')),
       T('autolock', 'clock'),
       T('autofill', 'login'),
-      T('data', 'import'))
+      T('data', 'import'),
+      ...(hasDesktop ? [T('desktop', 'lock')] : []))
   }
 
   async function general(): Promise<Node[]> {
@@ -149,7 +151,44 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       link('sh-heart', 'health', { k: 'health' }), link('sh-plane', 'travel', { k: 'travel' }))]
   }
 
-  const BODY: Record<Tab, () => Promise<Node[]> | Node[]> = { general, autolock, autofill, data }
+  /** Pairing with Beebeeb Pass desktop (extension only: the ops are missing on the web, so the tab never shows). */
+  let pairing: { code: string } | { msg: string } | undefined
+  async function desktop(): Promise<Node[]> {
+    const st = await pass.desktopStatus!()
+    const fail = (e: unknown) => { pairing = { msg: ctx.fail(e) || t('settings.desktop.failed') }; void draw() }
+    const body = (): Node[] => {
+      if (pairing && 'code' in pairing) {
+        const go = h('button', { class: 'primary', type: 'button' }, t('settings.desktop.confirm'))
+        const cancel = h('button', { type: 'button', onclick: () => { pairing = undefined; void pass.desktopPairCancel?.().catch(() => {}); void draw() } }, t('settings.desktop.cancel'))
+        go.addEventListener('click', () => {
+          go.setAttribute('disabled', ''); go.textContent = t('settings.desktop.waiting')
+          pass.desktopPairConfirm!().then((r) => { pairing = r === 'paired' ? undefined : { msg: t('settings.desktop.refused') }; if (r === 'paired') toast(t('settings.desktop.done')); void draw() }, fail)
+        })
+        return [h('div', { class: 'set-pin' }, h('span', { class: 's' }, t('settings.desktop.codeLabel')),
+          h('div', { class: 'auth-code dk-code', role: 'status', 'aria-label': t('settings.desktop.codeLabel') }, pairing.code),
+          h('p', { class: 'sub' }, t('settings.desktop.codeHint')), h('div', { class: 'ctl' }, go, cancel))]
+      }
+      const err = pairing ? [h('div', { class: 'error', role: 'alert' }, pairing.msg)] : []
+      let sub: string, ctl: Node | undefined
+      if (!st.host) sub = t('settings.desktop.none')
+      else if (st.paired) {
+        sub = t('settings.desktop.paired', { browser: st.browser ? ` (${st.browser})` : '' })
+        ctl = h('button', { type: 'button', onclick: () => void pass.desktopUnpair!().then(() => { toast(t('settings.desktop.removed')); void draw() }, fail) }, t('settings.desktop.remove'))
+      } else if (st.app === 'closed') sub = t('settings.desktop.closed')
+      else if (st.app === 'signed_out') sub = t('settings.desktop.signedOut')
+      else {
+        sub = t('settings.desktop.ready')
+        ctl = h('button', { class: 'primary', type: 'button', onclick: () => {
+          pairing = undefined
+          pass.desktopPairStart!().then((r) => { pairing = { code: r.code }; void draw() }, fail)
+        } }, t('settings.desktop.pair'))
+      }
+      return [...group(t('settings.desktop.group'), row('lock', t('settings.desktop.row'), sub, ctl)), ...err]
+    }
+    return [h('h1', {}, t('settings.desktop.title')), ...body(), h('p', { class: 'note' }, t('settings.desktop.note'))]
+  }
+
+  const BODY: Record<Tab, () => Promise<Node[]> | Node[]> = { general, autolock, autofill, data, desktop }
   let seq = 0
   async function draw() {
     const mine = ++seq

@@ -38,6 +38,23 @@ const say = (e: unknown): string => {
   return errMessage(raw) || raw
 }
 
+/** "Unlock with Beebeeb Pass desktop": only when paired and the app answers; the op is missing on the web, so nothing shows there. */
+async function desktopButton(pass: PassApi, finish: () => Promise<void>): Promise<Node[]> {
+  if (!pass.desktopStatus || !pass.unlockWithDesktop) return []
+  const st = await pass.desktopStatus().catch(() => undefined)
+  if (!st?.host || !st.paired || (st.app !== 'open' && st.app !== 'locked')) return []
+  const msg = h('p', { class: 'sub', role: 'status' })
+  const btn = h('button', { class: 'alt', type: 'button' }, icon('lock', 16), t('lockscreen.desktop'))
+  btn.addEventListener('click', async () => {
+    btn.setAttribute('disabled', ''); msg.textContent = t('lockscreen.desktopWait')
+    try { await pass.unlockWithDesktop!(); await finish() } catch (e) {
+      btn.removeAttribute('disabled')
+      msg.textContent = (e as Error)?.message === 'app_closed' ? t('lockscreen.desktopClosed') : t('lockscreen.desktopFailed')
+    }
+  })
+  return [btn, msg]
+}
+
 /** Six one-digit boxes: type to advance, Backspace to step back, paste a whole PIN. */
 export function pinBoxes(onFull: (pin: string) => void) {
   const boxes = Array.from({ length: 6 }, (_, i) => h('input', {
@@ -132,6 +149,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
     return
   }
 
+  const desktop = await desktopButton(pass, () => finish(false))
   const passkeyBtn = () => h('button', { class: 'alt', type: 'button', onclick: tryPasskey }, icon('key', 16), t('lockscreen.passkey'))
   async function tryPasskey() {
     try { await pass.unlockWithPasskey(); await finish(false) } catch (e) {
@@ -157,7 +175,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
     })
     const msg = h('div', {})
     if (flash.kind === 'passkey') msg.append(note('bad', t('lockscreen.passkeyFailed'), t('lockscreen.passkeyFailedBody')))
-    shell(root, t('lockscreen.title'), t('lockscreen.sub'), msg, box.el, h('p', { class: 'sub' }, t('lockscreen.pinHint')),
+    shell(root, t('lockscreen.title'), t('lockscreen.sub'), msg, ...desktop, box.el, h('p', { class: 'sub' }, t('lockscreen.pinHint')),
       ...(info.passkey && info.passkeyAvailable && passkeysSupported() ? [passkeyBtn()] : []),
       h('div', { class: 'lock-links' },
         h('button', { class: 'link', type: 'button', onclick: () => void draw(root, pass, opts, done, { usePassword: true }) }, t('lockscreen.usePassword')), signOut))
@@ -201,7 +219,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
       else pw.focus()
     }
   })
-  shell(root, t('lockscreen.title'), t('lockscreen.sub'), msg, form, ...(info.passkey && info.passkeyAvailable && passkeysSupported() ? [passkeyBtn()] : []),
+  shell(root, t('lockscreen.title'), t('lockscreen.sub'), msg, ...desktop, form, ...(info.passkey && info.passkeyAvailable && passkeysSupported() ? [passkeyBtn()] : []),
     h('div', { class: 'lock-links' },
       ...(info.pin ? [h('button', { class: 'link', type: 'button', onclick: () => void draw(root, pass, opts, done, {}) }, t('lockscreen.usePin'))] : []), signOut))
   if (wait()) timer = setInterval(wait, 1000)
