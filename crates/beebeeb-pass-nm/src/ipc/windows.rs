@@ -186,7 +186,15 @@ fn overlapped(
     }
 }
 
-pub struct PipeConn(Arc<Handle>);
+/// Which end of the pipe a connection holds. Fixed when the connection is made: the app listens
+/// (server end), the native host connects (client end).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    Server,
+    Client,
+}
+
+pub struct PipeConn(Arc<Handle>, End);
 
 impl Read for PipeConn {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -234,18 +242,22 @@ fn image_path(pid: u32) -> io::Result<PathBuf> {
 
 impl Stream for PipeConn {
     fn try_clone(&self) -> io::Result<Self> {
-        Ok(PipeConn(self.0.clone()))
+        Ok(PipeConn(self.0.clone(), self.1))
     }
 
     /// The other end: for a server-side connection the client process, for a client-side one the
     /// server process.
+    ///
+    /// Both queries succeed on either handle (on the client end the client query returns our own
+    /// pid), so the call is picked by the end we hold, never by which one fails.
     fn peer(&self) -> io::Result<Peer> {
         let mut pid = 0u32;
-        // SAFETY: valid pipe handle and out pointer. Exactly one of the two calls succeeds.
-        let client = unsafe { GetNamedPipeClientProcessId(self.0.0, &mut pid) };
-        if client.is_err() {
-            unsafe { GetNamedPipeServerProcessId(self.0.0, &mut pid) }.map_err(io_err)?;
+        // SAFETY: valid pipe handle and out pointer.
+        match self.1 {
+            End::Server => unsafe { GetNamedPipeClientProcessId(self.0.0, &mut pid) },
+            End::Client => unsafe { GetNamedPipeServerProcessId(self.0.0, &mut pid) },
         }
+        .map_err(io_err)?;
         Ok(Peer {
             pid,
             exe: image_path(pid)?,
@@ -322,7 +334,7 @@ impl Listener for PipeListener {
         // Ready the next instance before handing this one out, so no client sees the name vanish.
         *self.next.lock().map_err(|_| io::Error::other("poisoned"))? =
             Some(create_instance(&self.name, false)?);
-        Ok(PipeConn(Arc::new(inst)))
+        Ok(PipeConn(Arc::new(inst), End::Server))
     }
 }
 
@@ -355,7 +367,7 @@ impl Ipc for Windows {
             )
         }
         .map_err(io_err)?;
-        Ok(PipeConn(Arc::new(Handle(h))))
+        Ok(PipeConn(Arc::new(Handle(h)), End::Client))
     }
 
     fn protect(plain: &[u8]) -> io::Result<Vec<u8>> {
@@ -560,9 +572,89 @@ mod tests {
         crate::frame::write(&mut c, b"late").unwrap();
         assert_eq!(reader.join().unwrap(), b"late");
         assert_eq!(crate::frame::read(&mut c).unwrap().unwrap(), b"pong");
+        // Same process on both ends, so this cannot tell the two pid queries apart: see
+        // `peer_is_the_other_process` for that.
         assert_eq!(s.peer().unwrap().pid, std::process::id());
+        assert_eq!(c.peer().unwrap().pid, std::process::id());
         drop(c);
         assert!(crate::frame::read(&mut s).unwrap().is_none());
+    }
+
+    const CHILD_PIPE: &str = "BB_PASS_NM_TEST_PEER_PIPE";
+    const CHILD_PARENT: &str = "BB_PASS_NM_TEST_PEER_PARENT";
+
+    /// Two processes, so each end has a different pid: the client end (the native host's side) must
+    /// report the server process and the server end the client process. With both ends in one
+    /// process a `peer` that returns its own pid passes unnoticed.
+    #[test]
+    fn peer_is_the_other_process() {
+        let name = unique_pipe() + "p";
+        let l = Windows::listen(&name).unwrap();
+        // The child is this test binary running only `peer_child`, which connects back to us.
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ipc::windows::tests::peer_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD_PIPE, &name)
+            .env(CHILD_PARENT, std::process::id().to_string())
+            .spawn()
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(l.accept());
+        });
+        let mut s = match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok(s) => s.unwrap(),
+            Err(_) => {
+                let _ = child.kill();
+                panic!("the child never connected");
+            }
+        };
+        // What the child (client end) saw as its peer: must be us, the server.
+        let seen = crate::frame::read(&mut s).unwrap().unwrap();
+        assert_eq!(
+            String::from_utf8(seen).unwrap(),
+            std::process::id().to_string(),
+            "client end must report the server process"
+        );
+        // What we (server end) see: the child, with its image path.
+        let peer = s.peer().unwrap();
+        assert_ne!(peer.pid, std::process::id());
+        assert_eq!(
+            peer.pid,
+            child.id(),
+            "server end must report the client process"
+        );
+        assert_eq!(
+            peer.exe.file_name(),
+            std::env::current_exe().unwrap().file_name()
+        );
+        crate::frame::write(&mut s, b"ok").unwrap();
+        assert!(child.wait().unwrap().success(), "child assertions failed");
+    }
+
+    /// Child half of `peer_is_the_other_process`; does nothing when run on its own.
+    #[test]
+    fn peer_child() {
+        let Some(name) = std::env::var_os(CHILD_PIPE) else {
+            return;
+        };
+        let parent: u32 = std::env::var(CHILD_PARENT).unwrap().parse().unwrap();
+        let mut c = Windows::connect(name.to_str().unwrap()).unwrap();
+        let peer = c.peer().unwrap();
+        // Report before asserting, so the parent's message names the pid we got.
+        crate::frame::write(&mut c, peer.pid.to_string().as_bytes()).unwrap();
+        assert_ne!(peer.pid, std::process::id(), "peer() returned our own pid");
+        assert_eq!(peer.pid, parent);
+        assert_eq!(
+            peer.exe.file_name(),
+            std::env::current_exe().unwrap().file_name()
+        );
+        // Stay connected until the parent has looked us up.
+        assert_eq!(crate::frame::read(&mut c).unwrap().unwrap(), b"ok");
     }
 
     #[test]
