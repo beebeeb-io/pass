@@ -158,7 +158,10 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   /** Pairing with Beebeeb Pass desktop (extension only: the ops are missing on the web, so the tab never shows). */
   let pairing: { code: string } | { msg: string } | undefined
   async function desktop(): Promise<Node[]> {
-    const st = await pass.desktopStatus!()
+    let st: Awaited<ReturnType<NonNullable<typeof pass.desktopStatus>>>
+    try { st = await pass.desktopStatus!() } catch (e) {
+      return [h('h1', {}, t('settings.desktop.title')), h('div', { class: 'error', role: 'alert' }, ctx.fail(e) || t('settings.desktop.failed'))]
+    }
     const fail = (e: unknown) => { pairing = { msg: ctx.fail(e) || t('settings.desktop.failed') }; void draw() }
     const body = (): Node[] => {
       if (pairing && 'code' in pairing) {

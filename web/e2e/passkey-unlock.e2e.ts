@@ -69,7 +69,8 @@ test('no-PRF authenticator: the offer ends in the fallback, nothing stored, pass
 
     await gotoSettings(page, t('settings.nav.autolock'))
     const sw = page.getByRole('switch', { name: t('settings.passkey') })
-    if (await sw.count()) await expect(sw).not.toBeChecked()
+    await expect(sw).toBeVisible()
+    await expect(sw).not.toBeChecked()
   } finally { await removeVirtualAuthenticator(auth) }
 })
 
