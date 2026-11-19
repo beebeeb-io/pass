@@ -20,7 +20,7 @@ export interface DesktopAlarms { create(name: string, delayMinutes: number): voi
 export interface DesktopOpts { alarms?: DesktopAlarms; unlockTimeoutMs?: number }
 /** What the link needs from Pass (the real `Pass` satisfies it). */
 export interface DesktopHost {
-  state(): Promise<'signed-out' | 'locked' | 'unlocked'>
+  state(): Promise<'signed-out' | 'locked' | 'unlocked' | 'not-enabled'>
   email(): Promise<string | undefined>
   lock(): Promise<void>
   signOut(): Promise<void>

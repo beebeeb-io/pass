@@ -16,7 +16,7 @@ export interface Reply {
   ok: boolean
   error?: string
   never?: boolean
-  state?: 'signed-out' | 'locked' | 'unlocked'
+  state?: 'signed-out' | 'locked' | 'unlocked' | 'not-enabled'
   items?: MenuItem[]
   data?: { username: string; password: string }
   password?: string

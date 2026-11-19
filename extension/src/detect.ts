@@ -136,7 +136,7 @@ export interface KindReply {
   never?: boolean
   /** The user turned this kind of autofill off in the shared settings. */
   off?: boolean
-  state?: 'signed-out' | 'locked' | 'unlocked'
+  state?: 'signed-out' | 'locked' | 'unlocked' | 'not-enabled'
   items?: KindItem[]
   /** fillKind: role → value (card / identity), or { otp } for a one-time code. */
   values?: Record<string, string>
