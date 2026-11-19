@@ -28,6 +28,8 @@ fn chip(key: &str, name: &str, t: &Theme) -> El {
 
 /// The quick-access panel: search, then copy a password or username without leaving the keyboard.
 pub(super) fn quick(s: &State, t: &Theme) -> El {
+    #[cfg(target_os = "macos")]
+    super::super::app::quick::place_panel();
     let matches = s.quick_matches();
     let locked = s.open.is_none();
     let mut list = col().gap(2.0);
@@ -87,9 +89,8 @@ pub(super) fn quick(s: &State, t: &Theme) -> El {
     #[cfg(not(target_os = "macos"))]
     let notice: Option<El> = None;
     col().w_full().h_full().fill(t.surface).px(12.0).py(12.0).gap(8.0)
-        .children(notice)
         .child(
-            input_submit("quick-search", "Search", "Title or website", &s.quick_query, t, |s: &mut State| &mut s.quick_query, |s: &mut State, tx| {
+            field(text_input(&s.quick_query, type_::LIST_ITEM).on_edit(|s: &mut State| &mut s.quick_query).on_submit(|s: &mut State, tx: &mut rune::Tx| {
                     #[cfg(target_os = "macos")]
                     if let Some(&i) = s.quick_matches().first() {
                         if s.open.as_ref().and_then(|o| o.items.get(i)).is_some_and(|(_, it)| matches!(it.item_type, ItemType::Login))
@@ -104,6 +105,13 @@ pub(super) fn quick(s: &State, t: &Theme) -> El {
                         s.close_quick(tx);
                     }
                 })
+                .on_key(|s: &mut State, ev: &rune::KeyEvent, tx: &mut rune::Tx| {
+                    if ev.key == rune::Key::Escape {
+                        s.close_quick(tx);
+                        return true;
+                    }
+                    false
+                }), "quick-search", "Search", "Title or website", t)
                 .autofocus(),
         )
         .child(list)
@@ -122,6 +130,8 @@ pub(super) fn quick(s: &State, t: &Theme) -> El {
                 })),
         )
         .child(spacer())
+        // The notice sits in the footer, below the rows, so it never moves the click targets.
+        .children(notice)
         .child(
             row()
                 .child(label("quick-hint", if cfg!(target_os = "macos") { "Enter fills the first login · Esc closes" } else { "Enter copies the first password · Esc closes" }, type_::CAPTION, t.text_secondary))

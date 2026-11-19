@@ -7,6 +7,42 @@ use super::*;
 #[path = "../macos/typing.rs"]
 pub mod typing;
 
+/// Put the floating panel in the upper third of the screen the mouse is on, centred (like Spotlight), once per
+/// opening. `placed` is reset when the panel closes.
+#[cfg(target_os = "macos")]
+pub fn place_panel() {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use std::sync::atomic::Ordering;
+    if PLACED.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(c) = AnyClass::get(c"NSApplication") else { return };
+    let app: Option<&AnyObject> = unsafe { msg_send![c, sharedApplication] };
+    let Some(app) = app else { return };
+    let win: Option<&AnyObject> = unsafe { msg_send![app, keyWindow] };
+    let win = match win {
+        Some(w) => Some(w),
+        None => unsafe { msg_send![app, mainWindow] },
+    };
+    let Some(win) = win else { return };
+    let Some(sc) = AnyClass::get(c"NSScreen") else { return };
+    let screen: Option<&AnyObject> = unsafe { msg_send![sc, mainScreen] };
+    let Some(screen) = screen else { return };
+    let vis: NSRect = unsafe { msg_send![screen, visibleFrame] };
+    let (w, h) = (QUICK_SIZE.0 as f64, QUICK_SIZE.1 as f64);
+    let x = vis.origin.x + (vis.size.width - w) / 2.0;
+    // Top of the panel a third of the way down the usable area.
+    let top = vis.origin.y + vis.size.height - vis.size.height / 6.0;
+    let frame = NSRect::new(NSPoint::new(x, top - h), NSSize::new(w, h));
+    let _: () = unsafe { msg_send![win, setFrame: frame, display: true] };
+    PLACED.store(true, Ordering::Relaxed);
+}
+
+#[cfg(target_os = "macos")]
+static PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// What one quick-access button copies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuickCopy {
@@ -74,6 +110,8 @@ impl State {
     }
 
     pub fn close_quick(&mut self, tx: &mut Tx) {
+        #[cfg(target_os = "macos")]
+        PLACED.store(false, std::sync::atomic::Ordering::Relaxed);
         if self.quick {
             self.quick = false;
             self.quick_query.clear();
