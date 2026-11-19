@@ -75,6 +75,8 @@ pub enum Fail {
     PinGone,
     Disk,
     Failed,
+    /// The server answered 404/405/501 to a Pass call: it has no Pass API (yet). The phrase is not at fault.
+    NoPassApi,
     /// The server call exists but this app cannot make it yet.
     Unavailable,
 }
@@ -113,6 +115,7 @@ impl Fail {
             Fail::Expired => "Your session ended. Sign out and sign in again.",
             Fail::Disk => interned(format!("Beebeeb couldn't save the local copy on {}.", crate::platform::device_name())),
             Fail::Failed => "Beebeeb couldn't open the vault. Nothing was unlocked.",
+            Fail::NoPassApi => "This Beebeeb server has no Pass API yet, so the vault can't be opened. Your recovery phrase was not the problem.",
             Fail::Unavailable => "Deleting your account isn't available in this app yet. Nothing was deleted.",
         }
     }
@@ -123,6 +126,7 @@ fn fail(e: &PassError) -> Fail {
         _ if is_offline(e) => Fail::NoNetwork,
         _ if is_unauthorized(e) => Fail::Expired,
         PassError::Decrypt => Fail::WrongKey,
+        PassError::Transport(TransportError::Http { status: 404 | 405 | 501, .. }) => Fail::NoPassApi,
         PassError::Auth(_) => Fail::Auth,
         _ => Fail::Failed,
     }
@@ -149,4 +153,17 @@ fn persist(dir: &Path, result: Result<(OpenVault, Snapshot), PassError>) -> Resu
     let (vault, snap) = result.map_err(|e| fail_write(&e))?;
     let _ = snap.save(dir);
     Ok(vault)
+}
+
+#[cfg(test)]
+mod fail_map_tests {
+    use super::*;
+
+    #[test]
+    fn missing_pass_api_is_not_a_wrong_phrase() {
+        let http = |status| PassError::Transport(TransportError::Http { status, body: String::new() });
+        assert_eq!(fail(&http(404)), Fail::NoPassApi);
+        assert_ne!(Fail::NoPassApi.words(), Fail::WrongKey.words());
+        assert_eq!(fail(&PassError::Decrypt), Fail::WrongKey);
+    }
 }
