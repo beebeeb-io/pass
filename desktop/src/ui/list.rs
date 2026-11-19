@@ -123,6 +123,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                 .grow(1.0)
                 .h(32.0)
                 .px(10.0)
+                .items_center()
                 .radius(8.0)
                 .fill(t.field)
                 .child(
@@ -296,15 +297,9 @@ fn item_row(s: &State, i: usize, t: &Theme) -> El {
         .child(if item.favorite { label(&format!("row-{i}-fav"), "\u{2605}", type_::LABEL, t.text_secondary) } else { el().h(0.0) })
         .children(chevron(i, t))
         .on_press(move |s: &mut State| s.pick(i))
-        .on_secondary_press(move |s: &mut State, press, tx| {
-            #[cfg(target_os = "macos")]
-            crate::app::menu::row_menu(s, tx, i, &press);
-            #[cfg(not(target_os = "macos"))]
-            {
-                let _ = (press, tx);
-                s.open_menu(i)
-            }
-        })
+        // The in-app menu on every platform: the native NSMenu popup was not visible on the signed
+        // .app (QA mac-23), and this one is drawn in the list, so it always shows.
+        .on_secondary_press(move |s: &mut State, _press, _tx| s.open_menu(i))
 }
 
 /// The right-click menu of a row, drawn at the top of the list.
@@ -391,7 +386,7 @@ fn sidebar_mac(s: &State, t: &Theme) -> El {
         r
     };
     let on_detail = s.pane == Pane::Detail;
-    let mut scroll = col().w_full().grow(1.0).gap(2.0).scroll(rune::ScrollSpec { stick_bottom: false });
+    let mut scroll = col().w_full().h(0.0).grow(1.0).gap(2.0).scroll(rune::ScrollSpec { stick_bottom: false });
     scroll = scroll.child(label("side-vault", "VAULTS", type_::SECTION_LABEL, t.text_tertiary));
     scroll = scroll.child(label("side-vault-name", &open.name, type_::LIST_ITEM, t.text)).child(el().h(6.0));
     let glyphs = ["\u{25a4}", "\u{25cf}", "\u{25a0}", "\u{25c6}", "\u{25b2}"];
