@@ -21,6 +21,9 @@
 .set-row button.link { cursor: pointer; }
 .set-pin { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; }
 .set-pin .error { color: var(--red); font-size: 13px; }
+/* Desktop pairing code: a tile inside the card, mono digits sized to fit, easy to read aloud and to compare with the PC. */
+.set-pin .dk-code { align-self: center; box-sizing: border-box; max-width: 100%; padding: 12px 12px 12px calc(12px + .25em); margin: 4px 0; background: var(--paper-3); border-radius: 12px;
+  font-size: 22px; letter-spacing: .25em; line-height: 1.2; white-space: nowrap; user-select: all; }
 /* Toggle: a real checkbox with role=switch. */
 .sw { appearance: none; position: relative; width: 36px; height: 22px; flex: none; margin: 0; border-radius: 11px; border: 0;
   background: var(--paper-3); cursor: pointer; transition: background .15s; }
