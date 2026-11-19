@@ -120,7 +120,7 @@ fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
         None => format!("edit-f{n}"),
     };
     let secret = is_secret(f.kind);
-    let mut line = row()
+    let line = row()
         .gap(8.0)
         .child(col().w(150.0).child(input(&format!("{key}-name"), "Name", "Name this field", &f.name, t, move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").name)))
         .child(
