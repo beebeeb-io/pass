@@ -19,6 +19,8 @@ pub enum Section {
     Account,
     Security,
     Devices,
+    /// Browser extensions paired with this app.
+    Browsers,
     /// What deleting the account removes.
     DeleteWarn,
     /// Type DELETE, tick the box.
@@ -27,7 +29,7 @@ pub enum Section {
 
 impl Section {
     pub fn on_account_screen(self) -> bool {
-        !matches!(self, Section::General | Section::AutoLock | Section::Data)
+        !matches!(self, Section::General | Section::AutoLock | Section::Data | Section::Browsers)
     }
 }
 

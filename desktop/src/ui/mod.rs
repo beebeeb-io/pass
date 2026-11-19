@@ -29,6 +29,7 @@ mod health;
 mod history;
 mod attachments;
 mod link;
+mod browser;
 mod quick;
 mod syncbar;
 
@@ -66,7 +67,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Attachments => attachments::view(s, &t),
         Screen::Link => link::view(s, &t),
     };
-    col().w_full().h_full().fill(t.bg).child(body)
+    let mut page = col().w_full().h_full().fill(t.bg);
+    if let Some(card) = browser::pair_card(s, &t) {
+        page = page.child(card);
+    }
+    page.child(body)
 }
 
 // ---------------------------------------------------------------------------

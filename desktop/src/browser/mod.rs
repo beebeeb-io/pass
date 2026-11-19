@@ -28,6 +28,8 @@ use zeroize::Zeroizing;
 pub use beebeeb_pass::pair::Handoff;
 
 #[cfg(test)]
+mod peer_tests;
+#[cfg(test)]
 mod tests;
 
 const PAIRS_FILE: &str = "browser-pairs.json";

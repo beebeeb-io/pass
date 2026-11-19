@@ -174,6 +174,7 @@ impl State {
 
     /// Lock now: the plaintext goes from the window and, on a worker, from the session; the keybag stays.
     pub fn lock(&mut self) {
+        let was_open = self.open.is_some();
         self.acct.reset();
         // The window only shows "locked" once the session has really let go of its keys. A worker does it
         // (the session may be busy with the network); when none can start, try it here; when neither works the
@@ -206,6 +207,9 @@ impl State {
         self.lock_ui.has_pin = flow::PinFile::load(&self.dir).is_some();
         self.wipe_sensitive();
         self.screen = Screen::Locked;
+        if was_open {
+            self.browsers_state(beebeeb_pass::pair::AppState::Locked);
+        }
     }
 
     /// Everything decrypted or secret that the other screens hold, gone on lock. An open link is cancelled:
