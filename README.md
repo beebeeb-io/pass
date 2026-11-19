@@ -47,6 +47,8 @@ Docker needed; no secret goes in a file or a commit.
    - `DATABASE_URL=<your local database>`, `BB_PORT=3001`, `BLOB_STORE=local`, `BLOB_STORE_PATH=<a temp dir>`
    - `BB_SIGNUP_IN_APPS=1` (the e2e sign-up helper is not the web client; without this it gets `403 signup_web_only`)
    - `BB_REQUIRE_PILOT_KEY=0` (no pilot key on a local server)
+   - `BB_PASS_FOR_ALL=1` (every local account has Pass; without it the Pass routes answer 403 `pass_not_enabled` and
+     every e2e stops at the "Pass isn't enabled" screen)
    - `EXTENSION_ORIGINS=chrome-extension://<id>`, the id of the built extension (the manifest `key` pins it), so the
      server's CSRF check accepts the extension's origin.
 3. **Run the e2e tests** (ignored by default; localhost only, they refuse any other host):

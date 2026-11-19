@@ -2,8 +2,9 @@ import type { PassApi } from '../pass.ts'
 import { errMessage } from '../pass.ts'
 import { t } from '../i18n.ts'
 import type { AppOptions } from './ctx.ts'
-import { h, icon, lockup } from './dom.ts'
+import { h, icon } from './dom.ts'
 import { linkScreen } from './link.ts'
+import { betaLockup } from './notenabled.ts'
 import { recoverScreen } from './recover.ts'
 import { signupScreen } from './signup.ts'
 
@@ -53,7 +54,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
   const shell = (...kids: (Node | string)[]) => {
     root.replaceChildren(h('div', { class: 'auth-shell' },
       h('aside', { class: 'auth-aside' },
-        h('div', {}, lockup(), h('p', { class: 'tagline' }, t('auth.tagline'))),
+        h('div', {}, betaLockup(), h('p', { class: 'tagline' }, t('auth.tagline'))),
         h('div', { class: 'auth-notes' },
           h('div', {}, icon('lock', 16), t('auth.note.local')),
           h('div', {}, icon('identity', 16), t('auth.note.account')),
@@ -79,7 +80,8 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
 
   /** What comes after a proven sign-in: phrase when this browser has no key, the app when it opened, else the password. */
   async function after(): Promise<void> {
-    if ((await pass.state()) === 'unlocked') return finish()
+    const st = await pass.state()
+    if (st === 'unlocked' || st === 'not-enabled') return finish() // not-enabled: the app shows its own screen, no phrase first
     if (toLink) { toLink = false; return external(linkScreen) }
     if (await pass.needsPhrase()) return show('phrase')
     if (carry === undefined) return show('passkey-pw')
