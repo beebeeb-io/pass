@@ -4,10 +4,8 @@ struct Wordmark: View {
     @Environment(\.theme) private var t
     var body: some View {
         HStack(spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7).fill(t.accent)
-                Text("b").font(.system(size: 20, weight: .heavy)).foregroundStyle(t.accentTextOn)
-            }.frame(width: 30, height: 30)
+            Image("PassLogo").resizable().interpolation(.high).frame(width: 34, height: 34)
+                .clipShape(RoundedRectangle(cornerRadius: 7)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
                 (Text("beebeeb").foregroundStyle(t.text) + Text(".io").foregroundStyle(t.accent))
                     .font(.system(size: 18, weight: .bold))

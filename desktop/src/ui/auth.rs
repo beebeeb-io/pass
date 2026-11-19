@@ -10,6 +10,20 @@ pub(super) fn auth_card(t: &Theme, content: El) -> El {
     )
 }
 
+/// The Pass app tile from the design (`desktop/macos/icon/pass-logo.svg`): the Beebeeb "b" with the key badge.
+/// Decoded once, on first use, so the first frame already has pixels (the tile is 160 px, a few ms).
+pub(super) fn logo_mark(size: f32) -> El {
+    use std::sync::OnceLock;
+    static LOGO: OnceLock<(rune::ImageCache, rune::Image)> = OnceLock::new();
+    let (_, image) = LOGO.get_or_init(|| {
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let image = cache.load(include_bytes!("../../assets/pass-logo.png").as_slice());
+        let _ = image.wait();
+        (cache, image)
+    });
+    el().w(size).h(size).pixels(image.pixels())
+}
+
 // ---------------------------------------------------------------------------
 // Screens
 // ---------------------------------------------------------------------------

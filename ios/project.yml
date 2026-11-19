@@ -29,6 +29,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: BeebeebPass/BeebeebPass.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: io.beebeeb.pass.ios
         PRODUCT_NAME: Beebeeb Pass
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: BeebeebPass/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"

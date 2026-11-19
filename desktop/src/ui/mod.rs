@@ -140,10 +140,16 @@ fn problem(s: &State, t: &Theme) -> El {
 }
 
 fn lockup(t: &Theme) -> El {
-    col()
-        .gap(2.0)
-        .child(label("wordmark", "beebeeb.io", type_::WORDMARK, t.text))
-        .child(label("product", "PASS", type_::CAPTION_MONO_SM, t.text_secondary))
+    row()
+        .gap(9.0)
+        .items_center()
+        .child(auth::logo_mark(34.0))
+        .child(
+            col()
+                .gap(2.0)
+                .child(label("wordmark", "beebeeb.io", type_::WORDMARK, t.text))
+                .child(label("product", "PASS", type_::CAPTION_MONO_SM, t.text_secondary)),
+        )
 }
 
 const H1: TextStyle = TextStyle::new(22.0, 650.0).lh(27.0).tracking(-0.4);
