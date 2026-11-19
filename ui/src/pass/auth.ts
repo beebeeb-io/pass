@@ -33,7 +33,7 @@ export async function state(core: PassCore, recheck = false): Promise<PassState>
 /** Pass is off for this account: no key may stay in memory. The token stays so "Check again" and Sign out still work. */
 function dropKeys(core: PassCore) {
   const s = core.session
-  if (s?.isUnlocked()) { try { s.lock() } catch { /* already gone */ } }
+  if (s?.isUnlocked()) { try { (s.dropKeys ?? s.lock).call(s) } catch { /* already gone */ } }
   core.pendingPassword = undefined
   core.env.cancelLock()
 }

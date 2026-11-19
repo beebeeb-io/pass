@@ -159,6 +159,15 @@ impl PassSession {
         self.client = new_client(&self.driver);
     }
 
+    /// Drops the master key, `pass_root`, every vault key and the cache, but keeps the token and the sign-in
+    /// (a not-enabled account: "Check again" still needs the token).
+    #[wasm_bindgen(js_name = dropKeys)]
+    pub fn drop_keys(&mut self) {
+        self.auth.drop_keys();
+        self.client.lock();
+        self.client = new_client(&self.driver);
+    }
+
     /// Locks and forgets the session token (the host revokes the session server-side).
     #[wasm_bindgen(js_name = signOut)]
     pub fn sign_out(&mut self) {

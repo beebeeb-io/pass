@@ -95,3 +95,22 @@ test('not-enabled leaves no unlocked session: sealed key not opened, a live key 
   expect(await p.state()).toBe('not-enabled')
   expect(unlocked).toBe(false)
 })
+
+test('not-enabled keeps the token (Check again needs it) but no unlocked key', async () => {
+  const p = setup({ v: false })
+  const core = (p as any).core
+  const mk = core.env.makeSession
+  let token = true, unlocked = true
+  core.env.makeSession = async (d: any) => {
+    const s = await mk(d)
+    s.lock = () => { unlocked = false; token = false }
+    s.dropKeys = () => { unlocked = false }
+    s.isUnlocked = () => unlocked
+    return s
+  }
+  await p.signIn('a@b.c', 'pw')
+  unlocked = true // e.g. fresh from sign-up: keys in memory
+  expect(await p.state()).toBe('not-enabled')
+  expect(unlocked).toBe(false)
+  expect(token).toBe(true)
+})
