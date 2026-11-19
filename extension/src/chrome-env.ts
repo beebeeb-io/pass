@@ -9,7 +9,6 @@ export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
  *  cannot be stored by mistake. `pin`, `passkey`, `sealed` and `snapshot` hold sealed records; `desktop_pair` holds the raw
  *  pairing key (see security-model). */
 export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'autofill', 'extLinkedShown'] as const
-export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'autofill', 'extLinkedShown'] as const
 const KEYS = new Set<string>(['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'desktop_pair', ...SETTINGS])
 export function allowed(k: string): boolean {
   return KEYS.has(k) || (k.startsWith('recent:') && k.length > 7)
