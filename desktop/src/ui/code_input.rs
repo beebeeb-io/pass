@@ -6,6 +6,26 @@
 #[allow(unused_imports)]
 use super::*;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Backup-code mode: the field is a plain text input instead of the six boxes. UI-local (the screen is one at a
+/// time), so `State` stays untouched; the back link and the toggle both go through `set_backup`.
+static BACKUP: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn backup() -> bool {
+    BACKUP.load(Ordering::Relaxed)
+}
+
+pub(super) fn set_backup(on: bool) {
+    BACKUP.store(on, Ordering::Relaxed);
+}
+
+/// What the toggle link says, and the mode it switches to.
+#[cfg(test)]
+pub(super) fn toggled(backup: bool) -> bool {
+    !backup
+}
+
 pub(super) const LEN: usize = 6;
 const BOX_W: f32 = 44.0;
 const BOX_H: f32 = 48.0;
@@ -32,6 +52,9 @@ pub(super) fn backspace(current: &str) -> String {
 
 /// Keeps the field's text clean; run each time the field is handed out for editing.
 pub(super) fn tidy(edit: &mut TextEdit) -> &mut TextEdit {
+    if backup() {
+        return edit;
+    }
     let clean = normalize(&edit.text);
     if clean != edit.text {
         let n = clean.len();
@@ -79,6 +102,20 @@ pub(super) fn code_boxes(edit: &TextEdit, t: &Theme, submit: impl Fn(&mut State,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_mode_keeps_letters_and_the_toggle_flips_back() {
+        set_backup(false);
+        let mut e = TextEdit::default();
+        e.text = "ab12-cd34".into();
+        assert_eq!(tidy(&mut e).text, "1234");
+        e.text = "ab12-cd34".into();
+        set_backup(toggled(backup()));
+        assert!(backup());
+        assert_eq!(tidy(&mut e).text, "ab12-cd34");
+        set_backup(toggled(backup()));
+        assert!(!backup());
+    }
 
     #[test]
     fn paste_fills_all_boxes() {
