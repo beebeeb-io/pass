@@ -15,6 +15,8 @@ pub struct TravelInfo {
     pub vaults: Vec<(Uuid, String, Role)>,
 }
 
+/// A 404 on the settings route means the server is too old for travel mode. That is an error (the screen keeps
+/// its last known mode and shows the problem), never "travel is off".
 pub fn load(s: &Shared) -> Result<TravelInfo, Fail> {
     let mut sess = lock(s);
     let on = sess.with_parts(|auth, _| block_on(travel_state(auth))).map_err(|e| fail(&e))?;
@@ -158,6 +160,31 @@ mod tests {
         assert!(!disk.contains(&vault.vault_id.to_string()), "the hidden vault left the copy on disk");
         assert_eq!(server.stored_text(), before, "no vault was created while travel is on");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A server without the settings route answers 404 there.
+    struct OldServer(Server);
+
+    impl Backend for OldServer {
+        fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
+            match path {
+                "/v1/pass/settings" => Ok((404, "{}".into())),
+                _ => self.0.call(method, path, body),
+            }
+        }
+        fn set_token(&self, t: Option<&str>) {
+            self.0.set_token(t);
+        }
+    }
+
+    #[test]
+    fn a_404_on_travel_settings_is_an_error_not_travel_off() {
+        let mut sess = Session::new(Net::new(OldServer(Server::default())));
+        sess.adopt_session("tok-1");
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        sess.unlock(&recover_from_phrase(&phrase).unwrap()).unwrap();
+        let shared: Shared = Arc::new(Mutex::new(sess));
+        assert!(matches!(load(&shared), Err(Fail::Failed)), "404 must not read as travel off");
     }
 
     #[test]
