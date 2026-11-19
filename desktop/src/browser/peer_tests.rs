@@ -25,7 +25,11 @@ fn setup(tag: &str) -> (MutexGuard<'static, ()>, PathBuf, String) {
     let d = std::env::temp_dir().join(format!("bb-pass-peer-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    let sock = d.join("pipe.sock").to_string_lossy().into_owned();
+    let sock = if cfg!(windows) {
+        format!(r"\\.\pipe\bb-pass-test-peer-{tag}-{}", std::process::id())
+    } else {
+        d.join("pipe.sock").to_string_lossy().into_owned()
+    };
     // SAFETY: SERIAL is held, so nothing else touches the environment meanwhile.
     unsafe {
         std::env::set_var("BB_PASS_PIPE", &sock);
