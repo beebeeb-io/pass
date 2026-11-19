@@ -208,7 +208,12 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
 
     /// List the account's vaults, unwrapping each vault key under `pass_root` and opening its meta.
     pub async fn list_vaults(&mut self, pass_root: &ProductKey) -> Result<Vec<VaultInfo>, PassError> {
-        let list = self.transport.list_vaults().await?;
+        let list = match self.transport.list_vaults().await {
+            Ok(l) => l,
+            // Offline with a loaded snapshot: serve the vault rows it brought (their keys are already unwrapped).
+            Err(TransportError::Network(_)) if !self.rows.is_empty() => crate::api::VaultList { vaults: self.rows.clone() },
+            Err(e) => return Err(e.into()),
+        };
         let mut out = Vec::with_capacity(list.vaults.len());
         self.rows = list.vaults.clone();
         for row in list.vaults {
@@ -263,7 +268,18 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         vault_id: &Uuid,
         since: u64,
     ) -> Result<(u64, Vec<RemoteItem>), PassError> {
-        let resp = self.transport.list_items(vault_id, since).await?;
+        let resp = match self.transport.list_items(vault_id, since).await {
+            Ok(r) => r,
+            // Offline with a loaded snapshot: the cached items (all of them, whatever `since` was).
+            Err(TransportError::Network(_)) if self.keys.contains_key(vault_id) && !self.rows.is_empty() => {
+                let mut rows = Vec::new();
+                for (id, c) in self.cache.list_items(vault_id)? {
+                    rows.push(RemoteItem { id, revision: c.revision, deleted: false, item: Some(c.item) });
+                }
+                return Ok((self.cache.vault_revision(vault_id)?, rows));
+            }
+            Err(e) => return Err(e.into()),
+        };
         let mut rows = Vec::with_capacity(resp.items.len());
         for row in &resp.items {
             let item = match (&row.ciphertext, row.deleted) {
@@ -278,6 +294,29 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             rows.push(RemoteItem { id: row.id, revision: row.revision, deleted: row.deleted, item });
         }
         Ok((resp.revision, rows))
+    }
+
+    /// Mirrors a full (`since` 0) stateless fetch into the cache, so the offline snapshot has the items. Rows the
+    /// fetch did not return are dropped from the cache.
+    pub fn record_full_fetch(&mut self, vault_id: &Uuid, revision: u64, rows: &[RemoteItem]) -> Result<(), PassError> {
+        let live: std::collections::HashSet<Uuid> =
+            rows.iter().filter(|r| !r.deleted && r.item.is_some()).map(|r| r.id).collect();
+        for (id, _) in self.cache.list_items(vault_id)? {
+            if !live.contains(&id) {
+                self.cache.remove_item(vault_id, &id)?;
+            }
+        }
+        for r in rows {
+            if let (false, Some(item)) = (r.deleted, r.item.clone()) {
+                self.cache.put_item(vault_id, &r.id, CachedItem { revision: r.revision, item })?;
+            }
+        }
+        self.cache.set_vault_revision(vault_id, revision)
+    }
+
+    /// Drops one item from the cache (a stateless save or delete changed it on the server), so the next use pulls it fresh.
+    pub fn forget_cached(&mut self, vault_id: &Uuid, item_id: &Uuid) -> Result<(), PassError> {
+        self.cache.remove_item(vault_id, item_id)
     }
 
     /// One PUT at an explicit base revision (0 creates); a 409 is returned as is, with no merge.

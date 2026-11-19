@@ -144,11 +144,6 @@ impl Session {
         block_on(beebeeb_pass::pin::pin_unlock(self.auth.driver(), record, pin, device_id))
     }
 
-    /// Set a PIN: the server keeps a share, the record stays on this PC.
-    pub fn pin_set(&self, master: &MasterKey, pin: &str, device_id: &str) -> Result<beebeeb_pass::pin::PinRecord, PassError> {
-        block_on(beebeeb_pass::pin::pin_set(self.auth.driver(), master, pin, device_id))
-    }
-
     pub fn sign_out(&mut self) {
         self.lock();
         // Revokes the session on the server (best effort), then forgets it here.

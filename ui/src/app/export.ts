@@ -20,6 +20,8 @@ export function exportPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   let format: Format = 'enc'
   let chosen = new Set<string>([ctx.vault.id])
   let filePw = ''
+  let own = false // false: the generated passphrase is the file password
+  let copied = false
   let acctPw = ''
   let msg = ''
   let isErr = false
@@ -39,6 +41,15 @@ export function exportPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     return { inp, row: h('label', {}, label, h('div', { class: 'ex-pw' }, inp, eye)) }
   }
 
+  const regen = async () => {
+    const mine = ++seq
+    try {
+      const pw = await pass.generatePassphrase(5, '-', false, false)
+      if (mine !== seq || own) return
+      filePw = pw; copied = false; draw()
+    } catch { own = true; msg = t('export.err.generic'); isErr = true; draw() }
+  }
+
   const draw = () => {
     const seg = h('div', { class: 'ex-seg', role: 'group', 'aria-label': t('export.format') },
       ...(['enc', 'csv'] as Format[]).map((f) => h('button', { type: 'button', 'aria-pressed': String(format === f),
@@ -53,7 +64,18 @@ export function exportPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       ? h('div', { class: 'ex-note' }, icon('lock'), h('b', {}, t('export.enc.title')), h('span', {}, t('export.enc.body')))
       : h('div', { class: 'ex-note warn', role: 'alert' }, icon('lock'), h('b', {}, t('export.csv.title')), h('span', {}, t('export.csv.body')))
     const kids: (Node | string)[] = [h('h1', {}, t('export.title')), h('p', { class: 'sub' }, t('export.sub')), vaultList, seg, note]
-    if (format === 'enc') {
+    if (format === 'enc' && !own) {
+      if (!filePw) void regen()
+      const code = h('code', { class: 'ex-gen', 'aria-label': t('export.gen.title') }, filePw)
+      const copy = h('button', { class: 'ib', type: 'button', disabled: !filePw, onclick: () => {
+        void navigator.clipboard.writeText(filePw).then(() => { copied = true; draw() }).catch(() => {})
+      } }, icon('copy'), ' ', t(copied ? 'export.gen.copied' : 'export.gen.copy'))
+      const again = h('button', { class: 'ib', type: 'button', onclick: () => void regen() }, t('export.gen.new'))
+      const other = h('button', { class: 'link', type: 'button', onclick: () => { own = true; filePw = ''; seq++; draw() } }, t('export.gen.own'))
+      kids.push(h('div', { class: 'group ex-genbox' }, h('b', {}, t('export.gen.title')), code, h('div', { class: 'ex-genrow' }, copy, again),
+        h('p', { class: 'ex-hint', role: 'note' }, t('export.gen.note')), other))
+    }
+    if (format === 'enc' && own) {
       const meter = h('div', { class: 'ex-meter', 'aria-hidden': 'true' }, ...[1, 2, 3, 4].map(() => h('span', { class: 'seg' })))
       const label = h('span', { class: 'ex-strength', role: 'status' })
       const f = pwField(t('export.filepw'), filePw, 'new-password', (v) => { filePw = v }, async (inp) => {
@@ -65,7 +87,8 @@ export function exportPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
         meter.className = 'ex-meter s' + score
         label.textContent = t('export.strength.' + score)
       })
-      kids.push(f.row, h('div', { class: 'ex-meterrow' }, meter, label))
+      const back = h('button', { class: 'link', type: 'button', onclick: () => { own = false; filePw = ''; seq++; draw() } }, t('export.gen.use'))
+      kids.push(f.row, h('div', { class: 'ex-meterrow' }, meter, label), h('p', { class: 'ex-hint' }, t('export.own.hint')), back)
     }
     const a = pwField(t('export.account'), acctPw, 'current-password', (v) => { acctPw = v })
     kids.push(a.row, h('p', { class: 'ex-hint' }, t('export.account.note')))
@@ -95,7 +118,7 @@ export function exportPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
         download(bytes, t('export.file.csv'), 'text/csv')
       }
       bytes = undefined
-      filePw = ''; acctPw = ''
+      filePw = ''; acctPw = ''; copied = false
       msg = t('export.done', { n: ids.length }); isErr = false
     } catch (e) {
       msg = (e as Error).message; isErr = true

@@ -37,6 +37,7 @@ use crate::attach;
 use crate::auth::AuthSession;
 use crate::cache::PassCache;
 use crate::error::PassError;
+use crate::health;
 use crate::http::HttpDriver;
 use crate::model::Item;
 use crate::sync::SyncClient;
@@ -136,6 +137,23 @@ pub fn document(vaults: &[VaultDoc<'_>]) -> Result<Vec<u8>, PassError> {
     serde_json::to_vec(&json).map_err(|e| PassError::Format(e.to_string()))
 }
 
+/// Lowest [`health::strength`] score (0-4) accepted as an export file password: "strong".
+///
+/// WinZip AES derives its key with PBKDF2-HMAC-SHA1 x1000, which is cheap to brute-force, so the password
+/// itself must carry the strength. The generated 5-word passphrase the export screen offers passes.
+pub const MIN_FILE_PASSWORD_SCORE: u8 = 4;
+
+/// Refuses an empty or weak export file password (same estimator as the health report and generator).
+pub fn check_file_password(file_password: &str) -> Result<(), PassError> {
+    if file_password.is_empty() {
+        return Err(PassError::Format("empty file password".into()));
+    }
+    if health::strength(file_password).score < MIN_FILE_PASSWORD_SCORE {
+        return Err(PassError::Format("file password too weak".into()));
+    }
+    Ok(())
+}
+
 /// The encrypted Pass file (see the module docs) for `vault_ids`, protected by `file_password`.
 pub async fn export_encrypted<D: HttpDriver, T: PassTransport, C: PassCache>(
     auth: &AuthSession<D>,
@@ -143,9 +161,7 @@ pub async fn export_encrypted<D: HttpDriver, T: PassTransport, C: PassCache>(
     vault_ids: &[Uuid],
     file_password: &str,
 ) -> Result<Vec<u8>, PassError> {
-    if file_password.is_empty() {
-        return Err(PassError::Format("empty file password".into()));
-    }
+    check_file_password(file_password)?;
     let vaults = collect(auth, client, vault_ids).await?;
     let doc: Vec<VaultDoc<'_>> =
         vaults.iter().map(|v| (v.id, v.name.as_str(), v.icon.as_str(), v.items.as_slice())).collect();

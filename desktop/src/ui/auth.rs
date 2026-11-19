@@ -27,7 +27,8 @@ pub(super) fn welcome(t: &Theme) -> El {
                 type_::BODY,
                 t.text_secondary,
             ).wrap())
-            .child(primary("welcome-sign-in", "Sign in", t).on_press(|s: &mut State| s.go_sign_in())),
+            .child(primary("welcome-sign-in", "Sign in", t).on_press(|s: &mut State| s.go_sign_in()))
+            .child(outline("welcome-link", "Sign in with another device", t).on_press(|s: &mut State| s.go_link_sign_in())),
     )
 }
 
@@ -93,6 +94,7 @@ pub(super) fn recovery(s: &State, t: &Theme) -> El {
             )
             .child(label("recovery-hello", hello_line, type_::BODY, t.text_secondary))
             .child(problem(s, t))
-            .child(primary("recovery-submit", if s.busy { "Unlocking…" } else { "Unlock" }, t).on_press(|s: &mut State| s.submit_recovery())),
+            .child(primary("recovery-submit", if s.busy { "Unlocking…" } else { "Unlock" }, t).on_press(|s: &mut State| s.submit_recovery()))
+            .child(outline("recovery-link", "Ask another device instead", t).on_press(|s: &mut State| s.start_link_new())),
     )
 }

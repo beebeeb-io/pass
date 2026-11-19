@@ -9,12 +9,36 @@ use crate::tools::{parse_import, preview_json};
 #[wasm_bindgen]
 impl PassSession {
     /// Stateless pull since `since`. Returns `{revision, items: [{id, revision, deleted, item?}]}`.
-    /// The session cache is untouched; use `syncVault` for the cached, incremental pull.
+    /// The session cache is untouched (shared borrow only, so it can run beside an upload); `cacheFetched` mirrors a full
+    /// answer into it for the offline snapshot, and `syncVault` is the cached, incremental pull.
     #[wasm_bindgen(js_name = pullItems)]
     pub async fn pull_items(&self, vault_id: &str, since: f64) -> Result<JsValue, JsError> {
         let (revision, items) =
             self.client.fetch_since(&uuid(vault_id)?, since as u64).await.map_err(pe)?;
         to_js(&serde_json::json!({"revision": revision, "items": items}))
+    }
+
+    /// Mirrors a full `pullItems` answer (JSON text) into the session cache, so the offline snapshot has the items.
+    /// Synchronous on purpose: no borrow is held across an await, so it never collides with a running upload.
+    #[wasm_bindgen(js_name = cacheFetched)]
+    pub fn cache_fetched(&mut self, vault_id: &str, answer_json: &str) -> Result<(), JsError> {
+        #[derive(serde::Deserialize)]
+        struct Row { id: Uuid, revision: u64, deleted: bool, item: Option<beebeeb_pass::model::Item> }
+        #[derive(serde::Deserialize)]
+        struct Answer { revision: u64, items: Vec<Row> }
+        let a: Answer = serde_json::from_str(answer_json).map_err(|e| JsError::new(&e.to_string()))?;
+        let rows: Vec<_> = a
+            .items
+            .into_iter()
+            .map(|r| beebeeb_pass::sync::RemoteItem { id: r.id, revision: r.revision, deleted: r.deleted, item: r.item })
+            .collect();
+        self.client.record_full_fetch(&uuid(vault_id)?, a.revision, &rows).map_err(pe)
+    }
+
+    /// Drops one item from the session cache (after a stateless save/delete), so the next use pulls it fresh.
+    #[wasm_bindgen(js_name = forgetCached)]
+    pub fn forget_cached(&mut self, vault_id: &str, item_id: &str) -> Result<(), JsError> {
+        self.client.forget_cached(&uuid(vault_id)?, &uuid(item_id)?).map_err(pe)
     }
 
     /// Seals and PUTs an item (`item` is the item JSON). `base_revision` 0 creates. Returns the new revision.

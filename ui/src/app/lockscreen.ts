@@ -249,6 +249,8 @@ export function lockOffer(pass: PassApi, passkeyAvailable = false): void {
       ...(passkeyAvailable ? [h('button', { class: 'alt', type: 'button', onclick: () => void passkey() }, icon('key', 16), t('lockscreen.offerPasskey'))] : []),
       h('button', { class: 'link', type: 'button', onclick: close }, t('lockscreen.notNow'))))
   banner = card
-  document.body.append(card)
+  // In the page flow: first thing in the item list, so it pushes the list down instead of covering controls.
+  const host = document.querySelector('.listcol')
+  if (host) host.prepend(card); else document.body.append(card)
   bannerTimer = setInterval(() => { void pass.state().then((st) => { if (st !== 'unlocked') dismissOffer() }).catch(() => {}) }, 1500)
 }
