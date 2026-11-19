@@ -3,7 +3,7 @@
 //! Loaded from `app/mod.rs` with `#[path]`, so Windows builds never see it.
 
 use super::*;
-use rune::{MenuItem, PointerPress, PopupItem, PopupMenu};
+use rune::MenuItem;
 
 const ITEM: &str = "Item";
 
@@ -225,33 +225,3 @@ mod status {
     }
 }
 
-/// Called from the row's `on_secondary_press` in `ui/list.rs` (not wired here: that file is not owned by this task).
-#[allow(dead_code)]
-/// The right-click menu of row `index` (PM-m2), opened at the pointer.
-pub fn row_menu(s: &mut State, tx: &mut Tx, index: usize, at: &PointerPress) {
-    let Some(item) = s.open.as_ref().and_then(|o| o.items.get(index)).map(|(_, i)| i.clone()) else { return };
-    s.pick(index);
-    let has = |t| quick::quick_actions(&item).iter().any(|a| a.0 == t);
-    let pi = |id: &str, t: &str, k: &str, on: bool| PopupItem::new(id, t).key_equivalent(key(k)).enabled(on);
-    let menu = PopupMenu::new()
-        .item(pi("open", "Open", "enter", true))
-        .item(pi("user", "Copy Username", "cmd+u", has(quick::QuickCopy::User)))
-        .item(pi("pass", "Copy Password", "cmd+shift+c", has(quick::QuickCopy::Password)))
-        .item(pi("otp", "Copy One-Time Code", "cmd+alt+c", has(quick::QuickCopy::Totp)))
-        .item(pi("site", "Open Website", "cmd+shift+o", !item.urls.is_empty()))
-        .separator()
-        .item(pi("share", "Share\u{2026}", "cmd+shift+s", true))
-        .item(pi("edit", "Edit", "cmd+e", true))
-        .separator()
-        .item(pi("delete", "Delete", "cmd+backspace", true));
-    tx.popup_menu(menu, *at, |s: &mut State, picked, tx| match picked {
-        Some("user") => copy(s, tx, quick::QuickCopy::User),
-        Some("pass") => copy(s, tx, quick::QuickCopy::Password),
-        Some("otp") => copy(s, tx, quick::QuickCopy::Totp),
-        Some("site") => open_site(s),
-        Some("share") => s.open_share(),
-        Some("edit") => s.edit_item(),
-        Some("delete") => s.delete_item(),
-        _ => {}
-    });
-}
