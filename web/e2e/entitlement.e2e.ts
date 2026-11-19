@@ -46,11 +46,19 @@ test('Check again opens Pass once the account has it', async ({ page }) => {
   await page.getByRole('button', { name: t('signup.done.open') }).click()
   await expect(notEnabled(page)).toBeVisible()
   // Check again asks /v1/auth/me; the refused state must come from that answer, not from the screen that was already there.
+  // The local API lists pass for everyone (BB_PASS_FOR_ALL), so the account that lacks it is stubbed in /me.
+  const me = '**/api/v1/auth/me'
+  await page.route(me, async (r) => {
+    const res = await r.fetch()
+    const body = (await res.json()) as Record<string, unknown>
+    await r.fulfill({ response: res, json: { ...body, products: ['drive'] } })
+  })
   const asked = page.waitForResponse((r) => r.url().endsWith('/v1/auth/me'))
   await page.getByRole('button', { name: t('notenabled.check') }).click()
   await asked
   await expect(page.getByText(t('notenabled.still'))).toBeVisible()
   await expect(notEnabled(page)).toBeVisible()
+  await page.unroute(me)
   await page.unroute('**/api/v1/pass/**')
   await page.getByRole('button', { name: t('notenabled.check') }).click()
   // Not-enabled dropped the key, so Pass comes back locked: the password opens it again.
