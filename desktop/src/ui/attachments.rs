@@ -103,14 +103,14 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
             .child(row().key("files-progress".to_string()).w(BAR_W).h(6.0).radius(3.0).fill(t.field).child(el().w(w).h(6.0).radius(3.0).fill(t.accent)));
     } else {
         pane = pane
-            .child(input("files-path", "Add a file", "C:\\Users\\you\\Documents\\lease.pdf", &s.files.path, t).on_edit(|s: &mut State| &mut s.files.path))
+            .child(input("files-path", "Add a file", "C:\\Users\\you\\Documents\\lease.pdf", &s.files.path, t, |s: &mut State| &mut s.files.path))
             .child(primary("files-add", "Add attachment", t).on_press(|s: &mut State| s.add_attachment()));
     }
     if let Some(words) = &s.files.status {
         let color = if s.files.failed { crate::tokens::red_text(t.dark) } else { t.text_secondary };
         pane = pane.child(label("files-status", words, type_::STATUS, color).wrap());
     }
-    pane = pane.child(label("files-note", "Files are encrypted on this PC before they upload. Beebeeb can't read them.", type_::CAPTION, t.text_secondary).wrap());
+    pane = pane.child(label("files-note", &format!("Files are encrypted on {} before they upload. Beebeeb can't read them.", crate::platform::device_name()), type_::CAPTION, t.text_secondary).wrap());
     if let Some((used, quota)) = s.files.usage {
         let frac = if quota == 0 { 0.0 } else { (used as f32 / quota as f32).clamp(0.0, 1.0) };
         pane = pane

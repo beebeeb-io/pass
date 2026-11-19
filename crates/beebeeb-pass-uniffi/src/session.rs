@@ -16,16 +16,16 @@ use crate::driver::{HttpFetch, NativeDriver};
 use crate::tools::{ImportPreview, parse_import, preview_of};
 use crate::{PassFfiError, block_on, now_ms};
 
-type Client = SyncClient<HttpTransport<NativeDriver>, MemoryCache>;
+pub(crate) type Client = SyncClient<HttpTransport<NativeDriver>, MemoryCache>;
 type R<T> = Result<T, PassFfiError>;
 
-fn new_client(driver: &NativeDriver) -> Client {
+pub(crate) fn new_client(driver: &NativeDriver) -> Client {
     SyncClient::new(HttpTransport(driver.clone()), MemoryCache::new(), MergePolicy::LastWriterWins)
 }
-fn uuid(s: &str) -> R<Uuid> {
+pub(crate) fn uuid(s: &str) -> R<Uuid> {
     Uuid::parse_str(s).map_err(PassFfiError::msg)
 }
-fn json<T: serde::Serialize>(v: &T) -> R<String> {
+pub(crate) fn json<T: serde::Serialize>(v: &T) -> R<String> {
     serde_json::to_string(v).map_err(PassFfiError::msg)
 }
 fn item_from(json: &str) -> R<Item> {
@@ -59,15 +59,15 @@ pub struct SavedItem {
     pub merged: bool,
 }
 
-struct Inner {
-    auth: AuthSession<NativeDriver>,
-    client: Client,
-    driver: NativeDriver,
+pub(crate) struct Inner {
+    pub(crate) auth: AuthSession<NativeDriver>,
+    pub(crate) client: Client,
+    pub(crate) driver: NativeDriver,
 }
 
 impl Inner {
-    fn lock(&mut self) {
-        self.auth.lock();
+    pub(crate) fn lock(&mut self) {
+        beebeeb_pass::lock::lock(&mut self.auth);
         self.client.lock();
         self.client = new_client(&self.driver);
     }
@@ -79,7 +79,12 @@ pub struct PassSession {
 }
 
 impl PassSession {
-    fn g(&self) -> MutexGuard<'_, Inner> {
+    /// Wraps a session that sign-up or recovery just produced.
+    pub(crate) fn from_auth(auth: AuthSession<NativeDriver>, driver: NativeDriver) -> Arc<Self> {
+        Arc::new(Self { inner: Mutex::new(Inner { auth, client: new_client(&driver), driver }) })
+    }
+
+    pub(crate) fn g(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -174,6 +179,27 @@ impl PassSession {
         let root = g.auth.pass_root()?;
         let (id, revision) = block_on(g.client.create_new_vault(root, &VaultMeta { name, icon, color: String::new() }))?;
         Ok(VaultCreated { id: id.to_string(), revision })
+    }
+
+    /// Like `create_vault`, with a colour (wasm `createVault(name, icon, color)`).
+    pub fn create_vault_with_color(&self, name: String, icon: String, color: String) -> R<VaultCreated> {
+        let mut g = self.g();
+        let g = &mut *g;
+        let root = g.auth.pass_root()?;
+        let (id, revision) = block_on(g.client.create_new_vault(root, &VaultMeta { name, icon, color }))?;
+        Ok(VaultCreated { id: id.to_string(), revision })
+    }
+
+    /// Like `update_vault_meta`, with a colour (wasm `updateVaultMeta(.., color)`).
+    pub fn update_vault_meta_with_color(&self, vault_id: String, name: String, icon: String, color: String, base_revision: u64) -> R<u64> {
+        let g = self.g();
+        Ok(block_on(g.client.update_vault_meta(&uuid(&vault_id)?, &VaultMeta { name, icon, color }, base_revision))?)
+    }
+
+    /// Deletes a vault (owner only).
+    pub fn delete_vault(&self, vault_id: String, base_revision: u64) -> R<()> {
+        let mut g = self.g();
+        Ok(block_on(g.client.delete_vault(&uuid(&vault_id)?, base_revision))?)
     }
 
     pub fn update_vault_meta(&self, vault_id: String, name: String, icon: String, base_revision: u64) -> R<u64> {

@@ -1,0 +1,202 @@
+import Foundation
+import SwiftUI
+
+enum Stage: Equatable {
+    case signedOut
+    case secondFactor
+    case recovery      // signed in on this device, master key not here yet
+    case locked
+    case faceIdOffer   // PI-01d/e: optional step 2 after the first sign-in
+    case unlocked
+}
+
+/// All logic goes through the uniffi session (crypto, OPAQUE, sync). This only holds screen state and
+/// the sealed blobs the session hands out; the blobs are ciphertext, wiped on sign-out.
+@MainActor
+final class AppModel: ObservableObject {
+    @Published var stage: Stage = .signedOut
+    @Published var busy = false
+    @Published var error: String?
+    @Published var email = ""
+    @Published var items: [VaultItem] = []
+    @Published var vaults: [VaultInfo] = []
+    @Published var selected: VaultInfo?
+    @Published var unlockWait: Date?
+    @Published var faceIdEnabled = false
+    @Published var faceIdFailed = false
+    @Published var biometryAvailable = KeyStore.biometryAvailable
+
+    let session: PassSession
+    private let fetch: URLSessionFetch
+    private var password = ""
+    private let store = KeyStore()
+
+    nonisolated static var apiBase: String {
+        ProcessInfo.processInfo.environment["BB_API_BASE"]
+            ?? (Bundle.main.object(forInfoDictionaryKey: "BBApiBase") as? String) ?? "https://api.beebeeb.io/api"
+    }
+
+    init() {
+        fetch = URLSessionFetch(base: Self.apiBase)
+        session = PassSession.signedOut(fetch: fetch)
+        if store.sealed != nil { email = store.email ?? ""; stage = .locked; faceIdEnabled = store.faceIdEnabled }
+    }
+
+    private func run<T>(_ work: @escaping @Sendable () throws -> T) async -> T? {
+        busy = true; error = nil
+        defer { busy = false }
+        do { return try await Task.detached(priority: .userInitiated, operation: work).value }
+        catch { self.error = Self.message(error); return nil }
+    }
+
+    nonisolated static func message(_ e: Error) -> String {
+        let raw: String
+        switch e {
+        case PassFfiError.Failed(let m): raw = m
+        case PassFfiError.Conflict: raw = "conflict"
+        case FetchError.Network(let m): raw = m
+        default: raw = "\(e)"
+        }
+        if raw.contains("wrong_password") || raw.contains("invalid") && raw.contains("credential") {
+            return "Wrong email or password."
+        }
+        if raw.contains("network") || raw.contains("offline") || raw.contains("Internet") || raw.contains("connect") {
+            return "You're offline. Check your connection and try again."
+        }
+        if raw.contains("rate_limited") { return "Too many tries. Wait a moment and try again." }
+        return raw.isEmpty ? "Something went wrong." : raw
+    }
+
+    // MARK: sign-in
+
+    func signIn(email: String, password: String) async {
+        let s = session
+        guard let r = await run({ try s.signIn(email: email, password: password) }) else { return }
+        self.email = email; self.password = password
+        stage = (r == .secondFactor) ? .secondFactor : .recovery
+    }
+
+    func verifySecondFactor(_ code: String) async {
+        let s = session
+        guard await run({ try s.verifySecondFactor(code: code) }) != nil else { return }
+        stage = .recovery
+    }
+
+    /// First sign-in on this device: the recovery phrase opens the master key; the password then seals it
+    /// (with the session) for the next unlock.
+    func finishWithPhrase(_ phrase: String) async {
+        let s = session, pw = password, device = store.deviceId
+        let ok: (Data, Data)? = await run {
+            try s.unlockWithRecoveryPhrase(phrase: phrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            return (try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device))
+        }
+        guard let (sealed, sealedSession) = ok else { return }
+        store.save(sealed: sealed, session: sealedSession, email: email)
+        password = ""
+        biometryAvailable = KeyStore.biometryAvailable
+        stage = .faceIdOffer
+    }
+
+    // MARK: Face ID
+
+    /// PI-01d "Turn on Face ID": a random secret behind biometryCurrentSet seals a second master-key blob.
+    func enableFaceID() async {
+        let s = session, st = store
+        let ok: Bool? = await run {
+            try st.enableFaceID { try s.sealMasterKey(password: $0) }
+            return true
+        }
+        faceIdEnabled = ok != nil && store.faceIdEnabled
+        if ok != nil { await finishOffer() }
+    }
+
+    func finishOffer() async {
+        error = nil
+        stage = .unlocked
+        await loadVaults()
+    }
+
+    func disableFaceID() { store.disableFaceID(); faceIdEnabled = false }
+
+    /// PI-02 / 02b: Face ID unlock. A miss leaves the screen locked with the password fallback.
+    func unlockWithFaceID() async {
+        guard faceIdEnabled, !busy, let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { return }
+        let secret: String
+        do { secret = try await store.faceIdSecret(reason: "Unlock Beebeeb Pass") }
+        catch KeyStore.BioError.gone { disableFaceID(); error = "Face ID changed on this iPhone. Use your password."; return }
+        catch { faceIdFailed = true; return }
+        faceIdFailed = false
+        let s = session, device = store.deviceId
+        let ok: Bool? = await run {
+            try s.unlockPassword(sealed: sealedBio, password: secret, sealedSession: sealedSession, deviceId: device)
+            return true
+        }
+        guard ok != nil else {
+            if session.lockState() == "vault_closed" { await signOut() }
+            return
+        }
+        stage = .unlocked
+        await loadVaults()
+    }
+
+    // MARK: lock
+
+    func lock() {
+        session.lock(); items = []; vaults = []; selected = nil
+        faceIdFailed = false
+        stage = .locked
+    }
+
+    func unlock(password: String) async {
+        guard let sealed = store.sealed, let sealedSession = store.sealedSession else { stage = .signedOut; return }
+        let s = session, device = store.deviceId
+        let ok: Bool? = await run {
+            try s.unlockPassword(sealed: sealed, password: password, sealedSession: sealedSession, deviceId: device)
+            return true
+        }
+        guard ok != nil else {
+            let a = session.attemptState()
+            if a.waitUntilMs > 0 { unlockWait = Date(timeIntervalSince1970: Double(a.waitUntilMs) / 1000) }
+            if session.lockState() == "vault_closed" { await signOut() }
+            return
+        }
+        unlockWait = nil
+        faceIdFailed = false
+        stage = .unlocked
+        await loadVaults()
+    }
+
+    // MARK: vault
+
+    func loadVaults() async {
+        let s = session
+        guard let json = await run({ try s.listVaults() }), let list = try? Decode.vaults(json) else { return }
+        vaults = list
+        if selected == nil { selected = list.first }
+        await loadItems()
+    }
+
+    func loadItems() async {
+        guard let v = selected else { items = []; return }
+        let s = session
+        guard let json = await run({ try s.pullItems(vaultId: v.id, since: 0) }),
+              let list = try? Decode.items(json, vault: v.id) else { return }
+        items = list.sorted { $0.item.title.localizedCaseInsensitiveCompare($1.item.title) == .orderedAscending }
+    }
+
+    func totp(_ secret: String) -> TotpState? {
+        try? totpState(secretOrUri: secret, unixSecs: UInt64(Date().timeIntervalSince1970))
+    }
+
+    // MARK: sign-out
+
+    func signOut() async {
+        let f = fetch
+        _ = await run({ f.revoke(); return true })
+        session.signOut()
+        store.wipe()
+        items = []; vaults = []; selected = nil; password = ""; email = ""
+        faceIdEnabled = false; faceIdFailed = false
+        stage = .signedOut
+    }
+}

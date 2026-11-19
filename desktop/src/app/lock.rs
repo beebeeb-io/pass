@@ -8,12 +8,12 @@ use std::path::Path;
 /// Wrong or cancelled Hello checks before it pauses and the lock screen asks for the password (or PIN).
 pub const HELLO_TRIES: u8 = 5;
 
-/// The Windows Hello step shown from the lock screen.
+/// The platform-unlock step shown from the lock screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    /// "Turn on Windows Hello": asks for the password once.
+    /// "Turn on" the platform unlock: asks for the password once.
     Offer,
-    /// Hello isn't set up on this PC, or Pass isn't allowed to use it.
+    /// Hello isn't set up on this device, or Pass isn't allowed to use it.
     Unavailable,
 }
 
@@ -122,7 +122,7 @@ impl State {
         self.problem = None;
     }
 
-    /// Turn Hello on: the password opens the vault and binds the key to this PC.
+    /// Turn Hello on: the password opens the vault and binds the key to this device.
     pub fn turn_on_hello(&mut self) {
         let Some(bag) = self.keybag.clone() else { return };
         if self.busy {
@@ -155,7 +155,7 @@ impl State {
         self.spawn(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Password(pw))));
     }
 
-    /// Unlock with Windows Hello: the prompt runs on the worker, the key is bound to the credential.
+    /// Unlock with the platform unlock: the prompt runs on the worker, the key is bound to the credential.
     pub fn unlock_hello(&mut self) {
         let Some(bag) = self.keybag.clone() else { return };
         if self.busy {

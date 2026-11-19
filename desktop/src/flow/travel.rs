@@ -184,7 +184,7 @@ mod tests {
         let (phrase, _) = generate_recovery_phrase().unwrap();
         sess.unlock(&recover_from_phrase(&phrase).unwrap()).unwrap();
         let shared: Shared = Arc::new(Mutex::new(sess));
-        assert!(matches!(load(&shared), Err(Fail::Failed)), "404 must not read as travel off");
+        assert!(matches!(load(&shared), Err(Fail::Failed | Fail::NoPassApi)), "404 must not read as travel off");
     }
 
     #[test]

@@ -83,7 +83,7 @@ fn confirm_card(s: &State, t: &Theme) -> El {
         Confirm::Device { name, .. } => (format!("Sign out {name}?"), "That device will need your password to sign in again.".to_string(), "Sign out"),
         Confirm::ThisApp => (
             "Sign out of Pass?".to_string(),
-            "This PC forgets your account and its local copy. The other Beebeeb apps stay signed in.".to_string(),
+            format!("{} forgets your account and its local copy. The other Beebeeb apps stay signed in.", crate::platform::device_name_cap()),
             "Sign out",
         ),
         Confirm::AllApps => (
@@ -144,7 +144,7 @@ fn security(s: &State, t: &Theme) -> El {
             ],
             t,
         ))
-        .child(note("signout-note", "Signing out of Pass signs out Pass on this PC only. The other Beebeeb apps stay signed in.", t))
+        .child(note("signout-note", &format!("Signing out of Pass signs out Pass on {} only. The other Beebeeb apps stay signed in.", crate::platform::device_name()), t))
         .child(confirm_card(s, t))
         .child(err(s, t))
         .child(section_label("delete-label", "Delete", t))
@@ -170,7 +170,7 @@ fn devices(s: &State, t: &Theme) -> El {
                     let seen = if d.current { "now".to_string() } else { ago(now, d.last_seen_at) };
                     let sub = [d.client.as_str(), seen.as_str()].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" · ");
                     let trailing = if d.current {
-                        badge(&format!("dev-{i}-this"), "This PC", t)
+                        badge(&format!("dev-{i}-this"), &crate::platform::device_name_cap(), t)
                     } else {
                         let (id, nm) = (d.id.clone(), name.to_string());
                         outline(&format!("dev-{i}-out"), "Sign out", t).on_press(move |s: &mut State| s.ask_sign_out_device(id.clone(), nm.clone()))
@@ -249,7 +249,7 @@ fn delete_type(s: &State, t: &Theme) -> El {
     col()
         .gap(10.0)
         .child(page_title("deltype-title", "Type DELETE to confirm", Some("Then you will confirm it is you."), t))
-        .child(input("del-typed", "Type DELETE", "DELETE", &s.acct.typed, t).on_edit(|s: &mut State| &mut s.acct.typed))
+        .child(input("del-typed", "Type DELETE", "DELETE", &s.acct.typed, t, |s: &mut State| &mut s.acct.typed))
         .child(tick)
         .child(err(s, t))
         .child(row().gap(8.0).child(outline("deltype-back", "Back", t).on_press(|s: &mut State| s.open_section(Section::DeleteWarn))).child(go))
@@ -273,9 +273,7 @@ fn step_up_card(s: &State, t: &Theme) -> El {
             .child(label("stepup-title", "Confirm it's you", H1, t.text))
             .child(label("stepup-lede", "Enter your password to permanently delete your account. This cannot be undone.", type_::BODY, t.text_secondary).wrap())
             .child(
-                input("stepup-password", "Password", "Your Beebeeb password", &s.acct.step_pw, t)
-                    .on_edit(|s: &mut State| &mut s.acct.step_pw)
-                    .on_submit(|s: &mut State, _| s.submit_step_up()),
+                input_submit("stepup-password", "Password", "Your Beebeeb password", &s.acct.step_pw, t, |s: &mut State| &mut s.acct.step_pw, |s: &mut State, _| s.submit_step_up()),
             )
             .child(err(s, t))
             .child(row().gap(8.0).child(outline("stepup-cancel", "Cancel", t).on_press(|s: &mut State| s.cancel_step_up())).child(go)),

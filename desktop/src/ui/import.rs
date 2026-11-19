@@ -3,20 +3,31 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// Format chips per row: the Mac font is wider, so two keep Proton Pass inside the pane.
+#[cfg(target_os = "macos")]
+const PER_ROW: usize = 2;
+#[cfg(not(target_os = "macos"))]
+const PER_ROW: usize = 3;
+
+#[cfg(target_os = "macos")]
+const PATH_HINT: &str = "~/Downloads/export.json";
+#[cfg(not(target_os = "macos"))]
+const PATH_HINT: &str = "C:\\Users\\you\\Downloads\\export.json";
+
 pub(super) fn import(s: &State, t: &Theme) -> El {
     let mut body = pane_frame(t)
         .child(label("imp-title", "Import", type_::TITLE, t.text))
         .child(label(
             "imp-lede",
-            "Choose the file and its source. It is read on this PC and nothing is sent anywhere.",
+            &format!("Choose the file and its source. It is read on {} and nothing is sent anywhere.", crate::platform::device_name()),
             type_::BODY,
             t.text_secondary,
         ).wrap())
         .child(
-            col().gap(6.0).children(FORMATS.chunks(3).enumerate().map(|(r, fs)| {
+            col().gap(6.0).children(FORMATS.chunks(PER_ROW).enumerate().map(|(r, fs)| {
                 row().gap(8.0).children(fs.iter().enumerate().map(move |(c, f)| {
                     let f = *f;
-                    toggle(&format!("imp-fmt-{}", r * 3 + c), f.label(), s.import_format == f, t).on_press(move |s: &mut State| {
+                    toggle(&format!("imp-fmt-{}", r * PER_ROW + c), f.label(), s.import_format == f, t).on_press(move |s: &mut State| {
                         s.touch();
                         s.import_format = f;
                         s.import_preview = None;
@@ -30,9 +41,7 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
                 .gap(8.0)
                 .items_end()
                 .child(
-                    input("imp-path", "File", "C:\\Users\\you\\Downloads\\export.json", &s.import_path, t)
-                        .on_edit(|s: &mut State| &mut s.import_path)
-                        .on_submit(|s: &mut State, _| {
+                    input_submit("imp-path", "File", PATH_HINT, &s.import_path, t, |s: &mut State| &mut s.import_path, |s: &mut State, _| {
                             s.detect_import();
                             s.preview_import()
                         })
@@ -47,9 +56,7 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
         );
     if s.import_format.needs_password() {
         body = body.child(
-            input("imp-password", "File password", "The password of this file", &s.data.import_password, t)
-                .on_edit(|s: &mut State| &mut s.data.import_password)
-                .on_submit(|s: &mut State, _| s.preview_import()),
+            input_submit("imp-password", "File password", "The password of this file", &s.data.import_password, t, |s: &mut State| &mut s.data.import_password, |s: &mut State, _| s.preview_import()),
         );
     }
     body = body.child(primary("imp-preview", if s.busy { "Working…" } else { "Preview" }, t).on_press(|s: &mut State| s.preview_import()));

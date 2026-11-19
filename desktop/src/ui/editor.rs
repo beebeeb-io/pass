@@ -6,7 +6,12 @@ use crate::draft::{is_secret, AddStep, DraftField, Slot, ADDABLE};
 
 pub(super) fn editor(s: &State, t: &Theme) -> El {
     let d: &Draft = &s.draft;
-    let mut body = col().gap(10.0).child(label(
+    // macOS (960x640 default window): the body takes the pane width so wrapping rows wrap and the pane scrolls.
+    let mut body = col().gap(10.0);
+    if cfg!(target_os = "macos") {
+        body = body.w_full();
+    }
+    body = body.child(label(
         "edit-heading",
         if d.id.is_some() { "Edit item" } else { "New item" },
         type_::TITLE,
@@ -15,6 +20,9 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
     if d.id.is_none() {
         // The type menu (PM-07g): a new item can still change type.
         let mut types = row().gap(6.0).wrap();
+        if cfg!(target_os = "macos") {
+            types = types.w_full();
+        }
         for ty in ItemType::ALL {
             types = types.child(toggle(&format!("edit-type-{}", ty.name()), type_name(ty), ty == d.item_type, t).on_press(move |s: &mut State| {
                 s.touch();
@@ -23,7 +31,7 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
         }
         body = body.child(types);
     }
-    body = body.child(input("edit-title", "Title", "Name this item", &d.title, t).on_edit(|s: &mut State| &mut s.draft.title));
+    body = body.child(input("edit-title", "Title", "Name this item", &d.title, t, |s: &mut State| &mut s.draft.title));
     for (n, f) in d.fields.iter().enumerate() {
         body = body.child(field_line(d, (None, n), f, t));
     }
@@ -34,8 +42,7 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
                 .items_center()
                 .child(
                     col().grow(1.0).child(
-                        input(&format!("edit-s{si}-name"), "Section", "Name this section", &sec.name, t)
-                            .on_edit(move |s: &mut State| &mut s.draft.sections[si].name),
+                        input(&format!("edit-s{si}-name"), "Section", "Name this section", &sec.name, t, move |s: &mut State| &mut s.draft.sections[si].name),
                     ),
                 )
                 .child(outline(&format!("edit-s{si}-add"), "Add field", t).on_press(move |s: &mut State| {
@@ -67,7 +74,7 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
     );
     if d.item_type == ItemType::Ssh {
         // On device: the key pair is made here and sealed with the item; nothing is sent before saving.
-        body = body.child(outline("edit-ssh-generate", "Generate key pair on this PC", t).on_press(|s: &mut State| {
+        body = body.child(outline("edit-ssh-generate", &format!("Generate key pair on {}", crate::platform::device_name()), t).on_press(|s: &mut State| {
             s.touch();
             s.draft.generate_ssh();
         }));
@@ -76,13 +83,12 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
         }
     }
     body = body
-        .child(input("edit-url", "Website", "https://", &d.url, t).on_edit(|s: &mut State| &mut s.draft.url))
+        .child(input("edit-url", "Website", "https://", &d.url, t, |s: &mut State| &mut s.draft.url))
         .child(
-            input("edit-totp", "One-time password", "Base32 secret or otpauth:// link", &d.totp, t)
-                .on_edit(|s: &mut State| &mut s.draft.totp),
+            input("edit-totp", "One-time password", "Base32 secret or otpauth:// link", &d.totp, t, |s: &mut State| &mut s.draft.totp),
         )
         .child(totp_check(d, t))
-        .child(input("edit-notes", "Notes", "Anything else", &d.notes, t).on_edit(|s: &mut State| &mut s.draft.notes))
+        .child(input("edit-notes", "Notes", "Anything else", &d.notes, t, |s: &mut State| &mut s.draft.notes))
         .child(problem(s, t))
         .child(
             row()
@@ -114,38 +120,40 @@ fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
         None => format!("edit-f{n}"),
     };
     let secret = is_secret(f.kind);
-    let mut line = row()
+    let line = row()
         .gap(8.0)
-        .child(col().w(150.0).child(input(&format!("{key}-name"), "Name", "Name this field", &f.name, t).on_edit(move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").name)))
+        .child(col().w(150.0).child(input(&format!("{key}-name"), "Name", "Name this field", &f.name, t, move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").name)))
         .child(
             col().grow(1.0).child(
-                input(&format!("{key}-value"), if secret { "Secret" } else { "Value" }, "Value", &f.value, t).on_edit(move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").value),
+                input(&format!("{key}-value"), if secret { "Secret" } else { "Value" }, "Value", &f.value, t, move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").value),
             ),
         );
+    // macOS: name + value on the first line, the buttons on a wrapping second line.
+    let mac = cfg!(target_os = "macos");
+    let first = line;
+    let mut acts: Vec<El> = Vec::new();
     if secret && sec.is_none() {
-        line = line.child(outline(&format!("{key}-gen"), "Generate", t).on_press(move |s: &mut State| s.generate_into(n)));
+        acts.push(outline(&format!("{key}-gen"), "Generate", t).on_press(move |s: &mut State| s.generate_into(n)));
     }
-    line = line
-        .child(outline(&format!("{key}-up"), "Up", t).on_press(move |s: &mut State| {
-            s.touch();
-            s.draft.move_field(slot, -1);
-        }))
-        .child(outline(&format!("{key}-down"), "Down", t).on_press(move |s: &mut State| {
-            s.touch();
-            s.draft.move_field(slot, 1);
-        }));
+    acts.push(outline(&format!("{key}-up"), "Up", t).on_press(move |s: &mut State| {
+        s.touch();
+        s.draft.move_field(slot, -1);
+    }));
+    acts.push(outline(&format!("{key}-down"), "Down", t).on_press(move |s: &mut State| {
+        s.touch();
+        s.draft.move_field(slot, 1);
+    }));
     if d.confirm_remove == Some(slot) {
-        line = line
-            .child(primary(&format!("{key}-remove-yes"), "Remove it", t).on_press(move |s: &mut State| {
-                s.touch();
-                s.draft.remove_at(slot);
-            }))
-            .child(outline(&format!("{key}-remove-no"), "Keep", t).on_press(|s: &mut State| {
-                s.touch();
-                s.draft.confirm_remove = None;
-            }));
+        acts.push(primary(&format!("{key}-remove-yes"), "Remove it", t).on_press(move |s: &mut State| {
+            s.touch();
+            s.draft.remove_at(slot);
+        }));
+        acts.push(outline(&format!("{key}-remove-no"), "Keep", t).on_press(|s: &mut State| {
+            s.touch();
+            s.draft.confirm_remove = None;
+        }));
     } else {
-        line = line.child(outline(&format!("{key}-remove"), "Remove", t).on_press(move |s: &mut State| {
+        acts.push(outline(&format!("{key}-remove"), "Remove", t).on_press(move |s: &mut State| {
             s.touch();
             match s.draft.field_mut(slot) {
                 Some(f) if !f.value.text.is_empty() => s.draft.confirm_remove = Some(slot),
@@ -153,7 +161,12 @@ fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
             }
         }));
     }
-    line
+    if mac {
+        col().gap(6.0).w_full().child(first).child(row().gap(8.0).wrap().w_full().children(acts))
+    } else {
+        // Windows: one row, as before.
+        first.children(acts)
+    }
 }
 
 /// The "add a field" steps: choose a type (PM-07h), then name it (PM-07p).
@@ -162,6 +175,9 @@ fn add_flow(d: &Draft, t: &Theme) -> El {
         AddStep::Closed => el().h(0.0),
         AddStep::Choose => {
             let mut kinds = row().gap(6.0).wrap();
+            if cfg!(target_os = "macos") {
+                kinds = kinds.w_full();
+            }
             for (kind, words) in ADDABLE {
                 kinds = kinds.child(outline(&format!("add-kind-{words}"), words, t).on_press(move |s: &mut State| {
                     s.touch();
@@ -176,7 +192,7 @@ fn add_flow(d: &Draft, t: &Theme) -> El {
         }
         AddStep::Name(_) => col()
             .gap(6.0)
-            .child(input("add-name", "Field name", "For example: Recovery code", &d.new_name, t).on_edit(|s: &mut State| &mut s.draft.new_name))
+            .child(input("add-name", "Field name", "For example: Recovery code", &d.new_name, t, |s: &mut State| &mut s.draft.new_name))
             .child(
                 row()
                     .gap(8.0)

@@ -114,19 +114,43 @@ fn outline(key: &str, words: &str, t: &Theme) -> El {
         .child(label(&format!("{key}-label"), words, type_::LIST_ITEM, t.text))
 }
 
-fn input(key: &str, name: &str, hint: &str, edit: &TextEdit, t: &Theme) -> El {
+/// The closure type `El::on_edit` takes: a borrow of one `TextEdit` inside the state.
+trait Access: for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static {}
+impl<F: for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static> Access for F {}
+
+/// A labelled field. The binding to the state goes on the `text_input` itself (`access`): Rune only lets a
+/// text input take focus and keys when it has one, and the wrapper column around it cannot carry it.
+fn input(key: &str, name: &str, hint: &str, edit: &TextEdit, t: &Theme, access: impl Access) -> El {
+    field(text_input(edit, type_::LIST_ITEM).on_edit(access), key, name, hint, t)
+}
+
+/// `input` that also submits on Return.
+fn input_submit(
+    key: &str,
+    name: &str,
+    hint: &str,
+    edit: &TextEdit,
+    t: &Theme,
+    access: impl Access,
+    submit: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
+    field(text_input(edit, type_::LIST_ITEM).on_edit(access).on_submit(submit), key, name, hint, t)
+}
+
+fn field(input: El, key: &str, name: &str, hint: &str, t: &Theme) -> El {
+    let field_row = row().h(36.0).px(10.0);
+    #[cfg(target_os = "macos")]
+    let field_row = field_row.center_y();
     col()
         .gap(4.0)
         .child(label(&format!("{key}-name"), name, type_::CAPTION, t.text_secondary))
         .child(
-            row()
-                .h(36.0)
-                .px(10.0)
+            field_row
                 .radius(6.0)
                 .fill(t.field)
                 .border(1.0, t.card_border)
                 .child(
-                    text_input(edit, type_::LIST_ITEM)
+                    input
                         .key(key.to_string())
                         .label(name.to_string())
                         .single_line()
@@ -145,10 +169,16 @@ fn problem(s: &State, t: &Theme) -> El {
 }
 
 fn lockup(t: &Theme) -> El {
-    col()
-        .gap(2.0)
-        .child(label("wordmark", "beebeeb.io", type_::WORDMARK, t.text))
-        .child(label("product", "PASS", type_::CAPTION_MONO_SM, t.text_secondary))
+    row()
+        .gap(9.0)
+        .items_center()
+        .child(auth::logo_mark(34.0))
+        .child(
+            col()
+                .gap(2.0)
+                .child(label("wordmark", "beebeeb.io", type_::WORDMARK, t.text))
+                .child(label("product", "PASS", type_::CAPTION_MONO_SM, t.text_secondary)),
+        )
 }
 
 const H1: TextStyle = TextStyle::new(22.0, 650.0).lh(27.0).tracking(-0.4);
@@ -169,7 +199,7 @@ fn brand_panel(t: &Theme) -> El {
         .child(lockup(t))
         .child(label("tagline", "Passwords, notes and keys, in one vault.", type_::BODY, t.text_secondary).wrap())
         .child(spacer())
-        .child(trust_line("trust-1", "Encrypted on this PC before anything syncs. Beebeeb can't read it.", t))
+        .child(trust_line("trust-1", &format!("Encrypted on {} before anything syncs. Beebeeb can't read it.", crate::platform::device_name()), t))
         .child(trust_line("trust-2", "One Beebeeb account for Drive, Pass, VPN, Chat and Mail.", t))
         .child(trust_line("trust-3", "Stored in Europe.", t))
 }

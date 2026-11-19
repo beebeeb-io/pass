@@ -89,9 +89,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                 .border(1.0, t.card_border)
                 .child(label("travel-step-title", "Turn travel mode off", type_::BODY_SEMI, t.text))
                 .child(
-                    input("travel-password", "Password", "Your Beebeeb password", &tv.password, t)
-                        .on_edit(|s: &mut State| &mut s.travel.password)
-                        .on_submit(|s: &mut State, _| s.travel_confirm_off()),
+                    input_submit("travel-password", "Password", "Your Beebeeb password", &tv.password, t, |s: &mut State| &mut s.travel.password, |s: &mut State, _| s.travel_confirm_off()),
                 )
                 .child(
                     row()

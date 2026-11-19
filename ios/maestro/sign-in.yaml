@@ -1,0 +1,10 @@
+appId: io.beebeeb.pass.ios
+---
+- tapOn: { id: password }
+- eraseText: 40
+- inputText: ${PASSWORD}
+- pressKey: Enter
+# iOS offers to save the password after a sign-in; dismiss it so the next screen is reachable.
+- extendedWaitUntil: { visible: "Not Now", timeout: 30000 }
+- tapOn: Not Now
+- extendedWaitUntil: { visible: { id: phrase }, timeout: 10000 }

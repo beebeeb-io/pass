@@ -5,7 +5,6 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use beebeeb_core::recovery::recover_from_phrase;
 use beebeeb_core::retry::{RetryOutcome, RetryPolicy};
 use beebeeb_pass::auth::SignInOutcome;
 use beebeeb_pass::error::PassError;
@@ -76,10 +75,41 @@ pub enum Fail {
     PinGone,
     Disk,
     Failed,
+    /// The server answered 404/405/501 to a Pass call: it has no Pass API (yet). The phrase is not at fault.
+    NoPassApi,
     /// The server call exists but this app cannot make it yet.
     Unavailable,
     /// Pass is off for this account (closed beta): 403 `pass_not_enabled`.
     NotEnabled,
+}
+
+/// Copy that names the platform ("Touch ID", "this Mac") is built once per distinct text and kept, so `words`
+/// can stay `&'static str`.
+pub(crate) fn interned(text: String) -> &'static str {
+    static SEEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(s) = seen.iter().find(|s| **s == text) {
+        return s;
+    }
+    let s: &'static str = Box::leak(text.into_boxed_str());
+    seen.push(s);
+    s
+}
+
+/// Names the folder Pass tried to write, so a refused write (a sandboxed app, a read-only folder) has a cause.
+/// On macOS only; Windows keeps the plain sentence.
+fn disk_words() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        let dir = crate::keybag::data_dir();
+        interned(format!(
+            "Beebeeb couldn't save the local copy on {} in {}. Check that this app may write to that folder.",
+            crate::platform::device_name(),
+            dir.display()
+        ))
+    }
+    #[cfg(not(target_os = "macos"))]
+    interned(format!("Beebeeb couldn't save the local copy on {}.", crate::platform::device_name()))
 }
 
 impl Fail {
@@ -94,16 +124,17 @@ impl Fail {
             Fail::WrongKey => "That recovery phrase doesn't open this account's vault.",
             Fail::NoNetwork => "Beebeeb can't be reached. Check your connection.",
             Fail::NotSaved => "You're offline. That change wasn't saved.",
-            Fail::Hello(HelloError::Cancelled) => "Windows Hello was cancelled. Use your password instead.",
-            Fail::Hello(_) => "Windows Hello couldn't unlock Pass. Use your password instead.",
+            Fail::Hello(HelloError::Cancelled) => interned(format!("{} was cancelled. Use your password instead.", crate::platform::unlock_name())),
+            Fail::Hello(_) => interned(format!("{} couldn't unlock Pass. Use your password instead.", crate::platform::unlock_name())),
             Fail::WrongPin(2) => "That PIN isn't right. 2 tries left.",
             Fail::WrongPin(1) => "That PIN isn't right. 1 try left.",
             Fail::WrongPin(_) => "That PIN isn't right.",
             Fail::PinGone => "Too many wrong PINs. The PIN was removed; use your password.",
             Fail::Expired => "Your session ended. Sign out and sign in again.",
-            Fail::Disk => "Beebeeb couldn't save the local copy on this PC.",
+            Fail::Disk => disk_words(),
             Fail::Failed => "Beebeeb couldn't open the vault. Nothing was unlocked.",
             Fail::NotEnabled => "Pass isn't enabled for your account yet.",
+            Fail::NoPassApi => "This Beebeeb server has no Pass API yet, so the vault can't be opened. Your recovery phrase was not the problem.",
             Fail::Unavailable => "Deleting your account isn't available in this app yet. Nothing was deleted.",
         }
     }
@@ -115,6 +146,7 @@ fn fail(e: &PassError) -> Fail {
         _ if is_offline(e) => Fail::NoNetwork,
         _ if is_unauthorized(e) => Fail::Expired,
         PassError::Decrypt => Fail::WrongKey,
+        PassError::Transport(TransportError::Http { status: 404 | 405 | 501, .. }) => Fail::NoPassApi,
         PassError::Auth(_) => Fail::Auth,
         _ => Fail::Failed,
     }
@@ -141,4 +173,17 @@ fn persist(dir: &Path, result: Result<(OpenVault, Snapshot), PassError>) -> Resu
     let (vault, snap) = result.map_err(|e| fail_write(&e))?;
     let _ = snap.save(dir);
     Ok(vault)
+}
+
+#[cfg(test)]
+mod fail_map_tests {
+    use super::*;
+
+    #[test]
+    fn missing_pass_api_is_not_a_wrong_phrase() {
+        let http = |status| PassError::Transport(TransportError::Http { status, body: String::new() });
+        assert_eq!(fail(&http(404)), Fail::NoPassApi);
+        assert_ne!(Fail::NoPassApi.words(), Fail::WrongKey.words());
+        assert_eq!(fail(&PassError::Decrypt), Fail::WrongKey);
+    }
 }

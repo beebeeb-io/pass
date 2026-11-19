@@ -103,9 +103,9 @@ fn approve(s: &State, phase: &ApprPhase, t: &Theme) -> El {
                 .child(label("title", "Approve this sign-in?", H1, t.text))
                 .child(label("link-device", device, type_::TITLE, t.text))
                 .child(label("lede", "Type the code shown on that device. If you didn't start this sign-in, deny it.", type_::BODY, t.text_secondary).wrap())
-                .child(input("link-code-input", "Code", "Code on the new device", &s.link.code, t).on_edit(|s: &mut State| &mut s.link.code));
+                .child(input("link-code-input", "Code", "Code on the new device", &s.link.code, t, |s: &mut State| &mut s.link.code));
             if !(s.hello_ok && s.keybag.as_ref().is_some_and(|k| k.has_hello())) {
-                c = c.child(input("link-password", "Password", "Your Beebeeb password", &s.link.password, t).on_edit(|s: &mut State| &mut s.link.password));
+                c = c.child(input("link-password", "Password", "Your Beebeeb password", &s.link.password, t, |s: &mut State| &mut s.link.password));
             }
             c.child(problem_link(s, t))
                 .child(primary("link-approve", "Approve", t).on_press(|s: &mut State| s.link_approve()))
@@ -114,7 +114,7 @@ fn approve(s: &State, phase: &ApprPhase, t: &Theme) -> El {
         ApprPhase::Working { device } => col()
             .gap(12.0)
             .child(label("title", "Approving…", H1, t.text))
-            .child(label("link-working", &format!("Confirming it's you, then sending the key to {device}. Windows Hello may ask."), type_::BODY, t.text_secondary).wrap()),
+            .child(label("link-working", &format!("Confirming it's you, then sending the key to {device}. {} may ask.", crate::platform::unlock_name()), type_::BODY, t.text_secondary).wrap()),
         ApprPhase::Done { device } => col()
             .gap(12.0)
             .child(label("title", "Approved", H1, t.text))

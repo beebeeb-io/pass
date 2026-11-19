@@ -1,0 +1,340 @@
+import AuthenticationServices
+import SwiftUI
+import UIKit
+
+/// iOS AutoFill credential provider (PI-09*). Reads only: opens the vault with the Face ID secret (or the
+/// password) from the shared keychain group, lists the logins for the asking site and hands one back.
+/// All crypto stays in the crates (uniffi); this only holds screen state.
+final class CredentialProviderViewController: ASCredentialProviderViewController {
+    private var model: AutoFillModel?
+
+    override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        let host = serviceIdentifiers.compactMap { AutoFillModel.host(of: $0.identifier) }.first ?? ""
+        let m = AutoFillModel(host: host,
+                              pick: { [weak self] user, password in
+                                  self?.extensionContext.completeRequest(
+                                      withSelectedCredential: ASPasswordCredential(user: user, password: password))
+                              },
+                              cancel: { [weak self] in
+                                  self?.extensionContext.cancelRequest(
+                                      withError: NSError(domain: ASExtensionErrorDomain,
+                                                         code: ASExtensionError.userCanceled.rawValue))
+                              })
+        model = m
+        let hosting = UIHostingController(rootView: Themed { AutoFillSheet().environmentObject(m) })
+        addChild(hosting)
+        hosting.view.frame = view.bounds
+        hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(hosting.view)
+        hosting.didMove(toParent: self)
+        // Face ID first when it is set up; the sheet shows the locked frame while it runs (PI-09).
+        Task { await m.start() }
+    }
+
+    /// No silent fill: the vault is locked every time the extension starts.
+    override func provideCredentialWithoutUserInteraction(for credentialIdentity: ASPasswordCredentialIdentity) {
+        extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain,
+                                                          code: ASExtensionError.userInteractionRequired.rawValue))
+    }
+}
+
+struct AFItem: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let user: String
+    let password: String
+    let urls: [String]
+}
+
+@MainActor
+final class AutoFillModel: ObservableObject {
+    enum Phase: Equatable { case locked, password, loading, ready, error(String) }
+    @Published var phase: Phase = .locked
+    @Published var all: [AFItem] = []
+    @Published var wrongPassword = false
+    @Published var searching = false
+    @Published var query = ""
+    @Published var faceIdFailed = false
+
+    let host: String
+    let pick: (String, String) -> Void
+    let cancel: () -> Void
+    private let store = KeyStore()
+    private let fetch: URLSessionFetch
+    private let session: PassSession
+
+    init(host: String, pick: @escaping (String, String) -> Void, cancel: @escaping () -> Void) {
+        self.host = host; self.pick = pick; self.cancel = cancel
+        let base = (Bundle.main.object(forInfoDictionaryKey: "BBApiBase") as? String) ?? "https://api.beebeeb.io/api"
+        fetch = URLSessionFetch(base: base)
+        session = PassSession.signedOut(fetch: fetch)
+    }
+
+    var hasFaceId: Bool { store.faceIdEnabled }
+    var signedIn: Bool { store.sealed != nil }
+
+    var matches: [AFItem] { all.filter { Self.matches($0.urls, host: host) } }
+    var searchResults: [AFItem] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return q.isEmpty ? all : all.filter { $0.title.lowercased().contains(q) || $0.user.lowercased().contains(q) }
+    }
+
+    // MARK: host matching
+
+    /// "https://crm.northwind.studio/x" or "crm.northwind.studio" to the lowercase host.
+    nonisolated static func host(of s: String) -> String? {
+        let raw = s.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !raw.isEmpty else { return nil }
+        let withScheme = raw.contains("://") ? raw : "https://" + raw
+        guard var h = URLComponents(string: withScheme)?.host, !h.isEmpty else { return nil }
+        if h.hasPrefix("www.") { h.removeFirst(4) }
+        return h
+    }
+
+    /// Same host, or one is a subdomain of the other (billing.x.com asks, x.com is saved).
+    nonisolated static func matches(_ urls: [String], host: String) -> Bool {
+        guard !host.isEmpty else { return false }
+        return urls.contains { u in
+            guard let h = Self.host(of: u) else { return false }
+            return h == host || host.hasSuffix("." + h) || h.hasSuffix("." + host)
+        }
+    }
+
+    // MARK: unlock
+
+    func start() async {
+        if !signedIn { phase = .error("Open Beebeeb Pass and sign in first."); return }
+        if hasFaceId { await unlockWithFaceId() } else { phase = .password }
+    }
+
+    func unlockWithFaceId() async {
+        guard let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { phase = .password; return }
+        phase = .locked; faceIdFailed = false
+        let secret: String
+        do { secret = try await store.faceIdSecret(reason: "Unlock Beebeeb Pass to fill a login") }
+        catch { faceIdFailed = true; return }
+        await open(sealed: sealedBio, password: secret, sealedSession: sealedSession)
+    }
+
+    func unlock(password: String) async {
+        guard let sealed = store.sealed, let sealedSession = store.sealedSession else { return }
+        await open(sealed: sealed, password: password, sealedSession: sealedSession)
+    }
+
+    private func open(sealed: Data, password: String, sealedSession: Data) async {
+        let s = session, device = store.deviceId
+        wrongPassword = false
+        let wasPassword = phase == .password
+        phase = .loading
+        let result: Result<[AFItem], Error> = await Task.detached(priority: .userInitiated) {
+            do {
+                try s.unlockPassword(sealed: sealed, password: password, sealedSession: sealedSession, deviceId: device)
+                var out: [AFItem] = []
+                for v in try Decode.vaults(try s.listVaults()) {
+                    for row in try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id) where row.item.type == "login" {
+                        out.append(AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
+                                          password: row.item.password ?? "", urls: row.item.urls))
+                    }
+                }
+                s.lock()
+                return .success(out.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending })
+            } catch { return .failure(error) }
+        }.value
+        switch result {
+        case .success(let list): all = list; phase = .ready
+        case .failure(let e):
+            let m = AppModelMessage.text(e)
+            if wasPassword && m == "Wrong email or password." { wrongPassword = true; phase = .password }
+            else if m.contains("offline") || m.contains("Network") || m.contains("network") { phase = .error(m) }
+            else { phase = .error(m) }
+        }
+    }
+}
+
+enum AppModelMessage {
+    static func text(_ e: Error) -> String {
+        let raw: String
+        switch e {
+        case PassFfiError.Failed(let m): raw = m
+        case FetchError.Network(let m): raw = m
+        default: raw = "\(e)"
+        }
+        if raw.contains("wrong_password") || raw.contains("invalid") && raw.contains("credential") { return "Wrong email or password." }
+        if raw.contains("network") || raw.contains("offline") || raw.contains("Internet") || raw.contains("connect") {
+            return "You're offline. Check your connection and try again."
+        }
+        return raw.isEmpty ? "Something went wrong." : raw
+    }
+}
+
+// MARK: views (PI-09 .. PI-09f)
+
+struct AutoFillSheet: View {
+    @EnvironmentObject var m: AutoFillModel
+    @Environment(\.theme) private var t
+    @State private var password = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            switch m.phase {
+            case .locked, .loading: locked
+            case .password: passwordEntry
+            case .ready: m.searching ? AnyView(search) : AnyView(list)
+            case .error(let msg): errorView(msg)
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(t.surface.ignoresSafeArea())
+    }
+
+    private var header: some View {
+        VStack(spacing: 6) {
+            ZStack {
+                HStack {
+                    Button("Cancel") { m.cancel() }.font(.system(size: 17)).foregroundStyle(t.textSecondary)
+                        .accessibilityIdentifier("af-cancel")
+                    Spacer()
+                }
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 5).fill(t.accent).frame(width: 20, height: 20)
+                        .overlay(Text("b").font(.system(size: 13, weight: .heavy)).foregroundStyle(t.accentTextOn))
+                    Text("Pass").font(.system(size: 17, weight: .semibold))
+                }
+            }
+            if !m.host.isEmpty { Text(m.host).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textSecondary) }
+        }
+        .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 12)
+    }
+
+    // PI-09: locked
+    private var locked: some View {
+        VStack(spacing: 10) {
+            Spacer().frame(height: 24)
+            Image(systemName: "lock").font(.system(size: 26)).frame(width: 56, height: 56)
+                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
+            Text("Pass is locked").font(.system(size: 22, weight: .semibold)).padding(.top, 8)
+                .accessibilityIdentifier("af-locked")
+            Text("Unlock to see the logins saved for this site. Nothing is filled until you pick one.")
+                .font(.system(size: 15)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
+            Spacer()
+            if m.hasFaceId {
+                PrimaryButton(title: "Unlock with Face ID", busy: m.phase == .loading, id: "af-face-id") {
+                    Task { await m.unlockWithFaceId() }
+                }
+            }
+            Button("Use password") { m.phase = .password }.font(.system(size: 17, weight: .semibold))
+                .padding(.vertical, 12).accessibilityIdentifier("af-use-password")
+        }
+        .padding(.horizontal, 20).padding(.bottom, 16)
+    }
+
+    private var passwordEntry: some View {
+        VStack(spacing: 14) {
+            Text("Enter your password").font(.system(size: 22, weight: .semibold)).padding(.top, 20)
+            BBField(label: "Password", icon: "lock", text: $password, secure: true, id: "af-password",
+                    onSubmit: { Task { await m.unlock(password: password) } }) { EmptyView() }
+            if m.wrongPassword { ErrorLine(text: "Wrong password. Try again.") }
+            PrimaryButton(title: "Unlock", id: "af-unlock") { Task { await m.unlock(password: password) } }
+            if m.hasFaceId {
+                Button("Use Face ID") { Task { await m.unlockWithFaceId() } }.font(.system(size: 17, weight: .semibold))
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 20)
+    }
+
+    // PI-09b / 09c / 09d
+    private var list: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                if m.matches.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 24)).frame(width: 52, height: 52)
+                            .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
+                        Text("Nothing saved for this site").font(.system(size: 20, weight: .semibold))
+                            .accessibilityIdentifier("af-empty")
+                        Text("Pass has no login for \(m.host.isEmpty ? "this site" : m.host). You can still pick one from your vault.")
+                            .font(.system(size: 15)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                    }.frame(maxWidth: .infinity).padding(.vertical, 20)
+                } else {
+                    Text("LOGINS FOR \(m.host.uppercased())").font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(t.textTertiary).padding(.leading, 4)
+                    card(m.matches)
+                }
+                Button { m.searching = true } label: {
+                    HStack {
+                        Image(systemName: "magnifyingglass").frame(width: 24)
+                        Text("Search all items").font(.system(size: 17))
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
+                    }
+                    .padding(14).background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                }.buttonStyle(.plain).accessibilityIdentifier("af-search-all")
+                Label("Unlocked with \(m.hasFaceId ? "Face ID" : "your password"). Pass only sees this site.", systemImage: "checkmark")
+                    .font(.system(size: 13)).foregroundStyle(t.textSecondary).padding(.leading, 4)
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    // PI-09e
+    private var search: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(t.textTertiary)
+                TextField("Search all items", text: $m.query).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .accessibilityIdentifier("af-query")
+            }
+            .padding(.horizontal, 14).frame(height: 44)
+            .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+            ScrollView { card(m.searchResults) }
+            Button("Back to this site") { m.searching = false; m.query = "" }.font(.system(size: 15))
+        }
+        .padding(.horizontal, 16)
+    }
+
+    // PI-09f
+    private func errorView(_ msg: String) -> some View {
+        VStack(spacing: 10) {
+            Spacer().frame(height: 24)
+            Image(systemName: "exclamationmark.triangle").font(.system(size: 24)).frame(width: 52, height: 52)
+                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
+            Text("Pass can't fill right now").font(.system(size: 20, weight: .semibold))
+            Text(msg).font(.system(size: 15)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                .accessibilityIdentifier("af-error")
+            Spacer()
+            if m.signedIn {
+                PrimaryButton(title: "Try again", id: "af-retry") { Task { await m.start() } }
+            }
+            Button("Cancel") { m.cancel() }.font(.system(size: 17, weight: .semibold)).padding(.vertical, 12)
+        }
+        .padding(.horizontal, 24).padding(.bottom, 16)
+    }
+
+    private func card(_ rows: [AFItem]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { i, r in
+                Button { m.pick(r.user, r.password) } label: {
+                    HStack(spacing: 12) {
+                        Text(String(r.title.prefix(1)).uppercased()).font(.system(size: 15, weight: .semibold))
+                            .frame(width: 34, height: 34).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(r.title).font(.system(size: 17, weight: .medium)).lineLimit(1)
+                            Text(r.user).font(.system(size: 13, design: .monospaced)).foregroundStyle(t.textSecondary).lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityIdentifier("af-row-\(r.title)")
+                if i < rows.count - 1 { Divider().padding(.leading, 60) }
+            }
+        }
+        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+    }
+}

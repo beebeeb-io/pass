@@ -1,0 +1,23 @@
+import SwiftUI
+
+@main
+struct BeebeebPassApp: App {
+    @StateObject private var model = AppModel()
+    @Environment(\.scenePhase) private var phase
+    var body: some Scene {
+        WindowGroup {
+            Themed {
+                switch model.stage {
+                case .signedOut: SignInView()
+                case .secondFactor: SecondFactorView()
+                case .recovery: RecoveryView()
+                case .faceIdOffer: FaceIdOfferView()
+                case .locked: UnlockView()
+                case .unlocked: VaultListView()
+                }
+            }
+            .environmentObject(model)
+            .task { await DebugSeed.runIfRequested() }
+        }
+    }
+}

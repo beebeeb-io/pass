@@ -137,7 +137,7 @@ impl PassSession {
     /// it is useless without the password. Rejects an invalid phrase.
     #[wasm_bindgen(js_name = sealMasterKey)]
     pub fn seal_master_key(phrase: &str, password: &str) -> Result<Vec<u8>, JsError> {
-        let master = beebeeb_core::recovery::recover_from_phrase(phrase).map_err(err)?;
+        let master = beebeeb_pass::auth::master_from_phrase(phrase).map_err(pe)?;
         let mut salt = [0u8; SALT_LEN];
         getrandom::getrandom(&mut salt).map_err(err)?;
         seal_master(&master, password, &salt).map_err(err)

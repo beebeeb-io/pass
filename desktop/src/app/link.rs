@@ -53,7 +53,7 @@ pub struct LinkState {
     pub cancel: Arc<AtomicBool>,
     /// The code typed on the approving device.
     pub code: TextEdit,
-    /// The password, when Windows Hello is not there to prove it is the person.
+    /// The password, when the platform unlock is not there to prove it is the person.
     pub password: TextEdit,
     pub problem: Option<&'static str>,
 }
@@ -101,7 +101,7 @@ impl Report {
 fn device_name() -> String {
     match std::env::var("COMPUTERNAME") {
         Ok(n) if !n.trim().is_empty() => format!("Beebeeb Pass on {}", n.trim()),
-        _ => "Beebeeb Pass on Windows".to_string(),
+        _ => format!("Beebeeb Pass on {}", crate::platform::os_name()),
     }
 }
 

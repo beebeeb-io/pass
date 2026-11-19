@@ -15,6 +15,20 @@ pub(super) fn beta_pill(t: &Theme) -> El {
     row().key("beta-pill").px(8.0).py(2.0).radius(10.0).fill(t.accent_wash).child(label("beta-pill-label", "Beta", type_::BADGE, t.text))
 }
 
+/// The Pass app tile from the design (`desktop/macos/icon/pass-logo.svg`): the Beebeeb "b" with the key badge.
+/// Decoded once, on first use, so the first frame already has pixels (the tile is 160 px, a few ms).
+pub(super) fn logo_mark(size: f32) -> El {
+    use std::sync::OnceLock;
+    static LOGO: OnceLock<(rune::ImageCache, rune::Image)> = OnceLock::new();
+    let (_, image) = LOGO.get_or_init(|| {
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let image = cache.load(include_bytes!("../../assets/pass-logo.png").as_slice());
+        let _ = image.wait();
+        (cache, image)
+    });
+    el().w(size).h(size).pixels(image.pixels())
+}
+
 // ---------------------------------------------------------------------------
 // Screens
 // ---------------------------------------------------------------------------
@@ -45,11 +59,9 @@ pub(super) fn sign_in(s: &State, t: &Theme) -> El {
             .gap(12.0)
             .child(row().items_center().gap(8.0).child(label("title", "Sign in to Pass", H1, t.text)).child(beta_pill(t)))
             .child(label("lede", "One Beebeeb account for Drive, Pass, VPN, Chat and Mail.", type_::BODY, t.text_secondary))
-            .child(input("signin-email", "Email", "you@example.com", &s.email, t).on_edit(|s: &mut State| &mut s.email))
+            .child(input("signin-email", "Email", "you@example.com", &s.email, t, |s: &mut State| &mut s.email))
             .child(
-                input("signin-password", "Password", "Your Beebeeb password", &s.password, t)
-                    .on_edit(|s: &mut State| &mut s.password)
-                    .on_submit(|s: &mut State, _| s.sign_in()),
+                input_submit("signin-password", "Password", "Your Beebeeb password", &s.password, t, |s: &mut State| &mut s.password, |s: &mut State, _| s.sign_in()),
             )
             .child(problem(s, t))
             .child(primary("signin-submit", if s.busy { "Signing in…" } else { "Sign in" }, t).on_press(|s: &mut State| s.sign_in())),
@@ -65,21 +77,23 @@ pub(super) fn second_factor(s: &State, t: &Theme) -> El {
             .child(label("title", "Second step", H1, t.text))
             .child(label("lede", "Enter the code from your authenticator app, or a backup code.", type_::BODY, t.text_secondary))
             .child(
-                input("code-input", "Code", "123456", &s.code, t)
-                    .on_edit(|s: &mut State| &mut s.code)
-                    .on_submit(|s: &mut State, _| s.submit_code()),
+                input_submit("code-input", "Code", "123456", &s.code, t, |s: &mut State| &mut s.code, |s: &mut State, _| s.submit_code()),
             )
             .child(problem(s, t))
             .child(primary("code-submit", if s.busy { "Checking…" } else { "Continue" }, t).on_press(|s: &mut State| s.submit_code())),
     )
 }
 
-/// The master key never leaves your devices: the recovery phrase opens it once, on this PC.
+/// The master key never leaves your devices: the recovery phrase opens it once, on this device.
 pub(super) fn recovery(s: &State, t: &Theme) -> El {
     let hello_line = if s.hello_ok {
-        "Windows Hello will protect the key on this PC; your password stays as the fallback."
+        format!(
+            "{} will protect the key on {}; your password stays as the fallback.",
+            crate::platform::unlock_name(),
+            crate::platform::device_name()
+        )
     } else {
-        "Your password will protect the key on this PC."
+        format!("Your password will protect the key on {}.", crate::platform::device_name())
     };
     auth_card(
         t,
@@ -91,13 +105,11 @@ pub(super) fn recovery(s: &State, t: &Theme) -> El {
                 "Beebeeb can't read your vault, so it can't unlock it for you either. Enter your 12-word recovery phrase once.",
                 type_::BODY,
                 t.text_secondary,
-            ))
+            ).wrap())
             .child(
-                input("recovery-input", "Recovery phrase", "twelve words separated by spaces", &s.phrase, t)
-                    .on_edit(|s: &mut State| &mut s.phrase)
-                    .on_submit(|s: &mut State, _| s.submit_recovery()),
+                input_submit("recovery-input", "Recovery phrase", "twelve words separated by spaces", &s.phrase, t, |s: &mut State| &mut s.phrase, |s: &mut State, _| s.submit_recovery()),
             )
-            .child(label("recovery-hello", hello_line, type_::BODY, t.text_secondary))
+            .child(label("recovery-hello", &hello_line, type_::BODY, t.text_secondary).wrap())
             .child(problem(s, t))
             .child(primary("recovery-submit", if s.busy { "Unlocking…" } else { "Unlock" }, t).on_press(|s: &mut State| s.submit_recovery()))
             .child(outline("recovery-link", "Ask another device instead", t).on_press(|s: &mut State| s.start_link_new())),

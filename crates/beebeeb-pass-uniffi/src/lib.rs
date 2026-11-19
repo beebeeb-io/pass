@@ -9,13 +9,30 @@
 //! blocking request, called from the thread that called the session method, so call the session from a
 //! background thread / coroutine.
 
+mod account;
+mod attach;
+mod devices;
 mod driver;
+mod emergency;
+mod export;
+mod health;
+mod history;
+mod lock;
+mod send;
 mod session;
+mod share;
 mod tools;
+mod travel;
 
-pub use driver::{FetchError, HttpFetch, HttpReply};
+pub use driver::{FetchError, HttpBytesReply, HttpFetch, HttpReply};
 pub use session::{ImportOutcome, PassSession, new_id, SavedItem, SignInResult, SyncResult, VaultCreated};
+pub use lock::{AttemptState, pin_valid};
 pub use tools::*;
+pub use account::{PassSignUp, recover_finish, recover_start, sign_up_start};
+pub use attach::AttachProgress;
+pub use devices::revoke_with_secret;
+pub use health::strength;
+pub use send::send_open;
 
 uniffi::setup_scaffolding!();
 

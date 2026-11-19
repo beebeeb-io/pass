@@ -278,10 +278,10 @@ pub fn demo(s: &mut State, page: &str, vault: crate::store::OpenVault) {
     s.open = Some(vault);
     s.email.text = "anna@northwind.studio".into();
     s.acct.sessions = Some(vec![
-        dev("a1", "Anna's Windows PC", "Pass", 0, true),
+        dev("a1", "Anna's laptop", "Pass", 0, true),
         dev("a2", "Anna's iPhone", "Drive, Pass", 12, false),
         dev("a3", "Studio-Mac (bb)", "Command line", 3 * 24 * 60, false),
-        dev("a4", "Chrome on Windows", "Drive web", 9 * 24 * 60, false),
+        dev("a4", "Firefox on Linux", "Drive web", 9 * 24 * 60, false),
     ]);
     let (section, typed) = match page {
         "settings" => (Section::General, ""),
