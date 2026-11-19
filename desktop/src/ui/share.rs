@@ -80,9 +80,7 @@ fn compose(s: &State, t: &Theme) -> El {
         .gap(12.0)
         .child(scope)
         .child(
-            input("share-email", "Beebeeb address", "name@example.com", &sh.email, t)
-                .on_edit(|s: &mut State| &mut s.share.email)
-                .on_submit(|s: &mut State, _| s.submit_share()),
+            input_submit("share-email", "Beebeeb address", "name@example.com", &sh.email, t, |s: &mut State| &mut s.share.email, |s: &mut State, _| s.submit_share()),
         )
         .child(
             row()
@@ -185,9 +183,7 @@ fn revoke(s: &State, t: &Theme) -> El {
         .child(label("revoke-title", &format!("Revoke {name}'s access?"), H1, t.text).wrap())
         .child(label("revoke-body", "They lose access now. Anything they already copied stays copied, so change the password if it matters.", type_::BODY, t.text_secondary).wrap())
         .child(
-            input("revoke-password", "Your password", "Your Beebeeb password", &sh.password, t)
-                .on_edit(|s: &mut State| &mut s.share.password)
-                .on_submit(|s: &mut State, _| s.confirm_revoke()),
+            input_submit("revoke-password", "Your password", "Your Beebeeb password", &sh.password, t, |s: &mut State| &mut s.share.password, |s: &mut State, _| s.confirm_revoke()),
         )
         .child(label("revoke-why", "We ask again because revoking changes who can read this.", type_::BODY_SM, t.text_tertiary))
         .child(note(s, t))

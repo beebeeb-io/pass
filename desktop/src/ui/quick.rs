@@ -89,9 +89,7 @@ pub(super) fn quick(s: &State, t: &Theme) -> El {
     col().w_full().h_full().fill(t.surface).px(12.0).py(12.0).gap(8.0)
         .children(notice)
         .child(
-            input("quick-search", "Search", "Title or website", &s.quick_query, t)
-                .on_edit(|s: &mut State| &mut s.quick_query)
-                .on_submit(|s: &mut State, tx| {
+            input_submit("quick-search", "Search", "Title or website", &s.quick_query, t, |s: &mut State| &mut s.quick_query, |s: &mut State, tx| {
                     #[cfg(target_os = "macos")]
                     if let Some(&i) = s.quick_matches().first() {
                         if s.open.as_ref().and_then(|o| o.items.get(i)).is_some_and(|(_, it)| matches!(it.item_type, ItemType::Login))

@@ -445,6 +445,7 @@ fn on_global_shortcut(s: &mut State, tx: &mut Tx) {
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    eprintln!("DBG on_key");
     s.touch();
     if s.list_key(ev, tx) {
         return true;
@@ -501,7 +502,7 @@ pub fn run() {
         on_key: Some(on_key),
         ..AppSpec::new("Beebeeb Pass", MAIN_SIZE, State::new, view)
     };
-    let app = App::new(spec);
+    let app = App::new(spec).on_focus(|_, f, _| eprintln!("DBG focus {f}"));
     #[cfg(target_os = "macos")]
     let app = menu::install(app);
     let app = app.global_shortcut(crate::platform::quick_shortcut(), on_global_shortcut);

@@ -30,9 +30,7 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
                 .gap(8.0)
                 .items_end()
                 .child(
-                    input("imp-path", "File", "C:\\Users\\you\\Downloads\\export.json", &s.import_path, t)
-                        .on_edit(|s: &mut State| &mut s.import_path)
-                        .on_submit(|s: &mut State, _| {
+                    input_submit("imp-path", "File", "C:\\Users\\you\\Downloads\\export.json", &s.import_path, t, |s: &mut State| &mut s.import_path, |s: &mut State, _| {
                             s.detect_import();
                             s.preview_import()
                         })
@@ -47,9 +45,7 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
         );
     if s.import_format.needs_password() {
         body = body.child(
-            input("imp-password", "File password", "The password of this file", &s.data.import_password, t)
-                .on_edit(|s: &mut State| &mut s.data.import_password)
-                .on_submit(|s: &mut State, _| s.preview_import()),
+            input_submit("imp-password", "File password", "The password of this file", &s.data.import_password, t, |s: &mut State| &mut s.data.import_password, |s: &mut State, _| s.preview_import()),
         );
     }
     body = body.child(primary("imp-preview", if s.busy { "Working…" } else { "Preview" }, t).on_press(|s: &mut State| s.preview_import()));

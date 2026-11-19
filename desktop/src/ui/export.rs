@@ -41,9 +41,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
             crate::tokens::red_text(t.dark),
         ).wrap())
         .child(
-            input("exp-account", "Your Beebeeb password", "Confirm it is you", &d.account_password, t)
-                .on_edit(|s: &mut State| &mut s.data.account_password)
-                .on_submit(|s: &mut State, _| s.run_export()),
+            input_submit("exp-account", "Your Beebeeb password", "Confirm it is you", &d.account_password, t, |s: &mut State| &mut s.data.account_password, |s: &mut State, _| s.run_export()),
         )
     } else {
         body.child(label(
@@ -53,9 +51,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
             t.text_secondary,
         ).wrap())
         .child(
-            input("exp-password", "File password", "Choose a password for the file", &d.file_password, t)
-                .on_edit(|s: &mut State| &mut s.data.file_password)
-                .on_submit(|s: &mut State, _| s.run_export()),
+            input_submit("exp-password", "File password", "Choose a password for the file", &d.file_password, t, |s: &mut State| &mut s.data.file_password, |s: &mut State, _| s.run_export()),
         )
     };
     body = body
@@ -64,8 +60,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                 .gap(8.0)
                 .items_end()
                 .child(
-                    input("exp-path", "Save as", if csv { "C:\\Users\\you\\beebeeb-pass.csv" } else { "C:\\Users\\you\\beebeeb-pass.bbpass" }, &d.export_path, t)
-                        .on_edit(|s: &mut State| &mut s.data.export_path)
+                    input("exp-path", "Save as", if csv { "C:\\Users\\you\\beebeeb-pass.csv" } else { "C:\\Users\\you\\beebeeb-pass.bbpass" }, &d.export_path, t, |s: &mut State| &mut s.data.export_path)
                         .grow(1.0),
                 )
                 .child(outline("exp-browse", "Choose…", t).on_press(|s: &mut State| s.browse_export())),
