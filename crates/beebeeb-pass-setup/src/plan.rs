@@ -1,0 +1,261 @@
+//! The installer's registry and file writes as a plain list. Paths are Windows strings (`\` joined) so the
+//! plan for a given prefix is the same, and testable, on any OS.
+
+use beebeeb_pass_nm::{EXTENSION_IDS, HOST_NAME};
+use serde::Serialize;
+
+pub const APP_FILE: &str = "beebeeb-pass.exe";
+pub const HOST_FILE: &str = "beebeeb-pass-nm.exe";
+pub const SETUP_FILE: &str = "beebeeb-pass-setup.exe";
+pub const MANIFEST_FILE: &str = "io.beebeeb.pass.json";
+pub const PAIRS_FILE: &str = "browser-pairs.json";
+pub const APP_NAME: &str = "Beebeeb Pass";
+pub const CHROME_KEY: &str = r"Software\Google\Chrome\NativeMessagingHosts\io.beebeeb.pass";
+pub const EDGE_KEY: &str = r"Software\Microsoft\Edge\NativeMessagingHosts\io.beebeeb.pass";
+pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\BeebeebPass";
+
+/// Where things go; resolved from the OS by the caller (known folders), fixed in tests.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub prefix: String,
+    /// `%APPDATA%\Microsoft\Windows\Start Menu\Programs`
+    pub start_programs: String,
+    /// The app's data folder (`%APPDATA%\Beebeeb Pass`).
+    pub data_dir: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Content {
+    /// A payload exe embedded in this setup, by file name.
+    Payload(&'static str),
+    /// This running setup exe.
+    SelfExe,
+    Text(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegData {
+    Str(String),
+    Dword(u32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    WriteFile { path: String, content: Content },
+    RegSet { key: String, name: String, data: RegData },
+    Shortcut { path: String, target: String, description: String },
+    RemoveFile { path: String },
+    RemoveRegKey { key: String },
+    RemoveDirIfEmpty { path: String },
+}
+
+pub fn join(dir: &str, name: &str) -> String {
+    format!(r"{}\{}", dir.trim_end_matches('\\'), name)
+}
+
+#[derive(Serialize)]
+struct Manifest<'a> {
+    name: &'a str,
+    description: &'a str,
+    path: &'a str,
+    #[serde(rename = "type")]
+    kind: &'a str,
+    allowed_origins: Vec<String>,
+}
+
+/// The browser's native-messaging host manifest for a host exe at an absolute path.
+pub fn manifest_json(host_path: &str) -> String {
+    let m = Manifest {
+        name: HOST_NAME,
+        description: "Beebeeb Pass desktop link",
+        path: host_path,
+        kind: "stdio",
+        allowed_origins: EXTENSION_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect(),
+    };
+    serde_json::to_string_pretty(&m).expect("manifest serializes")
+}
+
+fn registration(manifest_path: &str) -> Vec<Action> {
+    [CHROME_KEY, EDGE_KEY]
+        .iter()
+        .map(|k| Action::RegSet {
+            key: (*k).into(),
+            name: String::new(),
+            data: RegData::Str(manifest_path.into()),
+        })
+        .collect()
+}
+
+pub fn shortcut_path(p: &Paths) -> String {
+    join(&p.start_programs, &format!("{APP_NAME}.lnk"))
+}
+
+/// `--register-only <dir>`: the manifest and the two keys for a dev build whose host sits in `dir`.
+pub fn register_only_plan(dir: &str) -> Vec<Action> {
+    let manifest = join(dir, MANIFEST_FILE);
+    let mut v = vec![Action::WriteFile {
+        path: manifest.clone(),
+        content: Content::Text(manifest_json(&join(dir, HOST_FILE))),
+    }];
+    v.extend(registration(&manifest));
+    v
+}
+
+pub fn unregister_only_plan(dir: &str) -> Vec<Action> {
+    vec![
+        Action::RemoveRegKey { key: CHROME_KEY.into() },
+        Action::RemoveRegKey { key: EDGE_KEY.into() },
+        Action::RemoveFile { path: join(dir, MANIFEST_FILE) },
+    ]
+}
+
+pub fn install_plan(p: &Paths) -> Vec<Action> {
+    let manifest = join(&p.prefix, MANIFEST_FILE);
+    let app = join(&p.prefix, APP_FILE);
+    let setup = join(&p.prefix, SETUP_FILE);
+    let q = |s: &str| format!("\"{s}\"");
+    let uninstall = format!("{} --uninstall --prefix {}", q(&setup), q(&p.prefix));
+    let mut v = vec![
+        Action::WriteFile { path: app.clone(), content: Content::Payload(APP_FILE) },
+        Action::WriteFile { path: join(&p.prefix, HOST_FILE), content: Content::Payload(HOST_FILE) },
+        Action::WriteFile { path: setup, content: Content::SelfExe },
+        Action::WriteFile {
+            path: manifest.clone(),
+            content: Content::Text(manifest_json(&join(&p.prefix, HOST_FILE))),
+        },
+    ];
+    v.extend(registration(&manifest));
+    v.push(Action::Shortcut {
+        path: shortcut_path(p),
+        target: app.clone(),
+        description: APP_NAME.into(),
+    });
+    let s = |name: &str, val: String| Action::RegSet {
+        key: UNINSTALL_KEY.into(),
+        name: name.into(),
+        data: RegData::Str(val),
+    };
+    v.extend([
+        s("DisplayName", APP_NAME.into()),
+        s("DisplayVersion", env!("CARGO_PKG_VERSION").into()),
+        s("Publisher", "Initlabs B.V.".into()),
+        s("InstallLocation", p.prefix.clone()),
+        s("DisplayIcon", app),
+        s("UninstallString", uninstall.clone()),
+        s("QuietUninstallString", format!("{uninstall} --quiet")),
+        Action::RegSet { key: UNINSTALL_KEY.into(), name: "NoModify".into(), data: RegData::Dword(1) },
+        Action::RegSet { key: UNINSTALL_KEY.into(), name: "NoRepair".into(), data: RegData::Dword(1) },
+    ]);
+    v
+}
+
+/// Removes everything `install_plan` adds, plus `browser-pairs.json`; the sealed keybag stays.
+pub fn uninstall_plan(p: &Paths) -> Vec<Action> {
+    vec![
+        Action::RemoveRegKey { key: UNINSTALL_KEY.into() },
+        Action::RemoveRegKey { key: CHROME_KEY.into() },
+        Action::RemoveRegKey { key: EDGE_KEY.into() },
+        Action::RemoveFile { path: shortcut_path(p) },
+        Action::RemoveFile { path: join(&p.data_dir, PAIRS_FILE) },
+        Action::RemoveFile { path: join(&p.prefix, MANIFEST_FILE) },
+        Action::RemoveFile { path: join(&p.prefix, HOST_FILE) },
+        Action::RemoveFile { path: join(&p.prefix, APP_FILE) },
+        // The running setup exe goes last; apply deletes it with POSIX semantics.
+        Action::RemoveFile { path: join(&p.prefix, SETUP_FILE) },
+        Action::RemoveDirIfEmpty { path: p.prefix.clone() },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use beebeeb_pass_nm::trust::HOST_EXE;
+
+    fn paths() -> Paths {
+        Paths {
+            prefix: r"C:\Users\u\AppData\Local\Programs\Beebeeb Pass".into(),
+            start_programs: r"C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs".into(),
+            data_dir: r"C:\Users\u\AppData\Roaming\Beebeeb Pass".into(),
+        }
+    }
+
+    #[test]
+    fn manifest_is_exact() {
+        let json = manifest_json(r"C:\x y\beebeeb-pass-nm.exe");
+        let want = format!(
+            "{{\n  \"name\": \"io.beebeeb.pass\",\n  \"description\": \"Beebeeb Pass desktop link\",\n  \"path\": \"C:\\\\x y\\\\beebeeb-pass-nm.exe\",\n  \"type\": \"stdio\",\n  \"allowed_origins\": [\n{}\n  ]\n}}",
+            EXTENSION_IDS
+                .iter()
+                .map(|id| format!("    \"chrome-extension://{id}/\""))
+                .collect::<Vec<_>>()
+                .join(",\n")
+        );
+        assert_eq!(json, want);
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v.as_object().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn install_plan_has_manifest_and_both_keys() {
+        let p = paths();
+        let plan = install_plan(&p);
+        let manifest = r"C:\Users\u\AppData\Local\Programs\Beebeeb Pass\io.beebeeb.pass.json";
+        let host = r"C:\Users\u\AppData\Local\Programs\Beebeeb Pass\beebeeb-pass-nm.exe";
+        assert!(plan.contains(&Action::WriteFile {
+            path: manifest.into(),
+            content: Content::Text(manifest_json(host)),
+        }));
+        for key in [CHROME_KEY, EDGE_KEY] {
+            assert!(plan.contains(&Action::RegSet {
+                key: key.into(),
+                name: String::new(),
+                data: RegData::Str(manifest.into()),
+            }));
+        }
+        assert!(CHROME_KEY.starts_with(r"Software\Google\Chrome\NativeMessagingHosts\"));
+        assert!(EDGE_KEY.starts_with(r"Software\Microsoft\Edge\NativeMessagingHosts\"));
+    }
+
+    #[test]
+    fn uninstall_removes_everything_install_adds() {
+        let p = paths();
+        let un = uninstall_plan(&p);
+        for a in install_plan(&p) {
+            let covered = match &a {
+                Action::WriteFile { path, .. } => un.contains(&Action::RemoveFile { path: path.clone() }),
+                Action::Shortcut { path, .. } => un.contains(&Action::RemoveFile { path: path.clone() }),
+                Action::RegSet { key, .. } => un.contains(&Action::RemoveRegKey { key: key.clone() }),
+                _ => true,
+            };
+            assert!(covered, "uninstall does not undo {a:?}");
+        }
+        assert!(un.contains(&Action::RemoveFile { path: join(&p.data_dir, PAIRS_FILE) }));
+        assert!(un.contains(&Action::RemoveDirIfEmpty { path: p.prefix.clone() }));
+        // the sealed keybag is not ours to remove
+        assert!(!format!("{un:?}").to_lowercase().contains("keybag"));
+    }
+
+    #[test]
+    fn uninstall_entry_runs_installed_setup() {
+        let plan = install_plan(&paths());
+        let ok = plan.iter().any(|a| matches!(a, Action::RegSet { name, data: RegData::Str(s), .. }
+            if name == "UninstallString" && s.starts_with("\"C:\\Users\\u\\AppData\\Local\\Programs\\Beebeeb Pass\\beebeeb-pass-setup.exe\" --uninstall")));
+        assert!(ok);
+    }
+
+    #[test]
+    fn register_only_writes_only_manifest_and_keys() {
+        let plan = register_only_plan(r"D:\dev\target\debug");
+        assert_eq!(plan.len(), 3);
+        assert!(matches!(&plan[0], Action::WriteFile { path, .. } if path == r"D:\dev\target\debug\io.beebeeb.pass.json"));
+    }
+
+    #[test]
+    fn file_names_match_the_host_crate() {
+        if cfg!(windows) {
+            assert_eq!(HOST_FILE, HOST_EXE);
+            assert_eq!(APP_FILE, beebeeb_pass_nm::trust::APP_EXE);
+        }
+        assert!(crate::PAYLOAD.is_empty() || crate::PAYLOAD.len() == 2);
+    }
+}
