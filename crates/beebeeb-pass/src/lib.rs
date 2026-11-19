@@ -21,6 +21,7 @@ pub mod link;
 pub mod lock;
 pub mod merge;
 pub mod model;
+pub mod pair;
 pub mod passkey;
 pub mod persist;
 pub mod pin;
