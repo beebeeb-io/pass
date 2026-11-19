@@ -70,16 +70,60 @@ pub(super) fn sign_in(s: &State, t: &Theme) -> El {
 
 /// The second step when the account has two-factor sign-in on.
 pub(super) fn second_factor(s: &State, t: &Theme) -> El {
+    let backup = code_input::backup();
     auth_card(
         t,
         col()
             .gap(12.0)
-            .child(label("title", "Second step", H1, t.text))
-            .child(label("lede", "Enter the code from your authenticator app, or a backup code.", type_::BODY, t.text_secondary))
             .child(
-                input_submit("code-input", "Code", "123456", &s.code, t, |s: &mut State| &mut s.code, |s: &mut State, _| s.submit_code()),
+                row()
+                    .key("code-back")
+                    .role("button")
+                    .label("Sign in".to_string())
+                    .focusable(true)
+                    .child(label("code-back-label", "‹ Sign in", type_::CAPTION, t.text_secondary))
+                    .on_press(|s: &mut State| {
+                        code_input::set_backup(false);
+                        s.go_sign_in();
+                    }),
             )
+            .child(label("title", "Second step", H1, t.text))
+            .child(
+                label(
+                    "lede",
+                    if backup {
+                        "Enter one of your backup codes."
+                    } else {
+                        "Enter the 6-digit code from your authenticator app."
+                    },
+                    type_::BODY,
+                    t.text_secondary,
+                )
+                .wrap(),
+            )
+            .child(if backup {
+                input_submit("code-input", "Backup code", "xxxx-xxxx", &s.code, t, |s: &mut State| &mut s.code, |s: &mut State, _| s.submit_code())
+            } else {
+                code_input::code_boxes(&s.code, t, |s: &mut State, _| s.submit_code())
+            })
             .child(problem(s, t))
+            .child(
+                row()
+                    .key("code-toggle")
+                    .role("button")
+                    .label("Switch code type".to_string())
+                    .focusable(true)
+                    .child(label(
+                        "code-toggle-label",
+                        if backup { "Use the authenticator code" } else { "Use a backup code" },
+                        type_::CAPTION,
+                        t.text_secondary,
+                    ))
+                    .on_press(|s: &mut State| {
+                        s.code.clear();
+                        code_input::set_backup(!code_input::backup());
+                    }),
+            )
             .child(primary("code-submit", if s.busy { "Checking…" } else { "Continue" }, t).on_press(|s: &mut State| s.submit_code())),
     )
 }

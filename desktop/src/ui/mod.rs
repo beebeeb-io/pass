@@ -12,6 +12,7 @@ use beebeeb_pass::generator::{MAX_LEN, MIN_LEN};
 use beebeeb_pass::model::{FieldKind, ItemType};
 
 mod auth;
+mod code_input;
 mod lock;
 mod list;
 mod item;
@@ -163,16 +164,19 @@ fn field(input: El, key: &str, name: &str, hint: &str, t: &Theme) -> El {
 
 fn problem(s: &State, t: &Theme) -> El {
     match s.problem {
-        Some(words) => label("problem", words, type_::STATUS, crate::tokens::red_text(t.dark)),
+        Some(words) => label("problem", words, type_::STATUS, crate::tokens::red_text(t.dark)).wrap(),
         None => el().h(0.0),
     }
 }
+
+/// The lockup tile on the auth screens (PM frames: 52 px).
+const LOCKUP_MARK: f32 = 52.0;
 
 fn lockup(t: &Theme) -> El {
     row()
         .gap(9.0)
         .items_center()
-        .child(auth::logo_mark(34.0))
+        .child(auth::logo_mark(LOCKUP_MARK))
         .child(
             col()
                 .gap(2.0)
