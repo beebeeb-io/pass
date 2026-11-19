@@ -92,6 +92,19 @@ impl PassSession {
             .map_err(pe)
     }
 
+    /// After the owner saved an item: refreshes the copy of every share of it. Returns the count refreshed.
+    #[wasm_bindgen(js_name = pushItemShares)]
+    pub async fn push_item_shares(&mut self, vault_id: &str, item_id: &str) -> Result<f64, JsError> {
+        let (vid, iid) = (uuid(vault_id)?, uuid(item_id)?);
+        // Learn the key and the saved body: a pull from the cached revision sees the new one; from 0 if the key is unknown.
+        if self.client.item_key(&vid, &iid).is_none() {
+            self.client.cache_mut().set_vault_revision(&vid, 0).map_err(pe)?;
+        }
+        self.client.pull(&vid).await.map_err(pe)?;
+        let n = share::push_item_shares(&self.auth, &self.client, &vid, &iid).await.map_err(pe)?;
+        Ok(n as f64)
+    }
+
     #[wasm_bindgen(js_name = sharedItems)]
     pub async fn shared_items(&self) -> Result<JsValue, JsError> {
         to_js(&share::shared_items(&self.auth).await.map_err(pe)?)

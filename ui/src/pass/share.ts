@@ -16,6 +16,7 @@ interface WasmShare {
   transferOwnership(vaultId: string, userId: string): Promise<void>
   leaveVault(vaultId: string): Promise<void>
   shareItem(vaultId: string, itemId: string, email: string, role: string): Promise<void>
+  pushItemShares(vaultId: string, itemId: string): Promise<number>
   sharedItems(): Promise<{ share_id: string; vault_id: string; item_id: string; role: Role; from_email?: string }[]>
   openSharedItem(shareId: string): Promise<{ id: string; item: SharedItem['item'] }>
 }
@@ -62,6 +63,11 @@ export async function leaveVault(core: PassCore, vaultId: string): Promise<void>
 export async function shareItem(core: PassCore, vaultId: string, itemId: string, email: string, role: Role): Promise<void> {
   if (role === 'owner' || role === 'manager') throw new Error('An item can be shared as viewer or editor.')
   await w(core).shareItem(vaultId, itemId, email.trim().toLowerCase(), role)
+}
+
+/** After the owner saved an item: refreshes the copy of each share of it so recipients see the edit. Best effort: the save already succeeded. */
+export async function pushItemShares(core: PassCore, vaultId: string, itemId: string): Promise<void> {
+  try { await w(core).pushItemShares(vaultId, itemId) } catch { /* the next save pushes again */ }
 }
 
 /** Items other people shared with me, opened (each with its own item key). One that fails to open is listed without its body. */
