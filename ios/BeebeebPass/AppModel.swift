@@ -160,7 +160,11 @@ final class AppModel: ObservableObject {
     func signUpConfirm(_ words: [String]) async {
         guard let su = signUp else { return }
         let w = words.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
-        guard await run({ try su.confirmWords(words: w) }) != nil else { return }
+        guard await run({ try su.confirmWords(words: w) }) != nil else {
+            // A miss may re-roll the asked positions; show the ones core asks for now.
+            challenge = ((try? su.challengePositions()) ?? []).map(Int.init)
+            return
+        }
         signUpStep = .device
     }
 

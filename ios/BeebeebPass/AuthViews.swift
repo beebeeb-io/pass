@@ -268,6 +268,15 @@ struct SignUpView: View {
                     content
                 }.padding(.horizontal, 20).padding(.bottom, 12)
             }.scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom) {
+                if app.signUpStep == .phrase && confirming {
+                    VStack(alignment: .leading, spacing: Space.md) {
+                        ErrorLine(text: app.error)
+                        PrimaryButton(title: "Confirm", busy: app.busy, id: "signup-confirm") { Task { await app.signUpConfirm(answers) } }
+                            .disabled(answers.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty })
+                    }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
+                }
+            }
         }
     }
 
@@ -338,6 +347,7 @@ struct SignUpView: View {
                                 Text("\(i + 1)").font(.system(size: 11, design: .monospaced)).foregroundStyle(t.textQuaternary)
                                     .frame(width: 16, alignment: .trailing)
                                 Text(i < app.recoveryPhrase.count ? app.recoveryPhrase[i] : "").font(.bbMono)
+                                    .lineLimit(1).minimumScaleFactor(0.6)
                                     .accessibilityIdentifier("phrase-word-\(i + 1)")
                                 Spacer(minLength: 0)
                             }
@@ -365,13 +375,10 @@ struct SignUpView: View {
             title("Confirm your phrase", "Type the words you wrote down.")
             ForEach(0..<3, id: \.self) { i in
                 BBField(label: "Word \(i < app.challenge.count ? app.challenge[i] : 0)", icon: "textformat",
-                        text: Binding(get: { answers[i] }, set: { answers[i] = $0 }), id: "signup-word-\(i + 1)") { EmptyView() }
+                        text: Binding(get: { answers[i] }, set: { answers[i] = $0 }), id: "signup-word-\(i + 1)", labelId: "signup-word-label-\(i + 1)") { EmptyView() }
             }
             Button("Show the words again") { confirming = false }
                 .underline().font(.system(size: 14)).foregroundStyle(t.textSecondary).accessibilityIdentifier("signup-show-again")
-            ErrorLine(text: app.error)
-            PrimaryButton(title: "Confirm", busy: app.busy, id: "signup-confirm") { Task { await app.signUpConfirm(answers) } }
-                .disabled(answers.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty })
         }
     }
 

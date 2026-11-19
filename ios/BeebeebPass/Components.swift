@@ -25,11 +25,13 @@ struct BBField<Trailing: View>: View {
     var reveal = false
     var id: String
     var onSubmit: () -> Void = {}
+    var labelId: String? = nil
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
+                .accessibilityIdentifier(labelId ?? "\(id)-label")
             HStack(spacing: 10) {
                 Image(systemName: icon).foregroundStyle(t.textTertiary).frame(width: 18)
                 Group {
