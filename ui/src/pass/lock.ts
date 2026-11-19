@@ -58,7 +58,7 @@ export async function lockedSession(core: PassCore): Promise<SessionLike> {
 export async function adopt(core: PassCore, s: SessionLike) {
   held.delete(core)
   if (core.session && core.session !== s) { core.session.free?.() }
-  core.session = s
+  core.session = core.watch(s)
   await core.loadAutoLock()
   armAutoLock(core)
   attachSnapshot(core)

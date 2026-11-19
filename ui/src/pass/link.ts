@@ -10,7 +10,7 @@ const need = <K extends keyof SessionLike>(s: SessionLike, k: K): NonNullable<Se
 
 /** The new browser has no account session yet: make a signed-out one to carry the link. */
 async function linkSession(core: PassCore): Promise<SessionLike> {
-  if (!core.session) core.session = await core.env.makeSession(core.driver)
+  if (!core.session) core.session = core.watch(await core.env.makeSession(core.driver))
   return core.session
 }
 

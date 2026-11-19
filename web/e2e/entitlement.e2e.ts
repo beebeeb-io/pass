@@ -48,6 +48,7 @@ test('Check again opens Pass once the account has it', async ({ page }) => {
   await page.getByRole('button', { name: t('notenabled.check') }).click() // /me still lists pass (BB_PASS_FOR_ALL): flag clears, routes refuse again
   await expect(notEnabled(page)).toBeVisible()
   await page.unroute('**/api/v1/pass/**')
-  await page.getByRole('button', { name: t('notenabled.check') }).click()
+  const check = page.getByRole('button', { name: t('notenabled.check') })
+  if (await check.isVisible()) await check.click({ timeout: 2000 }).catch(() => {}) // the app may already have re-rendered into Pass
   await expect(page.getByLabel(t('vaults.none.name'))).toBeVisible()
 })
