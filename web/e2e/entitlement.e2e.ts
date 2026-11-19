@@ -1,0 +1,53 @@
+// Pass entitlement (closed beta): the Beta mark and the not-enabled screen. The local API runs with BB_PASS_FOR_ALL=1,
+// so the real gate is open; the 403 is stubbed with the body the server really sends.
+import { expect, test, type Page } from '@playwright/test'
+import { signUp } from './lib/app.ts'
+import { t as base } from './lib/t.ts'
+import { en as ne } from '../../ui/src/i18n/notenabled.ts' // lib/t.ts is not ours to extend
+
+const t = (key: string, vars?: Record<string, string>) =>
+  key.startsWith('notenabled.') ? ne[key]!.replace(/\{(\w+)\}/g, (_, k: string) => vars![k]!) : base(key, vars as any)
+
+const BODY = { error: 'pass_not_enabled', message: "Pass isn't enabled for your account yet." }
+const refuse = (route: import('@playwright/test').Route) => route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify(BODY) })
+const notEnabled = (p: Page) => p.getByRole('heading', { name: t('notenabled.title') })
+
+test('the Beta mark is on the welcome and sign-in screens', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: t('auth.welcome.title') })).toBeVisible()
+  await expect(page.locator('.lockup .beta-pill')).toHaveText(t('notenabled.beta'))
+  await page.getByRole('button', { name: t('auth.welcome.signin') }).click()
+  await expect(page.getByRole('heading', { name: t('auth.signin.title') })).toBeVisible()
+  await expect(page.locator('.lockup .beta-pill')).toHaveText(t('notenabled.beta'))
+})
+
+test('sign-up completes with every Pass route refused, then Open Pass lands on the not-enabled screen', async ({ page }) => {
+  await page.route('**/api/v1/pass/**', refuse)
+  const a = await signUp(page) // account creation calls no Pass route; registerDevice swallows its 403
+  await page.getByRole('button', { name: t('signup.done.open') }).click()
+  await expect(notEnabled(page)).toBeVisible()
+  await expect(page.getByText(t('notenabled.account', { email: a.email }))).toBeVisible()
+  await expect(page.getByRole('button', { name: t('notenabled.check') })).toBeVisible()
+})
+
+test('a 403 on /pass/vaults shows the not-enabled screen, not an error; Sign out returns to welcome', async ({ page }) => {
+  await signUp(page)
+  await page.route('**/api/v1/pass/vaults', refuse)
+  await page.getByRole('button', { name: t('signup.done.open') }).click()
+  await expect(notEnabled(page)).toBeVisible()
+  await expect(page.locator('.error')).toHaveCount(0)
+  await page.getByRole('button', { name: t('notenabled.signout') }).click()
+  await expect(page.getByRole('heading', { name: t('auth.welcome.title') })).toBeVisible()
+})
+
+test('Check again opens Pass once the account has it', async ({ page }) => {
+  await signUp(page)
+  await page.route('**/api/v1/pass/**', refuse)
+  await page.getByRole('button', { name: t('signup.done.open') }).click()
+  await expect(notEnabled(page)).toBeVisible()
+  await page.getByRole('button', { name: t('notenabled.check') }).click() // /me still lists pass (BB_PASS_FOR_ALL): flag clears, routes refuse again
+  await expect(notEnabled(page)).toBeVisible()
+  await page.unroute('**/api/v1/pass/**')
+  await page.getByRole('button', { name: t('notenabled.check') }).click()
+  await expect(page.getByLabel(t('vaults.none.name'))).toBeVisible()
+})

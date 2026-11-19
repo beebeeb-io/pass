@@ -7,6 +7,7 @@ import type { AppOptions } from './ctx.ts'
 import { copyText } from './clipboard.ts'
 import { h, icon, lockup } from './dom.ts'
 import { t } from '../i18n.ts'
+import { betaLockup } from './notenabled.ts'
 
 type Step = 'email' | 'verify' | 'terms' | 'password' | 'phrase' | 'confirm' | 'device' | 'creating' | 'done'
 const NUM: Record<string, number> = { email: 1, verify: 2, terms: 3, password: 4, phrase: 5, confirm: 5, device: 6 }
@@ -60,7 +61,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
       email = v
       stepVerify()
     }, (e) => (e as Error).message === t('signup.email.invalid') ? t('signup.email.invalid') : errMessage((e as Error).message) || t('signup.error'))
-    draw(lockup(), bar('email'), h('h1', {}, t('signup.title')), h('p', { class: 'sub' }, t('signup.email.sub')),
+    draw(betaLockup(), bar('email'), h('h1', {}, t('signup.title')), h('p', { class: 'sub' }, t('signup.email.sub')),
       form(run, h('label', {}, t('signup.email.label'), em), out, go),
       h('button', { class: 'link', type: 'button', onclick: () => void done() }, t('signup.signin')))
     em.focus()

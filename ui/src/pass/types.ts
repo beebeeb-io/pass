@@ -60,6 +60,8 @@ export interface SessionLike {
   createVault(name: string, icon: string): Promise<{ id: string; revision: number }>
   updateVaultMeta(vaultId: string, name: string, icon: string, baseRevision: number): Promise<number>
   signOutRemote(): Promise<void>
+  /** `["drive"]` or `["drive","pass"]` (`GET /auth/me`). */
+  products?(): Promise<string[]>
   free?(): void
 
   // auth/session
@@ -225,7 +227,8 @@ export const DEFAULT_GEN: GenOptions = { length: 20, lower: true, upper: true, d
 export class NotSignedIn extends Error { constructor() { super('not signed in') } }
 export class Locked extends Error { constructor() { super('locked') } }
 
-export type PassState = 'signed-out' | 'locked' | 'unlocked'
+/** 'not-enabled': signed in, but the account has no Pass (closed beta). */
+export type PassState = 'signed-out' | 'locked' | 'unlocked' | 'not-enabled'
 export interface LockInfo { pin: boolean; passkey: boolean; /** The wasm build can unlock with a passkey (probed at runtime). Offers need it. */ passkeyAvailable?: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean }
 export type Role = 'owner' | 'manager' | 'editor' | 'viewer'
 
@@ -262,7 +265,8 @@ export interface PassApi {
   pickTarget?(): Promise<{ host: string; url: string } | null>
   /** Fill the login into that tab. `host` is what the user confirmed. */
   fillPick?(vaultId: string, itemId: string, host: string): Promise<void>
-  state(): Promise<PassState>
+  /** `recheck` re-asks the server's `products` while not-enabled (the "Check again" button); a plain call only reports the flag. */
+  state(recheck?: boolean): Promise<PassState>
   lockInfo(): Promise<LockInfo>
   email(): Promise<string>
   /** `second_factor` → call verifySecondFactor next. */
