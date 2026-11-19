@@ -15,7 +15,6 @@ struct Req {
     headers: HashMap<String, String>,
     token: Option<String>,
     bytes: Option<Vec<u8>>,
-    content_type: Option<String>,
 }
 
 /// Replies by first matching route (`"METHOD path-substring"`), `{}` otherwise.
@@ -48,7 +47,7 @@ impl Host {
         self.log.lock().unwrap().clear();
     }
     fn push(&self, method: &str, path: &str, body: Option<String>, token: Option<String>, headers: HashMap<String, String>) {
-        self.log.lock().unwrap().push(Req { method: method.into(), path: path.into(), body, headers, token, bytes: None, content_type: None });
+        self.log.lock().unwrap().push(Req { method: method.into(), path: path.into(), body, headers, token, bytes: None });
     }
 }
 
@@ -61,8 +60,8 @@ impl HttpFetch for Host {
         self.push(&m, &p, b, t, h);
         Ok(self.reply(&m, &p))
     }
-    fn request_bytes(&self, m: String, p: String, b: Option<Vec<u8>>, ct: Option<String>, t: Option<String>) -> Result<HttpBytesReply, FetchError> {
-        self.log.lock().unwrap().push(Req { method: m.clone(), path: p.clone(), body: None, headers: HashMap::new(), token: t, bytes: b, content_type: ct });
+    fn request_bytes(&self, m: String, p: String, b: Option<Vec<u8>>, _ct: Option<String>, t: Option<String>) -> Result<HttpBytesReply, FetchError> {
+        self.log.lock().unwrap().push(Req { method: m.clone(), path: p.clone(), body: None, headers: HashMap::new(), token: t, bytes: b });
         let r = self.reply(&m, &p);
         let body = if m == "GET" { self.bytes_reply.lock().unwrap().clone() } else { r.body.into_bytes() };
         Ok(HttpBytesReply { status: r.status, body })

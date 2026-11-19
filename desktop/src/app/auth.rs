@@ -94,14 +94,13 @@ impl State {
             // The attempt goes through PhraseStep: on failure it keeps the words with the error, on success it wipes them.
             let mut step = flow::PhraseStep::new();
             let result = step.submit(&phrase, |w| flow::recover(&session, &dir, &api, &email, &password, w, hello)).map_err(|f| f.words());
-            let done = match result {
+            match result {
                 Ok(opened) => Done::Apply(Box::new(move |s: &mut State| s.opened(opened))),
                 Err(fail) => {
                     let words = Zeroizing::new(step.words().to_owned());
                     Done::Apply(Box::new(move |s: &mut State| s.recovery_failed(fail, &words)))
                 }
-            };
-            done
+            }
             // `step` drops here and zeroises its copy of the words.
         });
     }
