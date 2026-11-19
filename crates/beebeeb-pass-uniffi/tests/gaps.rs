@@ -286,7 +286,7 @@ fn export_encrypted_and_csv() {
     assert!(s.export_csv(vec![v.clone()], "  ".into()).is_err());
     assert!(s.export_encrypted(vec!["nope".into()], "pw".into()).is_err());
     assert!(s.export_csv(vec!["nope".into()], "tok".into()).is_err());
-    let _ = s.export_encrypted(vec![v.clone()], "pw".into());
+    let _ = s.export_encrypted(vec![v.clone()], "correct horse battery staple walnut".into());
     assert_req(&host, "GET", "/v1/pass/vaults");
     let _ = s.export_csv(vec![v], "tok".into());
 }
