@@ -100,11 +100,11 @@ pub(super) fn recovery(s: &State, t: &Theme) -> El {
                 "Beebeeb can't read your vault, so it can't unlock it for you either. Enter your 12-word recovery phrase once.",
                 type_::BODY,
                 t.text_secondary,
-            ))
+            ).wrap())
             .child(
                 input_submit("recovery-input", "Recovery phrase", "twelve words separated by spaces", &s.phrase, t, |s: &mut State| &mut s.phrase, |s: &mut State, _| s.submit_recovery()),
             )
-            .child(label("recovery-hello", &hello_line, type_::BODY, t.text_secondary))
+            .child(label("recovery-hello", &hello_line, type_::BODY, t.text_secondary).wrap())
             .child(problem(s, t))
             .child(primary("recovery-submit", if s.busy { "Unlocking…" } else { "Unlock" }, t).on_press(|s: &mut State| s.submit_recovery()))
             .child(outline("recovery-link", "Ask another device instead", t).on_press(|s: &mut State| s.start_link_new())),
