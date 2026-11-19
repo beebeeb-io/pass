@@ -7,6 +7,7 @@ import type { Host } from './broker.ts'
 import { createDesktopPair } from './desktop-pair.ts'
 import type { Port } from './desktop-pair.ts'
 import { listenPasskeys } from './passkeys-bg.ts'
+import { listenExternal } from './external.ts'
 
 const env = chromeEnv()
 const pass = new Pass(env)
@@ -36,7 +37,12 @@ async function keepAlive() {
 // passkey records and the snapshot stay in chrome.storage.local.
 void chrome.alarms.clear(KEEPALIVE_ALARM)
 void chrome.alarms.clear(LOCK_ALARM)
-chrome.runtime.onInstalled.addListener(() => void desktop.quietLock())
+// First install: open the vault tab (welcome / sign-in). Every install, update and reload still locks.
+chrome.runtime.onInstalled.addListener((d) => {
+  void desktop.quietLock()
+  if (d.reason === 'install') void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') })
+})
+listenExternal()
 void desktop.start()
 
 const host: Host = {
