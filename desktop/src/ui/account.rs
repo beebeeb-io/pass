@@ -249,7 +249,7 @@ fn delete_type(s: &State, t: &Theme) -> El {
     col()
         .gap(10.0)
         .child(page_title("deltype-title", "Type DELETE to confirm", Some("Then you will confirm it is you."), t))
-        .child(input("del-typed", "Type DELETE", "DELETE", &s.acct.typed, t).on_edit(|s: &mut State| &mut s.acct.typed))
+        .child(input("del-typed", "Type DELETE", "DELETE", &s.acct.typed, t, |s: &mut State| &mut s.acct.typed))
         .child(tick)
         .child(err(s, t))
         .child(row().gap(8.0).child(outline("deltype-back", "Back", t).on_press(|s: &mut State| s.open_section(Section::DeleteWarn))).child(go))
@@ -273,9 +273,7 @@ fn step_up_card(s: &State, t: &Theme) -> El {
             .child(label("stepup-title", "Confirm it's you", H1, t.text))
             .child(label("stepup-lede", "Enter your password to permanently delete your account. This cannot be undone.", type_::BODY, t.text_secondary).wrap())
             .child(
-                input("stepup-password", "Password", "Your Beebeeb password", &s.acct.step_pw, t)
-                    .on_edit(|s: &mut State| &mut s.acct.step_pw)
-                    .on_submit(|s: &mut State, _| s.submit_step_up()),
+                input_submit("stepup-password", "Password", "Your Beebeeb password", &s.acct.step_pw, t, |s: &mut State| &mut s.acct.step_pw, |s: &mut State, _| s.submit_step_up()),
             )
             .child(err(s, t))
             .child(row().gap(8.0).child(outline("stepup-cancel", "Cancel", t).on_press(|s: &mut State| s.cancel_step_up())).child(go)),

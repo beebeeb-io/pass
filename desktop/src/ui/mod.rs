@@ -108,7 +108,30 @@ fn outline(key: &str, words: &str, t: &Theme) -> El {
         .child(label(&format!("{key}-label"), words, type_::LIST_ITEM, t.text))
 }
 
-fn input(key: &str, name: &str, hint: &str, edit: &TextEdit, t: &Theme) -> El {
+/// The closure type `El::on_edit` takes: a borrow of one `TextEdit` inside the state.
+trait Access: for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static {}
+impl<F: for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static> Access for F {}
+
+/// A labelled field. The binding to the state goes on the `text_input` itself (`access`): Rune only lets a
+/// text input take focus and keys when it has one, and the wrapper column around it cannot carry it.
+fn input(key: &str, name: &str, hint: &str, edit: &TextEdit, t: &Theme, access: impl Access) -> El {
+    field(text_input(edit, type_::LIST_ITEM).on_edit(access), key, name, hint, t)
+}
+
+/// `input` that also submits on Return.
+fn input_submit(
+    key: &str,
+    name: &str,
+    hint: &str,
+    edit: &TextEdit,
+    t: &Theme,
+    access: impl Access,
+    submit: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
+    field(text_input(edit, type_::LIST_ITEM).on_edit(access).on_submit(submit), key, name, hint, t)
+}
+
+fn field(input: El, key: &str, name: &str, hint: &str, t: &Theme) -> El {
     let field_row = row().h(36.0).px(10.0);
     #[cfg(target_os = "macos")]
     let field_row = field_row.center_y();
@@ -121,7 +144,7 @@ fn input(key: &str, name: &str, hint: &str, edit: &TextEdit, t: &Theme) -> El {
                 .fill(t.field)
                 .border(1.0, t.card_border)
                 .child(
-                    text_input(edit, type_::LIST_ITEM)
+                    input
                         .key(key.to_string())
                         .label(name.to_string())
                         .single_line()

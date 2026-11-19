@@ -54,11 +54,9 @@ pub(super) fn sign_in(s: &State, t: &Theme) -> El {
             .gap(12.0)
             .child(label("title", "Sign in to Pass", H1, t.text))
             .child(label("lede", "One Beebeeb account for Drive, Pass, VPN, Chat and Mail.", type_::BODY, t.text_secondary))
-            .child(input("signin-email", "Email", "you@example.com", &s.email, t).on_edit(|s: &mut State| &mut s.email))
+            .child(input("signin-email", "Email", "you@example.com", &s.email, t, |s: &mut State| &mut s.email))
             .child(
-                input("signin-password", "Password", "Your Beebeeb password", &s.password, t)
-                    .on_edit(|s: &mut State| &mut s.password)
-                    .on_submit(|s: &mut State, _| s.sign_in()),
+                input_submit("signin-password", "Password", "Your Beebeeb password", &s.password, t, |s: &mut State| &mut s.password, |s: &mut State, _| s.sign_in()),
             )
             .child(problem(s, t))
             .child(primary("signin-submit", if s.busy { "Signing in…" } else { "Sign in" }, t).on_press(|s: &mut State| s.sign_in())),
@@ -74,9 +72,7 @@ pub(super) fn second_factor(s: &State, t: &Theme) -> El {
             .child(label("title", "Second step", H1, t.text))
             .child(label("lede", "Enter the code from your authenticator app, or a backup code.", type_::BODY, t.text_secondary))
             .child(
-                input("code-input", "Code", "123456", &s.code, t)
-                    .on_edit(|s: &mut State| &mut s.code)
-                    .on_submit(|s: &mut State, _| s.submit_code()),
+                input_submit("code-input", "Code", "123456", &s.code, t, |s: &mut State| &mut s.code, |s: &mut State, _| s.submit_code()),
             )
             .child(problem(s, t))
             .child(primary("code-submit", if s.busy { "Checking…" } else { "Continue" }, t).on_press(|s: &mut State| s.submit_code())),
@@ -106,9 +102,7 @@ pub(super) fn recovery(s: &State, t: &Theme) -> El {
                 t.text_secondary,
             ))
             .child(
-                input("recovery-input", "Recovery phrase", "twelve words separated by spaces", &s.phrase, t)
-                    .on_edit(|s: &mut State| &mut s.phrase)
-                    .on_submit(|s: &mut State, _| s.submit_recovery()),
+                input_submit("recovery-input", "Recovery phrase", "twelve words separated by spaces", &s.phrase, t, |s: &mut State| &mut s.phrase, |s: &mut State, _| s.submit_recovery()),
             )
             .child(label("recovery-hello", &hello_line, type_::BODY, t.text_secondary))
             .child(problem(s, t))

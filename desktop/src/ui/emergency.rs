@@ -170,9 +170,7 @@ fn add(s: &State, t: &Theme) -> El {
     let body = col()
         .gap(12.0)
         .child(
-            input("emergency-email", "Beebeeb address", "name@example.com", &em.email, t)
-                .on_edit(|s: &mut State| &mut s.emergency.email)
-                .on_submit(|s: &mut State, _| s.emergency_invite()),
+            input_submit("emergency-email", "Beebeeb address", "name@example.com", &em.email, t, |s: &mut State| &mut s.emergency.email, |s: &mut State, _| s.emergency_invite()),
         )
         .child(row().items_center().gap(8.0).child(label("emergency-wait-label", "Wait before access opens", type_::LIST_ITEM, t.text)).child(spacer()).child(waits))
         .child(label("emergency-add-note", "They need a Beebeeb account and must accept. Once they ask, you get an email each day until the wait ends, and you can deny.", type_::BODY, t.text_secondary).wrap())

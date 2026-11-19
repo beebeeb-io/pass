@@ -23,7 +23,7 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
         }
         body = body.child(types);
     }
-    body = body.child(input("edit-title", "Title", "Name this item", &d.title, t).on_edit(|s: &mut State| &mut s.draft.title));
+    body = body.child(input("edit-title", "Title", "Name this item", &d.title, t, |s: &mut State| &mut s.draft.title));
     for (n, f) in d.fields.iter().enumerate() {
         body = body.child(field_line(d, (None, n), f, t));
     }
@@ -34,8 +34,7 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
                 .items_center()
                 .child(
                     col().grow(1.0).child(
-                        input(&format!("edit-s{si}-name"), "Section", "Name this section", &sec.name, t)
-                            .on_edit(move |s: &mut State| &mut s.draft.sections[si].name),
+                        input(&format!("edit-s{si}-name"), "Section", "Name this section", &sec.name, t, move |s: &mut State| &mut s.draft.sections[si].name),
                     ),
                 )
                 .child(outline(&format!("edit-s{si}-add"), "Add field", t).on_press(move |s: &mut State| {
@@ -76,13 +75,12 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
         }
     }
     body = body
-        .child(input("edit-url", "Website", "https://", &d.url, t).on_edit(|s: &mut State| &mut s.draft.url))
+        .child(input("edit-url", "Website", "https://", &d.url, t, |s: &mut State| &mut s.draft.url))
         .child(
-            input("edit-totp", "One-time password", "Base32 secret or otpauth:// link", &d.totp, t)
-                .on_edit(|s: &mut State| &mut s.draft.totp),
+            input("edit-totp", "One-time password", "Base32 secret or otpauth:// link", &d.totp, t, |s: &mut State| &mut s.draft.totp),
         )
         .child(totp_check(d, t))
-        .child(input("edit-notes", "Notes", "Anything else", &d.notes, t).on_edit(|s: &mut State| &mut s.draft.notes))
+        .child(input("edit-notes", "Notes", "Anything else", &d.notes, t, |s: &mut State| &mut s.draft.notes))
         .child(problem(s, t))
         .child(
             row()
@@ -116,10 +114,10 @@ fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
     let secret = is_secret(f.kind);
     let mut line = row()
         .gap(8.0)
-        .child(col().w(150.0).child(input(&format!("{key}-name"), "Name", "Name this field", &f.name, t).on_edit(move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").name)))
+        .child(col().w(150.0).child(input(&format!("{key}-name"), "Name", "Name this field", &f.name, t, move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").name)))
         .child(
             col().grow(1.0).child(
-                input(&format!("{key}-value"), if secret { "Secret" } else { "Value" }, "Value", &f.value, t).on_edit(move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").value),
+                input(&format!("{key}-value"), if secret { "Secret" } else { "Value" }, "Value", &f.value, t, move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").value),
             ),
         );
     if secret && sec.is_none() {
@@ -176,7 +174,7 @@ fn add_flow(d: &Draft, t: &Theme) -> El {
         }
         AddStep::Name(_) => col()
             .gap(6.0)
-            .child(input("add-name", "Field name", "For example: Recovery code", &d.new_name, t).on_edit(|s: &mut State| &mut s.draft.new_name))
+            .child(input("add-name", "Field name", "For example: Recovery code", &d.new_name, t, |s: &mut State| &mut s.draft.new_name))
             .child(
                 row()
                     .gap(8.0)

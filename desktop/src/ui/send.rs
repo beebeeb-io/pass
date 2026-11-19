@@ -125,9 +125,7 @@ fn form(s: &State, t: &Theme) -> El {
         );
     if sd.ask_password {
         body = body.child(
-            input("send-password", "Password for the link", "At least something you can tell them", &sd.password, t)
-                .on_edit(|s: &mut State| &mut s.send.password)
-                .on_submit(|s: &mut State, _| s.create_send()),
+            input_submit("send-password", "Password for the link", "At least something you can tell them", &sd.password, t, |s: &mut State| &mut s.send.password, |s: &mut State, _| s.create_send()),
         );
     }
     body = body
