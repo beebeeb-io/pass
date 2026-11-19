@@ -55,16 +55,19 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: Space.md) {
                 Text("Settings").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, 6)
                 group {
-                    HStack(spacing: 12) {
-                        Text(String(app.email.prefix(2)).uppercased()).font(.system(size: 14, weight: .semibold))
-                            .frame(width: 34, height: 34).background(t.tile, in: Circle())
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Account").font(.system(size: 17, weight: .medium))
-                            Text(app.email).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textSecondary)
-                                .accessibilityIdentifier("settings-email")
-                        }
-                        Spacer()
-                    }.padding(14)
+                    NavigationLink { AccountView() } label: {
+                        HStack(spacing: 12) {
+                            Text(String(app.email.prefix(2)).uppercased()).font(.system(size: 14, weight: .semibold))
+                                .frame(width: 34, height: 34).background(t.tile, in: Circle())
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Account").font(.system(size: 17, weight: .medium))
+                                Text(app.email).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textSecondary)
+                                    .accessibilityIdentifier("settings-email")
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
+                        }.padding(14).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("settings-account")
                 }
                 header("Vaults and sharing")
                 group {
@@ -216,6 +219,16 @@ struct HealthSummary {
     let obj: [String: Any]
     init(json: String) { obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:] }
     func count(_ k: String) -> Int { (obj[k] as? [Any])?.count ?? (obj[k] as? Int) ?? 0 }
+    /// Item ids flagged under `k` (reused is a list of groups; flatten, first sight wins).
+    func ids(_ k: String) -> [String] {
+        var out: [String] = []
+        func add(_ v: Any) {
+            if let a = v as? [Any] { a.forEach(add) }
+            else if let d = v as? [String: Any], let id = d["item_id"] as? String, !out.contains(id) { out.append(id) }
+        }
+        if let v = obj[k] { add(v) }
+        return out
+    }
     var total: Int { ["weak", "reused", "http", "missing_2fa", "old"].reduce(0) { $0 + count($1) } }
 }
 
@@ -225,9 +238,12 @@ struct HealthView: View {
     @Environment(\.theme) private var t
     @State private var sum: HealthSummary?
     @State private var err: String?
-    private let rows: [(String, String, String)] = [
-        ("weak", "exclamationmark.circle", "Weak passwords"), ("reused", "arrow.triangle.2.circlepath", "Reused passwords"),
-        ("http", "lock.open", "Sites without https"), ("missing_2fa", "clock", "Missing two-factor"), ("old", "clock", "Not changed in a year")]
+    private let rows: [(String, String, String, String)] = [
+        ("weak", "exclamationmark.circle", "Weak passwords", "These passwords are easy to guess. Change them to something stronger."),
+        ("reused", "arrow.triangle.2.circlepath", "Reused passwords", "These items use the same password as another item. If one site leaks it, both are open."),
+        ("http", "lock.open", "Sites without https", "These sites do not use a secure connection."),
+        ("missing_2fa", "clock", "Missing two-factor", "These sites offer two-factor sign-in, but it is not set up here."),
+        ("old", "clock", "Not changed in a year", "These passwords have not changed for over a year.")]
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.md) {
@@ -241,12 +257,15 @@ struct HealthView: View {
                     }.frame(width: 96, height: 96).frame(maxWidth: .infinity).accessibilityIdentifier("health-score")
                     Text("TO FIX").font(.system(size: 13)).foregroundStyle(t.textTertiary)
                     VStack(spacing: 0) {
-                        ForEach(rows, id: \.0) { k, icon, title in
-                            HStack(spacing: 12) {
-                                Image(systemName: icon).frame(width: 30, height: 30).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
-                                Text(title).font(.system(size: 17)); Spacer()
-                                Text("\(sum.count(k))").foregroundStyle(t.textSecondary).accessibilityIdentifier("health-\(k)")
-                            }.padding(14)
+                        ForEach(rows, id: \.0) { k, icon, title, explain in
+                            NavigationLink { HealthItemsView(title: title, explain: explain, ids: sum.ids(k)) } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: icon).frame(width: 30, height: 30).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                                    Text(title).font(.system(size: 17)); Spacer()
+                                    Text("\(sum.count(k))").foregroundStyle(t.textSecondary).accessibilityIdentifier("health-\(k)")
+                                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
+                                }.padding(14).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityIdentifier("health-row-\(k)")
                         }
                     }.background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                     Text("BREACHES").font(.system(size: 13)).foregroundStyle(t.textTertiary)
