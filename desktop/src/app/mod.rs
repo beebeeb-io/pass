@@ -34,6 +34,7 @@ use crate::store::OpenVault;
 
 mod auth;
 mod lock;
+mod browser;
 pub use lock::{LockUi, Step, auto_lock_words};
 mod list;
 pub use list::{View, actions_for, counts, groups, tags};
@@ -138,6 +139,9 @@ pub enum Done {
     Account(account::AcctDone),
     /// A job that knows how to put its own answer into the window (attachments, history).
     Apply(Box<dyn FnOnce(&mut State) + Send>),
+    /// A paired browser extension did something (lock, sign-out, asked for an unlock, a pairing waits).
+    /// Not a worker job: it never clears `busy`.
+    Browser(crate::browser::BrowserEvent),
 }
 
 pub struct State {
@@ -163,6 +167,12 @@ pub struct State {
     pub busy: bool,
     pub inbox: Arc<Mutex<Vec<Done>>>,
     pub waker: Option<Waker>,
+    /// The same waker, for the browser service's threads (set once in `setup`).
+    pub wake: Arc<std::sync::OnceLock<Waker>>,
+    /// The paired-browser service; started on Windows only (`State::new`), so tests and macOS open no socket.
+    pub browsers: Option<crate::browser::Browsers>,
+    /// The signed-in account's email while the vault is open: the browser service builds unlock handoffs from it.
+    pub acct_email: Arc<Mutex<Option<String>>>,
     pub filter: Option<ItemType>,
     pub list: list::ListState,
     pub selected: Option<usize>,
@@ -236,6 +246,8 @@ impl State {
         if let Ok(name) = std::env::var("BEEBEEB_PASS_DEMO") {
             crate::demo::apply(&mut s, &name);
         }
+        #[cfg(windows)]
+        s.start_browsers(s.dir.clone());
         s
     }
 
@@ -267,6 +279,9 @@ impl State {
             busy: false,
             inbox: Arc::new(Mutex::new(Vec::new())),
             waker: None,
+            wake: Arc::new(std::sync::OnceLock::new()),
+            browsers: None,
+            acct_email: Arc::new(Mutex::new(None)),
             filter: None,
             list: list::ListState::default(),
             selected: None,
@@ -340,7 +355,9 @@ impl State {
         let done: Vec<Done> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let changed = !done.is_empty();
         for d in done {
-            self.busy = false;
+            if !matches!(d, Done::Browser(_)) {
+                self.busy = false;
+            }
             match d {
                 Done::Auth(Ok(SignInOutcome::SignedIn)) | Done::Code(Ok(())) => {
                     self.problem = None;
@@ -366,6 +383,7 @@ impl State {
                 Done::Tools(apply) => apply(self),
                 Done::Account(a) => self.account_done(a),
                 Done::Apply(f) => f(self),
+                Done::Browser(e) => self.on_browser(e),
             }
         }
         changed
@@ -388,6 +406,7 @@ impl State {
         self.problem = None;
         self.screen = Screen::Vault;
         self.touch();
+        self.browsers_open();
         if std::mem::take(&mut self.quick_pending) {
             self.quick = true;
             self.quick_query.clear();
@@ -459,6 +478,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn setup(s: &mut State, waker: Waker) {
+    let _ = s.wake.set(waker.clone());
     s.waker = Some(waker);
 }
 
@@ -937,6 +957,8 @@ mod tests {
             }
             rt.frame(0.0);
         }
+        rt.state.open_section(account::Section::Browsers);
+        rt.frame(0.0);
         rt.state.open = None;
         rt.state.screen = Screen::Locked;
         rt.frame(0.0);

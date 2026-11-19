@@ -18,7 +18,7 @@ use beebeeb_pass_nm::ipc::{Ipc, Platform, Stream};
 
 use super::*;
 
-static SERIAL: Mutex<()> = Mutex::new(());
+pub(super) static SERIAL: Mutex<()> = Mutex::new(());
 const EMAIL: &str = "Ann@Example.com";
 const T: Duration = Duration::from_secs(5);
 

@@ -78,6 +78,7 @@ pub(super) fn shell(s: &State, t: &Theme, page: El) -> El {
         .child(side("set-account", "Account", cur == Section::Account, Section::Account, t))
         .child(side("set-security", "Security", security, Section::Security, t))
         .child(side("set-devices", "Devices and sessions", cur == Section::Devices, Section::Devices, t))
+        .child(side("set-browsers", "Browsers", cur == Section::Browsers, Section::Browsers, t))
         .child(el().h(8.0))
         .child(label("side-pass", "PASS", type_::SECTION_LABEL, t.text_secondary))
         .child(side("set-autolock", "Auto-lock", cur == Section::AutoLock, Section::AutoLock, t))
@@ -91,6 +92,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     let page = match s.acct.section {
         Section::AutoLock => auto_lock(s, t),
         Section::Data => data(s, t),
+        Section::Browsers => super::browser::view(s, t),
         _ => general(s, t),
     };
     shell(s, t, page)

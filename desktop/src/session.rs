@@ -122,6 +122,14 @@ impl Session {
         self.net.token()
     }
 
+    /// What a paired browser extension needs to unlock beside this app: the live master key and session token,
+    /// for `email`'s account. `None` while locked or without a session. Built at send time, never stored.
+    pub fn handoff(&self, email: &str) -> Option<beebeeb_pass::pair::Handoff> {
+        let master = MasterKey::from_bytes(*self.auth.master_key()?.to_bytes());
+        let token = zeroize::Zeroizing::new(self.token()?);
+        Some(beebeeb_pass::pair::Handoff { master, token, account: beebeeb_pass::pair::account_tag(email) })
+    }
+
     pub fn unlock(&mut self, master: &MasterKey) -> Result<(), PassError> {
         self.auth.unlock(master)
     }

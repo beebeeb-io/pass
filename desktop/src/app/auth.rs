@@ -113,6 +113,7 @@ impl State {
         self.note = None;
         self.clear_clip = true;
         self.screen = Screen::Welcome;
+        self.browsers_signed_out();
         let session = self.session.clone();
         let _ = rune::task::spawn("pass-sign-out", move || {
             // The server's PIN share goes first: removing it needs the session that sign-out ends.
