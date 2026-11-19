@@ -399,4 +399,8 @@ async function checkPending() {
 }
 void checkPending()
 // Passkeys: the MAIN-world hook (passkeys-main.js) asks through window.postMessage; this answers over a port to the worker.
-startPasskeyBridge({ ui, el: el as never, header })
+startPasskeyBridge({ ui, el: el as never, header, secret: (label) => {
+  const i = document.createElement('input')
+  i.type = 'password'; i.className = 'srch'; i.autocomplete = 'off'; i.setAttribute('aria-label', label); i.placeholder = label
+  return i
+} })

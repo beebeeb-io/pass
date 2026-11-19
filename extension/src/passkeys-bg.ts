@@ -4,7 +4,7 @@
 import type { Pass } from '../../ui/src/pass.ts'
 import type { Item, PasskeyRecord } from '../../ui/src/pass/types.ts'
 import { live } from './detect.ts'
-import { PasskeyDecline, b64u, createPasskey, getPasskey, precheckCreate } from './passkeys.ts'
+import { PasskeyDecline, b64u, createPasskey, getPasskey, precheckCreate, uvPlan } from './passkeys.ts'
 import type { CreateRequest, CredentialJSON, GetRequest, PasskeyMatch, PasskeyProvider, PasskeyStore } from './passkeys.ts'
 
 export const PASSKEY_PORT = 'bb-passkey'
@@ -14,16 +14,17 @@ export type PkStart = { op: 'create'; req: CreateRequest } | { op: 'get'; req: G
 /** worker → content */
 export type PkOut =
   | { t: 'confirm'; rp: string; user: string; vault: string }
+  | { t: 'verify'; rp: string; wrong?: boolean }
   | { t: 'choose'; rp: string; options: { id: string; user: string; title: string }[] }
   | { t: 'cred'; cred: CredentialJSON }
   | { t: 'decline'; why: string }
 /** content → worker, the user's answer */
-export type PkIn = { t: 'ok' } | { t: 'pick'; id: string } | { t: 'cancel' }
+export type PkIn = { t: 'ok' } | { t: 'secret'; password: string } | { t: 'pick'; id: string } | { t: 'cancel' }
 
 /** The crate's provider exports (wasm). Names fixed by the epic. */
 export interface WasmPasskey {
-  passkeyProviderCreate?: (requestJson: string, origin: string, nowMs: number) => { record: PasskeyRecord; credential: CredentialJSON }
-  passkeyProviderGet?: (record: PasskeyRecord, requestJson: string, origin: string) => CredentialJSON
+  passkeyProviderCreate?: (requestJson: string, origin: string, nowMs: number, userVerified: boolean) => { record: PasskeyRecord; credential: CredentialJSON }
+  passkeyProviderGet?: (record: PasskeyRecord, requestJson: string, origin: string, userVerified: boolean) => CredentialJSON
   passkeyRpIdAllowed?: (rpId: string, origin: string) => boolean
 }
 /** Adapter wasm → PasskeyProvider. A missing export declines (the page falls back to the platform) instead of crashing. */
@@ -36,8 +37,8 @@ export function wasmPasskeyProvider(w: () => Promise<WasmPasskey>): PasskeyProvi
   return {
     // Detected at runtime: all three exports must exist, else the provider stays silent.
     ready: async () => { try { const m = await w(); return !!(m.passkeyProviderCreate && m.passkeyProviderGet && m.passkeyRpIdAllowed) } catch { return false } },
-    create: async (r, o, n) => (await need('passkeyProviderCreate'))(r, o, n),
-    get: async (rec, r, o) => (await need('passkeyProviderGet'))(rec, r, o),
+    create: async (r, o, n, uv) => (await need('passkeyProviderCreate'))(r, o, n, uv),
+    get: async (rec, r, o, uv) => (await need('passkeyProviderGet'))(rec, r, o, uv),
     rpIdAllowed: async (rp, o) => (await need('passkeyRpIdAllowed'))(rp, o),
   }
 }
@@ -65,6 +66,24 @@ export function passStore(pass: Pass): PasskeyStore {
   }
 }
 
+/** When the user last proved themselves to this session: a successful password, PIN or passkey unlock (or a verify card).
+ *  In memory only; a lock or sign-out forgets it. The desktop-app handoff is not counted. */
+export interface UvClock { at(): number | undefined; mark(now?: number): void }
+const UNLOCKS = ['unlock', 'unlockWithPhrase', 'verifySecondFactor', 'unlockWithPin', 'passkeyUnlockFinish', 'unlockWithPasskey', 'signIn'] as const
+export function trackUnlocks(pass: Pass): UvClock {
+  let at: number | undefined
+  const p = pass as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>
+  for (const k of UNLOCKS) {
+    const f = p[k]; if (typeof f !== 'function') continue
+    p[k] = async (...a) => { const r = await f.apply(pass, a); if (r !== 'second_factor') at = Date.now(); return r }
+  }
+  for (const k of ['lock', 'signOut']) {
+    const f = p[k]; if (typeof f !== 'function') continue
+    p[k] = async (...a) => { at = undefined; return f.apply(pass, a) }
+  }
+  return { at: () => at, mark: (n = Date.now()) => { at = n } }
+}
+
 interface PortLike { name: string; sender?: chrome.runtime.MessageSender
   onMessage: { addListener(f: (m: PkIn | PkStart) => void): void }; onDisconnect: { addListener(f: () => void): void }; postMessage(m: PkOut): void; disconnect(): void }
 
@@ -78,7 +97,7 @@ export function senderOrigin(s: Pick<chrome.runtime.MessageSender, 'origin' | 'u
 }
 
 /** One request: validate sender, run the flow, answer, close. */
-export async function runPasskey(pass: Pass, c: PasskeyProvider, extId: string, port: PortLike): Promise<void> {
+export async function runPasskey(pass: Pass, c: PasskeyProvider, extId: string, port: PortLike, clock: UvClock = { at: () => undefined, mark() {} }, now = () => Date.now()): Promise<void> {
   const s = port.sender
   const origin = s?.id === extId && s.frameId === 0 ? senderOrigin(s) : undefined
   const end = (m: PkOut) => { try { port.postMessage(m); port.disconnect() } catch { /* closed */ } }
@@ -98,6 +117,20 @@ export async function runPasskey(pass: Pass, c: PasskeyProvider, extId: string, 
     const f = inbox.shift()
     if (f) f(m as PkIn); else answers.push(m as PkIn)
   })
+  /** The honest user_verified flag. Recently unlocked: true. Stale and the site requires UV: ask for the master password
+   *  (checked by the server, three tries). Otherwise false. */
+  async function verified(rp: string, uv: string | undefined): Promise<boolean> {
+    const plan = uvPlan(uv, clock.at(), now())
+    if (plan !== 'ask') return plan === 'verified'
+    for (let wrong = false, tries = 0; tries < 3; tries++, wrong = true) {
+      port.postMessage({ t: 'verify', rp, wrong })
+      const a = await next()
+      if (a.t !== 'secret') throw new PasskeyDecline('declined')
+      const ok = await pass.stepUp(a.password).then(() => true, () => false)
+      if (ok) { clock.mark(now()); return true }
+    }
+    throw new PasskeyDecline('not verified')
+  }
   async function go() {
     if (!origin || !start || (start.op !== 'create' && start.op !== 'get')) throw new PasskeyDecline('not a web page')
     // The wasm lacks the provider exports: do nothing at all (no prompt), so the page's own flow runs.
@@ -109,14 +142,17 @@ export async function runPasskey(pass: Pass, c: PasskeyProvider, extId: string, 
       const { vault } = await precheckCreate(start.req, origin, c, store)
       port.postMessage({ t: 'confirm', rp, user: String(start.req.user?.name ?? ''), vault: vault.name })
       if ((await next()).t !== 'ok') throw new PasskeyDecline('declined')
-      return end({ t: 'cred', cred: await createPasskey(start.req, origin, c, store) })
+      const uv = await verified(rp, start.req.userVerification)
+      return end({ t: 'cred', cred: await createPasskey(start.req, origin, c, store, now(), uv) })
     }
     const req = start.req
+    const rpGet = req.rpId ?? new URL(origin).hostname
     const cred = await getPasskey(req, origin, c, store, async (matches) => {
       port.postMessage({ t: 'choose', rp: req.rpId ?? new URL(origin).hostname, options: matches.map((m) => ({ id: m.rec.id, user: m.rec.user_name, title: m.title })) })
       const a = await next()
-      return a.t === 'pick' ? matches.find((m) => m.rec.id === a.id)?.rec : undefined
-    })
+      const rec = a.t === 'pick' ? matches.find((m) => m.rec.id === a.id)?.rec : undefined
+      return rec
+    }, () => verified(rpGet, req.userVerification))
     end({ t: 'cred', cred })
   }
 }
@@ -130,6 +166,7 @@ const wasmPk = () => (wasmReady ??= (async () => {
 
 /** Called once from background.ts. */
 export function listenPasskeys(pass: Pass): void {
+  const clock = trackUnlocks(pass)
   const provider = wasmPasskeyProvider(wasmPk)
-  chrome.runtime.onConnect.addListener((p) => { if (p.name === PASSKEY_PORT) void runPasskey(pass, provider, chrome.runtime.id, p as unknown as PortLike) })
+  chrome.runtime.onConnect.addListener((p) => { if (p.name === PASSKEY_PORT) void runPasskey(pass, provider, chrome.runtime.id, p as unknown as PortLike, clock) })
 }

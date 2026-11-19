@@ -10,6 +10,8 @@ export interface Kit {
   ui(): ShadowRoot
   el(tag: 'div' | 'button', cls?: string, text?: string, on?: (e: Event) => void): HTMLElement
   header(): HTMLElement
+  /** A password field for the verify card. */
+  secret(label: string): HTMLInputElement
 }
 
 const FOOT = 'The passkey signs in on this device. Its private key never leaves your encrypted vault.'
@@ -54,6 +56,18 @@ export function showChoose(k: Kit, m: { rp: string; options: { id: string; user:
   return { result, close: c.close }
 }
 
+/** "Confirm it is you": the vault was unlocked too long ago and the site requires user verification. Resolves true on Continue. */
+export function showVerify(k: Kit, m: { rp: string; wrong?: boolean }, say: (a: PkIn) => void): Card {
+  let fin!: (v: boolean) => void
+  const result = new Promise<boolean>((r) => { fin = r })
+  const input = k.secret('Master password')
+  const rows = [info(k, 'Verify', m.wrong ? 'That password was wrong. Try again.' : 'This site needs you to confirm it is you.'), input as unknown as HTMLElement]
+  const go = () => { say({ t: 'secret', password: input.value }); fin(true) }
+  const c = card(k, m.rp, 'Enter your master password', rows, ['Continue', go], ['Use another way', () => { say({ t: 'cancel' }); fin(false) }])
+  try { input.focus() } catch { /* no focus in tests */ }
+  return { result, close: c.close }
+}
+
 export function startPasskeyBridge(k: Kit, port = (): chrome.runtime.Port => chrome.runtime.connect({ name: PASSKEY_PORT })): void {
   window.addEventListener('message', (e: MessageEvent) => {
     const d = e.data
@@ -70,7 +84,7 @@ export function startPasskeyBridge(k: Kit, port = (): chrome.runtime.Port => chr
       if (m.t === 'cred') return fin(m.cred)
       if (m.t === 'decline') return fin(null) // the page falls back to the platform
       const say = (a: PkIn) => p.postMessage(a)
-      const pr = m.t === 'confirm' ? showSave(k, m, say) : showChoose(k, m, say)
+      const pr = m.t === 'confirm' ? showSave(k, m, say) : m.t === 'verify' ? showVerify(k, m, say) : showChoose(k, m, say)
       open = pr; void pr.result.then((ok) => { if (!ok) fin(null) })
     })
     const msg: PkStart = d.op === 'create' ? { op: 'create', req: d.req } : { op: 'get', req: d.req }

@@ -1,8 +1,10 @@
 import { expect, test } from 'bun:test'
 import { b64u } from '../src/passkeys.ts'
-import { runPasskey, wasmPasskeyProvider } from '../src/passkeys-bg.ts'
+import { UV_FRESH_MS } from '../src/passkeys.ts'
+import { runPasskey, trackUnlocks, wasmPasskeyProvider } from '../src/passkeys-bg.ts'
 import type { PkIn, PkOut, PkStart } from '../src/passkeys-bg.ts'
 import { providerDouble } from './passkeys.test.ts'
+import type { UvClock } from '../src/passkeys-bg.ts'
 
 const dbl = providerDouble().p
 
@@ -100,4 +102,62 @@ test('origin comes from sender.url, not sender.tab.url', async () => {
   // tab says webauthn.test but the sender is evil.com: refused
   const b = fakePort('https://evil.com/', 0, 'https://webauthn.test/'); await runPasskey(pass, dbl, 'ext', b.port as any)
   await b.send({ op: 'create', req: reqC }); expect(b.out[0].t).toBe('decline')
+})
+
+// ---- honest user_verified: fresh unlock, stale + required, stale + preferred ----
+const T0 = 5_000_000
+const clockAt = (at?: number): UvClock & { v?: number } => { const c = { v: at, at: () => c.v, mark: (n = T0) => { c.v = n } }; return c }
+const withStepUp = (pass: any, good = 'pw') => Object.assign(pass, { stepUp: async (p: string) => { if (p !== good) throw new Error('bad'); return 'tok' } })
+const req = (userVerification?: string) => ({ ...reqC, userVerification })
+
+test('UV: unlocked within 5 minutes signs with user_verified=true and asks nothing', async () => {
+  const d = providerDouble(), pass = withItems(fakePass())
+  const a = fakePort(); await runPasskey(pass, d.p, 'ext', a.port as any, clockAt(T0 - 60_000), () => T0)
+  await a.send({ op: 'create', req: req('required') }); await a.send({ t: 'ok' })
+  expect(a.out.map((m) => m.t)).toEqual(['confirm', 'cred'])
+  expect(d.calls.at(-1)).toMatchObject({ fn: 'create', uv: true })
+})
+
+test('UV: stale unlock and userVerification=required asks for the master password first; wrong then right', async () => {
+  const d = providerDouble(), pass = withStepUp(withItems(fakePass()))
+  const a = fakePort(); const clock = clockAt(T0 - UV_FRESH_MS - 1)
+  await runPasskey(pass, d.p, 'ext', a.port as any, clock, () => T0)
+  await a.send({ op: 'create', req: req('required') }); await a.send({ t: 'ok' })
+  expect(a.out.map((m) => m.t)).toEqual(['confirm', 'verify'])
+  expect(d.calls.some((c) => c.fn === 'create')).toBe(false)
+  await a.send({ t: 'secret', password: 'nope' })
+  expect(a.out[2]).toEqual({ t: 'verify', rp: 'webauthn.test', wrong: true })
+  await a.send({ t: 'secret', password: 'pw' })
+  expect(a.out[3].t).toBe('cred'); expect(d.calls.at(-1)).toMatchObject({ fn: 'create', uv: true }); expect(clock.v).toBe(T0)
+  // declining the card declines the request and signs nothing
+  const b = fakePort(); await runPasskey(pass, d.p, 'ext', b.port as any, clockAt(undefined), () => T0)
+  const n = d.calls.length
+  await b.send({ op: 'create', req: req('required') }); await b.send({ t: 'ok' }); await b.send({ t: 'cancel' })
+  expect(b.out.at(-1)!.t).toBe('decline'); expect(d.calls.length).toBe(n)
+})
+
+test('UV: stale unlock and preferred/discouraged/absent proceeds with user_verified=false', async () => {
+  for (const uv of ['preferred', 'discouraged', undefined]) {
+    const d = providerDouble(), pass = withItems(fakePass())
+    const a = fakePort(); await runPasskey(pass, d.p, 'ext', a.port as any, clockAt(T0 - UV_FRESH_MS - 1), () => T0)
+    await a.send({ op: 'create', req: req(uv) }); await a.send({ t: 'ok' })
+    expect(a.out.map((m) => m.t)).toEqual(['confirm', 'cred'])
+    expect(d.calls.at(-1)).toMatchObject({ fn: 'create', uv: false })
+    const id = (a.out[1] as any).cred.rawId
+    const g = fakePort(); await runPasskey(pass, d.p, 'ext', g.port as any, clockAt(undefined), () => T0)
+    await g.send({ op: 'get', req: { challenge: b64u(Uint8Array.of(5)), allowCredentials: [{ id }], userVerification: uv } })
+    await g.send({ t: 'pick', id: (g.out[0] as any).options[0].id })
+    expect(d.calls.at(-1)).toMatchObject({ fn: 'get', uv: false })
+  }
+})
+
+test('trackUnlocks: successful unlocks mark the clock, second_factor and lock do not keep it', async () => {
+  const pass: any = { unlock: async (p: string) => (p === 'f' ? 'second_factor' : 'signed_in'), unlockWithPin: async (p: string) => { if (p !== '1') throw new Error('x') }, lock: async () => {}, signOut: async () => {} }
+  const c = trackUnlocks(pass)
+  expect(c.at()).toBeUndefined()
+  await pass.unlock('f'); expect(c.at()).toBeUndefined()
+  await expect(pass.unlockWithPin('9')).rejects.toThrow(); expect(c.at()).toBeUndefined()
+  await pass.unlockWithPin('1'); expect(c.at()).toBeGreaterThan(0)
+  await pass.lock(); expect(c.at()).toBeUndefined()
+  await pass.unlock('ok'); expect(c.at()).toBeGreaterThan(0)
 })

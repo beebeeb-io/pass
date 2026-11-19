@@ -1,24 +1,24 @@
 import { expect, test } from 'bun:test'
 import type { PasskeyRecord } from '../../ui/src/pass/types.ts'
-import { PasskeyDecline, createPasskey, getPasskey } from '../src/passkeys.ts'
+import { PasskeyDecline, UV_FRESH_MS, createPasskey, getPasskey, uvPlan } from '../src/passkeys.ts'
 import type { CreateRequest, PasskeyMatch, PasskeyProvider, PasskeyStore } from '../src/passkeys.ts'
 
 // Double for the crate's wasm provider (no crypto here either): records the calls, answers canned shapes.
 export function providerDouble() {
-  const calls: { fn: string; req: string; origin: string }[] = []
+  const calls: { fn: string; req: string; origin: string; uv?: boolean }[] = []
   let n = 0
   const p: PasskeyProvider = {
     ready: async () => true,
     rpIdAllowed: async (rp, o) => { const h = new URL(o).hostname; return rp === h || h.endsWith(`.${rp}`) },
-    async create(req, origin, now) {
-      calls.push({ fn: 'create', req, origin })
+    async create(req, origin, now, uv) {
+      calls.push({ fn: 'create', req, origin, uv })
       const r = JSON.parse(req) as CreateRequest
       const id = `cred${++n}`
       const record: PasskeyRecord = { id: `rec${n}`, rp_id: r.rp.id ?? new URL(origin).hostname, user_name: r.user.name, user_handle: r.user.id, credential_id: id, key: 'PKCS8', alg: -7, created: now }
       return { record, credential: { id, rawId: id, type: 'public-key', authenticatorAttachment: 'platform', response: { clientDataJSON: 'cd', attestationObject: 'ao' } } }
     },
-    async get(rec, req, origin) {
-      calls.push({ fn: 'get', req, origin: `${origin}|${rec.id}` })
+    async get(rec, req, origin, uv) {
+      calls.push({ fn: 'get', req, origin: `${origin}|${rec.id}`, uv })
       return { id: rec.credential_id, rawId: rec.credential_id, type: 'public-key', authenticatorAttachment: 'platform', response: { clientDataJSON: 'cd', signature: 'sig' } }
     },
   }
@@ -64,5 +64,16 @@ test('get: allowCredentials filter, picked record is signed by the crate', async
   let seen: string[] = []
   const cred = await getPasskey({ challenge: 'AA', allowCredentials: [{ id: a.id }] }, origin, p, m.store, async (ms) => { seen = ms.map((x) => x.rec.credential_id); return ms[0].rec })
   expect(seen).toEqual([a.id]); expect(cred.response.signature).toBe('sig')
-  expect(calls.at(-1)).toEqual({ fn: 'get', req: JSON.stringify({ challenge: 'AA', allowCredentials: [{ id: a.id }] }), origin: `${origin}|rec1` })
+  expect(calls.at(-1)).toMatchObject({ fn: 'get', req: JSON.stringify({ challenge: 'AA', allowCredentials: [{ id: a.id }] }), origin: `${origin}|rec1` })
+})
+
+test('uvPlan: fresh unlock is verified, stale+required asks, stale otherwise proceeds unverified', () => {
+  const now = 1_000_000
+  expect(uvPlan('required', now - 1000, now)).toBe('verified')
+  expect(uvPlan('discouraged', now - UV_FRESH_MS, now)).toBe('verified')
+  expect(uvPlan('required', now - UV_FRESH_MS - 1, now)).toBe('ask')
+  expect(uvPlan('required', undefined, now)).toBe('ask')
+  expect(uvPlan('preferred', undefined, now)).toBe('unverified')
+  expect(uvPlan(undefined, now - UV_FRESH_MS - 1, now)).toBe('unverified')
+  expect(uvPlan('discouraged', undefined, now)).toBe('unverified')
 })

@@ -13,10 +13,10 @@ const src = (b: BufferSource) => b64u(b instanceof ArrayBuffer ? new Uint8Array(
 
 function toCreate(o: PublicKeyCredentialCreationOptions): CreateRequest {
   return { challenge: src(o.challenge), rp: { id: o.rp.id, name: o.rp.name }, user: { id: src(o.user.id), name: o.user.name, displayName: o.user.displayName },
-    pubKeyCredParams: o.pubKeyCredParams.map((p) => ({ type: p.type, alg: p.alg })), excludeCredentials: o.excludeCredentials?.map((e) => ({ id: src(e.id) })) }
+    pubKeyCredParams: o.pubKeyCredParams.map((p) => ({ type: p.type, alg: p.alg })), excludeCredentials: o.excludeCredentials?.map((e) => ({ id: src(e.id) })), userVerification: o.authenticatorSelection?.userVerification }
 }
 function toGet(o: PublicKeyCredentialRequestOptions): GetRequest {
-  return { challenge: src(o.challenge), rpId: o.rpId, allowCredentials: o.allowCredentials?.map((e) => ({ id: src(e.id) })) }
+  return { challenge: src(o.challenge), rpId: o.rpId, allowCredentials: o.allowCredentials?.map((e) => ({ id: src(e.id) })), userVerification: o.userVerification }
 }
 export function toCredential(j: CredentialJSON): PublicKeyCredential {
   const r = j.response
