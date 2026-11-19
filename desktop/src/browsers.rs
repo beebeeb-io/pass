@@ -17,7 +17,7 @@ const fn or(v: Option<&'static str>, d: &'static str) -> &'static str {
 /// The four store values, set at build time (the same names the web build reads). An empty URL means the browser
 /// gets no step and no Settings link.
 pub const CHROME_ID: &str = or(option_env!("PASS_EXT_CHROME_ID"), DEV_ID);
-pub const CHROME_URL: &str = or(option_env!("PASS_EXT_CHROME_URL"), "");
+pub const CHROME_URL: &str = or(option_env!("PASS_EXT_CHROME_URL"), "https://chromewebstore.google.com/detail/bgeoohifkjnkofoldimneekfmdffebib");
 pub const EDGE_ID: &str = or(option_env!("PASS_EXT_EDGE_ID"), DEV_ID);
 pub const EDGE_URL: &str = or(option_env!("PASS_EXT_EDGE_URL"), "");
 

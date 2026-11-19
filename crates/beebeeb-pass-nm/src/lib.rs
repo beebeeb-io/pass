@@ -13,9 +13,9 @@ use std::path::PathBuf;
 pub const HOST_NAME: &str = "io.beebeeb.pass";
 
 /// Extension IDs the host serves. `[0]` derives from the pinned `extension/manifest.json` "key"
-/// (Chrome and Edge unpacked/dev); a test keeps them in step. The Edge Add-ons ID is added when the
+/// (Chrome and Edge unpacked/dev); a test keeps them in step. The Chrome Web Store ID is `[1]`; the Edge Add-ons ID is added when the
 /// listing exists.
-pub const EXTENSION_IDS: &[&str] = &["jakpgmdokgefemkokciimljinncamiej"];
+pub const EXTENSION_IDS: &[&str] = &["jakpgmdokgefemkokciimljinncamiej", "bgeoohifkjnkofoldimneekfmdffebib"];
 
 /// True when `origin` (the host's argv[1]) is exactly `chrome-extension://<allowed id>/`.
 pub fn allowed_origin(origin: &str) -> bool {
