@@ -10,7 +10,8 @@ const res = await Bun.build({
   format: 'esm',
   minify: false,
   // Dev builds only: BB_API_URL=http://localhost:3001/api. Unset → production API.
-  define: { BB_API_URL: JSON.stringify(process.env.BB_API_URL ?? '') },
+  // BB_E2E=1 (Playwright only): the prompt shadow root is open so a test can click it. Production builds leave it closed.
+  define: { BB_API_URL: JSON.stringify(process.env.BB_API_URL ?? ''), BB_E2E: JSON.stringify(process.env.BB_E2E ? '1' : '') },
 })
 if (!res.success) {
   for (const l of res.logs) console.error(l)
