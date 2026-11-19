@@ -48,6 +48,7 @@ struct SettingsView: View {
     @State private var weak: Int?
     @State private var vaultsSheet = false
     @State private var confirmSignOut = false
+    @State private var autofillHowTo = false
 
     var body: some View {
         ScrollView {
@@ -95,6 +96,9 @@ struct SettingsView: View {
                 }
                 header("Autofill")
                 group {
+                    Button { autofillHowTo = true } label: { row("key.viewfinder", "Turn on AutoFill", nil, chevron: true) }
+                        .buttonStyle(.plain).accessibilityIdentifier("autofill-setup")
+                    divider
                     NavigationLink { NeverOfferView() } label: { row("xmark", "Never offer on", "\(Prefs.neverOffer.count) sites", chevron: true) }
                         .buttonStyle(.plain).accessibilityIdentifier("settings-never-offer")
                 }
@@ -110,6 +114,7 @@ struct SettingsView: View {
         .background(t.surface)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
+        .sheet(isPresented: $autofillHowTo) { AutoFillSetupView().presentationDetents([.medium, .large]) }
         .confirmationDialog("Sign out of Beebeeb Pass?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { Task { await app.signOut() } }.accessibilityIdentifier("confirm-sign-out")
             Button("Cancel", role: .cancel) {}
