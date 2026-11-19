@@ -254,6 +254,13 @@ async function handlePopup(pass: Pass, host: Host, m: PopupMsg, desktop?: Deskto
   if ((PICK_OPS as readonly string[]).includes(m.op)) return handlePick(pass, host, m)
   if (!(POPUP_OPS as readonly string[]).includes(m.op)) return { ok: false, error: 'unknown message' }
   const args = Array.isArray(m.args) ? m.args : []
+  // The PRF output crosses messaging as base64 (remote.ts toB64); the worker's Pass wants bytes.
+  const bytesAt = m.op === 'passkeyEnrollFinish' ? 1 : m.op === 'passkeyUnlockFinish' ? 0 : -1
+  if (bytesAt >= 0) {
+    const v = args[bytesAt]
+    if (typeof v !== 'string') return { ok: false, error: 'expected base64 bytes' }
+    args[bytesAt] = Uint8Array.from(atob(v), (c) => c.charCodeAt(0))
+  }
   return { ok: true, value: await (pass as any)[m.op](...args) }
 }
 

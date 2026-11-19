@@ -37,9 +37,10 @@ test('extension vault tab: turn on passkey unlock, lock, unlock with the passkey
     const sw = v.getByRole('switch', { name: t('settings.passkey') })
     await expect(sw).toBeVisible({ timeout: 30_000 })
     await expect(sw).not.toBeChecked()
+    await v.bringToFront() // the extension may open its own install tab; WebAuthn needs the focused document
     await sw.click()
-    // the switch flips at once; the saved toast says the enrolment finished (a failure unchecks it and shows an error)
-    await expect(v.getByText(t('settings.saved')).first()).toBeVisible({ timeout: 60_000 })
+    // the switch flips at once and the toast lasts 1.5 s: the sealed passkey record in storage says the enrolment finished
+    await expect.poll(() => v.evaluate(async () => !!(await (globalThis as any).chrome.storage.local.get('passkey')).passkey), { timeout: 60_000 }).toBe(true)
     await expect(sw).toBeChecked()
 
     // lock, then unlock with the passkey
