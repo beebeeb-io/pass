@@ -33,7 +33,7 @@ struct AutoFillSetupView: View {
         HStack(spacing: 12) {
             Text(n).font(.system(size: 15, weight: .semibold)).frame(width: 28, height: 28)
                 .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
-            Text(text).font(.system(size: 16))
+            Text(text).font(.system(size: 16)).fixedSize(horizontal: false, vertical: true)
             Spacer()
         }.padding(14)
     }
