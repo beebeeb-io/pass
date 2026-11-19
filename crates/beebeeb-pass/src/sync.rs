@@ -314,6 +314,11 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         self.cache.set_vault_revision(vault_id, revision)
     }
 
+    /// Drops one item from the cache (a stateless save or delete changed it on the server), so the next use pulls it fresh.
+    pub fn forget_cached(&mut self, vault_id: &Uuid, item_id: &Uuid) -> Result<(), PassError> {
+        self.cache.remove_item(vault_id, item_id)
+    }
+
     /// One PUT at an explicit base revision (0 creates); a 409 is returned as is, with no merge.
     pub async fn put_at(
         &self,
