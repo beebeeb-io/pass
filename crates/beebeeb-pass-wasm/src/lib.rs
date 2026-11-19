@@ -23,6 +23,7 @@ pub mod link;
 pub mod lock;
 pub mod passkey;
 pub mod pin;
+pub mod products;
 pub mod send;
 pub mod share;
 pub mod snapshot;

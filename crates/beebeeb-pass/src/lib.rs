@@ -24,6 +24,7 @@ pub mod model;
 pub mod passkey;
 pub mod persist;
 pub mod pin;
+pub mod products;
 pub mod send;
 pub mod share;
 pub mod snapshot;
