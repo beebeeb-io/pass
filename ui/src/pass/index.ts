@@ -20,7 +20,8 @@ import * as settings from './settings.ts'
 import * as emergency from './emergency.ts'
 import * as travel from './travel.ts'
 import * as tools from './tools.ts'
-import type { FillData, GenOptions, LoginMatch, PassApi, SaveDecision, SettingKey, Settings } from './types.ts'
+import * as desktop from './desktop.ts'
+import type { DesktopPairLike, FillData, GenOptions, LoginMatch, PassApi, SaveDecision, SettingKey, Settings } from './types.ts'
 
 export * from './types.ts'
 export { errMessage } from './core.ts'
@@ -33,6 +34,8 @@ export class Pass implements PassApi {
   constructor(env: ConstructorParameters<typeof PassCore>[0]) { this.core = new PassCore(env) }
   // Web only (optional on PassApi): instance fields, not prototype methods, because the extension proxy has no op for them.
   vaultInvites = (vaultId: string) => share.vaultInvites(this.core, vaultId)
+  /** Unlock with the handoff the paired desktop app sent (held in the pair object). Worker-side, so no proxy op (instance field). */
+  resumeFromDesktop = (pair: DesktopPairLike) => desktop.resumeFromDesktop(this.core, pair)
   emergencyAccept = (id: string) => emergency.emergencyAccept(this.core, id)
 
   /** Call on user activity: pushes the auto-lock out. */
