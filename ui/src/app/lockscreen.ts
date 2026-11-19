@@ -101,7 +101,12 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
   const signOut = h('button', { class: 'link', type: 'button', onclick: async () => { await pass.signOut(); await done() } }, t('lockscreen.signOut'))
   const finish = async (fromPassword: boolean) => {
     await done()
-    if (fromPassword && !offered && !info.pin && !info.passkey && !ended) { offered = true; lockOffer(pass, !!info.passkeyAvailable) }
+    if (fromPassword && !offered && !info.pin && !info.passkey && !ended) {
+      offered = true
+      // `info` was read while locked, where availability cannot be probed: ask again now the session is unlocked.
+      const live = await pass.lockInfo().catch(() => info)
+      lockOffer(pass, !!live.passkeyAvailable)
+    }
   }
 
   // ---- session ended / PIN gone: full sign-in (PM-02d) ----
