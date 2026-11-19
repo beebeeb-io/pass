@@ -1,6 +1,7 @@
 # package.ps1 — builds the app + the native-messaging host, signs them, embeds them in the per-user installer, signs that.
 #   package.ps1 [-Release] [-SignCommand <script>] [-OutDir <dir>]
 # -SignCommand: a script/command that takes one file path and signs it in place (Authenticode). Omitted = unsigned.
+# -Release requires -SignCommand: a release build never uses the host's dev-unsigned feature.
 # Output: <OutDir>\beebeeb-pass-setup.exe (default <repo>\target\package).
 param(
   [switch]$Release,
@@ -24,11 +25,10 @@ function Sign-File([string]$file) {
   if ($LASTEXITCODE -ne 0) { throw "signing $file failed ($LASTEXITCODE)" }
 }
 
-# Release host skips nothing: a signed build must pass the Authenticode check; unsigned local packaging needs dev-unsigned.
-$nmFeatures = if ($Release -and -not $SignCommand) { @('--features', 'dev-unsigned') } else { @() }
+if ($Release -and -not $SignCommand) { throw '-Release needs -SignCommand: release builds are always signed (no dev-unsigned)' }
 
 Invoke-Checked 'build app' { cargo build -p beebeeb-pass-desktop @flags }
-Invoke-Checked 'build host' { cargo build -p beebeeb-pass-nm @flags @nmFeatures }
+Invoke-Checked 'build host' { cargo build -p beebeeb-pass-nm @flags }
 
 $payload = Join-Path $OutDir 'payload'
 if (Test-Path $payload) { Remove-Item -Recurse -Force $payload }
