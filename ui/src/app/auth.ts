@@ -8,6 +8,8 @@ import { recoverScreen } from './recover.ts'
 import { signupScreen } from './signup.ts'
 
 export type AuthKind = 'sign-in' | 'unlock' | 'phrase' | '2fa'
+/** Passkey sign-in is out of this goal: the button stays hidden. */
+export const PASSKEY_SIGNIN = false
 type View = 'welcome' | 'sign-in' | 'unlock' | '2fa' | 'backup' | 'phrase' | 'lost' | 'passkey-pw'
 
 export type AuthError = { kind: 'wrong' | 'offline' | 'rate' | 'locked' | 'deleted' | 'other'; wait: number; text: string }
@@ -147,7 +149,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
       h('label', {}, t('auth.field.email'), emailIn), label, err, info,
       h('div', { class: 'auth-row2' },
         h('button', { class: 'text', type: 'button', onclick: () => external(recoverScreen) }, t('auth.signin.forgot')),
-        ...(unlocking ? [] : [h('button', { class: 'text', type: 'button', onclick: () => void passkey() }, icon('key', 14), t('auth.signin.passkey'))])),
+        ...(unlocking || !PASSKEY_SIGNIN ? [] : [h('button', { class: 'text', type: 'button', onclick: () => void passkey() }, icon('key', 14), t('auth.signin.passkey'))])),
       go)
     function viaDevice() {
       if (!emailIn.value.trim()) { err.removeAttribute('hidden'); err.textContent = t('auth.err.email'); emailIn.focus(); return }

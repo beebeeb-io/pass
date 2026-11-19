@@ -12,6 +12,18 @@ type Done = () => Promise<void>
 /** The offer shows once per page load (reload locks, so this is "after an unlock, not on every lock"). */
 let offered = false
 
+/** Passkey offers need the browser API in this page; without it nothing passkey shows. */
+export const passkeysSupported = (): boolean => typeof PublicKeyCredential !== 'undefined'
+/** The user closed the system prompt: no state change, no error. */
+export const isPasskeyCancel = (e: unknown): boolean => e instanceof Error && e.name === 'NotAllowedError'
+/** This authenticator or browser cannot unlock (no PRF / not supported): fall back to the PIN suggestion. */
+export const isPasskeyNoPrf = (e: unknown): boolean => /passkey_no_prf|NotSupported|unavailable/i.test(errName(e))
+/** What the "Unlock faster" offer shows: the passkey copy and button, or after no_prf the PIN suggestion only (PM-01e). */
+export const offerView = (passkeyAvailable: boolean, noPrf: boolean) => {
+  const passkey = passkeyAvailable && passkeysSupported() && !noPrf
+  return { passkey, bodyKey: passkey ? 'lockscreen.offerPasskeyBody' : noPrf ? 'lockscreen.offerNoPrfBody' : 'lockscreen.offerSub' }
+}
+
 const errName = (e: unknown): string => (e instanceof Error ? e.name + ':' + e.message : String(e))
 const isPinGone = (e: unknown): boolean => e instanceof Error && (e.message === 'pin_gone')
 const isEnded = (e: unknown): boolean => e instanceof Error && (e.message === 'session_ended')
@@ -118,6 +130,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
   const passkeyBtn = () => h('button', { class: 'alt', type: 'button', onclick: tryPasskey }, icon('key', 16), t('lockscreen.passkey'))
   async function tryPasskey() {
     try { await pass.unlockWithPasskey(); await finish(false) } catch (e) {
+      if (isPasskeyCancel(e)) return // cancelled: stay on the screen, no banner
       if (isPinGone(e) || isEnded(e)) return draw(root, pass, opts, done, {})
       await draw(root, pass, opts, done, { kind: 'passkey', usePassword: flash.usePassword })
     }
@@ -140,7 +153,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
     const msg = h('div', {})
     if (flash.kind === 'passkey') msg.append(note('bad', t('lockscreen.passkeyFailed'), t('lockscreen.passkeyFailedBody')))
     shell(root, t('lockscreen.title'), t('lockscreen.sub'), msg, box.el, h('p', { class: 'sub' }, t('lockscreen.pinHint')),
-      ...(info.passkey && info.passkeyAvailable ? [passkeyBtn()] : []),
+      ...(info.passkey && info.passkeyAvailable && passkeysSupported() ? [passkeyBtn()] : []),
       h('div', { class: 'lock-links' },
         h('button', { class: 'link', type: 'button', onclick: () => void draw(root, pass, opts, done, { usePassword: true }) }, t('lockscreen.usePassword')), signOut))
     box.focus()
@@ -183,7 +196,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
       else pw.focus()
     }
   })
-  shell(root, t('lockscreen.title'), t('lockscreen.sub'), msg, form, ...(info.passkey && info.passkeyAvailable ? [passkeyBtn()] : []),
+  shell(root, t('lockscreen.title'), t('lockscreen.sub'), msg, form, ...(info.passkey && info.passkeyAvailable && passkeysSupported() ? [passkeyBtn()] : []),
     h('div', { class: 'lock-links' },
       ...(info.pin ? [h('button', { class: 'link', type: 'button', onclick: () => void draw(root, pass, opts, done, {}) }, t('lockscreen.usePin'))] : []), signOut))
   if (wait()) timer = setInterval(wait, 1000)
@@ -231,23 +244,24 @@ export function lockOffer(pass: PassApi, passkeyAvailable = false): void {
     modal(title, hint, box.el)
     box.focus()
   }
-  const noPasskey = () => {
-    err.setAttribute('hidden', '')
-    const done = h('button', { class: 'primary', type: 'button', onclick: () => document.querySelector('.lock-offer-modal')?.remove() }, t('lockscreen.continue'))
-    modal(h('h2', {}, t('lockscreen.offerNoPrfTitle')), h('p', { class: 'sub' }, t('lockscreen.offerNoPrfBody')), done)
+  let noPrf = false
+  const paint = () => {
+    const v = offerView(passkeyAvailable, noPrf)
+    card.replaceChildren(icon('key', 20),
+      h('div', { class: 'lock-offer-text' }, h('b', {}, t('lockscreen.offerPinTitle')), t(v.bodyKey)),
+      h('div', { class: 'lock-offer-actions' },
+        h('button', { class: 'primary', type: 'button', onclick: pinFlow }, t('lockscreen.offerSetPin')),
+        ...(v.passkey ? [h('button', { class: 'alt', type: 'button', onclick: () => void passkey() }, icon('key', 16), t('lockscreen.offerPasskey'))] : []),
+        h('button', { class: 'link', type: 'button', onclick: close }, t('lockscreen.notNow'))))
   }
   const passkey = async () => {
     err.setAttribute('hidden', '')
     try { await pass.enrollPasskey(); close() } catch (e) {
-      if (/passkey_no_prf|unavailable|NotSupported|NotAllowed/i.test(errName(e))) noPasskey(); else fail(e)
+      if (isPasskeyCancel(e)) return
+      if (isPasskeyNoPrf(e)) { noPrf = true; paint() } else fail(e)
     }
   }
-  card.append(icon('key', 20),
-    h('div', { class: 'lock-offer-text' }, h('b', {}, t('lockscreen.offerPinTitle')), t('lockscreen.offerSub')),
-    h('div', { class: 'lock-offer-actions' },
-      h('button', { class: 'primary', type: 'button', onclick: pinFlow }, t('lockscreen.offerSetPin')),
-      ...(passkeyAvailable ? [h('button', { class: 'alt', type: 'button', onclick: () => void passkey() }, icon('key', 16), t('lockscreen.offerPasskey'))] : []),
-      h('button', { class: 'link', type: 'button', onclick: close }, t('lockscreen.notNow'))))
+  paint()
   banner = card
   // In the page flow: first thing in the item list, so it pushes the list down instead of covering controls.
   const host = document.querySelector('.listcol')

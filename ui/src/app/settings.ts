@@ -110,7 +110,8 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       const p = on ? pass.enrollPasskey() : pass.removePasskey()
       p.then(() => toast(t('settings.saved')), (e) => {
         pk.checked = !on
-        toast(/passkey_no_prf/.test(e instanceof Error ? e.message : String(e)) ? t('settings.passkey.noprf') : ctx.fail(e))
+        if (e instanceof Error && e.name === 'NotAllowedError') return // cancelled: nothing changed
+        toast(/passkey_no_prf|NotSupported/.test(e instanceof Error ? e.name + e.message : String(e)) ? t('settings.passkey.noprf') : ctx.fail(e))
       }).finally(() => { pk.disabled = false })
     })
     const lockRow = h('div', { class: 'set-row' }, icon('lock', 18), h('div', { class: 'txt' }, h('span', { class: 't' }, t('settings.lockNow'))),
@@ -120,7 +121,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         (v) => void saved(pass.setAutoLockMinutes(Number(v))))),
       row('key', t('settings.pin'), info.pin ? t('settings.pin.on') : t('settings.pin.off'), pinCtl),
       ...(pinForm === 'edit' ? [pinBox()] : []),
-      ...(info.passkeyAvailable ? [row('identity', t('settings.passkey'), t('settings.passkey.sub'), pk)] : []),
+      ...(info.passkeyAvailable && typeof PublicKeyCredential !== 'undefined' ? [row('identity', t('settings.passkey'), t('settings.passkey.sub'), pk)] : []),
       row('eye', t('settings.ask'), t('settings.ask.sub'), toggle(t('settings.ask'), ask, (on) => void set('askReveal', on))),
       lockRow),
     h('p', { class: 'note' }, t('settings.autolock.note'))]

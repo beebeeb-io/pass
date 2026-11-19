@@ -28,6 +28,7 @@ export const en: Record<string, string> = {
   'lockscreen.offline': 'You are offline. Check your connection and try again.',
   'lockscreen.offerPinTitle': 'Unlock faster',
   'lockscreen.offerSub': 'Skip typing your password each time. These are Pass\'s own guards; your password still opens everything.',
+  'lockscreen.offerPasskeyBody': 'Use a passkey saved on this device or a security key instead of typing your password. Your vault password still works.',
   'lockscreen.offerSetPin': 'Set a PIN',
   'lockscreen.offerPasskey': 'Unlock with a passkey',
   'lockscreen.notNow': 'Not now',
@@ -36,7 +37,7 @@ export const en: Record<string, string> = {
   'lockscreen.pinMismatch': 'The two PINs differ. Start again.',
   'lockscreen.pinSaved': 'PIN set',
   'lockscreen.offerNoPrfTitle': 'Passkey unlock isn\'t available',
-  'lockscreen.offerNoPrfBody': 'This passkey or browser cannot unlock Pass. Keep using your password or a PIN.',
+  'lockscreen.offerNoPrfBody': 'This passkey or browser cannot unlock Pass. Set a PIN instead; your vault password still works.',
   'lockscreen.continue': 'Continue',
   'lockscreen.pinHint': 'Three wrong PINs remove it and sign you out.',
 }
