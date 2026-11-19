@@ -118,7 +118,7 @@ pub(super) fn not_enabled(s: &State, t: &Theme) -> El {
                 type_::BODY,
                 t.text_secondary,
             ).wrap())
-            .child(label("not-enabled-email", &s.account_email(), type_::BODY, t.text))
+            .child(label("not-enabled-email", s.account_email(), type_::BODY, t.text))
             .child(problem(s, t))
             .child(primary("not-enabled-check", if s.busy { "Checking…" } else { "Check again" }, t).on_press(|s: &mut State| s.check_pass()))
             .child(outline("not-enabled-sign-out", "Sign out", t).on_press(|s: &mut State| s.sign_out())),
