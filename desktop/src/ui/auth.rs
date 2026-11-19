@@ -75,10 +75,8 @@ pub(super) fn second_factor(s: &State, t: &Theme) -> El {
         col()
             .gap(12.0)
             .child(label("title", "Second step", H1, t.text))
-            .child(label("lede", "Enter the code from your authenticator app, or a backup code.", type_::BODY, t.text_secondary))
-            .child(
-                input_submit("code-input", "Code", "123456", &s.code, t, |s: &mut State| &mut s.code, |s: &mut State, _| s.submit_code()),
-            )
+            .child(label("lede", "Enter the 6-digit code from your authenticator app.", type_::BODY, t.text_secondary).wrap())
+            .child(code_input::code_boxes(&s.code, t, |s: &mut State, _| s.submit_code()))
             .child(problem(s, t))
             .child(primary("code-submit", if s.busy { "Checking…" } else { "Continue" }, t).on_press(|s: &mut State| s.submit_code())),
     )
