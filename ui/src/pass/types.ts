@@ -251,7 +251,11 @@ export interface EmergencyGrant { id: string; email: string; waitDays: number; s
 /** Settings in KV (per device). */
 /** KV key `autofill`; fixed shape, read by the extension (pass-clients-parity-23). `never` = hosts never offered a save/fill. */
 export interface Autofill { enabled: boolean; offerSave: boolean; never: string[] }
-export interface Settings { autoLockMin: number; theme: 'system' | 'light' | 'dark'; lang: string; clipSecs: number; askReveal: boolean; autofill: Autofill }
+export interface Settings { autoLockMin: number; theme: 'system' | 'light' | 'dark'; lang: string; clipSecs: number; askReveal: boolean; autofill: Autofill
+  /** `'done'` once the web "fill passwords in your browser" step was answered (never again on that device); not wiped on sign-out. */
+  extOffer: '' | 'done'
+  /** `'done'` once the extension's one-time "linked to <email>" card was shown. */
+  extLinkedShown: '' | 'done' }
 export type SettingKey = keyof Settings
 
 export interface LoginMatch { vaultId: string; row: ItemRow }

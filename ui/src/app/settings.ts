@@ -5,6 +5,7 @@ import type { Autofill, Settings } from '../pass.ts'
 import { setClipSecsGetter } from './clipboard.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon, iconBtn, toast } from './dom.ts'
+import { canInstall, openStore } from './onboard.ts'
 
 const AF_ROWS: [Exclude<keyof Autofill, 'never'>, string, string][] = [['enabled', 'login', 'logins'], ['offerSave', 'import', 'savePrompt']] // [field, icon, i18n suffix]
 
@@ -73,7 +74,10 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     const [theme, clip] = await Promise.all([pass.getSetting('theme'), pass.getSetting('clipSecs')])
     const cur = { clip }
     setClipSecsGetter(() => cur.clip)
-    return [h('h1', {}, t('settings.general.title')), ...group(undefined,
+    const offer = ctx.opts.host === 'web' ? await canInstall(ctx.opts) : undefined
+    const ext = offer ? group(undefined, row('login', t('settings.ext'), t('settings.ext.sub'),
+      h('button', { type: 'button', 'data-testid': 'settings-ext-install', onclick: () => openStore(offer.url) }, t('settings.ext.install')))) : []
+    return [h('h1', {}, t('settings.general.title')), ...ext, ...group(undefined,
       row('gear', t('settings.theme'), undefined, select(t('settings.theme'), [['system', t('settings.theme.system')], ['light', t('settings.theme.light')], ['dark', t('settings.theme.dark')]], theme,
         (v) => { const th = v as Settings['theme']; applyTheme(th); void set('theme', th) })),
       row('login', t('settings.lang'), undefined, select(t('settings.lang'), [['en', t('settings.lang.en')]], 'en', (v) => void set('lang', v))),

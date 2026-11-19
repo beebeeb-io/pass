@@ -1,7 +1,9 @@
 // The shared context every app module receives. The shell owns it and mutates it in place.
 import type { Item, ItemRow, ItemType, PassApi, Vault } from '../pass.ts'
 
-export interface AppOptions { host: 'extension' | 'web'; accountUrl: string }
+/** The web host's view of the browser extension (web/src/ext.ts). The extension's own host provides none. */
+export interface ExtensionHook { browser(): 'chrome' | 'edge' | 'other'; installed(): Promise<boolean> }
+export interface AppOptions { host: 'extension' | 'web'; accountUrl: string; extension?: ExtensionHook }
 
 // Declared here until task 31 has it in ../pass/types.ts (31 re-exports from there later).
 export interface ListFilter { type?: ItemType; vaultId?: string; tag?: string; favorites?: true; archived?: true; trash?: true; q?: string }
