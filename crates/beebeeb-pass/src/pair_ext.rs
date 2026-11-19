@@ -138,7 +138,8 @@ impl ExtPeer {
     }
 
     /// Seals a message on the open channel. With no open channel it answers a `refused{declined}` frame.
-    /// `Lock` and `SignedOut` also drop a held handoff, `SignedOut` and `Unpair` the record.
+    /// `Lock`, `SignedOut` and `Unpair` drop a held handoff and `SignedOut` and `Unpair` the record, open
+    /// channel or not.
     pub fn send(&mut self, ev: Event) -> Wire {
         let inner = match ev {
             Event::Lock => Inner::Lock,
@@ -146,13 +147,8 @@ impl ExtPeer {
             Event::RequestUnlock => Inner::RequestUnlock,
             Event::Unpair => Inner::Unpair,
         };
-        let wire = match &mut self.stage {
-            Stage::Open(ch) => ch.seal(&inner).ok(),
-            _ => None,
-        };
-        let Some(wire) = wire else {
-            return Wire::Refused { reason: Reason::Declined };
-        };
+        // The local effect comes first: with no open channel nothing reaches the app, but the extension
+        // still locks or signs out and must not keep a handoff or a record.
         match ev {
             Event::Lock => self.handoff = None,
             Event::SignedOut | Event::Unpair => {
@@ -161,7 +157,11 @@ impl ExtPeer {
             }
             Event::RequestUnlock => {}
         }
-        wire
+        let wire = match &mut self.stage {
+            Stage::Open(ch) => ch.seal(&inner).ok(),
+            _ => None,
+        };
+        wire.unwrap_or(Wire::Refused { reason: Reason::Declined })
     }
 
     /// [`Self::receive_at`] with the system clock (not on wasm: pass the time).
@@ -177,11 +177,20 @@ impl ExtPeer {
     }
 
     pub fn take_handoff_at(&mut self, now_ms: i64) -> Option<Handoff> {
-        let (h, at) = self.handoff.take()?;
-        (now_ms - at <= HANDOFF_TTL_MS).then_some(h)
+        self.tick(now_ms);
+        self.handoff.take().map(|(h, _)| h)
+    }
+
+    /// Drops a held handoff older than [`HANDOFF_TTL_MS`]. Runs on every receive and take; a caller with
+    /// a timer can also call it on each tick.
+    pub fn tick(&mut self, now_ms: i64) {
+        if matches!(&self.handoff, Some((_, at)) if now_ms - *at > HANDOFF_TTL_MS) {
+            self.handoff = None;
+        }
     }
 
     pub fn receive_at(&mut self, wire: &Wire, now_ms: i64) -> Step {
+        self.tick(now_ms);
         match self.step(wire, now_ms) {
             Ok(step) => step,
             Err(PairError::Refused(r)) => self.refused(r),
@@ -217,6 +226,10 @@ impl ExtPeer {
             return Ok(Step::event(ExtEvent::AppClosed));
         }
         if let Wire::Refused { reason } = wire {
+            // `refused` is unauthenticated: on an open channel it cannot drop the record or the session.
+            if *reason == Reason::UnknownPair && matches!(self.stage, Stage::Open(_)) {
+                return Ok(Step::default());
+            }
             return Err(PairError::Refused(*reason));
         }
         match std::mem::replace(&mut self.stage, Stage::Dead) {
@@ -294,8 +307,10 @@ fn system_now_ms() -> i64 {
 }
 
 /// Opens the locked session with a handoff from the app. Refuses `other_account` (the session stays
-/// as it was). The token is the extension's own stored session when it opens under the handed master key
-/// (so the extension keeps its own server session), else the app's. Then `lock::resume(.., Platform)`:
+/// as it was). The token is the extension's own stored session, which must open under the handed master
+/// key and device (so the extension keeps its own server session); one that does not open is refused
+/// (`own_session_unopened`), never replaced by the app's token. Without a stored session the app's token
+/// is used. Then `lock::resume(.., Platform)`:
 /// a refused token (401) ends the session.
 pub async fn resume_from_handoff<D: HttpDriver>(
     auth: &mut AuthSession<D>,
@@ -307,8 +322,13 @@ pub async fn resume_from_handoff<D: HttpDriver>(
     if handoff.account != account_tag(email) {
         return Err(PassError::Auth("other_account".into()));
     }
-    let own = own_sealed_session
-        .and_then(|sealed| crate::persist::open_session(&handoff.master, device_id, sealed).ok());
+    let own = match own_sealed_session {
+        Some(sealed) => Some(
+            crate::persist::open_session(&handoff.master, device_id, sealed)
+                .map_err(|_| PassError::Auth("own_session_unopened".into()))?,
+        ),
+        None => None,
+    };
     let token = own.as_deref().unwrap_or(handoff.token.as_str());
     lock::resume(auth, &handoff.master, token, Proof::Platform).await
 }
