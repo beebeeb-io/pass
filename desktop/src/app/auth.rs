@@ -60,11 +60,34 @@ impl State {
             self.problem = Some("Enter your recovery phrase.");
             return;
         }
+        // The field empties while the attempt runs; a failed attempt puts the words back (see below).
         self.phrase.clear();
         self.problem = None;
         let (session, dir, api, email, hello) =
             (self.session.clone(), self.dir.clone(), self.api.clone(), self.email.text.clone(), self.hello_ok);
-        self.spawn(move || Done::Opened(flow::recover(&session, &dir, &api, &email, &password, &phrase, hello)));
+        self.spawn(move || {
+            // The attempt goes through PhraseStep: on failure it keeps the words with the error, on success it wipes them.
+            let mut step = flow::PhraseStep::new();
+            let result = step.submit(&phrase, |w| flow::recover(&session, &dir, &api, &email, &password, w, hello)).map_err(|f| f.words());
+            let done = match result {
+                Ok(opened) => Done::Apply(Box::new(move |s: &mut State| s.opened(opened))),
+                Err(fail) => {
+                    let words = Zeroizing::new(step.words().to_owned());
+                    Done::Apply(Box::new(move |s: &mut State| s.recovery_failed(fail, &words)))
+                }
+            };
+            done
+            // `step` drops here and zeroises its copy of the words.
+        });
+    }
+
+    /// A failed recovery attempt: the error shows next to the field and the words are back in it, so the person
+    /// can fix one word or retry (disk, network) without retyping. Gone when the person leaves the screen.
+    fn recovery_failed(&mut self, problem: &'static str, words: &str) {
+        if self.screen == Screen::Recovery {
+            self.phrase.text = words.to_owned();
+        }
+        self.problem = Some(problem);
     }
 
     /// Forget this account on this device: the keybag and the offline copy go, the session ends.
@@ -111,6 +134,53 @@ fn forget_pin_file(dir: &std::path::Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn settle(s: &mut State) {
+        for _ in 0..1200 {
+            if !s.busy {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            s.drain();
+        }
+        panic!("the worker never finished");
+    }
+
+    fn device(server: &crate::net::fake::Server, dir: &std::path::Path, phrase: &str) -> State {
+        let mut s = State::with(dir.to_path_buf(), Net::new(server.clone()), "http://test/api".into(), false);
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.email.text = "guus@beebeeb.io".into();
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::Recovery;
+        s.phrase.text = phrase.into();
+        s.submit_recovery();
+        settle(&mut s);
+        s
+    }
+
+    #[test]
+    fn a_failed_recovery_keeps_the_words_then_a_retry_succeeds_and_wipes_them() {
+        let server = crate::net::fake::Server::default();
+        let (right, _) = beebeeb_core::recovery::generate_recovery_phrase().unwrap();
+        let (wrong, _) = beebeeb_core::recovery::generate_recovery_phrase().unwrap();
+        let (dir1, dir2) = (std::env::temp_dir().join(format!("bbpass-ph-{}", Uuid::new_v4())), std::env::temp_dir().join(format!("bbpass-ph-{}", Uuid::new_v4())));
+        let first = device(&server, &dir1, &right);
+        assert_eq!(first.screen, Screen::Vault, "{:?}", first.problem);
+        // Another PC: the wrong words fail; they come back into the field with the error shown.
+        let mut s = device(&server, &dir2, &wrong);
+        assert_eq!(s.screen, Screen::Recovery);
+        assert_eq!(s.problem, Some(Fail::WrongKey.words()));
+        assert!(s.phrase.text == wrong, "the words must stay in the field after a failed attempt");
+        // Retry with the right words (the password is still held for the retry).
+        assert!(s.signin_password.is_some());
+        s.phrase.text = right.clone();
+        s.submit_recovery();
+        assert!(s.phrase.text.is_empty(), "the field empties while the attempt runs");
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        assert!(s.phrase.text.is_empty() && s.problem.is_none());
+        let _ = (std::fs::remove_dir_all(dir1), std::fs::remove_dir_all(dir2));
+    }
 
     #[test]
     fn sign_out_leaves_no_pin_file() {

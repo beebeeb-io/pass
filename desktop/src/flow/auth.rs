@@ -42,11 +42,16 @@ pub fn recover(
 ) -> Result<Opened, Fail> {
     let master = beebeeb_pass::auth::master_from_phrase(phrase).map_err(|_| Fail::BadPhrase)?;
     let mut sess = lock(s);
+    // Kept so a failed attempt can be retried from the same screen: only the keys go, not the sign-in.
+    let token = sess.token();
     sess.unlock(&master).map_err(|_| Fail::Failed)?;
     // Whatever goes wrong from here, the keys must not stay in the session: a half-finished sign-in is locked.
     let r = recover_finish(&mut sess, dir, api, email, password, &master, want_hello);
     if r.is_err() {
         sess.lock();
+        if let Some(t) = token {
+            sess.adopt_session(&t);
+        }
     }
     r
 }
@@ -91,6 +96,7 @@ impl PhraseStep {
     }
 
     /// The error from the last attempt, to show next to the field.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn error(&self) -> Option<&Fail> {
         self.error.as_ref()
     }
