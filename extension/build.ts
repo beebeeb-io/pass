@@ -29,6 +29,12 @@ if (process.env.BB_API_URL) {
   // Dev only: the local web app may say hello too.
   manifest.externally_connectable.matches.push('http://localhost/*', 'http://127.0.0.1/*')
 }
+// Production drops the local-origin matches; only a dev (BB_API_URL) or e2e (BB_E2E) build keeps them.
+if (!process.env.BB_API_URL && !process.env.BB_E2E) {
+  const local = (m: string) => /^https?:\/\/(localhost|127\.0\.0\.1)([:/]|$)/.test(m)
+  for (const c of manifest.content_scripts) c.matches = c.matches.filter((m: string) => !local(m))
+  for (const w of manifest.web_accessible_resources) w.matches = w.matches.filter((m: string) => !local(m))
+}
 await Bun.write('dist/manifest.json', JSON.stringify(manifest, null, 2))
 for (const f of ['popup.html', 'popup.css', 'vault.html']) await cp(f, `dist/${f}`)
 // Shared styles and fonts come from ui/ (flat, so base.css finds fonts/).
