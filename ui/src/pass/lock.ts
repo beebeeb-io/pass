@@ -50,12 +50,12 @@ function release(core: PassCore) {
   held.delete(core)
   s?.free?.()
 }
-async function lockedSession(core: PassCore): Promise<SessionLike> {
+export async function lockedSession(core: PassCore): Promise<SessionLike> {
   let s = held.get(core)
   if (!s) { s = await core.env.makeSession(core.driver); held.set(core, s) }
   return s
 }
-async function adopt(core: PassCore, s: SessionLike) {
+export async function adopt(core: PassCore, s: SessionLike) {
   held.delete(core)
   if (core.session && core.session !== s) { core.session.free?.() }
   core.session = s
@@ -65,7 +65,7 @@ async function adopt(core: PassCore, s: SessionLike) {
   await loadOfflineSnapshot(core) // no network: the stored snapshot makes the list readable (read-only)
 }
 /** The sealed session was refused or its PIN is gone: forget it so the next unlock is a full sign-in. */
-async function endSession(core: PassCore, alsoPin = false) {
+export async function endSession(core: PassCore, alsoPin = false) {
   release(core)
   await core.env.local.remove(alsoPin ? ['pin', 'session'] : ['session'])
 }

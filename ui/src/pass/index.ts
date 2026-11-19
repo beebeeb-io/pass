@@ -20,7 +20,8 @@ import * as settings from './settings.ts'
 import * as emergency from './emergency.ts'
 import * as travel from './travel.ts'
 import * as tools from './tools.ts'
-import type { FillData, GenOptions, LoginMatch, PassApi, SaveDecision, SettingKey, Settings } from './types.ts'
+import * as desktop from './desktop.ts'
+import type { DesktopPairLike, FillData, GenOptions, LoginMatch, PassApi, SaveDecision, SettingKey, Settings } from './types.ts'
 
 export * from './types.ts'
 export { errMessage } from './core.ts'
@@ -76,6 +77,8 @@ export class Pass implements PassApi {
   removePasskey(...a: Parameters<PassApi['removePasskey']>): ReturnType<PassApi['removePasskey']> { return lockA.removePasskey(this.core, ...a) }
   unlockWithPasskey(...a: Parameters<PassApi['unlockWithPasskey']>): ReturnType<PassApi['unlockWithPasskey']> { return lockA.unlockWithPasskey(this.core, ...a) }
   signInWithPasskey(...a: Parameters<PassApi['signInWithPasskey']>): ReturnType<PassApi['signInWithPasskey']> { return lockA.signInWithPasskey(this.core, ...a) }
+  /** Unlock with the handoff the paired desktop app sent (held in the pair object); see desktop.ts. */
+  resumeFromDesktop(pair: DesktopPairLike): Promise<void> { return desktop.resumeFromDesktop(this.core, pair) }
   online(...a: Parameters<PassApi['online']>): ReturnType<PassApi['online']> { return lockA.online(this.core, ...a) }
   lastSynced(...a: Parameters<PassApi['lastSynced']>): ReturnType<PassApi['lastSynced']> { return lockA.lastSynced(this.core, ...a) }
   linkStart(...a: Parameters<PassApi['linkStart']>): ReturnType<PassApi['linkStart']> { return link.linkStart(this.core, ...a) }

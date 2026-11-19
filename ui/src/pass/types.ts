@@ -26,6 +26,23 @@ export interface ItemRow { id: string; revision: number; item: Item }
 export interface ListFilter { type?: ItemType; vaultId?: string; tag?: string; favorites?: true; archived?: true; trash?: true; q?: string }
 
 /** The slice of the wasm PassSession the adapter uses (lets tests run without wasm). Entries after `free` are the wave-3 exports (task 29). */
+/** The wasm `DesktopPair` class shape (sans-IO driver of the pairing and session wire). */
+export interface DesktopPairLike {
+  begin(): string
+  receive(json: string): string
+  confirm(): string
+  record(): Uint8Array | undefined
+  send(kind: 'lock' | 'signed_out' | 'request_unlock' | 'unpair'): string
+  free?(): void
+}
+/** What the extension shows about the desktop app. */
+export interface DesktopStatus {
+  host: boolean
+  app: 'closed' | 'locked' | 'open' | 'signed_out'
+  paired: boolean
+  browser?: string
+}
+
 export interface SessionLike {
   signIn(email: string, password: string): Promise<string>
   verifySecondFactor(code: string): Promise<void>
@@ -63,6 +80,8 @@ export interface SessionLike {
   passkeyUnlockOptions?(credentialId: string): string
   passkeySeal?(prfOutput: Uint8Array, credentialId: string): unknown
   passkeyUnlock?(record: unknown, prfOutput: Uint8Array, sealedSession: Uint8Array, deviceId: string): Promise<void>
+  // desktop link (Pass desktop <-> extension): takes the handoff held inside wasm; rejects no_handoff, other_account, session_ended
+  resumeFromDesktop?(pair: DesktopPairLike, sealedSession: Uint8Array | undefined, deviceId: string, email: string): Promise<void>
   // device link
   linkStart?(deviceName: string): Promise<LinkStart>
   linkPoll?(linkId: string): Promise<LinkPoll>
@@ -150,6 +169,11 @@ export interface Env {
   local: KV // persistent: email, the never-offer list and the password-sealed master key. Never a token or a bare key.
   fetch: (url: string, init?: RequestInit) => Promise<Response>
   makeSession: SessionFactory
+  /** Pairing driver factory (wasm `DesktopPair`); only the extension brings it. */
+  desktopPair?: {
+    create(email: string): Promise<DesktopPairLike>
+    fromRecord(record: Uint8Array, email: string): Promise<DesktopPairLike>
+  }
   scheduleLock(minutes: number): void
   cancelLock(): void
   writeClipboard(text: string): Promise<void>
@@ -292,6 +316,13 @@ export interface PassApi {
   removePasskey(): Promise<void>
   unlockWithPasskey(): Promise<void>
   signInWithPasskey(email: string): Promise<'signed_in' | 'second_factor'>
+  // Pass desktop link: implemented by the extension, not by `Pass`; the web has none.
+  desktopStatus?(): Promise<DesktopStatus>
+  desktopPairStart?(): Promise<{ code: string }>
+  desktopPairConfirm?(): Promise<'paired' | 'refused'>
+  desktopPairCancel?(): Promise<void>
+  desktopUnpair?(): Promise<void>
+  unlockWithDesktop?(): Promise<void>
   online(): Promise<boolean>
   lastSynced(): Promise<number>
   // new browser: link by QR + code, approve from a signed-in device
