@@ -22,8 +22,11 @@ targets:
       - framework: ../target/apple/BeebeebPassFFI.xcframework
         embed: false
         link: true
+      - target: AutoFill
+        embed: true
     settings:
       base:
+        CODE_SIGN_ENTITLEMENTS: BeebeebPass/BeebeebPass.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: io.beebeeb.pass.ios
         PRODUCT_NAME: Beebeeb Pass
         INFOPLIST_FILE: BeebeebPass/Info.plist
@@ -35,6 +38,41 @@ targets:
         API_BASE: "https://api.beebeeb.io/api"
         DEVELOPMENT_TEAM: ""
         CODE_SIGN_STYLE: Automatic
+      configs:
+        Debug:
+          API_BASE: "http://localhost:3001/api"
+  AutoFill:
+    type: app-extension
+    platform: iOS
+    # The credential provider (PI-09*): reads the vault through the same crates and the shared keychain group.
+    sources:
+      - path: AutoFill
+        excludes: ["*.entitlements", Info.plist]
+      - path: BeebeebPass/Http.swift
+      - path: BeebeebPass/Model.swift
+      - path: BeebeebPass/KeyStore.swift
+      - path: BeebeebPass/Tokens.swift
+      - path: BeebeebPass/Components.swift
+      - path: ../target/apple/swift/beebeeb_pass_uniffi.swift
+        group: Generated
+    dependencies:
+      - framework: ../target/apple/BeebeebPassFFI.xcframework
+        embed: false
+        link: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.beebeeb.pass.ios.autofill
+        PRODUCT_NAME: AutoFill
+        INFOPLIST_FILE: AutoFill/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: AutoFill/AutoFill.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        OTHER_LDFLAGS: ["-lc++"]
+        API_BASE: "https://api.beebeeb.io/api"
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_STYLE: Automatic
+        APPLICATION_EXTENSION_API_ONLY: YES
       configs:
         Debug:
           API_BASE: "http://localhost:3001/api"

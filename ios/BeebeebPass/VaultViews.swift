@@ -86,11 +86,14 @@ struct ItemRow: View {
 struct TabBar: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
+    @State private var autofillHowTo = false
     var body: some View {
         HStack {
             tab("key", "Vault", on: true)
             // Activity and Settings come with later tasks; Settings carries Lock and Sign out for now.
             Menu {
+                Button("Turn on AutoFill", systemImage: "key.viewfinder") { autofillHowTo = true }
+                    .accessibilityIdentifier("autofill-setup")
                 Button("Lock", systemImage: "lock") { app.lock() }.accessibilityIdentifier("lock")
                 Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                     Task { await app.signOut() }
@@ -100,6 +103,7 @@ struct TabBar: View {
         .padding(6).background(.regularMaterial, in: Capsule())
         .overlay(Capsule().stroke(t.cardBorder, lineWidth: 0.5))
         .padding(.horizontal, 16).padding(.bottom, 4)
+        .sheet(isPresented: $autofillHowTo) { AutoFillSetupView().presentationDetents([.medium, .large]) }
     }
     private func tab(_ icon: String, _ title: String, on: Bool) -> some View {
         VStack(spacing: 2) {
