@@ -60,6 +60,7 @@ export interface SessionLike {
   // passkey
   passkeySignIn?(email: string, assertionJson: string): Promise<string>
   passkeyEnrollOptions?(): Promise<string>
+  passkeyUnlockOptions?(credentialId: string): string
   passkeySeal?(prfOutput: Uint8Array, credentialId: string): unknown
   passkeyUnlock?(record: unknown, prfOutput: Uint8Array, sealedSession: Uint8Array, deviceId: string): Promise<void>
   // device link
@@ -165,11 +166,13 @@ export interface Env {
   /** WebAuthn bridge: the TS side only calls navigator.credentials and hands the result to wasm. */
   webauthn?: {
     get(optionsJson: string, prfSalt?: Uint8Array): Promise<{ assertionJson: string; prf?: Uint8Array }>
-    create(optionsJson: string): Promise<{ attestationJson: string; credentialId: string; prf?: Uint8Array }>
+    create(optionsJson: string): Promise<{ attestationJson: string; credentialId: string; prf?: Uint8Array; prfEnabled?: boolean }>
   }
   /** Opens a send link without a session (wasm free `sendOpen`). */
   sendOpen?(id: string, keyB64url: string, password?: string): Promise<Item>
 }
+/** The navigator bridge the passkey flows compose with (`ui/src/pass/webauthn.ts` is the browser one). */
+export type Webauthn = NonNullable<Env['webauthn']>
 export interface Tools {
   generatePassphrase(words: number, separator: string, capitalize: boolean, number: boolean): Promise<string>
   generatePin(len: number): Promise<string>
@@ -279,6 +282,12 @@ export interface PassApi {
   setPin(pin: string): Promise<void>
   removePin(): Promise<void>
   unlockWithPin(pin: string): Promise<void>
+  /** Worker-safe halves (no navigator): the page runs `enrollPasskeyFlow` / `unlockPasskeyFlow` between them. */
+  passkeyEnrollBegin(): Promise<string>
+  passkeyEnrollFinish(credentialId: string, prf: Uint8Array): Promise<void>
+  /** Default: the stored credential; `passkey_not_set` without one. */
+  passkeyUnlockBegin(credentialId?: string): Promise<string>
+  passkeyUnlockFinish(prf: Uint8Array): Promise<void>
   enrollPasskey(): Promise<void>
   removePasskey(): Promise<void>
   unlockWithPasskey(): Promise<void>

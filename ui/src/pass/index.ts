@@ -68,6 +68,10 @@ export class Pass implements PassApi {
   setPin(...a: Parameters<PassApi['setPin']>): ReturnType<PassApi['setPin']> { return lockA.setPin(this.core, ...a) }
   removePin(...a: Parameters<PassApi['removePin']>): ReturnType<PassApi['removePin']> { return lockA.removePin(this.core, ...a) }
   unlockWithPin(...a: Parameters<PassApi['unlockWithPin']>): ReturnType<PassApi['unlockWithPin']> { return lockA.unlockWithPin(this.core, ...a) }
+  passkeyEnrollBegin(...a: Parameters<PassApi['passkeyEnrollBegin']>): ReturnType<PassApi['passkeyEnrollBegin']> { return lockA.passkeyEnrollBegin(this.core, ...a) }
+  passkeyEnrollFinish(...a: Parameters<PassApi['passkeyEnrollFinish']>): ReturnType<PassApi['passkeyEnrollFinish']> { return lockA.passkeyEnrollFinish(this.core, ...a) }
+  passkeyUnlockBegin(...a: Parameters<PassApi['passkeyUnlockBegin']>): ReturnType<PassApi['passkeyUnlockBegin']> { return lockA.passkeyUnlockBegin(this.core, ...a) }
+  passkeyUnlockFinish(...a: Parameters<PassApi['passkeyUnlockFinish']>): ReturnType<PassApi['passkeyUnlockFinish']> { return lockA.passkeyUnlockFinish(this.core, ...a) }
   enrollPasskey(...a: Parameters<PassApi['enrollPasskey']>): ReturnType<PassApi['enrollPasskey']> { return lockA.enrollPasskey(this.core, ...a) }
   removePasskey(...a: Parameters<PassApi['removePasskey']>): ReturnType<PassApi['removePasskey']> { return lockA.removePasskey(this.core, ...a) }
   unlockWithPasskey(...a: Parameters<PassApi['unlockWithPasskey']>): ReturnType<PassApi['unlockWithPasskey']> { return lockA.unlockWithPasskey(this.core, ...a) }

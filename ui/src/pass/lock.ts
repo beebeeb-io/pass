@@ -3,6 +3,7 @@
 import type { PassCore } from './core.ts'
 import * as auth from './auth.ts'
 import { attachSnapshot, loadOfflineSnapshot } from './snapshot.ts'
+import { enrollPasskeyFlow, unlockPasskeyFlow } from './passkey-flow.ts'
 import type { LockInfo, SessionLike } from './types.ts'
 
 /** The server deleted the PIN on the 3rd wrong try (410). `pin` + `session` are already wiped: sign in in full. */
@@ -11,7 +12,7 @@ export class PinGone extends Error { constructor() { super('pin_gone') } }
 export class PinWrong extends Error { constructor(public attemptsLeft: number) { super('pin_wrong') } }
 /** The server refused the stored session (401): password + 2FA again; `sealed` stays, so no phrase. */
 export class SessionEnded extends Error { constructor() { super('session_ended') } }
-export class PasskeyUnavailable extends Error { constructor(why: string) { super(why) } }
+export { PasskeyUnavailable } from './passkey-flow.ts'
 
 /** The locked session that survives failed tries (core's back-off counter lives in it); dropped on lock, sign-out, success. */
 const held = new WeakMap<PassCore, SessionLike>()
@@ -100,7 +101,7 @@ export async function passkeyAvailable(core: PassCore, enrolled = false): Promis
   if (!s || !s.isUnlocked()) return enrolled
   const hit = probed.get(s)
   if (hit !== undefined) return hit
-  let ok = !!(s.passkeyEnrollOptions && s.passkeyUnlock && core.env.webauthn)
+  let ok = !!(s.passkeyEnrollOptions && s.passkeyUnlock) // no env.webauthn: the extension worker has none, the page checks PublicKeyCredential
   if (ok) try { await s.passkeyEnrollOptions!() } catch (e) { ok = !/not_implemented/i.test(e instanceof Error ? e.message : String(e)) }
   probed.set(s, ok)
   return ok
@@ -186,38 +187,55 @@ export async function unlockWithPin(core: PassCore, pin: string): Promise<void> 
   await persistSession(core)
 }
 
-export async function enrollPasskey(core: PassCore): Promise<void> {
+type Stored = { record: unknown; credentialId: string }
+
+export async function passkeyEnrollBegin(core: PassCore): Promise<string> {
+  return need(core.s().passkeyEnrollOptions?.bind(core.s()), 'passkeyEnrollOptions')()
+}
+export async function passkeyEnrollFinish(core: PassCore, credentialId: string, prf: Uint8Array): Promise<void> {
   const s = core.s()
-  const wa = need(core.env.webauthn, 'webauthn')
-  const made = await wa.create(await need(s.passkeyEnrollOptions?.bind(s), 'passkeyEnrollOptions')())
-  if (!made.prf) throw new PasskeyUnavailable('passkey_no_prf') // this authenticator cannot unlock, only sign in
-  const record = need(s.passkeySeal?.bind(s), 'passkeySeal')(made.prf, made.credentialId)
-  await core.env.local.set({ passkey: { record, credentialId: made.credentialId } })
+  const record = need(s.passkeySeal?.bind(s), 'passkeySeal')(prf, credentialId)
+  await core.env.local.set({ passkey: { record, credentialId } satisfies Stored })
+}
+export async function enrollPasskey(core: PassCore): Promise<void> {
+  const api = { passkeyEnrollBegin: () => passkeyEnrollBegin(core), passkeyEnrollFinish: (i: string, p: Uint8Array) => passkeyEnrollFinish(core, i, p), passkeyUnlockBegin: (i?: string) => passkeyUnlockBegin(core, i), passkeyUnlockFinish: (p: Uint8Array) => passkeyUnlockFinish(core, p) }
+  await enrollPasskeyFlow(api, need(core.env.webauthn, 'webauthn'))
 }
 
 export async function removePasskey(core: PassCore): Promise<void> {
   await core.env.local.remove(['passkey'])
 }
 
-export async function unlockWithPasskey(core: PassCore): Promise<void> {
-  const stored = (await core.env.local.get(['passkey'])).passkey as { record: unknown; credentialId: string } | undefined
+export async function passkeyUnlockBegin(core: PassCore, credentialId?: string): Promise<string> {
+  let id = credentialId
+  if (!id) {
+    id = ((await core.env.local.get(['passkey'])).passkey as Stored | undefined)?.credentialId
+    if (!id) throw new Error('passkey_not_set')
+  }
+  const s = core.session ?? (await lockedSession(core))
+  return need(s.passkeyUnlockOptions?.bind(s), 'passkeyUnlockOptions')(id)
+}
+export async function passkeyUnlockFinish(core: PassCore, prf: Uint8Array): Promise<void> {
+  const stored = (await core.env.local.get(['passkey'])).passkey as Stored | undefined
   const ss = await sealedSession(core)
   if (!stored) throw new Error('passkey_not_set')
   if (!ss) throw new SessionEnded()
-  const wa = need(core.env.webauthn, 'webauthn')
-  const challenge = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-  const opts = JSON.stringify({ publicKey: { challenge, allowCredentials: [{ type: 'public-key', id: stored.credentialId }], userVerification: 'required' } })
-  const got = await wa.get(opts)
-  if (!got.prf) throw new PasskeyUnavailable('passkey_no_prf')
   const s = await lockedSession(core)
   try {
-    await need(s.passkeyUnlock?.bind(s), 'passkeyUnlock')(stored.record, got.prf, ss, await deviceId(core))
+    await need(s.passkeyUnlock?.bind(s), 'passkeyUnlock')(stored.record, prf, ss, await deviceId(core))
   } catch (e) {
     if (endedError(e)) { await endSession(core); throw new SessionEnded() }
     throw e
   }
   await adopt(core, s)
   await persistSession(core)
+}
+export async function unlockWithPasskey(core: PassCore): Promise<void> {
+  const stored = (await core.env.local.get(['passkey'])).passkey as Stored | undefined
+  if (!stored) throw new Error('passkey_not_set')
+  if (!(await sealedSession(core))) throw new SessionEnded()
+  const api = { passkeyEnrollBegin: () => passkeyEnrollBegin(core), passkeyEnrollFinish: (i: string, p: Uint8Array) => passkeyEnrollFinish(core, i, p), passkeyUnlockBegin: (i?: string) => passkeyUnlockBegin(core, i), passkeyUnlockFinish: (p: Uint8Array) => passkeyUnlockFinish(core, p) }
+  await unlockPasskeyFlow(api, need(core.env.webauthn, 'webauthn'))
 }
 
 /** Passkey sign-in (task 39): needs the server's login-start answer, which no session export fetches yet. */
