@@ -26,8 +26,16 @@ export async function state(core: PassCore, recheck = false): Promise<PassState>
     return kv.sealed && kv.session && kv.email ? 'locked' : 'signed-out'
   }
   if (core.notEnabled && recheck) await checkProducts(core, true)
-  if (core.notEnabled) return 'not-enabled'
+  if (core.notEnabled) { dropKeys(core); return 'not-enabled' }
   return core.session.isUnlocked() ? 'unlocked' : 'locked'
+}
+
+/** Pass is off for this account: no key may stay in memory. The token stays so "Check again" and Sign out still work. */
+function dropKeys(core: PassCore) {
+  const s = core.session
+  if (s?.isUnlocked()) { try { s.lock() } catch { /* already gone */ } }
+  core.pendingPassword = undefined
+  core.env.cancelLock()
 }
 
 /** Asks the account's products. Pass missing sets the flag; Pass present clears it when `clear`. Best effort: a failed
@@ -63,6 +71,7 @@ export async function signIn(core: PassCore, email: string, password: string): P
     return out
   }
   await checkProducts(core)
+  if (core.notEnabled) { dropKeys(core); return 'signed_in' }
   await openSealed(core, password)
   return 'signed_in'
 }
@@ -125,6 +134,7 @@ export async function verifySecondFactor(core: PassCore, code: string): Promise<
   const pw = core.pendingPassword
   core.pendingPassword = undefined
   await checkProducts(core)
+  if (core.notEnabled) return dropKeys(core)
   if (pw) await openSealed(core, pw)
 }
 
