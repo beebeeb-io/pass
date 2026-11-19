@@ -12,6 +12,7 @@ import { launchExtension } from './ext/launch.ts'
 test.skip(({ browserName }) => browserName !== 'chromium', 'extension needs Chromium')
 
 const OUT = resolve(import.meta.dirname, '../../.claude/tasks/verification-evidence/pass-link/ui09-shots')
+declare const chrome: any
 const DK_FIXTURE = () => {
   const g = globalThis as any
   g.__dk = { host: true, app: 'locked', paired: true, browser: 'Chromium', code: '482 913' }
@@ -57,8 +58,8 @@ test('ui09 screenshots: lock screens and Settings > Beebeeb Pass desktop, light 
     await expect(v.getByRole('region', { name: t('itemlist.title') })).toBeVisible({ timeout: 60_000 })
     await v.setViewportSize({ width: 1100, height: 760 })
 
-    const themes = ['light', 'dark'] as const
-    const snap = async (p: Page, name: string, theme: string) => {
+    const themes: ('light' | 'dark')[] = ['light', 'dark']
+    const snap = async (p: Page, name: string, theme: 'light' | 'dark') => {
       await p.emulateMedia({ colorScheme: theme })
       await p.evaluate((th) => document.documentElement.setAttribute('data-theme', th), theme)
       await p.waitForTimeout(250)
