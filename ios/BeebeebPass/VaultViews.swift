@@ -8,10 +8,26 @@ struct VaultListView: View {
     @State private var openItem: VaultItem?
     @State private var adding = false
     @State private var tab = 0
+    @State private var chip = "All"
+    private static let chips = ["All", "Logins", "Notes", "Servers", "Cards"]
+    private func matches(_ i: VaultItem) -> Bool {
+        switch chip {
+        case "Logins": return i.item.type == "login"
+        case "Notes": return i.item.type == "note"
+        case "Servers": return i.item.type == "ssh" || i.item.type == "api_credential"
+        case "Cards": return i.item.type == "card"
+        default: return true
+        }
+    }
+    /// Count of passwords used by more than one login (display only).
+    private var reusedCount: Int {
+        let pw = app.items.compactMap { $0.item.password }.filter { !$0.isEmpty }
+        return Dictionary(grouping: pw, by: { $0 }).values.filter { $0.count > 1 }.reduce(0) { $0 + $1.count }
+    }
 
     private var filtered: [VaultItem] {
-        query.isEmpty ? app.items : app.items.filter {
-            $0.item.title.localizedCaseInsensitiveContains(query) || $0.subtitle.localizedCaseInsensitiveContains(query)
+        app.items.filter(matches).filter {
+            query.isEmpty || $0.item.title.localizedCaseInsensitiveContains(query) || $0.subtitle.localizedCaseInsensitiveContains(query)
         }
     }
     private var groups: [(String, [VaultItem])] {
@@ -21,29 +37,65 @@ struct VaultListView: View {
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.md) {
                     HStack {
                         Text("Vault").font(.system(size: 34, weight: .bold)).tracking(-0.8)
                         Spacer()
                         Button { adding = true } label: {
-                            Image(systemName: "plus").font(.system(size: 18, weight: .semibold)).frame(width: 40, height: 40)
-                                .background(t.accent, in: Circle()).foregroundStyle(t.accentTextOn)
+                            Image(systemName: "plus").font(.system(size: 18, weight: .regular)).frame(width: 40, height: 40)
+                                .background(t.card, in: Circle()).overlay(Circle().stroke(t.cardBorder, lineWidth: 1))
+                                .foregroundStyle(t.text)
                         }.accessibilityIdentifier("add-item").accessibilityLabel("New item")
                     }.padding(.top, 6)
-                    Text("\(app.selected?.name ?? "Personal") · \(app.items.count) items")
-                        .font(.system(size: 17)).foregroundStyle(t.textSecondary).accessibilityIdentifier("vault-subtitle")
+                    Menu {
+                        ForEach(app.vaults) { v in
+                            Button(v.name) { app.selected = v; Task { await app.loadItems() } }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("\(app.selected?.name ?? "Personal") · \(app.items.count) items")
+                            Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold))
+                        }.font(.system(size: 17)).foregroundStyle(t.textSecondary)
+                    }.accessibilityIdentifier("vault-subtitle")
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundStyle(t.textTertiary)
                         TextField("Search \(app.items.count) items", text: $query).accessibilityIdentifier("search")
                     }
                     .padding(.horizontal, 12).frame(height: 40)
                     .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(Self.chips, id: \.self) { c in
+                                Button { chip = c } label: {
+                                    Text(c).font(.system(size: 13, weight: .semibold)).padding(.horizontal, 12).frame(height: 28)
+                                        .background(chip == c ? t.text : t.tile, in: Capsule())
+                                        .foregroundStyle(chip == c ? t.surface : t.text)
+                                }.buttonStyle(.plain).accessibilityIdentifier("chip-\(c)")
+                            }
+                        }
+                    }
+                    if reusedCount > 0 && chip == "All" && query.isEmpty {
+                        HStack(spacing: 12) {
+                            Image(systemName: "heart").foregroundStyle(t.accentDeep).frame(width: 34, height: 34)
+                                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Health").font(.system(size: 17, weight: .medium))
+                                Text("\(reusedCount) reused").font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                        .accessibilityIdentifier("health-row")
+                    }
                     if app.items.isEmpty && !app.busy {
                         Text("No items yet.").foregroundStyle(t.textTertiary).padding(.top, 40).frame(maxWidth: .infinity)
                     }
                     ForEach(groups, id: \.0) { letter, rows in
-                        Text(letter).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textTertiary).padding(.top, 8)
+                        Text(letter).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textTertiary).padding(.top, 8).id(letter)
                         VStack(spacing: 0) {
                             ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
                                 Button { openItem = row } label: { ItemRow(row: row) }.buttonStyle(.plain)
@@ -56,6 +108,16 @@ struct VaultListView: View {
                     }
                 }
                 .padding(.horizontal, 16).padding(.bottom, 100)
+            }
+            .overlay(alignment: .trailing) {
+                VStack(spacing: 2) {
+                    ForEach(groups.map(\.0), id: \.self) { l in
+                        Text(l).font(.system(size: 10, weight: .semibold)).foregroundStyle(t.textSecondary)
+                            .frame(width: 18, height: 14).contentShape(Rectangle())
+                            .onTapGesture { withAnimation { proxy.scrollTo(l, anchor: .top) } }
+                    }
+                }.padding(.trailing, 1).accessibilityIdentifier("az-index")
+            }
             }
             .refreshable { await app.loadItems() }
             .background(t.surface)
@@ -136,10 +198,13 @@ struct ItemView: View {
                         .frame(width: 52, height: 52).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
                     VStack(alignment: .leading, spacing: 6) {
                         Text(item.title).font(.system(size: 30, weight: .bold)).tracking(-0.6).lineLimit(2)
-                        pill(item.typeLabel)
+                        HStack(spacing: 6) {
+                            pill(item.typeLabel)
+                            pill(app.selected?.name ?? "Personal", icon: "lock")
+                        }
                     }
                 }
-                if let u = item.username { fieldRow("Username", u, id: "field-username") }
+                if let u = item.username { fieldRow("Username", u, id: "field-username", copy: u, icon: u.contains("@") ? "envelope" : "person") }
                 if let p = item.password {
                     fieldRow("Password", reveal ? p : String(repeating: "•", count: min(max(p.count, 8), 16)),
                              mono: true, id: "field-password", copy: p) {
@@ -149,7 +214,7 @@ struct ItemView: View {
                 }
                 if let secret = item.totp, let st = app.totp(secret) {
                     let _ = now
-                    fieldRow("One-time code", spaced(st.code), mono: true, id: "field-totp", copy: st.code) {
+                    fieldRow("One-time code", spaced(st.code), mono: true, id: "field-totp", copy: st.code, copyFirst: true) {
                         Text("\(st.remaining)").font(.system(size: 12, weight: .semibold)).frame(width: 30, height: 30)
                             .overlay(Circle().trim(from: 0, to: Double(st.remaining) / Double(max(st.period, 1)))
                                 .stroke(t.text, lineWidth: 2).rotationEffect(.degrees(-90)))
@@ -165,7 +230,13 @@ struct ItemView: View {
                         }
                     }
                 }
-                if let w = item.urls.first { fieldRow("Website", w, mono: true, id: "field-url", copy: w) }
+                if let w = item.urls.first {
+                    fieldRow("Website", w, mono: true, id: "field-url", copy: w) {
+                        if let url = URL(string: w.contains("://") ? w : "https://\(w)") {
+                            Link(destination: url) { Image(systemName: "link") }.accessibilityLabel("Open link")
+                        }
+                    }
+                }
                 if !item.notes.isEmpty { fieldRow("Notes", item.notes, id: "field-notes", copy: item.notes) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Created \(date(item.created))")
@@ -175,14 +246,22 @@ struct ItemView: View {
                     .font(.system(size: 13)).foregroundStyle(t.accentDeep)
             }.padding(.horizontal, 16).padding(.bottom, 40)
         }
-        .background(t.surface).navigationBarTitleDisplayMode(.inline)
+        .background(t.surface).navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(true)
         .onReceive(tick) { now = $0 }
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { dismiss() } label: {
+                    HStack(spacing: 4) { Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold)); Text("Vault") }
+                }.foregroundStyle(t.text).accessibilityIdentifier("back")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button("Edit") { Task { editing = await app.draft(for: row) } }.foregroundStyle(t.text).accessibilityIdentifier("edit-header")
+            }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button("Edit", systemImage: "pencil") { Task { editing = await app.draft(for: row) } }.accessibilityIdentifier("edit")
                     Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }.accessibilityIdentifier("delete")
-                } label: { Image(systemName: "ellipsis.circle") }.accessibilityIdentifier("item-menu")
+                } label: { Image(systemName: "ellipsis.circle") }.foregroundStyle(t.text).accessibilityIdentifier("item-menu")
             }
         }
         .sheet(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) } }
@@ -199,26 +278,37 @@ struct ItemView: View {
         let f = DateFormatter(); f.dateFormat = "d MMM yyyy, HH:mm"
         return f.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
     }
-    private func pill(_ s: String) -> some View {
-        Text(s).font(.system(size: 12, weight: .medium)).padding(.horizontal, 8).padding(.vertical, 3)
+    private func pill(_ s: String, icon: String? = nil) -> some View {
+        HStack(spacing: 3) {
+            if let icon { Image(systemName: icon).font(.system(size: 9)) }
+            Text(s)
+        }.font(.system(size: 12, weight: .medium)).padding(.horizontal, 8).padding(.vertical, 3)
             .background(t.badge, in: Capsule())
     }
-    private func fieldRow(_ label: String, _ value: String, mono: Bool = false, id: String, copy: String? = nil,
+    private func fieldRow(_ label: String, _ value: String, mono: Bool = false, id: String, copy: String? = nil, icon: String? = nil, copyFirst: Bool = false,
                           @ViewBuilder extra: () -> some View = { EmptyView() }) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
             HStack(spacing: 12) {
+                if let icon { Image(systemName: icon).foregroundStyle(t.textSecondary) }
                 Text(value).font(mono ? .bbMono : .system(size: 17)).frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier(id)
+                if copyFirst { copyButton(copy) }
                 extra().foregroundStyle(t.textSecondary)
-                if let copy {
-                    Button { UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: copy]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true]) }
-                    label: { Image(systemName: "doc.on.doc") }.foregroundStyle(t.textSecondary)
-                }
+                if !copyFirst { copyButton(copy) }
             }
             .padding(.horizontal, 14).padding(.vertical, 12)
             .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+        }
+    }
+}
+
+extension ItemView {
+    @ViewBuilder func copyButton(_ copy: String?) -> some View {
+        if let copy {
+            Button { UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: copy]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true]) }
+            label: { Image(systemName: "doc.on.doc") }.foregroundStyle(t.textSecondary)
         }
     }
 }
