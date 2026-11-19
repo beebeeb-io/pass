@@ -63,6 +63,7 @@ final class AppModel: ObservableObject {
         if raw.contains("network") || raw.contains("offline") || raw.contains("Internet") || raw.contains("connect") {
             return "You're offline. Check your connection and try again."
         }
+        if raw.contains("invalid recovery phrase") { return "That phrase doesn't match this account. Check each word and try again." }
         if raw.contains("rate_limited") { return "Too many tries. Wait a moment and try again." }
         return raw.isEmpty ? "Something went wrong." : raw
     }
