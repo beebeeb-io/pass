@@ -65,9 +65,15 @@ export async function shareItem(core: PassCore, vaultId: string, itemId: string,
   await w(core).shareItem(vaultId, itemId, email.trim().toLowerCase(), role)
 }
 
-/** After the owner saved an item: refreshes the copy of each share of it so recipients see the edit. Best effort: the save already succeeded. */
+/** After the owner saved an item: refreshes the copy of each share of it so recipients see the edit. Runs through the session
+ *  call queue (attachSnapshot wraps it). The save already succeeded, so a failure is thrown as a distinct, readable error:
+ *  the caller must not retry the save (it would conflict), the next save pushes again. */
 export async function pushItemShares(core: PassCore, vaultId: string, itemId: string): Promise<void> {
-  try { await w(core).pushItemShares(vaultId, itemId) } catch { /* the next save pushes again */ }
+  const s = core.s() as unknown as Partial<WasmShare>
+  if (!s.pushItemShares) return
+  try { await s.pushItemShares(vaultId, itemId) } catch (e) {
+    throw new Error(`Saved, but the shared copies were not updated: ${e instanceof Error ? e.message : String(e)}`)
+  }
 }
 
 /** Items other people shared with me, opened (each with its own item key). One that fails to open is listed without its body. */
