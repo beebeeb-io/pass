@@ -23,6 +23,7 @@ pub mod merge;
 pub mod model;
 pub mod pair;
 pub mod passkey;
+pub mod passkey_provider;
 pub mod persist;
 pub mod pin;
 pub mod products;
