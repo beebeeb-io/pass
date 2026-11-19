@@ -2,6 +2,8 @@
 //! and out, and `PassSession.resumeFromDesktop` takes the received handoff inside wasm. No key or token
 //! ever crosses to JS.
 
+use std::cell::RefCell;
+
 use wasm_bindgen::prelude::*;
 
 use crate::session::{PassSession, err, now_ms, pe};
@@ -12,7 +14,10 @@ use beebeeb_pass::pair_ext::{Event, ExtEvent, ExtPeer, Step, resume_from_handoff
 
 #[wasm_bindgen]
 pub struct DesktopPair {
-    peer: ExtPeer,
+    /// Interior mutability, so every method takes `&self`: `resumeFromDesktop` holds a shared borrow of the
+    /// object across its network await, and a frame arriving meanwhile (`receive`, `send`) must not hit a
+    /// recursive wasm-bindgen borrow. Each borrow here is short and never spans an await.
+    peer: RefCell<ExtPeer>,
 }
 
 fn wire_json(w: &Wire) -> Result<String, JsError> {
@@ -63,41 +68,43 @@ impl DesktopPair {
     /// A peer with no record: `begin()` starts pairing.
     #[wasm_bindgen(js_name = new)]
     pub fn create(email: &str) -> DesktopPair {
-        DesktopPair { peer: ExtPeer::new(email) }
+        DesktopPair { peer: RefCell::new(ExtPeer::new(email)) }
     }
 
     /// A peer with a stored record; `begin()` opens a session. Rejects `other_account` for another account's record.
     #[wasm_bindgen(js_name = fromRecord)]
     pub fn from_record(record: &[u8], email: &str) -> Result<DesktopPair, JsError> {
-        Ok(DesktopPair { peer: ExtPeer::from_record(record, email).map_err(|e| match e {
+        let peer = ExtPeer::from_record(record, email).map_err(|e| match e {
             PairError::Refused(r) => err(reason_str(r)),
-            e => pe(e.into()),
-        })? })
+            // A record that does not parse: the one other error the JS side may treat as "drop the pairing".
+            _ => err("bad_record"),
+        })?;
+        Ok(DesktopPair { peer: RefCell::new(peer) })
     }
 
     /// First frame to send, as JSON.
-    pub fn begin(&mut self) -> Result<String, JsError> {
-        wire_json(&self.peer.begin())
+    pub fn begin(&self) -> Result<String, JsError> {
+        wire_json(&self.peer.borrow_mut().begin())
     }
 
     /// Feeds one received frame (JSON). Resolves `{send: string[], event?, code?, app?, reason?}`.
-    pub fn receive(&mut self, json: &str) -> Result<String, JsError> {
+    pub fn receive(&self, json: &str) -> Result<String, JsError> {
         let wire: Wire = serde_json::from_str(json).map_err(err)?;
-        step_json(&self.peer.receive_at(&wire, now_ms()))
+        step_json(&self.peer.borrow_mut().receive_at(&wire, now_ms()))
     }
 
     /// The user confirmed the code: the `pair_confirm` frame.
-    pub fn confirm(&mut self) -> Result<String, JsError> {
-        wire_json(&self.peer.confirm())
+    pub fn confirm(&self) -> Result<String, JsError> {
+        wire_json(&self.peer.borrow_mut().confirm())
     }
 
     /// The record to store, once paired; `undefined` before, or after `unknown_pair`, `signed_out`, `unpair`.
     pub fn record(&self) -> Option<Vec<u8>> {
-        self.peer.record()
+        self.peer.borrow().record()
     }
 
     /// `'lock' | 'signed_out' | 'request_unlock' | 'unpair'` as a frame to send.
-    pub fn send(&mut self, kind: &str) -> Result<String, JsError> {
+    pub fn send(&self, kind: &str) -> Result<String, JsError> {
         let ev = match kind {
             "lock" => Event::Lock,
             "signed_out" => Event::SignedOut,
@@ -105,7 +112,7 @@ impl DesktopPair {
             "unpair" => Event::Unpair,
             _ => return Err(err("bad_kind")),
         };
-        wire_json(&self.peer.send(ev))
+        wire_json(&self.peer.borrow_mut().send(ev))
     }
 }
 
@@ -118,12 +125,13 @@ impl PassSession {
     #[wasm_bindgen(js_name = resumeFromDesktop)]
     pub async fn resume_from_desktop(
         &mut self,
-        pair: &mut DesktopPair,
+        pair: &DesktopPair,
         sealed_session: Option<Vec<u8>>,
         device_id: &str,
         email: &str,
     ) -> Result<(), JsError> {
-        let handoff = pair.peer.take_handoff_at(now_ms()).ok_or_else(|| err("no_handoff"))?;
+        // Taken synchronously: the RefCell borrow ends before the await below.
+        let handoff = pair.peer.borrow_mut().take_handoff_at(now_ms()).ok_or_else(|| err("no_handoff"))?;
         let r = resume_from_handoff(&mut self.auth, &handoff, sealed_session.as_deref(), device_id, email).await;
         let ended = lock::lock_state(&self.auth) == LockState::VaultClosed;
         if ended {

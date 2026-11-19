@@ -7,6 +7,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0))
 
 let sent: any[], store: Record<string, unknown>, alarms: string[], cleared: string[], steps: Record<string, any>
 let rx: (m: unknown) => void, dc: (e?: string) => void
+let fromRecordImpl: () => Promise<DesktopPairLike>
 let st: 'signed-out' | 'locked' | 'unlocked', locks: number, outs: number, resumed: number
 
 const port = (): Port => ({
@@ -30,8 +31,9 @@ const env = (): Env => ({
     remove: async (ks: string[]) => void ks.forEach((k) => delete store[k]),
     keys: async () => Object.keys(store),
   },
-  desktopPair: { create: async () => fakePair(), fromRecord: async () => fakePair() },
+  desktopPair: { create: async () => fakePair(), fromRecord: () => fromRecordImpl() },
 } as unknown as Env)
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const host = (): DesktopHost => ({
   state: async () => st,
   email: async () => 'a@b.c',
@@ -50,6 +52,7 @@ async function open(h = host()) {
 }
 
 beforeEach(() => {
+  fromRecordImpl = async () => fakePair()
   sent = []; store = {}; alarms = []; cleared = []; locks = 0; outs = 0; resumed = 0; st = 'unlocked'
   steps = { opened: { send: [], event: 'opened' }, lock: { send: [], event: 'lock' }, signed_out: { send: [], event: 'signed_out' },
     state: { send: [], event: 'state', app: 'open' }, unlock: { send: [], event: 'unlock' }, app_closed: { send: [], event: 'app_closed' } }
@@ -120,4 +123,56 @@ test('unlockWithDesktop rejects app_closed and timeout', async () => {
   await expect(p).rejects.toThrow('app_closed')
   const { d: d2 } = await open()
   await expect(d2.unlockWithDesktop()).rejects.toThrow('timeout')
+})
+
+test('(a) a transient fromRecord failure keeps the pairing and retries; a bad record drops it', async () => {
+  store.desktop_pair = new Uint8Array([9])
+  fromRecordImpl = async () => { throw new Error('wasm load failed') }
+  const mk = () => createDesktopPair(host(), env(), port, { alarms: { create: (n) => void alarms.push(n), clear: () => {} } })
+  await mk().start()
+  expect(store.desktop_pair).toBeDefined()
+  expect(alarms).toContain(RETRY_ALARM)
+  for (const m of ['other_account', 'bad_record']) {
+    store.desktop_pair = new Uint8Array([9])
+    fromRecordImpl = async () => { throw new Error(m) }
+    await mk().start()
+    expect('desktop_pair' in store).toBe(false)
+  }
+})
+
+test('(b) a second unlockWithDesktop does not overwrite the first; the first timer leaves the second alone', async () => {
+  st = 'locked'
+  const { d } = await open() // timeout 20 ms
+  const p1 = d.unlockWithDesktop().then(() => 'ok', (e) => e.message)
+  await sleep(12)
+  const p2 = d.unlockWithDesktop().then(() => 'ok', (e) => e.message)
+  await sleep(12) // the first timed out (t=20), the second is at 12 of 20
+  expect(await p1).toBe('timeout')
+  rx({ t: 'unlock' })
+  expect(await p2).toBe('ok')
+})
+
+test('(b) two concurrent requests both resolve on one unlock', async () => {
+  st = 'locked'
+  const { d } = await open()
+  const a = d.unlockWithDesktop(), b = d.unlockWithDesktop()
+  await tick()
+  rx({ t: 'unlock' })
+  await Promise.all([a, b])
+  expect(resumed).toBe(1)
+})
+
+test('(c) a lock frame arriving while the resume is in flight is still applied', async () => {
+  st = 'locked'
+  let release!: () => void
+  const h = host()
+  h.resumeFromDesktop = async () => { await new Promise<void>((r) => { release = r }); resumed++; st = 'unlocked' }
+  const { d } = await open(h)
+  const p = d.unlockWithDesktop()
+  await tick()
+  rx({ t: 'unlock' }); await tick()
+  rx({ t: 'lock' }); await tick()
+  expect((await d.desktopStatus()).app).toBe('locked') // applied while the resume is pending, port still up
+  release()
+  await p
 })

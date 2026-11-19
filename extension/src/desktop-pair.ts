@@ -7,6 +7,8 @@ export const RETRY_ALARM = 'bb-pass-desktop-retry'
 export const RETRY_MINUTES = 0.5
 export const UNLOCK_TIMEOUT_MS = 60_000
 const KEY = 'desktop_pair'
+/** What wasm `fromRecord` rejects with for a record that can never be used. */
+const BAD_RECORD = /\b(other_account|bad_record)\b/
 
 /** The slice of chrome.runtime.Port used here; the background wraps connectNative to this shape. */
 export interface Port {
@@ -62,7 +64,9 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
   let browser: string | undefined
   let codeW: Waiter<{ code: string }> | undefined
   let confirmW: Waiter<'paired' | 'refused'> | undefined
-  let unlockW: (Waiter<void> & { timer: ReturnType<typeof setTimeout> }) | undefined
+  // Pending unlock requests keyed by id: a second unlockWithDesktop neither overwrites the first nor lets its timer clear it.
+  const unlocks = new Map<number, Waiter<void> & { timer: ReturnType<typeof setTimeout> }>()
+  let nextUnlockId = 0
   let wantUnlock = false
 
   const post = (json: string) => port?.postMessage(JSON.parse(json))
@@ -73,7 +77,8 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
     const e = new Error(reason)
     codeW?.reject(e); codeW = undefined
     confirmW?.resolve('refused'); confirmW = undefined
-    if (unlockW) { clearTimeout(unlockW.timer); unlockW.reject(e); unlockW = undefined }
+    for (const u of unlocks.values()) { clearTimeout(u.timer); u.reject(e) }
+    unlocks.clear()
     wantUnlock = false
   }
   function close() {
@@ -155,10 +160,9 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
   }
 
   function settleUnlock(e?: Error) {
-    if (!unlockW) return
-    clearTimeout(unlockW.timer)
-    const w = unlockW; unlockW = undefined; wantUnlock = false
-    if (e) w.reject(e); else w.resolve()
+    const all = [...unlocks.values()]
+    unlocks.clear(); wantUnlock = false
+    for (const w of all) { clearTimeout(w.timer); if (e) w.reject(e); else w.resolve() }
   }
 
   function attach(p: Port) {
@@ -173,7 +177,12 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
     const rec = (await env.local.get([KEY]))[KEY] as Uint8Array | undefined
     const email = await pass.email()
     if (!rec || !email || !env.desktopPair) return
-    try { pair = await env.desktopPair.fromRecord(rec, email) } catch { await dropRecord(); return } // another account's record
+    try { pair = await env.desktopPair.fromRecord(rec, email) } catch (e) {
+      // Drop the pairing only when the record itself is bad (another account's, or unparseable). Any other failure
+      // (a wasm load error, say) is transient: keep the record and retry later.
+      if (BAD_RECORD.test(String((e as Error)?.message ?? e))) await dropRecord(); else await scheduleRetry()
+      return
+    }
     host = true
     attach(connect())
     post(pair.begin())
@@ -234,12 +243,17 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
       if ((await pass.state()) === 'unlocked') return
       if (!(await hasRecord())) throw new Error('not_paired')
       const [pr, w] = need<void>()
-      const timer = setTimeout(() => { wantUnlock = false; unlockW = undefined; w.reject(new Error('timeout')) }, timeoutMs)
-      unlockW = { ...w, timer }
+      const id = nextUnlockId++
+      const timer = setTimeout(() => {
+        if (!unlocks.delete(id)) return
+        if (!unlocks.size) wantUnlock = false
+        w.reject(new Error('timeout'))
+      }, timeoutMs)
+      unlocks.set(id, { ...w, timer })
       wantUnlock = true
       if (opened && pair) post(pair.send('request_unlock'))
       else if (!port) await connectSession()
-      if (!port && unlockW) failWaiters('app_closed') // no record usable
+      if (!port && unlocks.has(id)) failWaiters('app_closed') // no record usable
       return pr
     },
   }
