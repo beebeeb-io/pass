@@ -359,6 +359,45 @@ pub async fn share_item<D: HttpDriver, T: PassTransport, C: PassCache>(
     Ok(())
 }
 
+/// Owner side, after saving an item: pushes the refreshed copy to every open share of it
+/// (`PUT /v1/pass/shared-items/{share_id} {ciphertext}`; the sharer's write is last-write-wins, so no
+/// `base_revision`). The caller must have pulled the vault so the saved item and its key are cached.
+/// Returns how many shares were refreshed; one share failing does not stop the rest (first error returned after).
+pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
+    auth: &AuthSession<D>,
+    client: &SyncClient<T, C>,
+    vault_id: &Uuid,
+    item_id: &Uuid,
+) -> Result<usize, PassError> {
+    let list = call(auth, "GET", "/v1/pass/shared-items", None).await?;
+    let ids: Vec<String> = list
+        .get("outgoing")
+        .and_then(Value::as_array)
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+        .iter()
+        .filter(|o| s(o, "vault_id") == vault_id.to_string() && s(o, "item_id") == item_id.to_string())
+        .map(|o| s(o, "share_id"))
+        .filter(|x| !x.is_empty())
+        .collect();
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let ik = client.item_key(vault_id, item_id).ok_or_else(|| PassError::Format("item key unknown".into()))?;
+    let item = client.cache().get_item(vault_id, item_id)?.ok_or_else(|| PassError::Format("item not cached".into()))?.item;
+    let ciphertext = b64(&seal_item_copy(ik, vault_id, item_id, &item)?);
+    let (mut done, mut first_err) = (0, None);
+    for share_id in ids {
+        match call(auth, "PUT", &format!("/v1/pass/shared-items/{}", id(&share_id)?), Some(json!({"ciphertext": ciphertext}))).await {
+            Ok(_) => done += 1,
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    first_err.map_or(Ok(done), Err)
+}
+
 pub async fn shared_items<D: HttpDriver>(auth: &AuthSession<D>) -> Result<Vec<SharedItem>, PassError> {
     let v = call(auth, "GET", "/v1/pass/shared-items", None).await?;
     v.get("items")

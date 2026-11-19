@@ -53,7 +53,11 @@ export class Pass implements PassApi {
   vaults(...a: Parameters<PassApi['vaults']>): ReturnType<PassApi['vaults']> { return vaults.vaults(this.core, ...a) }
   items(...a: Parameters<PassApi['items']>): ReturnType<PassApi['items']> { return items.items(this.core, ...a) }
   totp(...a: Parameters<PassApi['totp']>): ReturnType<PassApi['totp']> { return items.totp(this.core, ...a) }
-  saveItem(...a: Parameters<PassApi['saveItem']>): ReturnType<PassApi['saveItem']> { return items.saveItem(this.core, ...a) }
+  async saveItem(...a: Parameters<PassApi['saveItem']>): ReturnType<PassApi['saveItem']> {
+    const rev = await items.saveItem(this.core, ...a)
+    await share.pushItemShares(this.core, a[0], a[1])
+    return rev
+  }
   createItem(...a: Parameters<PassApi['createItem']>): ReturnType<PassApi['createItem']> { return items.createItem(this.core, ...a) }
   deleteItem(...a: Parameters<PassApi['deleteItem']>): ReturnType<PassApi['deleteItem']> { return items.deleteItem(this.core, ...a) }
   generate(...a: Parameters<PassApi['generate']>): ReturnType<PassApi['generate']> { return items.generate(this.core, ...a) }
