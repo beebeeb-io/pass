@@ -137,7 +137,7 @@ async function desktopButton(): Promise<Node[]> {
     btn.setAttribute('disabled', ''); msg.textContent = t('lockscreen.desktopWait')
     try { await pass.unlockWithDesktop!(); await render() } catch (e) {
       btn.removeAttribute('disabled')
-      msg.textContent = (e as Error).message === 'app_closed' ? t('lockscreen.desktopClosed') : t('lockscreen.desktopFailed')
+      { const m = (e as Error)?.message; msg.textContent = m === 'app_closed' ? t('lockscreen.desktopClosed') : m === 'own_session_unopened' ? t('lockscreen.desktopSignIn') : t('lockscreen.desktopFailed') }
     }
   })
   return [btn, msg]

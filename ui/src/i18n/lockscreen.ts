@@ -43,5 +43,6 @@ export const en: Record<string, string> = {
   'lockscreen.desktop': 'Unlock with Beebeeb Pass desktop',
   'lockscreen.desktopWait': 'Confirm on your PC',
   'lockscreen.desktopClosed': 'Open Beebeeb Pass on this PC',
+  'lockscreen.desktopSignIn': 'Sign in to Beebeeb Pass in this browser once to use desktop unlock',
   'lockscreen.desktopFailed': 'Beebeeb Pass desktop did not unlock Pass. Use your password.',
 }

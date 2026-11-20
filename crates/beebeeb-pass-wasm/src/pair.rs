@@ -119,8 +119,8 @@ impl DesktopPair {
 #[wasm_bindgen]
 impl PassSession {
     /// Unlocks with the handoff `pair` holds (it is taken: one use). Prefers the extension's own
-    /// `sealedSession` when it opens under the handed master key, else the app's token. Rejects
-    /// `no_handoff`, `other_account` (session stays locked), `session_ended` (the server refused the
+    /// `sealedSession`, which must open under the handed master key (`own_session_unopened` otherwise,
+    /// never the app's token); with no `sealedSession` the app's token is adopted. Rejects `no_handoff`, `other_account` (session stays locked), `session_ended` (the server refused the
     /// token: `vault_closed`).
     #[wasm_bindgen(js_name = resumeFromDesktop)]
     pub async fn resume_from_desktop(
