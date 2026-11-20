@@ -1,4 +1,9 @@
 export const en: Record<string, string> = {
+  'editor.type.server': 'Server',
+  'editor.type.more': 'More',
+  'editor.ph.user': 'Name or email',
+  'editor.ph.password': 'Password',
+  'editor.totp.ph2': 'Paste a setup key, or scan a QR',
   'editor.new': 'New {type}',
   'editor.edit': 'Edit {type}',
   'editor.save': 'Save',

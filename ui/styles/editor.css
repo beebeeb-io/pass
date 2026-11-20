@@ -23,3 +23,18 @@
 .ed-kind { display: flex; align-items: center; gap: 12px; text-align: left; padding: 10px 12px; border: 0; background: none; color: var(--ink); cursor: pointer; }
 .ed-kind:hover, .ed-kind:focus-visible { background: var(--paper-3); }
 .ed-kind small { display: block; color: var(--ink-3); font-size: 12px; }
+/* pf-124: sticky header, one segmented picker, flat fields with icons */
+.editor .ed { gap: 12px; padding: 0 var(--pad) var(--pad); }
+.ed-head { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; background: var(--paper); }
+.ed-head h1 { margin: 0; font-size: var(--fs-title); line-height: var(--lh-title); font-weight: 600; }
+.ed-hbtns { display: flex; align-items: center; gap: 8px; }
+.ed-seg { margin-bottom: 0; }
+.ed-seg > button { white-space: nowrap; padding: 0 4px; }
+.ed-seg > button:disabled { cursor: default; }
+.ed-field { background: none; padding: 0; border-radius: 0; gap: 4px; }
+.ed .field { gap: 4px; }
+.ed .t-label, .ed-label { font-size: var(--fs-cap); line-height: var(--lh-cap); color: var(--ink-2); font-weight: 500; padding: 0; }
+.ed .field .error[hidden] { display: none; }
+.ed .inp:has(textarea) { height: auto; align-items: flex-start; padding-block: 8px; }
+.ed .inp textarea { border: 0; background: transparent; box-shadow: none; padding: 0; flex: 1; min-width: 0; resize: vertical; outline: none; }
+.ed .inp > .act { flex: none; }
