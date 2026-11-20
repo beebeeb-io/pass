@@ -129,7 +129,7 @@ fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
         .gap(8.0)
         .child(col().w(110.0).child(input(&format!("{key}-name"), "Name", "Name this field", &f.name, t, move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").name)))
         .child(
-            col().grow(1.0).child(
+            col().w(0.0).grow(1.0).child(
                 input(&format!("{key}-value"), if secret { "Secret" } else { "Value" }, "Value", &f.value, t, move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").value),
             ),
         );
