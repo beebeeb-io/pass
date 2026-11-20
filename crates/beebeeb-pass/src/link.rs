@@ -44,7 +44,6 @@ use beebeeb_core::device_link::{
 use beebeeb_core::kdf::MasterKey;
 use uuid::Uuid;
 
-const SALT_LEN: usize = 16;
 /// `PassError::Auth` code of [`link_approve_typed_with_master`] while the new device has not answered yet:
 /// call it again a moment later (same link id; the typed code is not asked again).
 pub const LINK_WAITING: &str = "link_waiting";
@@ -255,6 +254,13 @@ pub fn link_cancel(link_id: &str) {
     NEW.with(|m| m.borrow_mut().remove(link_id));
 }
 
+/// Drops every link state on this thread: new-device links (an approved master key included) and approver
+/// state. Called by the host's lock and sign-out so no key outlives the session.
+pub fn link_clear_all() {
+    NEW.with(|m| m.borrow_mut().clear());
+    APPROVERS.with(|m| m.borrow_mut().clear());
+}
+
 /// New device: one poll. Also answers the approver's typed-code message when it has arrived.
 /// A wrong code or tampered answer is an error (the state is dropped); the approver side denies the
 /// link, so a poll then reports `Denied`.
@@ -382,19 +388,6 @@ fn approved_step(
     }
 }
 
-/// `salt(16) || nonce(12) || AES-256-GCM(kek, master)`, `kek = derive_master_key(password, salt)`
-/// (the `persist::seal_master` format).
-fn seal_master_local(password: &str, master: &MasterKey) -> Result<Vec<u8>, PassError> {
-    let mut salt = [0u8; SALT_LEN];
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut salt);
-    let kek = beebeeb_core::kdf::derive_master_key(password, &salt).map_err(core_err)?;
-    let blob = beebeeb_core::blob::encrypt_blob(&kek.to_bytes(), &master.to_bytes()[..])
-        .map_err(|e| PassError::Encrypt(e.to_string()))?;
-    let mut out = salt.to_vec();
-    out.extend_from_slice(&blob);
-    Ok(out)
-}
-
 /// New device, after `Approved`: seals the delivered key under `password`, unlocks `auth` with it and returns the `sealed` blob. Needs the browser's password sign-in.
 pub async fn link_finish<D: HttpDriver>(
     auth: &mut AuthSession<D>,
@@ -413,7 +406,7 @@ pub async fn link_finish<D: HttpDriver>(
             None => Err(bad("link: unknown link")),
         }
     })?;
-    let sealed = seal_master_local(password, &master);
+    let sealed = crate::persist::seal_master(password, &master);
     let unlocked = sealed.as_ref().ok().map(|_| auth.unlock(&master));
     match (sealed, unlocked) {
         (Ok(s), Some(Ok(()))) => Ok(s),

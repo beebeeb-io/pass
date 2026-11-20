@@ -39,14 +39,24 @@ function every(el: Element, ms: number, fn: () => void): void {
   const id = setInterval(() => { if (!el.isConnected) clearInterval(id); else fn() }, ms)
 }
 
+/** Drops the new device's link state in wasm (an approved master key included). Best effort: the host may not expose it yet. */
+function cancelLink(pass: PassApi, linkId: string | undefined): void {
+  if (!linkId) return
+  try { (pass as { linkCancel?: (id: string) => unknown }).linkCancel?.(linkId) } catch { /* nothing to drop */ }
+}
+
 export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, done: () => Promise<void>): void {
   const name = deviceName()
+  let current: string | undefined
+  /** Leaving the screen (back, sign in another way) or starting a new code ends the current link. */
+  const leave = () => { cancelLink(pass, current); current = undefined; void done() }
   const shell = (...kids: (Node | string)[]) => root.replaceChildren(h('div', { class: 'linkpage' }, lockup(), ...kids))
-  const back = () => h('button', { class: 'link back', type: 'button', onclick: () => { void done() } }, icon('back', 14), t('link.back'))
-  const useEmail = () => h('button', { class: 'link', type: 'button', onclick: () => { void done() } }, t('link.useEmail'))
+  const back = () => h('button', { class: 'link back', type: 'button', onclick: leave }, icon('back', 14), t('link.back'))
+  const useEmail = () => h('button', { class: 'link', type: 'button', onclick: leave }, t('link.useEmail'))
   const asRow = () => h('div', { class: 'link-as' }, h('span', {}, t('link.askingAs')), h('span', {}, name))
 
   const start = async (notice?: string) => {
+    cancelLink(pass, current); current = undefined
     shell(back(), h('h1', {}, t('link.title')), h('p', { class: 'sub', role: 'status' }, t('link.starting')))
     let s: LinkStart
     try { s = await pass.linkStart(name) } catch (e) {
@@ -54,6 +64,7 @@ export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, d
         h('button', { class: 'primary', type: 'button', onclick: () => { void start() } }, t('link.newCode')), useEmail())
       return
     }
+    current = s.linkId
     waiting(s, notice)
   }
 
@@ -71,6 +82,7 @@ export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, d
     let over = false
     const expire = () => {
       over = true
+      cancelLink(pass, s.linkId)
       box.classList.add('dim')
       pill.textContent = t('link.expired')
       left.textContent = ''
@@ -89,7 +101,7 @@ export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, d
         const st = await pass.linkPoll(s.linkId)
         if (!box.isConnected || over) return
         if (st === 'approved') { over = true; approved(s) }
-        else if (st === 'denied') { over = true; denied() }
+        else if (st === 'denied') { over = true; cancelLink(pass, s.linkId); current = undefined; denied() }
         else if (st === 'expired') expire()
       } catch { /* a missed poll is retried */ } finally { busy = false }
     })
@@ -108,7 +120,7 @@ export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, d
       ev.preventDefault()
       go.setAttribute('disabled', '')
       go.textContent = t('link.opening')
-      try { await pass.linkFinish(s.linkId, pw.value); await done() } catch (e) {
+      try { await pass.linkFinish(s.linkId, pw.value); current = undefined; await done() } catch (e) {
         err.textContent = `${t('link.finishFailed')} ${fail(e)}`
         err.removeAttribute('hidden')
         go.removeAttribute('disabled')
