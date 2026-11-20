@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { Pass } from '../src/pass/index.ts'
 import { PassCore } from '../src/pass/core.ts'
 import { PinGone, PinWrong, SessionEnded, armAutoLock, lock, dropWithoutPersist, unlockWithPin, unlockPassword, lockInfo } from '../src/pass/lock.ts'
 import type { Env, KV, SessionLike } from '../src/pass/types.ts'
@@ -147,9 +148,12 @@ test('turning travel mode on wipes the snapshot', async () => {
   expect('snapshot' in t.local.d).toBe(false)
 })
 
-test('a lock after a session set outside adopt gives no reload reason', async () => {
+test('a lock through Pass.lock after a sign-in gives no reload reason; a page started locked still does', async () => {
   const { core } = setup({})
-  core.session = await core.env.makeSession({} as any)
-  await lock(core)
-  expect((await lockInfo(core)).lockReason).toBeUndefined()
+  expect((await lockInfo(core)).lockReason).toBe('reload')
+  const p = new Pass(core.env)
+  ;(p as any).core.session = await core.env.makeSession({} as any)
+  await (p as any).core.session.unlockPassword!(new Uint8Array(), 'pw', new Uint8Array(), 'd')
+  await p.lock()
+  expect((await lockInfo((p as any).core)).lockReason).toBeUndefined()
 })

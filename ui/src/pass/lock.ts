@@ -92,7 +92,6 @@ export async function lock(core: PassCore): Promise<void> {
 /** Drops the in-memory session and writes nothing to KV. For a sign-out seen from another tab: that tab already wiped
  *  the KV, and persisting here would put the session, device_id and revoke secret back. */
 export function dropWithoutPersist(core: PassCore): void {
-  unlockedOnce.add(core) // a lock means the page did not start locked
   release(core)
   core.dropSession()
 }
@@ -120,7 +119,7 @@ export async function lockInfo(core: PassCore): Promise<LockInfo> {
   return {
     pin: !!kv.pin, passkey: !!kv.passkey, passkeyAvailable: await passkeyAvailable(core, !!kv.passkey), attempts: st.failures, waitUntilMs: st.waitUntilMs,
     sessionEnded: !!kv.sealed && !kv.session && !(core.session?.isUnlocked()),
-    lockReason: reasons.get(core) ?? (unlockedOnce.has(core) ? undefined : 'reload'),
+    lockReason: reasons.get(core) ?? (unlockedOnce.has(core) || core.droppedUnlocked ? undefined : 'reload'),
   }
 }
 
