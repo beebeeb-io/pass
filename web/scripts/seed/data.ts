@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 type Fld = [name: string, kind: string, value: string]
-type Opts = { fav?: boolean; pinned?: boolean; trashed?: boolean; archived?: boolean; notes?: string; totp?: boolean; passkey?: boolean; urls?: string[]; tags?: string[]; expires?: string }
+type Opts = { fav?: boolean; pinned?: boolean; trashed?: boolean; archived?: boolean; notes?: string; totp?: boolean; passkey?: boolean; urls?: string[]; tags?: string[]; expires?: string; pw?: string }
 const T0 = 1_700_000_000_000
 let n = 0
 const id = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`
@@ -26,7 +26,7 @@ const item = (type: string, title: string, fields: Fld[], o: Opts = {}) => {
   }
 }
 const login = (title: string, host: string, user: string, o: Opts = {}) =>
-  item('login', title, [['Username', 'text', user], ['Password', 'hidden', `pw-${host.split('.')[0]}-${n + 1}-Zx9!`]], { ...o, urls: [`https://${host}`] })
+  item('login', title, [['Username', 'text', user], ['Password', 'hidden', o.pw ?? `pw-${host.split('.')[0]}-${n + 1}-Zx9!`]], { ...o, urls: o.urls ?? [`https://${host}`] })
 const passkey = (title: string, host: string, user: string, o: Opts = {}) => item('passkey', title, [['Username', 'text', user]], { ...o, passkey: true, urls: [`https://${host}`] })
 const card = (title: string, last4: string, o: Opts = {}) =>
   item('card', title, [['Cardholder', 'text', 'Ada Lovelace'], ['Number', 'hidden', `41111111111${last4}`], ['Expiry', 'month', '2029-08'], ['CVC', 'hidden', '737'], ['PIN', 'pin', '4821']], { ...o, expires: '2029-08' })
@@ -36,7 +36,7 @@ const ident = (title: string, first: string, city: string, o: Opts = {}) =>
     ['Birth date', 'date', '1990-04-12'], ['Address', 'multiline', `Keizersgracht 1\n1015 AA ${city}`], ['Company', 'text', '']], o)
 const other = (type: string, title: string, fields: Fld[], o: Opts = {}) => item(type, title, fields, o)
 
-/** 36 items over three vaults (one import file per vault): every type, 6 favourites, 3 pinned, 3 trashed, 1 archived. */
+/** 42 items over three vaults (one import file per vault): every type, 6 favourites, 3 pinned, 3 trashed, 1 archived. */
 export const VAULTS: { name: string; items: unknown[] }[] = [
   { name: 'Personal', items: [
     login('Northwind Mail', 'mail.example.com', 'ada', { fav: true, totp: true, pinned: true }),
@@ -65,6 +65,13 @@ export const VAULTS: { name: string; items: unknown[] }[] = [
     note('On-call runbook', 'Page the secondary after 10 minutes.'),
     ident('Ada (work)', 'Ada', 'Amsterdam'),
     other('api_credential', 'Cloud API key', [['Key ID', 'text', 'AKIASEED000000000'], ['Secret', 'hidden', 'seed-secret-0000-aaaa-bbbb'], ['Endpoint', 'url', 'https://api.example.com']]),
+    // password-health fixtures (pf-201): each flags one category of core's check; the rest of the data stays clean
+    login('Team wiki', 'wiki.example.com', 'ada', { pw: 'Shared-Team-Pw-7!kq' }), // reused with Team chat
+    login('Team chat', 'chat.example.com', 'ada', { pw: 'Shared-Team-Pw-7!kq' }),
+    login('Guest Wi-Fi portal', 'guest.example.com', 'ada', { pw: 'password1' }), // weak
+    login('Old CMS', 'cms.example.com', 'ada', { urls: ['http://cms.example.com'] }), // http, not https
+    login('Gitforge account', 'github.com', 'ada-dev'), // host on core's two-factor list, no one-time code saved
+    login('Forum (leaked)', 'leaked.example.com', 'ada', { pw: '123456789' }), // its SHA-1 prefix F7C3B is in the local pwned corpus
     other('ssh', 'Build server', [['Host', 'text', 'build.example.com'], ['User', 'text', 'ada'], ['Password', 'hidden', ''], ['Fingerprint', 'text', 'SHA256:seedfingerprintseedfingerprintseedfingerp']]),
   ] },
   { name: 'Family', items: [
