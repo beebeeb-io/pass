@@ -16,7 +16,7 @@ struct VaultListView: View {
         switch chip {
         case "Logins": return i.item.type == "login"
         case "Notes": return i.item.type == "note"
-        case "Servers": return i.item.type == "ssh" || i.item.type == "api_credential"
+        case "Servers": return i.item.type == "server" || i.item.type == "ssh" || i.item.type == "api_credential"
         case "Cards": return i.item.type == "card"
         default: return true
         }
