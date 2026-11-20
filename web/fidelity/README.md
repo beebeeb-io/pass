@@ -71,3 +71,22 @@ A run that dies between those two leaves account A in travel mode; `--only '^tra
 - `ok` means the reach step did not throw. `md5sum out/current/*.png | sort | uniq -w32 -D` lists shots that
   are identical, which is how a step that changed nothing shows up.
 - Animations, transitions and the caret are switched off by injected CSS.
+
+## Frame map and compare pages (00c)
+
+| File | What it is |
+| --- | --- |
+| `frames.ts` | State id -> macOS frame ids (`PM-*` in `board/briefs/pass-board/`). A state without a frame carries the nearest frame and a reason. |
+| `compare.ts` | Reads `out/current/manifest.json` plus `frames.ts`; writes `out/compare/<id>.html` per state, `out/compare/index.html` and `UNDRAWN.md`. |
+| `UNDRAWN.md` | Generated list of states with no frame, each with the nearest one. |
+
+```sh
+cd web
+bun run fidelity/compare.ts                 # needs out/current from capture.ts; exits 1 if a state has no map entry or a frame PNG is missing
+bun run fidelity/compare.ts --frames DIR    # another folder of frame PNGs (default: the workspace board/briefs/pass-board)
+open fidelity/out/compare/index.html
+```
+
+Each page shows current 1440x900 next to the PM frame (light and dark, both columns scaled to the same width), then
+the 390x844 shot next to the iOS twin (`PI-*`, same suffix) when one exists, and a notes box (kept in the browser).
+Currently 167 states: 96 mapped, 71 undrawn. Add a state to `screens.ts` and it fails the run until `frames.ts` has an entry.
