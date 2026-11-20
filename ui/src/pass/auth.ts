@@ -27,7 +27,12 @@ export async function state(core: PassCore, recheck = false): Promise<PassState>
     const kv = await core.env.local.get(['sealed', 'session', 'email'])
     return kv.sealed && kv.session && kv.email ? 'locked' : 'signed-out'
   }
-  if (core.notEnabled && recheck) await checkProducts(core, true)
+  if (core.notEnabled && recheck) {
+    await checkProducts(core, true)
+    // /auth/me may list pass while the Pass routes still answer 403: probe one read-only route that needs the token only
+    // (listVaults needs the key, which not-enabled dropped; emergencyList is a plain GET /v1/pass/emergency); the 403 watcher sets the flag again.
+    if (!core.notEnabled) { try { await core.session.emergencyList?.() } catch { /* the watcher decides */ } }
+  }
   if (core.notEnabled) { dropKeys(core); return 'not-enabled' }
   return core.session.isUnlocked() ? 'unlocked' : 'locked'
 }

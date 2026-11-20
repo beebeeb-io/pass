@@ -9,10 +9,10 @@ const kv = (): KV => {
     set: async (i) => void Object.assign(d, i), remove: async (k) => void k.forEach((x) => delete d[x]) }
 }
 
-function setup(passOn: { v: boolean }, status = 403, body = BODY) {
+function setup(passOn: { v: boolean }, status = 403, body = BODY, routeOpen?: { v: boolean }) {
   const e: Env = {
     local: kv(), scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {},
-    fetch: (async () => new Response(body, { status })) as any,
+    fetch: (async () => routeOpen?.v ? new Response('[]', { status: 200 }) : new Response(body, { status })) as any,
     makeSession: async (driver): Promise<SessionLike> => {
       let signed = false
       return {
@@ -22,6 +22,7 @@ function setup(passOn: { v: boolean }, status = 403, body = BODY) {
         createVault: async () => ({ id: 'v', revision: 1 }), updateVaultMeta: async () => 1, signOutRemote: async () => {},
         // The real session reaches the server through the driver; the 403 is what trips the flag.
         listVaults: async () => { const r = await driver('GET', '/v1/pass/vaults'); if (r.status !== 200) throw new Error(r.body); return [] },
+        emergencyList: async () => { const r = await driver('GET', '/v1/pass/emergency'); if (r.status !== 200) throw new Error(r.body); return [] },
         products: async () => (passOn.v ? ['drive', 'pass'] : ['drive']),
       }
     },
@@ -30,13 +31,15 @@ function setup(passOn: { v: boolean }, status = 403, body = BODY) {
 }
 
 test('a 403 pass_not_enabled sets the state; "Check again" clears it once products lists pass', async () => {
-  const on = { v: false }
-  const p = setup(on)
+  const on = { v: false }, route = { v: false }
+  const p = setup(on, 403, BODY, route)
   await p.signIn('a@b.c', 'pw') // products already says no: the state is set before any phrase step
   expect(await p.state()).toBe('not-enabled')
   expect(await p.state(true)).toBe('not-enabled') // still off after a re-ask
   on.v = true
   expect(await p.state()).toBe('not-enabled') // a plain call only reports
+  expect(await p.state(true)).toBe('not-enabled') // /me lists pass but the Pass route still 403s: stays put
+  route.v = true
   expect(await p.state(true)).toBe('locked') // Check again: cleared, back to the normal states
 })
 
