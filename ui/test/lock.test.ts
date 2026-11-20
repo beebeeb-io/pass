@@ -146,3 +146,10 @@ test('turning travel mode on wipes the snapshot', async () => {
   await t.core.s().travelSet!(true)
   expect('snapshot' in t.local.d).toBe(false)
 })
+
+test('a lock after a session set outside adopt gives no reload reason', async () => {
+  const { core } = setup({})
+  core.session = await core.env.makeSession({} as any)
+  await lock(core)
+  expect((await lockInfo(core)).lockReason).toBeUndefined()
+})
