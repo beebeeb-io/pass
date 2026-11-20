@@ -141,8 +141,12 @@ export function generatorPopover(ctx: Ctx, onUse: (pw: string) => void): HTMLEle
     ev.preventDefault(); ev.stopPropagation()
     const field = pop.closest('.ed-field')
     const btn = field?.querySelector<HTMLButtonElement>('button.gen[aria-expanded="true"]')
+    const id = field?.getAttribute('data-id')
     btn?.click()
-    queueMicrotask(() => (field?.querySelector<HTMLButtonElement>('button.gen') ?? btn)?.focus())
+    queueMicrotask(() => {
+      const sel = id ? `.ed-field[data-id="${CSS.escape(id)}"] button.gen` : null
+      ;(sel ? document.querySelector<HTMLButtonElement>(sel) : null)?.focus()
+    })
   })
   queueMicrotask(() => requestAnimationFrame(() => {
     if (!pop.isConnected) return
