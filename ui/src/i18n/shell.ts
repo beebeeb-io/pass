@@ -21,7 +21,7 @@ export const en: Record<string, string> = {
   'shell.new.card': 'Card',
   'shell.new.identity': 'Identity',
   'shell.new.password': 'Password',
-  'shell.new.ssh': 'Server (SSH)',
+  'shell.new.ssh': 'Server or SSH key',
   'shell.new.wifi': 'Wi-Fi',
   'shell.new.api_credential': 'API credential',
   'shell.new.passport': 'Passport',
