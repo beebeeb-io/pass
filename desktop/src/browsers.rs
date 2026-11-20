@@ -4,8 +4,10 @@
 
 use std::path::{Path, PathBuf};
 
-/// The dev/unpacked extension ID pinned by the manifest `key`; the default until the store IDs are known.
+/// The dev/unpacked extension ID pinned by the manifest `key`; the default in debug builds.
 const DEV_ID: &str = "jakpgmdokgefemkokciimljinncamiej";
+/// The Chrome Web Store ID; the default Chrome ID in release builds.
+const CHROME_STORE_ID: &str = "bgeoohifkjnkofoldimneekfmdffebib";
 
 const fn or(v: Option<&'static str>, d: &'static str) -> &'static str {
     match v {
@@ -16,7 +18,7 @@ const fn or(v: Option<&'static str>, d: &'static str) -> &'static str {
 
 /// The four store values, set at build time (the same names the web build reads). An empty URL means the browser
 /// gets no step and no Settings link.
-pub const CHROME_ID: &str = or(option_env!("PASS_EXT_CHROME_ID"), DEV_ID);
+pub const CHROME_ID: &str = or(option_env!("PASS_EXT_CHROME_ID"), if cfg!(debug_assertions) { DEV_ID } else { CHROME_STORE_ID });
 pub const CHROME_URL: &str = or(option_env!("PASS_EXT_CHROME_URL"), "https://chromewebstore.google.com/detail/bgeoohifkjnkofoldimneekfmdffebib");
 pub const EDGE_ID: &str = or(option_env!("PASS_EXT_EDGE_ID"), DEV_ID);
 pub const EDGE_URL: &str = or(option_env!("PASS_EXT_EDGE_URL"), "");
@@ -123,8 +125,20 @@ pub fn offer_target() -> Option<Browser> {
 }
 
 /// The browsers the Settings row offers: the default one when it is Chrome or Edge, both when it is something
-/// else; only those with a store URL and without the extension.
+/// else; only those with a store URL and without the extension. Called on every frame, so the registry call and
+/// the folder scans run once on a background thread; until they finish (or when they find nothing) it is empty.
 pub fn settings_links() -> Vec<Browser> {
+    static LINKS: std::sync::OnceLock<Vec<Browser>> = std::sync::OnceLock::new();
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        std::thread::spawn(|| {
+            let _ = LINKS.set(compute_settings_links());
+        });
+    });
+    LINKS.get().cloned().unwrap_or_default()
+}
+
+fn compute_settings_links() -> Vec<Browser> {
     let b = default_browser();
     let all = if b == Browser::Other { vec![Browser::Chrome, Browser::Edge] } else { vec![b] };
     all.into_iter().filter(|b| !b.url().is_empty() && !installed(*b)).collect()
