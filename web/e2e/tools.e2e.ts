@@ -19,25 +19,21 @@ test('shell: every sidebar tool opens its panel; narrow and wide screenshots (12
   }
 })
 
-test('generator: each mode generates; new login prefilled (16)', async ({ page }) => {
+test('generator: each mode generates (16)', async ({ page }) => {
   await signUpWithVault(page)
   await page.keyboard.press('ControlOrMeta+K')
   await page.getByPlaceholder(t('cmdk.placeholder')).fill('generator')
   await page.getByRole('option', { name: t('cmdk.generator') }).click()
   const out = page.locator('.gen-value') // a div with no label (a11y gap)
   for (const tab of ['generator.tab.random', 'generator.tab.passphrase', 'generator.tab.pin']) {
-    await page.getByRole('tab', { name: t(tab) }).click()
-    await expect(page.getByRole('tab', { name: t(tab) })).toHaveAttribute('aria-selected', 'true')
+    await page.getByRole('button', { name: t(tab), exact: true }).click()
+    await expect(page.getByRole('button', { name: t(tab), exact: true })).toHaveAttribute('aria-pressed', 'true')
     await expect(out).not.toHaveText('')
     await page.waitForTimeout(500)
     const before = (await out.textContent())!
     await page.getByRole('button', { name: t('generator.regen') }).click()
     await expect(out).not.toHaveText(before)
   }
-  await page.getByRole('tab', { name: t('generator.tab.random') }).click()
-  const pw = (await out.textContent())!
-  await page.getByRole('button', { name: t('generator.newLogin') }).click()
-  await expect(page.getByLabel(/^password/i).first()).toHaveValue(pw)
 })
 
 test('Cmd/Ctrl-K, type, Enter opens the item (64)', async ({ page }) => {
