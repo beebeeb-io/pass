@@ -34,7 +34,7 @@ final class ShareModel: ObservableObject {
             do { try s.shareItem(vaultId: vault, itemId: item, email: email, roleName: role); return nil }
             catch { return AppModel.message(error) }
         }.value
-        if err == nil { sharedOut[item, default: []].append(email) }
+        if err == nil, !(sharedOut[item] ?? []).contains(where: { $0.caseInsensitiveCompare(email) == .orderedSame }) { sharedOut[item, default: []].append(email) }
         return err
     }
 }
