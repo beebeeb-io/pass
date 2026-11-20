@@ -178,10 +178,12 @@ pub async fn invites<D: HttpDriver>(auth: &AuthSession<D>, store: &PeerStore) ->
             };
             let (iid, inviter) = (s(i, "id"), s(i, "inviter_id"));
             let pinned = store.accepted_invite(&iid).filter(|a| a.inviter_id == inviter);
-            // The row's address, else the pinned one (accepted here), else the id the server keeps.
-            let shown = Some(s(i, "inviter_email"))
+            // The pinned address first (this client's own record), else the row's, else the id the server keeps.
+            let shown = store
+                .by_user_id(&inviter)
+                .map(|p| p.email.clone())
                 .filter(|e| !e.is_empty())
-                .or_else(|| store.by_user_id(&inviter).map(|p| p.email.clone()).filter(|e| !e.is_empty()))
+                .or_else(|| Some(s(i, "inviter_email")).filter(|e| !e.is_empty()))
                 .unwrap_or_else(|| inviter.clone());
             Ok(Invite {
                 id: iid,
@@ -252,7 +254,13 @@ pub async fn accept_invite<D: HttpDriver>(auth: &AuthSession<D>, store: &mut Pee
         }
         Some(_) => {}
         // The address comes from the invite row (empty only when the server did not send one).
-        None => store.pin(&inviter_email, &inviter, &hex(&pk.fp), &pk.key_b64, false),
+        None => {
+            // An address already pinned to ANOTHER user id is never replaced by an address match (that pin may be
+            // compared): pin this inviter by id alone.
+            let taken = store.by_email(&inviter_email).is_some_and(|p| p.user_id != inviter);
+            let addr = if taken { "" } else { inviter_email.as_str() };
+            store.pin(addr, &inviter, &hex(&pk.fp), &pk.key_b64, false)
+        }
     }
     call(auth, "POST", &format!("/v1/pass/invites/{iid}/accept"), None).await?;
     store.record_accepted(&iid, &inviter, &hex(&pk.fp));

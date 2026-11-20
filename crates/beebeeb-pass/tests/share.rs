@@ -654,3 +654,27 @@ fn item_share_to_an_unknown_address_is_refused_and_leaves_no_share() {
     });
     assert!(server.borrow().shares.is_empty(), "no share may remain");
 }
+
+#[test]
+fn an_invite_never_replaces_a_compared_pin_that_holds_the_same_address() {
+    let server = Rc::new(RefCell::new(Server::default()));
+    let alice = user(&server, 1, "alice@x.eu");
+    let bob = user(&server, 2, "bob@x.eu");
+    let vault = Uuid::new_v4();
+    server.borrow_mut().members.push((vault, alice.id, "owner".into()));
+    block_on(async {
+        // Bob already holds a COMPARED pin for "alice@x.eu" that belongs to another account (id and key).
+        let mut bstore = PeerStore::new();
+        let stranger = user(&server, 9, "stranger@x.eu");
+        let fp = safety(&bob.auth, &stranger.id.to_string()).await.unwrap().key_fp;
+        repin(&bob.auth, &mut bstore, "alice@x.eu", &stranger.id.to_string(), true, &fp).await.unwrap();
+        let other = stranger.id;
+        invite(&alice.auth, &vault, "bob@x.eu", Role::Viewer).await.unwrap();
+        let inv = invites(&bob.auth, &bstore).await.unwrap();
+        accept_invite(&bob.auth, &mut bstore, &inv[0].id).await.unwrap();
+        let old = bstore.by_email("alice@x.eu").unwrap();
+        assert_eq!(old.user_id, other.to_string());
+        assert!(old.compared, "the compared pin survives");
+        assert_eq!(bstore.by_user_id(&alice.id.to_string()).unwrap().email, "");
+    });
+}
