@@ -50,7 +50,7 @@ async function peersReady(core: PassCore): Promise<WasmShare> {
 async function peersSave(core: PassCore, s: WasmShare): Promise<void> {
   try { if (s.peersDirty()) await core.env.local.set({ peers: s.peersBlob() }) } catch { /* the next call tries again */ }
 }
-async function withPeers<T>(core: PassCore, f: (s: WasmShare) => Promise<T>): Promise<T> {
+export async function withPeers<T>(core: PassCore, f: (s: WasmShare) => Promise<T>): Promise<T> {
   const s = await peersReady(core)
   try { return await f(s) } finally { await peersSave(core, s) }
 }

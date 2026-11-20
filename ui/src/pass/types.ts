@@ -141,8 +141,9 @@ export interface SessionLike {
   // emergency / travel
   emergencyList?(): Promise<EmergencyGrant[]>
   emergencyInvite?(email: string, waitDays: number): Promise<void>
-  emergencyConfirm?(id: string, safetyMatches: boolean): Promise<void>
+  emergencyConfirm?(id: string, compared: boolean, keyFp: string, repinEmail?: string): Promise<void>
   emergencyFingerprint?(id: string): Promise<string>
+  emergencySafety?(id: string): Promise<Safety>
   emergencyRequest?(id: string): Promise<void>
   emergencyDecide?(id: string, approve: boolean): Promise<void>
   emergencyOpen?(id: string): Promise<Vault[]>
@@ -262,7 +263,9 @@ export interface OutgoingShare { shareId: string; vaultId: string; itemId: strin
 export interface SendLink { id: string; url: string; expiresAt: number }
 export interface SendInfo { id: string; itemTitle: string; expiresAt: number; maxViews: number; views: number; hasPassword: boolean }
 export interface HealthReport { weak: string[]; reused: string[][]; http: string[]; missing2fa: string[]; old: string[]; breached: string[] }
-export interface EmergencyGrant { id: string; email: string; waitDays: number; state: string; direction: 'grantor' | 'grantee'; requestedAt?: number }
+export interface EmergencyGrant { id: string; email: string; waitDays: number; state: string; direction: 'grantor' | 'grantee'; requestedAt?: number
+  /** From the server (ms): when the request mail went out, when access opens, and whether the mail is still being delivered. */
+  waitStartedAt?: number; releaseAt?: number; mailPending?: boolean }
 
 /** Settings in KV (per device). */
 /** KV key `autofill`; fixed shape, read by the extension (pass-clients-parity-23). `never` = hosts never offered a save/fill. */
@@ -429,8 +432,9 @@ export interface PassApi {
   emergencyInvite(email: string, waitDays: number): Promise<void>
   /** The invited contact says yes. Optional: the extension proxy has no op for it. */
   emergencyAccept?(id: string): Promise<void>
-  emergencyConfirm(id: string, safetyMatches: boolean): Promise<void>
+  emergencyConfirm(id: string, compared: boolean, keyFp: string, repinEmail?: string): Promise<void>
   emergencyFingerprint(id: string): Promise<string>
+  emergencySafety(id: string): Promise<Safety>
   emergencyRequest(id: string): Promise<void>
   emergencyDecide(id: string, approve: boolean): Promise<void>
   emergencyOpen(id: string): Promise<Vault[]>

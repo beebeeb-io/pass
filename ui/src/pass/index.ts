@@ -157,6 +157,7 @@ export class Pass implements PassApi {
   emergencyList(...a: Parameters<PassApi['emergencyList']>): ReturnType<PassApi['emergencyList']> { return emergency.emergencyList(this.core, ...a) }
   emergencyInvite(...a: Parameters<PassApi['emergencyInvite']>): ReturnType<PassApi['emergencyInvite']> { return emergency.emergencyInvite(this.core, ...a) }
   emergencyFingerprint(...a: Parameters<PassApi['emergencyFingerprint']>): ReturnType<PassApi['emergencyFingerprint']> { return emergency.emergencyFingerprint(this.core, ...a) }
+  emergencySafety(...a: Parameters<PassApi['emergencySafety']>): ReturnType<PassApi['emergencySafety']> { return emergency.emergencySafety(this.core, ...a) }
   emergencyConfirm(...a: Parameters<PassApi['emergencyConfirm']>): ReturnType<PassApi['emergencyConfirm']> { return emergency.emergencyConfirm(this.core, ...a) }
   emergencyRequest(...a: Parameters<PassApi['emergencyRequest']>): ReturnType<PassApi['emergencyRequest']> { return emergency.emergencyRequest(this.core, ...a) }
   emergencyDecide(...a: Parameters<PassApi['emergencyDecide']>): ReturnType<PassApi['emergencyDecide']> { return emergency.emergencyDecide(this.core, ...a) }
