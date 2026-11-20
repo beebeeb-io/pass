@@ -1,5 +1,5 @@
 // The item list column: letter groups with an index rail, type chips, ListFilter, pinned on top, row menu, trash view.
-import { applyFilter, daysLeft, expiryState, expiryEnd, listSections, purgeable, railLetters, subtitle, typeCounts, TRASH_DAYS, TYPE_LABEL } from '../list.ts'
+import { applyFilter, daysLeft, expiryState, expiryEnd, listSections, purgeable, railLetters, subtitle, TRASH_DAYS, CHIP_TYPES, TYPE_PLURAL } from '../list.ts'
 import type { Item, ItemRow, ItemType, Vault } from '../pass.ts'
 import { t } from '../i18n.ts'
 import { copyText } from './clipboard.ts'
@@ -22,8 +22,6 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   let menu: HTMLElement | undefined
   const root = h('div', { class: 'listcol il' }) // shell owns the Items landmark
   const body = h('div', { class: 'il-body' })
-  const search = h('input', { type: 'search', placeholder: t('itemlist.search', { n: ctx.rows.length }), 'aria-label': t('itemlist.searchLabel'), value: f.q ?? '' })
-  search.addEventListener('input', () => { f = { ...f, q: search.value || undefined }; draw() })
   const sync = () => { ctx.filter = f; ctx.setFilter?.(f) }
 
   async function reload() {
@@ -148,19 +146,13 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const skeleton = () => h('div', { class: 'group il-skel', role: 'status', 'aria-label': t('itemlist.loading') },
     ...Array.from({ length: 7 }, () => h('div', { class: 'row' }, h('span', { class: 'tile' }), h('span', { class: 'txt' }, h('span', { class: 'bar w1' }), h('span', { class: 'bar w2' })))))
 
-  function viewTitle() {
-    return f.trash ? t('itemlist.trash') : f.archived ? t('itemlist.archived') : f.favorites ? t('itemlist.favorites')
-      : f.vaultId ? (ctx.vaults.find((v) => v.id === f.vaultId)?.name ?? ctx.vault.name) : f.type ? TYPE_LABEL[f.type] : f.tag ? `#${f.tag}` : t('itemlist.all')
-  }
-
   function draw() {
     closeMenu(false)
     const shown = applyFilter(rows, f)
     const active = applyFilter(rows, { ...f, q: undefined, type: undefined })
-    const chips = typeCounts(rows, { ...f, q: undefined })
-    const chipBtn = (label: string, type: ItemType | undefined, n: number) =>
+    const chipBtn = (label: string, type: ItemType | undefined) =>
       h('button', { class: 'chip' + (f.type === type ? ' on' : ''), type: 'button', 'aria-pressed': String(f.type === type),
-        onclick: () => { f = { ...f, type }; if (!type) delete f.type; sync(); draw() } }, `${label} ${n}`)
+        onclick: () => { f = { ...f, type }; if (!type) delete f.type; sync(); draw() } }, label)
     const empty = (title: string, hint?: string, ...extra: Node[]) =>
       h('div', { class: 'empty il-empty' }, h('p', { class: 'il-et' }, title), ...(hint ? [h('p', {}, hint)] : []), ...extra)
 
@@ -186,18 +178,12 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     body.replaceChildren(...list)
     const trashed = rows.filter((r) => r.item.trashed)
     root.replaceChildren(
-      h('div', { class: 'listbar' }, h('h2', {}, viewTitle()),
-        f.trash
-          ? h('button', { class: 'edit danger', type: 'button', disabled: trashed.length ? false : true, onclick: () => {
-            if (trashed.length && confirm(t('itemlist.confirmEmpty', { n: trashed.length }))) void remove(trashed, t('itemlist.done.empty')) } }, icon('trash', 14), t('itemlist.emptyTrashBtn'))
-          : h('button', { class: 'edit', type: 'button', onclick: () => ctx.go({ k: 'edit', type: f.type ?? 'login' }) }, icon('plus', 14), t('itemlist.new'))),
-      h('div', { class: 'search' }, icon('search', 18), search),
-      ...(f.trash ? [h('p', { class: 'note' }, t('itemlist.trashNote'))] : []),
-      ...(chips.length > 1 || f.type ? [h('div', { class: 'chips il-chips', role: 'group', 'aria-label': t('itemlist.chips') },
-        chipBtn(t('itemlist.chipAll'), undefined, chips.reduce((a, [, n]) => a + n, 0)),
-        ...chips.map(([ty, n]) => chipBtn(TYPE_LABEL[ty], ty, n)))] : []),
+      h('div', { class: 'chips il-chips', role: 'group', 'aria-label': t('itemlist.chips') },
+        chipBtn(t('itemlist.chipAll'), undefined), ...CHIP_TYPES.map((ty) => chipBtn(TYPE_PLURAL[ty]!, ty))),
+      ...(f.trash ? [h('div', { class: 'il-trashbar' }, h('p', { class: 'note' }, t('itemlist.trashNote')),
+        h('button', { class: 'edit danger', type: 'button', disabled: trashed.length ? false : true, onclick: () => {
+          if (trashed.length && confirm(t('itemlist.confirmEmpty', { n: trashed.length }))) void remove(trashed, t('itemlist.done.empty')) } }, icon('trash', 14), t('itemlist.emptyTrashBtn')))] : []),
       body)
-    search.placeholder = t('itemlist.search', { n: active.length })
   }
 
   root.addEventListener('keydown', (e) => { if (e.key === 'Escape' && menu) { closeMenu(); e.stopPropagation() } })

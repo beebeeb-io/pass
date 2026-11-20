@@ -117,6 +117,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   const detail = h('main', { class: 'detail' })
   const search = h('input', { type: 'search', placeholder: t('shell.search'), 'aria-label': t('shell.search.aria') })
   search.addEventListener('input', () => setFilter({ ...filt(), q: search.value || undefined }))
+  search.addEventListener('click', (e) => { const k = search.parentElement?.querySelector('.kbd')?.getBoundingClientRect(); if (k && e.clientX >= k.left && e.clientX <= k.right) openCmdk(ctx) }) // the kbd chip opens the palette
   const top = h('header', { class: 'topbar' })
   const app = h('div', { class: 'app', 'data-view': view }, side,
     h('div', { class: 'mainwrap' }, top, h('div', { class: 'cols' }, listCol, h('div', { class: 'detailcol' }, detail))))
