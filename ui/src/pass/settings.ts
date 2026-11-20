@@ -10,6 +10,10 @@ const lockMin = (m: unknown): number => (LOCK_OK.includes(Number(m)) && m !== nu
 export const CLIP_OK = [15, 30, 90, 0]
 export const DEFAULT_CLIP_SECS = 90
 
+/** KV key (pf-117, in the store's key list): epoch ms until which the "Unlock faster" offer stays hidden ("Not now" = now + 30 days). Not part of `Settings`: read it with a cast. */
+export const OFFER_SNOOZE = 'offer_snooze'
+export const OFFER_SNOOZE_MS = 30 * 24 * 3600 * 1000
+
 export async function autoLockMinutes(core: PassCore): Promise<number> {
   const raw = (await core.env.local.get(['autoLockMin'])).autoLockMin
   core.autoLock = raw === undefined ? DEFAULT_AUTOLOCK_MIN : lockMin(raw)
@@ -54,6 +58,7 @@ export async function getSetting<K extends SettingKey>(core: PassCore, key: K): 
     case 'askReveal': return (raw === true) as Settings[K]
     case 'autofill': return normAutofill(raw) as Settings[K]
     case 'extOffer': case 'extLinkedShown': return (raw === 'done' ? 'done' : '') as Settings[K]
+    case OFFER_SNOOZE as K: return (typeof raw === 'number' && raw > 0 ? raw : 0) as Settings[K]
     default: throw new Error(`unknown setting ${String(key)}`)
   }
 }
@@ -66,6 +71,7 @@ export async function setSetting<K extends SettingKey>(core: PassCore, key: K, v
   else if (key === 'askReveal') v = value === true
   else if (key === 'autofill') v = normAutofill(value)
   else if (key === 'extOffer' || key === 'extLinkedShown') v = value === 'done' ? 'done' : ''
+  else if (key === (OFFER_SNOOZE as K)) v = Number(value) > 0 ? Number(value) : 0
   else throw new Error(`unknown setting ${String(key)}`)
   await core.env.local.set({ [key]: v })
 }
