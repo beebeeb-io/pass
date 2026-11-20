@@ -22,6 +22,8 @@ export async function state(core: PassCore, recheck = false): Promise<PassState>
   await core.loadAutoLock()
   if (!core.session || !core.session.isSignedIn()) {
     // A reload or a lock drops the wasm session; `sealed` + `session` + email in KV still mean a locked device, not a signed-out one.
+    // A failed refresh may have wiped the wasm session while the 403 flag stands: still not enabled, never "locked".
+    if (core.session && core.notEnabled) return 'not-enabled'
     const kv = await core.env.local.get(['sealed', 'session', 'email'])
     return kv.sealed && kv.session && kv.email ? 'locked' : 'signed-out'
   }
@@ -151,10 +153,13 @@ export async function unlockWithPhrase(core: PassCore, phrase: string, password:
   if (!core.session || !core.session.isSignedIn()) throw new NotSignedIn()
   if (!core.env.sealMasterKey) throw new Error('sealing unavailable')
   const sealed = await core.env.sealMasterKey(phrase, password) // rejects an invalid phrase
+  await checkProducts(core)
+  if (core.notEnabled) return dropKeys(core) // closed beta: the screen shows it, the phrase was never judged
   core.session.unlockWithRecoveryPhrase(phrase)
   try {
     await core.session.listVaults() // a wrong phrase derives another key: the vault keys fail to unwrap
   } catch {
+    if (core.notEnabled) return dropKeys(core) // a 403 from the Pass API is not a wrong phrase
     core.session.lock()
     throw new Error('That recovery phrase does not open this account.')
   }

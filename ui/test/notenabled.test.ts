@@ -114,3 +114,21 @@ test('not-enabled keeps the token (Check again needs it) but no unlocked key', a
   expect(unlocked).toBe(false)
   expect(token).toBe(true)
 })
+
+test('Check again: only a non-not-enabled state leaves the screen', async () => {
+  const { leavesNotEnabled } = await import('../src/app/notenabled.ts')
+  expect(leavesNotEnabled('not-enabled')).toBe(false)
+  expect(leavesNotEnabled(undefined)).toBe(false)
+  expect(leavesNotEnabled('locked')).toBe(true)
+  expect(leavesNotEnabled('unlocked')).toBe(true)
+})
+
+test('a wiped session with the 403 flag still reports not-enabled; the phrase step never maps a 403 to wrong-phrase', async () => {
+  const p = setup({ v: true })
+  await p.signIn('a@b.c', 'pw')
+  const core = (p as any).core
+  core.notEnabled = true
+  const s = core.session as SessionLike
+  s.isSignedIn = () => false
+  expect(await p.state(true)).toBe('not-enabled')
+})

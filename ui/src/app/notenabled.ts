@@ -11,6 +11,11 @@ export function betaLockup(): HTMLElement {
   return l
 }
 
+/** Only an answer other than not-enabled leaves the screen; a failed or refused re-ask keeps it. */
+export function leavesNotEnabled(state: string | undefined): boolean {
+  return state !== undefined && state !== 'not-enabled'
+}
+
 /** "Check again" asks the server for the account's products once more, then re-renders; Sign out wipes and re-renders. */
 export function notEnabledScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, render: () => Promise<void>): void {
   const who = h('p', { class: 'auth-hint', 'data-testid': 'notenabled-email' })
@@ -22,7 +27,7 @@ export function notEnabledScreen(root: HTMLElement, pass: PassApi, opts: AppOpti
     check.textContent = t('notenabled.checking')
     still.setAttribute('hidden', '')
     try {
-      if ((await pass.state(true)) !== 'not-enabled') return void (await render())
+      if (leavesNotEnabled(await pass.state(true))) return void (await render())
     } catch { /* offline: stay here */ }
     check.removeAttribute('disabled')
     check.textContent = t('notenabled.check')
