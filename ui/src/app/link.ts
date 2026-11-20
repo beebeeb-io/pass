@@ -2,7 +2,9 @@
 import type { LinkRequest, LinkStart, PassApi } from '../pass.ts'
 import { errMessage } from '../pass.ts'
 import type { AppOptions, Ctx, Panel } from './ctx.ts'
-import { h, icon, lockup } from './dom.ts'
+import { h, icon } from './dom.ts'
+import { authShell } from './authshell.ts'
+import { pill } from './ui.ts'
 import { t } from '../i18n.ts'
 
 const POLL_MS = 2000
@@ -34,6 +36,22 @@ function qr(start: LinkStart): SVGSVGElement {
   return svg
 }
 
+/** A 20px ring that drains as the code runs out. */
+function countdownRing(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg')
+  svg.setAttribute('viewBox', '0 0 20 20'); svg.setAttribute('class', 'link-ring'); svg.setAttribute('aria-hidden', 'true')
+  for (const cls of ['track', 'arc']) {
+    const c = document.createElementNS(SVG_NS, 'circle')
+    c.setAttribute('cx', '10'); c.setAttribute('cy', '10'); c.setAttribute('r', '8'); c.setAttribute('class', cls)
+    svg.append(c)
+  }
+  svg.querySelector('.arc')!.setAttribute('stroke-dasharray', String(2 * Math.PI * 8))
+  return svg
+}
+function setRing(svg: SVGSVGElement, frac: number): void {
+  svg.querySelector('.arc')!.setAttribute('stroke-dashoffset', String(2 * Math.PI * 8 * (1 - Math.max(0, Math.min(1, frac)))))
+}
+
 /** Calls `fn` every `ms` while `el` is in the document; stops by itself once it is gone. */
 function every(el: Element, ms: number, fn: () => void): void {
   const id = setInterval(() => { if (!el.isConnected) clearInterval(id); else fn() }, ms)
@@ -50,10 +68,10 @@ export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, d
   let current: string | undefined
   /** Leaving the screen (back, sign in another way) or starting a new code ends the current link. */
   const leave = () => { cancelLink(pass, current); current = undefined; void done() }
-  const shell = (...kids: (Node | string)[]) => root.replaceChildren(h('div', { class: 'linkpage' }, lockup(), ...kids))
-  const back = () => h('button', { class: 'link back', type: 'button', onclick: leave }, icon('back', 14), t('link.back'))
+  const shell = (...kids: (Node | string)[]) => root.replaceChildren(authShell([h('div', { class: 'linkpage' }, ...kids)], { back: { label: t('link.back'), onClick: leave } }))
+  const back = () => document.createComment('')
   const useEmail = () => h('button', { class: 'link', type: 'button', onclick: leave }, t('link.useEmail'))
-  const asRow = () => h('div', { class: 'link-as' }, h('span', {}, t('link.askingAs')), h('span', {}, name))
+  const asRow = () => h('div', { class: 'link-as' }, icon('laptop', 16), h('b', {}, t('link.askingAs')), h('span', {}, name))
 
   const start = async (notice?: string) => {
     cancelLink(pass, current); current = undefined
@@ -70,27 +88,28 @@ export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, d
 
   const waiting = (s: LinkStart, notice?: string) => {
     const left = h('span', {}, '')
-    const pill = h('span', { class: 'link-pill' }, t('link.waiting'))
+    const ring = countdownRing()
+    const pl = pill(t('link.waiting'), 'neutral', true)
     const box = h('div', { class: 'link-qr' }, qr(s))
     const newBtn = h('button', { class: 'primary', type: 'button', hidden: true, onclick: () => { void start() } }, icon('gen', 15), ' ', t('link.newCode'))
     const err = h('div', { class: 'error', role: 'alert', hidden: true })
     if (notice) { err.textContent = notice; err.removeAttribute('hidden') }
     shell(back(), h('h1', {}, t('link.title')), h('p', { class: 'sub' }, t('link.sub')), err, box,
       h('div', { class: 'link-code', 'aria-label': t('link.code') }, pretty(s.code)),
-      h('div', { class: 'link-meta' }, left, pill), asRow(), newBtn, useEmail())
+      h('div', { class: 'link-meta' }, ring, left, pl), asRow(), useEmail(), newBtn)
     const ends = Date.now() + LIFETIME_S * 1000
     let over = false
     const expire = () => {
       over = true
       cancelLink(pass, s.linkId)
       box.classList.add('dim')
-      pill.textContent = t('link.expired')
+      pl.replaceChildren(h('span', { class: 'dot' }), t('link.expired'))
       left.textContent = ''
       err.replaceChildren(h('b', {}, t('link.expiredTitle')), h('br'), t('link.expiredBody'))
       err.removeAttribute('hidden')
       newBtn.removeAttribute('hidden')
     }
-    const tick = () => { if (over) return; const r = Math.ceil((ends - Date.now()) / 1000); if (r <= 0) expire(); else left.textContent = t('link.expires', { time: mmss(r) }) }
+    const tick = () => { if (over) return; const r = Math.ceil((ends - Date.now()) / 1000); if (r <= 0) expire(); else { left.textContent = t('link.expires', { time: mmss(r) }); setRing(ring, r / LIFETIME_S) } }
     tick()
     every(box, 1000, tick)
     let busy = false

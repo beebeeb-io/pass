@@ -45,7 +45,7 @@ export function subtitle(item: Item): string {
     return parts.length ? parts.join(' · ') : (named(item, 'Address', 'Phone') ?? 'Identity')
   }
   const u = item.fields.find((f) => /user|email/i.test(f.name) && f.kind !== 'hidden' && f.value)
-  return u?.value || item.urls[0] || item.type
+  return u?.value || item.urls[0] || TYPE_LABEL[item.type] || item.type
 }
 
 /** Logins whose saved website matches the page (same rule the inline menu uses). */

@@ -32,7 +32,7 @@ export function safeHref(raw: string): string | undefined {
 }
 
 /** SVG dash offset for the TOTP ring: full ring at the start of the period, empty at the end. */
-export function ringOffset(remaining: number, period: number, circ = 2 * Math.PI * 14): number {
+export function ringOffset(remaining: number, period: number, circ = 2 * Math.PI * 10): number {
   const p = period > 0 ? period : 30
   const f = Math.min(1, Math.max(0, remaining / p))
   return circ * (1 - f)
@@ -48,6 +48,11 @@ export const isExpired = (expires: string | undefined, now = Date.now()) => {
 }
 
 const fmt = (ms: number) => fmtDate(ms)
+const KIND_ICON: Record<string, string> = { email: 'mail', phone: 'phone', date: 'calendar', url: 'globe', hidden: 'lock', pin: 'lock', totp: 'clock', ssh_private: 'lock', ssh_public: 'key' }
+/** Leading 16px icon by field kind (username by name). */
+const lead = (f: Pick<Field, 'kind' | 'name'>): HTMLElement =>
+  h('span', { class: 'lead' }, icon(/^user ?name$/i.test(f.name.trim()) ? 'user' : (Object.hasOwn(KIND_ICON, f.kind) ? KIND_ICON[f.kind]! : 'user'), 16))
+const MONO_KINDS = new Set(['hidden', 'pin', 'url', 'date', 'totp', 'ssh_private', 'ssh_public'])
 const fmtDay = (s: string) => { const ms = Date.parse(s); return Number.isFinite(ms) ? fmtDate(ms, false) : s }
 const svg = (tag: string, attrs: Record<string, string>) => {
   const e = document.createElementNS('http://www.w3.org/2000/svg', tag)
@@ -95,26 +100,26 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
   const valueNode = (f: Field, masked: boolean): Node => {
     if (masked) return h('div', { class: f.kind === 'ssh_private' ? 'v hint' : 'v masked' }, f.kind === 'ssh_private' ? t('item.hiddenUntil') : MASK)
     if (f.kind === 'url') { const href = safeHref(f.value); if (href) return linkNode(href, f.value) }
-    return h('div', { class: 'v' + (f.kind === 'multiline' || f.kind === 'ssh_private' || f.kind === 'ssh_public' ? ' multi' : '') }, f.value)
+    return h('div', { class: 'v' + (MONO_KINDS.has(f.kind) ? ' mono' : '') + (f.kind === 'multiline' || f.kind === 'ssh_private' || f.kind === 'ssh_public' ? ' multi' : '') }, f.value)
   }
   const field = (f: Field): HTMLElement => {
     const secret = isSecret(f)
     const masked = secret && !revealed.has(rid(f.id))
-    return h('div', { class: 'field' }, h('div', { class: 'k' }, f.name), h('div', { class: 'box' },
+    return h('div', { class: 'field' }, h('div', { class: 'k' }, f.name), h('div', { class: 'box' }, lead(f),
       valueNode(f, masked),
       h('div', { class: 'actions' },
         ...(secret ? [iconBtn(masked ? 'eye' : 'eye-off', t(masked ? 'item.reveal' : 'item.hide'), () => void toggle(f.id))] : []),
         iconBtn('copy', t('item.copy', { name: f.name }), () => void copyText(pass, f.value, f.name)))))
   }
   const plain = (id: string, name: string, value: string, multi = false): HTMLElement =>
-    h('div', { class: 'field' }, h('div', { class: 'k' }, name), h('div', { class: 'box' },
+    h('div', { class: 'field' }, h('div', { class: 'k' }, name), h('div', { class: 'box' }, lead({ kind: 'text', name }),
       h('div', { class: 'v' + (multi ? ' multi' : '') }, value),
       h('div', { class: 'actions' }, iconBtn('copy', t('item.copy', { name }), () => void copyText(pass, value, name)))))
   const website = (u: string): HTMLElement => {
     const href = safeHref(u)
     return h('div', { class: 'field' }, h('div', { class: 'k' }, t('item.website')), h('div', { class: 'box' },
-      href ? linkNode(href, u) : h('div', { class: 'v' }, u),
-      h('div', { class: 'actions' }, iconBtn('copy', t('item.copy', { name: t('item.website') }), () => void copyText(pass, u, t('item.website'))))))
+      h('span', { class: 'lead' }, icon('globe', 16)), href ? linkNode(href, u) : h('div', { class: 'v mono' }, u),
+      h('div', { class: 'actions' }, ...(href ? [iconBtn('link', t('item.openLink', { url: href }), () => void window.open(href, '_blank', 'noopener,noreferrer'))] : []), iconBtn('copy', t('item.copy', { name: t('item.website') }), () => void copyText(pass, u, t('item.website'))))))
   }
 
   const isSsh = it.type === 'ssh'
@@ -125,14 +130,14 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
   const canWrite = ctx.vault.role !== 'viewer'
   const trashed = !!it.trashed
 
-  const code = it.totp ? h('div', { class: 'field' }, h('div', { class: 'k' }, t('item.code')), h('div', { class: 'box' }, totpLive(ctx, it.totp))) : undefined
+  const code = it.totp ? h('div', { class: 'field' }, h('div', { class: 'k' }, t('item.code')), h('div', { class: 'box' }, h('span', { class: 'lead' }, icon('clock', 16)), totpLive(ctx, it.totp))) : undefined
   const cardNumber = (f: Field) => it.type === 'card' && f.name.trim().toLowerCase() === 'number' && f.kind !== 'hidden'
   const fieldOrCard = (f: Field) => {
     if (!cardNumber(f)) return field(f)
     const digits = f.value.replace(/\D/g, '')
     const k = rid(f.id), on = revealed.has(k)
-    return h('div', { class: 'field' }, h('div', { class: 'k' }, f.name), h('div', { class: 'box' },
-      h('div', { class: 'v' }, on || !digits ? f.value : t('item.maskedCard', { last4: digits.slice(-4) })),
+    return h('div', { class: 'field' }, h('div', { class: 'k' }, f.name), h('div', { class: 'box' }, h('span', { class: 'lead' }, icon('card', 16)),
+      h('div', { class: 'v mono' }, on || !digits ? f.value : t('item.maskedCard', { last4: digits.slice(-4) })),
       h('div', { class: 'actions' }, iconBtn(on ? 'eye-off' : 'eye', t(on ? 'item.hide' : 'item.reveal'), () => void toggle(f.id)),
         iconBtn('copy', t('item.copy', { name: f.name }), () => void copyText(pass, f.value, f.name)))))
   }
@@ -211,7 +216,7 @@ function sshAlg(it: Item): string | undefined {
 }
 
 function linkNode(href: string, text: string): HTMLElement {
-  return h('div', { class: 'v' }, h('a', { href, target: '_blank', rel: 'noopener noreferrer', title: t('item.openLink', { url: href }) }, text))
+  return h('div', { class: 'v mono' }, h('a', { href, target: '_blank', rel: 'noopener noreferrer', title: t('item.openLink', { url: href }) }, text))
 }
 
 function passkeyCard(ctx: Ctx, r: ItemRow, p: PasskeyRecord, canWrite: boolean): HTMLElement {
@@ -267,17 +272,17 @@ function actions(ctx: Ctx, r: ItemRow): { slot: HTMLElement; move: () => void; t
 function totpLive(ctx: Ctx, secret: string): HTMLElement {
   const { pass } = ctx
   const box = h('span', { class: 'live' })
-  const C = 2 * Math.PI * 14
+  const C = 2 * Math.PI * 10
   const tick = async () => {
     if (!box.isConnected && box.dataset.seen) return clearInterval(timer)
     box.dataset.seen = '1'
     try {
       const st = await pass.totp(secret)
       const low = st.remaining <= 5
-      const arc = svg('circle', { class: 'arc', cx: '16', cy: '16', r: '14', 'stroke-dasharray': String(C), 'stroke-dashoffset': String(ringOffset(st.remaining, st.period, C)) })
-      const ring = svg('svg', { class: 'ring' + (low ? ' low' : ''), viewBox: '0 0 32 32', 'aria-hidden': 'true' })
-      ring.append(svg('circle', { class: 'track', cx: '16', cy: '16', r: '14' }), arc)
-      box.replaceChildren(h('span', { class: 'v big' }, groupCode(st.code)),
+      const arc = svg('circle', { class: 'arc', cx: '11', cy: '11', r: '10', 'stroke-dasharray': String(C), 'stroke-dashoffset': String(ringOffset(st.remaining, st.period, C)) })
+      const ring = svg('svg', { class: 'ring' + (low ? ' low' : ''), viewBox: '0 0 22 22', 'aria-hidden': 'true' })
+      ring.append(svg('circle', { class: 'track', cx: '11', cy: '11', r: '10' }), arc)
+      box.replaceChildren(h('span', { class: 'v mono code' }, groupCode(st.code)),
         iconBtn('copy', t('item.copyCode'), () => void copyText(pass, st.code, t('item.code'))),
         h('span', { class: 'ringwrap', role: 'timer', 'aria-label': `${st.remaining}s` }, ring as unknown as Node, h('span', { class: 'ring-n' + (low ? ' low' : '') }, String(st.remaining))))
     } catch { box.replaceChildren(h('span', { class: 'bad' }, t('item.codeInvalid'))); clearInterval(timer) }

@@ -43,3 +43,18 @@
 .ed .inp textarea { border: 0; background: transparent; box-shadow: none; padding: 0; flex: 1; min-width: 0; resize: vertical; outline: none; }
 .ed .inp > .act { flex: none; }
 .ed .ed-line > textarea { flex: 1; min-width: 0; width: 100%; }
+/* pf-136: editor field rows */
+.ed .ed-meter:empty { display: none; }
+.ed .inp textarea.ed-notes { overflow: hidden; resize: none; min-height: 0; }
+.ed .inp > .gen { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+.ed .inp input.mono { font-family: var(--mono); letter-spacing: .04em; }
+.ed .ed-sec { display: flex; flex-direction: column; gap: 6px; }
+.ed .ed-sec > .hint, .ed .ed-sec p.hint { margin: 0; }
+.ed .ed-sec > button.link { align-self: flex-start; padding: 0; }
+.ed .ed-fh { font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 500; color: var(--ink); }
+.ed .ed-ask { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: var(--row); font-size: var(--fs-body); }
+.ed .ed-vault { display: flex; align-items: center; gap: 8px; min-height: var(--row); width: 100%; padding: 0 var(--pad); border: 1px solid var(--hair); border-radius: var(--field-r); background: var(--card); color: var(--ink); font-size: var(--fs-body); text-align: left; cursor: pointer; }
+.ed .ed-vault:disabled { cursor: default; }
+.ed .ed-vault .k { color: var(--ink-2); }
+.ed .ed-vault .v { margin-left: auto; color: var(--ink-3); }
+.ed .ed-vault svg { flex: none; color: var(--ink-3); }

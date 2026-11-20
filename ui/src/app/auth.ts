@@ -3,6 +3,7 @@ import { errMessage } from '../pass.ts'
 import { t } from '../i18n.ts'
 import type { AppOptions } from './ctx.ts'
 import { h, icon } from './dom.ts'
+import { callout, field } from './ui.ts'
 import { offerAfterSignIn } from './lockscreen.ts'
 import { linkScreen } from './link.ts'
 import { authShell } from './authshell.ts'
@@ -116,32 +117,39 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
   function signIn(view: 'sign-in' | 'unlock'): void {
     const unlocking = view === 'unlock'
     const emailIn = input({ type: 'email', autocomplete: 'username', value: em, readonly: unlocking, required: true })
-    const { pw, label } = pwField(t('auth.field.password'))
-    const err = alertBox()
-    const info = h('div', { class: 'auth-banner', hidden: true }, icon('lock', 16), t('auth.err.locked.info'))
-    const off = banner('', t('auth.err.offline.title'), t('auth.err.offline.body'), 'login')
-    const go = h('button', { class: 'primary wide', type: 'submit' }, t(unlocking ? 'auth.unlock.submit' : 'auth.signin.submit'))
+    const pw = input({ type: 'password', autocomplete: 'current-password' })
+    const eye = h('button', { class: 'act', type: 'button', 'aria-label': t('auth.field.show') }, icon('eye', 16))
+    eye.addEventListener('click', () => {
+      const show = pw.type === 'password'
+      pw.type = show ? 'text' : 'password'
+      eye.setAttribute('aria-label', t(show ? 'auth.field.hide' : 'auth.field.show'))
+      eye.replaceChildren(icon(show ? 'eye-off' : 'eye', 16))
+    })
+    const emailF = field({ label: t('auth.field.email'), icon: 'mail', input: emailIn })
+    const pwF = field({ label: t('auth.field.password'), icon: 'lock', input: pw, actions: [eye] })
+    const info = callout({ tone: 'info', icon: 'lock', body: t('auth.err.locked.info') })
+    info.hidden = true
+    const gone = callout({ tone: 'bad', icon: 'lock', body: t('auth.err.deleted') })
+    gone.hidden = true
+    const off = callout({ tone: 'bad', icon: 'cloud-off', title: t('auth.err.offline.title'), body: t('auth.err.offline.body') })
+    const go = h('button', { class: 'primary lg wide', type: 'submit' }, t(unlocking ? 'auth.unlock.submit' : 'auth.signin.submit'))
     let timer: ReturnType<typeof setInterval> | undefined
     const setOffline = (on: boolean) => { off.toggleAttribute('hidden', !on); go.toggleAttribute('disabled', on) }
     setOffline(typeof navigator !== 'undefined' && navigator.onLine === false)
-    const mark = (bad: boolean) => pw.setAttribute('aria-invalid', String(bad))
     const idle = () => { go.textContent = t(unlocking ? 'auth.unlock.submit' : 'auth.signin.submit'); go.removeAttribute('disabled') }
+    const clear = () => { clearInterval(timer); emailF.setError(); pwF.setError(); info.hidden = true; gone.hidden = true }
     const showErr = (e: unknown) => {
       const c = classify(e, typeof navigator === 'undefined' || navigator.onLine !== false)
-      clearInterval(timer)
-      info.setAttribute('hidden', '')
-      err.setAttribute('hidden', '')
-      mark(false)
+      clear()
       if (c.kind === 'offline') { setOffline(true); idle(); go.setAttribute('disabled', ''); addEventListener('online', () => setOffline(false), { once: true }); return }
-      err.removeAttribute('hidden')
       if (c.kind === 'rate') {
+        // One timer drives both the message and the button, so the two never disagree.
         let n = c.wait
-        mark(true)
+        go.textContent = t(unlocking ? 'auth.unlock.submit' : 'auth.signin.submit')
+        go.setAttribute('disabled', '')
         const tick = () => {
-          if (!err.isConnected || n <= 0) { clearInterval(timer); err.setAttribute('hidden', ''); idle(); return }
-          err.textContent = t('auth.err.rate', { n })
-          go.textContent = t('auth.signin.wait', { n })
-          go.setAttribute('disabled', '')
+          if (!pw.isConnected || n <= 0) { clearInterval(timer); pwF.setError(); idle(); return }
+          pwF.setError(t('auth.err.rate', { n }))
           n--
         }
         tick()
@@ -149,28 +157,34 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
         return
       }
       idle()
-      mark(true)
-      if (c.kind === 'wrong') err.textContent = t(unlocking ? 'auth.err.wrong.unlock' : 'auth.err.wrong')
-      else if (c.kind === 'locked') { err.textContent = t('auth.err.locked'); info.removeAttribute('hidden') }
-      else if (c.kind === 'deleted') err.textContent = t('auth.err.deleted')
-      else { mark(false); err.textContent = c.text }
+      if (c.kind === 'wrong') pwF.setError(t(unlocking ? 'auth.err.wrong.unlock' : 'auth.err.wrong'))
+      else if (c.kind === 'locked') { pwF.setError(t('auth.err.locked')); info.hidden = false }
+      else if (c.kind === 'deleted') gone.hidden = false
+      else pwF.setError(c.text)
     }
-    const form = h('form', { class: 'auth-form', novalidate: true },
-      ...(unlocking ? [] : [h('div', { class: 'auth-or' }, t('auth.signin.or'))]),
-      h('label', {}, t('auth.field.email'), emailIn), label, err, info,
+    const needEmail = () => { if (emailIn.value.trim()) return false; emailF.setError(t('auth.err.email')); emailIn.focus(); return true }
+    const needPw = (key = 'auth.err.password') => { if (pw.value) return false; pwF.setError(t(key)); if (!emailF.el.querySelector('[aria-invalid]')) pw.focus(); return true }
+    const dev = h('button', { class: 'lg wide', type: 'button', onclick: () => viaDevice() }, icon('smartphone', 16), t('auth.signin.device'))
+    const form = h('form', { class: 'auth-form auth-signin', novalidate: true },
+      emailF.el, pwF.el, info, gone,
       h('div', { class: 'auth-row2' },
-        h('button', { class: 'text', type: 'button', onclick: () => external(recoverScreen) }, t('auth.signin.forgot')),
-        ...(unlocking || !PASSKEY_SIGNIN ? [] : [h('button', { class: 'text', type: 'button', onclick: () => void passkey() }, icon('key', 14), t('auth.signin.passkey'))])),
-      go)
+        h('button', { class: 'link', type: 'button', onclick: () => external(recoverScreen) }, t('auth.signin.forgot')),
+        ...(unlocking || !PASSKEY_SIGNIN ? [] : [h('button', { class: 'link', type: 'button', onclick: () => void passkey() }, icon('passkey', 14), t('auth.signin.passkey'))])),
+      h('div', { class: 'auth-actions' }, go,
+        ...(unlocking ? [] : [h('div', { class: 'auth-or' }, t('auth.signin.or')), dev])))
     function viaDevice() {
-      if (!emailIn.value.trim()) { err.removeAttribute('hidden'); err.textContent = t('auth.err.email'); emailIn.focus(); return }
+      clear()
+      // The server starts a link only for a signed-in session, so the password sign-in runs first.
+      const bad = needEmail()
+      if (!bad && needPw('auth.err.password.first')) return
+      if (bad) return
       toLink = true
       form.requestSubmit()
     }
     async function passkey() {
+      clear()
       em = emailIn.value.trim()
-      if (!em) { err.removeAttribute('hidden'); err.textContent = t('auth.err.email'); emailIn.focus(); return }
-      err.setAttribute('hidden', '')
+      if (needEmail()) return
       go.setAttribute('disabled', '')
       go.textContent = t('auth.passkey.waiting')
       try {
@@ -180,15 +194,20 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
       } catch (e) {
         idle()
         const c = classify(e)
-        if (c.kind === 'other') { err.removeAttribute('hidden'); err.textContent = t('auth.passkey.failed') } else showErr(e)
+        if (c.kind === 'other') pwF.setError(t('auth.passkey.failed')); else showErr(e)
       }
     }
+    for (const i of [emailIn, pw]) i.addEventListener('input', () => { if (!timer) { emailF.setError(); pwF.setError() } })
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       if (go.hasAttribute('disabled')) return
+      clear()
+      timer = undefined
+      const noEmail = !unlocking && needEmail()
+      if (noEmail || needPw()) { toLink = false; return }
       em = emailIn.value.trim()
       go.setAttribute('disabled', '')
-      go.textContent = t('auth.signin.working')
+      go.replaceChildren(h('span', { class: 'auth-spin', 'aria-hidden': 'true' }), t('auth.signin.working'))
       try {
         const password = pw.value
         const out = await (unlocking ? pass.unlock(password) : pass.signIn(em, password))
@@ -202,12 +221,11 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
     })
     frame([h('h1', {}, t(unlocking ? 'auth.unlock.title' : 'auth.signin.title')),
       h('p', { class: 'sub' }, t(unlocking ? 'auth.unlock.sub' : 'auth.signin.sub')),
-      ...(unlocking ? [] : [off, h('button', { class: 'wide', type: 'button', onclick: () => viaDevice() }, icon('login', 16), t('auth.signin.device'))]),
-      ...(unlocking ? [off] : []),
+      off,
       form,
       unlocking
         ? h('button', { class: 'link', type: 'button', onclick: async () => { carry = undefined; await pass.signOut(); await done() } }, t('auth.unlock.other'))
-        : h('p', { class: 'auth-foot' }, t('auth.signin.new'), ' ', h('button', { class: 'text', type: 'button', onclick: () => external(signupScreen) }, t('auth.signin.create')))])
+        : h('p', { class: 'auth-foot' }, t('auth.signin.new'), ' ', h('button', { class: 'link', type: 'button', onclick: () => external(signupScreen) }, t('auth.signin.create')))])
     ;(unlocking ? pw : em ? pw : emailIn).focus()
   }
 
