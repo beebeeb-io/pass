@@ -241,7 +241,7 @@ export interface SessionInfo { id: string; deviceName: string; createdAt: number
 export interface DeviceInfo { id: string; name: string; createdAt: number; lastSeen: number; current: boolean }
 export interface ActivityEntry { id: string; kind: string; at: number; detail?: string; ip?: string }
 export interface ActivityPage { entries: ActivityEntry[]; next?: string }
-export interface ItemRevision { revision: number; createdAt: number; item: Item }
+export interface ItemRevision { revision: number; createdAt: number; item: Item; seq?: number }
 export interface Member { userId: string; email: string; role: Role }
 export interface Invite { id: string; vaultId: string; vaultName?: string; email: string; role: Role; state: string }
 export interface SharedItem { vaultId: string; itemId: string; role: Role; from?: string; item?: Item }
