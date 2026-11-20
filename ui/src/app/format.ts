@@ -7,7 +7,10 @@ function toDate(t: number | string | undefined): Date | null {
   let ms: number
   if (typeof t === 'number') ms = Math.abs(t) < 1e12 ? t * 1000 : t
   else if (/^\s*-?\d+(\.\d+)?\s*$/.test(t)) { const n = Number(t); ms = Math.abs(n) < 1e12 ? n * 1000 : n }
-  else ms = Date.parse(t)
+  else {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t)
+    ms = m ? new Date(+m[1]!, +m[2]! - 1, +m[3]!).getTime() : Date.parse(t)
+  }
   if (!Number.isFinite(ms)) return null
   const d = new Date(ms)
   return Number.isNaN(d.getTime()) ? null : d

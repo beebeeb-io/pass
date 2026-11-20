@@ -31,3 +31,8 @@ test('plainError', () => {
   expect(plainError(new Error('recursive use of an object detected which would lead to unsafe aliasing in rust'))).toBe('Something went wrong. Try again.')
   expect(plainError(undefined)).toBe('Something went wrong. Try again.')
 })
+
+test('fmtDay date-only string is local, not UTC', () => {
+  expect(fmtDay('1990-04-12')).toBe('12 Apr 1990')
+  expect(fmtDay('2026-01-01')).toBe('1 Jan 2026')
+})

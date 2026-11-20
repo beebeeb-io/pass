@@ -21,26 +21,33 @@ export function placeMenu(
 }
 
 let uid = 0
+const layers: object[] = []
+const isTop = (t: object) => layers[layers.length - 1] === t
+const popLayer = (t: object) => { const i = layers.indexOf(t); if (i >= 0) layers.splice(i, 1) }
 
 export function dialog(o: { title: string; body: (Node | string)[]; actions: HTMLButtonElement[]; label?: string; onClose?: () => void; role?: 'dialog' | 'alertdialog'; focusFirst?: HTMLElement }): { el: HTMLElement; close(): void } {
   const prev = document.activeElement as HTMLElement | null
   const titleId = `dlg-t-${++uid}`
   const x = h('button', { class: 'dlg-x ghost', type: 'button', 'aria-label': 'Close', onclick: () => close() }, icon('x', 14))
-  const card = h('div', { class: 'dlg', role: o.role ?? 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, ...(o.label ? { 'aria-label': undefined } : {}) },
+  const card = h('div', { class: 'dlg', role: o.role ?? 'dialog', 'aria-modal': 'true', ...(o.label ? { 'aria-label': o.label } : { 'aria-labelledby': titleId }) },
     h('div', { class: 'dlg-head' }, h('div', { class: 'dlg-title', id: titleId }, o.title), x),
     h('div', { class: 'dlg-body' }, ...o.body),
     ...(o.actions.length ? [h('div', { class: 'dlg-foot' }, ...o.actions)] : []))
   const scrim = h('div', { class: 'dlg-scrim' }, card)
   let closed = false
+  const tok = {}
+  layers.push(tok)
   function close() {
     if (closed) return
     closed = true
+    popLayer(tok)
     document.removeEventListener('keydown', onKey, true)
     scrim.remove()
     try { prev?.focus() } catch { /* element gone */ }
     o.onClose?.()
   }
   function onKey(ev: KeyboardEvent) {
+    if (!isTop(tok)) return
     if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); close(); return }
     if (ev.key !== 'Tab') return
     const f = focusables(card)
@@ -92,9 +99,12 @@ export function menu(anchor: HTMLElement | { x: number; y: number }, groups: Men
   el.style.left = pos.left + 'px'
   el.style.top = pos.top + 'px'
   let closed = false
+  const tok = {}
+  layers.push(tok)
   function close() {
     if (closed) return
     closed = true
+    popLayer(tok)
     document.removeEventListener('keydown', onKey, true)
     document.removeEventListener('mousedown', onDown, true)
     el.remove()
@@ -102,6 +112,7 @@ export function menu(anchor: HTMLElement | { x: number; y: number }, groups: Men
   }
   const enabled = () => items.filter((b) => !b.disabled)
   function onKey(ev: KeyboardEvent) {
+    if (!isTop(tok)) return
     const list = enabled()
     const i = list.indexOf(document.activeElement as HTMLButtonElement)
     if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); close() }
@@ -158,8 +169,9 @@ export function field(o: { label?: string; icon?: string; input: HTMLInputElemen
   function setError(msg?: string) {
     err.textContent = msg ?? ''
     err.hidden = !msg
-    if (msg) { o.input.setAttribute('aria-invalid', 'true'); o.input.setAttribute('aria-describedby', errId) }
-    else { o.input.removeAttribute('aria-invalid'); o.input.removeAttribute('aria-describedby') }
+    const tgt = wrap !== o.input ? [o.input, wrap] : [o.input]
+    if (msg) { for (const t of tgt) t.setAttribute('aria-invalid', 'true'); o.input.setAttribute('aria-describedby', errId) }
+    else { for (const t of tgt) t.removeAttribute('aria-invalid'); o.input.removeAttribute('aria-describedby') }
   }
   setError(o.error)
   return { el, setError }
@@ -181,9 +193,9 @@ export function strengthMeter(score: 0 | 1 | 2 | 3 | 4, label: string): HTMLElem
 
 export function emptyState(o: { icon: string; title: string; body?: string; actions?: HTMLElement[] }): HTMLElement {
   return h('div', { class: 'empty-state' },
-    icon(o.icon, 28),
-    h('div', { class: 't' }, o.title),
-    ...(o.body ? [h('div', { class: 's' }, o.body)] : []),
+    h('div', { class: 'tile lg' }, icon(o.icon, 22)),
+    h('h2', {}, o.title),
+    ...(o.body ? [h('p', {}, o.body)] : []),
     ...(o.actions?.length ? [h('div', { class: 'acts' }, ...o.actions)] : []))
 }
 
