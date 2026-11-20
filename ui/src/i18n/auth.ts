@@ -21,7 +21,7 @@ export const en: Record<string, string> = {
   'auth.signin.title': 'Sign in to Pass',
   'auth.signin.sub': 'One Beebeeb account for Drive, Pass, VPN, Chat and Mail.',
   'auth.signin.device': 'Sign in with another device',
-  'auth.signin.or': 'or use email and password',
+  'auth.signin.or': 'or',
   'auth.signin.submit': 'Sign in',
   'auth.signin.working': 'Unlocking vault…',
   'auth.signin.forgot': 'Forgot password?',
