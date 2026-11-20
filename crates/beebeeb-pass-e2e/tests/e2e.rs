@@ -82,7 +82,7 @@ fn client(token: &str, policy: MergePolicy) -> Client {
 }
 
 fn field(id: &str, name: &str, value: &str) -> Field {
-    Field { id: id.into(), name: name.into(), kind: FieldKind::Text, value: value.into() }
+    Field { id: id.into(), name: name.into(), kind: FieldKind::Text, value: value.into(), requestable: false }
 }
 
 fn login(title: &str, now: i64) -> Item {
@@ -92,7 +92,7 @@ fn login(title: &str, now: i64) -> Item {
 }
 
 fn meta(name: &str) -> VaultMeta {
-    VaultMeta { name: name.into(), icon: String::new() }
+    VaultMeta { name: name.into(), icon: String::new(), color: String::new() }
 }
 
 #[test]

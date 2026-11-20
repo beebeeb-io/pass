@@ -1,0 +1,6 @@
+folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
+Work/Infra,1,login,Example,a note,"Recovery: rc-1
+PIN: 0000",0,"https://example.org
+https://example.net",alice,bw-pass-1,otpauth://totp/x?secret=ABC
+,,note,Wifi code,secret note text,,0,,,,
+,0,card,Visa,,,0,,,,

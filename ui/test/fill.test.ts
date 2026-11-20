@@ -1,0 +1,112 @@
+import { expect, test } from 'bun:test'
+import { classify, formKind, fillableUrl, isNeverOffer, urlMatches } from '../src/detect.ts'
+import type { FieldInfo } from '../src/detect.ts'
+import { decideSave, Pass } from '../src/pass.ts'
+import type { Env, Item, KV, LoginMatch, SessionLike } from '../src/pass.ts'
+
+const f = (o: Partial<FieldInfo>): FieldInfo =>
+  ({ type: 'text', name: '', id: '', autocomplete: '', placeholder: '', label: '', maxLength: -1, ...o })
+
+test('classifies login, sign-up, otp and ignores search', () => {
+  expect(classify(f({ type: 'password', autocomplete: 'current-password' }))).toBe('password')
+  expect(classify(f({ type: 'password', autocomplete: 'new-password' }))).toBe('new-password')
+  expect(classify(f({ type: 'password', name: 'confirm_password' }))).toBe('new-password')
+  expect(classify(f({ type: 'password', name: 'pass' }))).toBe('password')
+  expect(classify(f({ type: 'email', name: 'email' }))).toBe('username')
+  expect(classify(f({ name: 'login' }))).toBe('username')
+  expect(classify(f({ autocomplete: 'one-time-code', maxLength: 6 }))).toBe('otp')
+  expect(classify(f({ name: 'totp_code', maxLength: 6 }))).toBe('otp')
+  expect(classify(f({ name: 'q', type: 'search' }))).toBe(null)
+  expect(classify(f({ name: 'search_query' }))).toBe(null)
+  expect(classify(f({ type: 'checkbox', name: 'user' }))).toBe(null)
+})
+test('form kind', () => {
+  expect(formKind(['username', 'password'])).toBe('login')
+  expect(formKind(['username', 'new-password', 'new-password'])).toBe('signup')
+  expect(formKind(['username'])).toBe('none')
+})
+test('site matching: host or subdomain, https only, no look-alikes', () => {
+  expect(urlMatches('https://example.com', 'https://example.com/login')).toBe(true)
+  expect(urlMatches('example.com', 'https://accounts.example.com/')).toBe(false)
+  expect(urlMatches('*.example.com', 'https://accounts.example.com/')).toBe(true)
+  expect(urlMatches('https://*.example.com', 'https://example.com/')).toBe(true)
+  expect(urlMatches('*.co.uk', 'https://evil.co.uk/')).toBe(false)
+  expect(urlMatches('*.com', 'https://evil.com/')).toBe(false)
+  expect(urlMatches('*.github.io', 'https://evil.github.io/')).toBe(false)
+  expect(urlMatches('*.example.com', 'https://example.com.evil.io/')).toBe(false)
+  expect(urlMatches('https://example.com', 'https://example.com.evil.io/')).toBe(false)
+  expect(urlMatches('https://example.com', 'https://notexample.com/')).toBe(false)
+  expect(urlMatches('https://example.com', 'http://example.com/')).toBe(false)
+  expect(urlMatches('http://localhost:3000', 'http://localhost:3000/')).toBe(true)
+  expect(fillableUrl('chrome://settings')).toBe(false)
+})
+test('never-offer covers subdomains only of listed hosts', () => {
+  expect(isNeverOffer(['bank.nl'], 'https://www.bank.nl/x')).toBe(true)
+  expect(isNeverOffer(['bank.nl'], 'https://notbank.nl/')).toBe(false)
+  expect(isNeverOffer([], 'https://bank.nl/')).toBe(false)
+})
+
+const login = (user: string, pw: string, id = 'a'): LoginMatch => ({ vaultId: 'v', row: { id, revision: 3, item: {
+  type: 'login', title: 'Ex', urls: ['https://example.com'], notes: '', created: 1, updated: 1,
+  fields: [{ id: 'u', name: 'Username', kind: 'text', value: user }, { id: 'p', name: 'Password', kind: 'hidden', value: pw }] } } })
+
+test('save decision: new, update, none', () => {
+  expect(decideSave([], 'me', 'pw')).toEqual({ kind: 'new' })
+  expect(decideSave([login('me', 'old')], 'me', 'pw')).toMatchObject({ kind: 'update', itemId: 'a' })
+  expect(decideSave([login('me', 'pw')], 'me', 'pw')).toEqual({ kind: 'none' })
+  expect(decideSave([login('other', 'x')], 'me', 'pw')).toEqual({ kind: 'new' })
+  expect(decideSave([], 'me', '')).toEqual({ kind: 'none' })
+})
+
+const kv = (): KV & { d: Record<string, any> } => {
+  const d: Record<string, any> = {}
+  return { d, get: async (k) => Object.fromEntries(k.filter((x) => x in d).map((x) => [x, d[x]])),
+    set: async (i) => void Object.assign(d, i), remove: async (k) => void k.forEach((x) => delete d[x]) }
+}
+function setup() {
+  const saved: any[] = []
+  const items = [
+    { id: 'a', revision: 3, deleted: false, item: login('me', 'old').row.item },
+    { id: 'b', revision: 1, deleted: false, item: { ...login('x', 'y').row.item, title: 'Other', urls: ['https://other.org'] } },
+  ]
+  const sess: SessionLike = {
+    createVault: async () => ({ id: 'v', revision: 1 }), updateVaultMeta: async () => 1, signOutRemote: async () => {},
+    signIn: async () => 'signed_in', verifySecondFactor: async () => {}, lock() {}, signOut() {},
+    isSignedIn: () => true, isUnlocked: () => true, unlockWithRecoveryPhrase() {}, unlockSealed() {},
+    listVaults: async () => [{ id: 'v', role: 'owner', revision: 1, name: 'P', icon: '' }],
+    pullItems: async () => ({ revision: 1, items }),
+    saveItem: async (v, id, item, base) => { saved.push({ v, id, item, base }); return base + 1 }, deleteItem: async () => 1,
+  }
+  const e: Env = { local: kv(), fetch: (async () => new Response('{}')) as any,
+    makeSession: async () => sess, scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {},
+    generate: async (o) => 'x'.repeat(o.length) }
+  return { p: new Pass(e), saved }
+}
+
+test('fill returns only the login for this site', async () => {
+  const { p } = setup()
+  await p.signIn('e', 'pw')
+  expect((await p.matches('https://example.com/login')).map((m) => m.row.id)).toEqual(['a'])
+  expect(await p.fillData('v', 'a', 'https://example.com/')).toEqual({ username: 'me', password: 'old' })
+  await expect(p.fillData('v', 'b', 'https://example.com/')).rejects.toThrow() // other site's login
+})
+test('save writes a new login; update bumps from the current revision', async () => {
+  const { p, saved } = setup()
+  await p.signIn('e', 'pw')
+  await p.saveLogin('https://new.site/signup', 'me', 'pw1')
+  expect(saved[0].base).toBe(0)
+  expect(saved[0].item.urls).toEqual(['https://new.site'])
+  expect(saved[0].item.fields.map((x: any) => x.value)).toEqual(['me', 'pw1'])
+  await p.updatePassword('https://example.com/', 'v', 'a', 'newpw')
+  expect(saved[1]).toMatchObject({ id: 'a', base: 3 })
+  expect(saved[1].item.fields.find((x: any) => x.id === 'p').value).toBe('newpw')
+  expect(saved[1].item.fields.find((x: any) => x.id === 'u').value).toBe('me')
+})
+test('generate via adapter; never-offer list round-trips', async () => {
+  const { p } = setup()
+  expect((await p.generate()).length).toBe(20)
+  await p.setNeverOffer('Bank.nl', true)
+  await p.setNeverOffer('a.io', true)
+  expect(await p.neverOfferList()).toEqual(['a.io', 'bank.nl'])
+  expect(await p.setNeverOffer('bank.nl', false)).toEqual(['a.io'])
+})

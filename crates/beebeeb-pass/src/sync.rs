@@ -7,10 +7,11 @@ use uuid::Uuid;
 
 use beebeeb_core::product_keys::ProductKey;
 
-use crate::api::{CreateVault, PassTransport, PutItem, Role, UpdateVault, b64, unb64};
+use crate::api::{CreateVault, VaultRow, PassTransport, PutItem, Role, UpdateVault, b64, unb64};
 use crate::cache::{CachedItem, PassCache};
 use crate::envelope::{
-    self, VaultKey, decrypt_item, decrypt_vault_meta, encrypt_item, encrypt_vault_meta,
+    self, ItemKey, VaultKey, decrypt_item_keyed, decrypt_vault_meta, encrypt_item_with_key,
+    encrypt_vault_meta,
 };
 use crate::error::{PassError, TransportError};
 use crate::merge::{MergePolicy, merge_items};
@@ -45,6 +46,7 @@ pub struct VaultInfo {
     pub revision: u64,
     pub name: String,
     pub icon: String,
+    pub color: String,
 }
 
 /// One row of a stateless pull: the opened item, or a tombstone.
@@ -61,8 +63,15 @@ pub struct SyncClient<T: PassTransport, C: PassCache> {
     cache: C,
     policy: MergePolicy,
     keys: HashMap<Uuid, VaultKey>,
+    /// Per-item keys of envelope v2, learned on open and kept across edits. A v1 item has none until
+    /// its next save mints one.
+    item_keys: HashMap<(Uuid, Uuid), ItemKey>,
     /// Revision of the tombstone the server holds per (vault, item): the base to recreate over it.
     tombstones: HashMap<(Uuid, Uuid), u64>,
+    /// Vault rows (wrapped key, encrypted meta) as last listed, for the offline snapshot.
+    rows: Vec<VaultRow>,
+    /// Unix ms of the last successful sync, set by the host (no clock here: wasm has none); 0 = never.
+    last_synced: u64,
 }
 
 impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
@@ -72,7 +81,10 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             cache,
             policy,
             keys: HashMap::new(),
+            item_keys: HashMap::new(),
             tombstones: HashMap::new(),
+            rows: Vec::new(),
+            last_synced: 0,
         }
     }
 
@@ -80,10 +92,61 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     /// caller replaces or clears it on lock.
     pub fn lock(&mut self) {
         self.keys.clear();
+        self.item_keys.clear();
+    }
+
+    /// The vault key, if unwrapped.
+    pub fn vault_key(&self, vault_id: &Uuid) -> Option<&VaultKey> {
+        self.keys.get(vault_id)
+    }
+
+    /// The item key this client knows for an item (v2 items it opened or saved).
+    pub fn item_key(&self, vault_id: &Uuid, item_id: &Uuid) -> Option<&ItemKey> {
+        self.item_keys.get(&(*vault_id, *item_id))
+    }
+
+    /// Remember an item key learned through [`Self::open_item_keyed`] (the `&self` open paths cannot).
+    pub fn set_item_key(&mut self, vault_id: Uuid, item_id: Uuid, key: ItemKey) {
+        self.item_keys.insert((vault_id, item_id), key);
+    }
+
+    /// Like `open_item`, also returning the item key of a v2 envelope.
+    pub fn open_item_keyed(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        sealed: &[u8],
+    ) -> Result<(Item, Option<ItemKey>), PassError> {
+        decrypt_item_keyed(self.key(vault_id)?, vault_id, item_id, sealed)
+    }
+
+    /// Seal with the item's known key, or a fresh one (not remembered: `&self`).
+    fn seal(&self, vault_id: &Uuid, item_id: &Uuid, item: &Item) -> Result<Vec<u8>, PassError> {
+        let vk = self.key(vault_id)?;
+        match self.item_keys.get(&(*vault_id, *item_id)) {
+            Some(ik) => encrypt_item_with_key(vk, ik, vault_id, item_id, item),
+            None => encrypt_item_with_key(vk, &ItemKey::generate(), vault_id, item_id, item),
+        }
     }
 
     pub fn cache(&self) -> &C {
         &self.cache
+    }
+    pub fn cache_mut(&mut self) -> &mut C {
+        &mut self.cache
+    }
+    /// The vault rows as last listed (or loaded from a snapshot).
+    pub fn vault_rows(&self) -> &[VaultRow] {
+        &self.rows
+    }
+    pub fn set_vault_rows(&mut self, rows: Vec<VaultRow>) {
+        self.rows = rows;
+    }
+    pub fn last_synced(&self) -> u64 {
+        self.last_synced
+    }
+    pub fn set_last_synced(&mut self, unix_ms: u64) {
+        self.last_synced = unix_ms;
     }
     pub fn transport(&self) -> &T {
         &self.transport
@@ -145,8 +208,14 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
 
     /// List the account's vaults, unwrapping each vault key under `pass_root` and opening its meta.
     pub async fn list_vaults(&mut self, pass_root: &ProductKey) -> Result<Vec<VaultInfo>, PassError> {
-        let list = self.transport.list_vaults().await?;
+        let list = match self.transport.list_vaults().await {
+            Ok(l) => l,
+            // Offline with a loaded snapshot: serve the vault rows it brought (their keys are already unwrapped).
+            Err(TransportError::Network(_)) if !self.rows.is_empty() => crate::api::VaultList { vaults: self.rows.clone() },
+            Err(e) => return Err(e.into()),
+        };
         let mut out = Vec::with_capacity(list.vaults.len());
+        self.rows = list.vaults.clone();
         for row in list.vaults {
             let key = envelope::unwrap_vault_key(pass_root, &row.id, &unb64(&row.wrapped_key)?)?;
             let meta = decrypt_vault_meta(&key, &row.id, &unb64(&row.encrypted_meta)?)?;
@@ -157,6 +226,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                 revision: row.revision,
                 name: meta.name,
                 icon: meta.icon,
+                color: meta.color,
             });
         }
         Ok(out)
@@ -184,11 +254,11 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     }
 
     pub fn seal_item(&self, vault_id: &Uuid, item_id: &Uuid, item: &Item) -> Result<Vec<u8>, PassError> {
-        encrypt_item(self.key(vault_id)?, vault_id, item_id, item)
+        self.seal(vault_id, item_id, item)
     }
 
     pub fn open_item(&self, vault_id: &Uuid, item_id: &Uuid, sealed: &[u8]) -> Result<Item, PassError> {
-        decrypt_item(self.key(vault_id)?, vault_id, item_id, sealed)
+        Ok(decrypt_item_keyed(self.key(vault_id)?, vault_id, item_id, sealed)?.0)
     }
 
     /// Stateless fetch of everything since `since`, opened. Touches neither cache nor revision.
@@ -198,12 +268,23 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         vault_id: &Uuid,
         since: u64,
     ) -> Result<(u64, Vec<RemoteItem>), PassError> {
-        let resp = self.transport.list_items(vault_id, since).await?;
+        let resp = match self.transport.list_items(vault_id, since).await {
+            Ok(r) => r,
+            // Offline with a loaded snapshot: the cached items (all of them, whatever `since` was).
+            Err(TransportError::Network(_)) if self.keys.contains_key(vault_id) && !self.rows.is_empty() => {
+                let mut rows = Vec::new();
+                for (id, c) in self.cache.list_items(vault_id)? {
+                    rows.push(RemoteItem { id, revision: c.revision, deleted: false, item: Some(c.item) });
+                }
+                return Ok((self.cache.vault_revision(vault_id)?, rows));
+            }
+            Err(e) => return Err(e.into()),
+        };
         let mut rows = Vec::with_capacity(resp.items.len());
         for row in &resp.items {
             let item = match (&row.ciphertext, row.deleted) {
                 (Some(ct), false) => {
-                    Some(decrypt_item(self.key(vault_id)?, vault_id, &row.id, &unb64(ct)?)?)
+                    Some(decrypt_item_keyed(self.key(vault_id)?, vault_id, &row.id, &unb64(ct)?)?.0)
                 }
                 (None, false) => {
                     return Err(PassError::Format("live item without ciphertext".into()));
@@ -215,6 +296,29 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         Ok((resp.revision, rows))
     }
 
+    /// Mirrors a full (`since` 0) stateless fetch into the cache, so the offline snapshot has the items. Rows the
+    /// fetch did not return are dropped from the cache.
+    pub fn record_full_fetch(&mut self, vault_id: &Uuid, revision: u64, rows: &[RemoteItem]) -> Result<(), PassError> {
+        let live: std::collections::HashSet<Uuid> =
+            rows.iter().filter(|r| !r.deleted && r.item.is_some()).map(|r| r.id).collect();
+        for (id, _) in self.cache.list_items(vault_id)? {
+            if !live.contains(&id) {
+                self.cache.remove_item(vault_id, &id)?;
+            }
+        }
+        for r in rows {
+            if let (false, Some(item)) = (r.deleted, r.item.clone()) {
+                self.cache.put_item(vault_id, &r.id, CachedItem { revision: r.revision, item })?;
+            }
+        }
+        self.cache.set_vault_revision(vault_id, revision)
+    }
+
+    /// Drops one item from the cache (a stateless save or delete changed it on the server), so the next use pulls it fresh.
+    pub fn forget_cached(&mut self, vault_id: &Uuid, item_id: &Uuid) -> Result<(), PassError> {
+        self.cache.remove_item(vault_id, item_id)
+    }
+
     /// One PUT at an explicit base revision (0 creates); a 409 is returned as is, with no merge.
     pub async fn put_at(
         &self,
@@ -223,7 +327,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         item: &Item,
         base_revision: u64,
     ) -> Result<u64, PassError> {
-        let sealed = encrypt_item(self.key(vault_id)?, vault_id, item_id, item)?;
+        let sealed = self.seal(vault_id, item_id, item)?;
         let body = PutItem { ciphertext: b64(&sealed), base_revision };
         Ok(self.transport.put_item(vault_id, item_id, &body).await?)
     }
@@ -249,6 +353,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         };
         // Decrypt everything first so a bad item leaves the cache untouched.
         let mut apply = Vec::new();
+        let mut new_keys = Vec::new();
         for row in &resp.items {
             if row.deleted {
                 apply.push((row.id, None, row.revision));
@@ -257,7 +362,11 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                     .ciphertext
                     .as_deref()
                     .ok_or_else(|| PassError::Format("live item without ciphertext".into()))?;
-                let item = decrypt_item(self.key(vault_id)?, vault_id, &row.id, &unb64(ct)?)?;
+                let (item, ik) =
+                    decrypt_item_keyed(self.key(vault_id)?, vault_id, &row.id, &unb64(ct)?)?;
+                if let Some(ik) = ik {
+                    new_keys.push((row.id, ik));
+                }
                 apply.push((
                     row.id,
                     Some(CachedItem {
@@ -268,9 +377,13 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                 ));
             }
         }
+        for (id, ik) in new_keys {
+            self.item_keys.insert((*vault_id, id), ik);
+        }
         for (id, c, rev) in apply {
             match c {
                 None => {
+                    self.item_keys.remove(&(*vault_id, id));
                     self.cache.remove_item(vault_id, &id)?;
                     self.tombstones.insert((*vault_id, id), rev);
                     report.deleted.push(id);
@@ -314,7 +427,10 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         let mut to_write = item;
         let mut merged = false;
         for _ in 0..MAX_ATTEMPTS {
-            let sealed = encrypt_item(self.key(vault_id)?, vault_id, item_id, &to_write)?;
+            self.item_keys
+                .entry((*vault_id, *item_id))
+                .or_insert_with(ItemKey::generate);
+            let sealed = self.seal(vault_id, item_id, &to_write)?;
             let body = PutItem {
                 ciphertext: b64(&sealed),
                 base_revision: base_rev,
@@ -405,6 +521,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         for _ in 0..MAX_ATTEMPTS {
             match self.transport.delete_item(vault_id, item_id, base_rev).await {
                 Ok(rev) => {
+                    self.item_keys.remove(&(*vault_id, *item_id));
                     self.cache.remove_item(vault_id, item_id)?;
                     self.tombstones.insert((*vault_id, *item_id), rev);
                     return Ok(rev);
@@ -431,6 +548,112 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         Err(PassError::Transport(TransportError::Conflict {
             current_revision: base_rev,
         }))
+    }
+}
+
+/// Task 44: vault delete, move between vaults, trash purge, and the raw history fetch.
+impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
+    /// Deletes a vault (owner only) and forgets its key and cached items.
+    pub async fn delete_vault(&mut self, vault_id: &Uuid, base_revision: u64) -> Result<(), PassError> {
+        self.transport.delete_vault(vault_id, base_revision).await?;
+        self.keys.remove(vault_id);
+        self.item_keys.retain(|(v, _), _| v != vault_id);
+        self.tombstones.retain(|(v, _), _| v != vault_id);
+        for (id, _) in self.cache.list_items(vault_id)? {
+            self.cache.remove_item(vault_id, &id)?;
+        }
+        Ok(())
+    }
+
+    /// Past revisions as the server holds them: `(revision, sealed bytes, created_at)`, newest first.
+    pub(crate) async fn fetch_history(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+    ) -> Result<Vec<(u64, Vec<u8>, i64)>, PassError> {
+        let resp = self.transport.item_history(vault_id, item_id).await?;
+        let mut rows = resp
+            .revisions
+            .iter()
+            .map(|r| Ok((r.revision, unb64(&r.ciphertext)?, r.created_at)))
+            .collect::<Result<Vec<_>, PassError>>()?;
+        rows.sort_by_key(|r| std::cmp::Reverse(r.0));
+        Ok(rows)
+    }
+
+    /// Writes `item` as a new revision of an existing item at the revision the server holds now
+    /// (pulls first). Keeps the item key. Used by restore, which must not merge.
+    pub(crate) async fn put_over_current(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        item: Item,
+        item_key: Option<ItemKey>,
+    ) -> Result<Saved, PassError> {
+        self.pull(vault_id).await?;
+        let cur = self
+            .cache
+            .get_item(vault_id, item_id)?
+            .ok_or_else(|| PassError::Format("item does not exist".into()))?;
+        if let Some(k) = item_key {
+            self.item_keys.insert((*vault_id, *item_id), k);
+        }
+        let rev = self.put_at(vault_id, item_id, &item, cur.revision).await?;
+        self.cache.put_item(vault_id, item_id, CachedItem { revision: rev, item: item.clone() })?;
+        Ok(Saved { item, revision: rev, merged: false })
+    }
+
+    /// Moves an item to another vault: the same item key is re-wrapped under the target vault key
+    /// (the target write comes first, so a failure never loses the item), then the source copy is
+    /// deleted. Returns the item's revision in the target vault.
+    pub async fn move_item(&mut self, from: &Uuid, to: &Uuid, item_id: &Uuid) -> Result<u64, PassError> {
+        if from == to {
+            return Err(PassError::Format("source and target vault are the same".into()));
+        }
+        self.key(to)?;
+        self.pull(from).await?;
+        self.pull(to).await?;
+        let src = self
+            .cache
+            .get_item(from, item_id)?
+            .ok_or_else(|| PassError::Format("item does not exist".into()))?;
+        if self.cache.get_item(to, item_id)?.is_some() {
+            return Err(PassError::Format("item already exists in the target vault".into()));
+        }
+        if self.cache.list_items(to)?.len() >= MAX_ITEMS_PER_VAULT {
+            return Err(PassError::Limit(format!("vault has {MAX_ITEMS_PER_VAULT} items")));
+        }
+        let ik = self
+            .item_keys
+            .get(&(*from, *item_id))
+            .map(|k| ItemKey::from_bytes(*k.as_bytes()))
+            .unwrap_or_else(ItemKey::generate);
+        self.item_keys.insert((*to, *item_id), ik);
+        let base = self.tombstone_revision(to, item_id).await?;
+        let rev = self.put_at(to, item_id, &src.item, base).await?;
+        self.tombstones.remove(&(*to, *item_id));
+        self.cache.put_item(to, item_id, CachedItem { revision: rev, item: src.item })?;
+        self.delete_item(from, item_id).await?;
+        Ok(rev)
+    }
+
+    /// Deletes (normal deletes, tombstoned) every item of the vault trashed at or before `cutoff_ms`.
+    /// Pulls first. Returns the purged ids; younger trash and live items are left alone.
+    pub async fn purge_trash(&mut self, vault_id: &Uuid, cutoff_ms: i64) -> Result<Vec<Uuid>, PassError> {
+        self.pull(vault_id).await?;
+        let due: Vec<Uuid> = self
+            .cache
+            .list_items(vault_id)?
+            .into_iter()
+            .filter(|(_, c)| c.item.trashed.is_some_and(|t| t <= cutoff_ms))
+            .map(|(id, _)| id)
+            .collect();
+        let mut purged = Vec::with_capacity(due.len());
+        for id in due {
+            self.delete_item(vault_id, &id).await?;
+            purged.push(id);
+        }
+        Ok(purged)
     }
 }
 

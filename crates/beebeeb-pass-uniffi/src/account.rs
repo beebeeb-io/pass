@@ -1,0 +1,152 @@
+//! Sign-up, recovery, step-up, account deletion. Mirrors wasm `account.rs`.
+
+use std::sync::{Arc, Mutex};
+
+use beebeeb_pass::account::{self, SignUp};
+use beebeeb_pass::auth::AuthSession;
+
+use crate::driver::{HttpFetch, NativeDriver};
+use crate::session::PassSession;
+use crate::{PassFfiError, block_on};
+
+type R<T> = Result<T, PassFfiError>;
+
+fn wrong_state() -> PassFfiError {
+    PassFfiError::msg("wrong_state")
+}
+
+/// Sign-up in progress; the steps run in order (verify_email, accept_terms, set_password, phrase,
+/// confirm_words, finish). Errors carry core's code.
+#[derive(uniffi::Object)]
+pub struct PassSignUp {
+    inner: Mutex<Option<SignUp<NativeDriver>>>,
+    driver: NativeDriver,
+}
+
+impl PassSignUp {
+    fn with<T>(&self, f: impl FnOnce(&mut SignUp<NativeDriver>) -> R<T>) -> R<T> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        f(g.as_mut().ok_or_else(wrong_state)?)
+    }
+}
+
+#[uniffi::export]
+impl PassSignUp {
+    pub fn verify_email(&self, code: String) -> R<()> {
+        self.with(|s| Ok(block_on(s.verify_email(&code))?))
+    }
+
+    /// Mails a new code.
+    pub fn resend_code(&self) -> R<()> {
+        self.with(|s| Ok(block_on(s.resend_code())?))
+    }
+
+    pub fn accept_terms(&self) -> R<()> {
+        self.with(|s| {
+            s.accept_terms();
+            Ok(())
+        })
+    }
+
+    pub fn code_length(&self) -> R<u32> {
+        self.with(|s| Ok(s.code_length()))
+    }
+
+    pub fn min_length(&self) -> R<u32> {
+        self.with(|s| Ok(s.min_length()))
+    }
+
+    pub fn set_password(&self, password: String) -> R<()> {
+        self.with(|s| Ok(block_on(s.set_password(&password))?))
+    }
+
+    /// The 12 recovery words, space separated; shown once.
+    pub fn phrase(&self) -> R<String> {
+        self.with(|s| {
+            let words = s.phrase();
+            if words.is_empty() {
+                return Err(wrong_state());
+            }
+            Ok(words.join(" "))
+        })
+    }
+
+    /// The 1-based word positions `confirm_words` asks for.
+    pub fn challenge_positions(&self) -> R<Vec<u32>> {
+        self.with(|s| Ok(s.challenge_positions().into_iter().map(|p| p as u32).collect()))
+    }
+
+    /// `words` are the answers in the order of `challenge_positions()`. Fails `wrong_words`.
+    pub fn confirm_words(&self, words: Vec<String>) -> R<()> {
+        self.with(|s| {
+            let positions = s.challenge_positions();
+            if positions.len() != words.len() {
+                return Err(PassFfiError::msg("wrong_words"));
+            }
+            let answers: Vec<(usize, String)> = positions.into_iter().zip(words).collect();
+            if s.confirm_words(&answers) { Ok(()) } else { Err(PassFfiError::msg("wrong_words")) }
+        })
+    }
+
+    /// Creates the account; returns the signed-in, unlocked session. The sign-up is spent after this.
+    pub fn finish(&self, device_name: String) -> R<Arc<PassSession>> {
+        let su = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or_else(wrong_state)?;
+        let auth = block_on(su.finish(&device_name))?;
+        Ok(PassSession::from_auth(auth, self.driver.clone()))
+    }
+}
+
+#[uniffi::export]
+pub fn sign_up_start(fetch: Arc<dyn HttpFetch>, email: String) -> R<Arc<PassSignUp>> {
+    let driver = NativeDriver::new(fetch);
+    let su = block_on(SignUp::start(driver.clone(), &email))?;
+    Ok(Arc::new(PassSignUp { inner: Mutex::new(Some(su)), driver }))
+}
+
+/// The recovery in progress: its driver and the phrase the user typed (to unlock afterwards).
+static RECOVERING: Mutex<Option<(NativeDriver, zeroize::Zeroizing<String>)>> = Mutex::new(None);
+
+#[uniffi::export]
+pub fn recover_start(fetch: Arc<dyn HttpFetch>, email: String, phrase: String) -> R<()> {
+    RECOVERING.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let driver = NativeDriver::new(fetch);
+    block_on(account::recover_start(&driver, &email, &phrase))?;
+    *RECOVERING.lock().unwrap_or_else(|e| e.into_inner()) = Some((driver, zeroize::Zeroizing::new(phrase)));
+    Ok(())
+}
+
+/// Sets the new password; returns the signed-in, unlocked session. Fails `sign_in_required` when the
+/// account has two-factor on (the password is changed; sign in normally).
+#[uniffi::export]
+pub fn recover_finish(new_password: String) -> R<Arc<PassSession>> {
+    let (driver, phrase) = RECOVERING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|(d, p)| (d.clone(), p.clone()))
+        .ok_or_else(wrong_state)?;
+    let finished = block_on(account::recover_finish(&driver, &new_password));
+    // Success or failure, the phrase must not stay in memory.
+    RECOVERING.lock().unwrap_or_else(|e| e.into_inner()).take();
+    finished?;
+    let mut auth = AuthSession::new(driver.clone());
+    // The driver holds the new session token already.
+    auth.assume_signed_in();
+    auth.unlock_with_recovery_phrase(&phrase)?;
+    Ok(PassSession::from_auth(auth, driver))
+}
+
+#[uniffi::export]
+impl PassSession {
+    /// Re-checks the password; returns a confirm token for destructive calls.
+    pub fn step_up(&self, password: String) -> R<String> {
+        let d = self.g().driver.clone();
+        Ok(block_on(account::step_up_with(&d, &password))?)
+    }
+
+    /// Requests account deletion with the token `step_up` returned.
+    pub fn delete_account(&self, confirm_token: String) -> R<()> {
+        let d = self.g().driver.clone();
+        Ok(block_on(account::delete_account_with(&d, &confirm_token))?)
+    }
+}

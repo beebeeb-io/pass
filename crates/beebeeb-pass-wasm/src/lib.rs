@@ -11,4 +11,25 @@ pub mod driver;
 pub mod session;
 pub mod tools;
 
+pub mod account;
+pub mod attach;
+pub mod devices;
+pub mod emergency;
+pub mod export;
+pub mod health;
+pub mod history;
+pub mod items;
+pub mod link;
+pub mod lock;
+pub mod pair;
+pub mod passkey;
+pub mod passkey_provider;
+pub mod pin;
+pub mod products;
+pub mod send;
+pub mod share;
+pub mod snapshot;
+pub mod travel;
+pub mod vaults;
+
 pub use session::PassSession;

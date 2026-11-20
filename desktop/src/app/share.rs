@@ -1,0 +1,279 @@
+//! The share area of the window state: share this item or the whole vault, who has access (with the key
+//! fingerprint to read out), revoking with the password asked again, and Shared with me.
+//!
+//! Each job runs on a worker thread (`State::spawn`) and hands back a closure that applies its answer to the state.
+
+use beebeeb_pass::api::Role;
+use beebeeb_pass::share::Member;
+
+use super::*;
+use crate::flow::share::{self as fs, Incoming, ShareFail};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// The form: this item or the whole vault, an address, can view or can edit (PM-21, PM-21b).
+    Compose,
+    /// Who has access (PM-04d, PM-21c, PM-21d).
+    People,
+    /// The password step-up before a revoke (PM-21e).
+    Revoke,
+    /// Shared with me (PM-22).
+    Incoming,
+}
+
+pub struct ShareState {
+    pub mode: Mode,
+    /// Whole vault, not just the shown item.
+    pub whole_vault: bool,
+    pub email: TextEdit,
+    pub role: Role,
+    /// The item the form was opened on: (vault, item, title).
+    pub target: Option<(Uuid, Uuid, String)>,
+    pub vault_name: String,
+    pub members: Vec<Member>,
+    /// The address just invited, while the invite waits for the other person.
+    pub waiting_for: Option<String>,
+    /// The fingerprint being shown: (user id, groups).
+    pub fingerprint: Option<(String, String)>,
+    /// The person being revoked (user id).
+    pub revoking: Option<String>,
+    pub password: TextEdit,
+    pub incoming: Option<Incoming>,
+    pub problem: Option<String>,
+}
+
+impl ShareState {
+    pub fn new() -> Self {
+        ShareState {
+            mode: Mode::Compose,
+            whole_vault: false,
+            email: TextEdit::default(),
+            role: Role::Viewer,
+            target: None,
+            vault_name: String::new(),
+            members: Vec::new(),
+            waiting_for: None,
+            fingerprint: None,
+            revoking: None,
+            password: TextEdit::default().secure(),
+            incoming: None,
+            problem: None,
+        }
+    }
+}
+
+type Apply = Box<dyn FnOnce(&mut State) + Send>;
+
+impl State {
+    /// Run `work` off the UI thread; what it returns is applied to the state when it is done.
+    fn share_job(&mut self, work: impl FnOnce(&Shared) -> Apply + Send + 'static) {
+        if self.busy {
+            return;
+        }
+        self.share.problem = None;
+        let session = self.session.clone();
+        self.spawn(move || Done::Share(work(&session)));
+    }
+
+    fn share_error(f: &ShareFail) -> Apply {
+        let words = f.words().to_string();
+        Box::new(move |s| s.share.problem = Some(words))
+    }
+
+    /// Share the shown item (the form).
+    pub fn open_share(&mut self) {
+        self.touch();
+        let Some(open) = &self.open else { return };
+        let target = self.selected.and_then(|i| open.items.get(i)).map(|(id, it)| (open.vault_id, *id, it.title.clone()));
+        let vault = open.vault_id;
+        self.share.vault_name = open.name.clone();
+        self.share.whole_vault = target.is_none();
+        self.share.target = target;
+        self.share.email.clear();
+        self.share.role = Role::Viewer;
+        self.share.waiting_for = None;
+        self.share.fingerprint = None;
+        self.share.revoking = None;
+        self.share.members.clear();
+        self.share.mode = Mode::Compose;
+        self.screen = Screen::Share;
+        // Show who already has access, so the list is there if the person goes straight to it.
+        self.share_job(move |s| match fs::members(s, vault) {
+            Ok(m) => Box::new(move |st| st.share.members = m),
+            Err(f) => Self::share_error(&f),
+        });
+    }
+
+    pub fn close_share(&mut self) {
+        self.share.password.clear();
+        self.share.problem = None;
+        self.screen = if self.open.is_some() { Screen::Vault } else { Screen::Locked };
+    }
+
+    pub fn share_scope(&mut self, whole: bool) {
+        if whole || self.share.target.is_some() {
+            self.share.whole_vault = whole;
+        }
+    }
+
+    pub fn share_role(&mut self, role: Role) {
+        self.share.role = role;
+    }
+
+    pub fn share_people(&mut self) {
+        self.share.fingerprint = None;
+        self.share.problem = None;
+        self.share.mode = Mode::People;
+    }
+
+    /// The Share button: one item to one person, or the vault with a role.
+    pub fn submit_share(&mut self) {
+        self.touch();
+        let Some(email) = fs::clean_email(&self.share.email.text) else {
+            self.share.problem = Some("Type the Beebeeb address of the person.".into());
+            return;
+        };
+        let Some(vault) = self.open.as_ref().map(|o| o.vault_id) else { return };
+        let (role, whole, target) = (self.share.role, self.share.whole_vault, self.share.target.clone());
+        self.share_job(move |s| {
+            let done = match (whole, target) {
+                (false, Some((v, i, _))) => fs::share_one_item(s, v, i, &email, role).and_then(|()| fs::members(s, v)),
+                _ => fs::share_vault(s, vault, &email, role),
+            };
+            match done {
+                Ok(m) => Box::new(move |st| {
+                    st.share.members = m;
+                    st.share.waiting_for = Some(email);
+                    st.share.email.clear();
+                    st.share.mode = Mode::People;
+                }),
+                Err(f) => Self::share_error(&f),
+            }
+        });
+    }
+
+    /// Read out one person's key fingerprint.
+    pub fn show_fingerprint(&mut self, user_id: String) {
+        if self.share.fingerprint.as_ref().is_some_and(|(u, _)| *u == user_id) {
+            self.share.fingerprint = None;
+            return;
+        }
+        self.share_job(move |s| match fs::fingerprint(s, &user_id) {
+            Ok(fp) => Box::new(move |st| st.share.fingerprint = Some((user_id, fp))),
+            Err(f) => Self::share_error(&f),
+        });
+    }
+
+    pub fn ask_revoke(&mut self, user_id: String) {
+        self.share.revoking = Some(user_id);
+        self.share.password.clear();
+        self.share.problem = None;
+        self.share.mode = Mode::Revoke;
+    }
+
+    pub fn cancel_revoke(&mut self) {
+        self.share.revoking = None;
+        self.share.password.clear();
+        self.share.problem = None;
+        self.share.mode = Mode::People;
+    }
+
+    /// Revoke once the password matches the keybag (Argon2: on the worker).
+    pub fn confirm_revoke(&mut self) {
+        self.touch();
+        let (Some(user), Some(bag), Some(vault)) =
+            (self.share.revoking.clone(), self.keybag.clone(), self.open.as_ref().map(|o| o.vault_id))
+        else {
+            return;
+        };
+        let password = Zeroizing::new(std::mem::take(&mut self.share.password.text));
+        if password.is_empty() {
+            self.share.problem = Some("Type your password to revoke access.".into());
+            return;
+        }
+        self.share_job(move |s| {
+            if bag.open_password(&password).is_err() {
+                return Box::new(|st| st.share.problem = Some(Fail::WrongPassword.words().to_string()));
+            }
+            match fs::revoke(s, vault, &user) {
+                Ok(m) => Box::new(move |st| {
+                    st.share.members = m;
+                    st.share.revoking = None;
+                    st.share.fingerprint = None;
+                    st.share.mode = Mode::People;
+                }),
+                Err(f) => Self::share_error(&f),
+            }
+        });
+    }
+
+    // -- Shared with me ---------------------------------------------------------------------------------------
+
+    pub fn open_incoming(&mut self) {
+        self.touch();
+        self.share.incoming = None;
+        self.share.mode = Mode::Incoming;
+        self.screen = Screen::Share;
+        self.share_job(|s| match fs::incoming(s) {
+            Ok(i) => Box::new(move |st| st.share.incoming = Some(i)),
+            Err(f) => Self::share_error(&f),
+        });
+    }
+
+    /// Accept (or finish) the invite at `index` of the list.
+    pub fn accept_invite(&mut self, index: usize) {
+        let Some(invite) = self.share.incoming.as_ref().and_then(|i| i.invites.get(index)).cloned() else { return };
+        self.share_job(move |s| match fs::accept(s, &invite) {
+            Ok(i) => Box::new(move |st| st.share.incoming = Some(i)),
+            Err(f) => Self::share_error(&f),
+        });
+    }
+
+    pub fn leave_shared(&mut self, vault: Uuid) {
+        self.share_job(move |s| match fs::leave(s, vault) {
+            Ok(i) => Box::new(move |st| st.share.incoming = Some(i)),
+            Err(f) => Self::share_error(&f),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::send::Mode as SendMode;
+    use rune::{Env, Runtime};
+
+    #[test]
+    fn share_and_send_frames_lay_out() {
+        let mut s = State::with(std::env::temp_dir().join(format!("bbpass-sh-{}", Uuid::new_v4())), Net::new(crate::net::fake::Server::default()), "http://t/api".into(), false);
+        s.open = Some(crate::store::OpenVault::new("Personal".into(), Uuid::new_v4(), vec![(Uuid::new_v4(), Item::new(ItemType::Login, "CRM", 1))], true));
+        s.selected = Some(0);
+        let mut rt = Runtime::new(s, crate::ui::view, MAIN_SIZE, Env { system_dark: false, scale: 1.0 });
+        for mode in [Mode::Compose, Mode::People, Mode::Revoke, Mode::Incoming] {
+            rt.state.screen = Screen::Share;
+            rt.state.share.mode = mode;
+            rt.state.share.target = Some((Uuid::new_v4(), Uuid::new_v4(), "CRM".into()));
+            rt.state.share.fingerprint = Some(("u".into(), "11111 22222 33333 44444 55555".into()));
+            rt.frame(0.0);
+        }
+        for mode in [SendMode::List, SendMode::Form, SendMode::Ready] {
+            rt.state.screen = Screen::Send;
+            rt.state.send.mode = mode;
+            rt.state.send.target = Some((Uuid::new_v4(), Uuid::new_v4(), "CRM".into()));
+            rt.state.send.created = Some(beebeeb_pass::send::SendCreated { id: "i".into(), url: "https://pass.beebeeb.io/s/i#k".into() });
+            rt.state.send.list = Some(vec![]);
+            rt.frame(0.0);
+        }
+    }
+
+    #[test]
+    fn a_bad_address_is_refused_without_a_job_and_the_item_buttons_exist() {
+        let mut s = State::with(std::env::temp_dir().join(format!("bbpass-sh-{}", Uuid::new_v4())), Net::new(crate::net::fake::Server::default()), "http://t/api".into(), false);
+        s.open = Some(crate::store::OpenVault::new("P".into(), Uuid::new_v4(), vec![], true));
+        s.share.email.text = "nobody".into();
+        s.submit_share();
+        assert!(!s.busy && s.share.problem.is_some());
+        s.new_send();
+        assert!(s.send.problem.is_some() && s.screen != Screen::Send, "no item shown: say so, open nothing");
+    }
+}

@@ -12,8 +12,9 @@ This repository holds **every Pass client in one place** for now, so the clients
 |---|---|---|
 | `mobile/` | iOS and Android | the vault, AutoFill, push approval of agent requests |
 | `desktop/` | macOS and Windows | the vault and approvals at the desk |
-| `web/` | pass.beebeeb.io | the web vault: import, sharing, agent access log |
-| `extension/` | Chrome and other Chromium browsers | fill, save and generate on every site |
+| `ui/` | shared by `web/` and `extension/` | the vault app (screens, styles, i18n) and the TypeScript `Pass` API over the wasm crates; no chrome or web-only calls |
+| `web/` | pass.beebeeb.io | the web vault host: bundle, dev server, headers, e2e. See [web/README.md](web/README.md) |
+| `extension/` | Chrome and other Chromium browsers | fill, save and generate on every site; saves and signs in with passkeys; unlock with a passkey in the vault tab (see [docs/security-model.md](docs/security-model.md#passkeys)) |
 
 The directories appear as each client starts. The stack for each client is decided in its spec before any code (contract first), and reuses what the Drive clients already ship wherever it fits.
 
@@ -32,6 +33,8 @@ flowchart LR
     core --> server
 ```
 
+Security design (what is stored, what an attacker gets, what the server sees): [docs/security-model.md](docs/security-model.md).
+
 ## Local e2e
 
 The sync client and the extension's wasm are tested against a real server on localhost. Never against production. No
@@ -44,6 +47,8 @@ Docker needed; no secret goes in a file or a commit.
    - `DATABASE_URL=<your local database>`, `BB_PORT=3001`, `BLOB_STORE=local`, `BLOB_STORE_PATH=<a temp dir>`
    - `BB_SIGNUP_IN_APPS=1` (the e2e sign-up helper is not the web client; without this it gets `403 signup_web_only`)
    - `BB_REQUIRE_PILOT_KEY=0` (no pilot key on a local server)
+   - `BB_PASS_FOR_ALL=1` (every local account has Pass; without it the Pass routes answer 403 `pass_not_enabled` and
+     every e2e stops at the "Pass isn't enabled" screen)
    - `EXTENSION_ORIGINS=chrome-extension://<id>`, the id of the built extension (the manifest `key` pins it), so the
      server's CSRF check accepts the extension's origin.
 3. **Run the e2e tests** (ignored by default; localhost only, they refuse any other host):
@@ -52,7 +57,7 @@ Docker needed; no secret goes in a file or a commit.
 4. **Wasm round trip** (no server): `wasm-pack build crates/beebeeb-pass-wasm --target nodejs --out-dir pkg-node && node crates/beebeeb-pass-wasm/tests/roundtrip.mjs`
    prints `ok`.
 5. **Extension check:** `wasm-pack build crates/beebeeb-pass-wasm --target web`, then in `extension/`:
-   `bun install && bunx tsc --noEmit && bun test && bun run build` (`BB_API_URL=http://localhost:3001/api bun run build`
+   `bun install && bunx tsc --noEmit && bun test && bun run build` (`BB_DEV=1 BB_API_URL=http://localhost:3001/api bun run build`
    for a build that talks to the local server). `~/.cargo/bin` must be first on `PATH` for `wasm-pack`.
 
 ## Rules that apply here

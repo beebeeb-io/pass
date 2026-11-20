@@ -1,8 +1,8 @@
-//! The local unlock file: the account master key sealed under Windows Hello and under the password.
+//! The local unlock file: the account master key sealed under the platform unlock and under the password.
 //!
 //! The server keeps no password-wrapped master key, so after the first sign-in (password) and recovery phrase the
 //! master key lives only here, sealed twice with core's `seal_master_key`:
-//! - under the Hello secret (`hello::secret`): needs the person's face, finger or PIN on this PC;
+//! - under the Hello secret (`hello::secret`): needs the person's face, finger or PIN on this device;
 //! - under `derive_master_key(password, local salt)`: the fallback when Hello is missing or declined.
 //!
 //! The session token is sealed under a key derived from the master key (HKDF, `beebeeb/pass/keybag/v1`), so nothing usable sits in plaintext on disk.
@@ -44,19 +44,12 @@ pub struct Keybag {
     token_blob: String,
 }
 
-/// The data folder: `BEEBEEB_PASS_DIR`, else `%APPDATA%\Beebeeb Pass` on Windows, else the XDG data home.
+/// The data folder: `BEEBEEB_PASS_DIR`, else the OS data folder (`platform::data_dir`).
 pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("BEEBEEB_PASS_DIR") {
         return PathBuf::from(d);
     }
-    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if cfg!(windows) {
-        return var("APPDATA").unwrap_or_else(std::env::temp_dir).join("Beebeeb Pass");
-    }
-    var("XDG_DATA_HOME")
-        .or_else(|| var("HOME").map(|h| h.join(".local").join("share")))
-        .unwrap_or_else(std::env::temp_dir)
-        .join("beebeeb-pass")
+    crate::platform::data_dir()
 }
 
 /// Write `bytes` to `path` through a temp file and a rename, so a crash never leaves half a file.
@@ -98,13 +91,13 @@ fn token_key(master: &MasterKey) -> VaultKey {
 }
 
 fn seal_token(master: &MasterKey, token: &str) -> Result<String, KeyError> {
-    let meta = VaultMeta { name: token.to_string(), icon: String::new() };
+    let meta = VaultMeta { name: token.to_string(), icon: String::new(), color: String::new() };
     let sealed = encrypt_vault_meta(&token_key(master), &TOKEN_CONTEXT, &meta).map_err(|_| KeyError::Failed)?;
     Ok(b64(&sealed))
 }
 
 impl Keybag {
-    /// Seal `master` under the password, and under `hello` when this PC gave a secret.
+    /// Seal `master` under the password, and under `hello` when this device gave a secret.
     pub fn create(
         api: &str,
         email: &str,
@@ -147,7 +140,7 @@ impl Keybag {
         Ok((master, token))
     }
 
-    fn open_token(&self, master: &MasterKey) -> Result<String, KeyError> {
+    pub fn open_token(&self, master: &MasterKey) -> Result<String, KeyError> {
         let bytes = unb64(&self.token_blob).map_err(|_| KeyError::Failed)?;
         decrypt_vault_meta(&token_key(master), &TOKEN_CONTEXT, &bytes).map(|m| m.name).map_err(|_| KeyError::Failed)
     }
@@ -167,7 +160,7 @@ impl Keybag {
         write_atomic(&dir.join(FILE), &json)
     }
 
-    /// Forget this account on this PC (sign-out).
+    /// Forget this account on this device (sign-out).
     pub fn erase(dir: &Path) {
         let _ = std::fs::remove_file(dir.join(FILE));
     }

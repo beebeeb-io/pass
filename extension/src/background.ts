@@ -1,21 +1,55 @@
 // Service worker: owns the one Pass session (wasm, in memory only), auto-lock, and the broker for the popup and
 // the content script. Locking or stopping the worker drops the session; nothing secret is persisted.
-import { chromeEnv, KEEPALIVE_ALARM, LOCK_ALARM, Pass } from './pass.ts'
+import { Pass } from '../../ui/src/pass.ts'
+import { chromeEnv, chromeKV, KEEPALIVE_ALARM, LOCK_ALARM } from './chrome-env.ts'
 import { createBroker } from './broker.ts'
 import type { Host } from './broker.ts'
+import { createDesktopPair } from './desktop-pair.ts'
+import type { Port } from './desktop-pair.ts'
+import { listenPasskeys } from './passkeys-bg.ts'
+import { listenExternal } from './external.ts'
 
-const pass = new Pass(chromeEnv())
+const env = chromeEnv()
+const pass = new Pass(env)
+// Wraps pass.lock/pass.signOut so a user lock, the auto-lock alarm and a sign-out tell the paired desktop app.
+const desktop = createDesktopPair(pass, env, () => {
+  const p = chrome.runtime.connectNative('io.beebeeb.pass')
+  return {
+    postMessage: (m) => p.postMessage(m),
+    disconnect: () => p.disconnect(),
+    onMessage: p.onMessage,
+    // lastError must be read inside the listener
+    onDisconnect: { addListener: (cb) => p.onDisconnect.addListener(() => cb(chrome.runtime.lastError?.message)) },
+  } satisfies Port
+})
 
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === LOCK_ALARM) void pass.lock()
-  else if (a.name === KEEPALIVE_ALARM) void pass.state() // the wake-up itself keeps the worker alive
+  else if (a.name === KEEPALIVE_ALARM) void keepAlive()
+  else desktop.onAlarm(a.name)
 })
-chrome.runtime.onInstalled.addListener(() => void pass.lock())
+// The wake-up itself keeps the worker alive, but only while unlocked: a fresh worker has no session, so a stale
+// keep-alive (left from before a reload) is cleared instead of pinning an empty worker.
+async function keepAlive() {
+  if ((await pass.state()) !== 'unlocked') void chrome.alarms.clear(KEEPALIVE_ALARM)
+}
+// A service-worker (re)start has dropped the in-memory session: locked, never signed out. The sealed key, PIN and
+// passkey records and the snapshot stay in chrome.storage.local.
+void chrome.alarms.clear(KEEPALIVE_ALARM)
+void chrome.alarms.clear(LOCK_ALARM)
+// First install: open the vault tab (welcome / sign-in). Every install, update and reload still locks.
+chrome.runtime.onInstalled.addListener((d) => {
+  void desktop.quietLock()
+  if (d.reason === 'install') void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') })
+})
+listenExternal()
+void desktop.start()
 
 const host: Host = {
   extId: chrome.runtime.id,
   pageUrl: (p) => chrome.runtime.getURL(p),
   store: chrome.storage.session as unknown as Host['store'],
+  settings: chromeKV(chrome.storage.local),
   async activeWebTab() {
     const [t] = await chrome.tabs.query({ active: true, currentWindow: true })
     return t?.id !== undefined && t.url ? { tab: t.id, url: t.url } : undefined
@@ -24,7 +58,8 @@ const host: Host = {
     try { return await chrome.tabs.sendMessage(tab, msg, { frameId: 0 }) } catch { return undefined }
   },
 }
-const broker = createBroker(pass, host)
+const broker = createBroker(pass, host, desktop)
 chrome.runtime.onMessage.addListener((m, sender, send) => broker.onMessage(m, sender, send))
 chrome.tabs.onActivated.addListener((i) => void broker.activated(i.tabId))
 chrome.tabs.onRemoved.addListener((id) => void broker.tabClosed(id))
+listenPasskeys(pass)

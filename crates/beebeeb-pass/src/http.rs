@@ -24,6 +24,46 @@ pub trait HttpDriver {
         body: Option<String>,
     ) -> Result<(u16, String), TransportError>;
 
+    /// A binary request (attachment chunks, export files): `body` is raw bytes sent with `content_type`
+    /// (default `application/octet-stream`), the answer is raw bytes. Authenticated like [`Self::request`].
+    /// The default errors, so drivers that only speak JSON keep compiling.
+    async fn request_bytes(
+        &self,
+        _method: &str,
+        _path: &str,
+        _body: Option<Vec<u8>>,
+        _content_type: Option<&str>,
+    ) -> Result<(u16, Vec<u8>), TransportError> {
+        Err(TransportError::Network("binary requests are not supported by this driver".into()))
+    }
+
+    /// An authenticated JSON request with extra headers (`X-Confirm-Token` on gated calls). The default
+    /// delegates to [`Self::request`] when there are none and refuses otherwise: a gated call must never
+    /// go out without its header.
+    async fn request_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+        headers: &[(&str, &str)],
+    ) -> Result<(u16, String), TransportError> {
+        if headers.is_empty() {
+            return self.request(method, path, body).await;
+        }
+        Err(TransportError::Network("extra request headers are not supported by this driver".into()))
+    }
+
+    /// An unauthenticated JSON request (Send open, device revoke with a secret, PIN unlock): the driver
+    /// must not attach the session token. The default errors.
+    async fn request_public(
+        &self,
+        _method: &str,
+        _path: &str,
+        _body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
+        Err(TransportError::Network("unauthenticated requests are not supported by this driver".into()))
+    }
+
     /// Called by [`crate::auth::AuthSession`] on sign-in (`Some`) and on sign-out (`None`). Drivers that
     /// attach the session themselves override this; the default ignores it (the host adds the auth).
     fn set_session_token(&self, _token: Option<&str>) {}
@@ -102,6 +142,21 @@ impl<D: HttpDriver> PassTransport for HttpTransport<D> {
             .await?;
         Ok(r.revision)
     }
+    async fn item_history(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+    ) -> Result<crate::api::HistoryResponse, TransportError> {
+        self.call::<(), _>("GET", &format!("/v1/pass/vaults/{vault_id}/items/{item_id}/history"), None)
+            .await
+    }
+    async fn delete_vault(&self, vault_id: &Uuid, base_revision: u64) -> Result<(), TransportError> {
+        let (status, text) = self
+            .0
+            .request("DELETE", &format!("/v1/pass/vaults/{vault_id}?base_revision={base_revision}"), None)
+            .await?;
+        parse::<serde_json::Value>(status, if text.trim().is_empty() { "null" } else { &text }).map(|_| ())
+    }
 }
 
 /// Blocking native driver (the future resolves immediately). Run it off the UI thread.
@@ -130,20 +185,44 @@ pub mod native {
             path: &str,
             body: Option<String>,
         ) -> Result<(u16, String), TransportError> {
+            self.request_with_headers(method, path, body, &[]).await
+        }
+
+        async fn request_with_headers(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<String>,
+            headers: &[(&str, &str)],
+        ) -> Result<(u16, String), TransportError> {
             let net = |e: ureq::Error| TransportError::Network(e.to_string());
             let url = format!("{}{path}", self.base_url.trim_end_matches('/'));
             let token = self.token.lock().map(|t| t.clone()).unwrap_or_default();
             // No token (before sign-in): the unauthenticated login legs carry no header.
             let auth = if token.is_empty() { String::new() } else { format!("Bearer {token}") };
             let mut resp = match (method, body) {
-                ("GET", _) => self.agent.get(&url).header("Authorization", &auth).call(),
-                ("DELETE", _) => self.agent.delete(&url).header("Authorization", &auth).call(),
+                ("GET", _) => {
+                    let mut r = self.agent.get(&url).header("Authorization", &auth);
+                    for (k, v) in headers {
+                        r = r.header(*k, *v);
+                    }
+                    r.call()
+                }
+                ("DELETE", _) => {
+                    let mut r = self.agent.delete(&url).header("Authorization", &auth);
+                    for (k, v) in headers {
+                        r = r.header(*k, *v);
+                    }
+                    r.call()
+                }
                 (m, b) => {
                     let b = b.unwrap_or_default();
                     let req = if m == "POST" { self.agent.post(&url) } else { self.agent.put(&url) };
-                    req.header("Authorization", &auth)
-                        .header("Content-Type", "application/json")
-                        .send(b)
+                    let mut r = req.header("Authorization", &auth).header("Content-Type", "application/json");
+                    for (k, v) in headers {
+                        r = r.header(*k, *v);
+                    }
+                    r.send(b)
                 }
             }
             .map_err(net)?;

@@ -1,8 +1,11 @@
 // Content script (top frame only): detects login / sign-up fields, shows the inline Beebeeb Pass menu, fills on a
 // user click, and offers to save or update after a submit. The page never sees vault data: the menu lives in a
 // closed shadow root, and the background only returns a secret for the site of the tab that asked.
-import { classify, formKind } from './detect.ts'
-import type { FieldInfo, Role } from './detect.ts'
+import { classify, formKind } from '../../ui/src/detect.ts'
+import type { FieldInfo, Role } from '../../ui/src/detect.ts'
+import { classifyFill, formCategory, formatExpiry, isCardRole, parseExpiry } from './detect.ts'
+import type { FillKind, FillRole, KindMsg, KindReply } from './detect.ts'
+import { startPasskeyBridge } from './passkeys-content.ts'
 import type { FillPickMsg, MenuItem, Msg, Reply } from './messages.ts'
 
 const send = (m: Msg): Promise<Reply> =>
@@ -11,6 +14,8 @@ const send = (m: Msg): Promise<Reply> =>
     catch { res({ ok: false, error: 'unavailable' }) }
   })
 
+const sendKind = (m: KindMsg): Promise<KindReply> => send(m as unknown as Msg) as unknown as Promise<KindReply>
+
 function info(el: HTMLInputElement): FieldInfo {
   const lbl = el.labels?.[0]?.textContent ?? ''
   return { type: (el.type || 'text').toLowerCase(), name: el.name, id: el.id, autocomplete: el.autocomplete,
@@ -18,6 +23,7 @@ function info(el: HTMLInputElement): FieldInfo {
 }
 const visible = (el: HTMLElement) => { const r = el.getBoundingClientRect(); return r.width > 4 && r.height > 4 && getComputedStyle(el).visibility !== 'hidden' }
 const roleOf = (el: Element): Role => (el instanceof HTMLInputElement && !el.disabled && !el.readOnly && visible(el) ? classify(info(el)) : null)
+const fillRoleOf = (el: Element): FillRole | null => (el instanceof HTMLInputElement && !el.disabled && !el.readOnly && visible(el) ? classifyFill(info(el)) : null)
 const scopeOf = (el: HTMLElement): ParentNode => el.closest('form') ?? document
 const inputsIn = (scope: ParentNode) => [...scope.querySelectorAll('input')] as HTMLInputElement[]
 
@@ -56,6 +62,15 @@ button:hover .ret,button:focus-visible .ret{display:grid}
 .row button{width:auto;justify-content:center;border:1px solid oklch(.90 .008 82);border-radius:12px;padding:7px 14px}
 .row button.primary{background:oklch(.82 .17 84);border-color:oklch(.82 .17 84);color:oklch(.18 .01 70);font-weight:600}
 .body{padding:10px 12px}
+.pk{right:16px;top:16px;width:340px}
+.pk .site{margin-left:auto;font-weight:500;opacity:.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pk .ttl{padding:12px 12px 4px;font-size:15px;font-weight:600}
+.pk .opt{border-top:1px solid oklch(.90 .008 82)}
+.pk .opt[aria-pressed=true]{background:oklch(.94 .008 82);box-shadow:inset 3px 0 0 oklch(.82 .17 84)}
+.pk .lbl{padding:0;font-size:11px;text-transform:uppercase;letter-spacing:.04em}
+.pk .note{padding:0 12px 10px;font-size:12px;opacity:.6}
+.pk .row{padding-top:4px}
+@media(prefers-color-scheme:dark){.pk .opt{border-color:oklch(.30 .012 72)}.pk .opt[aria-pressed=true]{background:oklch(.24 .014 74)}}
 button.all{border-top:1px solid oklch(.90 .008 82);font-size:12px;opacity:.8;justify-content:center}
 .foot{border-top:1px solid oklch(.90 .008 82);font-size:12px;opacity:.7}
 @media(prefers-color-scheme:dark){.foot,.hd,.ret,.hint kbd{border-color:oklch(.30 .012 72)}.row button{border-color:oklch(.30 .012 72)}}
@@ -72,12 +87,13 @@ function pageFonts() {
     `@font-face{font-family:'BB Mono';font-weight:400;font-display:swap;src:url(${u('jetbrains-mono-latin-400-normal')}) format('woff2')}`
   try { (document.head ?? document.documentElement).append(st) } catch { /* no fonts, system fallback */ }
 }
+declare const BB_E2E: string | undefined
 let host: HTMLElement | undefined
 let root: ShadowRoot | undefined
 function ui(): ShadowRoot {
   if (!root) {
     host = document.createElement('div')
-    root = host.attachShadow({ mode: 'closed' })
+    root = host.attachShadow({ mode: typeof BB_E2E === 'string' && BB_E2E ? 'open' : 'closed' })
     const st = document.createElement('style')
     st.textContent = CSS
     root.append(st)
@@ -148,6 +164,7 @@ async function openMenu(input: HTMLInputElement, role: Role) {
   const r = await send({ t: 'list' })
   if (!menuCard) return
   if (r.never) { neverHere = true; closeMenu(); return }
+  if ((r as { off?: boolean }).off) { closeMenu(); return }
   if (!r.ok) { body.append(el('div', 'muted', 'Beebeeb Pass is unavailable.')); return }
   if (r.state && r.state !== 'unlocked') {
     body.append(el('div', 'muted', r.state === 'locked' ? 'Pass is locked. Open the Beebeeb Pass icon to unlock.' : 'Sign in with the Beebeeb Pass icon.'))
@@ -189,6 +206,76 @@ async function openMenu(input: HTMLInputElement, role: Role) {
   addFoot()
 }
 
+// ---- cards, identities, one-time codes ----
+const KIND_LABEL: Record<FillKind, [string, string]> = { card: ['Cards', 'No saved cards.'], identity: ['Identities', 'No saved identities.'], totp: ['One-time codes for this site', 'No one-time code saved for this site.'] }
+
+/** Write values by role into the form of `origin`. Only fields that are on screen and editable are touched. */
+function fillByRole(origin: HTMLInputElement, values: Record<string, string>) {
+  const inputs = inputsIn(scopeOf(origin))
+  for (const i of inputs) {
+    const role = fillRoleOf(i)
+    if (!role) continue
+    if (role === 'cc-exp') {
+      const e = parseExpiry(values['cc-exp'] ?? '')
+      if (e) setValue(i, formatExpiry(e, i.maxLength))
+    } else if (role === 'cc-exp-year') {
+      const y = values['cc-exp-year']
+      if (y) setValue(i, i.maxLength === 2 ? y.slice(2) : y)
+    } else if (values[role]) setValue(i, values[role])
+  }
+}
+/** A code split over single-digit boxes goes one digit per box, starting at the focused one. */
+function fillOtp(origin: HTMLInputElement, code: string) {
+  if (origin.maxLength !== 1) return setValue(origin, code)
+  const boxes = inputsIn(scopeOf(origin)).filter((i) => i.maxLength === 1 && visible(i))
+  const at = Math.max(0, boxes.indexOf(origin))
+  ;[...code].forEach((d, n) => boxes[at + n] && setValue(boxes[at + n], d))
+}
+
+async function openKindMenu(input: HTMLInputElement, kind: FillKind) {
+  closeMenu()
+  const card = el('div', 'card'); menuCard = card
+  card.append(header())
+  const body = el('div'); card.append(body)
+  ui().append(card); place(card, input)
+  const r = await sendKind({ t: 'listKind', kind })
+  if (!menuCard) return
+  if (r.never) { neverHere = true; closeMenu(); return }
+  if (r.off) { closeMenu(); return }
+  if (!r.ok) { body.append(el('div', 'muted', 'Beebeeb Pass is unavailable.')); return }
+  if (r.state && r.state !== 'unlocked') {
+    body.append(el('div', 'muted', r.state === 'locked' ? 'Pass is locked. Open the Beebeeb Pass icon to unlock.' : 'Sign in with the Beebeeb Pass icon.')); return
+  }
+  const [label, none] = KIND_LABEL[kind]
+  if (!r.items?.length) { body.append(el('div', 'muted', none)); return }
+  body.append(el('div', 'lbl', label))
+  for (const it of r.items) {
+    const b = el('button', '', '', async () => {
+      const f = await sendKind({ t: 'fillKind', kind, vaultId: it.vaultId, id: it.id })
+      closeMenu()
+      if (!f.ok || !f.values) return toast(f.error === 'locked' ? 'Pass is locked' : 'Could not fill')
+      if (kind === 'totp') fillOtp(input, f.values.otp ?? '')
+      else fillByRole(input, f.values)
+    })
+    const tx = el('span', 'tx'); tx.append(el('span', 't', it.title)); if (it.sub) tx.append(el('span', 's', it.sub))
+    const ret = el('span', 'ret'); ret.innerHTML = RET
+    b.append(el('span', 'tile', (it.title.trim()[0] ?? '?').toUpperCase()), tx, ret)
+    body.append(b)
+  }
+}
+
+function fillAction(t: HTMLInputElement, role: Role): { kind: FillKind } | undefined {
+  const scope = inputsIn(scopeOf(t))
+  const fr = fillRoleOf(t)
+  const hasPassword = scope.some((i) => roleOf(i) === 'password' || roleOf(i) === 'new-password')
+  if (fr && (isCardRole(fr) || !hasPassword)) {
+    const cat = formCategory(scope.map(fillRoleOf), hasPassword)
+    if (cat === 'card' && isCardRole(fr)) return { kind: 'card' }
+    if (cat === 'identity' && !isCardRole(fr)) return { kind: 'identity' }
+  }
+  return role === 'otp' ? { kind: 'totp' } : undefined
+}
+
 function fillLogin(origin: HTMLInputElement, username: string, password: string) {
   const fields = inputsIn(scopeOf(origin)).filter((i) => roleOf(i) === 'username' || roleOf(i) === 'password')
   const pw = fields.find((i) => roleOf(i) === 'password')
@@ -218,6 +305,8 @@ document.addEventListener('focusin', (e) => {
   const t = e.target
   if (neverHere || !(t instanceof HTMLInputElement)) return
   const role = roleOf(t)
+  const act = fillAction(t, role)
+  if (act) return void openKindMenu(t, act.kind)
   if (role === 'otp' || !role) return closeMenu()
   const kind = formKind(inputsIn(scopeOf(t)).map(roleOf))
   // A bare text field is only a login field when the form has a password or the page says it is a username.
@@ -229,9 +318,22 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(
 
 // ---- save / update prompt ----
 let lastSubmit = 0
+function captureCard(inputs: HTMLInputElement[]): boolean {
+  const by = (r: FillRole) => inputs.find((i) => i.value && fillRoleOf(i) === r)
+  const num = by('cc-number')
+  if (!num) return false
+  const exp = by('cc-exp')?.value ?? (by('cc-exp-month') && by('cc-exp-year') ? `${by('cc-exp-month')!.value}/${by('cc-exp-year')!.value}` : '')
+  lastSubmit = Date.now()
+  void sendKind({ t: 'submittedCard', number: num.value, name: by('cc-name')?.value ?? '', exp, csc: by('cc-csc')?.value ?? '' }).then((r) => {
+    if (r.offer) showCardOffer(r.offer.title)
+    else setTimeout(() => void checkPending(), 1500)
+  })
+  return true
+}
 function capture(scope: ParentNode) {
   if (neverHere || Date.now() - lastSubmit < 1000) return
   const inputs = inputsIn(scope)
+  if (captureCard(inputs)) return
   const pwEl = inputs.find((i) => i.value && (roleOf(i) === 'new-password' || roleOf(i) === 'password'))
   if (!pwEl) return
   const user = inputs.filter((i) => i.value && roleOf(i) === 'username' && (i.compareDocumentPosition(pwEl) & Node.DOCUMENT_POSITION_FOLLOWING)).pop()
@@ -278,9 +380,23 @@ function showOffer(o: NonNullable<Reply['offer']>) {
     }))
   card.append(row); ui().append(card)
 }
+function showCardOffer(title: string) {
+  closeMenu()
+  const card = el('div', 'card'); card.style.right = '16px'; card.style.top = '16px'
+  card.append(header(), el('div', 'body', `Save “${title}” to Beebeeb Pass?`))
+  const row = el('div', 'row')
+  row.append(
+    el('button', '', 'Not now', async () => { await send({ t: 'dismiss' }); card.remove() }),
+    el('button', 'primary', 'Save', async () => { const r = await sendKind({ t: 'saveCard' }); card.remove(); toast(r.ok ? 'Saved to Beebeeb Pass' : 'Could not save') }))
+  card.append(row); ui().append(card)
+}
 async function checkPending() {
+  const c = await sendKind({ t: 'pendingCard' })
+  if (c.offer) return showCardOffer(c.offer.title)
   const r = await send({ t: 'pending' })
   if (r.never) neverHere = true
   else if (r.offer) showOffer(r.offer)
 }
 void checkPending()
+// Passkeys: the MAIN-world hook (passkeys-main.js) asks through window.postMessage; this answers over a port to the worker.
+startPasskeyBridge({ ui, el: el as never, header })

@@ -1,0 +1,30 @@
+/* Lock screen (PM-02..02d) and the "unlock faster" offer (PM-01d/e). Shares .auth from auth.css. */
+.lock-card { width: 100%; display: flex; flex-direction: column; gap: 12px; text-align: left; }
+.lock-note { display: flex; gap: 10px; align-items: flex-start; border-radius: 14px; padding: 12px 14px; font-size: 13px;
+  background: var(--paper-3); color: var(--ink-2); }
+.lock-note.bad { background: var(--red-bg); color: var(--red); }
+.lock-note .ic { margin-top: 2px; }
+.lock-note b { display: block; color: var(--ink); font-weight: 600; margin-bottom: 2px; }
+.lock-note.bad b { color: var(--ink); }
+.lock-pw { position: relative; }
+.lock-pw .ic { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--ink-3); pointer-events: none; }
+.lock-pw input { width: 100%; padding-left: 38px; }
+.lock-card button.primary, .lock-card button.alt { width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.lock-card button:disabled { opacity: 0.55; cursor: not-allowed; }
+.lock-links { display: flex; flex-direction: column; align-items: center; gap: 2px; margin-top: 4px; }
+.pin-row { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+.pin-box { width: 100%; min-width: 0; text-align: center; font: 600 22px/1 var(--mono); padding: 14px 0; border-radius: 12px; }
+.pin-box.filled { background: var(--card); border-color: var(--line); }
+.pin-box.bad { border-color: var(--red); }
+.lock-ring { width: 96px; height: 96px; border-radius: 50%; border: 3px solid var(--ink); display: grid; place-items: center; margin: 14px 0 4px; }
+.lock-ring.off { border-color: var(--line); color: var(--ink-3); }
+.lock-offer { align-items: center; text-align: center; }
+.lock-offer .lock-card { text-align: center; }
+.lock-offer-banner { flex: none; box-sizing: border-box; width: 100%;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 16px;
+  background: var(--card); border: 1px solid var(--line); font-size: 13px; color: var(--ink-2); }
+.lock-offer-text { flex: 1 1 240px; }
+.lock-offer-text b { display: block; color: var(--ink); font-weight: 600; margin-bottom: 2px; }
+.lock-offer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lock-offer-modal { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: oklch(0 0 0 / 0.4); }
+.lock-offer-modal .lock-card { width: min(380px, calc(100vw - 32px)); padding: 20px; border-radius: 16px; background: var(--card); text-align: center; }

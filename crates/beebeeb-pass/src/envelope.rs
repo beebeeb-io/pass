@@ -12,12 +12,15 @@ use crate::PassError;
 use crate::model::{Item, VaultMeta};
 
 pub const VERSION_V1: u8 = 1;
+pub const VERSION_V2: u8 = 2;
 pub const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 16;
 /// Server limit on one item ciphertext (bytes of the envelope).
 pub const MAX_CIPHERTEXT: usize = 64 * 1024;
 
 pub const AAD_ITEM_V1: &[u8] = b"beebeeb/pass/item/v1";
+pub const AAD_ITEM_V2: &[u8] = b"beebeeb/pass/item/v2";
+pub const AAD_ITEM_KEY_V1: &[u8] = b"beebeeb/pass/item-key/v1";
 pub const AAD_VAULT_META_V1: &[u8] = b"beebeeb/pass/vault-meta/v1";
 pub const AAD_VAULT_KEY_V1: &[u8] = b"beebeeb/pass/vault-key/v1";
 
@@ -34,7 +37,7 @@ impl VaultKey {
     pub fn from_bytes(b: [u8; 32]) -> Self {
         Self(b)
     }
-    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+    pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
@@ -42,6 +45,31 @@ impl VaultKey {
 impl std::fmt::Debug for VaultKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("VaultKey([REDACTED])")
+    }
+}
+
+/// Random 32-byte per-item key (envelope v2). Wiped on drop, not `Clone`. Kept across edits; a
+/// single-item share and the item's attachments use it.
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct ItemKey([u8; 32]);
+
+impl ItemKey {
+    pub fn generate() -> Self {
+        let mut k = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut k);
+        Self(k)
+    }
+    pub fn from_bytes(b: [u8; 32]) -> Self {
+        Self(b)
+    }
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ItemKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ItemKey([REDACTED])")
     }
 }
 
@@ -86,14 +114,46 @@ pub fn vault_meta_aad(vault_id: &uuid::Uuid) -> Vec<u8> {
     aad(AAD_VAULT_META_V1, &[vault_id])
 }
 
+pub fn item_aad_v2(vault_id: &uuid::Uuid, item_id: &uuid::Uuid) -> Vec<u8> {
+    aad(AAD_ITEM_V2, &[vault_id, item_id])
+}
+pub fn item_key_aad(vault_id: &uuid::Uuid, item_id: &uuid::Uuid) -> Vec<u8> {
+    aad(AAD_ITEM_KEY_V1, &[vault_id, item_id])
+}
+
+fn raw_seal(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, PassError> {
+    seal_raw_with_aad(&FileKey::from_bytes(*key), plaintext, aad)
+        .map_err(|e| PassError::Encrypt(e.to_string()))
+}
+
+/// Seal an item as a v2 envelope under a fresh item key; returns the envelope. Use
+/// [`encrypt_item_with_key`] to keep the key of an existing item.
 pub fn encrypt_item(
     key: &VaultKey,
     vault_id: &uuid::Uuid,
     item_id: &uuid::Uuid,
     item: &Item,
 ) -> Result<Vec<u8>, PassError> {
+    encrypt_item_with_key(key, &ItemKey::generate(), vault_id, item_id, item)
+}
+
+/// v2: `0x02 || len(u16 BE) || wrapped_item_key || item frame`, each frame core's `nonce || ct || tag`.
+pub fn encrypt_item_with_key(
+    key: &VaultKey,
+    item_key: &ItemKey,
+    vault_id: &uuid::Uuid,
+    item_id: &uuid::Uuid,
+    item: &Item,
+) -> Result<Vec<u8>, PassError> {
     let json = serde_json::to_vec(item).map_err(|e| PassError::Format(e.to_string()))?;
-    let env = seal_random(key.as_bytes(), &json, &item_aad(vault_id, item_id))?;
+    let wrapped = raw_seal(key.as_bytes(), item_key.as_bytes(), &item_key_aad(vault_id, item_id))?;
+    let body = raw_seal(item_key.as_bytes(), &json, &item_aad_v2(vault_id, item_id))?;
+    let len = u16::try_from(wrapped.len()).map_err(|_| PassError::Format("wrapped key too long".into()))?;
+    let mut env = Vec::with_capacity(3 + wrapped.len() + body.len());
+    env.push(VERSION_V2);
+    env.extend_from_slice(&len.to_be_bytes());
+    env.extend_from_slice(&wrapped);
+    env.extend_from_slice(&body);
     if env.len() > MAX_CIPHERTEXT {
         return Err(PassError::Limit(format!(
             "item is {} bytes sealed, max {MAX_CIPHERTEXT}",
@@ -109,8 +169,59 @@ pub fn decrypt_item(
     item_id: &uuid::Uuid,
     envelope: &[u8],
 ) -> Result<Item, PassError> {
-    let json = open(key.as_bytes(), envelope, &item_aad(vault_id, item_id))?;
-    serde_json::from_slice(&json).map_err(|e| PassError::Format(e.to_string()))
+    decrypt_item_keyed(key, vault_id, item_id, envelope).map(|(i, _)| i)
+}
+
+/// Open a v1 or v2 envelope. The item key is `Some` for v2 (keep it for the next save), `None` for v1.
+pub fn decrypt_item_keyed(
+    key: &VaultKey,
+    vault_id: &uuid::Uuid,
+    item_id: &uuid::Uuid,
+    envelope: &[u8],
+) -> Result<(Item, Option<ItemKey>), PassError> {
+    match envelope.first() {
+        Some(&VERSION_V2) => {
+            let short = || PassError::Format("envelope too short".into());
+            let len = u16::from_be_bytes(envelope.get(1..3).ok_or_else(short)?.try_into().unwrap()) as usize;
+            let wrapped = envelope.get(3..3 + len).ok_or_else(short)?;
+            let body = &envelope[3 + len..];
+            let mut raw = open_raw_with_aad(
+                &FileKey::from_bytes(*key.as_bytes()),
+                wrapped,
+                &item_key_aad(vault_id, item_id),
+            )
+            .map_err(|_| PassError::Decrypt)?;
+            let arr: Result<[u8; 32], _> = raw.as_slice().try_into();
+            raw.zeroize();
+            let ik = ItemKey::from_bytes(
+                arr.map_err(|_| PassError::Format("wrapped item key is not 32 bytes".into()))?,
+            );
+            let json = open_raw_with_aad(
+                &FileKey::from_bytes(*ik.as_bytes()),
+                body,
+                &item_aad_v2(vault_id, item_id),
+            )
+            .map_err(|_| PassError::Decrypt)?;
+            let item = serde_json::from_slice(&json).map_err(|e| PassError::Format(e.to_string()))?;
+            Ok((item, Some(ik)))
+        }
+        _ => {
+            let json = open(key.as_bytes(), envelope, &item_aad(vault_id, item_id))?;
+            let item = serde_json::from_slice(&json).map_err(|e| PassError::Format(e.to_string()))?;
+            Ok((item, None))
+        }
+    }
+}
+
+/// Seal an item as a legacy v1 envelope (tests and migration tooling only).
+pub fn encrypt_item_v1(
+    key: &VaultKey,
+    vault_id: &uuid::Uuid,
+    item_id: &uuid::Uuid,
+    item: &Item,
+) -> Result<Vec<u8>, PassError> {
+    let json = serde_json::to_vec(item).map_err(|e| PassError::Format(e.to_string()))?;
+    seal_random(key.as_bytes(), &json, &item_aad(vault_id, item_id))
 }
 
 pub fn encrypt_vault_meta(
@@ -197,6 +308,7 @@ mod tests {
             name: "Username".into(),
             kind: FieldKind::Text,
             value: "guus".into(),
+            requestable: false,
         });
         it.urls.push("https://example.com".into());
         it
@@ -215,7 +327,7 @@ mod tests {
         let key = VaultKey::generate();
         let (v, i) = (Uuid::new_v4(), Uuid::new_v4());
         let env = encrypt_item(&key, &v, &i, &sample()).unwrap();
-        assert_eq!(env[0], VERSION_V1);
+        assert_eq!(env[0], VERSION_V2);
         assert_eq!(decrypt_item(&key, &v, &i, &env).unwrap(), sample());
         // Moved to another item id or vault: refused.
         assert!(matches!(
@@ -233,7 +345,7 @@ mod tests {
         assert!(decrypt_item(&key, &v, &i, &t).is_err());
         assert!(decrypt_item(&key, &v, &i, &env[..20]).is_err());
         let mut bad = env.clone();
-        bad[0] = 2;
+        bad[0] = 9;
         assert!(matches!(
             decrypt_item(&key, &v, &i, &bad),
             Err(PassError::Format(_))
@@ -248,7 +360,7 @@ mod tests {
         let (v, i) = (Uuid::new_v4(), Uuid::new_v4());
         let a = encrypt_item(&key, &v, &i, &sample()).unwrap();
         let b = encrypt_item(&key, &v, &i, &sample()).unwrap();
-        assert_ne!(a[1..13], b[1..13]);
+        assert_ne!(a[3..15], b[3..15]);
     }
 
     #[test]
@@ -289,6 +401,7 @@ mod tests {
         let m = VaultMeta {
             name: "Personal".into(),
             icon: "key".into(),
+            color: "teal".into(),
         };
         let env = encrypt_vault_meta(&key, &v, &m).unwrap();
         assert_eq!(decrypt_vault_meta(&key, &v, &env).unwrap(), m);

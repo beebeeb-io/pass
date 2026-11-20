@@ -1,0 +1,5 @@
+appId: io.beebeeb.pass.ios
+---
+- tapOn: { id: settings }
+- tapOn: { id: sign-out }
+- extendedWaitUntil: { visible: { id: sign-in }, timeout: 20000 }

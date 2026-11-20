@@ -1,8 +1,8 @@
 //! Stateless exports: TOTP, password generator and import preview. No keys, no network.
 
-use beebeeb_pass::generator::GeneratorOptions;
+use beebeeb_pass::generator::{self, GeneratorOptions, PassphraseOptions};
 use beebeeb_pass::totp::Totp;
-use beebeeb_pass_import::{Import, ImportError};
+use beebeeb_pass_import::{Format, Import};
 use wasm_bindgen::prelude::*;
 
 use crate::session::{err, to_js};
@@ -58,16 +58,65 @@ pub fn password_entropy(
     options(length, lower, upper, digits, symbols).entropy_bits().map_err(err)
 }
 
-/// Parse an export. `format`: `1pux` | `1password-csv` | `bitwarden-json` | `chrome-csv`.
-pub(crate) fn parse_import(format: &str, data: &[u8], now_ms: i64) -> Result<Import, JsError> {
-    let r: Result<Import, ImportError> = match format {
-        "1pux" => beebeeb_pass_import::import_1pux(data, now_ms),
-        "1password-csv" => beebeeb_pass_import::import_1password_csv(data, now_ms),
-        "bitwarden-json" => beebeeb_pass_import::import_bitwarden_json(data, now_ms),
-        "chrome-csv" => beebeeb_pass_import::import_chrome_csv(data, now_ms),
-        other => return Err(err(format!("unknown import format: {other}"))),
-    };
-    r.map_err(err)
+/// Passphrase of 3-12 EFF words, joined by `separator`, optionally capitalised and ending in a digit.
+#[wasm_bindgen(js_name = generatePassphrase)]
+pub fn generate_passphrase(words: u32, separator: &str, capitalize: bool, number: bool) -> Result<String, JsError> {
+    PassphraseOptions { words: words as usize, separator: separator.to_string(), capitalize, number }
+        .generate()
+        .map_err(err)
+}
+
+/// Entropy in bits for the same passphrase options.
+#[wasm_bindgen(js_name = passphraseEntropy)]
+pub fn passphrase_entropy(words: u32, number: bool) -> Result<f64, JsError> {
+    PassphraseOptions { words: words as usize, number, ..Default::default() }.entropy_bits().map_err(err)
+}
+
+/// PIN of 4-12 decimal digits.
+#[wasm_bindgen(js_name = generatePin)]
+pub fn generate_pin(len: u32) -> Result<String, JsError> {
+    generator::generate_pin(len as usize).map_err(err)
+}
+
+/// Entropy in bits of a PIN of `len` digits.
+#[wasm_bindgen(js_name = pinEntropy)]
+pub fn pin_entropy(len: u32) -> Result<f64, JsError> {
+    generator::pin_entropy_bits(len as usize).map_err(err)
+}
+
+/// New ed25519 keypair: `{private, public, fingerprint}` (OpenSSH formats, SHA256 fingerprint).
+#[wasm_bindgen(js_name = sshKeygen)]
+pub fn ssh_keygen(comment: &str) -> Result<JsValue, JsError> {
+    to_js(&beebeeb_pass::ssh::ssh_keygen(comment).map_err(err)?)
+}
+
+/// Parse an export through the registry. `format` is a `Format::id()` (see `importFormats`). `password`
+/// opens the encrypted containers (`needsPassword`); it is passed on as typed.
+pub(crate) fn parse_import(format: &str, data: &[u8], now_ms: i64, password: Option<&str>) -> Result<Import, JsError> {
+    let f = Format::from_id(format).ok_or_else(|| err(format!("unknown import format: {format}")))?;
+    beebeeb_pass_import::import(f, data, now_ms, password).map_err(err)
+}
+
+/// `[{id, label, extensions, needsPassword}]` for the import source picker.
+#[wasm_bindgen(js_name = importFormats)]
+pub fn import_formats() -> Result<JsValue, JsError> {
+    to_js(
+        &Format::ALL
+            .iter()
+            .map(|f| {
+                serde_json::json!({
+                    "id": f.id(), "label": f.label(), "extensions": f.extensions(),
+                    "needsPassword": f.needs_password(),
+                })
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Format id guessed from the file name and its first bytes, or `undefined`.
+#[wasm_bindgen(js_name = guessImportFormat)]
+pub fn guess_import_format(file_name: &str, first_bytes: &[u8]) -> Option<String> {
+    beebeeb_pass_import::guess(file_name, first_bytes).map(|f| f.id().to_string())
 }
 
 pub(crate) fn preview_json(import: &Import) -> serde_json::Value {
@@ -82,8 +131,9 @@ pub(crate) fn preview_json(import: &Import) -> serde_json::Value {
 }
 
 /// What an import would add: `{total, counts: {login, note, card, identity}, skipped: [{label, reason}]}`.
-/// Nothing is stored; call `PassSession.importCommit` to write it.
+/// Nothing is stored; call `PassSession.importCommit` to write it. `password` (optional) is the file
+/// password of a format with `needsPassword`.
 #[wasm_bindgen(js_name = importPreview)]
-pub fn import_preview(format: &str, data: &[u8]) -> Result<JsValue, JsError> {
-    to_js(&preview_json(&parse_import(format, data, js_sys::Date::now() as i64)?))
+pub fn import_preview(format: &str, data: &[u8], password: Option<String>) -> Result<JsValue, JsError> {
+    to_js(&preview_json(&parse_import(format, data, js_sys::Date::now() as i64, password.as_deref())?))
 }

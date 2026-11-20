@@ -3,16 +3,37 @@
 //! Plaintext and keys exist only here; the server sees envelopes. The vault root is
 //! `derive_product_key(master, Product::Pass)` from `beebeeb-core`.
 
+pub mod account;
 pub mod api;
+pub mod attach;
 pub mod auth;
 pub mod cache;
+pub mod devices;
+pub mod emergency;
 pub mod envelope;
 pub mod error;
+pub mod export;
 pub mod generator;
+pub mod health;
+pub mod history;
 pub mod http;
+pub mod link;
+pub mod lock;
 pub mod merge;
 pub mod model;
+pub mod pair;
+pub mod pair_ext;
+pub mod passkey;
+pub mod passkey_provider;
+pub mod persist;
+pub mod pin;
+pub mod products;
+pub mod send;
+pub mod share;
+pub mod snapshot;
+pub mod ssh;
 pub mod sync;
 pub mod totp;
+pub mod travel;
 
 pub use error::{PassError, TransportError};

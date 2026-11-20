@@ -17,6 +17,9 @@ const SYMBOLS: &str = "!@#$%^&*()-_=+[]{};:,.?/~";
 pub enum GeneratorError {
     LengthOutOfRange,
     NoClassEnabled,
+    WordsOutOfRange,
+    SeparatorTooLong,
+    PinLengthOutOfRange,
 }
 
 impl std::fmt::Display for GeneratorError {
@@ -24,6 +27,9 @@ impl std::fmt::Display for GeneratorError {
         match self {
             Self::LengthOutOfRange => write!(f, "length must be {MIN_LEN}-{MAX_LEN}"),
             Self::NoClassEnabled => write!(f, "enable at least one character class"),
+            Self::WordsOutOfRange => write!(f, "words must be {MIN_WORDS}-{MAX_WORDS}"),
+            Self::SeparatorTooLong => write!(f, "separator is at most {MAX_SEPARATOR_CHARS} characters"),
+            Self::PinLengthOutOfRange => write!(f, "PIN length must be {MIN_PIN}-{MAX_PIN}"),
         }
     }
 }
@@ -87,6 +93,101 @@ impl GeneratorOptions {
         Ok(out.into_iter().collect())
     }
 }
+
+// ---- passphrase (EFF large wordlist) and PIN ----
+
+pub const MIN_WORDS: usize = 3;
+pub const MAX_WORDS: usize = 12;
+pub const MIN_PIN: usize = 4;
+pub const MAX_PIN: usize = 12;
+pub const MAX_SEPARATOR_CHARS: usize = 8;
+
+static WORDLIST_RAW: &str = include_str!("../data/eff_large_wordlist.txt");
+
+/// The 7776 EFF large words (dice prefix stripped).
+pub fn wordlist() -> Vec<&'static str> {
+    WORDLIST_RAW.lines().filter_map(|l| l.split_whitespace().nth(1)).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassphraseOptions {
+    pub words: usize,
+    pub separator: String,
+    /// Capitalise the first letter of every word.
+    pub capitalize: bool,
+    /// Append one random digit (0-9) to the end.
+    pub number: bool,
+}
+
+impl Default for PassphraseOptions {
+    fn default() -> Self {
+        Self { words: 5, separator: "-".into(), capitalize: false, number: false }
+    }
+}
+
+impl PassphraseOptions {
+    fn check(&self) -> Result<(), GeneratorError> {
+        if !(MIN_WORDS..=MAX_WORDS).contains(&self.words) {
+            return Err(GeneratorError::WordsOutOfRange);
+        }
+        if self.separator.chars().count() > MAX_SEPARATOR_CHARS {
+            return Err(GeneratorError::SeparatorTooLong);
+        }
+        Ok(())
+    }
+
+    /// `words * log2(7776)`, plus `log2(10)` for the number. Capitalising and the separator add nothing.
+    pub fn entropy_bits(&self) -> Result<f64, GeneratorError> {
+        self.check()?;
+        let n = wordlist().len() as f64;
+        Ok(self.words as f64 * n.log2() + if self.number { 10f64.log2() } else { 0.0 })
+    }
+
+    pub fn generate(&self) -> Result<String, GeneratorError> {
+        self.generate_with(&mut OsRng)
+    }
+
+    pub fn generate_with<R: Rng + ?Sized>(&self, rng: &mut R) -> Result<String, GeneratorError> {
+        self.check()?;
+        let list = wordlist();
+        let words: Vec<String> = (0..self.words)
+            .map(|_| {
+                let w = list[rng.gen_range(0..list.len())];
+                if self.capitalize {
+                    let mut c = w.chars();
+                    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+                } else {
+                    w.to_string()
+                }
+            })
+            .collect();
+        let mut out = words.join(&self.separator);
+        if self.number {
+            out.push(char::from(b'0' + rng.gen_range(0..10u8)));
+        }
+        Ok(out)
+    }
+}
+
+/// `len` random decimal digits (4-12).
+pub fn generate_pin(len: usize) -> Result<String, GeneratorError> {
+    generate_pin_with(len, &mut OsRng)
+}
+
+pub fn generate_pin_with<R: Rng + ?Sized>(len: usize, rng: &mut R) -> Result<String, GeneratorError> {
+    if !(MIN_PIN..=MAX_PIN).contains(&len) {
+        return Err(GeneratorError::PinLengthOutOfRange);
+    }
+    Ok((0..len).map(|_| char::from(b'0' + rng.gen_range(0..10u8))).collect())
+}
+
+pub fn pin_entropy_bits(len: usize) -> Result<f64, GeneratorError> {
+    if !(MIN_PIN..=MAX_PIN).contains(&len) {
+        return Err(GeneratorError::PinLengthOutOfRange);
+    }
+    Ok(len as f64 * 10f64.log2())
+}
+
 
 #[cfg(test)]
 mod tests {

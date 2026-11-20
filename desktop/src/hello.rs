@@ -1,4 +1,4 @@
-//! Windows Hello as a key, not a gate.
+//! The platform unlock as a key, not a gate.
 //!
 //! Hello creates a hardware-backed RSA key pair (`KeyCredentialManager`); using it asks the person for face,
 //! finger or PIN. We sign one fixed challenge with it. RSA PKCS#1 v1.5 signatures are deterministic, so the same
@@ -6,7 +6,7 @@
 //! 32-byte secret that core's `seal_master_key` wraps the master key under (see `keybag`). So the master key is
 //! protected by Hello: a consent prompt over a key sitting on disk would not be.
 //!
-//! Off Windows there is no Hello: `availability` says so and `secret` refuses, and the password is the way in.
+//! On macOS the same API is Touch ID (`touchid.rs`). Elsewhere there is no Hello: `availability` says so and `secret` refuses, and the password is the way in.
 //! The calls block until the person answers: run them on a worker thread, never the UI thread.
 
 use zeroize::Zeroizing;
@@ -22,10 +22,10 @@ pub enum HelloError {
     /// This PC has no Hello, or it is not set up.
     Unavailable,
     /// The person dismissed the prompt.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     Cancelled,
     /// Hello answered with something unusable (credential removed, key gone, driver error).
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     Failed,
 }
 
@@ -139,7 +139,30 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+#[path = "touchid.rs"]
+mod touchid;
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::touchid;
+    use super::{Availability, HelloError};
+    use zeroize::Zeroizing;
+
+    pub fn availability() -> Availability {
+        touchid::availability()
+    }
+
+    pub fn detail() -> String {
+        touchid::detail()
+    }
+
+    pub fn secret(enroll: bool) -> Result<Zeroizing<[u8; 32]>, HelloError> {
+        touchid::secret(enroll)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     use super::{Availability, HelloError};
     use zeroize::Zeroizing;
@@ -159,7 +182,7 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
     fn without_windows_there_is_no_hello_and_no_secret() {
         assert_eq!(super::availability(), super::Availability::Unavailable);

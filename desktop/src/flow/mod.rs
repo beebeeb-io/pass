@@ -1,0 +1,189 @@
+//! The jobs behind the buttons. Each one blocks on the network or on Argon2, so the app runs them on a worker
+//! thread (`app::State::spawn`) and takes the answer from its inbox. Plain functions over a shared `Session`
+//! and the data folder, so the tests drive them directly.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use beebeeb_core::retry::{RetryOutcome, RetryPolicy};
+use beebeeb_pass::auth::SignInOutcome;
+use beebeeb_pass::error::PassError;
+use beebeeb_pass::model::Item;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::hello::{self, HelloError};
+use crate::keybag::{KeyError, Keybag};
+use crate::session::{Session, Snapshot, is_offline, is_unauthorized};
+use beebeeb_pass::error::TransportError;
+use crate::store::OpenVault;
+
+mod auth;
+mod lock;
+mod list;
+mod item;
+mod editor;
+mod generator;
+mod import;
+mod export;
+mod settings;
+mod account;
+pub mod share;
+pub mod send;
+pub mod emergency;
+pub mod travel;
+pub mod health;
+mod history;
+mod attachments;
+pub mod link;
+mod quick;
+
+pub use auth::*;
+pub use lock::*;
+pub use list::*;
+pub use item::*;
+pub use import::*;
+pub use export::*;
+pub use account::*;
+pub use history::*;
+pub use attachments::*;
+
+pub type Shared = Arc<Mutex<Session>>;
+
+/// Why a job failed, in terms the person can act on.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Fail {
+    WrongPassword,
+    /// Sign-in refused (wrong email or password, or the server said no).
+    Auth,
+    WrongCode,
+    /// Sign-in answered 429 (PM-A21).
+    RateLimited,
+    /// Sign-in refused because the account was deleted (PM-A63).
+    AccountDeleted,
+    BadPhrase,
+    /// The phrase is valid but does not open this account's vault.
+    WrongKey,
+    NoNetwork,
+    /// A change could not reach the server.
+    NotSaved,
+    Hello(HelloError),
+    Expired,
+    /// Wrong PIN; this many of 3 tries are left.
+    WrongPin(u8),
+    /// Third wrong PIN: the server deleted it and ended the session.
+    PinGone,
+    Disk,
+    Failed,
+    /// The server answered 404/405/501 to a Pass call: it has no Pass API (yet). The phrase is not at fault.
+    NoPassApi,
+    /// The server call exists but this app cannot make it yet.
+    Unavailable,
+    /// Pass is off for this account (closed beta): 403 `pass_not_enabled`.
+    NotEnabled,
+}
+
+/// Copy that names the platform ("Touch ID", "this Mac") is built once per distinct text and kept, so `words`
+/// can stay `&'static str`.
+pub(crate) fn interned(text: String) -> &'static str {
+    static SEEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(s) = seen.iter().find(|s| **s == text) {
+        return s;
+    }
+    let s: &'static str = Box::leak(text.into_boxed_str());
+    seen.push(s);
+    s
+}
+
+/// Names the folder Pass tried to write, so a refused write (a sandboxed app, a read-only folder) has a cause.
+/// On macOS only; Windows keeps the plain sentence.
+fn disk_words() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        let dir = crate::keybag::data_dir();
+        interned(format!(
+            "Beebeeb couldn't save the local copy on {} in {}. Check that this app may write to that folder.",
+            crate::platform::device_name(),
+            dir.display()
+        ))
+    }
+    #[cfg(not(target_os = "macos"))]
+    interned(format!("Beebeeb couldn't save the local copy on {}.", crate::platform::device_name()))
+}
+
+impl Fail {
+    pub fn words(&self) -> &'static str {
+        match self {
+            Fail::WrongPassword => "That password isn't right.",
+            Fail::Auth => "Beebeeb couldn't sign you in. Check your email and password.",
+            Fail::WrongCode => "That code isn't right.",
+            Fail::RateLimited => "Too many attempts. Wait a minute, then try again.",
+            Fail::AccountDeleted => "This Beebeeb account was deleted.",
+            Fail::BadPhrase => "That isn't a valid recovery phrase. Check the 12 words.",
+            Fail::WrongKey => "That recovery phrase doesn't open this account's vault.",
+            Fail::NoNetwork => "Beebeeb can't be reached. Check your connection.",
+            Fail::NotSaved => "You're offline. That change wasn't saved.",
+            Fail::Hello(HelloError::Cancelled) => interned(format!("{} was cancelled. Use your password instead.", crate::platform::unlock_name())),
+            Fail::Hello(_) => interned(format!("{} couldn't unlock Pass. Use your password instead.", crate::platform::unlock_name())),
+            Fail::WrongPin(2) => "That PIN isn't right. 2 tries left.",
+            Fail::WrongPin(1) => "That PIN isn't right. 1 try left.",
+            Fail::WrongPin(_) => "That PIN isn't right.",
+            Fail::PinGone => "Too many wrong PINs. The PIN was removed; use your password.",
+            Fail::Expired => "Your session ended. Sign out and sign in again.",
+            Fail::Disk => disk_words(),
+            Fail::Failed => "Beebeeb couldn't open the vault. Nothing was unlocked.",
+            Fail::NotEnabled => "Pass isn't enabled for your account yet.",
+            Fail::NoPassApi => "This Beebeeb server has no Pass API yet, so the vault can't be opened. Your recovery phrase was not the problem.",
+            Fail::Unavailable => "Deleting your account isn't available in this app yet. Nothing was deleted.",
+        }
+    }
+}
+
+fn fail(e: &PassError) -> Fail {
+    match e {
+        _ if e.is_pass_not_enabled() => Fail::NotEnabled,
+        _ if is_offline(e) => Fail::NoNetwork,
+        _ if is_unauthorized(e) => Fail::Expired,
+        PassError::Decrypt => Fail::WrongKey,
+        PassError::Transport(TransportError::Http { status: 404 | 405 | 501, .. }) => Fail::NoPassApi,
+        PassError::Auth(_) => Fail::Auth,
+        _ => Fail::Failed,
+    }
+}
+
+fn fail_write(e: &PassError) -> Fail {
+    if is_offline(e) { Fail::NotSaved } else { fail(e) }
+}
+
+fn lock(s: &Shared) -> MutexGuard<'_, Session> {
+    s.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What an unlock or sign-in hands back to the window.
+pub struct Opened {
+    pub vault: OpenVault,
+    /// Set when a keybag was written (first sign-in) or re-sealed (new session token).
+    pub keybag: Option<Keybag>,
+    /// A line to show beside the vault (offline copy, session ended).
+    pub note: Option<&'static str>,
+}
+
+fn persist(dir: &Path, result: Result<(OpenVault, Snapshot), PassError>) -> Result<OpenVault, Fail> {
+    let (vault, snap) = result.map_err(|e| fail_write(&e))?;
+    let _ = snap.save(dir);
+    Ok(vault)
+}
+
+#[cfg(test)]
+mod fail_map_tests {
+    use super::*;
+
+    #[test]
+    fn missing_pass_api_is_not_a_wrong_phrase() {
+        let http = |status| PassError::Transport(TransportError::Http { status, body: String::new() });
+        assert_eq!(fail(&http(404)), Fail::NoPassApi);
+        assert_ne!(Fail::NoPassApi.words(), Fail::WrongKey.words());
+        assert_eq!(fail(&PassError::Decrypt), Fail::WrongKey);
+    }
+}

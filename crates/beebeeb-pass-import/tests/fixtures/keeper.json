@@ -1,0 +1,13 @@
+{
+  "shared_folders": [{"path": "Team Vault", "manage_users": true}],
+  "records": [
+    {"title": "Example Shop", "$type": "login", "login": "alice", "password": "pw-shop-1", "login_url": "https://shop.example.test", "notes": "n1", "last_modified": 1700000000,
+     "folders": [{"folder": "Personal\\Work"}, {"shared_folder": "Team Vault"}],
+     "custom_fields": {"Customer number": "C-42", "$oneTimeCode::1": "otpauth://totp/Shop:alice?secret=JBSWY3DPEHPK3PXP", "$secret:Recovery:1": "rc-1"}},
+    {"title": "Main card", "$type": "bankCard", "custom_fields": {"$paymentCard::1": {"cardNumber": "4111111111111111", "cardExpirationDate": "08/2030", "cardSecurityCode": "123"}, "$text:cardholderName:1": "A. Example"}},
+    {"title": "Memo", "$type": "encryptedNotes", "notes": "secret text"},
+    {"title": "Home", "$type": "address", "custom_fields": {"$address::1": {"street1": "1 Test Street", "city": "Utrecht"}, "$name::1": {"first": "Alice", "last": "Example"}}},
+    {"title": "Passwordless", "$type": "login", "login": "carol", "custom_fields": {"$passkey::1": {"credentialId": "abc"}}},
+    {"title": "", "login": "", "password": ""}
+  ]
+}

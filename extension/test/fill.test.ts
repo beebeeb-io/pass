@@ -1,111 +1,133 @@
 import { expect, test } from 'bun:test'
-import { classify, formKind, fillableUrl, isNeverOffer, urlMatches } from '../src/detect.ts'
-import type { FieldInfo } from '../src/detect.ts'
-import { decideSave, Pass } from '../src/pass.ts'
-import type { Env, Item, KV, LoginMatch, SessionLike } from '../src/pass.ts'
+import { readFileSync } from 'node:fs'
+import { classify, formKind } from '../../ui/src/detect.ts'
+import type { FieldInfo } from '../../ui/src/detect.ts'
+import { Pass } from '../../ui/src/pass.ts'
+import type { Env, Item, KV, SessionLike } from '../../ui/src/pass.ts'
+import { createBroker, newCard, readAutofill } from '../src/broker.ts'
+import type { Host, Sender } from '../src/broker.ts'
+import { cardValues, classifyFill, formCategory, formatExpiry, identityValues, luhn, normAutofill, parseExpiry } from '../src/detect.ts'
 
-const f = (o: Partial<FieldInfo>): FieldInfo =>
-  ({ type: 'text', name: '', id: '', autocomplete: '', placeholder: '', label: '', maxLength: -1, ...o })
-
-test('classifies login, sign-up, otp and ignores search', () => {
-  expect(classify(f({ type: 'password', autocomplete: 'current-password' }))).toBe('password')
-  expect(classify(f({ type: 'password', autocomplete: 'new-password' }))).toBe('new-password')
-  expect(classify(f({ type: 'password', name: 'confirm_password' }))).toBe('new-password')
-  expect(classify(f({ type: 'password', name: 'pass' }))).toBe('password')
-  expect(classify(f({ type: 'email', name: 'email' }))).toBe('username')
-  expect(classify(f({ name: 'login' }))).toBe('username')
-  expect(classify(f({ autocomplete: 'one-time-code', maxLength: 6 }))).toBe('otp')
-  expect(classify(f({ name: 'totp_code', maxLength: 6 }))).toBe('otp')
-  expect(classify(f({ name: 'q', type: 'search' }))).toBe(null)
-  expect(classify(f({ name: 'search_query' }))).toBe(null)
-  expect(classify(f({ type: 'checkbox', name: 'user' }))).toBe(null)
-})
-test('form kind', () => {
-  expect(formKind(['username', 'password'])).toBe('login')
-  expect(formKind(['username', 'new-password', 'new-password'])).toBe('signup')
-  expect(formKind(['username'])).toBe('none')
-})
-test('site matching: host or subdomain, https only, no look-alikes', () => {
-  expect(urlMatches('https://example.com', 'https://example.com/login')).toBe(true)
-  expect(urlMatches('example.com', 'https://accounts.example.com/')).toBe(false)
-  expect(urlMatches('*.example.com', 'https://accounts.example.com/')).toBe(true)
-  expect(urlMatches('https://*.example.com', 'https://example.com/')).toBe(true)
-  expect(urlMatches('*.co.uk', 'https://evil.co.uk/')).toBe(false)
-  expect(urlMatches('*.com', 'https://evil.com/')).toBe(false)
-  expect(urlMatches('*.github.io', 'https://evil.github.io/')).toBe(false)
-  expect(urlMatches('*.example.com', 'https://example.com.evil.io/')).toBe(false)
-  expect(urlMatches('https://example.com', 'https://example.com.evil.io/')).toBe(false)
-  expect(urlMatches('https://example.com', 'https://notexample.com/')).toBe(false)
-  expect(urlMatches('https://example.com', 'http://example.com/')).toBe(false)
-  expect(urlMatches('http://localhost:3000', 'http://localhost:3000/')).toBe(true)
-  expect(fillableUrl('chrome://settings')).toBe(false)
-})
-test('never-offer covers subdomains only of listed hosts', () => {
-  expect(isNeverOffer(['bank.nl'], 'https://www.bank.nl/x')).toBe(true)
-  expect(isNeverOffer(['bank.nl'], 'https://notbank.nl/')).toBe(false)
-  expect(isNeverOffer([], 'https://bank.nl/')).toBe(false)
-})
-
-const login = (user: string, pw: string, id = 'a'): LoginMatch => ({ vaultId: 'v', row: { id, revision: 3, item: {
-  type: 'login', title: 'Ex', urls: ['https://example.com'], notes: '', created: 1, updated: 1,
-  fields: [{ id: 'u', name: 'Username', kind: 'text', value: user }, { id: 'p', name: 'Password', kind: 'hidden', value: pw }] } } })
-
-test('save decision: new, update, none', () => {
-  expect(decideSave([], 'me', 'pw')).toEqual({ kind: 'new' })
-  expect(decideSave([login('me', 'old')], 'me', 'pw')).toMatchObject({ kind: 'update', itemId: 'a' })
-  expect(decideSave([login('me', 'pw')], 'me', 'pw')).toEqual({ kind: 'none' })
-  expect(decideSave([login('other', 'x')], 'me', 'pw')).toEqual({ kind: 'new' })
-  expect(decideSave([], 'me', '')).toEqual({ kind: 'none' })
-})
-
-const kv = (): KV & { d: Record<string, any> } => {
-  const d: Record<string, any> = {}
-  return { d, get: async (k) => Object.fromEntries(k.filter((x) => x in d).map((x) => [x, d[x]])),
-    set: async (i) => void Object.assign(d, i), remove: async (k) => void k.forEach((x) => delete d[x]) }
-}
-function setup() {
-  const saved: any[] = []
-  const items = [
-    { id: 'a', revision: 3, deleted: false, item: login('me', 'old').row.item },
-    { id: 'b', revision: 1, deleted: false, item: { ...login('x', 'y').row.item, title: 'Other', urls: ['https://other.org'] } },
-  ]
-  const sess: SessionLike = {
-    signIn: async () => 'signed_in', verifySecondFactor: async () => {}, lock() {}, signOut() {},
-    isSignedIn: () => true, isUnlocked: () => true, unlockWithRecoveryPhrase() {}, unlockSealed() {},
-    listVaults: async () => [{ id: 'v', role: 'owner', revision: 1, name: 'P', icon: '' }],
-    pullItems: async () => ({ revision: 1, items }),
-    saveItem: async (v, id, item, base) => { saved.push({ v, id, item, base }); return base + 1 }, deleteItem: async () => 1,
+// ---- fixture page: every form of test/fixtures/fill.html gets the category a browser fill would act on ----
+const fixture = readFileSync(new URL('./fixtures/fill.html', import.meta.url), 'utf8')
+function forms(): Record<string, FieldInfo[]> {
+  const out: Record<string, FieldInfo[]> = {}
+  for (const m of fixture.matchAll(/<form id="(\w+)">([\s\S]*?)<\/form>/g)) {
+    out[m[1]] = [...m[2].matchAll(/<input([^>]*)>/g)].map((i) => {
+      const a = (n: string) => new RegExp(`${n}="([^"]*)"`).exec(i[1])?.[1] ?? ''
+      return { type: a('type') || 'text', name: a('name'), id: '', autocomplete: a('autocomplete'), placeholder: a('placeholder'), label: '', maxLength: a('maxlength') ? +a('maxlength') : -1 }
+    })
   }
-  const e: Env = { local: kv(), fetch: (async () => new Response('{}')) as any,
-    makeSession: async () => sess, scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {},
-    generate: async (o) => 'x'.repeat(o.length) }
-  return { p: new Pass(e), saved }
+  return out
+}
+test('fixture page: login, card, identity, otp and a lone newsletter email', () => {
+  const f = forms()
+  const cat = (id: string) => formCategory(f[id].map(classifyFill), f[id].some((x) => ['password', 'new-password'].includes(classify(x) ?? '')))
+  expect(formKind(f.login.map(classify))).toBe('login')
+  expect(cat('login')).toBe('none')
+  expect(cat('card')).toBe('card')
+  expect(f.card.map(classifyFill)).toEqual(['cc-number', 'cc-name', 'cc-exp', 'cc-csc'])
+  expect(cat('identity')).toBe('identity')
+  expect(f.identity.map(classifyFill)).toEqual(['given-name', 'family-name', 'email', 'tel', 'street', 'postal'])
+  expect(f.otp.map(classify)).toEqual(['otp'])
+  expect(cat('newsletter')).toBe('none')
+})
+
+const card: Item = { type: 'card', title: 'Visa', urls: [], notes: '', created: 1, updated: 2, tags: ['family'], fields: [
+  { id: '1', name: 'Cardholder', kind: 'text', value: 'A Person' }, { id: '2', name: 'Number', kind: 'hidden', value: '4242 4242 4242 4242' },
+  { id: '3', name: 'Expiry', kind: 'text', value: '2027-05' }, { id: '4', name: 'CVC', kind: 'hidden', value: '123' }] }
+test('card and identity values by role, v2 sections included', () => {
+  expect(cardValues(card)).toEqual({ 'cc-number': '4242424242424242', 'cc-name': 'A Person', 'cc-exp': '05/2027', 'cc-exp-month': '05', 'cc-exp-year': '2027', 'cc-csc': '123' })
+  const id = identityValues({ fields: [{ name: 'Name', value: 'Ada Lovelace' }, { name: 'Email', value: 'a@b.c' }], sections: [{ fields: [{ name: 'Postal code', value: '1011' }, { name: 'City', value: 'Amsterdam' }] }] })
+  expect(id).toMatchObject({ name: 'Ada Lovelace', 'given-name': 'Ada', 'family-name': 'Lovelace', email: 'a@b.c', postal: '1011', city: 'Amsterdam' })
+})
+test('expiry formats, luhn, autofill defaults', () => {
+  expect(parseExpiry('5 / 27')).toEqual({ mm: '05', yyyy: '2027' })
+  expect(parseExpiry('13/27')).toBeUndefined()
+  expect(formatExpiry({ mm: '05', yyyy: '2027' }, 4)).toBe('0527')
+  expect(formatExpiry({ mm: '05', yyyy: '2027' }, 7)).toBe('05/2027')
+  expect(luhn('4242 4242 4242 4242'.replace(/ /g, ''))).toBe(true)
+  expect(luhn('4242424242424241')).toBe(false)
+  expect(normAutofill({ cards: false, totp: 'x' })).toEqual({ logins: true, cards: false, identities: true, totp: true, savePrompt: true })
+})
+test('new card item', () => {
+  expect(newCard('4242 4242 4242 4242', 'A', '05/27', '1').title).toBe('Card ending 4242')
+})
+
+// ---- broker ----
+const EXT = 'abcdefghijklmnopabcdefghijklmnop'
+const kv = (): KV => { const d: Record<string, any> = {}; return { get: async (k) => Object.fromEntries(k.filter((x) => x in d).map((x) => [x, d[x]])), set: async (i) => void Object.assign(d, i), remove: async (k) => void k.forEach((x) => delete d[x]) } }
+const login = (title: string, url: string, extra: Partial<Item> = {}): Item => ({ type: 'login', title, urls: [url], notes: '', created: 1, updated: 2, fields: [
+  { id: 'u', name: 'Username', kind: 'text', value: 'me' }, { id: 'p', name: 'Password', kind: 'hidden', value: 'pw-' + title }], ...extra })
+async function setup() {
+  const saved: any[] = []
+  const rows = [
+    { id: 'shop', item: login('Shop', 'https://shop.example', { totp: 'JBSWY3DP', tags: ['work'], favorite: true }) },
+    { id: 'old', item: login('Old', 'https://shop.example', { totp: 'AAAA', trashed: 5 }) },
+    { id: 'visa', item: card },
+    { id: 'me', item: { type: 'identity', title: 'Me', urls: [], notes: '', created: 1, updated: 1, fields: [{ id: 'n', name: 'Name', kind: 'text', value: 'Ada Lovelace' }] } as Item },
+  ].map((r) => ({ ...r, revision: 3, deleted: false }))
+  let unlocked = true
+  const sess = {
+    createVault: async () => ({ id: 'v', revision: 1 }), updateVaultMeta: async () => 1, signOutRemote: async () => {}, signIn: async () => 'signed_in', verifySecondFactor: async () => {},
+    unlockWithRecoveryPhrase: () => { unlocked = true }, unlockSealed: () => { unlocked = true }, lock: () => { unlocked = false }, signOut: () => {}, isSignedIn: () => true, isUnlocked: () => unlocked,
+    listVaults: async () => [{ id: 'v', role: 'owner', revision: 1, name: 'P', icon: '' }], pullItems: async () => ({ revision: 1, items: rows }),
+    saveItem: async (v: string, id: string, item: any, rev: number) => { saved.push({ v, id, item, rev }); return rev + 1 }, deleteItem: async () => 1, free() {},
+  } as SessionLike
+  const local = kv() // the shared settings KV: Settings (pass.setSetting) writes it, the broker reads it
+  const env: Env = { local, fetch: (async () => new Response('{}')) as any, makeSession: async () => sess, scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {}, sealMasterKey: async () => new Uint8Array(),
+    totpState: async (s: string) => ({ code: s === 'JBSWY3DP' ? '123456' : '000000', remaining: 10, period: 30, digits: 6 }) } as Env
+  const pass = new Pass(env)
+  await pass.signIn('a@b.c', 'pw'); await pass.unlockWithPhrase('x', 'pw')
+  const host: Host = { extId: EXT, pageUrl: (p) => `chrome-extension://${EXT}/${p}`, store: kv(), settings: local, activeWebTab: async () => undefined, sendToTab: async () => ({ ok: true }) }
+  const b = createBroker(pass, host)
+  const web = (url: string): Sender => ({ id: EXT, url, frameId: 0, tab: { id: 7, url } })
+  const call = (m: any, url = 'https://shop.example/pay') => new Promise<any>((res) => { if (!b.onMessage(m, web(url), res)) res('REFUSED') })
+  return { call, saved, host, pass }
 }
 
-test('fill returns only the login for this site', async () => {
-  const { p } = setup()
-  await p.signIn('e', 'pw')
-  expect((await p.matches('https://example.com/login')).map((m) => m.row.id)).toEqual(['a'])
-  expect(await p.fillData('v', 'a', 'https://example.com/')).toEqual({ username: 'me', password: 'old' })
-  await expect(p.fillData('v', 'b', 'https://example.com/')).rejects.toThrow() // other site's login
+test('cards and identities list and fill; a trashed login is neither listed nor offered a code', async () => {
+  const { call } = await setup()
+  const cards = await call({ t: 'listKind', kind: 'card' })
+  expect(cards.items).toEqual([{ vaultId: 'v', id: 'visa', title: 'Visa', sub: '•••• 4242' }])
+  expect((await call({ t: 'fillKind', kind: 'card', vaultId: 'v', id: 'visa' })).values['cc-number']).toBe('4242424242424242')
+  expect((await call({ t: 'fillKind', kind: 'identity', vaultId: 'v', id: 'visa' })).error).toBeDefined() // wrong type
+  expect((await call({ t: 'listKind', kind: 'identity' })).items.map((i: any) => i.id)).toEqual(['me'])
+  const codes = await call({ t: 'listKind', kind: 'totp' })
+  expect(codes.items.map((i: any) => i.id)).toEqual(['shop'])
+  expect((await call({ t: 'fillKind', kind: 'totp', vaultId: 'v', id: 'shop' })).values).toEqual({ otp: '123456' })
+  expect((await call({ t: 'fillKind', kind: 'totp', vaultId: 'v', id: 'old' })).ok).toBe(false)
+  expect((await call({ t: 'fillKind', kind: 'totp', vaultId: 'v', id: 'shop' }, 'https://evil.example/')).ok).toBe(false) // other site
+  expect((await call({ t: 'list' })).items.map((i: any) => i.id)).toEqual(['shop'])
 })
-test('save writes a new login; update bumps from the current revision', async () => {
-  const { p, saved } = setup()
-  await p.signIn('e', 'pw')
-  await p.saveLogin('https://new.site/signup', 'me', 'pw1')
-  expect(saved[0].base).toBe(0)
-  expect(saved[0].item.urls).toEqual(['https://new.site'])
-  expect(saved[0].item.fields.map((x: any) => x.value)).toEqual(['me', 'pw1'])
-  await p.updatePassword('https://example.com/', 'v', 'a', 'newpw')
-  expect(saved[1]).toMatchObject({ id: 'a', base: 3 })
-  expect(saved[1].item.fields.find((x: any) => x.id === 'p').value).toBe('newpw')
-  expect(saved[1].item.fields.find((x: any) => x.id === 'u').value).toBe('me')
+test('a setting written through Settings changes what the broker does', async () => {
+  const { call, host, pass } = await setup()
+  expect((await call({ t: 'list' })).items.map((i: any) => i.id)).toEqual(['shop']) // default: on
+  await pass.setSetting('autofill', { enabled: false, offerSave: false, never: [] }) // exactly what the Settings view writes
+  for (const kind of ['card', 'identity', 'totp']) expect((await call({ t: 'listKind', kind })).off).toBe(true)
+  expect((await call({ t: 'list' })).off).toBe(true)
+  expect((await call({ t: 'fill', vaultId: 'v', id: 'shop' })).ok).toBe(false)
+  expect((await call({ t: 'submitted', username: 'me', password: 'brand-new' })).offer).toBeUndefined()
+  expect((await call({ t: 'submittedCard', number: '5555555555554444', name: '', exp: '', csc: '' })).offer).toBeUndefined()
+  expect(await readAutofill(host.settings)).toMatchObject({ logins: false, cards: false, savePrompt: false })
+  await pass.setSetting('autofill', { enabled: true, offerSave: false, never: [] }) // fill back on, save prompt still off
+  expect((await call({ t: 'list' })).items.map((i: any) => i.id)).toEqual(['shop'])
+  expect((await call({ t: 'submitted', username: 'me', password: 'brand-new' })).offer).toBeUndefined()
+  await pass.setSetting('autofill', { enabled: true, offerSave: true, never: [] })
+  expect((await call({ t: 'submitted', username: 'me', password: 'brand-new' })).offer).toBeDefined()
 })
-test('generate via adapter; never-offer list round-trips', async () => {
-  const { p } = setup()
-  expect((await p.generate()).length).toBe(20)
-  await p.setNeverOffer('Bank.nl', true)
-  await p.setNeverOffer('a.io', true)
-  expect(await p.neverOfferList()).toEqual(['a.io', 'bank.nl'])
-  expect(await p.setNeverOffer('bank.nl', false)).toEqual(['a.io'])
+test('save prompts: new card once, known card never; update goes through updatePassword', async () => {
+  const { call, saved } = await setup()
+  expect((await call({ t: 'submittedCard', number: '4242424242424242', name: 'A', exp: '05/27', csc: '1' })).offer).toBeUndefined() // already saved
+  expect((await call({ t: 'submittedCard', number: '4242424242424241', name: 'A', exp: '05/27', csc: '1' })).offer).toBeUndefined() // fails luhn
+  const o = await call({ t: 'submittedCard', number: '5555555555554444', name: 'B', exp: '01/30', csc: '9' })
+  expect(o.offer).toEqual({ kind: 'newcard', title: 'Card ending 4444' })
+  expect((await call({ t: 'pendingCard' })).offer?.kind).toBe('newcard')
+  expect((await call({ t: 'saveCard' })).ok).toBe(true)
+  expect(saved.at(-1)).toMatchObject({ rev: 0, item: { type: 'card', title: 'Card ending 4444' } })
+  expect((await call({ t: 'saveCard' })).ok).toBe(false) // pending is gone
+  expect((await call({ t: 'submitted', username: 'me', password: 'rotated' })).offer?.kind).toBe('update')
+  expect((await call({ t: 'save' })).ok).toBe(true)
+  expect(saved.at(-1)).toMatchObject({ id: 'shop', rev: 3, item: { totp: 'JBSWY3DP', tags: ['work'], favorite: true } })
+  expect(saved.at(-1).item.fields.find((f: any) => f.id === 'p').value).toBe('rotated')
 })

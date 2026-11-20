@@ -148,6 +148,7 @@ fn field(id: &str, name: &str, value: &str) -> Field {
         name: name.into(),
         kind: FieldKind::Text,
         value: value.into(),
+        requestable: false,
     }
 }
 
@@ -165,6 +166,7 @@ async fn two_devices(policy: MergePolicy) -> (Fake, Client, Client, Uuid) {
         &VaultMeta {
             name: "P".into(),
             icon: String::new(),
+            color: String::new(),
         },
     ).await
     .unwrap();
@@ -322,7 +324,7 @@ fn server_sees_only_ciphertext() {
     let s = server.0.borrow();
     let ct = s.vaults[&v].items[&id].1.clone().unwrap();
     let raw = unb64(&ct).unwrap();
-    assert_eq!(raw[0], 1);
+    assert_eq!(raw[0], 2);
     assert!(!String::from_utf8_lossy(&raw).contains("hunter2"));
     assert!(!ct.contains("hunter2"));
     assert!(!s.vaults[&v].meta.contains("P\""));
@@ -369,6 +371,7 @@ fn personal_vault_key_roundtrip_through_the_server() {
         &VaultMeta {
             name: "Personal".into(),
             icon: "key".into(),
+            color: String::new(),
         },
     ).await
     .unwrap();
@@ -438,5 +441,22 @@ fn recreate_over_tombstone_uses_tombstone_revision() {
         .save_item(&v, &id, Item::new(ItemType::Note, "n3", 3)).await
         .unwrap();
     assert!(r.revision > again.revision);
+    })
+}
+
+#[test]
+fn edit_keeps_item_key_across_saves_and_devices() {
+    block_on(async {
+    let (_s, mut a, mut b, v) = two_devices(MergePolicy::LastWriterWins).await;
+    let id = Uuid::new_v4();
+    let mut it = Item::new(ItemType::Login, "L", 1);
+    a.save_item(&v, &id, it.clone()).await.unwrap();
+    let k1 = *a.item_key(&v, &id).unwrap().as_bytes();
+    it.title = "L2".into();
+    a.save_item(&v, &id, it).await.unwrap();
+    assert_eq!(*a.item_key(&v, &id).unwrap().as_bytes(), k1);
+    b.pull(&v).await.unwrap();
+    assert_eq!(*b.item_key(&v, &id).unwrap().as_bytes(), k1);
+    assert!(a.vault_key(&v).is_some());
     })
 }

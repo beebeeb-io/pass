@@ -1,0 +1,19 @@
+.box.gen { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: var(--paper-3); border-radius: 12px; }
+.gen-out { word-break: break-all; font-family: var(--mono, ui-monospace, monospace); }
+.gen-tabs { display: flex; gap: 6px; margin: 12px 0; }
+.gen-tabs .chip { cursor: pointer; }
+.gen-meter { display: flex; gap: 4px; margin: 8px 0 2px; }
+.gen-meter .seg { flex: 1; height: 4px; border-radius: 4px; background: var(--line); }
+.gen-meter.s1 .seg:nth-child(-n+1) { background: var(--red); }
+.gen-meter.s2 .seg:nth-child(-n+2) { background: var(--ink-2); }
+.gen-meter.s3 .seg:nth-child(-n+3), .gen-meter.s4 .seg { background: var(--green, var(--ink)); }
+.gen-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 10px 0; }
+.gen-row input[type=range] { flex: 1; padding: 0; accent-color: var(--ink); }
+.gen-row input[type=text] { width: 4em; text-align: center; }
+.range { flex-direction: column; } .range input { padding: 0; accent-color: var(--ink); }
+.opts { display: flex; gap: 16px; flex-wrap: wrap; }
+.gen-actions { display: flex; gap: 8px; margin: 12px 0; flex-wrap: wrap; }
+.gen-actions .edit { flex: 1; }
+.gen-pop { display: block; width: 320px; max-width: 100%; padding: 12px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 8px 28px rgba(0, 0, 0, .18); }
+.gen-pop h2 { font-size: 14px; margin: 0 0 8px; }
+.gen-pop .gen-out { font-size: 13px; }

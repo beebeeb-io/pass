@@ -1,6 +1,9 @@
 // Popup-side proxy for the service worker's Pass: same API, every call is a message.
-import type { PassApi } from './pass.ts'
+import type { PassApi } from '../../ui/src/pass.ts'
 import type { PopupMsg, PopupReply } from './messages.ts'
+import { enrollPasskeyFlow, unlockPasskeyFlow } from '../../ui/src/pass/passkey-flow.ts'
+import { browserWebauthn } from '../../ui/src/pass/webauthn.ts'
+import type { Webauthn } from '../../ui/src/pass/types.ts'
 
 function toB64(d: Uint8Array | string): string {
   if (typeof d === 'string') return d
@@ -9,14 +12,21 @@ function toB64(d: Uint8Array | string): string {
   return btoa(s)
 }
 
-export function remotePass(): PassApi {
+function fromB64(v: unknown): Uint8Array {
+  if (v instanceof Uint8Array) return v
+  if (typeof v !== 'string') throw new Error('expected base64 bytes')
+  return Uint8Array.from(atob(v), (c) => c.charCodeAt(0))
+}
+
+/** `wa` is injectable for tests; the real one is navigator.credentials, which only a page (the vault tab) has. */
+export function remotePass(wa: Webauthn = browserWebauthn): PassApi {
   const call = async (op: PopupMsg['op'], ...args: unknown[]) => {
     const r = (await chrome.runtime.sendMessage({ t: 'popup', op, args } satisfies PopupMsg)) as PopupReply | undefined
     if (!r) throw new Error('Beebeeb Pass is not responding')
     if (!r.ok) throw new Error(r.error)
     return r.value as any
   }
-  return {
+  const api: PassApi = {
     pickTarget: () => call('pickTarget'),
     fillPick: (v, i, h) => call('fillPick', v, i, h),
     state: () => call('state'),
@@ -43,5 +53,101 @@ export function remotePass(): PassApi {
     setAutoLockMinutes: (m) => call('setAutoLockMinutes', m),
     neverOfferList: () => call('neverOfferList'),
     setNeverOffer: (h, on) => call('setNeverOffer', h, on),
+    createVault: (n) => call('createVault', n),
+    renameVault: (v, n, r) => call('renameVault', v, n, r),
+    forgetDevice: () => call('forgetDevice'),
+    staleKey: () => call('staleKey'),
+    lockInfo: () => call('lockInfo'),
+    setPin: (pin) => call('setPin', pin),
+    removePin: () => call('removePin'),
+    unlockWithPin: (pin) => call('unlockWithPin', pin),
+    passkeyEnrollBegin: () => call('passkeyEnrollBegin'),
+    passkeyEnrollFinish: (id, prf) => call('passkeyEnrollFinish', id, toB64(prf)),
+    passkeyUnlockBegin: (id) => call('passkeyUnlockBegin', id),
+    passkeyUnlockFinish: (prf) => call('passkeyUnlockFinish', toB64(prf)),
+    enrollPasskey: () => enrollPasskeyFlow(api, wa),
+    removePasskey: () => call('removePasskey'),
+    unlockWithPasskey: () => unlockPasskeyFlow(api, wa),
+    signInWithPasskey: (email) => call('signInWithPasskey', email),
+    online: () => call('online'),
+    lastSynced: () => call('lastSynced'),
+    linkStart: (deviceName) => call('linkStart', deviceName),
+    linkPoll: (linkId) => call('linkPoll', linkId),
+    linkFinish: (linkId, password) => call('linkFinish', linkId, password),
+    linkPending: () => call('linkPending'),
+    linkApprove: (linkId, code) => call('linkApprove', linkId, code),
+    linkDeny: (linkId) => call('linkDeny', linkId),
+    signUpStart: (email) => call('signUpStart', email),
+    signUpVerifyEmail: (code) => call('signUpVerifyEmail', code),
+    signUpAcceptTerms: () => call('signUpAcceptTerms'),
+    signUpSetPassword: (password) => call('signUpSetPassword', password),
+    signUpPhrase: () => call('signUpPhrase'),
+    signUpConfirmWords: (words) => call('signUpConfirmWords', words),
+    signUpFinish: (deviceName) => call('signUpFinish', deviceName),
+    recoverStart: (email, phrase) => call('recoverStart', email, phrase),
+    recoverFinish: (newPassword) => call('recoverFinish', newPassword),
+    stepUp: (password) => call('stepUp', password),
+    deleteAccount: (confirmToken) => call('deleteAccount', confirmToken),
+    sessions: () => call('sessions'),
+    revokeSession: (id) => call('revokeSession', id),
+    revokeOthers: () => call('revokeOthers'),
+    devices: () => call('devices'),
+    activity: (cursor) => call('activity', cursor),
+    updateVault: (vaultId, meta, baseRevision) => call('updateVault', vaultId, meta, baseRevision),
+    deleteVault: (vaultId, baseRevision) => call('deleteVault', vaultId, baseRevision),
+    moveItem: (fromVaultId, toVaultId, itemId) => call('moveItem', fromVaultId, toVaultId, itemId),
+    purgeTrash: (vaultId, olderThanMs) => call('purgeTrash', vaultId, olderThanMs),
+    itemHistory: (vaultId, itemId) => call('itemHistory', vaultId, itemId),
+    restoreRevision: (vaultId, itemId, revision) => call('restoreRevision', vaultId, itemId, revision),
+    attachUpload: (vaultId, itemId, name, mime, data) => call('attachUpload', vaultId, itemId, name, mime, toB64(data)),
+    attachDownload: (vaultId, itemId, attachmentId) => call('attachDownload', vaultId, itemId, attachmentId).then(fromB64),
+    attachDelete: (vaultId, itemId, attachmentId) => call('attachDelete', vaultId, itemId, attachmentId),
+    usage: () => call('usage'),
+    members: (vaultId) => call('members', vaultId),
+    invite: (vaultId, email, role) => call('invite', vaultId, email, role),
+    invites: () => call('invites'),
+    acceptInvite: (id) => call('acceptInvite', id),
+    approveInvite: (vaultId, inviteId) => call('approveInvite', vaultId, inviteId),
+    fingerprint: (userId) => call('fingerprint', userId),
+    setRole: (vaultId, userId, role) => call('setRole', vaultId, userId, role),
+    removeMember: (vaultId, userId) => call('removeMember', vaultId, userId),
+    transferOwnership: (vaultId, userId) => call('transferOwnership', vaultId, userId),
+    leaveVault: (vaultId) => call('leaveVault', vaultId),
+    shareItem: (vaultId, itemId, email, role) => call('shareItem', vaultId, itemId, email, role),
+    sharedItems: () => call('sharedItems'),
+    sendCreate: (vaultId, itemId, expiresSecs, maxViews, password) => call('sendCreate', vaultId, itemId, expiresSecs, maxViews, password),
+    sendList: () => call('sendList'),
+    sendRevoke: (id) => call('sendRevoke', id),
+    sendOpen: (id, keyB64url, password) => call('sendOpen', id, keyB64url, password),
+    healthReport: (vaultIds) => call('healthReport', vaultIds),
+    breachCheck: (password) => call('breachCheck', password),
+    strength: (password) => call('strength', password),
+    exportEncrypted: (vaultIds, filePassword) => call('exportEncrypted', vaultIds, filePassword).then(fromB64),
+    exportCsv: (vaultIds, confirmToken) => call('exportCsv', vaultIds, confirmToken).then(fromB64),
+    emergencyList: () => call('emergencyList'),
+    emergencyInvite: (email, waitDays) => call('emergencyInvite', email, waitDays),
+    emergencyConfirm: (id, safetyMatches) => call('emergencyConfirm', id, safetyMatches),
+    emergencyFingerprint: (id) => call('emergencyFingerprint', id),
+    emergencyRequest: (id) => call('emergencyRequest', id),
+    emergencyDecide: (id, approve) => call('emergencyDecide', id, approve),
+    emergencyOpen: (id) => call('emergencyOpen', id),
+    travelState: () => call('travelState'),
+    travelSet: (on, confirmToken) => call('travelSet', on, confirmToken),
+    vaultTravelSafe: (vaultId, safe) => call('vaultTravelSafe', vaultId, safe),
+    getSetting: (key) => call('getSetting', key),
+    setSetting: (key, value) => call('setSetting', key, value),
+    generatePassphrase: (words, separator, capitalize, number) => call('generatePassphrase', words, separator, capitalize, number),
+    generatePin: (len) => call('generatePin', len),
+    sshKeygen: (comment) => call('sshKeygen', comment),
+    importFormats: () => call('importFormats'),
+    guessImportFormat: (fileName, firstBytes) => call('guessImportFormat', fileName, toB64(firstBytes)),
+    pinValid: (pin) => call('pinValid', pin),
+    desktopStatus: () => call('desktopStatus'),
+    desktopPairStart: () => call('desktopPairStart'),
+    desktopPairConfirm: () => call('desktopPairConfirm'),
+    desktopPairCancel: () => call('desktopPairCancel'),
+    desktopUnpair: () => call('desktopUnpair'),
+    unlockWithDesktop: () => call('unlockWithDesktop'),
   }
+  return api
 }

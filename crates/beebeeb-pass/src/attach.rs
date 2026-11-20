@@ -1,0 +1,237 @@
+//! Attachments: 4 MiB chunks encrypted under a random per-attachment key (core `ChunkEncryptor` /
+//! `open_chunk`: the AAD binds the attachment id, chunk index and last flag, so a swapped, reordered or
+//! truncated chunk fails), sent as octet-stream via [`HttpDriver::request_bytes`]. The key and chunk count
+//! live in the item JSON; the server sees ciphertext and sizes only.
+use beebeeb_core::chunk_stream::{ChunkEncryptor, ChunkFormat, VERSION_ID_LEN, open_chunk};
+use beebeeb_core::kdf::FileKey;
+use uuid::Uuid;
+
+use crate::api::{PassTransport, b64, unb64};
+use crate::auth::AuthSession;
+use crate::cache::PassCache;
+use crate::error::{PassError, TransportError};
+use crate::http::HttpDriver;
+use crate::sync::SyncClient;
+
+/// The attachment entry stored in the item JSON (mirrors `Item.attachments[]`).
+pub use crate::model::Attachment;
+
+/// Plaintext chunk size.
+pub const CHUNK_SIZE: usize = 4 * 1024 * 1024;
+/// Largest attachment in v1.
+pub const MAX_FILE_SIZE: usize = 100 * 1024 * 1024;
+/// Per-frame overhead: nonce (12) + GCM tag (16).
+const FRAME_OVERHEAD: usize = 28;
+
+fn base(vault_id: &Uuid, item_id: &Uuid) -> String {
+    format!("/v1/pass/vaults/{vault_id}/items/{item_id}/attachments")
+}
+
+fn crypto<E: std::fmt::Display>(e: E) -> PassError {
+    PassError::Encrypt(e.to_string())
+}
+
+fn check(status: u16, body: &[u8]) -> Result<(), PassError> {
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(TransportError::Http { status, body: String::from_utf8_lossy(body).into_owned() }.into())
+    }
+}
+
+async fn send_json<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    method: &str,
+    path: &str,
+    body: Option<String>,
+) -> Result<String, PassError> {
+    let (status, text) = auth.driver().request(method, path, body).await?;
+    check(status, text.as_bytes())?;
+    Ok(text)
+}
+
+/// Loads the item from the cache, pulling the vault once if it is not there.
+async fn load_item<T: PassTransport, C: PassCache>(
+    client: &mut SyncClient<T, C>,
+    vault_id: &Uuid,
+    item_id: &Uuid,
+) -> Result<crate::model::Item, PassError> {
+    if let Some(c) = client.cache().get_item(vault_id, item_id)? {
+        return Ok(c.item);
+    }
+    client.pull(vault_id).await?;
+    client
+        .cache()
+        .get_item(vault_id, item_id)?
+        .map(|c| c.item)
+        .ok_or_else(|| PassError::Format("unknown item".into()))
+}
+
+/// Encrypts `bytes` into frames for attachment `id`. Returns `(key, frames)`.
+fn seal_all(id: &str, bytes: &[u8]) -> Result<(FileKey, Vec<Vec<u8>>), PassError> {
+    let key = FileKey::generate().map_err(crypto)?;
+    let key_copy = FileKey::from_bytes(*key.as_bytes());
+    let mut enc = ChunkEncryptor::for_push_with_file_key(key_copy, id, bytes.len() as u64, CHUNK_SIZE as u64)
+        .map_err(crypto)?;
+    let n = enc.chunk_plan().chunk_count as usize;
+    let mut frames = Vec::with_capacity(n);
+    for i in 0..n {
+        let from = (i * CHUNK_SIZE).min(bytes.len());
+        let to = ((i + 1) * CHUNK_SIZE).min(bytes.len());
+        frames.push(enc.push_chunk(&bytes[from..to]).map_err(crypto)?.data);
+    }
+    enc.finish().map_err(crypto)?;
+    Ok((key, frames))
+}
+
+/// Opens every frame (in order) of attachment `att` and returns the plaintext. `frame(i)` yields chunk `i`.
+fn open_all(att: &Attachment, frames: &[Vec<u8>]) -> Result<Vec<u8>, PassError> {
+    let kb: [u8; 32] = unb64(&att.key)?.try_into().map_err(|_| PassError::Decrypt)?;
+    let key = FileKey::from_bytes(kb);
+    let n = att.chunks as usize;
+    if n == 0 || frames.len() != n {
+        return Err(PassError::Decrypt);
+    }
+    // Frame 0's nonce is this upload's version id; frame 0 authenticates it, every later frame binds it.
+    let vid: [u8; VERSION_ID_LEN] = frames[0]
+        .get(..VERSION_ID_LEN)
+        .and_then(|s| s.try_into().ok())
+        .ok_or(PassError::Decrypt)?;
+    let mut out = Vec::with_capacity(att.size as usize);
+    for (i, f) in frames.iter().enumerate() {
+        let plain = open_chunk(&key, &att.id, &vid, i as u32, i + 1 == n, ChunkFormat::V2, f)
+            .map_err(|_| PassError::Decrypt)?;
+        out.extend_from_slice(&plain);
+        if out.len() as u64 > att.size {
+            return Err(PassError::Decrypt);
+        }
+    }
+    if out.len() as u64 != att.size {
+        return Err(PassError::Decrypt);
+    }
+    Ok(out)
+}
+
+/// Encrypts and uploads `bytes`, then saves the item with the new attachment entry.
+/// `on_progress(done_chunks, total_chunks)` is called after each chunk.
+#[allow(clippy::too_many_arguments)] // public API, flat args are the call-site contract
+pub async fn attach_upload<D: HttpDriver, T: PassTransport, C: PassCache>(
+    auth: &AuthSession<D>,
+    client: &mut SyncClient<T, C>,
+    vault_id: &Uuid,
+    item_id: &Uuid,
+    name: &str,
+    mime: &str,
+    bytes: &[u8],
+    on_progress: &mut dyn FnMut(u32, u32),
+) -> Result<Attachment, PassError> {
+    if bytes.len() > MAX_FILE_SIZE {
+        return Err(PassError::Limit(format!(
+            "attachments can be at most {} MiB in this version",
+            MAX_FILE_SIZE / (1024 * 1024)
+        )));
+    }
+    let mut item = load_item(client, vault_id, item_id).await?;
+    let id = Uuid::new_v4().to_string();
+    let (key, frames) = seal_all(&id, bytes)?;
+    let total = frames.len() as u32;
+    let entry = Attachment {
+        id: id.clone(),
+        name: name.to_string(),
+        mime: mime.to_string(),
+        size: bytes.len() as u64,
+        chunks: total,
+        key: b64(key.as_bytes()),
+    };
+
+    let root = base(vault_id, item_id);
+    let init = serde_json::json!({"attachment_id": id, "size": frames.iter().map(|f| f.len() as u64).sum::<u64>(), "chunks": total});
+    send_json(auth, "POST", &root, Some(init.to_string())).await?;
+
+    let uploaded: Result<(), PassError> = async {
+        for (i, f) in frames.iter().enumerate() {
+            let (st, body) = auth
+                .driver()
+                .request_bytes("PUT", &format!("{root}/{id}/chunks/{i}"), Some(f.clone()), None)
+                .await?;
+            check(st, &body)?;
+            on_progress(i as u32 + 1, total);
+        }
+        send_json(auth, "POST", &format!("{root}/{id}/complete"), None).await?;
+        item.attachments.push(entry.clone());
+        client.save_item(vault_id, item_id, item.clone()).await?;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = uploaded {
+        // Do not leave an orphan blob (and its quota) behind.
+        let _ = send_json(auth, "DELETE", &format!("{root}/{id}"), None).await;
+        return Err(e);
+    }
+    Ok(entry)
+}
+
+pub async fn attach_download<D: HttpDriver, T: PassTransport, C: PassCache>(
+    auth: &AuthSession<D>,
+    client: &mut SyncClient<T, C>,
+    vault_id: &Uuid,
+    item_id: &Uuid,
+    attachment_id: &str,
+) -> Result<Vec<u8>, PassError> {
+    let item = load_item(client, vault_id, item_id).await?;
+    let att = item
+        .attachments
+        .iter()
+        .find(|a| a.id == attachment_id)
+        .ok_or_else(|| PassError::Format("unknown attachment".into()))?;
+    if att.size as usize > MAX_FILE_SIZE || att.chunks as usize > MAX_FILE_SIZE / CHUNK_SIZE + 1 {
+        return Err(PassError::Decrypt);
+    }
+    let root = base(vault_id, item_id);
+    let mut frames = Vec::with_capacity(att.chunks as usize);
+    for i in 0..att.chunks {
+        let (st, body) = auth
+            .driver()
+            .request_bytes("GET", &format!("{root}/{attachment_id}/chunks/{i}"), None, None)
+            .await?;
+        check(st, &body)?;
+        if body.len() > CHUNK_SIZE + FRAME_OVERHEAD {
+            return Err(PassError::Decrypt);
+        }
+        frames.push(body);
+    }
+    open_all(att, &frames)
+}
+
+/// Removes the entry from the item (saved first, so no item points at a missing blob), then the blob.
+pub async fn attach_delete<D: HttpDriver, T: PassTransport, C: PassCache>(
+    auth: &AuthSession<D>,
+    client: &mut SyncClient<T, C>,
+    vault_id: &Uuid,
+    item_id: &Uuid,
+    attachment_id: &str,
+) -> Result<(), PassError> {
+    let mut item = load_item(client, vault_id, item_id).await?;
+    let before = item.attachments.len();
+    item.attachments.retain(|a| a.id != attachment_id);
+    if item.attachments.len() != before {
+        client.save_item(vault_id, item_id, item).await?;
+    }
+    let path = format!("{}/{attachment_id}", base(vault_id, item_id));
+    match send_json(auth, "DELETE", &path, None).await {
+        // Already gone on the server: the goal is met.
+        Err(PassError::Transport(TransportError::Http { status: 404, .. })) => Ok(()),
+        r => r.map(|_| ()),
+    }
+}
+
+/// `GET /v1/pass/usage`: `(used_bytes, quota_bytes)`.
+pub async fn usage<D: HttpDriver>(auth: &AuthSession<D>) -> Result<(u64, u64), PassError> {
+    let text = send_json(auth, "GET", "/v1/pass/usage", None).await?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| PassError::Format(e.to_string()))?;
+    let pick = |ks: &[&str]| ks.iter().find_map(|k| v.get(*k).and_then(|x| x.as_u64()));
+    match (pick(&["used_bytes", "used"]), pick(&["quota_bytes", "quota", "limit"])) {
+        (Some(u), Some(q)) => Ok((u, q)),
+        _ => Err(PassError::Format("bad usage response".into())),
+    }
+}

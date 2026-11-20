@@ -1,0 +1,179 @@
+//! The attachments jobs: upload, download, delete, and the storage meter. Errors here are sentences for the
+//! person (the area has its own, since "couldn't open the vault" is the wrong thing to say about a file).
+
+#[allow(unused_imports)]
+use super::*;
+
+use std::path::PathBuf;
+
+use beebeeb_pass::attach::{self, MAX_FILE_SIZE};
+use beebeeb_pass::error::TransportError as Te;
+
+use crate::net::block_on;
+
+/// What went wrong with a file, in words.
+pub fn why(e: &PassError) -> String {
+    match e {
+        _ if is_offline(e) => "Beebeeb can't be reached. Check your connection.".into(),
+        _ if is_unauthorized(e) => Fail::Expired.words().into(),
+        PassError::Limit(words) => words.clone(),
+        PassError::Transport(Te::Http { status: 413, .. }) => "Your storage is full. Free some space or pick a smaller file.".into(),
+        PassError::Decrypt => "That file couldn't be opened. It may be damaged.".into(),
+        _ => "Beebeeb couldn't finish that. Nothing was changed.".into(),
+    }
+}
+
+/// A MIME type from the file's extension; anything unknown is plain bytes.
+pub fn mime_for(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "txt" | "md" => "text/plain",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "doc" | "docx" => "application/msword",
+        "xls" | "xlsx" => "application/vnd.ms-excel",
+        _ => "application/octet-stream",
+    }
+}
+
+/// A file name that is safe to write into a folder: no path parts, no characters Windows refuses.
+pub fn safe_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = base.chars().map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c }).collect();
+    let cleaned = cleaned.trim().trim_matches('.').to_string();
+    if cleaned.is_empty() { "attachment".into() } else { cleaned }
+}
+
+/// `dir/name`, or `dir/name (2).ext` and so on when that is taken: a download never overwrites a file.
+pub fn free_path(dir: &Path, name: &str) -> PathBuf {
+    let name = safe_name(name);
+    let first = dir.join(&name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+        _ => (name.clone(), String::new()),
+    };
+    (2..)
+        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
+}
+
+/// Where downloads go: the person's Downloads folder, else the home folder, else the working folder.
+pub fn downloads_dir() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    match home {
+        Some(h) if h.join("Downloads").is_dir() => h.join("Downloads"),
+        Some(h) => h,
+        None => PathBuf::from("."),
+    }
+}
+
+/// The storage meter: `(used, quota)` in bytes.
+pub fn usage(s: &Shared) -> Result<(u64, u64), String> {
+    let sess = lock(s);
+    block_on(attach::usage(&sess.auth)).map_err(|e| why(&e))
+}
+
+/// Read the file at `path`, encrypt it and upload it as an attachment of `item`; then show the vault as the
+/// server now has it. `progress(done, total)` runs after each 4 MiB chunk.
+pub fn upload(
+    s: &Shared,
+    dir: &Path,
+    vault: Uuid,
+    item: Uuid,
+    path: &Path,
+    progress: &mut dyn FnMut(u32, u32),
+) -> Result<OpenVault, String> {
+    let meta = std::fs::metadata(path).map_err(|_| "That file can't be found.".to_string())?;
+    if !meta.is_file() {
+        return Err("That isn't a file.".into());
+    }
+    if meta.len() > MAX_FILE_SIZE as u64 {
+        return Err(format!("Attachments can be at most {} MiB.", MAX_FILE_SIZE / (1024 * 1024)));
+    }
+    let bytes = std::fs::read(path).map_err(|_| "That file can't be read.".to_string())?;
+    let name = safe_name(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let mut guard = lock(s);
+    let sess = &mut *guard;
+    block_on(attach::attach_upload(&sess.auth, &mut sess.sync, &vault, &item, &name, mime_for(&name), &bytes, progress))
+        .map_err(|e| why(&e))?;
+    let (vault, snap) = sess.current(true).map_err(|e| why(&e))?;
+    let _ = snap.save(dir);
+    Ok(vault)
+}
+
+/// Download, decrypt and write the attachment into `into`; returns where it landed.
+pub fn download(s: &Shared, vault: Uuid, item: Uuid, att: &str, name: &str, into: &Path) -> Result<PathBuf, String> {
+    let bytes = {
+        let mut guard = lock(s);
+        let sess = &mut *guard;
+        block_on(attach::attach_download(&sess.auth, &mut sess.sync, &vault, &item, att)).map_err(|e| why(&e))?
+    };
+    let target = free_path(into, name);
+    std::fs::write(&target, bytes).map_err(|_| "Beebeeb couldn't save the file to that folder.".to_string())?;
+    Ok(target)
+}
+
+pub fn delete_attachment(s: &Shared, dir: &Path, vault: Uuid, item: Uuid, att: &str) -> Result<OpenVault, String> {
+    let mut guard = lock(s);
+    let sess = &mut *guard;
+    block_on(attach::attach_delete(&sess.auth, &mut sess.sync, &vault, &item, att)).map_err(|e| why(&e))?;
+    let (vault, snap) = sess.current(true).map_err(|e| why(&e))?;
+    let _ = snap.save(dir);
+    Ok(vault)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mime_by_extension() {
+        assert_eq!(mime_for("Lease agreement.PDF"), "application/pdf");
+        assert_eq!(mime_for("floor.png"), "image/png");
+        assert_eq!(mime_for("noext"), "application/octet-stream");
+    }
+
+    #[test]
+    fn names_cannot_escape_the_folder() {
+        assert_eq!(safe_name("..\\..\\Windows\\evil.exe"), "evil.exe");
+        assert_eq!(safe_name("../../etc/passwd"), "passwd");
+        assert_eq!(safe_name("a:b?.txt"), "a_b_.txt");
+        assert_eq!(safe_name(".."), "attachment");
+        assert_eq!(safe_name(""), "attachment");
+    }
+
+    #[test]
+    fn download_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("bbpass-att-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(free_path(&dir, "a.pdf"), dir.join("a.pdf"));
+        std::fs::write(dir.join("a.pdf"), b"x").unwrap();
+        assert_eq!(free_path(&dir, "a.pdf"), dir.join("a (2).pdf"));
+        std::fs::write(dir.join("a (2).pdf"), b"x").unwrap();
+        assert_eq!(free_path(&dir, "a.pdf"), dir.join("a (3).pdf"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn too_big_is_refused_before_reading() {
+        let dir = std::env::temp_dir().join(format!("bbpass-att-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("big.bin");
+        let file = std::fs::File::create(&f).unwrap();
+        file.set_len(MAX_FILE_SIZE as u64 + 1).unwrap();
+        let shared: Shared = Arc::new(Mutex::new(Session::new(crate::net::Net::live("http://127.0.0.1:1"))));
+        let r = upload(&shared, &dir, Uuid::new_v4(), Uuid::new_v4(), &f, &mut |_, _| {});
+        assert!(r.err().unwrap().contains("at most 100 MiB"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

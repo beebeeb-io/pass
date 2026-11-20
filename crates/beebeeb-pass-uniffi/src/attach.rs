@@ -1,0 +1,63 @@
+//! Attachments. Mirrors wasm `attach.rs`.
+
+use std::sync::Arc;
+
+use beebeeb_pass::attach;
+
+use crate::session::{PassSession, json, uuid};
+use crate::{PassFfiError, block_on};
+
+type R<T> = Result<T, PassFfiError>;
+
+/// Upload progress, called on the calling thread after each chunk.
+#[uniffi::export(with_foreign)]
+pub trait AttachProgress: Send + Sync {
+    fn on_progress(&self, done_chunks: u32, total_chunks: u32);
+}
+
+#[uniffi::export]
+impl PassSession {
+    /// Encrypts and uploads `bytes`, saves the item with the new entry; JSON `{id, name, mime, size, chunks, key}`.
+    pub fn attach_upload(
+        &self,
+        vault_id: String,
+        item_id: String,
+        name: String,
+        mime: String,
+        bytes: Vec<u8>,
+        progress: Arc<dyn AttachProgress>,
+    ) -> R<String> {
+        let mut cb = |done: u32, total: u32| progress.on_progress(done, total);
+        let mut g = self.g();
+        let g = &mut *g;
+        let entry = block_on(attach::attach_upload(
+            &g.auth,
+            &mut g.client,
+            &uuid(&vault_id)?,
+            &uuid(&item_id)?,
+            &name,
+            &mime,
+            &bytes,
+            &mut cb,
+        ))?;
+        json(&entry)
+    }
+
+    pub fn attach_download(&self, vault_id: String, item_id: String, attachment_id: String) -> R<Vec<u8>> {
+        let mut g = self.g();
+        let g = &mut *g;
+        Ok(block_on(attach::attach_download(&g.auth, &mut g.client, &uuid(&vault_id)?, &uuid(&item_id)?, &attachment_id))?)
+    }
+
+    pub fn attach_delete(&self, vault_id: String, item_id: String, attachment_id: String) -> R<()> {
+        let mut g = self.g();
+        let g = &mut *g;
+        Ok(block_on(attach::attach_delete(&g.auth, &mut g.client, &uuid(&vault_id)?, &uuid(&item_id)?, &attachment_id))?)
+    }
+
+    /// JSON `{used, quota}` in bytes.
+    pub fn usage(&self) -> R<String> {
+        let (used, quota) = block_on(attach::usage(&self.g().auth))?;
+        json(&serde_json::json!({"used": used, "quota": quota}))
+    }
+}

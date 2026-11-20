@@ -1,0 +1,71 @@
+// Static bundle -> dist/: index.html, assets/app-<hash>.{js,css}, assets/beebeeb_pass_wasm_bg-<hash>.wasm,
+// fonts/, favicon.svg, robots.txt. Defines BB_API_URL, BB_WASM_URL, BB_VERSION, PASS_EXT_{CHROME,EDGE}_{ID,URL}. No inline script or style.
+import { cp, mkdir, rm, readdir } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+
+const pkg = '../crates/beebeeb-pass-wasm/pkg'
+const wasmSrc = `${pkg}/beebeeb_pass_wasm_bg.wasm`
+if (!existsSync(wasmSrc)) {
+  console.error(`wasm pkg missing (${pkg}). Build it from the repo root:\n  wasm-pack build crates/beebeeb-pass-wasm --target web`)
+  process.exit(1)
+}
+
+const hash = (b: string | Uint8Array) => Bun.hash(b).toString(16).padStart(16, '0').slice(0, 10)
+const sha = (() => {
+  try { return Bun.spawnSync(['git', 'rev-parse', '--short', 'HEAD']).stdout.toString().trim() || 'dev' } catch { return 'dev' }
+})()
+
+await rm('dist', { recursive: true, force: true })
+await mkdir('dist/assets', { recursive: true })
+const tmp = '.build'
+await rm(tmp, { recursive: true, force: true })
+
+// wasm first: its hashed path is a build define.
+const wasmBytes = new Uint8Array(await Bun.file(wasmSrc).arrayBuffer())
+const wasmName = `beebeeb_pass_wasm_bg-${hash(wasmBytes)}.wasm`
+await Bun.write(`dist/assets/${wasmName}`, wasmBytes)
+
+const devId = process.env.BB_DEV ? 'jakpgmdokgefemkokciimljinncamiej' : ''
+// Release builds (no BB_DEV) detect 'installed' with the Chrome Web Store ID; dev/e2e builds keep the manifest-key ID.
+const chromeStoreId = 'bgeoohifkjnkofoldimneekfmdffebib'
+const res = await Bun.build({
+  entrypoints: ['src/main.ts'],
+  outdir: tmp,
+  naming: '[name].[ext]',
+  target: 'browser',
+  format: 'esm',
+  minify: true,
+  define: {
+    BB_API_URL: JSON.stringify(process.env.BB_API_URL ?? 'https://api.beebeeb.io/api'),
+    BB_WASM_URL: JSON.stringify(`/assets/${wasmName}`),
+    BB_VERSION: JSON.stringify(sha),
+    // Store listings of the browser extension. Empty url = not published: no onboarding step, no Settings link.
+    // A dev build (BB_DEV=1; BB_API_URL alone does not count, the production image sets it) defaults the IDs to the extension's manifest-key ID; a release build defaults Chrome to the store ID.
+    PASS_EXT_CHROME_ID: JSON.stringify(process.env.PASS_EXT_CHROME_ID ?? (process.env.BB_DEV ? devId : chromeStoreId)),
+    PASS_EXT_CHROME_URL: JSON.stringify(process.env.PASS_EXT_CHROME_URL ?? 'https://chromewebstore.google.com/detail/bgeoohifkjnkofoldimneekfmdffebib'),
+    PASS_EXT_EDGE_ID: JSON.stringify(process.env.PASS_EXT_EDGE_ID ?? devId),
+    PASS_EXT_EDGE_URL: JSON.stringify(process.env.PASS_EXT_EDGE_URL ?? ''),
+  },
+})
+if (!res.success) {
+  for (const l of res.logs) console.error(l)
+  process.exit(1)
+}
+const js = await Bun.file(`${tmp}/main.js`).text()
+const jsName = `app-${hash(js)}.js`
+await Bun.write(`dist/assets/${jsName}`, js)
+await rm(tmp, { recursive: true, force: true })
+
+// CSS: base first, then the rest; font urls point at /fonts.
+const files = (await readdir('../ui/styles')).filter((f) => f.endsWith('.css')).sort((a, b) => (a === 'base.css' ? -1 : b === 'base.css' ? 1 : a.localeCompare(b)))
+let css = ''
+for (const f of files) css += (await Bun.file(`../ui/styles/${f}`).text()) + '\n'
+css = css.replace(/url\((['"]?)fonts\//g, 'url($1/fonts/')
+const cssName = `app-${hash(css)}.css`
+await Bun.write(`dist/assets/${cssName}`, css)
+
+const html = (await Bun.file('index.html').text()).replace('/assets/app.js', `/assets/${jsName}`).replace('/assets/app.css', `/assets/${cssName}`)
+await Bun.write('dist/index.html', html)
+await cp('public', 'dist', { recursive: true })
+await cp('../ui/fonts', 'dist/fonts', { recursive: true })
+console.log(`built dist/ (${sha}): ${jsName} ${cssName} ${wasmName}`)

@@ -4,9 +4,26 @@
   "version": "0.1.0",
   "description": "Your passwords, end-to-end encrypted. Made in Europe.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwTkIwcrvmmR/WzaZDZpozXTGh9xNXIn+tczrCeTBdqK+9tiVcpQtd29/ag+6G+gaxLEgmYtvGQWKVeLKZZWa+/dsm8UkK2cSMKxQokF1MfmPqE1L9fV+4vKm6jGqjPa4TAhDJSK0J2UHSpRzdymXPUhP/XBgcGnoUL0QqkdIeq4PwVW694/r7avruu/4YZRp7UzbWtM6kt3dZ5vbn6MWhDF8nN9VnPr2X9cpAPTgUEDsm1F88EyzreY8zMsusZT0aKijk2JZP3LnZxFcELPPovnDuKdmjn4pPG74V3OI/3FQHWNzdRj4GlYTi7l/6Y/o2vj7cGcC8Z0yvWJMnF2FlQIDAQAB",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Beebeeb Pass"
+    "default_title": "Beebeeb Pass",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "externally_connectable": {
+    "matches": [
+      "https://pass.beebeeb.io/*"
+    ]
   },
   "background": {
     "service_worker": "background.js",
@@ -14,9 +31,11 @@
   },
   "permissions": [
     "storage",
+    "unlimitedStorage",
     "alarms",
     "activeTab",
-    "clipboardWrite"
+    "clipboardWrite",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "https://api.beebeeb.io/*"
@@ -25,6 +44,19 @@
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
   "content_scripts": [
+    {
+      "matches": [
+        "https://*/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "passkeys-main.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false,
+      "world": "MAIN"
+    },
     {
       "matches": [
         "https://*/*",

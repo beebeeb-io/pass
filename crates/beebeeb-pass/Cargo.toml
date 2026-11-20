@@ -11,7 +11,9 @@ native-http = ["dep:ureq"]
 
 [dependencies]
 ureq = { version = "3", optional = true }
-beebeeb-core = { git = "https://github.com/beebeeb-io/core", branch = "main", default-features = false }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "2814c1482e9b45081efc9b64b07e71c99bd4e60f", default-features = false }
+core-flows = { package = "beebeeb-api", git = "https://github.com/beebeeb-io/core", rev = "2814c1482e9b45081efc9b64b07e71c99bd4e60f", default-features = false }
+hkdf = "0.12"
 hmac = "0.12"
 sha1 = "0.10"
 sha2 = "0.10"
@@ -22,3 +24,11 @@ serde_json.workspace = true
 thiserror.workspace = true
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = { version = "1", features = ["derive"] }
+zxcvbn = "3"
+ssh-key = { version = "0.6", default-features = false, features = ["ed25519", "rand_core", "alloc"] }
+zip = { version = "9", default-features = false, features = ["deflate", "aes-crypto"] }
+qrcode = { version = "0.14", default-features = false }
+csv = "1"
+quick-xml = "0.38"
+keepass = { version = "0.8", default-features = false }
+psl = "2.1.257"

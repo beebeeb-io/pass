@@ -1,0 +1,4 @@
+appId: io.beebeeb.pass.ios
+---
+- tapOn: { id: reveal }
+- waitForAnimationToEnd

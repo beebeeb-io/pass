@@ -12,7 +12,7 @@ use beebeeb_core::kdf::MasterKey;
 use crate::store::OpenVault;
 
 fn field(name: &str, kind: FieldKind, value: &str) -> Field {
-    Field { id: Uuid::new_v4().to_string(), name: name.into(), kind, value: value.into() }
+    Field { id: Uuid::new_v4().to_string(), name: name.into(), kind, value: value.into(), requestable: false }
 }
 
 fn sample() -> OpenVault {
@@ -42,6 +42,8 @@ pub fn apply(s: &mut State, name: &str) {
         s.pick(0);
     };
     match name {
+        n if n.starts_with("link-") => s.demo_link(n),
+        n if n.starts_with("acct-") => crate::app::account::demo(s, &n[5..], sample()),
         "welcome" => s.screen = Screen::Welcome,
         "signin" => s.screen = Screen::SignIn,
         "signin-bad" => {
@@ -51,9 +53,13 @@ pub fn apply(s: &mut State, name: &str) {
         }
         "2fa" => s.screen = Screen::SecondFactor,
         "recovery" => s.screen = Screen::Recovery,
+        "not-enabled" => {
+            s.email.text = "anna@northwind.studio".into();
+            s.screen = Screen::NotEnabled;
+        }
         "locked" => s.screen = Screen::Locked,
-        // Windows Hello without a server: enrolling asks Hello for a credential and seals a throwaway key under
-        // it; the vault opens on a sample. "Lock now", then "Unlock with Windows Hello" asks Hello again.
+        // the platform unlock (Hello / Touch ID) without a server: enrolling asks Hello for a credential and seals a throwaway key under
+        // it; the vault opens on a sample. "Lock now", then the unlock button asks again.
         "hello" => {
             hello::DEMO_CREDENTIAL.store(true, std::sync::atomic::Ordering::Relaxed);
             s.demo_hello = true;
@@ -77,7 +83,13 @@ pub fn apply(s: &mut State, name: &str) {
         }
         "vault-offline" => {
             vault(s);
-            s.open.as_mut().unwrap().online = false;
+            let o = s.open.as_mut().unwrap();
+            o.online = false;
+            // A real last sync (12 min ago), not 0, so the banner reads "Last synced 12 min ago".
+            o.last_synced = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64)
+                .saturating_sub(12 * 60_000);
             s.note = Some("Offline copy from your last sync.".into());
         }
         "vault-confirm-delete" => {
@@ -99,6 +111,48 @@ pub fn apply(s: &mut State, name: &str) {
         "import" => {
             vault(s);
             s.open_import();
+        }
+        // Emergency, travel and health (PM-24..26): sample data in the state, no network and no job.
+        "emergency" | "emergency-request" => {
+            vault(s);
+            let ms = |d: i64| 1_793_609_400_000 + d * 86_400_000;
+            let g = |id: &str, email: &str, status: &str, req: Option<i64>| beebeeb_pass::emergency::Grant {
+                id: id.into(), email: email.into(), mine: true, wait_days: 7, status: status.into(), requested_at: req,
+            };
+            s.emergency.grants = vec![g("g1", "mara.jansen@northwind.studio", "active", None), g("g2", "jonas.meier@northwind.studio", "invited", None)];
+            if name == "emergency-request" {
+                s.emergency.grants[0].status = "requested".into();
+                s.emergency.grants[0].requested_at = Some(crate::app::now_ms() - ms(0) % 86_400_000 - 2 * 86_400_000);
+                s.emergency.mode = crate::app::emergency::Mode::Request("g1".into());
+            }
+            s.emergency.loaded = true;
+            s.screen = Screen::Emergency;
+        }
+        "health" | "health-reused" => {
+            vault(s);
+            let items = &s.open.as_ref().unwrap().items;
+            let vid = s.open.as_ref().unwrap().vault_id;
+            let flag = |i: usize| beebeeb_pass::health::Flag { vault_id: vid, item_id: items[i].0 };
+            s.health.report = Some(beebeeb_pass::health::HealthReport {
+                weak: vec![flag(1)],
+                reused: vec![vec![flag(0), flag(1)]],
+                ..Default::default()
+            });
+            s.health.total = items.len();
+            s.health.at_ms = crate::app::now_ms();
+            if name == "health-reused" {
+                s.health.detail = Some(crate::flow::health::Kind::Reused);
+            }
+            s.screen = Screen::Health;
+        }
+        "travel-on" => {
+            vault(s);
+            let v = s.open.as_ref().unwrap().vault_id;
+            s.travel.vaults = vec![(v, "Personal".into()), (Uuid::new_v4(), "Studio team".into()), (Uuid::new_v4(), "Northwind Studio".into())];
+            s.travel.safe.insert(v);
+            s.travel.on = true;
+            s.travel.loaded = true;
+            s.screen = Screen::Travel;
         }
         "quick" => {
             vault(s);
@@ -125,7 +179,7 @@ fn enroll_hello(dir: &std::path::Path) -> Result<Opened, Fail> {
         .inspect_err(|e| note(dir, &format!("keybag: {e:?}")))
         .map_err(|_| Fail::Failed)?;
     bag.save(dir).inspect_err(|e| note(dir, &format!("save: {e}"))).map_err(|_| Fail::Disk)?;
-    Ok(Opened { vault: sample(), keybag: Some(bag), note: Some("Windows Hello enrolled (demo).") })
+    Ok(Opened { vault: sample(), keybag: Some(bag), note: Some(crate::flow::interned(format!("{} enrolled (demo).", crate::platform::unlock_name()))) })
 }
 
 /// The Hello half of an unlock: the credential signs, the keybag opens. No network.
@@ -133,5 +187,5 @@ pub fn unlock_hello(dir: &std::path::Path, bag: &Keybag) -> Result<Opened, Fail>
     let secret = hello::secret(false).inspect_err(|e| note(dir, &format!("unlock: {e:?} {}", hello::detail()))).map_err(Fail::Hello)?;
     note(dir, "unlock: Hello gave a secret");
     bag.open_hello(&secret).map_err(|e| if e == KeyError::Wrong { Fail::WrongPassword } else { Fail::Failed })?;
-    Ok(Opened { vault: sample(), keybag: None, note: Some("Unlocked with Windows Hello (demo).") })
+    Ok(Opened { vault: sample(), keybag: None, note: Some(crate::flow::interned(format!("Unlocked with {} (demo).", crate::platform::unlock_name()))) })
 }

@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<KeePassFile>
+	<Meta>
+		<Generator>KeePass</Generator>
+		<DatabaseName>Fixture</DatabaseName>
+		<RecycleBinUUID>AAAAAAAAAAAAAAAAAAAAAB==</RecycleBinUUID>
+	</Meta>
+	<Root>
+		<Group>
+			<UUID>AAAAAAAAAAAAAAAAAAAAAA==</UUID>
+			<Name>Fixture</Name>
+			<Entry>
+				<UUID>ARRRRRRRRRRRRRRRRRRRRA==</UUID>
+				<Tags>work;favorite</Tags>
+				<Times>
+					<CreationTime>2024-03-01T09:00:00Z</CreationTime>
+					<LastModificationTime>2024-05-01T12:30:00Z</LastModificationTime>
+					<Expires>False</Expires>
+				</Times>
+				<String><Key>Title</Key><Value>Root login</Value></String>
+				<String><Key>UserName</Key><Value>alice@example.test</Value></String>
+				<String><Key>Password</Key><Value ProtectInMemory="True">fixture-pass-1 &amp; &lt;more&gt;</Value></String>
+				<String><Key>URL</Key><Value>https://example.test/login</Value></String>
+				<String><Key>Notes</Key><Value>line one
+line two</Value></String>
+				<String><Key>otp</Key><Value>otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&amp;issuer=Example</Value></String>
+				<String><Key>Recovery code</Key><Value>1111-2222</Value></String>
+				<Binary><Key>scan.pdf</Key><Value Ref="0" /></Binary>
+				<History>
+					<Entry>
+						<String><Key>Title</Key><Value>Old title</Value></String>
+						<String><Key>Password</Key><Value>old-pass</Value></String>
+					</Entry>
+				</History>
+			</Entry>
+			<Group>
+				<UUID>BBBBBBBBBBBBBBBBBBBBBB==</UUID>
+				<Name>Email</Name>
+				<Entry>
+					<String><Key>Title</Key><Value>Mail</Value></String>
+					<String><Key>UserName</Key><Value>bob</Value></String>
+					<String><Key>Password</Key><Value>fixture-pass-2</Value></String>
+					<String><Key>TimeOtp-Secret-Base32</Key><Value>JBSWY3DPEHPK3PXP</Value></String>
+					<String><Key>TimeOtp-Period</Key><Value>30</Value></String>
+					<String><Key>TimeOtp-Length</Key><Value>6</Value></String>
+					<String><Key>TimeOtp-Algorithm</Key><Value>HMAC-SHA-1</Value></String>
+				</Entry>
+				<Group>
+					<UUID>CCCCCCCCCCCCCCCCCCCCCC==</UUID>
+					<Name>Old</Name>
+					<Entry>
+						<String><Key>Title</Key><Value>Wi-Fi note</Value></String>
+						<String><Key>Notes</Key><Value>router is in the hall</Value></String>
+					</Entry>
+					<Entry>
+						<String><Key>Title</Key><Value /></String>
+					</Entry>
+				</Group>
+			</Group>
+			<Group>
+				<UUID>AAAAAAAAAAAAAAAAAAAAAB==</UUID>
+				<Name>Recycle Bin</Name>
+				<Entry>
+					<String><Key>Title</Key><Value>Deleted</Value></String>
+					<String><Key>Password</Key><Value>gone</Value></String>
+				</Entry>
+			</Group>
+		</Group>
+	</Root>
+</KeePassFile>

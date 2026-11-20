@@ -13,10 +13,18 @@ use beebeeb_pass::http::native::UreqDriver;
 /// The production API root (core's request paths are `/api/v1/...`; the driver strips the `/api`).
 pub const DEFAULT_API: &str = "https://api.beebeeb.io";
 
-/// The API root: `BEEBEEB_API` (an origin such as `http://localhost:3001`) or the production one, plus `/api`.
+/// The dev API (`make dev-native`): what debug builds use when `BEEBEEB_API` is not set.
+pub const DEV_API: &str = "http://localhost:3001";
+
+/// The origin used without `BEEBEEB_API`: the dev API in debug builds, production in release builds.
+pub const fn default_origin() -> &'static str {
+    if cfg!(debug_assertions) { DEV_API } else { DEFAULT_API }
+}
+
+/// The API root: `BEEBEEB_API` (an origin such as `http://localhost:3001`) or the build's default, plus `/api`.
 pub fn api_base() -> String {
     let origin = std::env::var("BEEBEEB_API").ok().filter(|s| !s.trim().is_empty());
-    format!("{}/api", origin.as_deref().unwrap_or(DEFAULT_API).trim().trim_end_matches('/'))
+    format!("{}/api", origin.as_deref().unwrap_or(default_origin()).trim().trim_end_matches('/'))
 }
 
 /// What answers a request: the network, or a fake in tests.
@@ -92,10 +100,20 @@ mod tests {
 
     #[test]
     fn api_base_ends_at_the_api_root() {
-        // The env var is not set in tests; the default is the production origin.
+        // The env var is not set in tests; the default is the build's origin.
         if std::env::var("BEEBEEB_API").is_err() {
-            assert_eq!(api_base(), "https://api.beebeeb.io/api");
+            assert_eq!(api_base(), format!("{}/api", default_origin()));
         }
+    }
+
+    #[test]
+    fn default_origin_is_dev_in_debug_and_production_in_release() {
+        if cfg!(debug_assertions) {
+            assert_eq!(default_origin(), "http://localhost:3001");
+        } else {
+            assert_eq!(default_origin(), "https://api.beebeeb.io");
+        }
+        assert_eq!(DEFAULT_API, "https://api.beebeeb.io");
     }
 }
 

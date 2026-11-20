@@ -1,0 +1,4 @@
+appId: io.beebeeb.pass.ios
+---
+- tapOn: Back
+- extendedWaitUntil: { visible: { id: settings }, timeout: 10000 }

@@ -1,0 +1,23 @@
+.imp { padding: 4px 0; } .imp-row { display: flex; justify-content: space-between; padding: 9px 14px; } .imp-row + .imp-row { border-top: 1px solid var(--line); }
+.skips ul { margin: 8px 0 0; padding-left: 18px; color: var(--ink-3); font-size: 12px; }
+.okmsg { background: var(--amber-bg); color: var(--amber-deep); border-radius: 12px; padding: 10px 12px; font-size: 13px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.imp-panel { display: flex; flex-direction: column; gap: 12px; }
+.imp-head { display: flex; align-items: center; gap: 8px; } .imp-head h1 { margin: 0; }
+.imp-panel h2 { margin: 6px 0 0; font-size: 14px; color: var(--ink-3); font-weight: 600; }
+.imp-search { width: 100%; box-sizing: border-box; }
+.imp-sources { max-height: 52vh; overflow-y: auto; list-style: none; margin: 0; padding: 0; }
+.imp-src { display: flex; width: 100%; text-align: left; background: none; border: 0; border-radius: 0; padding: 10px 14px; cursor: pointer; color: inherit; font: inherit; }
+.imp-sources li + li { border-top: 1px solid var(--line); }
+.imp-src:hover, .imp-src:focus-visible { background: var(--amber-bg); }
+.imp-src .tx { display: flex; flex-direction: column; gap: 2px; }
+.imp-src small, .imp-remind small { color: var(--ink-3); font-size: 12px; }
+.imp-drop { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 28px 16px; border: 1.5px dashed var(--line); border-radius: 14px; cursor: pointer; text-align: center; }
+.imp-drop:hover, .imp-drop:focus-within { border-color: var(--amber); }
+.imp-drop small { color: var(--ink-3); }
+.imp-file { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.imp-busy { padding: 24px 0; text-align: center; }
+.imp-remind { display: flex; gap: 10px; align-items: flex-start; background: var(--card); border-radius: 14px; padding: 12px 14px; }
+.imp-remind .tx { display: flex; flex-direction: column; gap: 2px; }
+a.btn { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; }
+.imp-search { padding-left: 14px; }
+a.btn { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; text-decoration: none; }

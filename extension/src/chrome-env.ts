@@ -1,0 +1,92 @@
+// The extension's host adapter: chrome.storage KV, alarms and the wasm loader. The only file besides web/src/wasm.ts that
+// imports the wasm pkg. ui/ never sees chrome.* or the pkg.
+import type { DesktopPairLike, Env, FetchDriver, ImportPreview, KV, SessionLike, TotpState } from '../../ui/src/pass.ts'
+
+export const LOCK_ALARM = 'bb-pass-autolock'
+export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
+
+/** Same keys as web/src/store.ts: only these (plus `recent:*`) may reach chrome.storage.local, so a bare token or key
+ *  cannot be stored by mistake. `pin`, `passkey`, `sealed` and `snapshot` hold sealed records; `desktop_pair` holds the raw
+ *  pairing key (see security-model). */
+export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'autofill', 'extLinkedShown'] as const
+const KEYS = new Set<string>(['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'desktop_pair', ...SETTINGS])
+export function allowed(k: string): boolean {
+  return KEYS.has(k) || (k.startsWith('recent:') && k.length > 7)
+}
+function check(ks: string[]): void {
+  for (const k of ks) if (!allowed(k)) throw new Error(`store: key not allowed: ${k}`)
+}
+
+// chrome.storage is JSON: bytes (the encrypted snapshot) travel as { __b64 }.
+const B64 = '__b64'
+function enc(v: unknown): unknown {
+  if (v instanceof Uint8Array) {
+    let s = ''
+    for (let i = 0; i < v.length; i += 0x8000) s += String.fromCharCode(...v.subarray(i, i + 0x8000))
+    return { [B64]: btoa(s) }
+  }
+  return v
+}
+function dec(v: any): any {
+  return v && typeof v === 'object' && typeof v[B64] === 'string' ? Uint8Array.from(atob(v[B64]), (c) => c.charCodeAt(0)) : v
+}
+
+export function chromeKV(area: chrome.storage.StorageArea): KV {
+  return {
+    async get(keys) {
+      check(keys)
+      const r = await area.get(keys)
+      return Object.fromEntries(Object.entries(r).map(([k, v]) => [k, dec(v)]))
+    },
+    set: async (items) => {
+      check(Object.keys(items))
+      await area.set(Object.fromEntries(Object.entries(items).map(([k, v]) => [k, enc(v)])))
+    },
+    remove: async (keys) => {
+      check(keys)
+      await area.remove(keys)
+    },
+    keys: async () => Object.keys(await area.get(null)).filter(allowed),
+  }
+}
+
+async function wasmSession(driver: FetchDriver): Promise<SessionLike> {
+  const mod = await wasmTools()
+  return mod.PassSession.signedOut(driver) as unknown as SessionLike
+}
+
+let wasmReady: Promise<typeof import('../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm.js')> | undefined
+function wasmTools() {
+  return (wasmReady ??= (async () => {
+    const mod = await import('../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm.js')
+    await mod.default({ module_or_path: chrome.runtime.getURL('beebeeb_pass_wasm_bg.wasm') })
+    return mod
+  })())
+}
+
+export function chromeEnv(): Env {
+  return {
+    local: chromeKV(chrome.storage.local),
+    fetch: (u, i) => fetch(u, i),
+    makeSession: wasmSession,
+    scheduleLock: (m) => {
+      void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 1) })
+      void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 }) // only while unlocked: cancelLock clears it
+    },
+    cancelLock: () => {
+      void chrome.alarms.clear(LOCK_ALARM)
+      void chrome.alarms.clear(KEEPALIVE_ALARM)
+    },
+    writeClipboard: (t) => navigator.clipboard.writeText(t),
+    sealMasterKey: async (phrase, password) => (await wasmTools()).PassSession.sealMasterKey(phrase, password),
+    totpState: async (s, t) => (await wasmTools()).totpState(s, t) as TotpState,
+    importPreview: async (f, d) => (await wasmTools()).importPreview(f, d) as ImportPreview,
+    entropy: async (o) => (await wasmTools()).passwordEntropy(o.length, o.lower, o.upper, o.digits, o.symbols),
+    desktopPair: {
+      create: async (email) => (await wasmTools()).DesktopPair.new(email) as unknown as DesktopPairLike,
+      fromRecord: async (rec, email) => (await wasmTools()).DesktopPair.fromRecord(rec, email) as unknown as DesktopPairLike,
+    },
+    generate: async (o) => (await wasmTools()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
+  }
+}
+

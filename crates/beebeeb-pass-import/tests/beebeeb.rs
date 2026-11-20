@@ -1,0 +1,104 @@
+use beebeeb_pass::model::ItemType;
+use beebeeb_pass_import::*;
+use std::io::Write;
+
+const NOW: i64 = 1_700_000_000_000;
+
+fn fx(n: &str) -> Vec<u8> {
+    std::fs::read(format!("{}/tests/fixtures/{n}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+/// Packs the fixture the way `beebeeb_pass::export::export_encrypted` does (AES-256 zip entries).
+fn pack(password: &str, json: &[u8]) -> Vec<u8> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    let mut z = zip::ZipWriter::new(&mut buf);
+    let o = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .with_aes_encryption(zip::AesMode::Aes256, password);
+    z.start_file("beebeeb-pass.json", o).unwrap();
+    z.write_all(json).unwrap();
+    z.start_file("attachments/00000000-0000-4000-8000-0000000000a2/0", o).unwrap();
+    z.write_all(b"pdf").unwrap();
+    z.finish().unwrap();
+    buf.into_inner()
+}
+
+#[test]
+fn own_export_round_trip() {
+    let file = pack("fixture-pass", &fx("beebeeb-pass.json"));
+    let r = import(Format::Beebeeb, &file, NOW, Some("fixture-pass")).unwrap();
+    let p = &r.preview;
+    // login, document (trashed), card imported; the unknown type is skipped; one attachment listed.
+    assert_eq!((p.login, p.card), (1, 1));
+    assert_eq!(p.type_counts["document"], 1);
+    assert_eq!(r.items.len(), 3);
+    assert_eq!(p.skipped.len(), 2);
+    assert!(p.skipped.iter().any(|s| s.label == "Contract" && s.reason.contains("attachment")));
+    assert!(p.skipped.iter().any(|s| s.label == "From the future"));
+
+    let l = &r.items[0];
+    assert_eq!(l.item_type, ItemType::Login);
+    assert_eq!(l.tags, ["bank", "Personal"]);
+    assert!(l.favorite);
+    assert_eq!((l.created, l.updated), (1_700_000_000_000, 1_700_000_100_000));
+    assert_eq!(l.passkeys.len(), 1);
+    assert_eq!(l.fields[1].value, "pw-fixture");
+    assert_eq!(l.extra.get("custom_future").and_then(|v| v.as_str()), Some("kept"));
+    let d = &r.items[1];
+    assert_eq!(d.trashed, Some(1_700_000_200_000));
+    assert_eq!(d.sections[0].fields[0].value, "R-1");
+    assert!(d.attachments.is_empty());
+    assert_eq!(r.items[2].tags, ["Work"]);
+    assert_eq!(r.items[2].expires.as_deref(), Some("2030-05"));
+}
+
+#[test]
+fn own_export_password_errors() {
+    let file = pack("fixture-pass", &fx("beebeeb-pass.json"));
+    assert!(import(Format::Beebeeb, &file, NOW, None).is_err());
+    assert!(import(Format::Beebeeb, &file, NOW, Some("wrong")).is_err());
+    assert!(import(Format::Beebeeb, b"not a zip", NOW, Some("x")).is_err());
+    let other = pack("p", br#"{"format":"other","version":1,"vaults":[]}"#);
+    assert!(import(Format::Beebeeb, &other, NOW, Some("p")).is_err());
+}
+
+/// The file the export really writes (`beebeeb_pass::export`), opened by the importer with the same
+/// password: every item comes back. This is the e2e case "encrypted export re-imports with the same item
+/// count (66)", password and count included.
+#[test]
+fn real_export_re_imports_with_the_same_item_count() {
+    use beebeeb_pass::export::{ArchiveWriter, document};
+    use beebeeb_pass::model::Item;
+    use uuid::Uuid;
+
+    const PW: &str = "export file password 99!";
+    let root: serde_json::Value = serde_json::from_slice(&fx("beebeeb-pass.json")).unwrap();
+    let login: Item = serde_json::from_value(root["vaults"][0]["items"][0]["item"].clone()).unwrap();
+    let items = |n: usize, tag: &str| -> Vec<(Uuid, Item)> {
+        (0..n).map(|i| (Uuid::new_v4(), Item { title: format!("{tag} {i}"), ..login.clone() })).collect()
+    };
+    let (a, b) = (items(60, "Personal item"), items(6, "Work item"));
+    let json = document(&[
+        (Uuid::new_v4(), "Personal", "key", a.as_slice()),
+        (Uuid::new_v4(), "Work", "briefcase", b.as_slice()),
+    ])
+    .unwrap();
+    let mut w = ArchiveWriter::new(PW, &json).unwrap();
+    w.attachment(&a[0].0, 0, b"attachment bytes").unwrap();
+    let file = w.finish().unwrap();
+
+    assert_eq!(guess("beebeeb-pass-export.zip", &file[..file.len().min(4096)]), Some(Format::Beebeeb));
+    let r = import(Format::Beebeeb, &file, NOW, Some(PW)).unwrap();
+    assert_eq!(r.items.len(), 66);
+    assert_eq!(r.preview.total(), 66);
+    assert_eq!(r.items[0].title, "Personal item 0");
+    assert_eq!(r.items[0].fields[1].value, "pw-fixture");
+    assert_eq!(r.items[65].title, "Work item 5");
+
+    // Without the password (what the wasm binding passed before the fix), or with another one, it fails.
+    assert!(import(Format::Beebeeb, &file, NOW, None).is_err());
+    assert!(import(Format::Beebeeb, &file, NOW, Some("export file password 99")).is_err());
+    // A non-ASCII password round-trips too (bytes as typed on both sides).
+    let file = ArchiveWriter::new("wächtwoord 🐝", &json).unwrap().finish().unwrap();
+    assert_eq!(import(Format::Beebeeb, &file, NOW, Some("wächtwoord 🐝")).unwrap().items.len(), 66);
+}

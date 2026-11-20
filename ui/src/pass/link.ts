@@ -1,0 +1,52 @@
+// Device link: a new browser asks (QR + code), a signed-in device approves. Every key step runs in wasm.
+import type { PassCore } from './core.ts'
+import type { PassApi, SessionLike } from './types.ts'
+
+const need = <K extends keyof SessionLike>(s: SessionLike, k: K): NonNullable<SessionLike[K]> => {
+  const f = s[k]
+  if (!f) throw new Error('device link unavailable')
+  return (f as Function).bind(s) as NonNullable<SessionLike[K]>
+}
+
+/** The new browser has no account session yet: make a signed-out one to carry the link. */
+async function linkSession(core: PassCore): Promise<SessionLike> {
+  if (!core.session) core.session = core.watch(await core.env.makeSession(core.driver))
+  return core.session
+}
+
+export async function linkStart(core: PassCore, deviceName: string): ReturnType<PassApi['linkStart']> {
+  return need(await linkSession(core), 'linkStart')(deviceName)
+}
+
+export async function linkPoll(core: PassCore, linkId: string): ReturnType<PassApi['linkPoll']> {
+  return need(await linkSession(core), 'linkPoll')(linkId)
+}
+
+/** Opens the approved link: wasm returns the master key sealed under the password; it is kept like the phrase-sealed key. */
+export async function linkFinish(core: PassCore, linkId: string, password: string): Promise<void> {
+  const s = await linkSession(core)
+  const sealed = await need(s, 'linkFinish')(linkId, password)
+  if (!s.isUnlocked()) s.unlockSealed(sealed, password)
+  const em = (await core.email()).toLowerCase()
+  await core.env.local.set({ sealed: { email: em, b64: btoa(String.fromCharCode(...sealed)) } })
+  core.touch()
+}
+
+export async function linkPending(core: PassCore): ReturnType<PassApi['linkPending']> {
+  return need(core.s(), 'linkPending')()
+}
+
+export async function linkApprove(core: PassCore, linkId: string, code: string): Promise<void> {
+  // The first call sends the approver's message; the new device answers within a poll or two (`link_waiting`).
+  const approve = need(core.s(), 'linkApproveTyped')
+  for (let i = 0; ; i++) {
+    try { return await approve(linkId, code) } catch (e) {
+      if (!/link_waiting/.test((e as Error).message ?? String(e)) || i >= 40) throw e
+      await new Promise((r) => setTimeout(r, 1500))
+    }
+  }
+}
+
+export async function linkDeny(core: PassCore, linkId: string): Promise<void> {
+  await need(core.s(), 'linkDeny')(linkId)
+}
