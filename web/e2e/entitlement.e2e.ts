@@ -12,13 +12,13 @@ const BODY = { error: 'pass_not_enabled', message: "Pass isn't enabled for your 
 const refuse = (route: import('@playwright/test').Route) => route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify(BODY) })
 const notEnabled = (p: Page) => p.getByRole('heading', { name: t('notenabled.title') })
 
-test('the Beta mark is on the welcome and sign-in screens', async ({ page }) => {
+test('the Beta mark is not on the welcome and sign-in screens (it lives on the not-enabled screen only)', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('heading', { name: t('auth.welcome.title') })).toBeVisible()
-  await expect(page.locator('.lockup .beta-pill')).toHaveText(t('notenabled.beta'))
+  await expect(page.locator('.beta-pill')).toHaveCount(0)
   await page.getByRole('button', { name: t('auth.welcome.signin') }).click()
   await expect(page.getByRole('heading', { name: t('auth.signin.title') })).toBeVisible()
-  await expect(page.locator('.lockup .beta-pill')).toHaveText(t('notenabled.beta'))
+  await expect(page.locator('.beta-pill')).toHaveCount(0)
 })
 
 test('sign-up completes with every Pass route refused, then Open Pass lands on the not-enabled screen', async ({ page }) => {

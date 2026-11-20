@@ -61,9 +61,10 @@ test('edit twice, restore the first version (73)', async ({ page }) => {
     await page.getByRole('button', { name: tx('editor.save') }).click()
     await expect(page.getByRole('button', { name: t('item.edit'), exact: true })).toBeVisible()
   }
-  await page.getByRole('button', { name: t('item.act.history') }).click()
+  await page.locator('article.item button.more:visible').first().click()
+  await page.getByRole('menuitem', { name: t('item.act.history'), exact: true }).click()
   await expect(page.getByText(t('history.current'))).toBeVisible()
   await page.getByRole('button', { name: t('history.restore') }).last().click()
-  await page.getByRole('button', { name: t('history.restore.ok') }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: t('history.restore'), exact: true }).click()
   await expect(page.getByText(t('history.restore.done'))).toBeVisible()
 })

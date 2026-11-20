@@ -163,7 +163,7 @@ async function navMore(p: Page, key: string) {
 emptyView('list-empty-favourites', 'shell.favorites', 'itemlist.emptyFav', 'favourites, empty')
 emptyView('list-empty-archive', 'shell.archive', 'itemlist.emptyArchive', 'archive, empty')
 emptyView('list-empty-trash', 'shell.trash', 'itemlist.emptyTrash', 'trash, empty')
-add({ id: 'list-search-empty-vault', group: 'vault', screen: 'item-list', state: 'search with no result', session: 'signup', reach: async (c) => { await reachSu(c, 'vault-empty'); await nav(c.page).getByRole('button', { name: t('shell.all') }).first().click(); await c.page.getByLabel(t('itemlist.searchLabel')).fill('zzzz'); await expect(c.page.getByText(t('itemlist.noResult'))).toBeVisible() } })
+add({ id: 'list-search-empty-vault', group: 'vault', screen: 'item-list', state: 'search with no result', session: 'signup', reach: async (c) => { await reachSu(c, 'vault-empty'); await nav(c.page).getByRole('button', { name: t('shell.all') }).first().click(); await c.page.locator('.topbar .searchbox input').fill('zzzz'); await expect(c.page.getByText(t('itemlist.noResult'))).toBeVisible() } })
 add({ id: 'shared-with-me-empty', group: 'social', screen: 'shared-with-me', state: 'nothing shared with this account yet', session: 'signup', reach: async (c) => {
   await reachSu(c, 'vault-empty'); await openTool(c.page, 'shell.shared'); await expect(c.page.getByText(t('share.shared.sub'))).toBeVisible(); await sleep(600)
 } })
@@ -205,8 +205,8 @@ a({ id: 'list-skeleton', group: 'vault', screen: 'item-list', state: 'loading sk
   // state both times, and the held requests break the session for the next state. Listed so the design state is not lost.
   throw new Error('unreachable on the local stack: the list draws from local state before a skeleton can be shot')
 } })
-a({ id: 'list-search-results', group: 'vault', screen: 'item-list', state: 'search with results', reach: async (c) => { await home(c); await c.page.getByLabel(t('itemlist.searchLabel')).fill('bank'); await sleep(900); await expect(list(c.page).locator('.il-row')).toHaveCount(1) } })
-a({ id: 'list-search-none', group: 'vault', screen: 'item-list', state: 'search, nothing matches', reach: async (c) => { await home(c); await c.page.getByLabel(t('itemlist.searchLabel')).fill('zzzzqq'); await expect(c.page.getByText(t('itemlist.noResult'))).toBeVisible() } })
+a({ id: 'list-search-results', group: 'vault', screen: 'item-list', state: 'search with results', reach: async (c) => { await home(c); await c.page.locator('.topbar .searchbox input').fill('bank'); await sleep(900); await expect(list(c.page).locator('.il-row')).toHaveCount(1) } })
+a({ id: 'list-search-none', group: 'vault', screen: 'item-list', state: 'search, nothing matches', reach: async (c) => { await home(c); await c.page.locator('.topbar .searchbox input').fill('zzzzqq'); await expect(c.page.getByText(t('itemlist.noResult'))).toBeVisible() } })
 a({ id: 'list-favourites', group: 'vault', screen: 'item-list', state: 'favourites', reach: async (c) => { await home(c); await navMore(c.page, 'shell.favorites'); await sleep(400) } })
 a({ id: 'list-archive', group: 'vault', screen: 'item-list', state: 'archive', reach: async (c) => { await home(c, 'Work'); await navMore(c.page, 'shell.archive'); await sleep(400) } })
 a({ id: 'list-trash', group: 'trash', screen: 'trash', state: 'trash with items, days left, empty-trash button', reach: async (c) => { await home(c); await navMore(c.page, 'shell.trash'); await expect(c.page.getByText(t('itemlist.trashNote'))).toBeVisible() } })
@@ -220,7 +220,7 @@ a({ id: 'shell-account-menu', group: 'vault', screen: 'shell', state: 'account m
 a({ id: 'shell-nav-drawer', group: 'vault', screen: 'shell', state: 'mobile navigation drawer open', viewports: MOBILE, reach: async (c) => { await home(c); await c.page.setViewportSize({ width: 390, height: 844 }); await c.page.getByRole('button', { name: t('shell.nav.open'), exact: true }).click(); await sleep(400) } })
 a({ id: 'cmdk-open', group: 'vault', screen: 'command-palette', state: 'open, items and commands', reach: async (c) => { await home(c); await c.page.keyboard.press('Control+k'); await expect(c.page.getByRole('dialog', { name: t('cmdk.label') })).toBeVisible() } })
 a({ id: 'cmdk-query', group: 'vault', screen: 'command-palette', state: 'with a query', reach: async (c) => { await home(c); await c.page.keyboard.press('Control+k'); await c.page.getByPlaceholder(t('cmdk.placeholder')).fill('bank'); await sleep(300) } })
-a({ id: 'cmdk-empty', group: 'vault', screen: 'command-palette', state: 'no match', reach: async (c) => { await home(c); await c.page.keyboard.press('Control+k'); await c.page.getByPlaceholder(t('cmdk.placeholder')).fill('zzzzqq'); await expect(c.page.getByText(t('cmdk.empty'))).toBeVisible() } })
+a({ id: 'cmdk-empty', group: 'vault', screen: 'command-palette', state: 'no match', reach: async (c) => { await home(c); await c.page.keyboard.press('Control+k'); await c.page.getByPlaceholder(t('cmdk.placeholder')).fill('zzzzqq'); await expect(c.page.getByText(t('cmdk.emptyTitle', { q: 'zzzzqq' }))).toBeVisible() } })
 
 // item view, one per type (title from the 00a seed)
 const VIEW: [string, string, string, string][] = [
@@ -241,19 +241,19 @@ for (const [id, vault, title, state] of VIEW) a({ id: `item-${id}`, group: 'item
 a({ id: 'item-login-revealed', group: 'item', screen: 'item-view', state: 'login, password revealed', reach: async (c) => { await openItem(c, 'Personal', 'Northwind Mail'); await c.page.getByRole('button', { name: t('item.reveal') }).first().click(); await sleep(300) } })
 a({ id: 'item-login-expiring-card', group: 'item', screen: 'item-view', state: 'card with an expiry', reach: async (c) => { await openItem(c, 'Personal', 'Amex travel') } })
 a({ id: 'item-shared', group: 'item', screen: 'item-view', state: 'Shared nav entry; same picture as shared-with-me, no shared item view is opened yet', reach: async (c) => { await home(c); await nav(c.page).getByRole('button', { name: t('shell.shared') }).click(); await sleep(400) } })
-a({ id: 'item-actions-menu', group: 'item', screen: 'item-view', state: 'share / history / send / move / trash actions', reach: async (c) => { await openItem(c, 'Personal', 'Northwind Mail'); await expect(c.page.getByRole('button', { name: t('item.act.share'), exact: true })).toBeVisible() } })
-a({ id: 'item-move', group: 'item', screen: 'item-view', state: 'move to vault', reach: async (c) => { await openItem(c, 'Personal', 'Streamflix'); await c.page.getByRole('button', { name: t('item.act.move'), exact: true }).click(); await sleep(400) } })
+a({ id: 'item-actions-menu', group: 'item', screen: 'item-view', state: 'share / history / send / move / trash actions', reach: async (c) => { await openItem(c, 'Personal', 'Northwind Mail'); await c.page.locator('article.item button.more:visible').first().click(); await expect(c.page.getByRole('menuitem', { name: t('item.act.history'), exact: true })).toBeVisible() } })
+a({ id: 'item-move', group: 'item', screen: 'item-view', state: 'move to vault', reach: async (c) => { await openItem(c, 'Personal', 'Streamflix'); await c.page.locator('article.item button.more:visible').first().click(); await c.page.getByRole('menuitem', { name: t('item.move.to'), exact: true }).click(); await sleep(400) } })
 a({ id: 'item-trash-confirm', group: 'item', screen: 'item-view', state: 'move to trash confirm', reach: async (c) => { await openItem(c, 'Personal', 'Streamflix'); await c.page.getByRole('button', { name: t('item.act.trash') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible() } })
 a({ id: 'item-attachments', group: 'attachments', screen: 'attachments', state: 'attachment list with meter', reach: async (c) => { await openItem(c, 'Personal', 'Tenancy agreement (attachment)'); await expect(c.page.getByText(t('attachments.title')).first()).toBeVisible(); await c.page.getByText(t('attachments.title')).first().scrollIntoViewIfNeeded() } })
 a({ id: 'item-attachment-delete-confirm', group: 'attachments', screen: 'attachments', state: 'delete attachment confirm', reach: async (c) => { await openItem(c, 'Personal', 'Tenancy agreement (attachment)'); await c.page.getByRole('button', { name: /^Delete tenancy/ }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible() } })
-a({ id: 'history-list', group: 'history', screen: 'history', state: 'versions of an edited note', reach: async (c) => { await openItem(c, 'Personal', 'Meeting notes (history)'); await sleep(1500); await c.page.getByRole('button', { name: t('item.act.history'), exact: true }).click(); await expect(c.page.getByText(t('history.current'))).toBeVisible() } })
+a({ id: 'history-list', group: 'history', screen: 'history', state: 'versions of an edited note', reach: async (c) => { await openItem(c, 'Personal', 'Meeting notes (history)'); await sleep(1500); await c.page.locator('article.item button.more:visible').first().click(); await c.page.getByRole('menuitem', { name: t('item.act.history'), exact: true }).click(); await expect(c.page.getByText(t('history.current'))).toBeVisible() } })
 a({ id: 'history-restore-confirm', group: 'history', screen: 'history', state: 'restore a version confirm', reach: async (c) => {
-  await openItem(c, 'Personal', 'Meeting notes (history)'); await sleep(1500); await c.page.getByRole('button', { name: t('item.act.history'), exact: true }).click()
+  await openItem(c, 'Personal', 'Meeting notes (history)'); await sleep(1500); await c.page.locator('article.item button.more:visible').first().click(); await c.page.getByRole('menuitem', { name: t('item.act.history'), exact: true }).click()
   await c.page.getByRole('button', { name: t('history.restore'), exact: true }).first().click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
 } })
 a({ id: 'history-trashed-item', group: 'history', screen: 'history', state: 'history of a trashed item', reach: async (c) => {
   await home(c); await navMore(c.page, 'shell.trash'); await openRow(c.page, 'Old forum')
-  await c.page.getByRole('button', { name: t('item.act.history'), exact: true }).click().catch(() => {}); await sleep(400)
+  await c.page.locator('article.item button.more:visible').first().click(); await c.page.getByRole('menuitem', { name: t('item.act.history'), exact: true }).click().catch(() => {}); await sleep(400)
 } })
 
 // editors
@@ -268,8 +268,8 @@ a({ id: 'editor-delete-confirm', group: 'editor', screen: 'item-editor', state: 
 // generator
 const generator = async (c: Ctx) => { await home(c); await c.page.keyboard.press('Control+k'); await c.page.getByPlaceholder(t('cmdk.placeholder')).fill('generator'); await c.page.keyboard.press('Enter'); await expect(c.page.getByRole('heading', { name: t('generator.title') })).toBeVisible() }
 a({ id: 'generator-random', group: 'tools', screen: 'generator', state: 'random password', reach: generator })
-a({ id: 'generator-passphrase', group: 'tools', screen: 'generator', state: 'passphrase', reach: async (c) => { await generator(c); await c.page.getByRole('tab', { name: t('generator.tab.passphrase') }).click() } })
-a({ id: 'generator-pin', group: 'tools', screen: 'generator', state: 'PIN', reach: async (c) => { await generator(c); await c.page.getByRole('tab', { name: t('generator.tab.pin') }).click() } })
+a({ id: 'generator-passphrase', group: 'tools', screen: 'generator', state: 'passphrase', reach: async (c) => { await generator(c); await c.page.getByRole('button', { name: t('generator.tab.passphrase'), exact: true }).click() } })
+a({ id: 'generator-pin', group: 'tools', screen: 'generator', state: 'PIN', reach: async (c) => { await generator(c); await c.page.getByRole('button', { name: t('generator.tab.pin'), exact: true }).click() } })
 
 // tools
 a({ id: 'shared-with-me', group: 'social', screen: 'shared-with-me', state: 'vaults, items and invites shared by B', reach: async (c) => { await home(c); await openTool(c.page, 'shell.shared'); await expect(c.page.getByText(t('share.shared.sub'))).toBeVisible() } })
@@ -277,7 +277,7 @@ a({ id: 'share-item', group: 'social', screen: 'share', state: 'share an item (f
 a({ id: 'share-vault', group: 'social', screen: 'share', state: 'share a whole vault', reach: async (c) => { await openItem(c, 'Personal', 'Northwind Mail'); await c.page.getByRole('button', { name: t('item.act.share'), exact: true }).click(); await c.page.getByLabel(t('share.scope.vault')).check().catch(async () => { await c.page.getByText(t('share.scope.vault')).first().click() }); await sleep(600) } })
 a({ id: 'send-list', group: 'social', screen: 'send', state: 'Send links list', reach: async (c) => { await home(c); await openTool(c.page, 'shell.send'); await expect(c.page.getByRole('heading', { name: t('send.title') })).toBeVisible() } })
 a({ id: 'send-form', group: 'social', screen: 'send', state: 'new Send link form', reach: async (c) => { await home(c); await openTool(c.page, 'shell.send'); await c.page.getByRole('button', { name: t('send.new') }).click(); await sleep(500) } })
-a({ id: 'send-ready', group: 'social', screen: 'send', state: 'link created (ready to copy)', reach: async (c) => { await openItem(c, 'Personal', 'Home Wi-Fi'); await c.page.getByRole('button', { name: t('item.act.send'), exact: true }).click(); await c.page.getByRole('button', { name: t('send.form.create') }).click(); await expect(c.page.getByText(t('send.ready.warn'))).toBeVisible({ timeout: 30000 }) } })
+a({ id: 'send-ready', group: 'social', screen: 'send', state: 'link created (ready to copy)', reach: async (c) => { await openItem(c, 'Personal', 'Home Wi-Fi'); await c.page.locator('article.item button.more:visible').first().click(); await c.page.getByRole('menuitem', { name: t('item.act.send'), exact: true }).click(); await c.page.getByRole('button', { name: t('send.form.create') }).click(); await expect(c.page.getByText(t('send.ready.warn'))).toBeVisible({ timeout: 30000 }) } })
 a({ id: 'send-list-finished', group: 'social', screen: 'send', state: 'Send links list scrolled to the finished (used up) group', reach: async (c) => {
   await home(c); await openTool(c.page, 'shell.send'); await expect(c.page.getByText(t('send.finished'), { exact: true }).first()).toBeVisible({ timeout: 20000 })
   await c.page.getByText(t('send.finished'), { exact: true }).first().scrollIntoViewIfNeeded(); await sleep(400)
@@ -338,12 +338,12 @@ a({ id: 'import-preview', chain: true, group: 'tools', screen: 'import', state: 
 } })
 a({ id: 'export-form', group: 'tools', screen: 'export', state: 'encrypted Pass file form', reach: async (c) => { await home(c); await c.page.keyboard.press('Control+k'); await c.page.getByPlaceholder(t('cmdk.placeholder')).fill(t('cmdk.tool.export')); await c.page.keyboard.press('Enter'); await expect(c.page.getByText(t('export.format.csv')).first()).toBeVisible() } })
 a({ id: 'export-csv', chain: true, group: 'tools', screen: 'export', state: 'CSV, unencrypted warning', reach: async (c) => { await c.page.getByText(t('export.format.csv')).first().click(); await expect(c.page.getByText(t('export.csv.title'))).toBeVisible() } })
-a({ id: 'export-error', chain: true, group: 'tools', screen: 'export', state: 'validation error (no account password)', reach: async (c) => { await c.page.getByRole('button', { name: tx('export.go') }).click(); await sleep(500) } })
+a({ id: 'export-error', chain: true, group: 'tools', screen: 'export', state: 'validation error (no account password)', reach: async (c) => { await c.page.getByRole('button', { name: /^Export( \d+ items)?$/ }).click(); await sleep(500) } })
 a({ id: 'export-done', group: 'tools', screen: 'export', state: 'encrypted export finished (strong file password)', reach: async (c) => {
   await home(c); await c.page.keyboard.press('Control+k'); await c.page.getByPlaceholder(t('cmdk.placeholder')).fill(t('cmdk.tool.export')); await c.page.keyboard.press('Enter'); await expect(c.page.getByText(t('export.format.csv')).first()).toBeVisible()
   await c.page.getByRole('button', { name: t('export.gen.own') }).click()
   await c.page.getByLabel(t('export.filepw'), { exact: true }).fill('Correct-Horse-Battery-Staple-42!'); await c.page.getByLabel(t('export.account'), { exact: true }).fill(c.A.password)
-  await c.page.getByRole('button', { name: tx('export.go') }).click(); await expect(c.page.getByText(new RegExp(t('export.done', { n: '@@' }).split('@@')[0]!))).toBeVisible({ timeout: 90000 })
+  await c.page.getByRole('button', { name: /^Export( \d+ items)?$/ }).click(); await expect(c.page.getByText(new RegExp(t('export.done', { n: '@@' }).split('@@')[0]!))).toBeVisible({ timeout: 90000 })
 } })
 
 // settings and account
