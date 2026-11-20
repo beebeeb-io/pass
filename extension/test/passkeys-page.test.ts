@@ -69,7 +69,7 @@ function node(tag: string, cls = '', text = '', on?: () => void): N {
 const all = (n: N): N[] => [n, ...n.kids.flatMap(all)]
 function kit() {
   const root = node('root')
-  const k: Kit = { ui: () => root as any, el: ((tag: string, cls?: string, text?: string, on?: () => void) => node(tag, cls, text, on)) as any, header: () => node("div", "hd") as any, secret: () => Object.assign(node('input'), { value: 'pw', focus() {} }) as any }
+  const k: Kit = { ui: () => root as any, el: ((tag: string, cls?: string, text?: string, on?: () => void) => node(tag, cls, text, on)) as any, header: () => node("div", "hd") as any }
   const said: unknown[] = []
   return { k, root, said, say: (a: unknown) => said.push(a), find: (cls: string) => all(root).filter((n) => n.cls.split(' ').includes(cls)), text: () => all(root).map((n) => n.text).filter(Boolean) }
 }
@@ -104,11 +104,23 @@ test('Save passkey posts ok', async () => {
   t.find('primary')[0].on!(); expect(t.said).toEqual([{ t: 'ok' }]); expect(await s.result).toBe(true)
 })
 
-test('verify card posts the typed password; cancel posts cancel', async () => {
+test('verify card has no field: its button only says ok (the worker opens the extension window); cancel posts cancel', async () => {
   const t = kit(); const v = showVerify(t.k, { rp: 'a.test' }, t.say)
-  expect(t.text()).toEqual(expect.arrayContaining(['Enter your master password', 'Continue']))
-  t.find('primary')[0].on!(); expect(t.said).toEqual([{ t: 'secret', password: 'pw' }]); expect(await v.result).toBe(true)
-  const u = kit(); const w = showVerify(u.k, { rp: 'a.test', wrong: true }, u.say)
-  expect(u.text().some((x) => x.includes('wrong'))).toBe(true)
+  expect(t.text()).toEqual(expect.arrayContaining(['a.test', 'Confirm it is you', 'Verify in Beebeeb Pass', 'Use another way']))
+  expect(all(t.root).some((n) => n.tag === 'input')).toBe(false)
+  t.find('primary')[0].on!(); expect(t.said).toEqual([{ t: 'ok' }]); expect(await v.result).toBe(true)
+  const u = kit(); const w = showVerify(u.k, { rp: 'a.test' }, u.say)
   u.find('row')[0].kids.find((n) => n.text === 'Use another way')!.on!(); expect(u.said).toEqual([{ t: 'cancel' }]); expect(await w.result).toBe(false)
+})
+
+test('no password or PIN field in any page-injected UI: the only input the content script makes is the login search box', async () => {
+  const src = (f: string) => Bun.file(new URL(`../src/${f}`, import.meta.url)).text()
+  const made = (s: string) => [...s.matchAll(/createElement\(\s*['"`]input['"`]\s*\)|<input\b|el\(\s*['"`]input['"`]/g)].length
+  const content = await src('content.ts')
+  expect(made(await src('passkeys-content.ts'))).toBe(0)
+  expect(made(await src('passkeys-main.ts'))).toBe(0)
+  expect(made(content)).toBe(1)
+  expect(content).toContain("search.type = 'search'")
+  expect(/\.type\s*=\s*['"`](password|tel|number|text)['"`]/.test(content)).toBe(false)
+  expect(/type=["']?password/.test(content)).toBe(false)
 })

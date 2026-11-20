@@ -14,12 +14,13 @@ export type PkStart = { op: 'create'; req: CreateRequest } | { op: 'get'; req: G
 /** worker → content */
 export type PkOut =
   | { t: 'confirm'; rp: string; user: string; vault: string }
-  | { t: 'verify'; rp: string; wrong?: boolean }
+  | { t: 'verify'; rp: string }
   | { t: 'choose'; rp: string; options: { id: string; user: string; title: string }[] }
   | { t: 'cred'; cred: CredentialJSON }
   | { t: 'decline'; why: string }
-/** content → worker, the user's answer */
-export type PkIn = { t: 'ok' } | { t: 'secret'; password: string } | { t: 'pick'; id: string } | { t: 'cancel' }
+/** content → worker, the user's answer. No message on this port carries a secret: the page can watch the keys typed into
+ *  anything a content script draws, so the password is only ever typed in the extension's own verify window. */
+export type PkIn = { t: 'ok' } | { t: 'pick'; id: string } | { t: 'cancel' }
 
 /** The crate's provider exports (wasm). Names fixed by the epic. */
 export interface WasmPasskey {
@@ -66,22 +67,95 @@ export function passStore(pass: Pass): PasskeyStore {
   }
 }
 
-/** When the user last proved themselves to this session: a successful password, PIN or passkey unlock (or a verify card).
- *  In memory only; a lock or sign-out forgets it. The desktop-app handoff is not counted. */
-export interface UvClock { at(): number | undefined; mark(now?: number): void }
+/** When the user last proved themselves to this session: a successful password, PIN or passkey unlock, or the verify
+ *  window. In memory only. Every lock forgets it (the Pass lock event, so also a lock sent by the desktop app, the
+ *  auto-lock and a sign-out); the desktop-app handoff unlock is not counted and never sets it. */
+export interface UvClock { at(): number | undefined; mark(now?: number): void
+  /** Counts the locks seen. A check started before a lock must not stamp the session after it. */
+  epoch(): number }
 const UNLOCKS = ['unlock', 'unlockWithPhrase', 'verifySecondFactor', 'unlockWithPin', 'passkeyUnlockFinish', 'unlockWithPasskey', 'signIn'] as const
 export function trackUnlocks(pass: Pass): UvClock {
-  let at: number | undefined
+  let at: number | undefined, epoch = 0
   const p = pass as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>
   for (const k of UNLOCKS) {
     const f = p[k]; if (typeof f !== 'function') continue
     p[k] = async (...a) => { const r = await f.apply(pass, a); if (r !== 'second_factor') at = Date.now(); return r }
   }
-  for (const k of ['lock', 'signOut']) {
-    const f = p[k]; if (typeof f !== 'function') continue
-    p[k] = async (...a) => { at = undefined; return f.apply(pass, a) }
+  pass.onLock(() => { at = undefined; epoch++ })
+  return { at: () => at, mark: (n = Date.now()) => { at = n }, epoch: () => epoch }
+}
+
+// ---- the verify window: an extension-owned popup window (vault.html#verify=<nonce>) where the master password is typed ----
+export const VERIFY_PORT = 'bb-verify'
+export const VERIFY_TRIES = 3
+/** verify page → worker */
+export type VfIn = { t: 'hello'; nonce: string } | { t: 'secret'; password: string }
+/** worker → verify page */
+export type VfOut = { t: 'ready'; rp: string } | { t: 'wrong'; left: number } | { t: 'ok' }
+export interface VerifyPort { name: string; sender?: chrome.runtime.MessageSender
+  onMessage: { addListener(f: (m: VfIn) => void): void }; onDisconnect: { addListener(f: () => void): void }; postMessage(m: VfOut): void; disconnect(): void }
+export interface WindowsLike {
+  create(o: { url: string; type: 'popup'; width: number; height: number; focused: boolean }): Promise<{ id?: number } | undefined>
+  remove(id: number): Promise<void>
+  onRemoved: { addListener(f: (id: number) => void): void }
+}
+/** One pending verification. `done` is true only after the server accepted the master password in this same unlocked session. */
+export interface Verification { done: Promise<boolean>; close(): void }
+export interface Verifier { ask(rp: string): Verification; onConnect(port: VerifyPort): void }
+
+/** Opens the verify window, takes the password from it over its own port (never the page's port) and has the server check
+ *  it (`pass.stepUp`). Closing the window, three wrong tries, a lock or a dropped port all end it as "not verified". */
+export function createVerifier(pass: Pass, clock: UvClock, extId: string, pageUrl: (path: string) => string, win: WindowsLike, now = () => Date.now()): Verifier {
+  interface Pending { rp: string; window: Promise<number | undefined>; settle(ok: boolean): void; port?: VerifyPort; epoch: number }
+  const pending = new Map<string, Pending>()
+  const page = pageUrl('vault.html')
+  win.onRemoved.addListener((id) => { for (const p of [...pending.values()]) void p.window.then((w) => { if (w === id) p.settle(false) }) })
+  pass.onLock(() => { for (const p of [...pending.values()]) p.settle(false) })
+  return {
+    ask(rp) {
+      const nonce = b64u(crypto.getRandomValues(new Uint8Array(16)))
+      let fin!: (ok: boolean) => void
+      const done = new Promise<boolean>((r) => { fin = r })
+      const window = win.create({ url: `${page}#verify=${nonce}`, type: 'popup', width: 420, height: 520, focused: true }).then((w) => w?.id, () => undefined)
+      const p: Pending = { rp, window, epoch: clock.epoch(), settle(ok) {
+        if (!pending.delete(nonce)) return
+        fin(ok)
+        try { p.port?.disconnect() } catch { /* closed */ }
+        void window.then((id) => { if (id !== undefined) return win.remove(id) }).catch(() => { /* already closed */ })
+      } }
+      pending.set(nonce, p)
+      void window.then((id) => { if (id === undefined) p.settle(false) })
+      return { done, close: () => p.settle(false) }
+    },
+    onConnect(port) {
+      const s = port.sender
+      // Only our own vault page: a content script has the same extension id, but its sender URL is the web page's.
+      if (s?.id !== extId || !s.url || s.url.split('#')[0] !== page) return port.disconnect()
+      let p: Pending | undefined, nonce = '', tries = 0, busy = false
+      port.onDisconnect.addListener(() => { if (p?.port === port) p.settle(false) })
+      port.onMessage.addListener((m) => void (async () => {
+        if (!p) {
+          const want = m?.t === 'hello' && typeof m.nonce === 'string' ? pending.get(m.nonce) : undefined
+          // The nonce is one-time (one port per verification) and the page must sit in the window opened for it.
+          if (!want || s.tab?.windowId === undefined || s.tab.windowId !== (await want.window) || want.port || p) return port.disconnect()
+          p = want; p.port = port; nonce = (m as { nonce: string }).nonce
+          return port.postMessage({ t: 'ready', rp: p.rp })
+        }
+        if (m?.t !== 'secret' || typeof m.password !== 'string' || busy || pending.get(nonce) !== p) return // settled: nothing more is checked
+        busy = true
+        const ok = await pass.stepUp(m.password).then(() => true, () => false)
+        busy = false
+        if (ok) {
+          // A lock while the server was checking: the proof belongs to a session that is gone.
+          const same = clock.epoch() === p.epoch && (await pass.state()) === 'unlocked'
+          if (same) { clock.mark(now()); try { port.postMessage({ t: 'ok' }) } catch { /* closed */ } }
+          return p.settle(same)
+        }
+        if (++tries >= VERIFY_TRIES) return p.settle(false)
+        try { port.postMessage({ t: 'wrong', left: VERIFY_TRIES - tries }) } catch { /* closed */ }
+      })())
+    },
   }
-  return { at: () => at, mark: (n = Date.now()) => { at = n } }
 }
 
 interface PortLike { name: string; sender?: chrome.runtime.MessageSender
@@ -97,7 +171,8 @@ export function senderOrigin(s: Pick<chrome.runtime.MessageSender, 'origin' | 'u
 }
 
 /** One request: validate sender, run the flow, answer, close. */
-export async function runPasskey(pass: Pass, c: PasskeyProvider, extId: string, port: PortLike, clock: UvClock = { at: () => undefined, mark() {} }, now = () => Date.now()): Promise<void> {
+export async function runPasskey(pass: Pass, c: PasskeyProvider, extId: string, port: PortLike, clock: Pick<UvClock, 'at'> = { at: () => undefined }, now = () => Date.now(),
+  /** Opens the verify window. Without one, a required and stale user verification declines. */ verify?: (rp: string) => Verification): Promise<void> {
   const s = port.sender
   const origin = s?.id === extId && s.frameId === 0 ? senderOrigin(s) : undefined
   const end = (m: PkOut) => { try { port.postMessage(m); port.disconnect() } catch { /* closed */ } }
@@ -111,25 +186,27 @@ export async function runPasskey(pass: Pass, c: PasskeyProvider, extId: string, 
     if (closed) rej(new PasskeyDecline('closed'))
   })
   let start: PkStart | undefined
-  port.onDisconnect.addListener(() => { closed = true; inbox.splice(0).forEach((f) => f({ t: 'cancel' })) })
+  let asking: Verification | undefined
+  port.onDisconnect.addListener(() => { closed = true; asking?.close(); inbox.splice(0).forEach((f) => f({ t: 'cancel' })) })
   port.onMessage.addListener((m) => {
     if (!start) { start = m as PkStart; go().catch((e) => end({ t: 'decline', why: (e as Error).message })); return }
     const f = inbox.shift()
     if (f) f(m as PkIn); else answers.push(m as PkIn)
   })
-  /** The honest user_verified flag. Recently unlocked: true. Stale and the site requires UV: ask for the master password
-   *  (checked by the server, three tries). Otherwise false. */
+  /** The honest user_verified flag. Recently unlocked: true. Stale and the site requires UV: the card offers "Verify in
+   *  Beebeeb Pass", which opens the extension's own window; the password is typed there and checked by the server. Not
+   *  verified (window closed, wrong three times, locked): decline, so the browser's own flow runs. Otherwise false. */
   async function verified(rp: string, uv: string | undefined): Promise<boolean> {
     const plan = uvPlan(uv, clock.at(), now())
     if (plan !== 'ask') return plan === 'verified'
-    for (let wrong = false, tries = 0; tries < 3; tries++, wrong = true) {
-      port.postMessage({ t: 'verify', rp, wrong })
-      const a = await next()
-      if (a.t !== 'secret') throw new PasskeyDecline('declined')
-      const ok = await pass.stepUp(a.password).then(() => true, () => false)
-      if (ok) { clock.mark(now()); return true }
-    }
-    throw new PasskeyDecline('not verified')
+    if (!verify) throw new PasskeyDecline('not verified')
+    port.postMessage({ t: 'verify', rp })
+    if ((await next()).t !== 'ok' || closed) throw new PasskeyDecline('declined')
+    asking = verify(rp)
+    const ok = await asking.done
+    asking = undefined
+    if (!ok) throw new PasskeyDecline('not verified')
+    return true
   }
   async function go() {
     if (!origin || !start || (start.op !== 'create' && start.op !== 'get')) throw new PasskeyDecline('not a web page')
@@ -168,5 +245,11 @@ const wasmPk = () => (wasmReady ??= (async () => {
 export function listenPasskeys(pass: Pass): void {
   const clock = trackUnlocks(pass)
   const provider = wasmPasskeyProvider(wasmPk)
-  chrome.runtime.onConnect.addListener((p) => { if (p.name === PASSKEY_PORT) void runPasskey(pass, provider, chrome.runtime.id, p as unknown as PortLike, clock) })
+  const verifier = createVerifier(pass, clock, chrome.runtime.id, (p) => chrome.runtime.getURL(p), {
+    create: (o) => chrome.windows.create(o), remove: (id) => chrome.windows.remove(id), onRemoved: chrome.windows.onRemoved,
+  })
+  chrome.runtime.onConnect.addListener((p) => {
+    if (p.name === PASSKEY_PORT) void runPasskey(pass, provider, chrome.runtime.id, p as unknown as PortLike, clock, undefined, (rp) => verifier.ask(rp))
+    else if (p.name === VERIFY_PORT) verifier.onConnect(p as unknown as VerifyPort)
+  })
 }

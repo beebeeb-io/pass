@@ -13,7 +13,10 @@ export class PassCore {
   deviceError?: string
   /** The server refused a Pass route with 403 `pass_not_enabled`: this account has no Pass yet. */
   notEnabled = false
+  /** Called on every dropSession: lock, auto-lock, sign-out, a lock sent by the desktop app, a sign-out seen from another tab. */
+  private lockSubs: (() => void)[] = []
   constructor(public env: Env) {}
+  onLock(cb: () => void): void { this.lockSubs.push(cb) }
 
   driver: FetchDriver = async (method, path, body, token) => {
     const r = await this.env.fetch(API_URL + path, {
@@ -77,6 +80,7 @@ export class PassCore {
     this.pendingPassword = undefined
     this.notEnabled = false
     this.env.cancelLock()
+    for (const cb of this.lockSubs) try { cb() } catch { /* one subscriber never stops the others or the lock */ }
   }
 
   /** The unlocked session, or Locked. Counts as activity. */

@@ -38,6 +38,9 @@ export class Pass implements PassApi {
   resumeFromDesktop = (pair: DesktopPairLike) => desktop.resumeFromDesktop(this.core, pair)
   emergencyAccept = (id: string) => emergency.emergencyAccept(this.core, id)
 
+  /** The lock event: `cb` runs every time the session is dropped, whatever caused it. Host-side only (no proxy op). */
+  onLock = (cb: () => void): void => this.core.onLock(cb)
+
   /** Call on user activity: pushes the auto-lock out. */
   touch() { this.core.touch() }
   state(...a: Parameters<PassApi['state']>): ReturnType<PassApi['state']> { return auth.state(this.core, ...a) }
