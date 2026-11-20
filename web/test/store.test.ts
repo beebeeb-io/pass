@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { expect, test, beforeEach } from 'bun:test'
-import { idbKV, wipe, wipeKeys } from '../src/store.ts'
+import { allowed, idbKV, wipe, wipeKeys } from '../src/store.ts'
 
 beforeEach(() => wipe())
 
@@ -37,4 +37,12 @@ test('refuses unknown keys', async () => {
   await expect(kv.get!(['master_key'])).rejects.toThrow()
   await expect(kv.remove!(['recent:'])).rejects.toThrow()
   expect(await kv.keys!()).toEqual([])
+})
+
+test('allows the non-setting keys of later tasks', async () => {
+  for (const k of ['peers', 'ended', 'offer_snooze', 'send_items']) expect(allowed(k)).toBe(true)
+  const kv = idbKV()
+  await kv.set!({ ended: 1, offer_snooze: 123, send_items: '{}', peers: new Uint8Array([1]) })
+  expect((await kv.keys!()).sort()).toEqual(['ended', 'offer_snooze', 'peers', 'send_items'])
+  expect(allowed('token')).toBe(false)
 })
