@@ -66,6 +66,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         .child(nav("nav-export", "Export", false, t).on_press(|s: &mut State| s.open_export()))
         .child(nav("nav-settings", "Settings", false, t).on_press(|s: &mut State| s.open_settings()))
         ;
+    #[cfg(not(target_os = "macos"))]
     let sidebar = col()
         .w(200.0)
         .h_full()
