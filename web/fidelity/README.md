@@ -55,8 +55,10 @@ password) are answered by a route stub; the state text in `screens.ts` says so.
 
 Add one `add({...})` (or `a({...})` for account A) in `screens.ts`. Use `t('key')` from the app's own i18n
 catalog for selectors so a copy change does not break the step. `chain: true` continues from the previous
-state without a reset. States must leave seed account A as they found it: nothing is saved, deleted or
-submitted, and travel mode is turned off again by `travel-restore`.
+state without a reset. States must leave the seed data of account A as they found it: no item is saved, deleted or imported.
+What a run does change: it sets a PIN and enrols a virtual passkey in its own browser profile (gone when
+the run ends), and it turns travel mode on and off again on the account (`travel-on` to `travel-restore`).
+A run that dies between those two leaves account A in travel mode; `--only '^travel-'` puts it right.
 
 ## Known limits
 
@@ -64,4 +66,8 @@ submitted, and travel mode is turned off again by `travel-restore`.
   `settings-desktop` (desktop app only), `list-skeleton` (the list loads from local state faster than a shot).
 - Not pixel-stable between runs: one-time codes and their countdown, generated passwords and passphrases,
   the sign-up account's email and phrase, relative dates.
+- A state is reached at 1440 and then resized. A menu or dialog that closes on resize is missing from the 390
+  shot, which then shows the screen under it (seen on `item-move` and `item-trash-confirm`).
+- `ok` means the reach step did not throw. `md5sum out/current/*.png | sort | uniq -w32 -D` lists shots that
+  are identical, which is how a step that changed nothing shows up.
 - Animations, transitions and the caret are switched off by injected CSS.
