@@ -24,7 +24,7 @@ export const isPasskeyNoPrf = (e: unknown): boolean => /passkey_no_prf|NotSuppor
 /** What the "Unlock faster" offer shows: the passkey copy and button, or after no_prf the PIN suggestion only (PM-01e). */
 export const offerView = (passkeyAvailable: boolean, noPrf: boolean) => {
   const passkey = passkeyAvailable && passkeysSupported() && !noPrf
-  return { passkey, bodyKey: passkey ? 'lockscreen.offerPasskeyBody' : noPrf ? 'lockscreen.offerNoPrfBody' : 'lockscreen.offerSub' }
+  return { passkey }
 }
 
 const errName = (e: unknown): string => (e instanceof Error ? e.name + ':' + e.message : String(e))
@@ -315,14 +315,13 @@ export async function lockOffer(pass: PassApi, passkeyAvailable = false): Promis
   }
   paint()
   banner = card
-  // Inside the list column, AFTER the chips (itemlist redraws its children, so re-attach when it does).
+  // First child of the list body (it follows the chips and takes the rows' own width); itemlist redraws the body, so re-attach when it does.
   const place = () => {
-    const il = document.querySelector('.listcol .il')
-    const chips = il?.querySelector(':scope > .il-chips')
-    if (il && chips) { if (chips.nextElementSibling !== card) chips.after(card) } else if (!il && !card.isConnected) (document.querySelector('.listcol') ?? document.body).append(card)
+    const body = document.querySelector('.listcol .il > .il-body')
+    if (body) { if (body.firstElementChild !== card) body.prepend(card) } else if (!card.isConnected) (document.querySelector('.listcol') ?? document.body).append(card)
   }
   place()
   const host = document.querySelector('.listcol')
-  if (host) { bannerWatch = new MutationObserver(() => { if (!card.isConnected || card.previousElementSibling?.classList.contains('il-chips') !== true) place() }); bannerWatch.observe(host, { childList: true, subtree: true }) }
+  if (host) { bannerWatch = new MutationObserver(() => { if (!card.isConnected || card.parentElement?.classList.contains('il-body') !== true || card.parentElement.firstElementChild !== card) place() }); bannerWatch.observe(host, { childList: true, subtree: true }) }
   bannerTimer = setInterval(() => { void pass.state().then((st) => { if (st !== 'unlocked') dismissOffer() }).catch(() => {}) }, 1500)
 }

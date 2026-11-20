@@ -23,7 +23,7 @@
 .lock-ring.off { border-color: var(--line); color: var(--ink-3); }
 .lock-offer { align-items: center; text-align: center; }
 .lock-offer .lock-card { text-align: center; }
-.lock-offer-banner { flex: none; box-sizing: border-box; width: calc(100% - 18px); max-height: 200px; margin: 0 0 8px; overflow: hidden;
+.lock-offer-banner { flex: none; box-sizing: border-box; width: 100%; max-height: 200px; margin: 0 0 8px; overflow: hidden;
   display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 4px 10px; padding: var(--pad); border-radius: var(--card-r);
   background: var(--card); border: 1px solid var(--hair); font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--ink-2); }
 .lock-offer-tile { grid-row: 1; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--sel); color: var(--ink); }
