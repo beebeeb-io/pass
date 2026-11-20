@@ -20,6 +20,8 @@ pub(super) fn detail(s: &State, t: &Theme) -> El {
             // Actions on their own row so four buttons never push past a narrow pane.
             row()
                 .gap(8.0)
+                .wrap()
+                .w_full()
                 .child(outline("item-share", "Share", t).on_press(|s: &mut State| s.open_share()))
                 .child(outline("item-send", "Send", t).on_press(|s: &mut State| s.new_send()))
                 .child(outline("item-edit", "Edit", t).on_press(|s: &mut State| s.edit_item()))
@@ -196,14 +198,14 @@ fn field_view(key: &str, f: &beebeeb_pass::model::Field, s: &State, t: &Theme) -
     let value = f.value.clone();
     let mono = secret || matches!(f.kind, FieldKind::SshPublic);
     let mut line = row()
+        .w_full()
         .gap(8.0)
         .items_center()
         .px(10.0)
         .py(5.0)
         .radius(6.0)
         .fill(t.field)
-        .child(label(&format!("{key}-value"), &shown, if mono { type_::META_MONO } else { type_::LIST_ITEM }, t.text).wrap())
-        .child(spacer());
+        .child(label(&format!("{key}-value"), &shown, if mono { type_::META_MONO } else { type_::LIST_ITEM }, t.text).wrap().w(0.0).grow(1.0));
     if secret {
         let words = if hidden { "Reveal" } else { "Hide" };
         line = line.child(icon_button(&format!("{key}-toggle"), words, IconKind::Eye, t, outline(&format!("{key}-toggle"), words, t)).on_press(move |s: &mut State| {
@@ -217,7 +219,7 @@ fn field_view(key: &str, f: &beebeeb_pass::model::Field, s: &State, t: &Theme) -
         s.touch();
         copy_secret(tx, value.clone());
     }));
-    col().gap(2.0).child(label(&format!("{key}-name"), &f.name, type_::CAPTION, t.text_secondary)).child(line)
+    col().w_full().gap(2.0).child(label(&format!("{key}-name"), &f.name, type_::CAPTION, t.text_secondary)).child(line)
 }
 
 /// "12 KB" style size for the attachments list.

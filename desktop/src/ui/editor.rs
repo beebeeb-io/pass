@@ -39,9 +39,11 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
         body = body.child(
             row()
                 .gap(8.0)
+                .wrap()
+                .w_full()
                 .items_center()
                 .child(
-                    col().grow(1.0).child(
+                    col().w(120.0).grow(1.0).child(
                         input(&format!("edit-s{si}-name"), "Section", "Name this section", &sec.name, t, move |s: &mut State| &mut s.draft.sections[si].name),
                     ),
                 )
@@ -62,6 +64,8 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
     body = body.child(add_flow(d, t)).child(
         row()
             .gap(8.0)
+            .wrap()
+            .w_full()
             .child(outline("edit-add-field", "Add a field", t).on_press(|s: &mut State| {
                 s.touch();
                 s.draft.add_to = None;
@@ -121,8 +125,9 @@ fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
     };
     let secret = is_secret(f.kind);
     let line = row()
+        .w_full()
         .gap(8.0)
-        .child(col().w(150.0).child(input(&format!("{key}-name"), "Name", "Name this field", &f.name, t, move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").name)))
+        .child(col().w(110.0).child(input(&format!("{key}-name"), "Name", "Name this field", &f.name, t, move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").name)))
         .child(
             col().grow(1.0).child(
                 input(&format!("{key}-value"), if secret { "Secret" } else { "Value" }, "Value", &f.value, t, move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").value),

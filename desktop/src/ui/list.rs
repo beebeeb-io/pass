@@ -76,21 +76,26 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         .child(lockup(t))
         .child(el().h(12.0))
         .child(nav_list)
+        .child(el().h(1.0).w_full().fill(t.card_border))
         .child(match &s.note {
             // Offline, the banner above the list carries the reason.
             Some(words) if open.online => label("side-note", words, type_::STATUS, t.text_secondary),
             _ => el().h(0.0),
         })
         .child(nav("auto-lock", &lock_label(s), false, t).on_press(|s: &mut State| s.cycle_auto_lock()))
-        .child(outline("lock-now", "Lock now", t).on_press(|s: &mut State| s.lock()))
-        .child(outline("sign-out", "Sign out", t).on_press(|s: &mut State| s.sign_out()));
+        .child(
+            row()
+                .gap(6.0)
+                .child(outline("lock-now", "Lock now", t).h(28.0).px(8.0).w(0.0).grow(1.0).on_press(|s: &mut State| s.lock()))
+                .child(outline("sign-out", "Sign out", t).h(28.0).px(8.0).w(0.0).grow(1.0).on_press(|s: &mut State| s.sign_out())),
+        );
 
     if s.open.is_none() {
         return el();
     }
     let visible = s.visible();
     let list = col()
-        .w(300.0)
+        .w(250.0)
         .h_full()
         .fill(t.bg)
         .child(
@@ -177,7 +182,7 @@ pub(super) fn subtitle(item: &beebeeb_pass::model::Item) -> String {
 }
 
 pub(super) fn pane_frame(t: &Theme) -> El {
-    col().w(0.0).grow(1.0).h_full().fill(t.surface).px(24.0).py(20.0).gap(12.0)
+    col().w(0.0).grow(1.0).h_full().fill(t.surface).px(16.0).py(20.0).gap(12.0)
 }
 
 /// The type chips above the list (the board's filter row).
