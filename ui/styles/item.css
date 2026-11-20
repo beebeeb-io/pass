@@ -40,7 +40,8 @@
 .item .hact { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: none; }
 .item .hact button { display: inline-flex; align-items: center; gap: 6px; }
 .item button.sq { width: var(--btn-sm); min-width: var(--btn-sm); height: var(--btn-sm); padding: 0; justify-content: center; }
-.item .hact button { height: var(--btn-sm); }
+.item .hact button { height: var(--btn-md); }
+.item .hact button.sq { width: var(--btn-md); min-width: var(--btn-md); height: var(--btn-md); }
 .item .navrow { display: none; }
 @media (max-width: 719px) {
   .detail .backbtn:has(+ .item) { display: none; }
