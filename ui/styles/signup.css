@@ -1,14 +1,24 @@
-/* Create an account (PM-A31..A44). Tokens come from base.css. */
-.auth.signup { text-align: left; align-items: stretch; margin: 8vh auto 0; padding: 0 16px 32px; box-sizing: border-box; max-width: 376px; }
-.signup .lockup { align-self: flex-start; }
-.signup h1 { margin: 6px 0 0; font-size: 28px; letter-spacing: -0.02em; }
+/* Create an account (PM-A31..A44). Tokens come from base.css; the frame is authShell. */
+.signup .auth { gap: 12px; }
+.signup h1 { margin: 6px 0 0; font-size: var(--fs-h1); line-height: var(--lh-h1, 28px); letter-spacing: -0.01em; }
 .signup .locktile, .signup .su-spin { align-self: center; }
-.signup:has(.su-spin) { align-items: center; text-align: center; }
-.su-back { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; color: var(--ink-2); font-weight: 500; }
-.su-progress { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.signup .auth:has(.su-spin) { align-items: center; text-align: center; }
+.su-progress { display: flex; flex-direction: column; gap: 6px; }
+.su-segs { display: flex; gap: 4px; }
 .su-progress .seg { flex: 1; height: 3px; border-radius: 3px; background: var(--line); }
 .su-progress .seg.on { background: var(--ink); }
-.su-n { font-size: 12px; color: var(--ink-3); margin-left: 6px; white-space: nowrap; }
+.su-n { font-family: var(--mono); font-size: var(--fs-cap); line-height: var(--lh-cap); color: var(--ink-3); white-space: nowrap; }
+.signup .sub { margin: 0; }
+.signup button.link { align-self: flex-start; font-size: var(--fs-cap); text-decoration: underline; margin-top: -4px; }
+.signup .authshell-back { font-size: var(--fs-body); text-decoration: none; margin-top: 0; }
+.signup .auth-form { gap: 12px; }
+@media (max-width: 719px) {
+  .signup .authshell-main .auth { flex: 1; }
+  .signup .auth-form { flex: 1; }
+  .signup .auth-form > .primary { margin-top: auto; }
+  .signup h1 { line-height: 32px; }
+}
+.signup .locktile, .signup .su-spin { align-self: center; }
 .su-links { margin: 0; font-size: 14px; }
 .su-links a { color: var(--ink); text-decoration: underline; }
 .su-check { flex-direction: row; align-items: flex-start; gap: 10px; font-size: 14px; color: var(--ink-2); }
