@@ -18,6 +18,8 @@ Everything runs on localhost. Never point it at production. No secret goes in a 
    - `BB_DEVICE_LINK=1`: sign in on a new browser with a QR or code from a signed-in device.
    - `BB_SIGNUP_IN_APPS=1`, `BB_REQUIRE_PILOT_KEY=0`, `BB_RATE_LIMIT_DISABLED=1`: sign-up from a non-Drive client,
      no pilot key, no rate limits on a local box.
+   - `BB_PASS_FOR_ALL=1`: every local account has Pass. Without it the Pass routes answer 403 `pass_not_enabled` and the
+     e2e stops at the not-enabled screen (`e2e/entitlement.e2e.ts` stubs that 403 on purpose).
    - `BEEBEEB_PWNED_CORPUS_PATH=<small test corpus>`: the breached-password range endpoint answers from a local
      corpus file; use the small one from the server's test data, not a full download.
 3. **Build and serve the vault:**

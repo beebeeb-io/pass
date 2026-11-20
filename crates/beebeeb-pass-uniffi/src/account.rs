@@ -125,8 +125,10 @@ pub fn recover_finish(new_password: String) -> R<Arc<PassSession>> {
         .as_ref()
         .map(|(d, p)| (d.clone(), p.clone()))
         .ok_or_else(wrong_state)?;
-    block_on(account::recover_finish(&driver, &new_password))?;
+    let finished = block_on(account::recover_finish(&driver, &new_password));
+    // Success or failure, the phrase must not stay in memory.
     RECOVERING.lock().unwrap_or_else(|e| e.into_inner()).take();
+    finished?;
     let mut auth = AuthSession::new(driver.clone());
     // The driver holds the new session token already.
     auth.assume_signed_in();

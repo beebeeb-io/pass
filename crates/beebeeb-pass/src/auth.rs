@@ -195,6 +195,13 @@ impl<D: HttpDriver> AuthSession<D> {
         let _ = self.flow.lock(LockLevel::Screen);
     }
 
+    /// Drops every key but keeps the token and the sign-in: for an account Pass is not enabled on, where the
+    /// token still answers "Check again" and the revoke at sign-out.
+    pub fn drop_keys(&mut self) {
+        self.pass_root = None;
+        self.master = None;
+    }
+
     /// The server refused the session token: keys and token are dropped, the lock state is `vault_closed`
     /// and only a full sign-in opens it again.
     pub fn session_ended(&mut self) {

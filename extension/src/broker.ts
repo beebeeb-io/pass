@@ -4,9 +4,10 @@ import { DEFAULT_GEN, Locked, decideSave, loginCreds } from '../../ui/src/pass.t
 import type { Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
 import { normAutofill as normSettingsAutofill } from '../../ui/src/pass/settings.ts'
 import { fillableUrl, hostOf, isNeverOffer, urlMatches } from '../../ui/src/detect.ts'
-import { PICK_OPS, POPUP_OPS } from './messages.ts'
+import { DESKTOP_OPS, PICK_OPS, POPUP_OPS } from './messages.ts'
 import { KIND_MSGS, cardValues, digitsOf, hasTotp, identityValues, live, luhn } from './detect.ts'
 import type { Autofill, CardOffer, FillKind, KindItem, KindMsg, KindReply } from './detect.ts'
+import type { DesktopOps } from './desktop-pair.ts'
 import type { Msg, Offer, PickTarget, PopupMsg, PopupReply, Reply } from './messages.ts'
 
 /** The parts of chrome.runtime.MessageSender the rules look at. */
@@ -30,6 +31,29 @@ interface Pending { at: number; url: string; username: string; password: string;
 interface FilledFrom { at: number; url: string; vaultId: string; id: string }
 const fkey = (tab: number) => `filled:${tab}`
 const pkey = (tab: number) => `pending:${tab}`
+const ckey = (tab: number) => `pendingcard:${tab}`
+
+// A pending entry is a plaintext password or card (with CVC) waiting for the save prompt: it must not outlive the
+// unlocked session. chrome.storage.session cannot list keys through `KV`, so the tabs that hold one are indexed here.
+const PTABS = 'pendingTabs'
+let indexQ: Promise<unknown> = Promise.resolve()
+function setPending(store: KV, tab: number, key: string, value: unknown): Promise<void> {
+  const run = indexQ.then(async () => {
+    const tabs = ((await store.get([PTABS]))[PTABS] as number[] | undefined) ?? []
+    await store.set({ [key]: value, [PTABS]: tabs.includes(tab) ? tabs : [...tabs, tab] })
+  })
+  indexQ = run.catch(() => {})
+  return run
+}
+/** Drops every tab's pending login and card. */
+export function clearPending(store: KV): Promise<void> {
+  const run = indexQ.then(async () => {
+    const tabs = ((await store.get([PTABS]))[PTABS] as number[] | undefined) ?? []
+    await store.remove([...tabs.flatMap((t) => [pkey(t), ckey(t)]), PTABS])
+  })
+  indexQ = run.catch(() => {})
+  return run
+}
 
 /** Never trust a URL from the page: use the tab URL the browser reports, top frame only. */
 function senderUrl(host: Host, s: Sender): string | undefined {
@@ -99,14 +123,14 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
       // Only when the form was sent with that item's own password (the user did not type something else).
       if (hit && loginCreds(hit.row.item).password === m.password) {
         const p: Pending = { at: Date.now(), url: from.url, username: m.username, password: m.password, addTo: { vaultId: from.vaultId, id: from.id } }
-        await store.set({ [pkey(tab)]: p })
+        await setPending(store, tab, pkey(tab), p)
         return { ok: true, offer: addOffer(p, hit.row.item.title) }
       }
     }
     const d = decideSave(await liveMatches(pass, url), m.username, m.password)
     if (d.kind === 'none') return { ok: true }
     const p: Pending = { at: Date.now(), url: new URL(url).origin, username: m.username, password: m.password }
-    await store.set({ [pkey(tab)]: p })
+    await setPending(store, tab, pkey(tab), p)
     return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: m.username } : { kind: 'update', title: d.title, username: m.username } }
   }
   if (m.t === 'pending') {
@@ -145,7 +169,6 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
 
 
 // ---- cards, identities, one-time codes ----
-const ckey = (tab: number) => `pendingcard:${tab}`
 interface PendingCard { at: number; origin: string; number: string; name: string; exp: string; csc: string }
 const KIND_SETTING: Record<FillKind, keyof Autofill> = { card: 'cards', identity: 'identities', totp: 'totp' }
 
@@ -192,7 +215,7 @@ async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: 
     if (typeof m.number !== 'string' || !luhn(m.number)) return { ok: true }
     const p: PendingCard = { at: Date.now(), origin: new URL(url).origin, number: m.number, name: String(m.name ?? ''), exp: String(m.exp ?? ''), csc: String(m.csc ?? '') }
     const offer = await cardOffer(p)
-    if (offer) await store.set({ [ckey(tab)]: p })
+    if (offer) await setPending(store, tab, ckey(tab), p)
     return { ok: true, offer }
   }
   const p = (await store.get([ckey(tab)]))[ckey(tab)] as PendingCard | undefined
@@ -244,27 +267,50 @@ async function handlePick(pass: Pass, host: Host, m: PopupMsg): Promise<PopupRep
   return { ok: true, value: null }
 }
 
-async function handlePopup(pass: Pass, host: Host, m: PopupMsg): Promise<PopupReply> {
+async function handlePopup(pass: Pass, host: Host, m: PopupMsg, desktop?: DesktopOps): Promise<PopupReply> {
+  if ((DESKTOP_OPS as readonly string[]).includes(m.op)) {
+    if (!desktop) return { ok: false, error: 'unknown message' }
+    const args = Array.isArray(m.args) ? m.args : []
+    return { ok: true, value: await (desktop as any)[m.op](...args) }
+  }
   if ((PICK_OPS as readonly string[]).includes(m.op)) return handlePick(pass, host, m)
   if (!(POPUP_OPS as readonly string[]).includes(m.op)) return { ok: false, error: 'unknown message' }
   const args = Array.isArray(m.args) ? m.args : []
+  // The PRF output crosses messaging as base64 (remote.ts toB64); the worker's Pass wants bytes.
+  const bytesAt = m.op === 'passkeyEnrollFinish' ? 1 : m.op === 'passkeyUnlockFinish' ? 0 : -1
+  if (bytesAt >= 0) {
+    const v = args[bytesAt]
+    if (typeof v !== 'string') return { ok: false, error: 'expected base64 bytes' }
+    args[bytesAt] = Uint8Array.from(atob(v), (c) => c.charCodeAt(0))
+  }
   return { ok: true, value: await (pass as any)[m.op](...args) }
 }
 
 /** The one onMessage handler. Returns true when it will answer asynchronously (chrome's contract). */
-export function createBroker(pass: Pass, host: Host) {
+export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
+  // Lock and sign-out (popup, vault tab, auto-lock alarm: all go through pass.lock / pass.signOut) drop the pending
+  // plaintext. A new worker starts locked, so what an earlier one left in session storage goes too.
+  for (const op of ['lock', 'signOut'] as const) {
+    const raw = pass[op].bind(pass)
+    pass[op] = async () => { try { await raw() } finally { await clearPending(host.store) } }
+  }
+  void pass.state().then((s) => (s === 'unlocked' ? undefined : clearPending(host.store))).catch(() => {})
   return {
     onMessage(m: Msg | PopupMsg, sender: Sender, send: (r: unknown) => void): boolean {
       if (m && (m as PopupMsg).t === 'popup') {
         if (!isPopup(host, sender)) return false
-        handlePopup(pass, host, m as PopupMsg).then(send, (e) => send({ ok: false, error: (e as Error).message } satisfies PopupReply))
+        handlePopup(pass, host, m as PopupMsg, desktop).then(send, (e) => send({ ok: false, error: (e as Error).message } satisfies PopupReply))
         return true
       }
       const url = senderUrl(host, sender)
       if (!url || !m || typeof m.t !== 'string') return false
       const tab = sender.tab!.id!
       void host.store.set({ [skey(tab)]: url, [LAST]: tab })
-      const run = (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab) : handle(pass, host.store, host.settings, m as Msg, url, tab)
+      const run = (async () => {
+        // Backstop for a lock that did not come through pass.lock (the desktop app locking us): nothing pending survives it.
+        if ((await pass.state()) !== 'unlocked') await host.store.remove([pkey(tab), ckey(tab)])
+        return (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab) : handle(pass, host.store, host.settings, m as Msg, url, tab)
+      })()
       run.then(send, (e) =>
         send({ ok: false, error: e instanceof Locked ? 'locked' : (e as Error).message } satisfies Reply))
       return true

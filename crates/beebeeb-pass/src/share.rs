@@ -359,6 +359,67 @@ pub async fn share_item<D: HttpDriver, T: PassTransport, C: PassCache>(
     Ok(())
 }
 
+/// Owner side, after saving an item: pushes the refreshed copy to every open share of it
+/// (`PUT /v1/pass/shared-items/{share_id} {ciphertext, base_revision}`). The server checks the sharer's `base_revision`
+/// against the copy's own revision (a recipient editor's newer write must win a race), so a stale base answers 409 with the
+/// current revision; [`put_share_copy`] retries once on that. The caller must have pulled the vault so the saved item and its key are cached.
+/// Returns how many shares were refreshed; one share failing does not stop the rest (first error returned after).
+pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
+    auth: &AuthSession<D>,
+    client: &SyncClient<T, C>,
+    vault_id: &Uuid,
+    item_id: &Uuid,
+) -> Result<usize, PassError> {
+    let list = call(auth, "GET", "/v1/pass/shared-items", None).await?;
+    let ids: Vec<String> = list
+        .get("outgoing")
+        .and_then(Value::as_array)
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+        .iter()
+        .filter(|o| s(o, "vault_id") == vault_id.to_string() && s(o, "item_id") == item_id.to_string())
+        .map(|o| s(o, "share_id"))
+        .filter(|x| !x.is_empty())
+        .collect();
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let ik = client.item_key(vault_id, item_id).ok_or_else(|| PassError::Format("item key unknown".into()))?;
+    let item = client.cache().get_item(vault_id, item_id)?.ok_or_else(|| PassError::Format("item not cached".into()))?.item;
+    let ciphertext = b64(&seal_item_copy(ik, vault_id, item_id, &item)?);
+    let (mut done, mut first_err) = (0, None);
+    for share_id in ids {
+        match put_share_copy(auth, &share_id, &ciphertext).await {
+            Ok(()) => done += 1,
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    first_err.map_or(Ok(done), Err)
+}
+
+/// One `PUT /shared-items/{share_id}`. The copy has its own revision counter that this client does not track, so it sends 0
+/// and, on the server's 409 `{current_revision}`, sends again with that revision. Only one retry: a second 409 means the
+/// copy changed again in between, which is surfaced and left for the next save.
+async fn put_share_copy<D: HttpDriver>(auth: &AuthSession<D>, share_id: &str, ciphertext: &str) -> Result<(), PassError> {
+    let path = format!("/v1/pass/shared-items/{}", id(share_id)?);
+    let mut base = 0u64;
+    for attempt in 0..2 {
+        match call(auth, "PUT", &path, Some(json!({"ciphertext": ciphertext, "base_revision": base}))).await {
+            Ok(_) => return Ok(()),
+            Err(PassError::Transport(TransportError::Http { status: 409, body })) if attempt == 0 => {
+                base = serde_json::from_str::<Value>(&body)
+                    .ok()
+                    .and_then(|v| v.get("current_revision").and_then(Value::as_u64))
+                    .ok_or_else(|| PassError::Format("409 without current_revision".into()))?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("the second attempt always returns")
+}
+
 pub async fn shared_items<D: HttpDriver>(auth: &AuthSession<D>) -> Result<Vec<SharedItem>, PassError> {
     let v = call(auth, "GET", "/v1/pass/shared-items", None).await?;
     v.get("items")
@@ -393,4 +454,70 @@ pub async fn open_shared_item<D: HttpDriver>(auth: &AuthSession<D>, share_id: &s
     )
     .map_err(|_| PassError::Decrypt)?;
     Ok((item_id, serde_json::from_slice(&json).map_err(pass_err)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut f = std::pin::pin!(f);
+        loop {
+            if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+                return v;
+            }
+        }
+    }
+
+    /// Mirrors the server: the copy sits at `current`; a PUT whose `base_revision` differs is a 409 with the current revision.
+    #[derive(Clone)]
+    struct Copy {
+        current: u64,
+        puts: Rc<RefCell<Vec<u64>>>,
+        always_conflict: bool,
+    }
+
+    impl HttpDriver for Copy {
+        async fn request(&self, _m: &str, _p: &str, b: Option<String>) -> Result<(u16, String), TransportError> {
+            let base = serde_json::from_str::<Value>(&b.unwrap()).unwrap()["base_revision"].as_u64().unwrap();
+            self.puts.borrow_mut().push(base);
+            if base != self.current || self.always_conflict {
+                let body = format!(r#"{{"current_revision":{},"error":"revision_conflict","message":"the revision is out of date"}}"#, self.current);
+                return Ok((409, body));
+            }
+            Ok((200, format!(r#"{{"revision":{}}}"#, self.current + 1)))
+        }
+    }
+
+    const SHARE: &str = "4b912cbf-10b7-45db-a462-54eba69f8640";
+
+    fn run(copy: &Copy) -> Result<(), PassError> {
+        let mut auth = AuthSession::new(copy.clone());
+        auth.assume_signed_in();
+        block_on(put_share_copy(&auth, SHARE, "Y3Q"))
+    }
+
+    #[test]
+    fn owner_push_retries_once_with_the_copys_current_revision() {
+        let c = Copy { current: 2, puts: Rc::default(), always_conflict: false };
+        run(&c).unwrap();
+        assert_eq!(*c.puts.borrow(), vec![0, 2]);
+    }
+
+    #[test]
+    fn owner_push_on_a_fresh_copy_is_one_request() {
+        let c = Copy { current: 0, puts: Rc::default(), always_conflict: false };
+        run(&c).unwrap();
+        assert_eq!(*c.puts.borrow(), vec![0]);
+    }
+
+    #[test]
+    fn a_second_conflict_is_surfaced_not_looped() {
+        let c = Copy { current: 5, puts: Rc::default(), always_conflict: true };
+        assert!(matches!(run(&c), Err(PassError::Transport(TransportError::Http { status: 409, .. }))));
+        assert_eq!(c.puts.borrow().len(), 2);
+    }
 }

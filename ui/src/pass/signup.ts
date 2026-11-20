@@ -49,7 +49,7 @@ const su = (core: PassCore): SignUpLike => {
 /** The new session is signed in and unlocked: keep it, remember the email and seal the key for later password unlocks. */
 async function adopt(core: PassCore, session: SessionLike, email: string, phrase: string, password: string): Promise<void> {
   core.dropSession()
-  core.session = session
+  core.session = core.watch(session)
   attachSnapshot(core)
   await core.env.local.set({ email })
   if (core.env.sealMasterKey) {

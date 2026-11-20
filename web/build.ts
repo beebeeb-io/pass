@@ -1,5 +1,5 @@
 // Static bundle -> dist/: index.html, assets/app-<hash>.{js,css}, assets/beebeeb_pass_wasm_bg-<hash>.wasm,
-// fonts/, favicon.svg, robots.txt. Defines BB_API_URL, BB_WASM_URL, BB_VERSION. No inline script or style.
+// fonts/, favicon.svg, robots.txt. Defines BB_API_URL, BB_WASM_URL, BB_VERSION, PASS_EXT_{CHROME,EDGE}_{ID,URL}. No inline script or style.
 import { cp, mkdir, rm, readdir } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 
@@ -25,6 +25,9 @@ const wasmBytes = new Uint8Array(await Bun.file(wasmSrc).arrayBuffer())
 const wasmName = `beebeeb_pass_wasm_bg-${hash(wasmBytes)}.wasm`
 await Bun.write(`dist/assets/${wasmName}`, wasmBytes)
 
+const devId = process.env.BB_DEV ? 'jakpgmdokgefemkokciimljinncamiej' : ''
+// Release builds (no BB_DEV) detect 'installed' with the Chrome Web Store ID; dev/e2e builds keep the manifest-key ID.
+const chromeStoreId = 'bgeoohifkjnkofoldimneekfmdffebib'
 const res = await Bun.build({
   entrypoints: ['src/main.ts'],
   outdir: tmp,
@@ -36,6 +39,12 @@ const res = await Bun.build({
     BB_API_URL: JSON.stringify(process.env.BB_API_URL ?? 'https://api.beebeeb.io/api'),
     BB_WASM_URL: JSON.stringify(`/assets/${wasmName}`),
     BB_VERSION: JSON.stringify(sha),
+    // Store listings of the browser extension. Empty url = not published: no onboarding step, no Settings link.
+    // A dev build (BB_DEV=1; BB_API_URL alone does not count, the production image sets it) defaults the IDs to the extension's manifest-key ID; a release build defaults Chrome to the store ID.
+    PASS_EXT_CHROME_ID: JSON.stringify(process.env.PASS_EXT_CHROME_ID ?? (process.env.BB_DEV ? devId : chromeStoreId)),
+    PASS_EXT_CHROME_URL: JSON.stringify(process.env.PASS_EXT_CHROME_URL ?? 'https://chromewebstore.google.com/detail/bgeoohifkjnkofoldimneekfmdffebib'),
+    PASS_EXT_EDGE_ID: JSON.stringify(process.env.PASS_EXT_EDGE_ID ?? devId),
+    PASS_EXT_EDGE_URL: JSON.stringify(process.env.PASS_EXT_EDGE_URL ?? ''),
   },
 })
 if (!res.success) {

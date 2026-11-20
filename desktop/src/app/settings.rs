@@ -59,11 +59,14 @@ impl ThemePref {
 pub struct Prefs {
     pub theme: ThemePref,
     pub clip_secs: u64,
+    /// The browser-extension offer was answered (Install or Not now) on this PC; it never comes back.
+    #[serde(default)]
+    pub ext_offer_done: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { theme: ThemePref::System, clip_secs: CLIPBOARD_SECS }
+        Prefs { theme: ThemePref::System, clip_secs: CLIPBOARD_SECS, ext_offer_done: false }
     }
 }
 
@@ -122,6 +125,45 @@ impl State {
         self.acct.prefs.save(&self.dir);
     }
 
+    /// After the first vault open on this PC: go to the extension offer when it applies (not asked yet, a default
+    /// browser with a store page and without the extension). Only reached from a successful open, so an account
+    /// without Pass never gets here.
+    pub(super) fn offer_extension(&mut self) {
+        if self.acct.prefs.ext_offer_done {
+            return;
+        }
+        if let Some(b) = (self.ext_probe)() {
+            self.ext_browser = Some(b);
+            self.screen = Screen::ExtOffer;
+        }
+    }
+
+    fn finish_ext_offer(&mut self) {
+        self.acct.prefs.ext_offer_done = true;
+        self.acct.prefs.save(&self.dir);
+        self.ext_browser = None;
+        self.screen = if self.open.is_some() { Screen::Vault } else { Screen::Locked };
+    }
+
+    /// "Install": the store page opens in that browser, and the offer is done.
+    pub fn ext_install(&mut self) {
+        if let Some(b) = self.ext_browser {
+            crate::browsers::open_store(b);
+        }
+        self.finish_ext_offer();
+    }
+
+    /// "Not now": the offer is done, the vault shows.
+    pub fn ext_not_now(&mut self) {
+        self.finish_ext_offer();
+    }
+
+    /// The Settings link: open the store page in `b`.
+    pub fn ext_open_store(&mut self, b: crate::browsers::Browser) {
+        self.touch();
+        crate::browsers::open_store(b);
+    }
+
     /// Data area rows: where each one goes.
     pub fn data_import(&mut self) {
         self.screen = Screen::Vault;
@@ -137,7 +179,7 @@ mod tests {
     fn prefs_round_trip_and_bad_files_fall_back() {
         let dir = std::env::temp_dir().join(format!("bbpass-prefs-{}", Uuid::new_v4()));
         assert_eq!(Prefs::load(&dir), Prefs::default());
-        let p = Prefs { theme: ThemePref::Dark, clip_secs: 60 };
+        let p = Prefs { theme: ThemePref::Dark, clip_secs: 60, ext_offer_done: true };
         p.save(&dir);
         assert_eq!(Prefs::load(&dir), p);
         std::fs::write(dir.join(FILE), r#"{"theme":"Dark","clip_secs":7}"#).unwrap();

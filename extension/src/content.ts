@@ -62,6 +62,15 @@ button:hover .ret,button:focus-visible .ret{display:grid}
 .row button{width:auto;justify-content:center;border:1px solid oklch(.90 .008 82);border-radius:12px;padding:7px 14px}
 .row button.primary{background:oklch(.82 .17 84);border-color:oklch(.82 .17 84);color:oklch(.18 .01 70);font-weight:600}
 .body{padding:10px 12px}
+.pk{right:16px;top:16px;width:340px}
+.pk .site{margin-left:auto;font-weight:500;opacity:.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pk .ttl{padding:12px 12px 4px;font-size:15px;font-weight:600}
+.pk .opt{border-top:1px solid oklch(.90 .008 82)}
+.pk .opt[aria-pressed=true]{background:oklch(.94 .008 82);box-shadow:inset 3px 0 0 oklch(.82 .17 84)}
+.pk .lbl{padding:0;font-size:11px;text-transform:uppercase;letter-spacing:.04em}
+.pk .note{padding:0 12px 10px;font-size:12px;opacity:.6}
+.pk .row{padding-top:4px}
+@media(prefers-color-scheme:dark){.pk .opt{border-color:oklch(.30 .012 72)}.pk .opt[aria-pressed=true]{background:oklch(.24 .014 74)}}
 button.all{border-top:1px solid oklch(.90 .008 82);font-size:12px;opacity:.8;justify-content:center}
 .foot{border-top:1px solid oklch(.90 .008 82);font-size:12px;opacity:.7}
 @media(prefers-color-scheme:dark){.foot,.hd,.ret,.hint kbd{border-color:oklch(.30 .012 72)}.row button{border-color:oklch(.30 .012 72)}}
@@ -78,12 +87,13 @@ function pageFonts() {
     `@font-face{font-family:'BB Mono';font-weight:400;font-display:swap;src:url(${u('jetbrains-mono-latin-400-normal')}) format('woff2')}`
   try { (document.head ?? document.documentElement).append(st) } catch { /* no fonts, system fallback */ }
 }
+declare const BB_E2E: string | undefined
 let host: HTMLElement | undefined
 let root: ShadowRoot | undefined
 function ui(): ShadowRoot {
   if (!root) {
     host = document.createElement('div')
-    root = host.attachShadow({ mode: 'closed' })
+    root = host.attachShadow({ mode: typeof BB_E2E === 'string' && BB_E2E ? 'open' : 'closed' })
     const st = document.createElement('style')
     st.textContent = CSS
     root.append(st)

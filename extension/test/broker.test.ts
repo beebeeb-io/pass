@@ -4,6 +4,9 @@ import type { Host, Sender } from '../src/broker.ts'
 import { Pass } from '../../ui/src/pass.ts'
 import type { Env, Item, KV, SessionLike } from '../../ui/src/pass.ts'
 import { savedFor } from '../../ui/src/app/pick.ts'
+import { readFileSync } from 'node:fs'
+import { remotePass } from '../src/remote.ts'
+import { PassSession, initSync } from '../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm.js'
 
 const EXT = 'abcdefghijklmnopabcdefghijklmnop'
 const BASE = `chrome-extension://${EXT}/`
@@ -15,7 +18,7 @@ const login = (title: string, url: string, pw: string): Item => ({
   type: 'login', title, urls: [url], notes: '', created: 1, updated: 2,
   fields: [{ id: 'u', name: 'Username', kind: 'text', value: 'me' }, { id: 'p', name: 'Password', kind: 'hidden', value: pw }],
 })
-async function unlockedPass() {
+async function unlockedPass(extra: object = {}, local: KV = kv()) {
   let unlocked = false
   const sess: SessionLike = {
     createVault: async () => ({ id: 'v', revision: 1 }), updateVaultMeta: async () => 1, signOutRemote: async () => {},
@@ -26,9 +29,9 @@ async function unlockedPass() {
     pullItems: async () => ({ revision: 1, items: [
       { id: 'bank', revision: 1, deleted: false, item: login('Bank', 'https://bank.example', 'bank-secret') },
       { id: 'shop', revision: 1, deleted: false, item: login('Shop', 'https://shop.example', 'shop-secret') }] }),
-    saveItem: async () => 1, deleteItem: async () => 1, free() {},
+    saveItem: async () => 1, deleteItem: async () => 1, free() {}, ...extra,
   } as SessionLike
-  const env: Env = { local: kv(), fetch: (async () => new Response('{}')) as any, makeSession: async () => sess, scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {}, sealMasterKey: async () => new Uint8Array() }
+  const env: Env = { local, fetch: (async () => new Response('{}')) as any, makeSession: async () => sess, scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {}, sealMasterKey: async () => new Uint8Array() }
   const p = new Pass(env)
   await p.signIn('a@b.c', 'pw'); await p.unlockWithPhrase('x', 'pw')
   return p
@@ -121,4 +124,93 @@ test('vault tab falls back to the last web tab the content script talked from', 
 test('login saved for the target site needs no confirmation', () => {
   expect(savedFor({ urls: ['https://shop.example'] }, 'https://shop.example/login')).toBe(true)
   expect(savedFor({ urls: ['https://bank.example'] }, 'https://shop.example/login')).toBe(false)
+})
+
+test('popup passkey finish ops decode the base64 PRF bytes before they reach Pass', async () => {
+  const { host } = setup()
+  const seen: any[] = []
+  const fake = { lock: async () => {}, signOut: async () => {}, state: async () => 'locked', passkeyEnrollFinish: async (...a: any[]) => void seen.push(['enroll', ...a]), passkeyUnlockFinish: async (...a: any[]) => void seen.push(['unlock', ...a]) } as unknown as Pass
+  const b = createBroker(fake, host)
+  const prf = new Uint8Array(32).map((_, i) => i + 1)
+  const b64 = btoa(String.fromCharCode(...prf))
+  expect((await call(b, { t: 'popup', op: 'passkeyEnrollFinish', args: ['cred', b64] }, popup)).ok).toBe(true)
+  expect((await call(b, { t: 'popup', op: 'passkeyUnlockFinish', args: [b64] }, popup)).ok).toBe(true)
+  expect(seen[0][1]).toBe('cred'); expect(Array.from(seen[0][2])).toEqual(Array.from(prf))
+  expect(Array.from(seen[1][1])).toEqual(Array.from(prf))
+  expect(await call(b, { t: 'popup', op: 'passkeyUnlockFinish', args: [] }, popup)).toEqual({ ok: false, error: 'expected base64 bytes' })
+})
+
+// ---- the PRF output from the vault tab to the real wasm ----
+test('vault tab passkey enrol: a 32-byte PRF crosses messaging and seals through the real wasm passkeySeal', async () => {
+  initSync({ module: readFileSync(new URL('../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm_bg.wasm', import.meta.url)) })
+  const real = new PassSession(new Uint8Array(32).fill(7), async () => ({ status: 404, body: '{}' }))
+  const sealed: Uint8Array[] = []
+  const local = kv()
+  const pass = await unlockedPass({ passkeyEnrollOptions: () => real.passkeyEnrollOptions(), passkeySeal: (prf: Uint8Array, id: string) => { sealed.push(prf); return real.passkeySeal(prf, id) } }, local)
+  const { host } = setup()
+  const b = createBroker(pass, host)
+  // chrome.runtime.sendMessage carries JSON only: a Uint8Array would arrive as a plain object
+  ;(globalThis as any).chrome = { runtime: { sendMessage: (m: unknown) => call(b, JSON.parse(JSON.stringify(m)), { id: EXT, url: BASE + 'vault.html', tab: { id: 3 } }) } }
+  const prf = new Uint8Array(32).map((_, i) => 200 + i)
+  const credentialId = 'AQIDBAUGBwgJCgsMDQ4PEA'
+  const wa = { create: async () => ({ attestationJson: '{}', credentialId, prf, prfEnabled: true }), get: async () => { throw new Error('unused') } }
+  try {
+    await remotePass(wa as any).enrollPasskey()
+    expect(sealed.length).toBe(1)
+    expect(sealed[0]).toBeInstanceOf(Uint8Array)
+    expect(Array.from(sealed[0]!)).toEqual(Array.from(prf))
+    const stored = (await local.get(['passkey'])).passkey
+    expect(stored.credentialId).toBe(credentialId)
+    expect(stored.record).toBeTruthy()
+    // what the bug was: the same wasm call refuses the base64 text and anything that is not 32 bytes
+    expect(() => real.passkeySeal(btoa(String.fromCharCode(...prf)) as any, credentialId)).toThrow()
+    expect(() => real.passkeySeal(prf.subarray(0, 31), credentialId)).toThrow()
+  } finally {
+    delete (globalThis as any).chrome
+    real.free()
+  }
+})
+
+// ---- pending plaintext does not outlive the unlocked session ----
+const cardMsg = { t: 'submittedCard', number: '4242 4242 4242 4242', name: 'A B', exp: '12/30', csc: '123' }
+async function withPending() {
+  const { host } = setup()
+  const pass = await unlockedPass()
+  const b = createBroker(pass, host)
+  const shop = page('https://shop.example/login', 7), other = page('https://new.example/pay', 8)
+  expect((await call(b, { t: 'submitted', username: 'new', password: 'typed-secret' }, shop)).offer.kind).toBe('new')
+  expect((await call(b, cardMsg, other)).offer.kind).toBe('newcard')
+  const keys = ['pending:7', 'pendingcard:8']
+  const got = await host.store.get(keys)
+  expect(got['pending:7'].password).toBe('typed-secret')
+  expect(got['pendingcard:8'].csc).toBe('123')
+  return { host, pass, b, shop, other, keys }
+}
+
+test('lock clears the pending password and card from session storage', async () => {
+  const { host, pass, keys } = await withPending()
+  await pass.lock() // what the popup op, the vault tab and the auto-lock alarm all call
+  expect(await host.store.get([...keys, 'pendingTabs'])).toEqual({})
+})
+
+test('the popup lock op clears the pending entries too', async () => {
+  const { host, b, keys } = await withPending()
+  expect((await call(b, { t: 'popup', op: 'lock', args: [] }, popup)).ok).toBe(true)
+  expect(await host.store.get(keys)).toEqual({})
+})
+
+test('sign-out clears the pending password and card', async () => {
+  const { host, pass, keys } = await withPending()
+  await pass.signOut()
+  expect(await host.store.get([...keys, 'pendingTabs'])).toEqual({})
+})
+
+test('a lock that bypassed pass.lock: the next page message drops that tab\'s pending; a new worker drops all', async () => {
+  const { host, pass, b, shop, keys } = await withPending()
+  ;(pass as any).state = async () => 'locked' // the desktop app locked the session underneath the wrapper
+  expect(await call(b, { t: 'pending' }, shop)).toEqual({ ok: true })
+  expect(await host.store.get(keys)).toEqual({ 'pendingcard:8': expect.anything() })
+  createBroker(pass, host) // service worker restart: locked, same session storage
+  await new Promise((r) => setTimeout(r, 10))
+  expect(await host.store.get([...keys, 'pendingTabs'])).toEqual({})
 })

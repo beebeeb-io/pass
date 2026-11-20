@@ -1,0 +1,73 @@
+//! The browser extension area of the screens: the pairing prompt (over any unlocked screen) and the
+//! Settings page listing the paired browsers.
+
+#[allow(unused_imports)]
+use super::*;
+
+use super::settings::{group, item_row, page_title};
+
+/// The prompt a browser's pairing raises: its name, the 6-digit code to compare, Confirm or Not me.
+pub(super) fn pair_card(s: &State, t: &Theme) -> Option<El> {
+    let p = s.pair_prompt()?;
+    let spaced = format!("{} {}", &p.code[..p.code.len().min(3)], p.code.get(3..).unwrap_or(""));
+    Some(
+        col()
+            .w_full()
+            .px(16.0)
+            .py(12.0)
+            .gap(8.0)
+            .fill(t.paper)
+            .border(1.0, t.card_border)
+            .child(label("pair-title", &format!("Pair the browser extension in {}?", p.browser), type_::LABEL, t.text))
+            .child(
+                label("pair-lede", "Check that this code is the one shown in the browser extension. Only confirm if you just started this.", type_::BODY, t.text_secondary)
+                    .wrap(),
+            )
+            .child(label("pair-code", &spaced, type_::TITLE, t.text))
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(primary("pair-yes", "Confirm", t).on_press(|s: &mut State| s.browser_confirm(true)))
+                    .child(outline("pair-no", "Not me", t).on_press(|s: &mut State| s.browser_confirm(false))),
+            ),
+    )
+}
+
+/// Settings > Browsers: the paired browser extensions, each with Remove.
+pub(super) fn view(s: &State, t: &Theme) -> El {
+    let list = s.browsers.as_ref().map(|b| b.paired()).unwrap_or_default();
+    let body = if list.is_empty() {
+        label("browsers-empty", "No browser extension is paired with this app.", type_::BODY, t.text_secondary)
+    } else {
+        group(
+            list.iter()
+                .map(|b| {
+                    let id = b.pair_id;
+                    let name = match b.browser.as_str() {
+                        "edge" => "Microsoft Edge",
+                        "chrome" => "Google Chrome",
+                        _ => "Browser",
+                    };
+                    item_row(
+                        &format!("browser-{id}"),
+                        name,
+                        Some("Browser extension"),
+                        outline(&format!("browser-{id}-remove"), "Remove", t).on_press(move |s: &mut State| s.browser_remove(id)),
+                        false,
+                        t,
+                    )
+                })
+                .collect(),
+            t,
+        )
+    };
+    col()
+        .gap(10.0)
+        .child(page_title(
+            "browsers-title",
+            "Browsers",
+            Some("A paired browser extension unlocks, locks and signs out together with this app. Your password never leaves the app."),
+            t,
+        ))
+        .child(body)
+}

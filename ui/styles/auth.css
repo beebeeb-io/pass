@@ -44,4 +44,7 @@
 .auth-list a + a { border-top: 1px solid var(--line); }
 .auth-list a small { color: var(--ink-3); font-size: 12px; }
 .auth-list a.danger-row b { color: var(--red); }
-@media (max-width: 760px) { .auth-shell { grid-template-columns: 1fr; } .auth-aside { display: none; } }
+@media (max-width: 760px) { .auth-shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; min-height: 100vh; } .auth-aside { border-right: 0; border-bottom: 1px solid var(--line); padding: 14px 16px; } .auth-aside .tagline, .auth-aside .auth-notes { display: none; } .auth-main { align-items: flex-start; } }
+.beta-pill { margin-left: 2px; padding: 1px 8px; border-radius: 999px; background: var(--amber); color: var(--ink); font-size: 11px; font-weight: 600; letter-spacing: .02em; line-height: 16px; }
+.notenabled { display: flex; flex-direction: column; gap: 12px; max-width: 420px; margin: 12vh auto 0; }
+.notenabled .auth-banner { margin: 0; }

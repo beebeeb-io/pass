@@ -1,6 +1,9 @@
 // Popup-side proxy for the service worker's Pass: same API, every call is a message.
 import type { PassApi } from '../../ui/src/pass.ts'
 import type { PopupMsg, PopupReply } from './messages.ts'
+import { enrollPasskeyFlow, unlockPasskeyFlow } from '../../ui/src/pass/passkey-flow.ts'
+import { browserWebauthn } from '../../ui/src/pass/webauthn.ts'
+import type { Webauthn } from '../../ui/src/pass/types.ts'
 
 function toB64(d: Uint8Array | string): string {
   if (typeof d === 'string') return d
@@ -15,14 +18,15 @@ function fromB64(v: unknown): Uint8Array {
   return Uint8Array.from(atob(v), (c) => c.charCodeAt(0))
 }
 
-export function remotePass(): PassApi {
+/** `wa` is injectable for tests; the real one is navigator.credentials, which only a page (the vault tab) has. */
+export function remotePass(wa: Webauthn = browserWebauthn): PassApi {
   const call = async (op: PopupMsg['op'], ...args: unknown[]) => {
     const r = (await chrome.runtime.sendMessage({ t: 'popup', op, args } satisfies PopupMsg)) as PopupReply | undefined
     if (!r) throw new Error('Beebeeb Pass is not responding')
     if (!r.ok) throw new Error(r.error)
     return r.value as any
   }
-  return {
+  const api: PassApi = {
     pickTarget: () => call('pickTarget'),
     fillPick: (v, i, h) => call('fillPick', v, i, h),
     state: () => call('state'),
@@ -57,9 +61,13 @@ export function remotePass(): PassApi {
     setPin: (pin) => call('setPin', pin),
     removePin: () => call('removePin'),
     unlockWithPin: (pin) => call('unlockWithPin', pin),
-    enrollPasskey: () => call('enrollPasskey'),
+    passkeyEnrollBegin: () => call('passkeyEnrollBegin'),
+    passkeyEnrollFinish: (id, prf) => call('passkeyEnrollFinish', id, toB64(prf)),
+    passkeyUnlockBegin: (id) => call('passkeyUnlockBegin', id),
+    passkeyUnlockFinish: (prf) => call('passkeyUnlockFinish', toB64(prf)),
+    enrollPasskey: () => enrollPasskeyFlow(api, wa),
     removePasskey: () => call('removePasskey'),
-    unlockWithPasskey: () => call('unlockWithPasskey'),
+    unlockWithPasskey: () => unlockPasskeyFlow(api, wa),
     signInWithPasskey: (email) => call('signInWithPasskey', email),
     online: () => call('online'),
     lastSynced: () => call('lastSynced'),
@@ -134,5 +142,12 @@ export function remotePass(): PassApi {
     importFormats: () => call('importFormats'),
     guessImportFormat: (fileName, firstBytes) => call('guessImportFormat', fileName, toB64(firstBytes)),
     pinValid: (pin) => call('pinValid', pin),
+    desktopStatus: () => call('desktopStatus'),
+    desktopPairStart: () => call('desktopPairStart'),
+    desktopPairConfirm: () => call('desktopPairConfirm'),
+    desktopPairCancel: () => call('desktopPairCancel'),
+    desktopUnpair: () => call('desktopUnpair'),
+    unlockWithDesktop: () => call('unlockWithDesktop'),
   }
+  return api
 }

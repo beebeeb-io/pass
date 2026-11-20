@@ -78,6 +78,7 @@ pub(super) fn shell(s: &State, t: &Theme, page: El) -> El {
         .child(side("set-account", "Account", cur == Section::Account, Section::Account, t))
         .child(side("set-security", "Security", security, Section::Security, t))
         .child(side("set-devices", "Devices and sessions", cur == Section::Devices, Section::Devices, t))
+        .child(side("set-browsers", "Browsers", cur == Section::Browsers, Section::Browsers, t))
         .child(el().h(8.0))
         .child(label("side-pass", "PASS", type_::SECTION_LABEL, t.text_secondary))
         .child(side("set-autolock", "Auto-lock", cur == Section::AutoLock, Section::AutoLock, t))
@@ -91,6 +92,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     let page = match s.acct.section {
         Section::AutoLock => auto_lock(s, t),
         Section::Data => data(s, t),
+        Section::Browsers => super::browser::view(s, t),
         _ => general(s, t),
     };
     shell(s, t, page)
@@ -102,7 +104,7 @@ fn general(s: &State, t: &Theme) -> El {
         ThemePref::System => "Match system",
         other => other.name(),
     };
-    col()
+    let mut page = col()
         .gap(10.0)
         .child(page_title("general-title", "General", None, t))
         .child(section_label("appearance-label", "Appearance", t))
@@ -117,7 +119,21 @@ fn general(s: &State, t: &Theme) -> El {
                 .on_press(|s: &mut State| s.cycle_clipboard())],
             t,
         ))
-        .child(label("clip-note", "A copied password or code leaves the clipboard on its own. Press the row to change how long it stays.", type_::BODY, t.text_secondary).wrap())
+        .child(label("clip-note", "A copied password or code leaves the clipboard on its own. Press the row to change how long it stays.", type_::BODY, t.text_secondary).wrap());
+    let links = crate::browsers::settings_links();
+    if !links.is_empty() {
+        let n = links.len();
+        let rows = links
+            .into_iter()
+            .map(|b| {
+                let title = if n == 1 { "Install the browser extension".to_string() } else { format!("Install the extension for {}", b.name()) };
+                item_row(&format!("ext-row-{}", b.name()), &title, None, chevron(&format!("ext-chev-{}", b.name()), t), false, t)
+                    .on_press(move |s: &mut State| s.ext_open_store(b))
+            })
+            .collect();
+        page = page.child(section_label("ext-label", "Browser extension", t)).child(group(rows, t));
+    }
+    page
 }
 
 fn auto_lock(s: &State, t: &Theme) -> El {

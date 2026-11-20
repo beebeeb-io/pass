@@ -61,6 +61,35 @@ test('user A shares ONE item (scope "This item") with B, who opens it from Share
   await b.ctx.close()
 })
 
+test('owner edits a shared item, B sees the edit after reload (pass-review-bugs 02)', async ({ page, browser }) => {
+  await signUpWithVault(page, 'Solo')
+  const title = 'sync-' + rnd()
+  await createItem(page, 'shell.new.login', title, [[/^password/i, 'pw-' + rnd()]])
+  const b = await newUser(browser)
+  const bAcct = await signUpWithVault(b.page, 'Mine')
+  await openItem(page, title)
+  await page.getByRole('button', { name: t('item.act.share'), exact: true }).click()
+  await page.getByLabel(t('share.email')).fill(bAcct.email)
+  await page.getByRole('button', { name: tx('share.send') }).click()
+  await expect(page.getByText(t('share.sentItem', { name: title, email: bAcct.email }))).toBeVisible()
+  await b.page.reload()
+  await unlockWithPassword(b.page, bAcct.password)
+  await openTool(b.page, 'shell.shared')
+  await expect(b.page.getByText(title).first()).toBeVisible({ timeout: 60_000 })
+  // the owner edits the title; the refreshed copy is pushed
+  await page.getByRole('button', { name: t('share.close'), exact: true }).click() // focus is gone after Send, so Escape would not reach the dialog
+  await openItem(page, title)
+  await page.getByRole('button', { name: t('item.edit'), exact: true }).click()
+  await page.getByLabel(t('editor.title')).fill(title + '-edited')
+  await page.getByRole('button', { name: tx('editor.save') }).click()
+  await expect(page.getByText(title + '-edited').first()).toBeVisible()
+  await b.page.reload()
+  await unlockWithPassword(b.page, bAcct.password)
+  await openTool(b.page, 'shell.shared')
+  await expect(b.page.getByText(title + '-edited').first()).toBeVisible({ timeout: 60_000 })
+  await b.ctx.close()
+})
+
 test('Send link opens once in a fresh context; second open says used up; server never gets the key (70)', async ({ page, browser }) => {
   const reqs = recordRequests(page.context())
   await signUpWithVault(page)

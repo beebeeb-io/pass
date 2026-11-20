@@ -34,6 +34,7 @@ use crate::store::OpenVault;
 
 mod auth;
 mod lock;
+mod browser;
 pub use lock::{LockUi, Step, auto_lock_words};
 mod list;
 pub use list::{View, actions_for, counts, groups, tags};
@@ -88,6 +89,10 @@ pub enum Screen {
     SecondFactor,
     /// The recovery phrase, once per PC.
     Recovery,
+    /// Pass is off for this account (closed beta): "Check again" or "Sign out".
+    NotEnabled,
+    /// After the first vault open on this PC: offer the browser extension once.
+    ExtOffer,
     Locked,
     Vault,
     /// Export area (wave 2 fills it in).
@@ -126,7 +131,8 @@ pub enum Pane {
 /// What a worker thread hands back.
 pub enum Done {
     Auth(Result<SignInOutcome, Fail>),
-    Code(Result<(), Fail>),
+    /// "Does this account have Pass?" came back.
+    Pass(Result<bool, Fail>),
     /// A sign-in or unlock finished: the vault opens.
     Opened(Result<Opened, Fail>),
     /// A save, delete, import or sync finished: the open vault is replaced.
@@ -140,6 +146,9 @@ pub enum Done {
     Account(account::AcctDone),
     /// A job that knows how to put its own answer into the window (attachments, history).
     Apply(Box<dyn FnOnce(&mut State) + Send>),
+    /// A paired browser extension did something (lock, sign-out, asked for an unlock, a pairing waits).
+    /// Not a worker job: it never clears `busy`.
+    Browser(crate::browser::BrowserEvent),
 }
 
 pub struct State {
@@ -161,10 +170,20 @@ pub struct State {
     /// The password typed at sign-in, kept only until the recovery step has sealed it into the keybag.
     pub signin_password: Option<Zeroizing<String>>,
     pub hello_ok: bool,
+    /// The browser the extension offer is for (set while `Screen::ExtOffer` shows).
+    pub ext_browser: Option<crate::browsers::Browser>,
+    /// Who decides whether the offer applies; tests swap it.
+    pub ext_probe: fn() -> Option<crate::browsers::Browser>,
     /// A job is running on a worker thread.
     pub busy: bool,
     pub inbox: Arc<Mutex<Vec<Done>>>,
     pub waker: Option<Waker>,
+    /// The same waker, for the browser service's threads (set once in `setup`).
+    pub wake: Arc<std::sync::OnceLock<Waker>>,
+    /// The paired-browser service; started on Windows only (`State::new`), so tests and macOS open no socket.
+    pub browsers: Option<crate::browser::Browsers>,
+    /// The signed-in account's email while the vault is open: the browser service builds unlock handoffs from it.
+    pub acct_email: Arc<Mutex<Option<String>>>,
     pub filter: Option<ItemType>,
     pub list: list::ListState,
     pub selected: Option<usize>,
@@ -238,6 +257,8 @@ impl State {
         if let Ok(name) = std::env::var("BEEBEEB_PASS_DEMO") {
             crate::demo::apply(&mut s, &name);
         }
+        #[cfg(windows)]
+        s.start_browsers(s.dir.clone());
         s
     }
 
@@ -266,9 +287,17 @@ impl State {
             keybag,
             signin_password: None,
             hello_ok,
+            ext_browser: None,
+            ext_probe: {
+                crate::browsers::warm();
+                crate::browsers::offer_target
+            },
             busy: false,
             inbox: Arc::new(Mutex::new(Vec::new())),
             waker: None,
+            wake: Arc::new(std::sync::OnceLock::new()),
+            browsers: None,
+            acct_email: Arc::new(Mutex::new(None)),
             filter: None,
             list: list::ListState::default(),
             selected: None,
@@ -342,12 +371,17 @@ impl State {
         let done: Vec<Done> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let changed = !done.is_empty();
         for d in done {
-            self.busy = false;
+            if !matches!(d, Done::Browser(_)) {
+                self.busy = false;
+            }
             match d {
-                Done::Auth(Ok(SignInOutcome::SignedIn)) | Done::Code(Ok(())) => {
+                Done::Auth(Ok(SignInOutcome::SignedIn)) => {
                     self.problem = None;
-                    self.screen = Screen::Recovery;
+                    self.check_pass();
                 }
+                Done::Pass(Ok(true)) => self.pass_on(),
+                Done::Pass(Ok(false)) => self.not_enabled(),
+                Done::Pass(Err(f)) => self.problem = Some(f.words()),
                 Done::Auth(Ok(SignInOutcome::SecondFactor)) => {
                     self.problem = None;
                     self.screen = Screen::SecondFactor;
@@ -356,7 +390,6 @@ impl State {
                     self.signin_password = None;
                     self.problem = Some(f.words());
                 }
-                Done::Code(Err(f)) => self.problem = Some(f.words()),
                 Done::Opened(Ok(o)) => self.opened(o),
                 Done::Opened(Err(f)) => self.unlock_failed(&f),
                 Done::Changed { result, note, select, saved } => self.changed(result, note, select, saved),
@@ -365,12 +398,16 @@ impl State {
                 Done::Tools(apply) => apply(self),
                 Done::Account(a) => self.account_done(a),
                 Done::Apply(f) => f(self),
+                Done::Browser(e) => self.on_browser(e),
             }
         }
         changed
     }
 
     fn opened(&mut self, o: Opened) {
+        // The real first open: a keybag is written where this app had none. A token refresh or turning on Windows
+        // Hello also returns a keybag, but over one already held, and must not raise the offer on a routine unlock.
+        let first_open = o.keybag.is_some() && self.keybag.is_none();
         if o.keybag.is_some() {
             self.keybag = o.keybag;
         }
@@ -386,7 +423,11 @@ impl State {
         self.pane = Pane::Detail;
         self.problem = None;
         self.screen = Screen::Vault;
+        if first_open {
+            self.offer_extension();
+        }
         self.touch();
+        self.browsers_open();
         if std::mem::take(&mut self.quick_pending) {
             self.quick = true;
             self.quick_query.clear();
@@ -413,6 +454,7 @@ impl State {
                     }
                 }
             }
+            Err(Fail::NotEnabled) => self.not_enabled(),
             Err(f) => {
                 // An edit stays open with the reason; anything else is a line in the sidebar.
                 if self.pane == Pane::Edit {
@@ -457,6 +499,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn setup(s: &mut State, waker: Waker) {
+    let _ = s.wake.set(waker.clone());
     s.waker = Some(waker);
 }
 
@@ -495,7 +538,8 @@ pub fn run() {
     let spec = AppSpec::<State> {
         fonts: FONTS,
         families: FAMILIES,
-        min_size: Some((480.0, 400.0)),
+        // Sidebar 200 + list 300 + a pane of 220 on Windows; macOS keeps its smaller floor.
+        min_size: Some(if cfg!(target_os = "macos") { (480.0, 400.0) } else { (720.0, 480.0) }),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -589,6 +633,79 @@ mod tests {
         s.submit_unlock();
         assert!(s.password.text.is_empty());
         settle(s);
+    }
+
+    /// The fake server behind a Pass switch: `/v1/auth/me` lists `pass` or not, and `/v1/pass/**` answers 403
+    /// `pass_not_enabled` while it is off.
+    #[derive(Clone)]
+    struct Gate(Server, Arc<std::sync::atomic::AtomicBool>);
+
+    impl crate::net::Backend for Gate {
+        fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), beebeeb_pass::error::TransportError> {
+            let on = self.1.load(Ordering::SeqCst);
+            if path.starts_with("/v1/auth/me") {
+                let products = if on { r#"["drive","pass"]"# } else { r#"["drive"]"# };
+                return Ok((200, format!(r#"{{"products":{products}}}"#)));
+            }
+            if !on && path.starts_with("/v1/pass") {
+                return Ok((403, r#"{"error":"pass_not_enabled","message":"Pass isn't enabled for your account yet."}"#.into()));
+            }
+            self.0.call(method, path, body)
+        }
+        fn set_token(&self, t: Option<&str>) {
+            self.0.set_token(t)
+        }
+    }
+
+    fn gated(dir: &std::path::Path, on: bool) -> (State, Gate) {
+        let gate = Gate(Server::default(), Arc::new(std::sync::atomic::AtomicBool::new(on)));
+        let s = State::with(dir.to_path_buf(), Net::new(gate.clone()), "http://test/api".into(), false);
+        (s, gate)
+    }
+
+    #[test]
+    fn sign_in_without_pass_shows_not_enabled_and_check_again_continues_to_recovery() {
+        let dir = temp_dir();
+        let (mut s, gate) = gated(&dir, false);
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.email.text = "anna@northwind.studio".into();
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::SignIn;
+        s.spawn(|| Done::Auth(Ok(SignInOutcome::SignedIn)));
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::NotEnabled, "{:?}", s.problem);
+        assert_eq!(s.account_email(), "anna@northwind.studio");
+        gate.1.store(true, Ordering::SeqCst);
+        s.check_pass();
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::Recovery, "{:?}", s.problem);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_403_pass_not_enabled_on_a_write_shows_not_enabled_and_keeps_the_keybag() {
+        let dir = temp_dir();
+        let (mut s, gate) = gated(&dir, true);
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.email.text = "guus@beebeeb.io".into();
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::Recovery;
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        s.phrase.text = phrase;
+        s.submit_recovery();
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        assert!(s.keybag.is_some());
+        gate.1.store(false, Ordering::SeqCst);
+        let vault = s.open.as_ref().unwrap().vault_id;
+        let r = flow::save(&s.session, &s.dir, vault, Uuid::new_v4(), Item::new(ItemType::Note, "n", 1));
+        assert_eq!(r.err(), Some(Fail::NotEnabled));
+        s.spawn(move || Done::Changed { result: Err(Fail::NotEnabled), note: None, select: None, saved: false });
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::NotEnabled);
+        assert!(s.open.is_none());
+        assert!(s.keybag.is_some() && Keybag::load(&dir).is_some() && Snapshot::load(&dir).is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -847,6 +964,97 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn chrome() -> Option<crate::browsers::Browser> {
+        Some(crate::browsers::Browser::Chrome)
+    }
+
+    fn none() -> Option<crate::browsers::Browser> {
+        None
+    }
+
+    /// A first sign-in on a PC with `probe` deciding whether the extension offer applies.
+    fn first_open(server: &Server, dir: &std::path::Path, probe: fn() -> Option<crate::browsers::Browser>, phrase: &str) -> State {
+        let mut s = app(server, dir);
+        s.ext_probe = probe;
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.email.text = "guus@beebeeb.io".into();
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::Recovery;
+        s.phrase.text = phrase.into();
+        s.submit_recovery();
+        settle(&mut s);
+        s
+    }
+
+    #[test]
+    fn the_first_open_offers_the_extension_once_and_not_now_persists() {
+        let server = Server::default();
+        let dir = temp_dir();
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        let mut s = first_open(&server, &dir, chrome, &phrase);
+        assert_eq!(s.screen, Screen::ExtOffer, "{:?}", s.problem);
+        assert!(s.open.is_some());
+        s.ext_not_now();
+        assert_eq!(s.screen, Screen::Vault);
+        assert!(s.acct.prefs.ext_offer_done);
+        assert!(std::fs::read_to_string(dir.join("prefs.json")).unwrap().contains("\"ext_offer_done\":true"));
+        // A second first open on this PC (the keybag is gone, the prefs stay) does not ask again.
+        Keybag::erase(&dir);
+        let again = first_open(&server, &dir, chrome, &phrase);
+        assert_eq!(again.screen, Screen::Vault, "{:?}", again.problem);
+        assert!(settings::Prefs::load(&dir).ext_offer_done);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_keybag_returned_over_a_held_one_is_not_a_first_open() {
+        let dir = temp_dir();
+        let mut s = first_open(&Server::default(), &dir, chrome, &generate_recovery_phrase().unwrap().0);
+        assert_eq!(s.screen, Screen::ExtOffer);
+        // The offer is unanswered. A token refresh or turning on Hello hands back a fresh keybag over the held one.
+        s.screen = Screen::Locked;
+        let o = Opened { vault: s.open.take().unwrap(), keybag: s.keybag.clone(), note: None };
+        s.opened(o);
+        assert_eq!(s.screen, Screen::Vault, "a routine unlock must not raise the offer");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn install_also_finishes_the_offer() {
+        let dir = temp_dir();
+        let mut s = first_open(&Server::default(), &dir, chrome, &generate_recovery_phrase().unwrap().0);
+        assert_eq!(s.screen, Screen::ExtOffer);
+        s.ext_install();
+        assert_eq!(s.screen, Screen::Vault);
+        assert!(settings::Prefs::load(&dir).ext_offer_done);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_installed_extension_or_no_store_url_skips_the_offer() {
+        let dir = temp_dir();
+        let s = first_open(&Server::default(), &dir, none, &generate_recovery_phrase().unwrap().0);
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        assert!(!s.acct.prefs.ext_offer_done, "skipping is not answering");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn not_enabled_never_reaches_the_offer() {
+        let dir = temp_dir();
+        let (mut s, _gate) = gated(&dir, false);
+        s.ext_probe = chrome;
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.email.text = "anna@northwind.studio".into();
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::SignIn;
+        s.spawn(|| Done::Auth(Ok(SignInOutcome::SignedIn)));
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::NotEnabled);
+        assert!(s.ext_browser.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn every_screen_lays_out() {
         let (s, _server, dir, _) = signed_in();
@@ -856,6 +1064,8 @@ mod tests {
             (Screen::SignIn, Pane::Detail, false),
             (Screen::SecondFactor, Pane::Detail, false),
             (Screen::Recovery, Pane::Detail, false),
+            (Screen::NotEnabled, Pane::Detail, false),
+            (Screen::ExtOffer, Pane::Detail, false),
             (Screen::Vault, Pane::Detail, false),
             (Screen::Vault, Pane::Edit, false),
             (Screen::Vault, Pane::Generator, false),
@@ -882,6 +1092,8 @@ mod tests {
             }
             rt.frame(0.0);
         }
+        rt.state.open_section(account::Section::Browsers);
+        rt.frame(0.0);
         rt.state.open = None;
         rt.state.screen = Screen::Locked;
         rt.frame(0.0);

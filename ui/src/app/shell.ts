@@ -32,6 +32,9 @@ const TYPE_ICON: Record<string, string> = {
   wifi: 'sh-wifi', api_credential: 'key', passport: 'identity', driver_licence: 'card', document: 'note', custom: 'edit',
 }
 
+/** The 403 `pass_not_enabled` was seen: the not-enabled screen, not a sync error, is the answer. */
+const notEnabled = async (pass: PassApi): Promise<boolean> => { try { return (await pass.state()) === 'not-enabled' } catch { return false } }
+
 const same = (a: ListFilter, b: ListFilter) => JSON.stringify(a) === JSON.stringify(b)
 const live = (r: ItemRow) => !r.item.trashed && !r.item.archived
 
@@ -41,6 +44,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   const show = (...n: Node[]) => root.replaceChildren(...n)
   let vaults: Vault[]
   try { vaults = await pass.vaults() } catch (e) {
+    if (await notEnabled(pass)) { await render(); return () => {} }
     show(h('div', { class: 'auth' }, lockup(), h('div', { class: 'error' }, fail(e)), h('button', { onclick: () => void render() }, t('shell.retry'))))
     return () => {}
   }
@@ -89,7 +93,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
 
   async function load() {
     try { ctx.rows = await pass.items(ctx.vault.id); loadErr = '' } catch (e) {
-      if (/locked/i.test((e as Error).message)) return void render()
+      if (/locked/i.test((e as Error).message) || (await notEnabled(pass))) return void render()
       loadErr = fail(e)
     }
     if (ctx.sel && !ctx.rows.some((r) => r.id === ctx.sel)) ctx.sel = undefined

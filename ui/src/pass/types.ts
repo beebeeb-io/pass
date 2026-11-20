@@ -26,10 +26,29 @@ export interface ItemRow { id: string; revision: number; item: Item }
 export interface ListFilter { type?: ItemType; vaultId?: string; tag?: string; favorites?: true; archived?: true; trash?: true; q?: string }
 
 /** The slice of the wasm PassSession the adapter uses (lets tests run without wasm). Entries after `free` are the wave-3 exports (task 29). */
+/** The wasm `DesktopPair` class shape (sans-IO driver of the pairing and session wire). */
+export interface DesktopPairLike {
+  begin(): string
+  receive(json: string): string
+  confirm(): string
+  record(): Uint8Array | undefined
+  send(kind: 'lock' | 'signed_out' | 'request_unlock' | 'unpair'): string
+  free?(): void
+}
+/** What the extension shows about the desktop app. */
+export interface DesktopStatus {
+  host: boolean
+  app: 'closed' | 'locked' | 'open' | 'signed_out'
+  paired: boolean
+  browser?: string
+}
+
 export interface SessionLike {
   signIn(email: string, password: string): Promise<string>
   verifySecondFactor(code: string): Promise<void>
   lock(): void
+  /** Keys and cache go, the token and sign-in stay (not-enabled account). Optional: hosts without it fall back to lock(). */
+  dropKeys?(): void
   signOut(): void
   isSignedIn(): boolean
   isUnlocked(): boolean
@@ -43,6 +62,8 @@ export interface SessionLike {
   createVault(name: string, icon: string): Promise<{ id: string; revision: number }>
   updateVaultMeta(vaultId: string, name: string, icon: string, baseRevision: number): Promise<number>
   signOutRemote(): Promise<void>
+  /** `["drive"]` or `["drive","pass"]` (`GET /auth/me`). */
+  products?(): Promise<string[]>
   free?(): void
 
   // auth/session
@@ -60,8 +81,11 @@ export interface SessionLike {
   // passkey
   passkeySignIn?(email: string, assertionJson: string): Promise<string>
   passkeyEnrollOptions?(): Promise<string>
+  passkeyUnlockOptions?(credentialId: string): string
   passkeySeal?(prfOutput: Uint8Array, credentialId: string): unknown
   passkeyUnlock?(record: unknown, prfOutput: Uint8Array, sealedSession: Uint8Array, deviceId: string): Promise<void>
+  // desktop link (Pass desktop <-> extension): takes the handoff held inside wasm; rejects no_handoff, other_account, session_ended
+  resumeFromDesktop?(pair: DesktopPairLike, sealedSession: Uint8Array | undefined, deviceId: string, email: string): Promise<void>
   // device link
   linkStart?(deviceName: string): Promise<LinkStart>
   linkPoll?(linkId: string): Promise<LinkPoll>
@@ -149,6 +173,11 @@ export interface Env {
   local: KV // persistent: email, the never-offer list and the password-sealed master key. Never a token or a bare key.
   fetch: (url: string, init?: RequestInit) => Promise<Response>
   makeSession: SessionFactory
+  /** Pairing driver factory (wasm `DesktopPair`); only the extension brings it. */
+  desktopPair?: {
+    create(email: string): Promise<DesktopPairLike>
+    fromRecord(record: Uint8Array, email: string): Promise<DesktopPairLike>
+  }
   scheduleLock(minutes: number): void
   cancelLock(): void
   writeClipboard(text: string): Promise<void>
@@ -165,11 +194,13 @@ export interface Env {
   /** WebAuthn bridge: the TS side only calls navigator.credentials and hands the result to wasm. */
   webauthn?: {
     get(optionsJson: string, prfSalt?: Uint8Array): Promise<{ assertionJson: string; prf?: Uint8Array }>
-    create(optionsJson: string): Promise<{ attestationJson: string; credentialId: string; prf?: Uint8Array }>
+    create(optionsJson: string): Promise<{ attestationJson: string; credentialId: string; prf?: Uint8Array; prfEnabled?: boolean }>
   }
   /** Opens a send link without a session (wasm free `sendOpen`). */
   sendOpen?(id: string, keyB64url: string, password?: string): Promise<Item>
 }
+/** The navigator bridge the passkey flows compose with (`ui/src/pass/webauthn.ts` is the browser one). */
+export type Webauthn = NonNullable<Env['webauthn']>
 export interface Tools {
   generatePassphrase(words: number, separator: string, capitalize: boolean, number: boolean): Promise<string>
   generatePin(len: number): Promise<string>
@@ -198,7 +229,8 @@ export const DEFAULT_GEN: GenOptions = { length: 20, lower: true, upper: true, d
 export class NotSignedIn extends Error { constructor() { super('not signed in') } }
 export class Locked extends Error { constructor() { super('locked') } }
 
-export type PassState = 'signed-out' | 'locked' | 'unlocked'
+/** 'not-enabled': signed in, but the account has no Pass (closed beta). */
+export type PassState = 'signed-out' | 'locked' | 'unlocked' | 'not-enabled'
 export interface LockInfo { pin: boolean; passkey: boolean; /** The wasm build can unlock with a passkey (probed at runtime). Offers need it. */ passkeyAvailable?: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean }
 export type Role = 'owner' | 'manager' | 'editor' | 'viewer'
 
@@ -221,7 +253,11 @@ export interface EmergencyGrant { id: string; email: string; waitDays: number; s
 /** Settings in KV (per device). */
 /** KV key `autofill`; fixed shape, read by the extension (pass-clients-parity-23). `never` = hosts never offered a save/fill. */
 export interface Autofill { enabled: boolean; offerSave: boolean; never: string[] }
-export interface Settings { autoLockMin: number; theme: 'system' | 'light' | 'dark'; lang: string; clipSecs: number; askReveal: boolean; autofill: Autofill }
+export interface Settings { autoLockMin: number; theme: 'system' | 'light' | 'dark'; lang: string; clipSecs: number; askReveal: boolean; autofill: Autofill
+  /** `'done'` once the web "fill passwords in your browser" step was answered (never again on that device); not wiped on sign-out. */
+  extOffer: '' | 'done'
+  /** `'done'` once the extension's one-time "linked to <email>" card was shown. */
+  extLinkedShown: '' | 'done' }
 export type SettingKey = keyof Settings
 
 export interface LoginMatch { vaultId: string; row: ItemRow }
@@ -235,7 +271,8 @@ export interface PassApi {
   pickTarget?(): Promise<{ host: string; url: string } | null>
   /** Fill the login into that tab. `host` is what the user confirmed. */
   fillPick?(vaultId: string, itemId: string, host: string): Promise<void>
-  state(): Promise<PassState>
+  /** `recheck` re-asks the server's `products` while not-enabled (the "Check again" button); a plain call only reports the flag. */
+  state(recheck?: boolean): Promise<PassState>
   lockInfo(): Promise<LockInfo>
   email(): Promise<string>
   /** `second_factor` → call verifySecondFactor next. */
@@ -279,10 +316,23 @@ export interface PassApi {
   setPin(pin: string): Promise<void>
   removePin(): Promise<void>
   unlockWithPin(pin: string): Promise<void>
+  /** Worker-safe halves (no navigator): the page runs `enrollPasskeyFlow` / `unlockPasskeyFlow` between them. */
+  passkeyEnrollBegin(): Promise<string>
+  passkeyEnrollFinish(credentialId: string, prf: Uint8Array): Promise<void>
+  /** Default: the stored credential; `passkey_not_set` without one. */
+  passkeyUnlockBegin(credentialId?: string): Promise<string>
+  passkeyUnlockFinish(prf: Uint8Array): Promise<void>
   enrollPasskey(): Promise<void>
   removePasskey(): Promise<void>
   unlockWithPasskey(): Promise<void>
   signInWithPasskey(email: string): Promise<'signed_in' | 'second_factor'>
+  // Pass desktop link: implemented by the extension, not by `Pass`; the web has none.
+  desktopStatus?(): Promise<DesktopStatus>
+  desktopPairStart?(): Promise<{ code: string }>
+  desktopPairConfirm?(): Promise<'paired' | 'refused'>
+  desktopPairCancel?(): Promise<void>
+  desktopUnpair?(): Promise<void>
+  unlockWithDesktop?(): Promise<void>
   online(): Promise<boolean>
   lastSynced(): Promise<number>
   // new browser: link by QR + code, approve from a signed-in device

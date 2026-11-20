@@ -2,12 +2,15 @@ import type { PassApi } from '../pass.ts'
 import { errMessage } from '../pass.ts'
 import { t } from '../i18n.ts'
 import type { AppOptions } from './ctx.ts'
-import { h, icon, lockup } from './dom.ts'
+import { h, icon } from './dom.ts'
 import { linkScreen } from './link.ts'
+import { betaLockup } from './notenabled.ts'
 import { recoverScreen } from './recover.ts'
 import { signupScreen } from './signup.ts'
 
 export type AuthKind = 'sign-in' | 'unlock' | 'phrase' | '2fa'
+/** Passkey sign-in is out of this goal: the button stays hidden. */
+export const PASSKEY_SIGNIN = false
 type View = 'welcome' | 'sign-in' | 'unlock' | '2fa' | 'backup' | 'phrase' | 'lost' | 'passkey-pw'
 
 export type AuthError = { kind: 'wrong' | 'offline' | 'rate' | 'locked' | 'deleted' | 'other'; wait: number; text: string }
@@ -51,7 +54,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
   const shell = (...kids: (Node | string)[]) => {
     root.replaceChildren(h('div', { class: 'auth-shell' },
       h('aside', { class: 'auth-aside' },
-        h('div', {}, lockup(), h('p', { class: 'tagline' }, t('auth.tagline'))),
+        h('div', {}, betaLockup(), h('p', { class: 'tagline' }, t('auth.tagline'))),
         h('div', { class: 'auth-notes' },
           h('div', {}, icon('lock', 16), t('auth.note.local')),
           h('div', {}, icon('identity', 16), t('auth.note.account')),
@@ -77,7 +80,8 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
 
   /** What comes after a proven sign-in: phrase when this browser has no key, the app when it opened, else the password. */
   async function after(): Promise<void> {
-    if ((await pass.state()) === 'unlocked') return finish()
+    const st = await pass.state()
+    if (st === 'unlocked' || st === 'not-enabled') return finish() // not-enabled: the app shows its own screen, no phrase first
     if (toLink) { toLink = false; return external(linkScreen) }
     if (await pass.needsPhrase()) return show('phrase')
     if (carry === undefined) return show('passkey-pw')
@@ -147,7 +151,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
       h('label', {}, t('auth.field.email'), emailIn), label, err, info,
       h('div', { class: 'auth-row2' },
         h('button', { class: 'text', type: 'button', onclick: () => external(recoverScreen) }, t('auth.signin.forgot')),
-        ...(unlocking ? [] : [h('button', { class: 'text', type: 'button', onclick: () => void passkey() }, icon('key', 14), t('auth.signin.passkey'))])),
+        ...(unlocking || !PASSKEY_SIGNIN ? [] : [h('button', { class: 'text', type: 'button', onclick: () => void passkey() }, icon('key', 14), t('auth.signin.passkey'))])),
       go)
     function viaDevice() {
       if (!emailIn.value.trim()) { err.removeAttribute('hidden'); err.textContent = t('auth.err.email'); emailIn.focus(); return }

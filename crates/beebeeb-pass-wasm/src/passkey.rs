@@ -1,48 +1,61 @@
-//! Passkeys (task 39). The server-calling exports stay stubs until `AuthSession` exposes its driver and master
-//! key (see `beebeeb-pass/src/passkey.rs`); the option builders are free functions and work now.
+//! Unlock with a passkey: thin wrappers over `beebeeb_pass::passkey`. The TS side only calls WebAuthn.
 
-#![allow(unused_variables)]
-
+use beebeeb_pass::lock::{self, LockState};
+use beebeeb_pass::passkey::PasskeyRecord;
 use wasm_bindgen::prelude::*;
 
-use crate::session::PassSession;
+use crate::session::{PassSession, pe, to_js};
+
+fn cred_bytes(id: &str) -> Result<Vec<u8>, JsError> {
+    beebeeb_pass::passkey::credential_id_bytes(id).map_err(pe)
+}
 
 #[wasm_bindgen]
 impl PassSession {
+    /// Passkey sign-in to an account is out of scope: stays a stub (its button is hidden).
     #[wasm_bindgen(js_name = passkeySignIn)]
     pub async fn passkey_sign_in(&self, email: &str, assertion_json: &str) -> Result<String, JsError> {
         let _ = (email, assertion_json);
         Err(JsError::new("not_implemented"))
     }
 
+    /// `{publicKey}` creation options for a local passkey with PRF.
     #[wasm_bindgen(js_name = passkeyEnrollOptions)]
-    pub async fn passkey_enroll_options(&self) -> Result<JsValue, JsError> {
-        Err(JsError::new("not_implemented"))
+    pub async fn passkey_enroll_options(&self) -> Result<String, JsError> {
+        Ok(beebeeb_pass::passkey::enroll_options_json())
     }
 
+    /// `{publicKey}` request options for unlocking with `credentialId` (base64url).
+    #[wasm_bindgen(js_name = passkeyUnlockOptions)]
+    pub fn passkey_unlock_options(&self, credential_id: &str) -> Result<String, JsError> {
+        cred_bytes(credential_id)?;
+        Ok(beebeeb_pass::passkey::unlock_options_json(credential_id))
+    }
+
+    /// Seals the unlocked master key under the PRF output; resolves the record the UI stores under KV `passkey`.
+    /// Rejects `locked` on a locked session.
     #[wasm_bindgen(js_name = passkeySeal)]
     pub fn passkey_seal(&self, prf_output: &[u8], credential_id: &str) -> Result<JsValue, JsError> {
-        let _ = (prf_output, credential_id);
-        Err(JsError::new("not_implemented"))
+        let id = cred_bytes(credential_id)?;
+        let rec = beebeeb_pass::passkey::passkey_seal(&self.auth, prf_output, &id).map_err(pe)?;
+        to_js(&rec)
     }
 
+    /// Unlocks a locked session: PRF output opens the record (master key), which opens the sealed session.
+    /// Rejects on a wrong PRF output; a 401 closes the vault.
     #[wasm_bindgen(js_name = passkeyUnlock)]
-    pub async fn passkey_unlock(&self, record: JsValue, prf_output: &[u8], sealed_session: &[u8], device_id: &str) -> Result<(), JsError> {
-        let _ = (record, prf_output, sealed_session, device_id);
-        Err(JsError::new("not_implemented"))
+    pub async fn passkey_unlock(&mut self, record: JsValue, prf_output: &[u8], sealed_session: &[u8], device_id: &str) -> Result<(), JsError> {
+        let json = js_sys::JSON::stringify(&record)
+            .map_err(|e| JsError::new(&format!("{e:?}")))?
+            .as_string()
+            .ok_or_else(|| JsError::new("bad passkey record"))?;
+        let rec: PasskeyRecord = serde_json::from_str(&json).map_err(|_| JsError::new("bad passkey record"))?;
+        let r = beebeeb_pass::passkey::passkey_unlock(&mut self.auth, &rec, prf_output, sealed_session, device_id).await;
+        if lock::lock_state(&self.auth) == LockState::VaultClosed {
+            self.client = crate::session::new_client_for(&self.driver);
+        }
+        r.map_err(pe)
     }
-}
-
-/// `register-start`'s answer -> creation options JSON (`{reg_id, publicKey}`, PRF requested, binary fields base64url).
-#[wasm_bindgen(js_name = passkeyEnrollOptionsFromAnswer)]
-pub fn passkey_enroll_options_from_answer(answer: &str, expected_rp_id: &str, allow_localhost: bool) -> Result<String, JsError> {
-    beebeeb_pass::passkey::enroll_options_json(answer, expected_rp_id, allow_localhost).map_err(|e| JsError::new(&e.to_string()))
-}
-
-/// `login-start`'s answer -> request options JSON (`{auth_state, user_id, publicKey}`, PRF requested).
-#[wasm_bindgen(js_name = passkeySignInOptions)]
-pub fn passkey_sign_in_options(answer: &str, expected_rp_id: &str, allow_localhost: bool) -> Result<String, JsError> {
-    beebeeb_pass::passkey::sign_in_options_json(answer, expected_rp_id, allow_localhost).map_err(|e| JsError::new(&e.to_string()))
 }
 
 /// SHA-256 of `data`.

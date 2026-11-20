@@ -5,10 +5,11 @@ import type { Autofill, Settings } from '../pass.ts'
 import { setClipSecsGetter } from './clipboard.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon, iconBtn, toast } from './dom.ts'
+import { canInstall, openStore } from './onboard.ts'
 
 const AF_ROWS: [Exclude<keyof Autofill, 'never'>, string, string][] = [['enabled', 'login', 'logins'], ['offerSave', 'import', 'savePrompt']] // [field, icon, i18n suffix]
 
-type Tab = 'general' | 'autolock' | 'autofill' | 'data'
+type Tab = 'general' | 'autolock' | 'autofill' | 'data' | 'desktop'
 const AUTOLOCK = [1, 5, 15, 30, 60, 240, 0]
 const CLIPS = [15, 30, 90, 0]
 
@@ -42,6 +43,7 @@ const group = (label: string | undefined, ...rows: Node[]) =>
 export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const { pass } = ctx
   const ext = ctx.opts.host === 'extension'
+  const hasDesktop = !!(pass.desktopStatus && pass.desktopPairStart)
   const wrap = h('div', { class: 'panel set' })
   const main = h('div', { class: 'set-main' })
   let tab: Tab = panel?.k === 'settings' && panel.tab ? panel.tab : 'general'
@@ -64,14 +66,18 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       h('div', { class: 'sec' }, t('settings.sec.pass')),
       T('autolock', 'clock'),
       T('autofill', 'login'),
-      T('data', 'import'))
+      T('data', 'import'),
+      ...(hasDesktop ? [T('desktop', 'lock')] : []))
   }
 
   async function general(): Promise<Node[]> {
     const [theme, clip] = await Promise.all([pass.getSetting('theme'), pass.getSetting('clipSecs')])
     const cur = { clip }
     setClipSecsGetter(() => cur.clip)
-    return [h('h1', {}, t('settings.general.title')), ...group(undefined,
+    const offer = ctx.opts.host === 'web' ? await canInstall(ctx.opts) : undefined
+    const ext = offer ? group(undefined, row('login', t('settings.ext'), t('settings.ext.sub'),
+      h('button', { type: 'button', 'data-testid': 'settings-ext-install', onclick: () => openStore(offer.url) }, t('settings.ext.install')))) : []
+    return [h('h1', {}, t('settings.general.title')), ...ext, ...group(undefined,
       row('gear', t('settings.theme'), undefined, select(t('settings.theme'), [['system', t('settings.theme.system')], ['light', t('settings.theme.light')], ['dark', t('settings.theme.dark')]], theme,
         (v) => { const th = v as Settings['theme']; applyTheme(th); void set('theme', th) })),
       row('login', t('settings.lang'), undefined, select(t('settings.lang'), [['en', t('settings.lang.en')]], 'en', (v) => void set('lang', v))),
@@ -110,7 +116,8 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       const p = on ? pass.enrollPasskey() : pass.removePasskey()
       p.then(() => toast(t('settings.saved')), (e) => {
         pk.checked = !on
-        toast(/passkey_no_prf/.test(e instanceof Error ? e.message : String(e)) ? t('settings.passkey.noprf') : ctx.fail(e))
+        if (e instanceof Error && e.name === 'NotAllowedError') return // cancelled: nothing changed
+        toast(/passkey_no_prf|NotSupported/.test(e instanceof Error ? e.name + e.message : String(e)) ? t('settings.passkey.noprf') : ctx.fail(e))
       }).finally(() => { pk.disabled = false })
     })
     const lockRow = h('div', { class: 'set-row' }, icon('lock', 18), h('div', { class: 'txt' }, h('span', { class: 't' }, t('settings.lockNow'))),
@@ -120,7 +127,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         (v) => void saved(pass.setAutoLockMinutes(Number(v))))),
       row('key', t('settings.pin'), info.pin ? t('settings.pin.on') : t('settings.pin.off'), pinCtl),
       ...(pinForm === 'edit' ? [pinBox()] : []),
-      ...(info.passkeyAvailable ? [row('identity', t('settings.passkey'), t('settings.passkey.sub'), pk)] : []),
+      ...(info.passkeyAvailable && typeof PublicKeyCredential !== 'undefined' ? [row('identity', t('settings.passkey'), t('settings.passkey.sub'), pk)] : []),
       row('eye', t('settings.ask'), t('settings.ask.sub'), toggle(t('settings.ask'), ask, (on) => void set('askReveal', on))),
       lockRow),
     h('p', { class: 'note' }, t('settings.autolock.note'))]
@@ -148,7 +155,47 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       link('sh-heart', 'health', { k: 'health' }), link('sh-plane', 'travel', { k: 'travel' }))]
   }
 
-  const BODY: Record<Tab, () => Promise<Node[]> | Node[]> = { general, autolock, autofill, data }
+  /** Pairing with Beebeeb Pass desktop (extension only: the ops are missing on the web, so the tab never shows). */
+  let pairing: { code: string } | { msg: string } | undefined
+  async function desktop(): Promise<Node[]> {
+    let st: Awaited<ReturnType<NonNullable<typeof pass.desktopStatus>>>
+    try { st = await pass.desktopStatus!() } catch (e) {
+      return [h('h1', {}, t('settings.desktop.title')), h('div', { class: 'error', role: 'alert' }, ctx.fail(e) || t('settings.desktop.failed'))]
+    }
+    const fail = (e: unknown) => { pairing = { msg: ctx.fail(e) || t('settings.desktop.failed') }; void draw() }
+    const body = (): Node[] => {
+      if (pairing && 'code' in pairing) {
+        const go = h('button', { class: 'primary', type: 'button' }, t('settings.desktop.confirm'))
+        const cancel = h('button', { type: 'button', onclick: () => { pairing = undefined; void pass.desktopPairCancel?.().catch(() => {}); void draw() } }, t('settings.desktop.cancel'))
+        go.addEventListener('click', () => {
+          go.setAttribute('disabled', ''); go.textContent = t('settings.desktop.waiting')
+          pass.desktopPairConfirm!().then((r) => { pairing = r === 'paired' ? undefined : { msg: t('settings.desktop.refused') }; if (r === 'paired') toast(t('settings.desktop.done')); void draw() }, fail)
+        })
+        return [h('div', { class: 'set-pin' }, h('span', { class: 's' }, t('settings.desktop.codeLabel')),
+          h('div', { class: 'auth-code dk-code', role: 'status', 'aria-label': t('settings.desktop.codeLabel') }, pairing.code),
+          h('p', { class: 'sub' }, t('settings.desktop.codeHint')), h('div', { class: 'ctl' }, go, cancel))]
+      }
+      const err = pairing ? [h('div', { class: 'error', role: 'alert' }, pairing.msg)] : []
+      let sub: string, ctl: Node | undefined
+      if (!st.host) sub = t('settings.desktop.none')
+      else if (st.paired) {
+        sub = t('settings.desktop.paired', { browser: st.browser ? ` (${st.browser})` : '' })
+        ctl = h('button', { type: 'button', onclick: () => void pass.desktopUnpair!().then(() => { toast(t('settings.desktop.removed')); void draw() }, fail) }, t('settings.desktop.remove'))
+      } else if (st.app === 'closed') sub = t('settings.desktop.closed')
+      else if (st.app === 'signed_out') sub = t('settings.desktop.signedOut')
+      else {
+        sub = t('settings.desktop.ready')
+        ctl = h('button', { class: 'primary', type: 'button', onclick: () => {
+          pairing = undefined
+          pass.desktopPairStart!().then((r) => { pairing = { code: r.code }; void draw() }, fail)
+        } }, t('settings.desktop.pair'))
+      }
+      return [...group(t('settings.desktop.group'), row('lock', t('settings.desktop.row'), sub, ctl)), ...err]
+    }
+    return [h('h1', {}, t('settings.desktop.title')), ...body(), h('p', { class: 'note' }, t('settings.desktop.note'))]
+  }
+
+  const BODY: Record<Tab, () => Promise<Node[]> | Node[]> = { general, autolock, autofill, data, desktop }
   let seq = 0
   async function draw() {
     const mine = ++seq

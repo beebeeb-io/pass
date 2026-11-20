@@ -18,14 +18,36 @@ const stale = new WeakMap<PassCore, boolean>()
 const registered = new WeakSet<object>() // sessions (one token each) already bound to this device
 const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b))
 
-export async function state(core: PassCore): Promise<PassState> {
+export async function state(core: PassCore, recheck = false): Promise<PassState> {
   await core.loadAutoLock()
   if (!core.session || !core.session.isSignedIn()) {
     // A reload or a lock drops the wasm session; `sealed` + `session` + email in KV still mean a locked device, not a signed-out one.
     const kv = await core.env.local.get(['sealed', 'session', 'email'])
     return kv.sealed && kv.session && kv.email ? 'locked' : 'signed-out'
   }
+  if (core.notEnabled && recheck) await checkProducts(core, true)
+  if (core.notEnabled) { dropKeys(core); return 'not-enabled' }
   return core.session.isUnlocked() ? 'unlocked' : 'locked'
+}
+
+/** Pass is off for this account: no key may stay in memory. The token stays so "Check again" and Sign out still work. */
+function dropKeys(core: PassCore) {
+  const s = core.session
+  if (s?.isUnlocked()) { try { (s.dropKeys ?? s.lock).call(s) } catch { /* already gone */ } }
+  core.pendingPassword = undefined
+  core.env.cancelLock()
+}
+
+/** Asks the account's products. Pass missing sets the flag; Pass present clears it when `clear`. Best effort: a failed
+ *  call (offline, old server) changes nothing, and a server that does not report products counts as having Pass. */
+async function checkProducts(core: PassCore, clear = false): Promise<void> {
+  const s = core.session
+  if (!s?.products) { if (clear) core.notEnabled = false; return }
+  try {
+    const has = (await s.products()).includes('pass')
+    if (!has) core.notEnabled = true
+    else if (clear) core.notEnabled = false
+  } catch { /* keep what we know */ }
 }
 
 export const email = (core: PassCore): Promise<string> => core.email()
@@ -33,7 +55,7 @@ export const email = (core: PassCore): Promise<string> => core.email()
 export async function signIn(core: PassCore, email: string, password: string): Promise<'signed_in' | 'second_factor'> {
   core.dropSession()
   stale.delete(core)
-  const session = await core.env.makeSession(core.driver)
+  const session = core.watch(await core.env.makeSession(core.driver))
   let out: string
   try {
     out = await session.signIn(email, password)
@@ -48,6 +70,8 @@ export async function signIn(core: PassCore, email: string, password: string): P
     core.pendingPassword = password
     return out
   }
+  await checkProducts(core)
+  if (core.notEnabled) { dropKeys(core); return 'signed_in' }
   await openSealed(core, password)
   return 'signed_in'
 }
@@ -109,6 +133,8 @@ export async function verifySecondFactor(core: PassCore, code: string): Promise<
   }
   const pw = core.pendingPassword
   core.pendingPassword = undefined
+  await checkProducts(core)
+  if (core.notEnabled) return dropKeys(core)
   if (pw) await openSealed(core, pw)
 }
 

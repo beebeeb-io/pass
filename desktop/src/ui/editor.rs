@@ -8,7 +8,7 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
     let d: &Draft = &s.draft;
     // macOS (960x640 default window): the body takes the pane width so wrapping rows wrap and the pane scrolls.
     let mut body = col().gap(10.0);
-    if cfg!(target_os = "macos") {
+    if true {
         body = body.w_full();
     }
     body = body.child(label(
@@ -19,8 +19,8 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
     ));
     if d.id.is_none() {
         // The type menu (PM-07g): a new item can still change type.
-        let mut types = row().gap(6.0).wrap();
-        if cfg!(target_os = "macos") {
+        let mut types = row().gap(6.0).flex_wrap();
+        if true {
             types = types.w_full();
         }
         for ty in ItemType::ALL {
@@ -39,9 +39,11 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
         body = body.child(
             row()
                 .gap(8.0)
+                .flex_wrap()
+                .w_full()
                 .items_center()
                 .child(
-                    col().grow(1.0).child(
+                    col().w(120.0).grow(1.0).child(
                         input(&format!("edit-s{si}-name"), "Section", "Name this section", &sec.name, t, move |s: &mut State| &mut s.draft.sections[si].name),
                     ),
                 )
@@ -62,6 +64,8 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
     body = body.child(add_flow(d, t)).child(
         row()
             .gap(8.0)
+            .flex_wrap()
+            .w_full()
             .child(outline("edit-add-field", "Add a field", t).on_press(|s: &mut State| {
                 s.touch();
                 s.draft.add_to = None;
@@ -121,15 +125,15 @@ fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
     };
     let secret = is_secret(f.kind);
     let line = row()
+        .w_full()
         .gap(8.0)
-        .child(col().w(150.0).child(input(&format!("{key}-name"), "Name", "Name this field", &f.name, t, move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").name)))
+        .child(col().w(110.0).child(input(&format!("{key}-name"), "Name", "Name this field", &f.name, t, move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").name)))
         .child(
-            col().grow(1.0).child(
+            col().w(0.0).grow(1.0).child(
                 input(&format!("{key}-value"), if secret { "Secret" } else { "Value" }, "Value", &f.value, t, move |s: &mut State| &mut s.draft.field_mut(slot).expect("field").value),
             ),
         );
     // macOS: name + value on the first line, the buttons on a wrapping second line.
-    let mac = cfg!(target_os = "macos");
     let first = line;
     let mut acts: Vec<El> = Vec::new();
     if secret && sec.is_none() {
@@ -161,11 +165,8 @@ fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
             }
         }));
     }
-    if mac {
-        col().gap(6.0).w_full().child(first).child(row().gap(8.0).wrap().w_full().children(acts))
-    } else {
-        // Windows: one row, as before.
-        first.children(acts)
+    {
+        col().gap(6.0).w_full().child(first).child(row().gap(8.0).flex_wrap().w_full().children(acts))
     }
 }
 
@@ -174,8 +175,8 @@ fn add_flow(d: &Draft, t: &Theme) -> El {
     match d.adding {
         AddStep::Closed => el().h(0.0),
         AddStep::Choose => {
-            let mut kinds = row().gap(6.0).wrap();
-            if cfg!(target_os = "macos") {
+            let mut kinds = row().gap(6.0).flex_wrap();
+            if true {
                 kinds = kinds.w_full();
             }
             for (kind, words) in ADDABLE {

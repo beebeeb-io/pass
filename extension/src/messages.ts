@@ -16,7 +16,7 @@ export interface Reply {
   ok: boolean
   error?: string
   never?: boolean
-  state?: 'signed-out' | 'locked' | 'unlocked'
+  state?: 'signed-out' | 'locked' | 'unlocked' | 'not-enabled'
   items?: MenuItem[]
   data?: { username: string; password: string }
   password?: string
@@ -24,12 +24,14 @@ export interface Reply {
 }
 
 /** Popup → service worker. The worker owns the session; the popup only ever holds what it displays. */
-export const POPUP_OPS = ['state', 'email', 'signIn', 'verifySecondFactor', 'needsPhrase', 'unlockWithPhrase', 'unlock', 'touch', 'lock', 'signOut', 'vaults', 'items', 'totp', 'saveItem', 'createItem', 'deleteItem', 'generate', 'entropy', 'importPreview', 'importCommit', 'autoLockMinutes', 'setAutoLockMinutes', 'neverOfferList', 'setNeverOffer', 'createVault', 'renameVault', 'forgetDevice', 'staleKey', 'lockInfo', 'setPin', 'removePin', 'unlockWithPin', 'enrollPasskey', 'removePasskey', 'unlockWithPasskey', 'signInWithPasskey', 'online', 'lastSynced', 'linkStart', 'linkPoll', 'linkFinish', 'linkPending', 'linkApprove', 'linkDeny', 'signUpStart', 'signUpVerifyEmail', 'signUpAcceptTerms', 'signUpSetPassword', 'signUpPhrase', 'signUpConfirmWords', 'signUpFinish', 'recoverStart', 'recoverFinish', 'stepUp', 'deleteAccount', 'sessions', 'revokeSession', 'revokeOthers', 'devices', 'activity', 'updateVault', 'deleteVault', 'moveItem', 'purgeTrash', 'itemHistory', 'restoreRevision', 'attachUpload', 'attachDownload', 'attachDelete', 'usage', 'members', 'invite', 'invites', 'acceptInvite', 'approveInvite', 'fingerprint', 'setRole', 'removeMember', 'transferOwnership', 'leaveVault', 'shareItem', 'sharedItems', 'sendCreate', 'sendList', 'sendRevoke', 'sendOpen', 'healthReport', 'breachCheck', 'strength', 'exportEncrypted', 'exportCsv', 'emergencyList', 'emergencyInvite', 'emergencyConfirm', 'emergencyFingerprint', 'emergencyRequest', 'emergencyDecide', 'emergencyOpen', 'travelState', 'travelSet', 'vaultTravelSafe', 'getSetting', 'setSetting', 'generatePassphrase', 'generatePin', 'sshKeygen', 'importFormats', 'guessImportFormat', 'pinValid'] as const
+export const POPUP_OPS = ['state', 'email', 'signIn', 'verifySecondFactor', 'needsPhrase', 'unlockWithPhrase', 'unlock', 'touch', 'lock', 'signOut', 'vaults', 'items', 'totp', 'saveItem', 'createItem', 'deleteItem', 'generate', 'entropy', 'importPreview', 'importCommit', 'autoLockMinutes', 'setAutoLockMinutes', 'neverOfferList', 'setNeverOffer', 'createVault', 'renameVault', 'forgetDevice', 'staleKey', 'lockInfo', 'setPin', 'removePin', 'unlockWithPin', 'passkeyEnrollBegin', 'passkeyEnrollFinish', 'passkeyUnlockBegin', 'passkeyUnlockFinish', 'enrollPasskey', 'removePasskey', 'unlockWithPasskey', 'signInWithPasskey', 'online', 'lastSynced', 'linkStart', 'linkPoll', 'linkFinish', 'linkPending', 'linkApprove', 'linkDeny', 'signUpStart', 'signUpVerifyEmail', 'signUpAcceptTerms', 'signUpSetPassword', 'signUpPhrase', 'signUpConfirmWords', 'signUpFinish', 'recoverStart', 'recoverFinish', 'stepUp', 'deleteAccount', 'sessions', 'revokeSession', 'revokeOthers', 'devices', 'activity', 'updateVault', 'deleteVault', 'moveItem', 'purgeTrash', 'itemHistory', 'restoreRevision', 'attachUpload', 'attachDownload', 'attachDelete', 'usage', 'members', 'invite', 'invites', 'acceptInvite', 'approveInvite', 'fingerprint', 'setRole', 'removeMember', 'transferOwnership', 'leaveVault', 'shareItem', 'sharedItems', 'sendCreate', 'sendList', 'sendRevoke', 'sendOpen', 'healthReport', 'breachCheck', 'strength', 'exportEncrypted', 'exportCsv', 'emergencyList', 'emergencyInvite', 'emergencyConfirm', 'emergencyFingerprint', 'emergencyRequest', 'emergencyDecide', 'emergencyOpen', 'travelState', 'travelSet', 'vaultTravelSafe', 'getSetting', 'setSetting', 'generatePassphrase', 'generatePin', 'sshKeygen', 'importFormats', 'guessImportFormat', 'pinValid'] as const
+/** Link to the Pass desktop app. Handled by the worker's desktop-pair, not by Pass. */
+export const DESKTOP_OPS = ['desktopStatus', 'desktopPairStart', 'desktopPairConfirm', 'desktopPairCancel', 'desktopUnpair', 'unlockWithDesktop'] as const
 /** Fill a login into the tab the user is on, picked from an extension page. Handled by the broker, not by Pass. */
 export const PICK_OPS = ['pickTarget', 'fillPick'] as const
 export interface PickTarget { host: string; url: string }
 /** Broker → content script (never the other way): the chosen login's fill data for the confirmed site. */
 export interface FillPickMsg { t: 'fillpick'; origin: string; username: string; password: string }
 export type PopupOp = (typeof POPUP_OPS)[number]
-export interface PopupMsg { t: 'popup'; op: PopupOp | (typeof PICK_OPS)[number]; args: unknown[] }
+export interface PopupMsg { t: 'popup'; op: PopupOp | (typeof PICK_OPS)[number] | (typeof DESKTOP_OPS)[number]; args: unknown[] }
 export type PopupReply = { ok: true; value: unknown } | { ok: false; error: string }

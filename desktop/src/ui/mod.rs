@@ -12,6 +12,8 @@ use beebeeb_pass::generator::{MAX_LEN, MIN_LEN};
 use beebeeb_pass::model::{FieldKind, ItemType};
 
 mod auth;
+mod onboard;
+mod code_input;
 mod lock;
 mod list;
 mod item;
@@ -29,6 +31,7 @@ mod health;
 mod history;
 mod attachments;
 mod link;
+mod browser;
 mod quick;
 mod syncbar;
 
@@ -50,6 +53,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::SignIn => sign_in(s, &t),
         Screen::SecondFactor => second_factor(s, &t),
         Screen::Recovery => recovery(s, &t),
+        Screen::NotEnabled => not_enabled(s, &t),
+        Screen::ExtOffer => onboard::view(s, &t),
         Screen::Locked => locked(s, &t),
         Screen::Vault if s.quick => quick(s, &t),
         Screen::Vault => vault(s, &t),
@@ -65,7 +70,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Attachments => attachments::view(s, &t),
         Screen::Link => link::view(s, &t),
     };
-    col().w_full().h_full().fill(t.bg).child(body)
+    let mut page = col().w_full().h_full().fill(t.bg);
+    if let Some(card) = browser::pair_card(s, &t) {
+        page = page.child(card);
+    }
+    page.child(body)
 }
 
 // ---------------------------------------------------------------------------
@@ -157,16 +166,19 @@ fn field(input: El, key: &str, name: &str, hint: &str, t: &Theme) -> El {
 
 fn problem(s: &State, t: &Theme) -> El {
     match s.problem {
-        Some(words) => label("problem", words, type_::STATUS, crate::tokens::red_text(t.dark)),
+        Some(words) => label("problem", words, type_::STATUS, crate::tokens::red_text(t.dark)).wrap(),
         None => el().h(0.0),
     }
 }
+
+/// The lockup tile on the auth screens (PM frames: 52 px).
+const LOCKUP_MARK: f32 = 52.0;
 
 fn lockup(t: &Theme) -> El {
     row()
         .gap(9.0)
         .items_center()
-        .child(auth::logo_mark(34.0))
+        .child(auth::logo_mark(LOCKUP_MARK))
         .child(
             col()
                 .gap(2.0)

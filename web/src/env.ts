@@ -2,6 +2,7 @@
 import { API_URL } from '../../ui/src/pass.ts'
 import type { Env, FetchDriver, SessionLike, TotpState, ImportPreview, ImportFormatInfo, Item, Tools } from '../../ui/src/pass.ts'
 import type { AccountWasm, SignUpLike } from '../../ui/src/pass/signup.ts'
+import { browserWebauthn } from '../../ui/src/pass/webauthn.ts'
 import { autoLock, tabSync } from './lock.ts'
 import { idbKV } from './store.ts'
 import { wasm } from './wasm.ts'
@@ -22,37 +23,6 @@ const b64url = (b: ArrayBuffer | Uint8Array): string => {
   for (const x of u) s += String.fromCharCode(x)
   return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
-const prfOf = (c: PublicKeyCredential): Uint8Array | undefined => {
-  const r = (c.getClientExtensionResults() as { prf?: { results?: { first?: ArrayBuffer } } }).prf?.results?.first
-  return r ? new Uint8Array(r) : undefined
-}
-/** wasm hands `{auth_state, user_id, publicKey}` (or the bare options); the browser wants the options object, JSON form. */
-const optionsOf = (json: string): Record<string, unknown> => {
-  const o = JSON.parse(json) as Record<string, unknown>
-  return (o.publicKey as Record<string, unknown> | undefined) ?? o
-}
-type WithParse = { parseRequestOptionsFromJSON(o: unknown): PublicKeyCredentialRequestOptions; parseCreationOptionsFromJSON(o: unknown): PublicKeyCredentialCreationOptions }
-
-const webauthn: NonNullable<Env['webauthn']> = {
-  async get(optionsJson, prfSalt) {
-    const o = optionsOf(optionsJson)
-    if (prfSalt) {
-      const ext = (o.extensions ?? {}) as Record<string, unknown>
-      o.extensions = { ...ext, prf: { eval: { first: b64url(prfSalt) } } }
-    }
-    const publicKey = (PublicKeyCredential as unknown as WithParse).parseRequestOptionsFromJSON(o)
-    const cred = (await navigator.credentials.get({ publicKey })) as PublicKeyCredential | null
-    if (!cred) throw new Error('passkey cancelled')
-    return { assertionJson: JSON.stringify(cred.toJSON()), prf: prfOf(cred) }
-  },
-  async create(optionsJson) {
-    const publicKey = (PublicKeyCredential as unknown as WithParse).parseCreationOptionsFromJSON(optionsOf(optionsJson))
-    const cred = (await navigator.credentials.create({ publicKey })) as PublicKeyCredential | null
-    if (!cred) throw new Error('passkey cancelled')
-    return { attestationJson: JSON.stringify(cred.toJSON()), credentialId: cred.id, prf: prfOf(cred) }
-  },
-}
-
 const tools: Tools = {
   generatePassphrase: async (w, s, c, n) => (await wasm()).generatePassphrase(w, s, c, n),
   generatePin: async (len) => (await wasm()).generatePin(len),
@@ -109,7 +79,7 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
     entropy: async (o) => (await wasm()).passwordEntropy(o.length, o.lower, o.upper, o.digits, o.symbols),
     generate: async (o) => (await wasm()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
     tools,
-    webauthn,
+    webauthn: browserWebauthn,
     // Sign-up and recovery run in core; the FetchDriver is the same one the session uses.
     account: {
       signUpStart: async (email, _f) => (await (await wasm()).signUpStart(email, driver)) as unknown as SignUpLike,

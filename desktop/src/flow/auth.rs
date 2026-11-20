@@ -21,6 +21,14 @@ pub fn sign_in_fail(e: &PassError) -> Fail {
     fail(e)
 }
 
+/// Does the signed-in account have Pass? (`GET /v1/auth/me`; closed beta.)
+pub fn check_pass(s: &Shared) -> Result<bool, Fail> {
+    let g = lock(s);
+    crate::net::block_on(beebeeb_pass::products::products(g.auth()))
+        .map(|p| beebeeb_pass::products::has_pass(&p))
+        .map_err(|e| fail(&e))
+}
+
 pub fn second_factor(s: &Shared, code: &str) -> Result<(), Fail> {
     lock(s).second_factor(code.trim()).map_err(|e| match sign_in_fail(&e) {
         Fail::NoNetwork => Fail::NoNetwork,

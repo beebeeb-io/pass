@@ -20,7 +20,8 @@ import * as settings from './settings.ts'
 import * as emergency from './emergency.ts'
 import * as travel from './travel.ts'
 import * as tools from './tools.ts'
-import type { FillData, GenOptions, LoginMatch, PassApi, SaveDecision, SettingKey, Settings } from './types.ts'
+import * as desktop from './desktop.ts'
+import type { DesktopPairLike, FillData, GenOptions, LoginMatch, PassApi, SaveDecision, SettingKey, Settings } from './types.ts'
 
 export * from './types.ts'
 export { errMessage } from './core.ts'
@@ -33,7 +34,12 @@ export class Pass implements PassApi {
   constructor(env: ConstructorParameters<typeof PassCore>[0]) { this.core = new PassCore(env) }
   // Web only (optional on PassApi): instance fields, not prototype methods, because the extension proxy has no op for them.
   vaultInvites = (vaultId: string) => share.vaultInvites(this.core, vaultId)
+  /** Unlock with the handoff the paired desktop app sent (held in the pair object). Worker-side, so no proxy op (instance field). */
+  resumeFromDesktop = (pair: DesktopPairLike) => desktop.resumeFromDesktop(this.core, pair)
   emergencyAccept = (id: string) => emergency.emergencyAccept(this.core, id)
+
+  /** The lock event: `cb` runs every time the session is dropped, whatever caused it. Host-side only (no proxy op). */
+  onLock = (cb: () => void): void => this.core.onLock(cb)
 
   /** Call on user activity: pushes the auto-lock out. */
   touch() { this.core.touch() }
@@ -50,7 +56,24 @@ export class Pass implements PassApi {
   vaults(...a: Parameters<PassApi['vaults']>): ReturnType<PassApi['vaults']> { return vaults.vaults(this.core, ...a) }
   items(...a: Parameters<PassApi['items']>): ReturnType<PassApi['items']> { return items.items(this.core, ...a) }
   totp(...a: Parameters<PassApi['totp']>): ReturnType<PassApi['totp']> { return items.totp(this.core, ...a) }
-  saveItem(...a: Parameters<PassApi['saveItem']>): ReturnType<PassApi['saveItem']> { return items.saveItem(this.core, ...a) }
+  async saveItem(...a: Parameters<PassApi['saveItem']>): ReturnType<PassApi['saveItem']> {
+    const rev = await items.saveItem(this.core, ...a)
+    await share.pushItemShares(this.core, a[0], a[1])
+    return rev
+  }
+  async addSiteTo(pageUrl: string, vaultId: string, itemId: string): Promise<void> {
+    await items.addSiteTo(this.core, pageUrl, vaultId, itemId)
+    await share.pushItemShares(this.core, vaultId, itemId)
+  }
+  async updatePassword(pageUrl: string, vaultId: string, itemId: string, password: string): Promise<void> {
+    await items.updatePassword(this.core, pageUrl, vaultId, itemId, password)
+    await share.pushItemShares(this.core, vaultId, itemId)
+  }
+  async restoreRevision(...a: Parameters<PassApi['restoreRevision']>): ReturnType<PassApi['restoreRevision']> {
+    const rev = await history.restoreRevision(this.core, ...a)
+    await share.pushItemShares(this.core, a[0], a[1])
+    return rev
+  }
   createItem(...a: Parameters<PassApi['createItem']>): ReturnType<PassApi['createItem']> { return items.createItem(this.core, ...a) }
   deleteItem(...a: Parameters<PassApi['deleteItem']>): ReturnType<PassApi['deleteItem']> { return items.deleteItem(this.core, ...a) }
   generate(...a: Parameters<PassApi['generate']>): ReturnType<PassApi['generate']> { return items.generate(this.core, ...a) }
@@ -68,6 +91,10 @@ export class Pass implements PassApi {
   setPin(...a: Parameters<PassApi['setPin']>): ReturnType<PassApi['setPin']> { return lockA.setPin(this.core, ...a) }
   removePin(...a: Parameters<PassApi['removePin']>): ReturnType<PassApi['removePin']> { return lockA.removePin(this.core, ...a) }
   unlockWithPin(...a: Parameters<PassApi['unlockWithPin']>): ReturnType<PassApi['unlockWithPin']> { return lockA.unlockWithPin(this.core, ...a) }
+  passkeyEnrollBegin(...a: Parameters<PassApi['passkeyEnrollBegin']>): ReturnType<PassApi['passkeyEnrollBegin']> { return lockA.passkeyEnrollBegin(this.core, ...a) }
+  passkeyEnrollFinish(...a: Parameters<PassApi['passkeyEnrollFinish']>): ReturnType<PassApi['passkeyEnrollFinish']> { return lockA.passkeyEnrollFinish(this.core, ...a) }
+  passkeyUnlockBegin(...a: Parameters<PassApi['passkeyUnlockBegin']>): ReturnType<PassApi['passkeyUnlockBegin']> { return lockA.passkeyUnlockBegin(this.core, ...a) }
+  passkeyUnlockFinish(...a: Parameters<PassApi['passkeyUnlockFinish']>): ReturnType<PassApi['passkeyUnlockFinish']> { return lockA.passkeyUnlockFinish(this.core, ...a) }
   enrollPasskey(...a: Parameters<PassApi['enrollPasskey']>): ReturnType<PassApi['enrollPasskey']> { return lockA.enrollPasskey(this.core, ...a) }
   removePasskey(...a: Parameters<PassApi['removePasskey']>): ReturnType<PassApi['removePasskey']> { return lockA.removePasskey(this.core, ...a) }
   unlockWithPasskey(...a: Parameters<PassApi['unlockWithPasskey']>): ReturnType<PassApi['unlockWithPasskey']> { return lockA.unlockWithPasskey(this.core, ...a) }
@@ -101,7 +128,6 @@ export class Pass implements PassApi {
   moveItem(...a: Parameters<PassApi['moveItem']>): ReturnType<PassApi['moveItem']> { return vaults.moveItem(this.core, ...a) }
   purgeTrash(...a: Parameters<PassApi['purgeTrash']>): ReturnType<PassApi['purgeTrash']> { return items.purgeTrash(this.core, ...a) }
   itemHistory(...a: Parameters<PassApi['itemHistory']>): ReturnType<PassApi['itemHistory']> { return history.itemHistory(this.core, ...a) }
-  restoreRevision(...a: Parameters<PassApi['restoreRevision']>): ReturnType<PassApi['restoreRevision']> { return history.restoreRevision(this.core, ...a) }
   attachUpload(...a: Parameters<PassApi['attachUpload']>): ReturnType<PassApi['attachUpload']> { return attach.attachUpload(this.core, ...a) }
   attachDownload(...a: Parameters<PassApi['attachDownload']>): ReturnType<PassApi['attachDownload']> { return attach.attachDownload(this.core, ...a) }
   attachDelete(...a: Parameters<PassApi['attachDelete']>): ReturnType<PassApi['attachDelete']> { return attach.attachDelete(this.core, ...a) }
@@ -150,10 +176,8 @@ export class Pass implements PassApi {
   matches(pageUrl: string): Promise<LoginMatch[]> { return items.matches(this.core, pageUrl) }
   allLogins(): Promise<LoginMatch[]> { return items.allLogins(this.core) }
   findLogin(vaultId: string, itemId: string): Promise<LoginMatch | undefined> { return items.findLogin(this.core, vaultId, itemId) }
-  addSiteTo(pageUrl: string, vaultId: string, itemId: string): Promise<void> { return items.addSiteTo(this.core, pageUrl, vaultId, itemId) }
   fillData(vaultId: string, itemId: string, pageUrl: string): Promise<FillData> { return items.fillData(this.core, vaultId, itemId, pageUrl) }
   saveDecision(pageUrl: string, username: string, password: string): Promise<SaveDecision> { return items.saveDecision(this.core, pageUrl, username, password) }
   saveLogin(pageUrl: string, username: string, password: string): Promise<void> { return items.saveLogin(this.core, pageUrl, username, password) }
-  updatePassword(pageUrl: string, vaultId: string, itemId: string, password: string): Promise<void> { return items.updatePassword(this.core, pageUrl, vaultId, itemId, password) }
   copy(text: string): Promise<void> { return items.copy(this.core, text) }
 }

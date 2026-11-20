@@ -16,6 +16,7 @@ interface WasmShare {
   transferOwnership(vaultId: string, userId: string): Promise<void>
   leaveVault(vaultId: string): Promise<void>
   shareItem(vaultId: string, itemId: string, email: string, role: string): Promise<void>
+  pushItemShares(vaultId: string, itemId: string): Promise<number>
   sharedItems(): Promise<{ share_id: string; vault_id: string; item_id: string; role: Role; from_email?: string }[]>
   openSharedItem(shareId: string): Promise<{ id: string; item: SharedItem['item'] }>
 }
@@ -62,6 +63,18 @@ export async function leaveVault(core: PassCore, vaultId: string): Promise<void>
 export async function shareItem(core: PassCore, vaultId: string, itemId: string, email: string, role: Role): Promise<void> {
   if (role === 'owner' || role === 'manager') throw new Error('An item can be shared as viewer or editor.')
   await w(core).shareItem(vaultId, itemId, email.trim().toLowerCase(), role)
+}
+
+/** After the owner saved an item: refreshes the copy of each share of it so recipients see the edit. Runs through the session
+ *  call queue (attachSnapshot wraps it). Best effort: the save already succeeded, so this NEVER throws (a throw would make the
+ *  UI show an error for a save that went through and re-run it). A failure comes back as a "shares not updated" warning for
+ *  the caller to show as a notice; the next save pushes again. Whether the item has shares is only known inside wasm. */
+export async function pushItemShares(core: PassCore, vaultId: string, itemId: string): Promise<string | undefined> {
+  const s = core.s() as unknown as Partial<WasmShare>
+  if (!s.pushItemShares) return undefined
+  try { await s.pushItemShares(vaultId, itemId); return undefined } catch (e) {
+    return `Saved, but the shared copies were not updated: ${e instanceof Error ? e.message : String(e)}`
+  }
 }
 
 /** Items other people shared with me, opened (each with its own item key). One that fails to open is listed without its body. */

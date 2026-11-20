@@ -39,15 +39,13 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
     #[cfg(not(target_os = "macos"))]
     let Some(open) = &s.open else { return el() };
     #[cfg(not(target_os = "macos"))]
-    let sidebar = col()
-        .w(200.0)
-        .h_full()
-        .px(8.0)
-        .py(12.0)
+    // The nav scrolls (h 0 + grow) so the footer (Lock now, Sign out) stays in the window at any height.
+    let nav_list = col()
+        .w_full()
+        .h(0.0)
+        .grow(1.0)
         .gap(2.0)
-        .fill(t.sidebar_bg)
-        .child(lockup(t))
-        .child(el().h(12.0))
+        .scroll(rune::ScrollSpec { stick_bottom: false })
         .child(label("side-vault", &open.name, type_::SECTION_LABEL, t.text_secondary))
         .children(FILTERS.iter().enumerate().map(|(i, (name, kind))| {
             let kind = *kind;
@@ -67,22 +65,37 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         .child(nav("nav-travel", "Travel mode", false, t).on_press(|s: &mut State| s.open_travel()))
         .child(nav("nav-export", "Export", false, t).on_press(|s: &mut State| s.open_export()))
         .child(nav("nav-settings", "Settings", false, t).on_press(|s: &mut State| s.open_settings()))
-        .child(spacer())
+        ;
+    let sidebar = col()
+        .w(200.0)
+        .h_full()
+        .px(8.0)
+        .py(12.0)
+        .gap(2.0)
+        .fill(t.sidebar_bg)
+        .child(lockup(t))
+        .child(el().h(12.0))
+        .child(nav_list)
+        .child(el().h(1.0).w_full().fill(t.card_border))
         .child(match &s.note {
             // Offline, the banner above the list carries the reason.
             Some(words) if open.online => label("side-note", words, type_::STATUS, t.text_secondary),
             _ => el().h(0.0),
         })
         .child(nav("auto-lock", &lock_label(s), false, t).on_press(|s: &mut State| s.cycle_auto_lock()))
-        .child(outline("lock-now", "Lock now", t).on_press(|s: &mut State| s.lock()))
-        .child(outline("sign-out", "Sign out", t).on_press(|s: &mut State| s.sign_out()));
+        .child(
+            row()
+                .gap(6.0)
+                .child(outline("lock-now", "Lock now", t).h(28.0).px(8.0).w(0.0).grow(1.0).on_press(|s: &mut State| s.lock()))
+                .child(outline("sign-out", "Sign out", t).h(28.0).px(8.0).w(0.0).grow(1.0).on_press(|s: &mut State| s.sign_out())),
+        );
 
     if s.open.is_none() {
         return el();
     }
     let visible = s.visible();
     let list = col()
-        .w(300.0)
+        .w(250.0)
         .h_full()
         .fill(t.bg)
         .child(
@@ -145,7 +158,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
 /// macOS: the list and pane row takes the space left (h 0 + grow), so a tall editor scrolls inside its pane
 /// instead of pushing the sidebar footer (Lock now, Sign out) out of the window.
 fn content_row(r: El) -> El {
-    if cfg!(target_os = "macos") { r.h(0.0) } else { r }
+    r.h(0.0)
 }
 
 /// A square initial tile, as on the board's list rows and detail header.
@@ -169,12 +182,12 @@ pub(super) fn subtitle(item: &beebeeb_pass::model::Item) -> String {
 }
 
 pub(super) fn pane_frame(t: &Theme) -> El {
-    col().w(0.0).grow(1.0).h_full().fill(t.surface).px(24.0).py(20.0).gap(12.0)
+    col().w(0.0).grow(1.0).h_full().fill(t.surface).px(16.0).py(20.0).gap(12.0)
 }
 
 /// The type chips above the list (the board's filter row).
 fn chips(s: &State, t: &Theme) -> El {
-    row().px(14.0).h(34.0).gap(6.0).items_center().children(FILTERS.iter().enumerate().map(|(i, (name, kind))| {
+    row().px(10.0).h(34.0).gap(4.0).items_center().children(FILTERS.iter().enumerate().map(|(i, (name, kind))| {
         let kind = *kind;
         let on = s.filter == kind;
         row()
@@ -182,7 +195,7 @@ fn chips(s: &State, t: &Theme) -> El {
             .role("button")
             .label(name.to_string())
             .h(24.0)
-            .px(10.0)
+            .px(7.0)
             .radius(12.0)
             .fill(if on { t.selection_row } else { t.field })
             .hover(t.hover)

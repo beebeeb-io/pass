@@ -79,6 +79,8 @@ pub enum Fail {
     NoPassApi,
     /// The server call exists but this app cannot make it yet.
     Unavailable,
+    /// Pass is off for this account (closed beta): 403 `pass_not_enabled`.
+    NotEnabled,
 }
 
 /// Copy that names the platform ("Touch ID", "this Mac") is built once per distinct text and kept, so `words`
@@ -131,6 +133,7 @@ impl Fail {
             Fail::Expired => "Your session ended. Sign out and sign in again.",
             Fail::Disk => disk_words(),
             Fail::Failed => "Beebeeb couldn't open the vault. Nothing was unlocked.",
+            Fail::NotEnabled => "Pass isn't enabled for your account yet.",
             Fail::NoPassApi => "This Beebeeb server has no Pass API yet, so the vault can't be opened. Your recovery phrase was not the problem.",
             Fail::Unavailable => "Deleting your account isn't available in this app yet. Nothing was deleted.",
         }
@@ -139,6 +142,7 @@ impl Fail {
 
 fn fail(e: &PassError) -> Fail {
     match e {
+        _ if e.is_pass_not_enabled() => Fail::NotEnabled,
         _ if is_offline(e) => Fail::NoNetwork,
         _ if is_unauthorized(e) => Fail::Expired,
         PassError::Decrypt => Fail::WrongKey,
