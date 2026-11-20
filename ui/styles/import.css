@@ -19,5 +19,26 @@
 .imp-remind { display: flex; gap: 10px; align-items: flex-start; background: var(--card); border-radius: 14px; padding: 12px 14px; }
 .imp-remind .tx { display: flex; flex-direction: column; gap: 2px; }
 a.btn { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; }
-.imp-search { padding-left: 14px; }
 a.btn { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; text-decoration: none; }
+/* pf-13b */
+.imp-panel h1 { font-size: var(--fs-h1); }
+.imp-back { align-self: flex-start; }
+.imp-sources { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 719px) { .imp-sources { grid-template-columns: 1fr; } }
+.imp-sources li + li { border-top: 0; }
+.imp-src { flex-direction: column; gap: 2px; height: auto; background: var(--card); border: 1px solid var(--hair); border-radius: var(--card-r); padding: var(--pad); font-size: var(--fs-body); }
+.imp-src b { font-weight: 600; }
+.imp-src small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-cap); }
+.imp-search { padding-left: 0; }
+.imp-drop { background: transparent; border: 1.5px dashed var(--line-2, var(--line)); border-radius: var(--card-r); font-size: var(--fs-body); }
+.imp-drop .imp-hint { color: var(--ink-3); font-size: var(--fs-sub); }
+.imp-choose { display: inline-flex; align-items: center; min-height: var(--btn-sm); padding: 0 10px; margin-top: 4px; border: 1px solid var(--hair); border-radius: var(--btn-r); background: var(--card); font-size: var(--fs-sub); }
+.imp-guess { margin-top: 8px; }
+.imp-open { align-self: flex-start; }
+.imp-card-box { background: var(--card); border: 1px solid var(--hair); border-radius: var(--card-r); }
+.imp-card-box .imp-row { align-items: center; justify-content: flex-start; gap: 10px; padding: var(--pad); }
+.imp-card-box .imp-row + .imp-row { border-top: 1px solid var(--hair); }
+.imp-row .tx { display: flex; flex-direction: column; gap: 2px; }
+.imp-row small { color: var(--ink-3); font-size: var(--fs-cap); }
+.imp-into { display: flex; align-items: center; gap: 10px; }
+.imp-into .primary { margin-left: auto; }

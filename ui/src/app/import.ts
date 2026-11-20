@@ -5,6 +5,7 @@ import { GROUP_LABEL } from '../list.ts'
 import type { ImportFormat, ImportFormatInfo, ImportPreview, ImportResult, ItemType } from '../pass.ts'
 import type { Ctx } from './ctx.ts'
 import { h, icon } from './dom.ts'
+import { callout, field, pill, segmented } from './ui.ts'
 import { IMPORT_MAX_BYTES, importErrorKind, importLine, needsPassword, skippedCsv, sourceName } from './model.ts'
 
 type Step = 'source' | 'file' | 'password' | 'parsing' | 'preview' | 'unsupported' | 'importing' | 'result'
@@ -22,6 +23,7 @@ export function importPanel(ctx: Ctx): HTMLElement {
   let formats: ImportFormatInfo[] = []
   let query = ''
   let format: ImportFormatInfo | undefined
+  let variants: ImportFormatInfo[] = []
   let file: { name: string } | undefined
   let bytes: Uint8Array | undefined
   let password = ''
@@ -36,39 +38,62 @@ export function importPanel(ctx: Ctx): HTMLElement {
   const go = (s: Step) => { step = s; draw() }
   const restart = () => { drop(); format = undefined; err = ''; go('source') }
 
-  const head = (title: string, back?: () => void) => h('div', { class: 'imp-head' },
-    ...(back ? [h('button', { class: 'ib', type: 'button', 'aria-label': t('import.back'), onclick: back }, icon('back'))] : []),
-    h('h1', {}, title))
+  const head = (title: string, back?: () => void) => h('div', { class: 'imp-head' }, h('h1', {}, title))
+  const backLink = (fn: () => void) => h('button', { class: 'link imp-back', type: 'button', onclick: fn }, '\u2039 ' + t('import.title'))
+
+  const PRIORITY = ['1password', 'bitwarden', 'chrome', 'proton']
+  const rank = (n: string) => { const i = PRIORITY.findIndex((p) => n.toLowerCase().startsWith(p)); return i < 0 ? PRIORITY.length : i }
+  // One card per manager; the format variants (csv, json, ...) are chosen on the file step.
+  const groups = () => {
+    const m = new Map<string, ImportFormatInfo[]>()
+    for (const f of formats) { const n = sourceName(f.label); m.set(n, [...(m.get(n) ?? []), f]) }
+    return [...m.entries()].sort((a, b) => rank(a[0]) - rank(b[0]))
+  }
+  const variantOf = (f: ImportFormatInfo) => /\(([^)]*)\)/.exec(f.label)?.[1] ?? f.label
 
   const sourceStep = () => {
     const q = query.trim().toLowerCase()
-    const list = formats.filter((f) => !q || f.label.toLowerCase().includes(q))
+    const list = groups().filter(([n]) => !q || n.toLowerCase().includes(q))
     const search = h('input', { type: 'search', class: 'imp-search', value: query, placeholder: t('import.source.search'), 'aria-label': t('import.source.search') })
     search.addEventListener('input', () => { query = search.value; draw(); wrap.querySelector<HTMLInputElement>('.imp-search')?.focus() })
-    return [head(t('import.title')), h('p', { class: 'sub' }, t('import.sub')), h('h2', {}, t('import.source.title')), search,
-      list.length ? h('ul', { class: 'group imp-sources' }, ...list.map((f) =>
-        h('li', {}, h('button', { class: 'imp-src', type: 'button', 'aria-label': f.label, onclick: () => { format = f; err = ''; go('file') } },
-          h('span', { class: 'tx' }, sourceName(f.label), h('small', {}, f.label), h('small', { class: 'how' }, t('import.how.' + f.id)))))))
-        : h('p', { class: 'sub' }, t('import.source.none'))]
+    return [head(t('import.title')), h('p', { class: 'sub' }, t('import.sub')),
+      field({ icon: 'search', input: search }).el,
+      list.length ? h('ul', { class: 'imp-sources' }, ...list.map(([n, fs]) =>
+        h('li', {}, h('button', { class: 'imp-src imp-card', type: 'button', 'aria-label': fs.length > 1 ? n : fs[0]!.label, onclick: () => { variants = fs; format = fs[0]; err = ''; go('file') } },
+          h('b', {}, n), h('small', {}, fs.length > 1 ? fs.map(variantOf).join(' \u00b7 ') : t('import.how.' + fs[0]!.id))))))
+        : h('p', { class: 'sub' }, t('import.source.none')),
+      callout({ tone: 'bad', icon: 'alert', title: t('import.warn.title'), body: t('import.warn.body') })]
   }
 
-  const fileStep = () => {
+  const fileStep = (failed = false) => {
     const f = format!
     const pick = h('input', { type: 'file', class: 'imp-file', accept: f.extensions.map((e) => '.' + e).join(','), 'aria-label': t('import.file.label') })
     pick.addEventListener('change', () => { const x = pick.files?.[0]; if (x) void load(x) })
-    return [head(f.label, restart), h('p', { class: 'sub' }, t('import.how.' + f.id)),
-      h('label', { class: 'imp-drop' }, icon('import', 22), h('span', {}, t('import.file.drop')), h('small', {}, t('import.file.hint')), pick),
-      ...(err ? [h('div', { class: 'error', role: 'alert' }, err)] : [])]
+    const name = sourceName(f.label)
+    const message: Node[] = []
+    if (failed) {
+      const body: (Node | string)[] = [kind === 'encrypted' ? t('import.unsupported.encrypted') : t('import.wrong.body', { source: name })]
+      if (guess && kind === 'format') {
+        body.push(h('div', { class: 'imp-guess' }, h('button', { class: 'sm', type: 'button', onclick: () => { format = guess; variants = formats.filter((x) => sourceName(x.label) === sourceName(guess!.label)); guess = undefined; err = ''; void afterPick() } }, t('import.guess.use', { format: sourceName(guess.label) }))))
+      }
+      message.push(callout({ tone: 'bad', icon: 'alert', title: kind === 'encrypted' ? t('import.unsupported.title') : t('import.wrong.title', { source: name }), body: h('div', {}, ...body) }))
+    }
+    const variantBar = variants.length > 1 ? [segmented({ label: t('import.variant'), options: variants.map((v) => ({ value: v.id, label: variantOf(v) })), value: f.id,
+      onChange: (id) => { format = variants.find((v) => v.id === id)!; draw() } })] : []
+    const how = h('p', { class: 'sub' }, t('import.how.' + f.id))
+    return [backLink(restart), head(t('import.file.title', { source: name })), h('p', { class: 'sub' }, t('import.file.sub')), ...message, ...variantBar, how,
+      h('label', { class: 'imp-drop' }, icon('upload', 22), h('b', {}, t('import.file.dropTitle')), h('span', { class: 'imp-hint' }, t('import.file.hint')),
+        h('span', { class: 'sm imp-choose' }, t('import.file.drop')), pick),
+      ...(!failed && err ? [h('div', { class: 'error', role: 'alert' }, err)] : [])]
   }
 
   const passwordStep = () => {
     const pw = h('input', { type: 'password', class: 'imp-pw', autocomplete: 'off', 'aria-label': t('import.password.label') })
     const open = () => { password = pw.value; if (password) void parse() }
     pw.addEventListener('keydown', (e) => { if (e.key === 'Enter') open() })
-    return [head(t('import.password.title'), restart), h('p', { class: 'sub' }, t('import.password.body')),
-      h('label', {}, t('import.password.label'), pw),
-      ...(err ? [h('div', { class: 'error', role: 'alert' }, err)] : []),
-      h('button', { class: 'primary', type: 'button', onclick: open }, t('import.password.open'))]
+    const fld = field({ label: t('import.password.label'), icon: 'lock', input: pw, error: err || undefined })
+    return [backLink(restart), head(t('import.password.title')), h('p', { class: 'sub' }, t('import.password.body')), fld.el,
+      h('button', { class: 'primary imp-open', type: 'button', onclick: open }, t('import.password.open'))]
   }
 
   const previewStep = () => {
@@ -76,27 +101,26 @@ export function importPanel(ctx: Ctx): HTMLElement {
     const target = h('select', { 'aria-label': t('import.target.label'), onchange: (e: Event) => { vaultId = (e.target as HTMLSelectElement).value } },
       ...ctx.vaults.map((v) => h('option', { value: v.id, selected: v.id === vaultId }, v.name || t('vaults.default'))))
     const vault = ctx.vaults.find((v) => v.id === vaultId) ?? ctx.vault
-    return [head(t('import.preview.title'), () => { drop(); go('file') }),
-      h('p', { class: 'sub' }, `${format!.label} · ${file?.name ?? ''}`),
-      h('div', { class: 'group imp' }, ...(['login', 'card', 'identity', 'note'] as ItemType[]).map((k) =>
-        h('div', { class: 'imp-row' }, h('span', {}, GROUP_LABEL[k]), h('b', {}, String(p.counts[k] ?? 0)))),
-        h('div', { class: 'imp-row' }, h('span', {}, t('import.preview.skipped')), h('b', {}, String(p.skipped.length)))),
+    const vname = vault.name || t('vaults.default')
+    const counts = (['login', 'card', 'identity', 'note'] as ItemType[]).filter((k) => (p.counts[k] ?? 0) > 0)
+      .map((k) => `${p.counts[k]} ${GROUP_LABEL[k].toLowerCase()}`).join(', ')
+    const reasons = new Map<string, number>()
+    for (const s of p.skipped) reasons.set(s.reason, (reasons.get(s.reason) ?? 0) + 1)
+    const row = (ic: string, title: string, sub: string) => h('div', { class: 'imp-row' }, h('span', { class: 'tile' }, icon(ic, 14)), h('span', { class: 'tx' }, h('b', {}, title), h('small', {}, sub)))
+    return [backLink(() => { drop(); go('file') }), head(t('import.preview.title')),
+      h('p', { class: 'sub' }, t('import.preview.caption', { n: p.total, skip: p.skipped.length }) + ` \u00b7 ${format!.label} \u00b7 ${file?.name ?? ''}`),
+      h('div', { class: 'imp-card-box' }, row('check', t('import.preview.ready', { n: p.total }), counts || t('import.nothing')),
+        ...[...reasons].map(([r, n]) => row('info', t('import.preview.skip', { n }), r))),
       ...(p.skipped.length ? [skipList(p.skipped)] : []),
-      ...(ctx.vaults.length > 1 ? [h('label', {}, t('import.target.label'), target)] : []),
-      h('button', { class: 'primary', type: 'button', disabled: p.total === 0, onclick: () => void commit() }, importLine(p, vault.name || t('vaults.default')))]
+      h('div', { class: 'imp-into' }, h('span', { class: 't-label' }, t('import.target.vault')),
+        ctx.vaults.length > 1 ? target : pill(vname),
+        h('button', { class: 'primary sm', type: 'button', disabled: p.total === 0, 'aria-label': importLine(p, vname), onclick: () => void commit() },
+          p.total === 0 ? t('import.nothing') : t('import.commit.short', { n: p.total })))]
   }
 
   const skipList = (rows: { label: string; reason: string }[]) => h('details', { class: 'skips' }, h('summary', {}, t('import.preview.why')),
     h('ul', {}, ...rows.slice(0, 50).map((s) => h('li', {}, `${s.label || t('import.preview.notitle')}: ${s.reason}`)),
       ...(rows.length > 50 ? [h('li', {}, t('import.preview.more', { n: rows.length - 50 }))] : [])))
-
-  const unsupportedStep = () => [head(t('import.unsupported.title'), restart),
-    h('div', { class: 'error', role: 'alert' }, kind === 'encrypted' ? t('import.unsupported.encrypted') : t('import.unsupported.unknown')),
-    h('p', { class: 'sub' }, `${format?.label ?? ''} · ${file?.name ?? ''}`),
-    ...(err && kind === 'format' ? [h('p', { class: 'sub' }, t('import.wrong.title', { format: format?.label ?? '' }) + ': ' + err)] : []),
-    ...(guess ? [h('div', { class: 'okmsg' }, t('import.guess', { format: guess.label }),
-      h('button', { class: 'primary', type: 'button', onclick: () => { format = guess; guess = undefined; err = ''; void afterPick() } }, t('import.guess.use', { format: guess.label })))] : []),
-    h('button', { type: 'button', onclick: restart }, t('import.another'))]
 
   const resultStep = () => {
     const d = done!
@@ -120,15 +144,19 @@ export function importPanel(ctx: Ctx): HTMLElement {
 
   const draw = () => {
     const body = step === 'source' ? sourceStep() : step === 'file' ? fileStep() : step === 'password' ? passwordStep()
-      : step === 'preview' ? previewStep() : step === 'unsupported' ? unsupportedStep() : step === 'result' ? resultStep()
+      : step === 'preview' ? previewStep() : step === 'unsupported' ? fileStep(true) : step === 'result' ? resultStep()
       : [head(t('import.title')), h('p', { class: 'sub imp-busy', role: 'status' }, step === 'parsing' ? t('import.parsing') : t('import.importing'))]
     wrap.replaceChildren(...body)
+    if (step === 'unsupported') (wrap.querySelector<HTMLElement>('.imp-guess button') ?? wrap.querySelector<HTMLElement>('h1'))?.focus()
   }
 
   const load = async (f: File) => {
     err = ''
     if (f.size > IMPORT_MAX_BYTES) { err = t('import.file.toobig'); return draw() }
     if (f.size === 0) { err = t('import.file.empty'); return draw() }
+    const ext = f.name.split('.').pop()?.toLowerCase() ?? ''
+    const m = variants.find((v) => v.extensions.includes(ext))
+    if (m && !format!.extensions.includes(ext)) format = m
     file = { name: f.name }; step = 'parsing'; draw()
     try { bytes = new Uint8Array(await f.arrayBuffer()) } catch (e) { err = msgOf(e); return go('file') }
     await afterPick()
