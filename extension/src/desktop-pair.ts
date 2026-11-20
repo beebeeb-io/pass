@@ -1,5 +1,6 @@
 // Worker side of the desktop link: one native-messaging port to the Pass desktop host, driven by the wasm DesktopPair
 // (sans-IO; all crypto and framing are in the crate). This file moves JSON frames and applies events. It holds no key.
+import { clearPending } from './broker.ts'
 import type { DesktopPairLike, DesktopStatus, Env } from '../../ui/src/pass/types.ts'
 
 export const HOST_NAME = 'io.beebeeb.pass'
@@ -19,7 +20,12 @@ export interface Port {
   onDisconnect: { addListener(cb: (error?: string) => void): void }
 }
 export interface DesktopAlarms { create(name: string, delayMinutes: number): void; clear(name: string): void }
-export interface DesktopOpts { alarms?: DesktopAlarms; unlockTimeoutMs?: number }
+export interface DesktopOpts {
+  alarms?: DesktopAlarms
+  unlockTimeoutMs?: number
+  /** Drops the pending passkey/save entries; default: the session store. */
+  clearPending?: () => Promise<void>
+}
 /** What the link needs from Pass (the real `Pass` satisfies it). */
 export interface DesktopHost {
   state(): Promise<'signed-out' | 'locked' | 'unlocked' | 'not-enabled'>
@@ -52,7 +58,10 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
   const alarms = opts.alarms ?? chromeAlarms()
   const timeoutMs = opts.unlockTimeoutMs ?? UNLOCK_TIMEOUT_MS
   // The unwrapped calls: what a received event applies, so nothing is echoed back.
-  const rawLock = pass.lock.bind(pass)
+  const rawLock0 = pass.lock.bind(pass)
+  const dropPending = opts.clearPending ?? (() => clearPending(chrome.storage.session as unknown as Parameters<typeof clearPending>[0]))
+  // The broker wraps pass.lock to clear pending plaintext, but this raw call bypasses that wrapper: clear here too.
+  const rawLock = async () => { try { await rawLock0() } finally { try { await dropPending() } catch { /* best effort */ } } }
   const rawSignOut = pass.signOut.bind(pass)
 
   let port: Port | undefined
