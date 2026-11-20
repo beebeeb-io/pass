@@ -5,6 +5,7 @@ import { t } from '../i18n.ts'
 import { copyText } from './clipboard.ts'
 import type { Ctx, ListFilter, Panel } from './ctx.ts'
 import { h, ICONS, icon, tile, toast } from './dom.ts'
+import { callout, emptyState } from './ui.ts'
 
 type Act = { id: string; label: string; run: () => void | Promise<void>; danger?: boolean }
 
@@ -116,9 +117,6 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     const i = r.item
     const ex = expiryState(i)
     const who = shared.get(r.id)
-    const star = h('button', { class: 'il-star' + (i.favorite ? ' on' : ''), type: 'button', 'aria-pressed': String(!!i.favorite),
-      'aria-label': t('itemlist.favorite'), title: t('itemlist.favorite'), tabindex: '-1',
-      onclick: (e: Event) => { e.stopPropagation(); void save(r, { favorite: !i.favorite }, '') } }, icon('star', 14))
     const more = h('button', { class: 'il-more', type: 'button', 'aria-label': t('itemlist.more'), 'aria-haspopup': 'menu', tabindex: '-1',
       onclick: (e: Event) => { e.stopPropagation(); openMenu(r, { x: 0, y: 0 }, e.currentTarget as HTMLElement) } }, icon('more', 16))
     const main = h('button', { class: 'row il-row' + (r.id === ctx.sel ? ' sel' : ''), type: 'button', 'data-id': r.id, 'aria-haspopup': 'menu',
@@ -126,11 +124,12 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       tile(i),
       h('span', { class: 'txt' },
         h('span', { class: 't' }, i.title || t('itemlist.title')),
-        h('span', { class: 's' }, f.trash ? t('itemlist.daysLeft', { n: daysLeft(i) }) : subtitle(i))),
+        h('span', { class: 's' + (i.type === 'ssh' && !f.trash && usernameOf(i) ? ' mono' : '') }, f.trash ? t(daysLeft(i) === 1 ? 'itemlist.dayLeft' : 'itemlist.daysLeft', { n: daysLeft(i) }) : subtitle(i))),
       ...(ex ? [h('span', { class: 'il-exp ' + ex, title: t(ex === 'expired' ? 'itemlist.expiredTip' : 'itemlist.expiringTip', { d: fmtExpiry(i.expires!) }) },
         t(ex === 'expired' ? 'itemlist.expired' : 'itemlist.expiring'))] : []),
       ...(who ? [h('span', { class: 'il-av', title: t('itemlist.sharedBy', { who }), 'aria-label': t('itemlist.sharedBy', { who }) }, who.trim()[0]?.toUpperCase() ?? '?')] : []),
-      ...(i.pinned ? [h('span', { class: 'il-pin', 'aria-hidden': 'true' }, icon('pin', 13))] : []))
+      icon('chevron-right', 16))
+    main.querySelector('.ic:last-child')?.classList.add('chev')
     main.addEventListener('contextmenu', (e) => { e.preventDefault(); openMenu(r, { x: e.clientX, y: e.clientY }) })
     main.addEventListener('keydown', (e) => {
       const ke = e as KeyboardEvent
@@ -140,7 +139,7 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         all[all.indexOf(main) + (ke.key === 'ArrowDown' ? 1 : -1)]?.focus(); ke.preventDefault()
       }
     })
-    return h('div', { class: 'il-item' }, main, ...(f.trash ? [] : [star]), more)
+    return h('div', { class: 'il-item' }, main, more)
   }
 
   const skeleton = () => h('div', { class: 'group il-skel', role: 'status', 'aria-label': t('itemlist.loading') },
@@ -153,18 +152,18 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     const chipBtn = (label: string, type: ItemType | undefined) =>
       h('button', { class: 'chip' + (f.type === type ? ' on' : ''), type: 'button', 'aria-pressed': String(f.type === type),
         onclick: () => { f = { ...f, type }; if (!type) delete f.type; sync(); draw() } }, label)
-    const empty = (title: string, hint?: string, ...extra: Node[]) =>
-      h('div', { class: 'empty il-empty' }, h('p', { class: 'il-et' }, title), ...(hint ? [h('p', {}, hint)] : []), ...extra)
+    const empty = (ic: string, title: string, body?: string, actions?: HTMLButtonElement[]) => emptyState({ icon: ic, title, body, actions })
+    const first = (): HTMLButtonElement[] => [
+      h('button', { class: 'primary', type: 'button', onclick: () => ctx.go({ k: 'edit', type: 'login' }) }, icon('plus', 14), t('itemlist.addItem')),
+      h('button', { type: 'button', onclick: () => ctx.go({ k: 'import' }) }, icon('upload', 14), t('itemlist.importPw'))]
 
     let list: Node[]
     if (loading) list = [skeleton()]
     else if (!shown.length) {
-      list = [f.q ? empty(t('itemlist.noResult'), t('itemlist.noResultFor', { q: f.q }))
-        : active.length ? empty(t('itemlist.noResult'))
-        : f.trash ? empty(t('itemlist.emptyTrash')) : f.archived ? empty(t('itemlist.emptyArchive')) : f.favorites ? empty(t('itemlist.emptyFav'))
-        : empty(t('itemlist.emptyFirst'), t('itemlist.emptyFirstHint'),
-          h('button', { class: 'edit', type: 'button', onclick: () => ctx.go({ k: 'edit', type: 'login' }) }, icon('plus', 14), t('itemlist.new')),
-          h('button', { class: 'edit', type: 'button', onclick: () => ctx.go({ k: 'import' }) }, icon('import', 14), t('itemlist.import')))]
+      list = [f.q ? empty('search', t('itemlist.noMatch', { q: f.q }), t('itemlist.noMatchBody'))
+        : active.length ? empty('search', t('itemlist.noResult'))
+        : f.trash ? empty('trash', t('itemlist.emptyTrash')) : f.archived ? empty('archive', t('itemlist.emptyArchive')) : f.favorites ? empty('star', t('itemlist.emptyFav'))
+        : empty('key', t('itemlist.emptyFirst'), t('itemlist.emptyFirstHint'), first())]
     } else {
       const s = listSections(shown)
       list = [
@@ -180,7 +179,7 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     root.replaceChildren(
       h('div', { class: 'chips il-chips', role: 'group', 'aria-label': t('itemlist.chips') },
         chipBtn(t('itemlist.chipAll'), undefined), ...CHIP_TYPES.map((ty) => chipBtn(TYPE_PLURAL[ty]!, ty))),
-      ...(f.trash ? [h('div', { class: 'il-trashbar' }, h('p', { class: 'note' }, t('itemlist.trashNote')),
+      ...(f.trash ? [h('div', { class: 'il-trashbar' }, callout({ tone: 'info', icon: 'trash', body: t('itemlist.trashNote') }),
         h('button', { class: 'edit danger', type: 'button', disabled: trashed.length ? false : true, onclick: () => {
           if (trashed.length && confirm(t('itemlist.confirmEmpty', { n: trashed.length }))) void remove(trashed, t('itemlist.done.empty')) } }, icon('trash', 14), t('itemlist.emptyTrashBtn')))] : []),
       body)

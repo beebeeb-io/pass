@@ -141,6 +141,10 @@ test('card and identity subtitles use the real importer field names', () => {
   const id = { ...item('Me', 'identity'), fields: [f('Name', 'Ada L'), f('Email', 'a@b.c', 'email'), f('Address', 'Main 1, Town')] }
   expect(subtitle(id)).toBe('Ada L · a@b.c')
 })
+test('subtitle falls back to the translated type name, never the raw key', () => {
+  expect(subtitle({ ...item('DL', 'driver_licence'), urls: [], fields: [] })).toBe('Driver licence')
+  expect(subtitle({ ...item('K', 'api_credential'), urls: [], fields: [] })).toBe('API credential')
+})
 test('recent and per-site rows', () => {
   const rows = [{ id: 'a', revision: 1, item: item('A') }, { id: 'b', revision: 1, item: { ...item('B'), urls: ['https://y.io'] } }]
   expect(siteRows(rows, 'https://x.io/login').map((r) => r.id)).toEqual(['a'])
