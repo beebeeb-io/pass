@@ -122,13 +122,22 @@ export async function needsPhrase(core: PassCore): Promise<boolean> {
   return !(await core.sealedBytes())
 }
 
+/** Does this 2FA failure leave the partial sign-in alive, so the next code can still open the vault? Only the partial
+ *  session being gone (401 / expired / not signed in) ends it. */
+export function keepsPendingPassword(err: unknown): boolean {
+  if (err instanceof NotSignedIn) return false
+  const m = String((err as Error)?.message ?? err ?? '')
+  if (/code|invalid|wrong|otp/i.test(m) && !/expired/i.test(m)) return true // a wrong code, even as a 401
+  return !/\b401\b|unauthori[sz]ed|expired|not[_ -]?signed[_ -]?in|session[_ -]?(ended|gone|invalid)/i.test(m)
+}
+
 export async function verifySecondFactor(core: PassCore, code: string): Promise<void> {
   if (!core.session) throw new NotSignedIn()
   try {
     await core.session.verifySecondFactor(code)
   } catch (e) {
-    // A wrong code may be retried; any other failure ends the flow and the password goes with it.
-    if (!/code|invalid|wrong|otp/i.test((e as Error).message)) core.pendingPassword = undefined
+    // Only a definite end of the flow drops the password; a wrong code, 429, offline, 5xx or a timeout may be retried.
+    if (!keepsPendingPassword(e)) core.pendingPassword = undefined
     throw e
   }
   const pw = core.pendingPassword
@@ -173,6 +182,13 @@ export async function signOut(core: PassCore): Promise<void> {
   const env = core.env as EnvX
   const s = core.session
   try {
+    // N3: the server keeps this device's PIN share and verifier until told; drop them like Settings > Remove PIN (needs the unlocked session).
+    if (s?.isUnlocked() && s.pinRemove) {
+      try {
+        const id = (await env.local.get(['device_id'])).device_id
+        if (id) await s.pinRemove(id)
+      } catch { /* best effort */ }
+    }
     if (s && s.isSignedIn()) await s.signOutRemote()
     else {
       const kv = await env.local.get(['device_id', 'revoke'])

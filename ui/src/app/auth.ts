@@ -3,6 +3,7 @@ import { errMessage } from '../pass.ts'
 import { t } from '../i18n.ts'
 import type { AppOptions } from './ctx.ts'
 import { h, icon } from './dom.ts'
+import { offerAfterSignIn } from './lockscreen.ts'
 import { linkScreen } from './link.ts'
 import { betaLockup } from './notenabled.ts'
 import { recoverScreen } from './recover.ts'
@@ -48,6 +49,7 @@ let toLink = false
 export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, kind: AuthKind, email: string, done: () => Promise<void>): void {
   let em = email
   const finish = async () => { carry = undefined; toLink = false; await done() }
+  const finishUnlocked = async () => { await finish(); await offerAfterSignIn(pass) }
   const leave = (fn: () => void) => { carry = undefined; toLink = false; fn() }
   const external = (fn: typeof signupScreen) => leave(() => fn(root, pass, opts, done))
   const input = (attrs: Record<string, unknown>) => h('input', attrs)
@@ -80,8 +82,16 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
 
   /** What comes after a proven sign-in: phrase when this browser has no key, the app when it opened, else the password. */
   async function after(): Promise<void> {
-    const st = await pass.state()
-    if (st === 'unlocked' || st === 'not-enabled') return finish() // not-enabled: the app shows its own screen, no phrase first
+    let st = await pass.state()
+    // A sealed key and the typed password: unlock here, never show the lock screen right after a successful sign-in.
+    if (st === 'locked' && carry !== undefined && !toLink && !(await pass.needsPhrase())) {
+      try {
+        if ((await pass.unlock(carry)) === 'second_factor') return show('2fa')
+        st = await pass.state()
+      } catch { /* the lock screen below still asks */ }
+    }
+    if (st === 'unlocked') return finishUnlocked()
+    if (st === 'not-enabled') return finish() // the app shows its own screen, no phrase first
     if (toLink) { toLink = false; return external(linkScreen) }
     if (await pass.needsPhrase()) return show('phrase')
     if (carry === undefined) return show('passkey-pw')
@@ -270,7 +280,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
       err.setAttribute('hidden', '')
       try {
         await pass.unlockWithPhrase(boxes.map((b) => b.value.trim().toLowerCase()).join(' '), carry ?? own?.pw.value ?? '')
-        await finish()
+        await finishUnlocked()
       } catch (e) {
         const c = classify(e)
         sync()
