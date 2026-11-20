@@ -225,7 +225,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   function accountFooter() {
     const who = h('button', { class: 'who', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': String(menu === 'account'), 'aria-label': t('shell.account.menu'),
       onclick: () => { menu = menu === 'account' ? 'none' : 'account'; drawSide() } },
-    h('span', { class: 'avatar' }, (email.trim()[0] ?? '?').toUpperCase()), h('span', { class: 'em' }, email))
+    h('span', { class: 'avatar' }, (email.trim()[0] ?? '?').toUpperCase()), h('span', { class: 'acct-em' }, email))
     const gear = h('button', { class: 'ghost ib', type: 'button', title: t('shell.settings'), 'aria-label': t('shell.settings'), onclick: () => go({ k: 'settings' }) }, icon('gear'))
     const item = (ic: string, label: string, fn: () => void) =>
       h('button', { type: 'button', role: 'menuitem', onclick: () => { menu = 'none'; fn(); drawSide() } }, icon(ic, 16), label)
