@@ -57,7 +57,7 @@ Docker needed; no secret goes in a file or a commit.
 4. **Wasm round trip** (no server): `wasm-pack build crates/beebeeb-pass-wasm --target nodejs --out-dir pkg-node && node crates/beebeeb-pass-wasm/tests/roundtrip.mjs`
    prints `ok`.
 5. **Extension check:** `wasm-pack build crates/beebeeb-pass-wasm --target web`, then in `extension/`:
-   `bun install && bunx tsc --noEmit && bun test && bun run build` (`BB_API_URL=http://localhost:3001/api bun run build`
+   `bun install && bunx tsc --noEmit && bun test && bun run build` (`BB_DEV=1 BB_API_URL=http://localhost:3001/api bun run build`
    for a build that talks to the local server). `~/.cargo/bin` must be first on `PATH` for `wasm-pack`.
 
 ## Rules that apply here
