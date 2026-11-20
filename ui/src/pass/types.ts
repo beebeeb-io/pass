@@ -231,7 +231,7 @@ export class Locked extends Error { constructor() { super('locked') } }
 
 /** 'not-enabled': signed in, but the account has no Pass (closed beta). */
 export type PassState = 'signed-out' | 'locked' | 'unlocked' | 'not-enabled'
-export interface LockInfo { pin: boolean; passkey: boolean; /** The wasm build can unlock with a passkey (probed at runtime). Offers need it. */ passkeyAvailable?: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean }
+export interface LockInfo { pin: boolean; passkey: boolean; /** The wasm build can unlock with a passkey (probed at runtime). Offers need it. */ passkeyAvailable?: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean; /** Why the screen is locked, when known: the page started locked, or travel mode was just turned on. */ lockReason?: 'travel' | 'reload' }
 export type Role = 'owner' | 'manager' | 'editor' | 'viewer'
 
 export interface LinkStart { linkId: string; qrSvgPath: string; size: number; code: string }

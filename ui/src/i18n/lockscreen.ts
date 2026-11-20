@@ -1,6 +1,8 @@
 export const en: Record<string, string> = {
   'lockscreen.title': 'Pass is locked',
   'lockscreen.sub': 'Your vault is encrypted on this device.',
+  'lockscreen.reasonTravel': 'Travel mode is on. Unlock to continue.',
+  'lockscreen.reasonReload': 'Pass locks when the page reloads.',
   'lockscreen.password': 'Password',
   'lockscreen.unlock': 'Unlock',
   'lockscreen.unlocking': 'Unlocking…',
