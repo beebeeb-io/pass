@@ -29,6 +29,7 @@ button.nav.on .ic, button.nav[aria-current="page"] .ic { color: var(--ink); }
 /* Vault rows: the hover-only edit button floats over the row end instead of reserving width. */
 .side .vrow { position: relative; }
 .side .vrow .vedit { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); }
+.side .vrow:hover .cnt, .side .vrow:focus-within .cnt { visibility: hidden; }
 button.nav .nl { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.nav .cnt { font-family: var(--mono, ui-monospace, monospace); font-size: 11px; color: var(--ink-4); font-variant-numeric: tabular-nums; }
 button.nav.more .chev { transition: transform 0.15s; }
