@@ -79,7 +79,7 @@ export const emergencyConfirm = async (core: PassCore, id: string, compared: boo
 export const emergencyRequest = async (core: PassCore, id: string): Promise<void> => w(core).emergencyRequest(id)
 export const emergencyDecide = async (core: PassCore, id: string, approve: boolean): Promise<void> => w(core).emergencyDecide(id, approve)
 export async function emergencyOpen(core: PassCore, id: string): Promise<Vault[]> {
-  const raw = (await w(core).emergencyOpen(id)) as { vault_id: string; name: string; items: [string, Item][] }[]
+  const raw = (await withPeers(core, async () => w(core).emergencyOpen(id))) as { vault_id: string; name: string; items: [string, Item][] }[]
   return raw.map((v): EmergencyVault => ({
     id: v.vault_id, role: 'viewer', revision: 0, name: v.name, icon: 'vault',
     items: v.items.map(([iid, item]) => ({ id: iid, item })),
