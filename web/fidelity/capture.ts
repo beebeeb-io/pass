@@ -1,13 +1,12 @@
 // Captures every state of screens.ts, light and dark, at 1440x900 and 390x844, into out/current/<id>-<theme>-<w>.png and
 // out/current/manifest.json. Headless Chromium against the 00a local stack (localhost only). No Rust.
-//   bun run fidelity/capture.ts [--only <regex on id>] [--list] [--out <dir>] [--headed]
+//   bun run fidelity/capture.ts [--only <regex on id>] [--list] [--out <dir>] [--headed] [--base http://localhost:<port>]
 import './env.ts'
 import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { signIn } from '../e2e/lib/app.ts'
 import { STATES } from './screens.ts'
-import { FREEZE_CSS, THEMES, VIEWPORTS, loadSeed, type Ctx, type Session, type State, type Viewport } from './lib.ts'
+import { THEMES, VIEWPORTS, dismissOffer, loadSeed, openSession, type Live, type Ctx, type Session, type State, type Viewport } from './lib.ts'
 
 const arg = (n: string) => { const i = process.argv.indexOf(n); return i < 0 ? undefined : process.argv[i + 1] }
 const has = (n: string) => process.argv.includes(n)
@@ -24,46 +23,15 @@ if (has('--list')) {
   process.exit(0)
 }
 
-const seed = loadSeed()
+const seed = loadSeed(arg('--base'))
 const get = (id: string) => seed.accounts.find((a) => a.id === id)!
 const [A, B, C] = [get('A'), get('B'), get('C')]
 
-type Live = { ctx: BrowserContext; page: Page; mem: Record<string, unknown> }
 const live = new Map<Session, Live>()
 let browser: Browser
+const open = (session: Session) => openSession(browser, seed, session, OUT)
 
-async function open(session: Session): Promise<Live> {
-  const ctx = await browser.newContext({ baseURL: seed.web, viewport: VIEWPORTS.desktop })
-  await ctx.addInitScript(`document.addEventListener('DOMContentLoaded',()=>{const s=document.createElement('style');s.textContent=${JSON.stringify(FREEZE_CSS)};document.head.append(s)})`)
-  const page = await ctx.newPage()
-  const l: Live = { ctx, page, mem: {} }
-  if (session === 'a') await signIn(page, A, { restore: true })
-  if (session === 'c-stub') try {
-    await ctx.route('**/api/v1/pass/**', (r) => r.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"pass_not_enabled"}' }))
-    await ctx.route('**/api/v1/auth/me', async (r) => { // BB_PASS_FOR_ALL grants Pass to everyone locally: report the account without it
-      const res = await r.fetch(); const j = await res.json().catch(() => ({})) as Record<string, unknown>
-      await r.fulfill({ response: res, json: { ...j, products: ['drive'] } })
-    })
-    await page.goto('/')
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click().catch(() => {})
-    await page.getByLabel('Email').fill(C.email); await page.getByLabel(/^Password$/).fill(C.password)
-    await page.getByRole('button', { name: /^Sign in$/ }).click()
-    await page.getByRole('button', { name: /^Check again$/ }).waitFor({ timeout: 90000 }).catch(async () => {
-      // a browser without keys may ask for the phrase first; not-enabled is meant to come before it
-      for (let i = 0; i < 12; i++) await page.getByLabel(`Word ${i + 1}`, { exact: true }).fill(C.phrase[i]!).catch(() => {})
-      await page.getByRole('button', { name: /Restore keys/ }).click().catch(() => {})
-      await page.getByRole('button', { name: /^Check again$/ }).waitFor({ timeout: 60000 })
-    })
-  } catch (e) { await page.screenshot({ path: join(OUT, '_failed-open-c-stub.png') }).catch(() => {}); throw e }
-  return l
-}
 async function closeSession(s: Session) { const l = live.get(s); if (l) { await l.ctx.close().catch(() => {}); live.delete(s) } }
-
-/** After a password unlock the app offers a PIN or passkey ("Unlock faster") over the list: not part of any state but lock-offer. */
-async function dismissOffer(p: Page) {
-  const b = p.getByRole('button', { name: 'Not now', exact: true })
-  if (await b.first().isVisible().catch(() => false)) await b.first().click().catch(() => {})
-}
 
 /** Between two states of the signed-in session: back online, no stub routes, unlocked, no dialog left open. */
 async function reset(l: Live) {

@@ -7,7 +7,9 @@ Screenshots of every screen and state of the Pass web app, to compare against th
 | --- | --- |
 | `screens.ts` | The inventory: one entry per state, with id, screen, group, PM frame (where known) and the Playwright steps that reach it. |
 | `capture.ts` | Walks the inventory and writes the PNGs and `manifest.json`. |
-| `lib.ts` | Types, viewports, themes, seed loader, small selectors. |
+| `lib.ts` | Types, viewports, themes, seed loader (`--base`), session opener, small selectors. |
+| `serve.ts` | Builds this worktree's web into `dist-<port>` and serves it (localhost, ports 5180-5189). |
+| `assert.ts` | Reaches one state and evaluates JS checks in the page. |
 | `env.ts` | Points the e2e helpers at the local Mailpit. Must stay the first import of `capture.ts`. |
 
 ## Run
@@ -23,7 +25,20 @@ bun run fidelity/capture.ts --list               # the inventory, no browser
 bun run fidelity/capture.ts --only '^travel-'    # re-capture some states; the rest of out/current is kept
 bun run fidelity/capture.ts --out /tmp/shots     # another folder
 bun run fidelity/capture.ts --headed             # watch it
+bun run fidelity/capture.ts --base http://localhost:5180   # another web origin than seed.json's (localhost only)
 ```
+
+## Builder loop (own worktree)
+
+```sh
+bash web/scripts/worktree-setup.sh                                   # once: wasm pkg link + node_modules
+cd web && bun run fidelity/serve.ts --port auto                      # prints P=<port>, keeps running; builds into dist-<port>; rerun after a change
+bun run fidelity/capture.ts --base http://localhost:$P --out fidelity/out/t --only '^<state id>$'
+bun run fidelity/assert.ts --base http://localhost:$P --state <id> [--width 390] [--theme dark] --check 'getComputedStyle(document.body).fontSize==="14px"'
+```
+`assert.ts` prints `ok` or `FAIL: <value>` per `--check` (a JS expression that must be `true`), exit 1 on any fail. Ports 5180-5189 are
+allowed by the API (`PASS_ORIGINS`); the API needs one restart after that list or `REDIS_URL` changed: `web/scripts/pass-local.sh restart-api`.
+Remove `web/dist-<port>/` when done (not git-ignored).
 
 ## Output
 

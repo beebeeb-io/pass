@@ -1,9 +1,10 @@
 // Shared types and helpers for the fidelity harness. Selectors come from the app's own i18n catalogs (e2e/lib/t.ts), so
 // a copy change never breaks a reach step. Local stack only: capture.ts refuses any non-localhost base URL.
-import type { Browser, BrowserContext, Page, Route } from '@playwright/test'
+import { type Browser, type BrowserContext, type Page, type Route } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { signIn } from '../e2e/lib/app.ts'
 import { t, tx } from '../e2e/lib/t.ts'
 
 export { t, tx }
@@ -12,10 +13,14 @@ export type Acct = { id: string; email: string; password: string; phrase: string
 export type Seed = { web: string; accounts: Acct[] }
 
 export const STATE_DIR = process.env.PASS_LOCAL_DIR ?? join(homedir(), '.local/state/pass-local')
-export function loadSeed(): Seed {
+/** localhost / 127.0.0.1 only, any port. */
+export const isLocal = (u: string) => /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/.test(u)
+/** `base` (--base) replaces seed.web, still localhost only. */
+export function loadSeed(base?: string): Seed {
   // Dev-only credentials of the throwaway local stack (00a). Read, never printed.
   const s = JSON.parse(readFileSync(join(STATE_DIR, 'seed.json'), 'utf8')) as Seed
-  if (!/^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(s.web)) throw new Error('seed.web is not localhost; refusing')
+  if (base) s.web = base.replace(/\/$/, '')
+  if (!isLocal(s.web)) throw new Error(`${s.web} is not a localhost base URL; refusing`)
   return s
 }
 
@@ -65,3 +70,39 @@ export async function stub(ctx: BrowserContext, pattern: string, status: number,
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+export type Live = { ctx: BrowserContext; page: Page; mem: Record<string, unknown> }
+
+/** After a password unlock the app offers a PIN or passkey ("Unlock faster") over the list: not part of any state but lock-offer. */
+export async function dismissOffer(p: Page) {
+  const b = p.getByRole('button', { name: 'Not now', exact: true })
+  if (await b.first().isVisible().catch(() => false)) await b.first().click().catch(() => {})
+}
+
+/** A fresh browser context for a session (anon, signup, a, c-stub), freeze CSS injected, signed in where the session says so. */
+export async function openSession(browser: Browser, seed: Seed, session: Session, outDir: string): Promise<Live> {
+  const ctx = await browser.newContext({ baseURL: seed.web, viewport: VIEWPORTS.desktop })
+  await ctx.addInitScript(`document.addEventListener('DOMContentLoaded',()=>{const s=document.createElement('style');s.textContent=${JSON.stringify(FREEZE_CSS)};document.head.append(s)})`)
+  const page = await ctx.newPage()
+  const [A, C] = [seed.accounts.find((x) => x.id === 'A')!, seed.accounts.find((x) => x.id === 'C')!]
+  const l: Live = { ctx, page, mem: {} }
+  if (session === 'a') await signIn(page, A, { restore: true })
+  if (session === 'c-stub') try {
+    await ctx.route('**/api/v1/pass/**', (r) => r.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"pass_not_enabled"}' }))
+    await ctx.route('**/api/v1/auth/me', async (r) => { // BB_PASS_FOR_ALL grants Pass to everyone locally: report the account without it
+      const res = await r.fetch(); const j = await res.json().catch(() => ({})) as Record<string, unknown>
+      await r.fulfill({ response: res, json: { ...j, products: ['drive'] } })
+    })
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click().catch(() => {})
+    await page.getByLabel('Email').fill(C.email); await page.getByLabel(/^Password$/).fill(C.password)
+    await page.getByRole('button', { name: /^Sign in$/ }).click()
+    await page.getByRole('button', { name: /^Check again$/ }).waitFor({ timeout: 90000 }).catch(async () => {
+      // a browser without keys may ask for the phrase first; not-enabled is meant to come before it
+      for (let i = 0; i < 12; i++) await page.getByLabel(`Word ${i + 1}`, { exact: true }).fill(C.phrase[i]!).catch(() => {})
+      await page.getByRole('button', { name: /Restore keys/ }).click().catch(() => {})
+      await page.getByRole('button', { name: /^Check again$/ }).waitFor({ timeout: 60000 })
+    })
+  } catch (e) { await page.screenshot({ path: join(outDir, '_failed-open-c-stub.png') }).catch(() => {}); throw e }
+  return l
+}
