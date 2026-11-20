@@ -1,6 +1,6 @@
 export const en: Record<string, string> = {
   'auth.tagline': 'Passwords, notes and keys, in one vault.',
-  'auth.note.local': 'Encrypted on this device before anything syncs. Beebeeb can\'t read it.',
+  'auth.note.local': 'Encrypted on this device. Beebeeb can\'t read it.',
   'auth.note.account': 'One Beebeeb account for Drive, Pass, VPN, Chat and Mail.',
   'auth.note.eu': 'Stored in Europe.',
   'auth.back': 'Back',
@@ -9,7 +9,13 @@ export const en: Record<string, string> = {
 
   'auth.welcome.title': 'Welcome to Beebeeb Pass',
   'auth.welcome.sub': 'Sign in to your Beebeeb account, or create one. It works in every Beebeeb app.',
-  'auth.welcome.create': 'Create a Beebeeb account',
+  'auth.welcome.create': 'Create an account',
+  'auth.welcome.foot': 'By continuing you accept the terms on the next screens.',
+  'auth.trust.local': 'Encrypted on this device',
+  'auth.trust.local.sub': 'Beebeeb can\'t read it.',
+  'auth.trust.account': 'One Beebeeb account',
+  'auth.trust.account.sub': 'Drive, Pass, VPN, Chat and Mail.',
+  'auth.trust.eu': 'Stored in Europe',
   'auth.welcome.signin': 'Sign in',
 
   'auth.signin.title': 'Sign in to Pass',

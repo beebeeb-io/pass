@@ -5,7 +5,7 @@ import type { AppOptions } from './ctx.ts'
 import { h, icon } from './dom.ts'
 import { offerAfterSignIn } from './lockscreen.ts'
 import { linkScreen } from './link.ts'
-import { betaLockup } from './notenabled.ts'
+import { authShell } from './authshell.ts'
 import { recoverScreen } from './recover.ts'
 import { signupScreen } from './signup.ts'
 
@@ -53,18 +53,8 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
   const leave = (fn: () => void) => { carry = undefined; toLink = false; fn() }
   const external = (fn: typeof signupScreen) => leave(() => fn(root, pass, opts, done))
   const input = (attrs: Record<string, unknown>) => h('input', attrs)
-  const shell = (...kids: (Node | string)[]) => {
-    root.replaceChildren(h('div', { class: 'auth-shell' },
-      h('aside', { class: 'auth-aside' },
-        h('div', {}, betaLockup(), h('p', { class: 'tagline' }, t('auth.tagline'))),
-        h('div', { class: 'auth-notes' },
-          h('div', {}, icon('lock', 16), t('auth.note.local')),
-          h('div', {}, icon('identity', 16), t('auth.note.account')),
-          h('div', {}, icon('login', 16), t('auth.note.eu')))),
-      h('main', { class: 'auth-main' }, h('div', { class: 'auth' }, ...kids))))
-  }
-  const back = (label: string, fn: () => void | Promise<void>) =>
-    h('button', { class: 'auth-back', type: 'button', onclick: () => void fn() }, icon('back', 14), label)
+  const frame = (kids: (Node | string)[], backOpt?: { label: string; onClick: () => void }) =>
+    root.replaceChildren(authShell(kids as Node[], { back: backOpt }))
   const pwField = (label: string, autocomplete = 'current-password') => {
     const pw = input({ type: 'password', autocomplete, 'aria-invalid': false })
     const eye = h('button', { class: 'ib', type: 'button', 'aria-label': t('auth.field.show') }, icon('eye', 16))
@@ -109,9 +99,18 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
   }
 
   function welcome(): void {
-    shell(h('h1', {}, t('auth.welcome.title')), h('p', { class: 'sub' }, t('auth.welcome.sub')),
-      h('button', { class: 'primary wide', type: 'button', onclick: () => external(signupScreen) }, t('auth.welcome.create')),
-      h('button', { class: 'wide', type: 'button', onclick: () => show('sign-in') }, t('auth.welcome.signin')))
+    const row = (ic: string, title: string, sub: string) => h('div', { class: 'authshell-trust-row' }, icon(ic, 16), h('div', {}, h('b', {}, title), sub ? h('small', {}, sub) : ''))
+    frame([h('h1', {}, t('auth.welcome.title')),
+      h('p', { class: 'authshell-tag-m' }, t('auth.tagline')),
+      h('div', { class: 'authshell-trust' },
+        row('lock', t('auth.trust.local'), t('auth.trust.local.sub')),
+        row('users', t('auth.trust.account'), t('auth.trust.account.sub')),
+        row('globe', t('auth.trust.eu'), '')),
+      h('p', { class: 'sub authshell-sub' }, t('auth.welcome.sub')),
+      h('div', { class: 'authshell-actions' },
+        h('button', { class: 'primary lg wide', type: 'button', onclick: () => show('sign-in') }, t('auth.welcome.signin')),
+        h('button', { class: 'lg wide', type: 'button', onclick: () => external(signupScreen) }, t('auth.welcome.create')),
+        h('p', { class: 'hint authshell-foot' }, t('auth.welcome.foot')))])
   }
 
   function signIn(view: 'sign-in' | 'unlock'): void {
@@ -201,14 +200,14 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
         showErr(e)
       }
     })
-    shell(h('h1', {}, t(unlocking ? 'auth.unlock.title' : 'auth.signin.title')),
+    frame([h('h1', {}, t(unlocking ? 'auth.unlock.title' : 'auth.signin.title')),
       h('p', { class: 'sub' }, t(unlocking ? 'auth.unlock.sub' : 'auth.signin.sub')),
       ...(unlocking ? [] : [off, h('button', { class: 'wide', type: 'button', onclick: () => viaDevice() }, icon('login', 16), t('auth.signin.device'))]),
       ...(unlocking ? [off] : []),
       form,
       unlocking
         ? h('button', { class: 'link', type: 'button', onclick: async () => { carry = undefined; await pass.signOut(); await done() } }, t('auth.unlock.other'))
-        : h('p', { class: 'auth-foot' }, t('auth.signin.new'), ' ', h('button', { class: 'text', type: 'button', onclick: () => external(signupScreen) }, t('auth.signin.create'))))
+        : h('p', { class: 'auth-foot' }, t('auth.signin.new'), ' ', h('button', { class: 'text', type: 'button', onclick: () => external(signupScreen) }, t('auth.signin.create')))])
     ;(unlocking ? pw : em ? pw : emailIn).focus()
   }
 
@@ -241,10 +240,9 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
     const form = h('form', { class: 'auth-form' }, code, err, h('p', { class: 'auth-hint' }, t(backup ? 'auth.twofa.backup.hint' : 'auth.twofa.hint')),
       h('button', { class: 'text', type: 'button', onclick: () => show(backup ? '2fa' : 'backup') }, t(backup ? 'auth.twofa.useApp' : 'auth.twofa.useBackup')), go)
     form.addEventListener('submit', (ev) => { ev.preventDefault(); void submit() })
-    shell(
-      // Leaving the flow drops the half-open session and with it the held password.
-      back(t('auth.back.signin'), async () => { carry = undefined; await pass.lock(); show('sign-in') }),
-      h('h1', {}, t('auth.twofa.title')), h('p', { class: 'sub' }, t(backup ? 'auth.twofa.backup.sub' : 'auth.twofa.sub')), form)
+    // Leaving the flow drops the half-open session and with it the held password.
+    frame([h('h1', {}, t('auth.twofa.title')), h('p', { class: 'sub' }, t(backup ? 'auth.twofa.backup.sub' : 'auth.twofa.sub')), form],
+      { label: t('auth.back.signin'), onClick: async () => { carry = undefined; await pass.lock(); show('sign-in') } })
     code.focus()
   }
 
@@ -289,25 +287,24 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
           : [h('b', {}, t('auth.phrase.wrong')), t('auth.phrase.wrong.body')]))
       }
     })
-    shell(back(t('auth.back.signin'), async () => { carry = undefined; await pass.lock(); show('sign-in') }),
-      h('h1', {}, t('auth.phrase.title')), h('p', { class: 'sub' }, t('auth.phrase.sub')), stale,
+    frame([h('h1', {}, t('auth.phrase.title')), h('p', { class: 'sub' }, t('auth.phrase.sub')), stale,
       h('p', { class: 'sub' }, t('auth.phrase.pick'), ' ',
         h('button', { class: 'text', type: 'button', onclick: () => external(linkScreen) }, t('auth.phrase.approve'))),
-      form)
+      form], { label: t('auth.back.signin'), onClick: async () => { carry = undefined; await pass.lock(); show('sign-in') } })
     boxes[0]!.focus()
   }
 
   function lost(): void {
     const row = (cls: string, title: string, sub: string) =>
       h('a', { class: cls, href: opts.accountUrl, target: '_blank', rel: 'noopener noreferrer' }, h('b', {}, title), h('small', {}, sub))
-    shell(back(t('auth.back.phrase'), () => show('phrase')),
-      h('h1', {}, t('auth.lost.title')), h('p', { class: 'sub' }, t('auth.lost.sub')),
+    frame([h('h1', {}, t('auth.lost.title')), h('p', { class: 'sub' }, t('auth.lost.sub')),
       h('div', { class: 'auth-list' },
         row('', t('auth.lost.billing'), t('auth.lost.billing.sub')),
         row('danger-row', t('auth.lost.erase'), t('auth.lost.erase.sub')),
         row('danger-row', t('auth.lost.delete'), t('auth.lost.delete.sub'))),
       banner('', t('auth.lost.help'), t('auth.lost.help.body'), 'note'),
-      h('button', { class: 'wide', type: 'button', onclick: () => show('phrase') }, t('auth.lost.found')))
+      h('button', { class: 'wide', type: 'button', onclick: () => show('phrase') }, t('auth.lost.found'))],
+      { label: t('auth.back.phrase'), onClick: () => show('phrase') })
   }
 
   /** A passkey without PRF proves who you are but cannot open the vault: the password still does. */
@@ -333,8 +330,8 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
         err.textContent = c.kind === 'wrong' ? t('auth.err.wrong.unlock') : c.kind === 'offline' ? t('auth.err.offline.body') : c.text
       }
     })
-    shell(back(t('auth.back.signin'), async () => { carry = undefined; await pass.lock(); show('sign-in') }),
-      h('h1', {}, t('auth.passkey.title')), h('p', { class: 'sub' }, t('auth.passkey.sub')), form)
+    frame([h('h1', {}, t('auth.passkey.title')), h('p', { class: 'sub' }, t('auth.passkey.sub')), form],
+      { label: t('auth.back.signin'), onClick: async () => { carry = undefined; await pass.lock(); show('sign-in') } })
     pw.focus()
   }
 
