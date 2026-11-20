@@ -106,6 +106,19 @@ function shell(root: HTMLElement, title: string, sub: string, ...body: Node[]) {
     h('h1', {}, title), h('p', { class: 'sub' }, sub), h('div', { class: 'lock-card' }, ...body)))
 }
 
+/** L1-02: after a sign-in, phrase restore or recovery ended unlocked, show the same once-per-page "Unlock faster" offer a
+ *  password unlock shows (no PIN, no passkey, session not ended). Call after the app has rendered. */
+export async function offerAfterSignIn(pass: PassApi): Promise<void> {
+  if (offered) return
+  try {
+    if ((await pass.state()) !== 'unlocked') return
+    const info = await pass.lockInfo()
+    if (info.pin || info.passkey || info.sessionEnded) return
+    offered = true
+    lockOffer(pass, !!info.passkeyAvailable)
+  } catch { /* no offer */ }
+}
+
 export function lockScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Done): void {
   dismissOffer()
   void draw(root, pass, opts, done, {})
