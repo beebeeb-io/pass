@@ -134,7 +134,13 @@ impl ExtPeer {
 
     /// The stored record, `None` before pairing, after `unknown_pair`, `signed_out` or `unpair`.
     pub fn record(&self) -> Option<Vec<u8>> {
-        self.record.as_ref().and_then(|r| serde_json::to_vec(r).ok())
+        // The key's base64 is part of the JSON: write it into a buffer that is wiped on drop, not a
+        // growing Vec that leaves stale copies behind. The longest record is 194 bytes (i64 `created_ms`).
+        let mut buf = zeroize::Zeroizing::new([0u8; 256]);
+        let mut cur = std::io::Cursor::new(&mut buf[..]);
+        serde_json::to_writer(&mut cur, self.record.as_ref()?).ok()?;
+        let n = cur.position() as usize;
+        Some(buf[..n].to_vec())
     }
 
     /// Seals a message on the open channel. With no open channel it answers a `refused{declined}` frame.

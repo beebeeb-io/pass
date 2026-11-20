@@ -402,7 +402,7 @@ enum InnerRepr {
     Unpair,
 }
 
-/// More than the longest inner message without its token (`unlock`: 119 bytes).
+/// More than the longest inner message without its token (`unlock`: 138 bytes).
 const PLAIN_FIXED_MAX: usize = 192;
 
 impl Inner {
