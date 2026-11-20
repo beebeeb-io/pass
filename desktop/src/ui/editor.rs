@@ -19,7 +19,7 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
     ));
     if d.id.is_none() {
         // The type menu (PM-07g): a new item can still change type.
-        let mut types = row().gap(6.0).wrap();
+        let mut types = row().gap(6.0).flex_wrap();
         if true {
             types = types.w_full();
         }
@@ -39,7 +39,7 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
         body = body.child(
             row()
                 .gap(8.0)
-                .wrap()
+                .flex_wrap()
                 .w_full()
                 .items_center()
                 .child(
@@ -64,7 +64,7 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
     body = body.child(add_flow(d, t)).child(
         row()
             .gap(8.0)
-            .wrap()
+            .flex_wrap()
             .w_full()
             .child(outline("edit-add-field", "Add a field", t).on_press(|s: &mut State| {
                 s.touch();
@@ -166,7 +166,7 @@ fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
         }));
     }
     {
-        col().gap(6.0).w_full().child(first).child(row().gap(8.0).wrap().w_full().children(acts))
+        col().gap(6.0).w_full().child(first).child(row().gap(8.0).flex_wrap().w_full().children(acts))
     }
 }
 
@@ -175,7 +175,7 @@ fn add_flow(d: &Draft, t: &Theme) -> El {
     match d.adding {
         AddStep::Closed => el().h(0.0),
         AddStep::Choose => {
-            let mut kinds = row().gap(6.0).wrap();
+            let mut kinds = row().gap(6.0).flex_wrap();
             if true {
                 kinds = kinds.w_full();
             }

@@ -187,7 +187,7 @@ pub(super) fn pane_frame(t: &Theme) -> El {
 
 /// The type chips above the list (the board's filter row).
 fn chips(s: &State, t: &Theme) -> El {
-    row().px(14.0).h(34.0).gap(6.0).items_center().children(FILTERS.iter().enumerate().map(|(i, (name, kind))| {
+    row().px(10.0).h(34.0).gap(4.0).items_center().children(FILTERS.iter().enumerate().map(|(i, (name, kind))| {
         let kind = *kind;
         let on = s.filter == kind;
         row()
@@ -195,7 +195,7 @@ fn chips(s: &State, t: &Theme) -> El {
             .role("button")
             .label(name.to_string())
             .h(24.0)
-            .px(10.0)
+            .px(7.0)
             .radius(12.0)
             .fill(if on { t.selection_row } else { t.field })
             .hover(t.hover)

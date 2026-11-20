@@ -20,7 +20,7 @@ pub(super) fn detail(s: &State, t: &Theme) -> El {
             // Actions on their own row so four buttons never push past a narrow pane.
             row()
                 .gap(8.0)
-                .wrap()
+                .flex_wrap()
                 .w_full()
                 .child(outline("item-share", "Share", t).on_press(|s: &mut State| s.open_share()))
                 .child(outline("item-send", "Send", t).on_press(|s: &mut State| s.new_send()))
@@ -205,7 +205,7 @@ fn field_view(key: &str, f: &beebeeb_pass::model::Field, s: &State, t: &Theme) -
         .py(5.0)
         .radius(6.0)
         .fill(t.field)
-        .child(label(&format!("{key}-value"), &shown, if mono { type_::META_MONO } else { type_::LIST_ITEM }, t.text).wrap().w(0.0).grow(1.0));
+        .child(label(&format!("{key}-value"), &shown, if mono { type_::META_MONO } else { type_::LIST_ITEM }, t.text).wrap_anywhere().w(0.0).grow(1.0));
     if secret {
         let words = if hidden { "Reveal" } else { "Hide" };
         line = line.child(icon_button(&format!("{key}-toggle"), words, IconKind::Eye, t, outline(&format!("{key}-toggle"), words, t)).on_press(move |s: &mut State| {
