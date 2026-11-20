@@ -246,9 +246,11 @@ struct SignUpView: View {
         app.error = nil
         switch app.signUpStep {
         case .password: app.signUpStep = .terms
-        case .device: confirming = true; app.signUpStep = .phrase
+        case .device:
+            app.restartSignUp(message: "Your recovery phrase was already confirmed, so sign-up restarts. Enter your email to begin again.")
         case .phrase where confirming: confirming = false
-        case .phrase: app.signUpStep = .password
+        case .phrase:
+            app.restartSignUp(message: "Your password and phrase were already created, so sign-up restarts. Enter your email to begin again.")
         default: app.cancelSignUp()
         }
     }

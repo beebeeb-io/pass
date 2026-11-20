@@ -37,6 +37,8 @@ final class AppModel: ObservableObject {
     @Published var codeLength = 6
     @Published var resent = false
     private var signUp: PassSignUp?
+    private var finished: PassSession?   // account created by core finish; only the local seal may be retried
+    private var termsDone = false
     private let fetch: URLSessionFetch
     private var password = ""
     private let store = KeyStore()
@@ -114,11 +116,19 @@ final class AppModel: ObservableObject {
 
     // MARK: create account (PI-A31..A44)
 
-    func startSignUp() { error = nil; signUp = nil; signUpStep = .email; stage = .signUp }
+    func startSignUp() { error = nil; signUp = nil; finished = nil; termsDone = false; signUpStep = .email; stage = .signUp }
 
     func cancelSignUp() {
-        signUp = nil; recoveryPhrase = []; challenge = []; password = ""; error = nil
+        signUp = nil; finished = nil; termsDone = false; recoveryPhrase = []; challenge = []; password = ""; error = nil
         stage = .signedOut
+    }
+
+    /// Back past a completed core step (password/phrase): the core flow is forward-only, so start over cleanly.
+    func restartSignUp(message: String) {
+        guard finished == nil else { return }
+        signUp = nil; termsDone = false; recoveryPhrase = []; challenge = []; password = ""
+        signUpStep = .email
+        error = message
     }
 
     func signUpEmail(_ email: String) async {
@@ -143,7 +153,10 @@ final class AppModel: ObservableObject {
     }
 
     func signUpAcceptTerms() {
-        try? signUp?.acceptTerms()
+        if !termsDone {
+            do { try signUp?.acceptTerms() } catch { self.error = Self.message(error); return }
+            termsDone = true
+        }
         error = nil; signUpStep = .password
     }
 
@@ -169,17 +182,23 @@ final class AppModel: ObservableObject {
     }
 
     func signUpFinish(deviceName: String) async {
-        guard let su = signUp else { return }
+        guard finished != nil || signUp != nil else { return }
         signUpStep = .creating
         let pw = password, device = store.deviceId
+        let su = signUp
+        let already = finished
+        // finish runs once. If sealing then fails, the finished session is kept and only the seal is retried.
+        let box = FinishBox()
         let r: (PassSession, Data, Data)? = await run {
-            let s = try su.finish(deviceName: deviceName)
+            let s: PassSession
+            if let already { s = already } else { s = try su!.finish(deviceName: deviceName); box.session = s }
             return (s, try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device))
         }
+        if let kept = box.session { finished = kept }
         guard let (s, sealed, sealedSession) = r else { signUpStep = .device; return }
         session = s
         store.save(sealed: sealed, session: sealedSession, email: email)
-        signUp = nil; recoveryPhrase = []; challenge = []; password = ""
+        signUp = nil; finished = nil; termsDone = false; recoveryPhrase = []; challenge = []; password = ""
         biometryAvailable = KeyStore.biometryAvailable
         signUpStep = .done
     }
@@ -290,3 +309,5 @@ final class AppModel: ObservableObject {
         stage = .signedOut
     }
 }
+
+private final class FinishBox: @unchecked Sendable { var session: PassSession? }
