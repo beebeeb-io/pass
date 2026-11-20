@@ -143,23 +143,23 @@ fn share_vault_calls() {
     s.set_role(v.clone(), uid.into(), "viewer".into()).unwrap_or(());
     s.remove_member(v.clone(), uid.into()).unwrap_or(());
     s.transfer_ownership(v.clone(), uid.into()).unwrap_or(());
-    s.approve_invite(v.clone(), uid.into()).unwrap_or(());
+    s.approve_invite(v.clone(), uid.into(), String::new(), false, String::new()).unwrap_or(());
     s.finish_invite(uid.into()).unwrap_or(());
     s.fingerprint(uid.into()).unwrap_or_default();
     // Every wrapper must have reached the share API (or refused locally with a bad id, never panicked).
     assert!(s.set_role("nope".into(), uid.into(), "viewer".into()).is_err());
     assert!(s.remove_member("nope".into(), uid.into()).is_err());
     assert!(s.transfer_ownership("nope".into(), uid.into()).is_err());
-    assert!(s.approve_invite("nope".into(), uid.into()).is_err());
+    assert!(s.approve_invite("nope".into(), uid.into(), String::new(), false, String::new()).is_err());
 }
 
 #[test]
 fn share_item_learns_the_key_by_pulling_then_shares() {
     let (s, host, v) = setup();
     let item = stored_item(&s, &host, &v);
-    let _ = s.share_item(v.clone(), item, "a@beebeeb.io".into(), "viewer".into());
+    let _ = s.share_item(v.clone(), item, "a@beebeeb.io".into(), "viewer".into(), false, String::new());
     assert_req(&host, "GET", &format!("{v}/items?since=0"));
-    assert!(s.share_item(v, new_id(), "a@beebeeb.io".into(), "boss".into()).is_err());
+    assert!(s.share_item(v, new_id(), "a@beebeeb.io".into(), "boss".into(), false, String::new()).is_err());
 }
 
 #[test]
@@ -210,12 +210,12 @@ fn emergency_calls() {
     s.emergency_request(id.clone()).unwrap();
     s.emergency_decide(id.clone(), true).unwrap();
     assert_req(&host, "POST", &id);
-    let _ = s.emergency_confirm(id.clone());
+    let _ = s.emergency_confirm(id.clone(), false, String::new());
     let _ = s.emergency_open(id);
     assert!(s.emergency_accept("nope".into()).is_err());
     assert!(s.emergency_request("nope".into()).is_err());
     assert!(s.emergency_decide("nope".into(), false).is_err());
-    assert!(s.emergency_confirm("nope".into()).is_err());
+    assert!(s.emergency_confirm("nope".into(), false, String::new()).is_err());
     assert!(s.emergency_open("nope".into()).is_err());
 }
 

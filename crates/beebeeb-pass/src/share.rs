@@ -337,8 +337,10 @@ async fn key_changed<D: HttpDriver>(
 ///   sealed, the pin untouched); the seal needs `pin.compared` or `compared`;
 /// - no pin: `compared` must be true for the `key_fp` the user saw, else `compare_required` with the digits; then the key
 ///   is pinned as compared.
+///
 /// `key_fp` is the fingerprint of the digits the user compared (hex; may be empty for a peer already compared). A
 /// fetched key whose fingerprint differs from a given `key_fp` is `peer_key_changed`: the user never saw it.
+///
 /// Returns the key to seal to; the caller seals through core with `Compared(fp)`.
 pub(crate) async fn gate<D: HttpDriver>(
     auth: &AuthSession<D>,

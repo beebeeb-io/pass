@@ -2,6 +2,7 @@
 //! read-only vaults of a released grant. Every call is `beebeeb_pass::emergency`; nothing is sealed here.
 
 use beebeeb_pass::emergency::{self as crate_em, EmergencyVault, Grant};
+use std::sync::Mutex;
 
 use crate::net::block_on;
 
@@ -25,14 +26,32 @@ pub fn invite(s: &Shared, email: &str, wait_days: u32) -> Result<Vec<Grant>, Fai
     list(s)
 }
 
-/// The grantee's safety number (12 groups of 5 digits) for the grantor to compare out loud.
+/// The key fingerprint behind the number last shown: `(grant id, key_fp)`. The confirm seals only to that key.
+static SHOWN: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// The safety number (12 groups of 5 digits) of the other party, for the grantor to compare out loud.
 pub fn safety_number(s: &Shared, id: &str) -> Result<String, Fail> {
-    lock(s).with_parts(|auth, _| block_on(crate_em::emergency_safety_number(auth, id))).map_err(|e| fail(&e))
+    let info = lock(s).with_parts(|auth, _| block_on(crate_em::emergency_safety_number(auth, id))).map_err(|e| fail(&e))?;
+    *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.to_string(), info.key_fp));
+    Ok(info.digits)
 }
 
-/// The grantor seals the key for an accepted contact.
+/// The grantor seals the key for an accepted contact, to exactly the key whose number was shown (the app calls this
+/// only after "the numbers match", see `EmergencyState::may_confirm`).
 pub fn confirm(s: &Shared, id: &str) -> Result<Vec<Grant>, Fail> {
-    lock(s).with_parts(|auth, _| block_on(crate_em::emergency_confirm(auth, id))).map_err(|e| fail_write(&e))?;
+    let key_fp = SHOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .filter(|(g, _)| g == id)
+        .map(|(_, fp)| fp)
+        .ok_or_else(|| fail(&beebeeb_pass::PassError::Format("safety number not shown".into())))?;
+    let mut store = crate::flow::share::peers_copy();
+    let r = lock(s)
+        .with_parts(|auth, _| block_on(crate_em::emergency_confirm(auth, &mut store, id, true, &key_fp)))
+        .map_err(|e| fail_write(&e));
+    crate::flow::share::peers_put(store);
+    r?;
     list(s)
 }
 
@@ -50,7 +69,8 @@ pub fn decide(s: &Shared, id: &str, approve: bool) -> Result<Vec<Grant>, Fail> {
 
 /// The vaults of a released grant, read-only.
 pub fn open(s: &Shared, id: &str) -> Result<Vec<EmergencyVault>, Fail> {
-    lock(s).with_parts(|auth, client| block_on(crate_em::emergency_open(auth, client, id))).map_err(|e| fail(&e))
+    let store = crate::flow::share::peers_copy();
+    lock(s).with_parts(|auth, client| block_on(crate_em::emergency_open(auth, client, &store, id))).map_err(|e| fail(&e))
 }
 
 /// A trimmed address that looks like one (`a@b.c`); the server decides whether it belongs to anyone.
