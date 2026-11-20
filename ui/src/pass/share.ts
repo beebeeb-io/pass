@@ -135,7 +135,7 @@ export async function approveInvite(core: PassCore, vaultId: string, inviteId: s
 }
 export async function fingerprint(core: PassCore, userId: string): Promise<Safety> { return w(core).safety(userId) }
 export async function setRole(core: PassCore, vaultId: string, userId: string, role: Role): Promise<void> { await w(core).setRole(vaultId, userId, role) }
-export async function removeMember(core: PassCore, vaultId: string, userId: string): Promise<void> { await w(core).removeMember(vaultId, userId) }
+export async function removeMember(core: PassCore, vaultId: string, userId: string): Promise<void> { await (await peersReady(core)).removeMember(vaultId, userId) }
 export async function transferOwnership(core: PassCore, vaultId: string, userId: string): Promise<void> { await w(core).transferOwnership(vaultId, userId) }
 export async function leaveVault(core: PassCore, vaultId: string): Promise<void> { await w(core).leaveVault(vaultId) }
 
@@ -165,7 +165,7 @@ export async function pushItemShares(core: PassCore, vaultId: string, itemId: st
 
 /** Items other people shared with me, opened (each with its own item key). One that fails to open is listed without its body. */
 export async function sharedItems(core: PassCore): Promise<SharedItem[]> {
-  const s = w(core)
+  const s = await peersReady(core)
   const list = await s.sharedItems()
   return Promise.all(list.map(async (x) => {
     let item: SharedItem['item']
