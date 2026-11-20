@@ -95,7 +95,8 @@ input[aria-invalid="true"]:focus, textarea[aria-invalid="true"]:focus, .inp[aria
 .inp .act { width: calc(var(--field) - 6px); height: calc(var(--field) - 6px); padding: 0; border: 0; background: transparent;
   border-radius: var(--btn-r); color: var(--ink-3); }
 .inp .act:hover { background: var(--paper-2); color: var(--ink); }
-.auth-word input:focus, .inp > input, .inp > input:focus, .inp > input[aria-invalid="true"], .inp > input[aria-invalid="true"]:focus { box-shadow: none; border-color: transparent; outline: none; background: transparent; }
+.auth-word input:focus, .cmdk-in input:focus, .inp > input, .inp > input:focus, .inp > input[aria-invalid="true"], .inp > input[aria-invalid="true"]:focus { box-shadow: none; border-color: transparent; outline: none; background: transparent; }
+.auth-word input { height: auto; }
 input[type=checkbox]:not([role=switch]) { -webkit-appearance: none; appearance: none; position: relative; flex: none; width: 16px; height: 16px;
   margin: 0; padding: 0; border-radius: 4px; border: 1px solid var(--line-2); background: var(--card); cursor: pointer; }
 input[type=checkbox]:not([role=switch]):checked { background: var(--amber); border-color: var(--amber); }
