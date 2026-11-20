@@ -1,7 +1,7 @@
 // Travel mode. State and the per-vault flag live on the server; the session (wasm) signs the calls.
 import type { PassCore } from './core.ts'
 import type { PassApi } from './types.ts'
-import { lock } from './lock.ts'
+import { lock, setLockReason } from './lock.ts'
 
 export async function travelState(core: PassCore): ReturnType<PassApi['travelState']> {
   const s = core.s()
@@ -16,7 +16,7 @@ export async function travelSet(core: PassCore, ...[on, confirmToken]: Parameter
   if (!on && !confirmToken) throw new Error('Confirm with your password to turn travel mode off.')
   await s.travelSet(on, on ? undefined : confirmToken)
   // Hidden vaults' keys and items are still in the open session. Lock drops them; the next unlock only gets the safe ones.
-  if (on) await lock(core)
+  if (on) { setLockReason(core, 'travel'); await lock(core) }
 }
 
 export async function vaultTravelSafe(core: PassCore, ...[vaultId, safe]: Parameters<PassApi['vaultTravelSafe']>): ReturnType<PassApi['vaultTravelSafe']> {

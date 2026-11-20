@@ -5,8 +5,8 @@ import { errMessage } from '../pass.ts'
 import type { LockInfo } from '../pass.ts'
 import type { AppOptions } from './ctx.ts'
 import { authScreen } from './auth.ts'
-import { h, icon } from './dom.ts'
-import { betaLockup } from './notenabled.ts'
+import { h, icon, lockup } from './dom.ts'
+import { callout } from './ui.ts'
 import { t } from '../i18n.ts'
 
 type Done = () => Promise<void>
@@ -73,6 +73,7 @@ export function pinBoxes(onFull: (pin: string) => void) {
   }
   boxes.forEach((b, i) => {
     b.addEventListener('input', () => {
+      boxes.forEach((x) => x.removeAttribute('aria-invalid'))
       const d = b.value.replace(/\D/g, '')
       b.value = ''
       if (d) fill(i, d); else mark()
@@ -90,21 +91,24 @@ export function pinBoxes(onFull: (pin: string) => void) {
   const el = h('div', { class: 'pin-row', role: 'group', 'aria-label': t('lockscreen.pinLabel') }, ...boxes)
   return {
     el,
-    clear() { boxes.forEach((b) => { b.value = ''; b.classList.remove('bad') }); mark(); boxes[0]!.focus() },
-    bad() { boxes.forEach((b) => b.classList.add('bad')) },
+    clear() { boxes.forEach((b) => { b.value = '' }); mark(); boxes[0]!.focus() },
+    bad() { boxes.forEach((b) => b.setAttribute('aria-invalid', 'true')) },
     focus() { boxes[0]!.focus() },
     disable(on: boolean) { boxes.forEach((b) => { b.disabled = on }) },
   }
 }
 
-const note = (kind: 'bad' | 'info', title: string, body: string, live = true) =>
-  h('div', { class: 'lock-note' + (kind === 'bad' ? ' bad' : ''), role: live ? 'alert' : 'status' },
-    icon(kind === 'bad' ? 'lock' : 'clock', 16), h('div', {}, h('b', {}, title), body))
+const note = (kind: 'bad' | 'info', title: string, body: string, _live = true) => callout({ tone: kind, icon: 'info', title, body })
 
-function shell(root: HTMLElement, title: string, sub: string, ...body: Node[]) {
-  root.replaceChildren(h('div', { class: 'auth' }, betaLockup(), h('span', { class: 'locktile' }, icon('lock', 34)),
-    h('h1', {}, title), h('p', { class: 'sub' }, sub), h('div', { class: 'lock-card' }, ...body)))
+function shell(root: HTMLElement, title: string, sub: string, reason: string | undefined, ...body: Node[]) {
+  document.querySelectorAll('.toast').forEach((el) => el.remove()) // a Settings toast must not outlive the unlock (V6-08)
+  root.replaceChildren(h('div', { class: 'lock-screen' }, h('div', { class: 'auth lock-group' }, lockup({ size: 44 }),
+    h('h1', {}, title), h('p', { class: 'sub' }, sub), ...(reason ? [h('p', { class: 'sub lock-reason' }, reason)] : []),
+    h('div', { class: 'lock-card' }, ...body))))
 }
+const reasonText = (r?: 'travel' | 'reload') => r === 'travel' ? t('lockscreen.reasonTravel') : r === 'reload' ? t('lockscreen.reasonReload') : undefined
+/** Label above the password field (PM-02). */
+const pwLabel = () => h('label', { class: 'lock-label', for: 'lock-pw' }, t('lockscreen.password'))
 
 /** L1-02: after a sign-in, phrase restore or recovery ended unlocked, show the same once-per-page "Unlock faster" offer a
  *  password unlock shows (no PIN, no passkey, session not ended). Call after the app has rendered. */
@@ -143,11 +147,11 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
   // ---- session ended / PIN gone: full sign-in (PM-02d) ----
   if (ended) {
     const email = await pass.email()
-    const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: t('lockscreen.password'), 'aria-label': t('lockscreen.password') })
+    const pw = h('input', { id: 'lock-pw', type: 'password', autocomplete: 'current-password', 'aria-label': t('lockscreen.password') })
     const err = h('div', { class: 'error', hidden: true, role: 'alert' })
     const go = h('button', { class: 'primary', type: 'submit' }, t('lockscreen.signIn'))
     const form = h('form', { class: 'lock-card', autocomplete: 'on' }, h('input', { type: 'hidden', name: 'username', autocomplete: 'username', value: email }),
-      h('div', { class: 'lock-pw' }, icon('lock', 16), pw), err, go)
+      pwLabel(), pw, err, go)
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       go.setAttribute('disabled', '')
@@ -156,7 +160,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
         await done()
       } catch (e) { err.textContent = say(e); err.removeAttribute('hidden'); go.removeAttribute('disabled') }
     })
-    shell(root, t('lockscreen.title'), t('lockscreen.sub'),
+    shell(root, t('lockscreen.title'), t('lockscreen.sub'), reasonText(info.lockReason),
       flash.kind === 'pin-gone' ? note('bad', t('lockscreen.pinGoneTitle'), t('lockscreen.pinGoneBody')) : note('info', t('lockscreen.endedTitle'), t('lockscreen.endedBody'), false),
       form, h('div', { class: 'lock-links' }, signOut))
     pw.focus()
@@ -181,7 +185,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
         if (isPinGone(e)) return draw(root, pass, opts, done, { kind: 'pin-gone' })
         if (isEnded(e)) return draw(root, pass, opts, done, {})
         const left = pinLeft(e)
-        box.disable(false); box.bad(); box.clear()
+        box.disable(false); box.clear(); box.bad()
         msg.replaceChildren(left != null
           ? note('bad', t('lockscreen.pinWrong'), left === 1 ? t('lockscreen.pinLeft1') : t('lockscreen.pinLeft', { n: left }))
           : note('bad', t('lockscreen.pinFailed'), say(e)))
@@ -189,7 +193,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
     })
     const msg = h('div', {})
     if (flash.kind === 'passkey') msg.append(note('bad', t('lockscreen.passkeyFailed'), t('lockscreen.passkeyFailedBody')))
-    shell(root, t('lockscreen.title'), t('lockscreen.sub'), msg, ...desktop, box.el, h('p', { class: 'sub' }, t('lockscreen.pinHint')),
+    shell(root, t('lockscreen.title'), t('lockscreen.sub'), reasonText(info.lockReason), msg, ...desktop, box.el, h('p', { class: 'sub' }, t('lockscreen.pinHint')),
       ...(info.passkey && info.passkeyAvailable && passkeysSupported() ? [passkeyBtn()] : []),
       h('div', { class: 'lock-links' },
         h('button', { class: 'link', type: 'button', onclick: () => void draw(root, pass, opts, done, { usePassword: true }) }, t('lockscreen.usePassword')), signOut))
@@ -198,10 +202,10 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
   }
 
   // ---- password (PM-02, 02b, 02c) with core's back-off ----
-  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: t('lockscreen.password'), 'aria-label': t('lockscreen.password') })
+  const pw = h('input', { id: 'lock-pw', type: 'password', autocomplete: 'current-password', 'aria-label': t('lockscreen.password') })
   const go = h('button', { class: 'primary', type: 'submit' }, t('lockscreen.unlock'))
   const msg = h('div', {})
-  const form = h('form', { class: 'lock-card' }, h('div', { class: 'lock-pw' }, icon('lock', 16), pw), go)
+  const form = h('form', { class: 'lock-card' }, pwLabel(), pw, go)
   let timer: ReturnType<typeof setInterval> | undefined
   const wait = () => {
     const s = Math.ceil((info.waitUntilMs - Date.now()) / 1000)
@@ -233,7 +237,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
       else pw.focus()
     }
   })
-  shell(root, t('lockscreen.title'), t('lockscreen.sub'), msg, ...desktop, form, ...(info.passkey && info.passkeyAvailable && passkeysSupported() ? [passkeyBtn()] : []),
+  shell(root, t('lockscreen.title'), t('lockscreen.sub'), reasonText(info.lockReason), msg, ...desktop, form, ...(info.passkey && info.passkeyAvailable && passkeysSupported() ? [passkeyBtn()] : []),
     h('div', { class: 'lock-links' },
       ...(info.pin ? [h('button', { class: 'link', type: 'button', onclick: () => void draw(root, pass, opts, done, {}) }, t('lockscreen.usePin'))] : []), signOut))
   if (wait()) timer = setInterval(wait, 1000)

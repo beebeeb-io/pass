@@ -73,7 +73,10 @@ export class PassCore {
     this.autoLockLoaded = true
   }
 
+  /** True once this page held an unlocked session and dropped it: a locked screen after that is not a reload. */
+  droppedUnlocked = false
   dropSession() {
+    if (this.session?.isUnlocked()) this.droppedUnlocked = true
     this.session?.signOut()
     this.session?.free?.()
     this.session = undefined
