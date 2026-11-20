@@ -1,6 +1,8 @@
 /* Item list column (task 65). Colours only through the tokens, so light and dark both follow. */
 .il { position: relative; }
 .il-body { position: relative; display: flex; flex-direction: column; gap: 4px; padding-right: 18px; }
+.il:has(.il-body > .empty-state) { display: flex; flex-direction: column; }
+.il-body:has(> .empty-state) { flex: 1; min-height: 60vh; justify-content: center; }
 .il-item { display: flex; align-items: center; position: relative; }
 .il-item + .il-item { border-top: 1px solid var(--line); }
 .il-item .il-row { flex: 1; min-width: 0; border-top: 0 !important; }

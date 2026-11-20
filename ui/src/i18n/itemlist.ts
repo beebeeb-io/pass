@@ -20,7 +20,7 @@ export const en: Record<string, string> = {
   'itemlist.noResult': 'No result',
   'itemlist.noMatch': 'No match for “{q}”',
   'itemlist.noMatchBody': 'Search looks at titles, usernames, websites and field names. It runs on this device, so nothing you type is sent.',
-  'itemlist.addItem': '+ Add an item',
+  'itemlist.addItem': 'Add an item',
   'itemlist.importPw': 'Import passwords',
   'itemlist.import': 'Import',
   'itemlist.favorite': 'Favourite',
