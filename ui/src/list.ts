@@ -62,6 +62,9 @@ export const pushRecent = (ids: string[], id: string, max = 8) => [id, ...ids.fi
 export const TYPE_LABEL: Record<ItemType, string> = { login: 'Login', note: 'Note', card: 'Card', identity: 'Identity',
   password: 'Password', custom: 'Custom', wifi: 'Wi-Fi', ssh: 'SSH key', passport: 'Passport',
   driver_licence: 'Driver licence', api_credential: 'API credential', document: 'Document', passkey: 'Passkey' }
+/** Plural type names for the list column chips (All, Logins, Notes, Servers, Cards). */
+export const TYPE_PLURAL: Partial<Record<ItemType, string>> = { login: 'Logins', note: 'Notes', ssh: 'Servers', card: 'Cards' }
+export const CHIP_TYPES: ItemType[] = ['login', 'note', 'ssh', 'card']
 export const GROUP_LABEL: Record<ItemType, string> = { login: 'Logins', note: 'Notes', card: 'Cards', identity: 'Identities',
   password: 'Passwords', custom: 'Custom items', wifi: 'Wi-Fi networks', ssh: 'SSH keys', passport: 'Passports',
   driver_licence: 'Driver licences', api_credential: 'API credentials', document: 'Documents', passkey: 'Passkeys' }

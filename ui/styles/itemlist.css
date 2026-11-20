@@ -21,8 +21,10 @@
 .il-exp.expired { background: var(--red-bg); color: var(--red); }
 .il-av { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 700;
   background: var(--vault-1); color: var(--paper); }
-.il .il-chips, .il .listbar, .il .search, .il .note { flex: none; }
-.il-chips { overflow-x: auto; flex-wrap: nowrap; padding-bottom: 2px; }
+.il .il-chips, .il .il-trashbar { flex: none; }
+.il-chips { flex-wrap: wrap; padding: 0 2px; }
+.il-trashbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.il-trashbar .note { margin: 0; }
 .il-chips .chip { flex: none; }
 .il-rail { position: sticky; top: 8px; align-self: flex-end; display: flex; flex-direction: column; width: 16px; height: 0; overflow: visible; margin-right: -18px; z-index: 1; }
 .il-rail button { border: 0; background: none; padding: 0; font-size: 9px; line-height: 13px; font-weight: 700; color: var(--amber-deep); cursor: pointer; }
