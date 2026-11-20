@@ -78,6 +78,24 @@ async function newVault(p: Page, name: string) {
   await expect(p.getByRole('textbox', { name: t('vaults.name'), exact: true })).toHaveCount(0)
 }
 
+/** First contact: the share dialog shows the safety number and needs "The numbers match" ticked (peerMarkCompared); later shares skip it. */
+async function tickMatch(p: Page) {
+  const m = p.getByLabel(t('share.card.match'))
+  if (await m.first().isVisible({ timeout: 5_000 }).catch(() => false)) await m.first().check()
+}
+
+/** Click Share and wait for `ok`; a wasm re-entrancy alert ("recursive use of an object", pf-217 item 7) means retry. */
+async function submitShare(p: Page, ok: RegExp) {
+  for (let tries = 1; ; tries++) {
+    await p.getByRole('button', { name: tx('share.send') }).click()
+    const sent = await p.getByText(ok).first().waitFor({ timeout: 20_000 }).then(() => true, () => false)
+    if (sent) return
+    if (tries >= 4) throw new Error('share failed 4 times')
+    log(`share failed (try ${tries}), retrying`)
+    await tickMatch(p)
+  }
+}
+
 const nav = (p: Page) => p.getByRole('navigation', { name: t('shell.nav.label') })
 const selectVault = (p: Page, name: string) => nav(p).getByRole('button', { name: new RegExp(`^${name}`) }).first().click()
 
@@ -124,8 +142,14 @@ async function seedA(browser: Browser, b: Acct, bPage: Page) {
   await openItem(page, doc)
   const att = join(tmp, 'tenancy-agreement.txt')
   writeFileSync(att, 'Seed attachment. Not a real document.\n'.repeat(200))
-  await page.locator('input[type=file]').setInputFiles(att)
-  await expect(page.getByText(t('attachments.added'))).toBeVisible({ timeout: 120_000 })
+  // the upload can lose a race against another wasm call ("recursive use of an object", pf-217 item 7): retry a few times
+  for (let tries = 1; ; tries++) {
+    await page.locator('input[type=file]').setInputFiles(att)
+    const ok = await page.getByText(t('attachments.added')).waitFor({ timeout: 60_000 }).then(() => true, () => false)
+    if (ok) break
+    if (tries >= 4) throw new Error('attachment upload failed 4 times')
+    log(`attachment upload failed (try ${tries}), retrying`)
+  }
   log('attachment')
 
   // B shares one item and the Studio vault with A (B is the owner; A accepts; B approves)
@@ -135,7 +159,7 @@ async function seedA(browser: Browser, b: Acct, bPage: Page) {
   await page.getByLabel(t('emergency.email')).fill(b.email)
   await page.getByLabel(t('emergency.wait')).fill('7')
   await page.getByRole('button', { name: t('emergency.invite') }).click()
-  await expect(page.getByText(b.email).first()).toBeVisible()
+  await expect(page.getByText(/Waiting for them to accept/).first()).toBeVisible() // a pending row shows "Invited contact", not the address
   await openTool(bPage, 'shell.emergency')
   await bPage.getByRole('button', { name: t('emergency.accept'), exact: true }).first().click()
   await expect(bPage.getByText(t('emergency.accepted'))).toBeVisible()
@@ -170,16 +194,16 @@ async function shareFromB(page: Page, aEmail: string) {
   await openItem(page, title)
   await page.getByRole('button', { name: t('item.act.share'), exact: true }).click()
   await page.getByLabel(t('share.email')).fill(aEmail)
-  await page.getByRole('button', { name: tx('share.send') }).click()
-  await expect(page.getByText(t('share.sentItem', { name: title, email: aEmail }))).toBeVisible()
+  await tickMatch(page)
+  await submitShare(page, /· Can view · /) // the sent notice is brief; the grant row stays
   await page.getByRole('button', { name: t('share.close'), exact: true }).click()
   await selectVault(page, 'Studio')
   await openItem(page, 'Studio wiki')
   await page.getByRole('button', { name: t('item.act.share'), exact: true }).click()
   await page.getByRole('button', { name: t('share.scope.vault'), exact: true }).click()
   await page.getByLabel(t('share.email')).fill(aEmail)
-  await page.getByRole('button', { name: tx('share.send') }).click()
-  await expect(page.getByText(t('share.sentVault', { email: aEmail }))).toBeVisible()
+  await tickMatch(page)
+  await submitShare(page, /Waiting for approval/)
   await page.getByRole('button', { name: t('share.close'), exact: true }).click()
   log('B shared an item and a vault with A')
 }
@@ -193,7 +217,7 @@ async function seedExtras(browser: Browser, a: Acct, page: Page): Promise<Acct> 
   await page.getByLabel(t('emergency.email')).fill(pending)
   await page.getByLabel(t('emergency.wait')).fill('3')
   await page.getByRole('button', { name: t('emergency.invite') }).click()
-  await expect(page.getByText(pending).first()).toBeVisible()
+  await expect(page.getByText(/Waiting for them to accept/).first()).toBeVisible() // a pending row shows "Invited contact", not the address
   log('pending emergency invite')
 
   const ectx = await browser.newContext({ baseURL: WEB, viewport: { width: 1440, height: 900 } })
@@ -205,7 +229,7 @@ async function seedExtras(browser: Browser, a: Acct, page: Page): Promise<Acct> 
   await page.getByLabel(t('emergency.email')).fill(e.email)
   await page.getByLabel(t('emergency.wait')).fill('14')
   await page.getByRole('button', { name: t('emergency.invite') }).click()
-  await expect(page.getByText(e.email).first()).toBeVisible()
+  await expect(page.getByText(/Waiting for them to accept/).first()).toBeVisible() // a pending row shows "Invited contact", not the address
   await openTool(ep, 'shell.emergency')
   await ep.getByRole('button', { name: t('emergency.accept'), exact: true }).first().click()
   await expect(ep.getByText(t('emergency.accepted'))).toBeVisible()
@@ -228,7 +252,8 @@ async function seedExtras(browser: Browser, a: Acct, page: Page): Promise<Acct> 
   // a Send link opened once with "1 time" is used up
   await selectVault(page, 'Personal')
   await openItem(page, 'Home Wi-Fi')
-  await page.getByRole('button', { name: t('item.act.send'), exact: true }).click()
+  await page.locator('article.item button.more:visible').first().click()
+  await page.getByRole('menuitem', { name: t('item.act.send'), exact: true }).click()
   await page.getByRole('group', { name: t('send.form.opens') }).getByRole('button', { name: t('send.max.1'), exact: true }).click()
   await page.getByRole('button', { name: t('send.form.create') }).click()
   const shown = (await page.getByTestId('send-url').innerText()).trim()
@@ -257,13 +282,22 @@ try {
   await openItem(bs.page, 'Studio wiki')
   await bs.page.getByRole('button', { name: t('item.act.share'), exact: true }).click()
   await bs.page.getByRole('button', { name: t('share.scope.vault'), exact: true }).click()
+  await bs.page.getByRole('button', { name: t('share.approve') }).click() // first click opens the grantee's safety number
+  await bs.page.getByLabel(t('share.card.match')).last().check() // compared (peerMarkCompared)
   await bs.page.getByRole('button', { name: t('share.approve') }).click()
   await expect(bs.page.getByText(t('share.approved'))).toBeVisible()
   await as.page.reload()
   await unlockWithPassword(as.page, as.a.password)
   await openTool(as.page, 'shell.shared')
   await as.page.getByRole('button', { name: /^Studio/ }).first().click({ timeout: 60_000 })
-  await expect(as.page.getByText('Studio wiki').first()).toBeVisible({ timeout: 60_000 })
+  for (let tries = 1; ; tries++) { // the first sync can hit the wasm re-entrancy error (pf-217 item 7): "Try again"
+    if (await as.page.getByText('Studio wiki').first().waitFor({ timeout: 15_000 }).then(() => true, () => false)) break
+    if (tries >= 5) throw new Error('A never saw the shared Studio vault items')
+    const again = as.page.getByRole('button', { name: 'Try again' })
+    if (await again.isVisible().catch(() => false)) await again.click()
+    else { await as.page.reload(); await unlockWithPassword(as.page, as.a.password) }
+    await selectVault(as.page, 'Studio')
+  }
   log('A accepted the vault share')
   const e = await seedExtras(browser, as.a, as.page)
   const cp = await browser.newContext({ baseURL: WEB })
