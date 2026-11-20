@@ -372,7 +372,7 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     if (inv.length) kids.push(...sec(t('share.shared.invites'), ...inv.map((i) => h('div', { class: 'shr-row' },
       h('span', { class: 'tile' }, icon('vault', 16)),
       h('div', { class: 'shr-who' }, h('div', {}, i.vaultName || t('share.vault')), h('small', {}, [roleLabel(i.role), t('share.shared.from', { who: sender(i.email) })].join(' · ')),
-        h('div', { class: 'shr-acts' }, ...senderMarks(ctx, i.compared, i.inviterId, sender(i.email), () => void draw()))),
+        h('div', { class: 'shr-acts' }, ...senderMarks(ctx, i.compared, i.acceptedHere ? i.inviterId : undefined, sender(i.email), () => void draw()))),
       i.state === 'pending'
         ? h('button', { class: 'primary sm', type: 'button', onclick: async () => { try { await ctx.pass.acceptInvite(i.id); toast(t('share.accepted', { name: i.vaultName || t('share.vault') })); void draw() } catch (x) { failMsg(x) } } }, t('share.accept'))
         : h('span', { class: 'shr-chip' }, t('share.waitOwner'))))))
