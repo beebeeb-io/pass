@@ -6,6 +6,7 @@ import type { DesktopPairLike, Env } from '../../ui/src/pass/types.ts'
 const tick = () => new Promise((r) => setTimeout(r, 0))
 
 let sent: any[], store: Record<string, unknown>, alarms: string[], cleared: string[], steps: Record<string, any>
+let pendingCleared = 0
 let rx: (m: unknown) => void, dc: (e?: string) => void
 let fromRecordImpl: () => Promise<DesktopPairLike>
 let st: 'signed-out' | 'locked' | 'unlocked', locks: number, outs: number, resumed: number
@@ -45,7 +46,7 @@ const kinds = () => sent.filter((m) => m.t === 'sent').map((m) => m.k)
 
 async function open(h = host()) {
   store.desktop_pair = new Uint8Array([9])
-  const d = createDesktopPair(h, env(), port, { alarms: { create: (n) => void alarms.push(n), clear: (n) => void cleared.push(n) }, unlockTimeoutMs: 20 })
+  const d = createDesktopPair(h, env(), port, { clearPending: async () => void pendingCleared++, alarms: { create: (n) => void alarms.push(n), clear: (n) => void cleared.push(n) }, unlockTimeoutMs: 20 })
   await d.start()
   rx({ t: 'opened' }); await tick()
   return { d, h }
@@ -53,7 +54,7 @@ async function open(h = host()) {
 
 beforeEach(() => {
   fromRecordImpl = async () => fakePair()
-  sent = []; store = {}; alarms = []; cleared = []; locks = 0; outs = 0; resumed = 0; st = 'unlocked'
+  pendingCleared = 0; sent = []; store = {}; alarms = []; cleared = []; locks = 0; outs = 0; resumed = 0; st = 'unlocked'
   steps = { opened: { send: [], event: 'opened' }, lock: { send: [], event: 'lock' }, signed_out: { send: [], event: 'signed_out' },
     state: { send: [], event: 'state', app: 'open' }, unlock: { send: [], event: 'unlock' }, app_closed: { send: [], event: 'app_closed' } }
 })
@@ -175,4 +176,11 @@ test('(c) a lock frame arriving while the resume is in flight is still applied',
   expect((await d.desktopStatus()).app).toBe('locked') // applied while the resume is pending, port still up
   release()
   await p
+})
+
+test('a desktop lock frame clears the pending entries', async () => {
+  await open()
+  rx({ t: 'lock' }); await tick()
+  expect(locks).toBe(1)
+  expect(pendingCleared).toBe(1)
 })
