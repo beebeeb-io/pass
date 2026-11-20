@@ -4,7 +4,7 @@
 .cmdk-count { padding: 0 16px 6px; font-size: var(--fs-cap); line-height: var(--lh-cap); font-weight: 600; color: var(--ink-3); }
 .cmdk-list { overflow-y: auto; display: flex; flex-direction: column; }
 .cmdk-sec { padding: 8px 16px 4px; font-size: var(--fs-cap); font-weight: 600; color: var(--ink-3); }
-.cmdk-row { display: flex; align-items: center; gap: 10px; min-height: var(--row); padding: 6px 16px; border-bottom: 1px solid var(--hair); color: var(--ink); cursor: pointer; }
+.cmdk-row { display: flex; align-items: center; gap: 10px; flex: none; min-height: var(--row2); padding: 6px 16px; border-bottom: 1px solid var(--hair); color: var(--ink); cursor: pointer; }
 .cmdk-row .tile { width: 28px; height: 28px; flex: none; }
 .cmdk-row[aria-selected="true"] { background: var(--sel); }
 .cmdk-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
