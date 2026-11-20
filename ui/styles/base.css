@@ -27,8 +27,8 @@
   --green: oklch(0.72 0.16 155);
   --green-bg: light-dark(oklch(0.94 0.06 155), oklch(0.22 0.04 155));
   --green-border: light-dark(oklch(0.85 0.09 155), oklch(0.35 0.08 155));
-  --hair: color-mix(in oklch, var(--ink) 12%, transparent);
-  --sel: color-mix(in oklch, var(--ink) 6%, transparent);
+  --hair: light-dark(color-mix(in oklch, var(--ink) 12%, transparent), color-mix(in oklch, var(--ink) 9%, transparent));
+  --sel: light-dark(color-mix(in oklch, var(--ink) 6%, transparent), color-mix(in oklch, var(--ink) 9%, transparent));
   --card: light-dark(color-mix(in oklch, var(--paper) 35%, white), var(--paper-2));
   --field-bg: light-dark(color-mix(in oklch, var(--paper-2) 70%, var(--paper-3)), var(--paper-3));
   --ground: light-dark(var(--paper-2), var(--paper));
@@ -50,7 +50,7 @@
 /* Web alternative (.kit-p-web): replace the size block above with these values to switch, nothing else changes.
    --fs-h1: 24px; --lh-h1: 30px; --fs-title: 18px; --lh-title: 24px; --fs-body: 14px; --lh-body: 20px;
    --fs-sub: 13px; --lh-sub: 18px; --fs-cap: 12px; --lh-cap: 16px; --fs-label: 11px; --lh-label: 14px;
-   --field: 36px; --field-r: 8px; --search: 32px; --btn-sm: 30px; --btn-md: 36px; --btn-lg: 40px;
+   --field: 36px; --field-r: 8px; --search: 32px; --cmd: 32px; --btn-sm: 30px; --btn-md: 36px; --btn-lg: 40px; --btn-r: 8px;
    --row: 40px; --row2: 52px; --card-r: 12px; --pad: 20px; */
 @media (max-width: 719px) { :root { /* .kit-p-mweb: 16px inputs, no Safari zoom */
   --fs-h1: 26px; --lh-h1: 32px; --fs-title: 20px; --lh-title: 26px; --fs-body: 16px; --lh-body: 22px;
@@ -71,7 +71,8 @@ h1 { font: 650 var(--fs-h1)/var(--lh-h1) 'Inter', ui-sans-serif, system-ui, sans
 .t-label { font-size: var(--fs-label); line-height: var(--lh-label); font-weight: 600; text-transform: uppercase; letter-spacing: 0.07em; color: var(--ink-3); }
 p.sub { margin: 0; color: var(--ink-3); }
 label { font-size: 12px; color: var(--ink-3); display: flex; flex-direction: column; gap: 6px; }
-input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select { font: inherit; font-size: var(--fs-body);
+/* :where() keeps specificity 0 so screen overrides (input[type=search], .lock-pw input, ...) still win. */
+:where(input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select) { font: inherit; font-size: var(--fs-body);
   height: var(--field); padding: 0 12px; border: 1px solid var(--hair); border-radius: var(--field-r);
   background: var(--field-bg); color: var(--ink); }
 textarea { height: auto; padding: 8px 12px; }
@@ -80,7 +81,7 @@ input[type=search] { padding-left: 38px; width: 100%; -webkit-appearance: none; 
 .search { position: relative; } .search .ic { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--ink-3); pointer-events: none; }
 .ic { flex: none; display: inline-block; }
 /* ONE field focus/invalid look. */
-input:not([type=checkbox]):not([type=radio]):not([type=range]):focus, textarea:focus, select:focus, .inp:focus-within {
+:where(input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select):focus, .inp:focus-within {
   outline: none; border-color: var(--amber-deep); background: var(--card);
   box-shadow: 0 0 0 3.5px color-mix(in oklch, var(--amber) 30%, transparent); }
 input[aria-invalid="true"], textarea[aria-invalid="true"], select[aria-invalid="true"], .inp[aria-invalid="true"],
@@ -94,8 +95,7 @@ input[aria-invalid="true"]:focus, textarea[aria-invalid="true"]:focus, .inp[aria
 .inp .act { width: calc(var(--field) - 6px); height: calc(var(--field) - 6px); padding: 0; border: 0; background: transparent;
   border-radius: var(--btn-r); color: var(--ink-3); }
 .inp .act:hover { background: var(--paper-2); color: var(--ink); }
-.auth-word input:not([type=checkbox]):not([type=radio]):not([type=range]):focus, .inp > input:not([type=checkbox]):not([type=radio]):not([type=range]):focus,
-.inp > input[aria-invalid="true"]:focus { box-shadow: none; border-color: transparent; outline: none; background: transparent; }
+.auth-word input:focus, .inp > input, .inp > input:focus, .inp > input[aria-invalid="true"], .inp > input[aria-invalid="true"]:focus { box-shadow: none; border-color: transparent; outline: none; background: transparent; }
 input[type=checkbox]:not([role=switch]) { -webkit-appearance: none; appearance: none; position: relative; flex: none; width: 16px; height: 16px;
   margin: 0; padding: 0; border-radius: 4px; border: 1px solid var(--line-2); background: var(--card); cursor: pointer; }
 input[type=checkbox]:not([role=switch]):checked { background: var(--amber); border-color: var(--amber); }
@@ -173,7 +173,7 @@ button.edit:hover { color: var(--ink); }
 .ed .chip { cursor: pointer; }
 .ed .error button.link { margin-left: 8px; color: inherit; text-decoration: underline; }
 .ed-del { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
-button.danger { background: var(--red); border-color: var(--red); color: var(--on-red); font-weight: 600; }
+button.danger { background: var(--red); border-color: var(--red); color: #fff; font-weight: 600; }
 button.danger-link { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: var(--red); align-self: center; }
 .pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 2px; }
 .pick:empty { display: none; }
@@ -183,7 +183,7 @@ button.danger-link { display: inline-flex; align-items: center; gap: 6px; border
 
 /* Accessibility: visible keyboard focus everywhere, reduced motion, zoom-safe text. */
 :focus-visible { outline: 2px solid var(--amber-deep); outline-offset: 2px; }
-input:not([type=checkbox]):not([type=radio]):not([type=range]):focus-visible, textarea:focus-visible, select:focus-visible, .inp > input:focus-visible { outline: none; }
+:where(input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select):focus-visible, .inp > input:focus-visible { outline: none; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body { overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) {
