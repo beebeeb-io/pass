@@ -200,11 +200,11 @@ test('autofill password update, site add and a restore each reach the shares, th
   expect(pushed.length).toBe(4)
 })
 
-test('a failed share push is thrown, not swallowed', async () => {
+test('a failed share push does not fail the save', async () => {
   const { e } = env()
   const base = e.makeSession
   e.makeSession = async (...a: any[]) => { const s: any = await (base as any)(...a); s.pushItemShares = async () => { throw new Error('boom') }; return s }
   const p = new Pass(e)
   await setup(p)
-  await expect(p.saveItem('v', 'a', item('Zed'), 1)).rejects.toThrow('shared copies were not updated: boom')
+  expect(typeof (await p.saveItem('v', 'a', item('Zed'), 1))).toBe('number')
 })

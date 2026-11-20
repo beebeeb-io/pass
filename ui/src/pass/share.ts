@@ -66,13 +66,14 @@ export async function shareItem(core: PassCore, vaultId: string, itemId: string,
 }
 
 /** After the owner saved an item: refreshes the copy of each share of it so recipients see the edit. Runs through the session
- *  call queue (attachSnapshot wraps it). The save already succeeded, so a failure is thrown as a distinct, readable error:
- *  the caller must not retry the save (it would conflict), the next save pushes again. */
-export async function pushItemShares(core: PassCore, vaultId: string, itemId: string): Promise<void> {
+ *  call queue (attachSnapshot wraps it). Best effort: the save already succeeded, so this NEVER throws (a throw would make the
+ *  UI show an error for a save that went through and re-run it). A failure comes back as a "shares not updated" warning for
+ *  the caller to show as a notice; the next save pushes again. Whether the item has shares is only known inside wasm. */
+export async function pushItemShares(core: PassCore, vaultId: string, itemId: string): Promise<string | undefined> {
   const s = core.s() as unknown as Partial<WasmShare>
-  if (!s.pushItemShares) return
-  try { await s.pushItemShares(vaultId, itemId) } catch (e) {
-    throw new Error(`Saved, but the shared copies were not updated: ${e instanceof Error ? e.message : String(e)}`)
+  if (!s.pushItemShares) return undefined
+  try { await s.pushItemShares(vaultId, itemId); return undefined } catch (e) {
+    return `Saved, but the shared copies were not updated: ${e instanceof Error ? e.message : String(e)}`
   }
 }
 
