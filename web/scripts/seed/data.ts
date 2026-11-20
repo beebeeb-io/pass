@@ -69,6 +69,8 @@ export const VAULTS: { name: string; items: unknown[] }[] = [
     login('Team wiki', 'wiki.example.com', 'ada', { pw: 'Shared-Team-Pw-7!kq' }), // reused with Team chat
     login('Team chat', 'chat.example.com', 'ada', { pw: 'Shared-Team-Pw-7!kq' }),
     login('Guest Wi-Fi portal', 'guest.example.com', 'ada', { pw: 'password1' }), // weak
+    // No "older than a year" fixture: import stamps created/updated with now (needs Rust), so health-old stays empty.
+    // Contact E (not B) holds the REQUESTED emergency grant so the existing "B active" emergency state is unchanged.
     login('Old CMS', 'cms.example.com', 'ada', { urls: ['http://cms.example.com'] }), // http, not https
     login('Gitforge account', 'github.com', 'ada-dev'), // host on core's two-factor list, no one-time code saved
     login('Forum (leaked)', 'leaked.example.com', 'ada', { pw: '123456789' }), // its SHA-1 prefix F7C3B is in the local pwned corpus
