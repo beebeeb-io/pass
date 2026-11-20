@@ -5,6 +5,8 @@ import { attachmentsList } from './attachments.ts'
 import { copyText } from './clipboard.ts'
 import type { Ctx } from './ctx.ts'
 import { h, icon, iconBtn, tile, toast } from './dom.ts'
+import { fmtDate } from './format.ts'
+import { menu, type MenuItem } from './ui.ts'
 import { pickBlock } from './pick.ts'
 
 /** Hidden fields the user chose to show. The shell clears it when the selection changes or the app locks. */
@@ -45,8 +47,8 @@ export const isExpired = (expires: string | undefined, now = Date.now()) => {
   return Number.isFinite(ms) && ms < now
 }
 
-const fmt = (ms: number) => new Date(ms).toLocaleString()
-const fmtDay = (s: string) => { const ms = Date.parse(s); return Number.isFinite(ms) ? new Date(ms).toLocaleDateString() : s }
+const fmt = (ms: number) => fmtDate(ms)
+const fmtDay = (s: string) => { const ms = Date.parse(s); return Number.isFinite(ms) ? fmtDate(ms, false) : s }
 const svg = (tag: string, attrs: Record<string, string>) => {
   const e = document.createElementNS('http://www.w3.org/2000/svg', tag)
   for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v)
@@ -141,10 +143,45 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
   shared.hidden = true
   void loadWho(ctx, shared)
 
+  const acts = actions(ctx, r)
+  const share = () => ctx.go({ k: 'share', vaultId: ctx.vault.id, itemId: r.id })
+  const edit = () => ctx.go({ k: 'edit', row: r, type: it.type })
+  const all = [...it.fields, ...(it.sections ?? []).flatMap((s) => s.fields)]
+  const copy = (name: string, v: string) => () => void copyText(pass, v, name)
+  const user = all.find((f) => f.kind !== 'hidden' && /user|e-?mail|login/i.test(f.name) && f.value)
+  const pw = all.find((f) => f.kind === 'hidden' && /pass/i.test(f.name) && f.value)
+  const site = it.urls[0] ? safeHref(it.urls[0]) : undefined
+  const groups = (): MenuItem[][] => [
+    [{ label: t('item.act.history'), icon: 'history', run: () => ctx.go({ k: 'history', row: r }) },
+      ...(canWrite && !trashed ? [{ label: t('item.act.send'), icon: 'send', run: () => ctx.go({ k: 'send' }) }, { label: t('item.move.to'), icon: 'vault', run: acts.move }] : [])],
+    [...(user ? [{ label: t('item.copy', { name: t('item.username') }), icon: 'copy', run: copy(t('item.username'), user.value) }] : []),
+      ...(pw ? [{ label: t('item.copy', { name: t('item.password') }), icon: 'copy', run: copy(t('item.password'), pw.value) }] : []),
+      ...(it.totp ? [{ label: t('item.copyCode'), icon: 'copy', run: () => void ctx.pass.totp(it.totp!).then((c) => copyText(pass, c.code, t('item.code'))).catch((e) => toast(ctx.fail(e))) }] : []),
+      ...(site ? [{ label: t('item.openSite'), icon: 'link-out', run: () => { window.open(site, '_blank', 'noopener,noreferrer') } }] : [])],
+    ...(canWrite && !trashed ? [[{ label: t('item.act.trash'), icon: 'trash', danger: true, run: acts.trash }]] : []),
+  ]
+  const moreBtn = () => {
+    const b = h('button', { class: 'secondary sm sq more', type: 'button', title: t('item.more'), 'aria-label': t('item.more'), 'aria-haspopup': 'menu' }, icon('more', 14)) as HTMLButtonElement
+    b.addEventListener('click', () => { menu(b, groups(), t('item.more')) })
+    return b
+  }
+
   return h('article', { class: 'item' },
+    h('div', { class: 'navrow' },
+      h('button', { class: 'navback', type: 'button', onclick: () => (document.querySelector('.detail .backbtn') as HTMLElement | null)?.click() }, icon('chevron-right', 18), t('item.vault')),
+      h('span', { class: 'navspace' }),
+      ...(canWrite && !trashed ? [iconBtn('send', t('item.act.share'), share)] : []),
+      moreBtn(),
+      ...(canWrite && !trashed ? [h('button', { class: 'navedit', type: 'button', onclick: edit }, t('item.edit'))] : [])),
     h('div', { class: 'head' }, tile(it, true),
-      h('div', { class: 'grow' }, h('h1', {}, it.title), h('span', { class: 'tag' }, TYPE_LABEL[it.type] ?? it.type), ...(trashed ? [h('span', { class: 'tag' }, t('item.trashed'))] : [])),
-      ...(canWrite && !trashed ? [h('button', { class: 'edit', type: 'button', onclick: () => ctx.go({ k: 'edit', row: r, type: it.type }) }, icon('edit', 14), t('item.edit'))] : [])),
+      h('div', { class: 'grow' }, h('h1', {}, it.title),
+        h('div', { class: 'chips' }, h('span', { class: 'pill' }, TYPE_LABEL[it.type] ?? it.type),
+          h('span', { class: 'pill' }, icon('lock', 11), ctx.vault.name), ...(trashed ? [h('span', { class: 'pill warn' }, t('item.trashed'))] : []))),
+      h('div', { class: 'hact' },
+        ...(canWrite && !trashed ? [h('button', { class: 'secondary sm', type: 'button', onclick: share }, icon('send', 14), t('item.act.share')),
+          h('button', { class: 'secondary sm', type: 'button', onclick: edit }, icon('edit', 14), t('item.edit')),
+          h('button', { class: 'secondary sm sq', type: 'button', title: t('item.act.trash'), 'aria-label': t('item.act.trash'), onclick: acts.trash }, icon('trash', 14))] : []),
+        moreBtn())),
     ...(isSsh && ownsPrivate && Date.now() - it.created < 10 * 60_000
       ? [h('div', { class: 'banner' }, icon('lock', 16), h('div', {}, h('b', {}, t('item.sshMade.title')), h('p', {}, t('item.sshMade.body'))))] : []),
     askBox,
@@ -159,8 +196,8 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
     attachmentsList(ctx, r),
     shared,
     h('p', { class: 'meta' }, h('span', {}, t('item.created', { date: fmt(it.created) })), h('span', {}, t('item.changed', { date: fmt(it.updated) })), ...(expLine ? [expLine] : [])),
-    h('p', { class: 'enc' }, icon('lock', 13), t('item.encrypted')),
-    actions(ctx, r, canWrite, trashed))
+    h('p', { class: 'enc' }, icon('shield', 13), t('item.encrypted')),
+    acts.slot)
 }
 
 const rank = (f: Field) => (f.kind === 'ssh_public' ? 0 : SSH_FINGERPRINT.test(f.name) ? 1 : 2)
@@ -202,9 +239,8 @@ async function loadWho(ctx: Ctx, box: HTMLElement): Promise<void> {
   } catch { /* not shared, or offline: show nothing */ }
 }
 
-function actions(ctx: Ctx, r: ItemRow, canWrite: boolean, trashed: boolean): HTMLElement {
+function actions(ctx: Ctx, r: ItemRow): { slot: HTMLElement; move: () => void; trash: () => void } {
   const slot = h('div', {})
-  const btn = (label: string, on: () => void, cls = '') => h('button', { class: cls, type: 'button', onclick: on }, label)
   const move = () => {
     const others = ctx.vaults.filter((v) => v.id !== ctx.vault.id && v.role !== 'viewer')
     const sel = h('select', { 'aria-label': t('item.move.to') }, ...others.map((v) => h('option', { value: v.id }, v.name))) as HTMLSelectElement
@@ -222,10 +258,7 @@ function actions(ctx: Ctx, r: ItemRow, canWrite: boolean, trashed: boolean): HTM
       try { await ctx.pass.saveItem(ctx.vault.id, r.id, { ...r.item, trashed: Date.now(), updated: Date.now() }, r.revision); toast(t('item.trash.done')); ctx.sel = undefined; await ctx.load(); ctx.drawAll() } catch (e) { toast(ctx.fail(e)) }
     } }, t('item.trash.ok')),
     h('button', { class: 'link', type: 'button', onclick: () => slot.replaceChildren() }, t('item.cancel'))))
-  return h('div', {}, h('div', { class: 'acts' },
-    ...(canWrite && !trashed ? [btn(t('item.act.share'), () => ctx.go({ k: 'share', vaultId: ctx.vault.id, itemId: r.id}))] : []),
-    btn(t('item.act.history'), () => ctx.go({ k: 'history', row: r })),
-    ...(canWrite && !trashed ? [btn(t('item.act.send'), () => ctx.go({ k: 'send' })), btn(t('item.act.move'), move), btn(t('item.act.trash'), trash, 'warn')] : [])), slot)
+  return { slot, move, trash }
 }
 
 function totpLive(ctx: Ctx, secret: string): HTMLElement {
