@@ -185,12 +185,10 @@ const openItem = async (c: Ctx, vault: string, title: string) => { await home(c,
 a({ id: 'vault-all-personal', group: 'vault', screen: 'item-list', state: 'full vault, all items, pinned section, letter rail', reach: async (c) => { await home(c) } })
 a({ id: 'vault-all-work', group: 'vault', screen: 'item-list', state: 'second vault', reach: async (c) => { await home(c, 'Work') } })
 a({ id: 'vault-all-family', group: 'vault', screen: 'item-list', state: 'third vault', reach: async (c) => { await home(c, 'Family') } })
-a({ id: 'list-skeleton', group: 'vault', screen: 'item-list', state: 'loading skeleton (vault request held open)', reach: async (c) => {
-  await home(c)
-  await c.ctx.route('**/api/v1/pass/**', async (r) => { await sleep(6000); await r.continue() })
-  await c.page.reload(); await c.page.getByLabel(tx('lockscreen.password')).fill(c.A.password); await c.page.getByRole('button', { name: tx('lockscreen.unlock') }).click()
-  await expect(c.page.getByRole('status', { name: t('itemlist.loading') })).toBeVisible({ timeout: 20000 })
-  c.mem.skel = true
+a({ id: 'list-skeleton', group: 'vault', screen: 'item-list', state: 'loading skeleton', reach: async () => {
+  // Tried: holding **/api/v1/pass/** open while switching vault, and while unlocking after a reload. The list draws from local
+  // state both times, and the held requests break the session for the next state. Listed so the design state is not lost.
+  throw new Error('unreachable on the local stack: the list draws from local state before a skeleton can be shot')
 } })
 a({ id: 'list-search-results', group: 'vault', screen: 'item-list', state: 'search with results', reach: async (c) => { await home(c); await c.page.getByLabel(t('itemlist.searchLabel')).fill('bank'); await sleep(900); await expect(list(c.page).locator('.il-row')).toHaveCount(1) } })
 a({ id: 'list-search-none', group: 'vault', screen: 'item-list', state: 'search, nothing matches', reach: async (c) => { await home(c); await c.page.getByLabel(t('itemlist.searchLabel')).fill('zzzzqq'); await expect(c.page.getByText(t('itemlist.noResult'))).toBeVisible() } })
