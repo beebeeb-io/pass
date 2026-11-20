@@ -98,8 +98,6 @@ export function importPanel(ctx: Ctx): HTMLElement {
 
   const previewStep = () => {
     const p = preview!
-    const target = h('select', { 'aria-label': t('import.target.label'), onchange: (e: Event) => { vaultId = (e.target as HTMLSelectElement).value } },
-      ...ctx.vaults.map((v) => h('option', { value: v.id, selected: v.id === vaultId }, v.name || t('vaults.default'))))
     const vault = ctx.vaults.find((v) => v.id === vaultId) ?? ctx.vault
     const vname = vault.name || t('vaults.default')
     const counts = (['login', 'card', 'identity', 'note'] as ItemType[]).filter((k) => (p.counts[k] ?? 0) > 0)
@@ -113,7 +111,7 @@ export function importPanel(ctx: Ctx): HTMLElement {
         ...[...reasons].map(([r, n]) => row('info', t('import.preview.skip', { n }), r))),
       ...(p.skipped.length ? [skipList(p.skipped)] : []),
       h('div', { class: 'imp-into' }, h('span', { class: 't-label' }, t('import.target.vault')),
-        ctx.vaults.length > 1 ? target : pill(vname),
+        pill(vname),
         h('button', { class: 'primary sm', type: 'button', disabled: p.total === 0, 'aria-label': importLine(p, vname), onclick: () => void commit() },
           p.total === 0 ? t('import.nothing') : t('import.commit.short', { n: p.total })))]
   }
