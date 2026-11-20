@@ -134,7 +134,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     eye.forEach((b) => b.classList.add('act'))
     const gen = canGenerate(f) ? [h('button', { class: 'chip gen', type: 'button', 'aria-expanded': String(popFor === f.id), onclick: () => { popFor = popFor === f.id ? '' : f.id; draw() } }, icon('gen', 13), t('editor.generate'))] : []
     const vi = valueInput(f)
-    const row2 = vi instanceof HTMLInputElement ? field({ icon: fieldIcon(f), input: vi, actions: [...eye, ...gen] }).el : h('div', { class: 'ed-line' }, vi, ...eye, ...gen)
+    const row2 = vi instanceof HTMLInputElement ? field({ icon: fieldIcon(f), input: vi, actions: [...eye, ...gen] }).el : h('div', { class: 'ed-line' }, ...(f.kind === 'month' ? [icon('calendar', 16)] : []), vi, ...eye, ...gen)
     const el = h('div', { class: 'ed-field', 'data-id': f.id }, head, row2, ...(popFor === f.id ? [popover(f)] : []), ...ask)
     el.addEventListener('dragover', (ev) => { if (custom) ev.preventDefault() })
     el.addEventListener('drop', (ev) => { const from = list.fields.findIndex((x) => x.id === ev.dataTransfer?.getData('text/plain')); if (custom && from >= 0) { ev.preventDefault(); const to = list.fields.indexOf(f); if (!standard.has(list.fields[from]!.id)) { focusId = 'h:' + list.fields[from]!.id; moveInList(list.fields, from, to); draw() } } })
@@ -223,13 +223,13 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
           h('button', { class: 'chip', type: 'button', onclick: () => { draft.sections!.push(newSection()); draw() } }, '+ ' + t('editor.section.add'))),
         ...sections),
       err,
-      ...(leaving || row ? [h('div', { class: 'ed-actions' },
-        ...(leaving ? [h('span', { class: 'ed-del', role: 'alertdialog' }, t('editor.leave.ask'), h('button', { class: 'danger', type: 'button', onclick: leave }, t('editor.leave.ok')), h('button', { class: 'link', type: 'button', onclick: () => { confirm = ''; draw() } }, t('editor.leave.stay')))] : []),
+      ...(row ? [h('div', { class: 'ed-actions' },
         ...(row ? [confirm === 'trash'
           ? h('span', { class: 'ed-del', role: 'alertdialog' }, t('editor.delete.ask'), h('button', { class: 'danger', type: 'button', onclick: del }, t('editor.delete.ok')), h('button', { class: 'link', type: 'button', onclick: () => { confirm = ''; draw() } }, t('editor.delete.keep')))
           : h('button', { class: 'danger-link', type: 'button', onclick: () => { confirm = 'trash'; draw() } }, icon('trash', 14), t('editor.delete'))] : []))] : []))
     form.prepend(h('div', { class: 'ed-head' }, h('h1', {}, row ? t('editor.edit', { type: sentence(label) }) : t('editor.new', { type: sentence(label) })),
-      h('div', { class: 'ed-hbtns' }, h('button', { class: 'ghost sm', type: 'button', onclick: () => { if (dirty()) { confirm = 'leave'; draw() } else leave() } }, t('editor.cancel')), save)))
+      h('div', { class: 'ed-hbtns' }, h('button', { class: 'ghost sm', type: 'button', onclick: () => { if (dirty()) { confirm = 'leave'; focusId = 'leave-ok'; draw() } else leave() } }, t('editor.cancel')), save),
+      ...(leaving ? [h('div', { class: 'ed-leave', role: 'alertdialog' }, t('editor.leave.ask'), h('button', { class: 'danger', type: 'button', 'data-fid': 'leave-ok', onclick: leave }, t('editor.leave.ok')), h('button', { class: 'link', type: 'button', onclick: () => { confirm = ''; draw() } }, t('editor.leave.stay')))] : [])))
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       if (saving) return
