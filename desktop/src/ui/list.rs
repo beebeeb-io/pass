@@ -39,15 +39,13 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
     #[cfg(not(target_os = "macos"))]
     let Some(open) = &s.open else { return el() };
     #[cfg(not(target_os = "macos"))]
-    let sidebar = col()
-        .w(200.0)
-        .h_full()
-        .px(8.0)
-        .py(12.0)
+    // The nav scrolls (h 0 + grow) so the footer (Lock now, Sign out) stays in the window at any height.
+    let nav_list = col()
+        .w_full()
+        .h(0.0)
+        .grow(1.0)
         .gap(2.0)
-        .fill(t.sidebar_bg)
-        .child(lockup(t))
-        .child(el().h(12.0))
+        .scroll(rune::ScrollSpec { stick_bottom: false })
         .child(label("side-vault", &open.name, type_::SECTION_LABEL, t.text_secondary))
         .children(FILTERS.iter().enumerate().map(|(i, (name, kind))| {
             let kind = *kind;
@@ -67,7 +65,17 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         .child(nav("nav-travel", "Travel mode", false, t).on_press(|s: &mut State| s.open_travel()))
         .child(nav("nav-export", "Export", false, t).on_press(|s: &mut State| s.open_export()))
         .child(nav("nav-settings", "Settings", false, t).on_press(|s: &mut State| s.open_settings()))
-        .child(spacer())
+        ;
+    let sidebar = col()
+        .w(200.0)
+        .h_full()
+        .px(8.0)
+        .py(12.0)
+        .gap(2.0)
+        .fill(t.sidebar_bg)
+        .child(lockup(t))
+        .child(el().h(12.0))
+        .child(nav_list)
         .child(match &s.note {
             // Offline, the banner above the list carries the reason.
             Some(words) if open.online => label("side-note", words, type_::STATUS, t.text_secondary),
@@ -145,7 +153,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
 /// macOS: the list and pane row takes the space left (h 0 + grow), so a tall editor scrolls inside its pane
 /// instead of pushing the sidebar footer (Lock now, Sign out) out of the window.
 fn content_row(r: El) -> El {
-    if cfg!(target_os = "macos") { r.h(0.0) } else { r }
+    r.h(0.0)
 }
 
 /// A square initial tile, as on the board's list rows and detail header.

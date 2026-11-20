@@ -8,7 +8,7 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
     let d: &Draft = &s.draft;
     // macOS (960x640 default window): the body takes the pane width so wrapping rows wrap and the pane scrolls.
     let mut body = col().gap(10.0);
-    if cfg!(target_os = "macos") {
+    if true {
         body = body.w_full();
     }
     body = body.child(label(
@@ -20,7 +20,7 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
     if d.id.is_none() {
         // The type menu (PM-07g): a new item can still change type.
         let mut types = row().gap(6.0).wrap();
-        if cfg!(target_os = "macos") {
+        if true {
             types = types.w_full();
         }
         for ty in ItemType::ALL {
@@ -129,7 +129,6 @@ fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
             ),
         );
     // macOS: name + value on the first line, the buttons on a wrapping second line.
-    let mac = cfg!(target_os = "macos");
     let first = line;
     let mut acts: Vec<El> = Vec::new();
     if secret && sec.is_none() {
@@ -161,11 +160,8 @@ fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
             }
         }));
     }
-    if mac {
+    {
         col().gap(6.0).w_full().child(first).child(row().gap(8.0).wrap().w_full().children(acts))
-    } else {
-        // Windows: one row, as before.
-        first.children(acts)
     }
 }
 
@@ -175,7 +171,7 @@ fn add_flow(d: &Draft, t: &Theme) -> El {
         AddStep::Closed => el().h(0.0),
         AddStep::Choose => {
             let mut kinds = row().gap(6.0).wrap();
-            if cfg!(target_os = "macos") {
+            if true {
                 kinds = kinds.w_full();
             }
             for (kind, words) in ADDABLE {
