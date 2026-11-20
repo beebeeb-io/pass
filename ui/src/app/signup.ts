@@ -148,7 +148,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     const wrote = h('input', { type: 'checkbox', id: 'su-wrote' })
     const go = h('button', { class: 'primary', type: 'button', disabled: true, onclick: () => void stepConfirm() }, t('signup.phrase.go'))
     wrote.addEventListener('change', () => (wrote as HTMLInputElement).checked ? go.removeAttribute('disabled') : go.setAttribute('disabled', ''))
-    draw(undefined, ...head('phrase', t('signup.phrase.title'), t('signup.phrase.sub')),
+    draw(back(() => void stepPassword()), ...head('phrase', t('signup.phrase.title'), t('signup.phrase.sub')),
       h('ol', { class: 'su-words' }, ...phrase.map((w, i) => h('li', {}, h('span', { class: 'n' }, String(i + 1)), h('span', { class: 'w' }, w)))),
       h('div', { class: 'su-warn', role: 'note' }, icon('lock', 18), h('div', {}, h('b', {}, t('signup.phrase.warn.title')), h('p', {}, t('signup.phrase.warn.body')))),
       h('button', { type: 'button', class: 'su-copy', onclick: () => void copyText(pass, phrase.join(' '), t('signup.phrase.copied')) }, icon('copy', 15), t('signup.phrase.copy')),

@@ -3,14 +3,14 @@
 .signup h1 { margin: 6px 0 0; font-size: var(--fs-h1); line-height: var(--lh-h1, 28px); letter-spacing: -0.01em; }
 .signup .locktile, .signup .su-spin { align-self: center; }
 .signup .auth:has(.su-spin) { align-items: center; text-align: center; }
-.su-progress { display: flex; flex-direction: column; gap: 6px; }
-.su-segs { display: flex; gap: 4px; }
-.su-progress .seg { flex: 1; height: 3px; border-radius: 3px; background: var(--line); }
+.su-progress { display: flex; align-items: center; gap: 10px; }
+.su-segs { display: flex; gap: 4px; flex: 1; }
+.su-progress .seg { flex: 1; min-width: 0; height: 3px; border-radius: 3px; background: var(--line); }
 .su-progress .seg.on { background: var(--ink); }
 .su-n { font-family: var(--mono); font-size: var(--fs-cap); line-height: var(--lh-cap); color: var(--ink-3); white-space: nowrap; }
 .signup .sub { margin: 0; }
 .signup button.link { align-self: flex-start; font-size: var(--fs-cap); text-decoration: underline; margin-top: -4px; }
-.signup .authshell-back { font-size: var(--fs-body); text-decoration: none; margin-top: 0; }
+.signup .auth button.link.authshell-back { font-size: var(--fs-body); text-decoration: none; margin-top: 0; }
 .signup .auth-form { gap: 12px; }
 @media (max-width: 719px) {
   .signup .authshell-main .auth { flex: 1; }
