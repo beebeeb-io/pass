@@ -5,6 +5,7 @@ import { copyText } from './clipboard.ts'
 import { h, icon, tile, toast } from './dom.ts'
 import { TYPE_LABEL } from '../list.ts'
 import { subtitle } from '../list.ts'
+import { emptyState } from './ui.ts'
 import { t } from '../i18n.ts'
 
 /** Subsequence match score, higher is better; -1 = no match. Prefix and word-start hits rank first. */
@@ -63,9 +64,12 @@ export function openCmdk(ctx: Ctx): void {
   const input = h('input', { type: 'text', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'cmdk-list', 'aria-autocomplete': 'list',
     placeholder: t('cmdk.placeholder'), 'aria-label': t('cmdk.placeholder'), autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement
   const list = h('div', { class: 'cmdk-list', id: 'cmdk-list', role: 'listbox', 'aria-label': t('cmdk.label') })
+  const count = h('div', { class: 'cmdk-count', 'aria-live': 'polite' })
   const box = h('div', { class: 'cmdk', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('cmdk.label') },
-    h('div', { class: 'cmdk-in' }, icon('search', 16), input), list,
-    h('div', { class: 'cmdk-foot' }, h('span', {}, t('cmdk.hint')), h('span', { class: 'copyhint' }, t('cmdk.copyHint', { mod: mac ? '⌘' : 'Ctrl+' }))))
+    h('div', { class: 'dlg-head' }, h('span', { class: 'dlg-title' }, t('cmdk.title')),
+      h('button', { class: 'dlg-x ghost', type: 'button', 'aria-label': 'Close', onclick: () => close() }, icon('x', 14))),
+    h('div', { class: 'cmdk-in' }, h('div', { class: 'inp' }, icon('search', 16), input)), count, list,
+    h('div', { class: 'cmdk-foot' }, t('cmdk.foot', { mod: mac ? '⌘' : 'Ctrl ' })))
   const scrim = h('div', { class: 'cmdk-scrim' }, box)
 
   function close() {
@@ -90,9 +94,15 @@ export function openCmdk(ctx: Ctx): void {
       if (i === nItems) kids.push(h('div', { class: 'cmdk-sec', role: 'presentation' }, t('cmdk.commands')))
       kids.push(h('div', { class: 'cmdk-row', role: 'option', id: 'cmdk-o' + i, 'aria-selected': String(i === sel),
         onclick: () => void run(e), onmousemove: () => { if (sel !== i) { sel = i; mark() } } },
-        e.row ? tile(e.row.item) : icon(e.ic, 16), h('span', { class: 't' }, e.title), ...(e.sub ? [h('span', { class: 's' }, e.sub)] : [])))
+        e.row ? tile(e.row.item) : h('span', { class: 'tile' }, icon(e.ic, 16)),
+        h('span', { class: 'cmdk-txt' }, h('span', { class: 't' }, e.title),
+          ...(e.sub ? [h('span', { class: e.row && e.row.item.type !== 'login' ? 's mono' : 's' }, e.sub)] : [])),
+        h('span', { class: 'kbd cmdk-enter', 'aria-hidden': 'true' }, '↵')))
     })
-    if (!shown.length) kids.push(h('div', { class: 'cmdk-empty', role: 'presentation' }, t('cmdk.empty')))
+    if (!shown.length) kids.push(h('div', { class: 'cmdk-empty', role: 'presentation' },
+      emptyState({ icon: 'search', title: t('cmdk.emptyTitle', { q: input.value.trim() }), body: t('cmdk.emptyBody') })))
+    count.textContent = shown.length ? t(shown.length === 1 ? 'cmdk.result1' : 'cmdk.resultsN', { n: shown.length }) : ''
+    count.hidden = !shown.length
     list.replaceChildren(...kids)
     mark()
   }
