@@ -42,7 +42,7 @@ export function exportPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   let busy = false
   let seq = 0
   const counts = new Map<string, number>()
-  const wrap = h('div', { class: 'panel' })
+  const wrap = h('div', { class: 'panel ex' })
 
   const loadCounts = () => {
     for (const v of ctx.vaults) {

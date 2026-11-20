@@ -1,5 +1,5 @@
-.panel > .seg { display: flex; width: 100%; }
-.panel h1 { font-size: var(--fs-h1); }
+.ex > .seg { display: flex; width: 100%; }
+.ex h1 { font-size: var(--fs-h1); }
 .ex-genrow { display: flex; gap: 8px; flex-wrap: wrap; }
 .ex-hint { font-size: var(--fs-sub); color: var(--ink-3); margin: 0; }
-.panel > button.primary { align-self: flex-start; width: auto; }
+.ex > button.primary { align-self: flex-start; width: auto; }
