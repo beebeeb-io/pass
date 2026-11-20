@@ -23,11 +23,16 @@
 .lock-ring.off { border-color: var(--line); color: var(--ink-3); }
 .lock-offer { align-items: center; text-align: center; }
 .lock-offer .lock-card { text-align: center; }
-.lock-offer-banner { flex: none; box-sizing: border-box; width: 100%;
-  display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 16px;
-  background: var(--card); border: 1px solid var(--line); font-size: 13px; color: var(--ink-2); }
-.lock-offer-text { flex: 1 1 240px; }
-.lock-offer-text b { display: block; color: var(--ink); font-weight: 600; margin-bottom: 2px; }
-.lock-offer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.lock-offer-modal { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: oklch(0 0 0 / 0.4); }
-.lock-offer-modal .lock-card { width: min(380px, calc(100vw - 32px)); padding: 20px; border-radius: 16px; background: var(--card); text-align: center; }
+.lock-offer-banner { flex: none; box-sizing: border-box; width: 100%; max-height: 200px; margin: 0 0 8px; overflow: hidden;
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 4px 10px; padding: var(--pad); border-radius: var(--card-r);
+  background: var(--card); border: 1px solid var(--hair); font-size: var(--fs-sub); line-height: var(--lh-sub); color: var(--ink-2); }
+.lock-offer-tile { grid-row: 1; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--sel); color: var(--ink); }
+.lock-offer-text { min-width: 0; }
+.lock-offer-text b { display: block; color: var(--ink); font-size: var(--fs-body); font-weight: 600; }
+.lock-offer-actions { grid-column: 1 / -1; display: flex; flex-wrap: nowrap; white-space: nowrap; align-items: center; gap: 8px; margin-top: 6px; }
+.lock-offer-banner > .error { grid-column: 2; margin: 0; }
+.lock-offer-pin { display: flex; flex-direction: column; gap: 12px; align-items: center; }
+.lock-offer-pin .sub { margin: 0; font-size: var(--fs-sub); color: var(--ink-3); text-align: center; }
+@media (max-width: 719px) {
+  .lock-offer-banner { max-height: none; overflow: visible; }
+}
