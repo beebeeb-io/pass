@@ -126,12 +126,15 @@ export const FRAME_MAP: Record<string, Entry> = {
   'generator-pin': u('PM-08', 'PIN mode not drawn'),
   // sharing, send, emergency
   'shared-with-me': m('PM-22'),
+  'shared-with-me-empty': u('PM-22', 'nothing shared with you yet not drawn'),
   'share-item': m('PM-21', 'PM-21c'),
   'share-vault': u('PM-21', 'share a whole vault not drawn'),
   'send-list': m('PM-23c'),
   'send-form': m('PM-23'),
   'send-ready': m('PM-23b'),
+  'send-list-finished': m('PM-23c'), // lower half of the frame: the finished group
   'emergency': m('PM-24'),
+  'emergency-requested': m('PM-24b'),
   'emergency-add': u('PM-24', 'add a trusted contact form not drawn'),
   // travel, health
   'travel-off': u('PM-26', 'only travel mode on is drawn'),
@@ -152,8 +155,10 @@ export const FRAME_MAP: Record<string, Entry> = {
   'import-wrong-format': m('PM-41c'),
   'import-password': u('PM-41c', 'password-protected file not drawn'),
   'import-preview': m('PM-41'),
+  'import-result': m('PM-42'),
   'export-form': m('PM-43'),
   'export-csv': u('PM-43', 'CSV unencrypted warning not drawn'),
+  'export-done': m('PM-43'),
   'export-error': u('PM-43', 'export validation error not drawn'),
   // settings
   'settings-general': u('PM-15', 'general tab not drawn'),
@@ -169,9 +174,14 @@ export const FRAME_MAP: Record<string, Entry> = {
   'account-activity': u('PM-A55', 'account activity tab not drawn'),
   'account-delete': m('PM-A58'),
   'account-devices-signout-confirm': m('PM-A56'),
+  'account-devices-signout-one-confirm': m('PM-A56'),
+  'account-delete-type': m('PM-A59'),
   'account-devices-signout-all-confirm': m('PM-A57a'),
   'account-devices-signout-this-confirm': m('PM-A57'),
   'approve-code': m('PM-A12'),
+  'approve-review': m('PM-A13'),
+  'approve-approved': m('PM-A15'),
+  'approve-denied': m('PM-A16'),
   'approve-no-match': u('PM-A13', 'no request matches that code not drawn'),
   // system
   'system-offline': m('PM-03e'),
@@ -180,6 +190,7 @@ export const FRAME_MAP: Record<string, Entry> = {
   'toast-saved': u('PM-04e', 'copy toast in the app shell not drawn; PM-04e is the copied crop'),
   // lock
   'lock-password': m('PM-02'),
+  'lock-offer': m('PM-01d'),
   'lock-wrong-password': u('PM-02b', 'wrong password not drawn; PM-02b is biometric failed'),
   'lock-offline': u('PM-03e', 'unlock while offline lands in the offline shell'),
   'lock-unlocking': u('PM-02', 'unlocking spinner not drawn'),

@@ -1,7 +1,8 @@
 // Seeds the local Pass stack THROUGH THE REAL WEB APP (headless Chromium -> real API; all crypto runs in the wasm client).
 // Localhost only. Run by `pass-local.sh up`; writes dev credentials to PASS_SEED_OUT. Dev accounts, not real ones.
-//   A  pf-a@example.com  3 vaults (Personal, Work, Family), ~36 items of every type, favourites, trash, history, an attachment,
-//                        a vault + an item shared by B, an emergency contact (B)
+//   A  pf-a@example.com  3 vaults (Personal, Work, Family), ~42 items of every type (incl. one flagged by each password-health
+//                        check), favourites, trash, history, an attachment, a vault + an item shared by B, an emergency contact (B),
+//                        a pending emergency invite, a contact (E) who has asked for access, one used-up Send link
 //   B  pf-b@example.com  owns "Studio" (shared whole with A) and "Solo" (one item shared with A)
 //   C  pf-c@example.com  plain account; the local API grants Pass to everyone (BB_PASS_FOR_ALL), see the README for not-enabled
 import { chromium, expect, type Browser, type Page } from '@playwright/test'
@@ -183,6 +184,65 @@ async function shareFromB(page: Page, aEmail: string) {
   log('B shared an item and a vault with A')
 }
 
+/** A's extra Pass-tool data: a pending emergency invite, a second contact (E) whose access request is waiting, a used-up Send link. */
+async function seedExtras(browser: Browser, a: Acct, page: Page): Promise<Acct> {
+  const pending = mail('pending')
+  await selectVault(page, 'Personal')
+  await openTool(page, 'shell.emergency')
+  await page.getByRole('button', { name: t('emergency.add') }).click()
+  await page.getByLabel(t('emergency.email')).fill(pending)
+  await page.getByLabel(t('emergency.wait')).fill('3')
+  await page.getByRole('button', { name: t('emergency.invite') }).click()
+  await expect(page.getByText(pending).first()).toBeVisible()
+  log('pending emergency invite')
+
+  const ectx = await browser.newContext({ baseURL: WEB, viewport: { width: 1440, height: 900 } })
+  const ep = await ectx.newPage()
+  const e = await signUp(ep, mail('e'))
+  await openPass(ep, 'Solo')
+  await openTool(page, 'shell.emergency')
+  await page.getByRole('button', { name: t('emergency.add') }).click()
+  await page.getByLabel(t('emergency.email')).fill(e.email)
+  await page.getByLabel(t('emergency.wait')).fill('14')
+  await page.getByRole('button', { name: t('emergency.invite') }).click()
+  await expect(page.getByText(e.email).first()).toBeVisible()
+  await openTool(ep, 'shell.emergency')
+  await ep.getByRole('button', { name: t('emergency.accept'), exact: true }).first().click()
+  await expect(ep.getByText(t('emergency.accepted'))).toBeVisible()
+  await page.reload()
+  await unlockWithPassword(page, a.password)
+  await openTool(page, 'shell.emergency')
+  await page.getByRole('button', { name: e.email }).first().click()
+  await page.getByLabel(t('emergency.safety.matches')).check()
+  await page.getByRole('button', { name: t('emergency.confirm'), exact: true }).click()
+  await expect(page.getByRole('button', { name: t('emergency.confirm'), exact: true })).toBeHidden({ timeout: 30_000 })
+  await ep.reload()
+  await unlockWithPassword(ep, e.password)
+  await openTool(ep, 'shell.emergency')
+  await ep.getByRole('button', { name: a.email }).first().click()
+  await ep.getByRole('button', { name: t('emergency.request'), exact: true }).click()
+  await expect(ep.getByText(t('emergency.requested'))).toBeVisible({ timeout: 30_000 })
+  log('contact E has asked for emergency access')
+  await ectx.close()
+
+  // a Send link opened once with "1 time" is used up
+  await selectVault(page, 'Personal')
+  await openItem(page, 'Home Wi-Fi')
+  await page.getByRole('button', { name: t('item.act.send'), exact: true }).click()
+  await page.getByRole('group', { name: t('send.form.opens') }).getByRole('button', { name: t('send.max.1'), exact: true }).click()
+  await page.getByRole('button', { name: t('send.form.create') }).click()
+  const shown = (await page.getByTestId('send-url').innerText()).trim()
+  const u = new URL(shown) // the app builds links on the production origin: open the same path on the local server
+  const rctx = await browser.newContext({ baseURL: WEB })
+  const rp = await rctx.newPage()
+  await rp.goto(new URL(u.pathname + u.hash, WEB).toString())
+  await expect(rp.getByRole('heading', { name: 'Home Wi-Fi' })).toBeVisible({ timeout: 60_000 })
+  await rctx.close()
+  await page.getByRole('button', { name: t('send.ready.done') }).click()
+  log('used-up Send link')
+  return e
+}
+
 const browser = await chromium.launch()
 try {
   const bs = await seedB(browser)
@@ -205,6 +265,7 @@ try {
   await as.page.getByRole('button', { name: /^Studio/ }).first().click({ timeout: 60_000 })
   await expect(as.page.getByText('Studio wiki').first()).toBeVisible({ timeout: 60_000 })
   log('A accepted the vault share')
+  const e = await seedExtras(browser, as.a, as.page)
   const cp = await browser.newContext({ baseURL: WEB })
   const c = await signUp(await cp.newPage(), mail('c'))
   writeFileSync(OUT, JSON.stringify({
@@ -212,6 +273,7 @@ try {
     accounts: [
       { id: 'A', ...as.a, note: 'Pass user: vaults Personal, Work, Family; shared items from B; B is the emergency contact' },
       { id: 'B', ...bs.b, note: 'shares item + vault Studio with A; emergency contact of A' },
+      { id: 'E', ...e, note: 'emergency contact of A whose access request is waiting (grantor view of a requested grant)' },
       { id: 'C', ...c, note: 'plain account (the local API grants Pass to all; stub /pass 403 for the not-enabled screen)' },
     ],
   }, null, 2), { mode: 0o600 })
