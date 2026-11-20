@@ -82,10 +82,7 @@ pub(super) fn second_factor(s: &State, t: &Theme) -> El {
                     .label("Sign in".to_string())
                     .focusable(true)
                     .child(label("code-back-label", "‹ Sign in", type_::CAPTION, t.text_secondary))
-                    .on_press(|s: &mut State| {
-                        code_input::set_backup(false);
-                        s.go_sign_in();
-                    }),
+                    .on_press(|s: &mut State| s.leave_second_step()),
             )
             .child(label("title", "Second step", H1, t.text))
             .child(

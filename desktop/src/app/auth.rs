@@ -3,7 +3,44 @@
 #[allow(unused_imports)]
 use super::*;
 
+use std::cell::Cell;
+
+// The second step's screen-local state. It lives on the UI thread (like `APP`): presses and `drain` both run
+// there, and a worker only ever carries a copy of the attempt number.
+thread_local! {
+    /// Backup-code mode: the field is a plain text input instead of the six boxes.
+    static CODE_BACKUP: Cell<bool> = const { Cell::new(false) };
+    /// Goes up each time the person leaves the second step; an answer that carries an older number is dropped.
+    static CODE_ATTEMPT: Cell<u64> = const { Cell::new(0) };
+}
+
+/// What `submit_code` sends for the field's text. The six boxes send digits only, at most six: the field is
+/// tidied before an edit lands, not after, so its text can still hold a raw paste ("482 091") or a 7th digit.
+/// A backup code goes as typed.
+fn code_to_send(raw: &str, backup: bool) -> String {
+    if backup { raw.trim().to_string() } else { State::code_digits(raw) }
+}
+
 impl State {
+    pub(crate) const CODE_LEN: usize = 6;
+
+    /// The digits in `raw`, at most `CODE_LEN`; everything else (spaces, dashes from a paste) is dropped.
+    pub(crate) fn code_digits(raw: &str) -> String {
+        raw.chars().filter(char::is_ascii_digit).take(Self::CODE_LEN).collect()
+    }
+
+    pub(crate) fn code_backup() -> bool {
+        CODE_BACKUP.with(Cell::get)
+    }
+
+    pub(crate) fn set_code_backup(on: bool) {
+        CODE_BACKUP.with(|b| b.set(on));
+    }
+
+    fn code_attempt() -> u64 {
+        CODE_ATTEMPT.with(Cell::get)
+    }
+
     /// Sign-in: email and password go to the server (OPAQUE, through core); the password never leaves this call
     /// except to be sealed into the keybag once the recovery step finishes.
     pub fn sign_in(&mut self) {
@@ -18,6 +55,9 @@ impl State {
         let pw = Zeroizing::new(self.password.text.clone());
         self.password.clear();
         self.problem = None;
+        // A new sign-in starts the second step on the six boxes, whatever the last one ended on (so a failed
+        // sign-in, `Done::Auth(Err)`, never leaves backup mode behind).
+        Self::set_code_backup(false);
         self.signin_password = Some(pw.clone());
         let session = self.session.clone();
         self.spawn(move || Done::Auth(flow::sign_in(&session, &email, &pw)));
@@ -34,15 +74,81 @@ impl State {
         if self.busy {
             return;
         }
-        let code = self.code.text.trim().to_string();
+        let backup = Self::code_backup();
+        let code = code_to_send(&self.code.text, backup);
         if code.is_empty() {
             self.problem = Some("Enter the code.");
+            return;
+        }
+        if !backup && code.len() < Self::CODE_LEN {
+            self.problem = Some("Enter all 6 digits.");
             return;
         }
         self.code.clear();
         self.problem = None;
         let session = self.session.clone();
-        self.spawn(move || Done::Code(flow::second_factor(&session, &code)));
+        let attempt = Self::code_attempt();
+        self.spawn(move || {
+            let result = flow::second_factor(&session, &code);
+            Done::Apply(Box::new(move |s: &mut State| s.code_done(attempt, result)))
+        });
+    }
+
+    /// The second step's answer. One for an attempt the person walked away from (the back link during
+    /// "Checking…") changes nothing on screen; the session it may have opened is ended instead.
+    fn code_done(&mut self, attempt: u64, result: Result<(), Fail>) {
+        if attempt != Self::code_attempt() {
+            return self.end_half_session();
+        }
+        match result {
+            Ok(()) => {
+                Self::set_code_backup(false);
+                self.problem = None;
+                // "Does this account have Pass?" still shows "Checking…" on this screen: same guard.
+                let session = self.session.clone();
+                self.spawn(move || {
+                    let pass = flow::check_pass(&session);
+                    Done::Apply(Box::new(move |s: &mut State| s.code_pass_done(attempt, pass)))
+                });
+            }
+            Err(f) => self.problem = Some(f.words()),
+        }
+    }
+
+    fn code_pass_done(&mut self, attempt: u64, pass: Result<bool, Fail>) {
+        if attempt != Self::code_attempt() {
+            return self.end_half_session();
+        }
+        match pass {
+            Ok(true) => self.pass_on(),
+            Ok(false) => self.not_enabled(),
+            Err(f) => self.problem = Some(f.words()),
+        }
+    }
+
+    /// The back link on the second step: the attempt is over, also when its answer is still on the way. The
+    /// password kept for the recovery step goes, and so does the session.
+    pub fn leave_second_step(&mut self) {
+        CODE_ATTEMPT.with(|a| a.set(a.get().wrapping_add(1)));
+        Self::set_code_backup(false);
+        self.signin_password = None;
+        self.code.clear();
+        // While a check runs it holds the session; its answer arrives as an abandoned attempt and ends the
+        // session then. `busy` stays set until that answer, so a new sign-in can't start underneath it.
+        if !self.busy {
+            self.end_half_session();
+        }
+        self.go_sign_in();
+    }
+
+    /// Forget the sign-in that never got past the second step (and revoke it on the server if the code had
+    /// just been accepted). A job like any other, so nothing else uses the session until it is gone.
+    fn end_half_session(&mut self) {
+        let session = self.session.clone();
+        self.spawn(move || {
+            flow::sign_out_session(&session);
+            Done::Apply(Box::new(|_: &mut State| {}))
+        });
     }
 
     /// Ask the server whether this account has Pass (closed beta). Runs on a worker.
@@ -121,6 +227,7 @@ impl State {
     /// Forget this account on this device: the keybag and the offline copy go, the session ends.
     pub fn sign_out(&mut self) {
         self.acct.reset();
+        Self::set_code_backup(false);
         let pin_device = forget_pin_file(&self.dir);
         self.lock_ui.has_pin = false;
         self.lock_ui.pin_mode = false;
@@ -224,6 +331,145 @@ mod tests {
         s.recovery_failed(Fail::WrongKey.words(), false, "some words");
         assert_eq!(s.screen, Screen::Recovery);
         assert_eq!(s.problem, Some(Fail::WrongKey.words()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn fresh(tag: &str) -> (State, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("bbpass-{tag}-{}", Uuid::new_v4()));
+        let s = State::with(dir.clone(), Net::new(crate::net::fake::Server::default()), "http://test/api".into(), false);
+        (s, dir)
+    }
+
+    fn signed_in(s: &State) -> bool {
+        s.session.lock().unwrap().token().is_some()
+    }
+
+    // (a) The field's text is cleaned again on submit.
+    #[test]
+    fn submit_sends_six_digits_whatever_the_field_holds() {
+        assert_eq!(code_to_send("482 091", false), "482091");
+        assert_eq!(code_to_send("4820917", false), "482091");
+        assert_eq!(code_to_send(" 482-091 ", false), "482091");
+        assert_eq!(code_to_send("  ", false), "");
+        // A backup code goes as typed.
+        assert_eq!(code_to_send(" ab12-cd34 ", true), "ab12-cd34");
+
+        // Too few digits never reach the server.
+        let (mut s, dir) = fresh("code-a");
+        s.screen = Screen::SecondFactor;
+        s.code.text = "48 2".into();
+        s.submit_code();
+        assert!(!s.busy);
+        assert_eq!(s.problem, Some("Enter all 6 digits."));
+        assert_eq!(s.code.text, "48 2");
+        // A raw paste with a space is a full code: it goes out (and the field empties).
+        s.code.text = "482 091".into();
+        s.submit_code();
+        assert!(s.busy && s.code.text.is_empty() && s.problem.is_none());
+        settle(&mut s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // (b) Backup mode ends with the attempt: on success, on sign-out and on a new (here: failing) sign-in.
+    #[test]
+    fn backup_mode_resets_on_success_sign_out_and_a_failed_sign_in() {
+        let (mut s, dir) = fresh("code-b");
+        s.screen = Screen::SecondFactor;
+        State::set_code_backup(true);
+        s.code_done(State::code_attempt(), Err(Fail::WrongCode));
+        assert!(State::code_backup(), "a wrong code keeps the mode for the retry");
+        assert_eq!(s.problem, Some(Fail::WrongCode.words()));
+        s.code_done(State::code_attempt(), Ok(()));
+        assert!(!State::code_backup());
+        settle(&mut s);
+
+        State::set_code_backup(true);
+        s.sign_out();
+        assert!(!State::code_backup());
+
+        State::set_code_backup(true);
+        s.email.text = "nobody@beebeeb.io".into();
+        s.password.text = "wrong".into();
+        s.sign_in();
+        settle(&mut s);
+        assert!(s.problem.is_some() && s.signin_password.is_none(), "the sign-in fails: Done::Auth(Err)");
+        assert!(!State::code_backup());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // (c) The back link during "Checking…": the late answer changes nothing and the session ends.
+    #[test]
+    fn a_late_code_answer_for_an_abandoned_attempt_is_ignored() {
+        let (mut s, dir) = fresh("code-c");
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::SecondFactor;
+        s.code.text = "482091".into();
+        let attempt = State::code_attempt();
+        s.busy = true; // the check is on its way
+        s.leave_second_step();
+        assert_eq!(s.screen, Screen::SignIn);
+        assert!(s.signin_password.is_none() && s.code.text.is_empty());
+        assert!(s.busy, "no new sign-in while the old check still holds the session");
+        s.sign_in();
+        // The check comes back accepted, as `drain` hands it over.
+        s.busy = false;
+        s.code_done(attempt, Ok(()));
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::SignIn);
+        assert!(s.problem.is_none() && s.signin_password.is_none());
+        assert!(!signed_in(&s), "the session the abandoned code opened is ended");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // The same through the real worker and `drain`: the attempt number travels with the job.
+    #[test]
+    fn going_back_while_a_real_check_runs_shows_nothing_of_its_answer() {
+        let (mut s, dir) = fresh("code-c1");
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::SecondFactor;
+        s.code.text = "482091".into();
+        s.submit_code();
+        assert!(s.busy);
+        s.leave_second_step();
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::SignIn);
+        assert_eq!(s.problem, None, "the abandoned check's answer must not show on the sign-in screen");
+        assert!(!signed_in(&s) && s.signin_password.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn leaving_during_the_pass_check_or_while_idle_ends_the_session_too() {
+        // Idle: no answer is on the way, so the back link ends the half session itself.
+        let (mut s, dir) = fresh("code-c2");
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::SecondFactor;
+        State::set_code_backup(true);
+        s.leave_second_step();
+        assert!(!State::code_backup());
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::SignIn);
+        assert!(!signed_in(&s) && s.signin_password.is_none());
+
+        // The code was accepted and "has Pass?" is on its way when the person goes back.
+        s.session.lock().unwrap().adopt_session("tok-2");
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::SecondFactor;
+        let attempt = State::code_attempt();
+        s.busy = true;
+        s.leave_second_step();
+        s.busy = false;
+        s.code_pass_done(attempt, Ok(true));
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::SignIn, "a late answer must not open the recovery step");
+        assert!(!signed_in(&s));
+        // A current answer still moves on.
+        s.screen = Screen::SecondFactor;
+        s.code_pass_done(State::code_attempt(), Ok(false));
+        assert_eq!(s.screen, Screen::NotEnabled);
         let _ = std::fs::remove_dir_all(dir);
     }
 
