@@ -1,7 +1,9 @@
 export const en: Record<string, string> = {
-  'export.title': 'Export',
+  'export.title': 'Export a vault',
   'export.sub': 'Take your vaults with you. Everything is read and packed on this device.',
   'export.vaults': 'Vaults to export',
+  'export.vaults.all': 'All vaults',
+  'export.go.n': 'Export {n} items',
   'export.format': 'Format',
   'export.format.enc': 'Encrypted Pass file',
   'export.format.csv': 'CSV, unencrypted',
