@@ -142,7 +142,7 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
         break
       case 'lock':
         app = 'locked'
-        if ((await pass.state()) === 'unlocked') await rawLock()
+        if ((await pass.state()) === 'unlocked') await rawLock(); else await dropPending().catch(() => {})
         break
       case 'signed_out':
         app = 'signed_out'
