@@ -1,23 +1,22 @@
 //! Six separate digit boxes for the second-step code (PM-A26). The state stays one `TextEdit` (`State::code`): a
 //! transparent input sits over the boxes and takes typing, paste and Backspace; the boxes only show its digits.
 //! `normalize` keeps digits only (so a pasted "482 091" fills all six boxes) and caps the length; deleting
-//! the last digit moves the active box back one.
+//! the last digit moves the active box back one. `tidy` runs when the field is handed out for an edit, so before
+//! the edit lands: the text can hold one raw paste or a 7th digit until the next edit. The boxes draw the
+//! normalised digits and `State::submit_code` normalises again.
 
 #[allow(unused_imports)]
 use super::*;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Backup-code mode: the field is a plain text input instead of the six boxes. UI-local (the screen is one at a
-/// time), so `State` stays untouched; the back link and the toggle both go through `set_backup`.
-static BACKUP: AtomicBool = AtomicBool::new(false);
-
+/// Backup-code mode: the field is a plain text input instead of the six boxes. Screen-local, kept beside the
+/// sign-in state (`app/auth.rs`), which ends it with the attempt: on success, on the back link, on sign-out and
+/// when a new sign-in starts. The toggle goes through `set_backup`.
 pub(super) fn backup() -> bool {
-    BACKUP.load(Ordering::Relaxed)
+    State::code_backup()
 }
 
 pub(super) fn set_backup(on: bool) {
-    BACKUP.store(on, Ordering::Relaxed);
+    State::set_code_backup(on);
 }
 
 /// What the toggle link says, and the mode it switches to.
@@ -26,14 +25,14 @@ pub(super) fn toggled(backup: bool) -> bool {
     !backup
 }
 
-pub(super) const LEN: usize = 6;
+pub(super) const LEN: usize = State::CODE_LEN;
 const BOX_W: f32 = 44.0;
 const BOX_H: f32 = 48.0;
 const GAP: f32 = 8.0;
 
 /// The digits in `raw`, at most `LEN`; everything else (spaces, dashes from a paste) is dropped.
 pub(super) fn normalize(raw: &str) -> String {
-    raw.chars().filter(char::is_ascii_digit).take(LEN).collect()
+    State::code_digits(raw)
 }
 
 /// Typing or pasting `input` after `current`: appended, normalised.
@@ -115,6 +114,18 @@ mod tests {
         assert_eq!(tidy(&mut e).text, "ab12-cd34");
         set_backup(toggled(backup()));
         assert!(!backup());
+    }
+
+    #[test]
+    fn a_raw_paste_left_in_the_field_still_shows_and_sends_six_digits() {
+        set_backup(false);
+        // The edit lands after `tidy`: this is what the field can hold when Enter is pressed.
+        let mut e = TextEdit::default();
+        tidy(&mut e);
+        e.text = "482 091".into();
+        assert_eq!(normalize(&e.text), "482091");
+        e.text = "4820917".into();
+        assert_eq!(normalize(&e.text), "482091");
     }
 
     #[test]
