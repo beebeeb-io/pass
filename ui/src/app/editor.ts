@@ -186,9 +186,14 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
   }
 
   const totpInput = () => {
-    const group = (v: string) => /^[A-Za-z2-7\s-]+$/.test(v) ? v.replace(/[\s-]+/g, '').toUpperCase().replace(/(.{4})(?=.)/g, '$1 ') : v
-    const i = text(group(draft.totp ?? ''), (v) => { draft.totp = v }, { placeholder: t('editor.totp.ph2'), 'aria-label': t('editor.totp'), class: 'mono' })
-    i.addEventListener('blur', () => { i.value = group(i.value) })
+    const g4 = (v: string) => v.replace(/[\s-]+/g, '').toUpperCase().replace(/(.{4})(?=.)/g, '$1 ')
+    const show = (v: string) => {
+      if (/^otpauth:\/\//i.test(v.trim())) { const m = /[?&]secret=([^&#]+)/i.exec(v); return m ? g4(decodeURIComponent(m[1]!)) : v }
+      return /^[A-Za-z2-7\s-]+$/.test(v) ? g4(v) : v
+    }
+    let edited = false
+    const i = text(show(draft.totp ?? ''), (v) => { edited = true; draft.totp = v }, { placeholder: t('editor.totp.ph2'), 'aria-label': t('editor.totp'), class: 'mono' })
+    i.addEventListener('blur', () => { if (edited) i.value = show(i.value) })
     return i
   }
   const draw = () => {
