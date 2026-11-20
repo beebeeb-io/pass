@@ -41,7 +41,7 @@ function every(el: Element, ms: number, fn: () => void): void {
 
 export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, done: () => Promise<void>): void {
   const name = deviceName()
-  const shell = (...kids: (Node | string)[]) => root.replaceChildren(h('div', { class: 'link' }, lockup(), ...kids))
+  const shell = (...kids: (Node | string)[]) => root.replaceChildren(h('div', { class: 'linkpage' }, lockup(), ...kids))
   const back = () => h('button', { class: 'link back', type: 'button', onclick: () => { void done() } }, icon('back', 14), t('link.back'))
   const useEmail = () => h('button', { class: 'link', type: 'button', onclick: () => { void done() } }, t('link.useEmail'))
   const asRow = () => h('div', { class: 'link-as' }, h('span', {}, t('link.askingAs')), h('span', {}, name))

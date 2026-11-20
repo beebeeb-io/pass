@@ -1,7 +1,7 @@
-.link { max-width: 360px; margin: 8vh auto 0; display: flex; flex-direction: column; align-items: stretch; gap: 12px; padding: 0 16px; }
-.link .lockup { align-self: flex-start; }
-.link h1 { margin: 0; font-size: 22px; }
-.link .back { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; }
+.linkpage { max-width: 360px; margin: 8vh auto 0; display: flex; flex-direction: column; align-items: stretch; gap: 12px; padding: 0 16px; }
+.linkpage .lockup { align-self: flex-start; }
+.linkpage h1 { margin: 0; font-size: 22px; }
+.linkpage .back { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; }
 .link-qr { align-self: center; background: #fff; border-radius: 16px; padding: 10px; line-height: 0; }
 .link-qr svg { width: 148px; height: 148px; shape-rendering: crispEdges; }
 .link-qr path { fill: #000; }
@@ -17,7 +17,7 @@
 .link-big.ok { background: var(--amber-bg); color: var(--amber-deep); }
 .link-center { text-align: center; }
 .link-center h1 { text-align: center; }
-.link form { display: flex; flex-direction: column; gap: 10px; text-align: left; }
+.linkpage form { display: flex; flex-direction: column; gap: 10px; text-align: left; }
 .approve-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .approve .code-in { font-family: var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
 .approve-card { max-width: 400px; display: flex; flex-direction: column; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; }
