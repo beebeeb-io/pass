@@ -5,11 +5,38 @@ import { t } from '../i18n.ts'
 import { TYPE_LABEL } from '../list.ts'
 import type { Ctx } from './ctx.ts'
 import { h, icon, iconBtn, toast } from './dom.ts'
+import { field, menu, segmented } from './ui.ts'
 import * as generator from './generator.ts'
 
 type FieldList = { fields: Field[] }
 const MASKED: FieldKind[] = ['hidden', 'pin', 'totp']
 const KIND_ICON: Record<string, string> = { text: 'note', hidden: 'lock', url: 'login', email: 'identity', phone: 'identity', date: 'clock', totp: 'clock' }
+const MAIN_TYPES: ItemType[] = ['login', 'note', 'ssh', 'card', 'identity']
+const MORE_TYPES: ItemType[] = ['password', 'wifi', 'api_credential', 'passport', 'driver_licence', 'document', 'custom']
+const typeName = (k: ItemType) => k === 'ssh' ? t('editor.type.server') : TYPE_LABEL[k]
+const sentence = (s: string) => /[A-Z]/.test(s.slice(1)) ? s : s.charAt(0).toLowerCase() + s.slice(1)
+/** Icon and placeholder for a field input, from its kind and name. */
+function fieldIcon(f: Field): string {
+  const n = f.name.toLowerCase()
+  if (f.kind === 'month' || f.kind === 'date') return 'calendar'
+  if (f.kind === 'email' || /e-?mail/.test(n)) return 'mail'
+  if (f.kind === 'phone' || /phone/.test(n)) return 'phone'
+  if (/user|login/.test(n)) return 'user'
+  if (/card number|number/.test(n)) return 'card'
+  if (/host|server|domain/.test(n)) return 'server'
+  if (f.kind === 'url') return 'globe'
+  if (f.kind === 'hidden' || f.kind === 'pin' || /pass|secret|key/.test(n)) return 'lock'
+  if (f.kind === 'totp') return 'qr'
+  return 'text'
+}
+function fieldPh(f: Field): string | undefined {
+  const n = f.name.toLowerCase()
+  if (/user/.test(n)) return t('editor.ph.user')
+  if (f.kind === 'hidden' && /pass/.test(n)) return t('editor.ph.password')
+  if (f.kind === 'url') return 'https://'
+  if (f.kind === 'totp') return t('editor.totp.ph2')
+  return undefined
+}
 const pad = (n: number) => String(n).padStart(2, '0')
 
 /** Edit an item, or add one. `prefill` is a prefilled new item (e.g. from the generator). Draft rules live in edit.ts. */
@@ -75,7 +102,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     }
     const masked = MASKED.includes(f.kind) && !shown.has(f.id)
     const type = masked ? 'password' : f.kind === 'date' ? 'date' : f.kind === 'email' ? 'email' : f.kind === 'phone' ? 'tel' : 'text'
-    return text(f.value, set, { type, 'aria-label': label, 'data-fid': f.id, ...(f.kind === 'pin' ? { inputmode: 'numeric' } : {}) })
+    return text(f.value, set, { type, 'aria-label': label, 'data-fid': f.id, ...(fieldPh(f) ? { placeholder: fieldPh(f) } : {}), ...(f.kind === 'pin' ? { inputmode: 'numeric' } : {}) })
   }
   const canGenerate = (f: Field) => f.kind === 'hidden' && /pass/i.test(f.name) && !/key/i.test(f.name)
   const useValue = (f: Field) => (v: string) => { f.value = v; shown.add(f.id); popFor = ''; draw() }
@@ -103,9 +130,11 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       : h('div', { class: 'ed-label' }, f.name)
     const masked = MASKED.includes(f.kind)
     const ask = masked || custom ? [h('label', { class: 'ed-hide', title: t('editor.field.askHint') }, (() => { const c = h('input', { type: 'checkbox' }); c.checked = !!f.requestable; c.addEventListener('change', () => { f.requestable = c.checked }); return c })(), t('editor.field.ask'))] : []
-    const row2 = h('div', { class: 'ed-line' }, valueInput(f),
-      ...(masked ? [iconBtn(shown.has(f.id) ? 'eye-off' : 'eye', shown.has(f.id) ? t('editor.hide') : t('editor.reveal'), () => { shown.has(f.id) ? shown.delete(f.id) : shown.add(f.id); draw() })] : []),
-      ...(canGenerate(f) ? [h('button', { class: 'chip gen', type: 'button', 'aria-expanded': String(popFor === f.id), onclick: () => { popFor = popFor === f.id ? '' : f.id; draw() } }, icon('gen', 13), t('editor.generate'))] : []))
+    const eye = masked ? [iconBtn(shown.has(f.id) ? 'eye-off' : 'eye', shown.has(f.id) ? t('editor.hide') : t('editor.reveal'), () => { shown.has(f.id) ? shown.delete(f.id) : shown.add(f.id); draw() })] : []
+    eye.forEach((b) => b.classList.add('act'))
+    const gen = canGenerate(f) ? [h('button', { class: 'chip gen', type: 'button', 'aria-expanded': String(popFor === f.id), onclick: () => { popFor = popFor === f.id ? '' : f.id; draw() } }, icon('gen', 13), t('editor.generate'))] : []
+    const vi = valueInput(f)
+    const row2 = vi instanceof HTMLInputElement ? field({ icon: fieldIcon(f), input: vi, actions: [...eye, ...gen] }).el : h('div', { class: 'ed-line' }, ...(f.kind === 'month' ? [icon('calendar', 16)] : []), vi, ...eye, ...gen)
     const el = h('div', { class: 'ed-field', 'data-id': f.id }, head, row2, ...(popFor === f.id ? [popover(f)] : []), ...ask)
     el.addEventListener('dragover', (ev) => { if (custom) ev.preventDefault() })
     el.addEventListener('drop', (ev) => { const from = list.fields.findIndex((x) => x.id === ev.dataTransfer?.getData('text/plain')); if (custom && from >= 0) { ev.preventDefault(); const to = list.fields.indexOf(f); if (!standard.has(list.fields[from]!.id)) { focusId = 'h:' + list.fields[from]!.id; moveInList(list.fields, from, to); draw() } } })
@@ -150,18 +179,25 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     const stdFields = draft.fields.filter((f) => standard.has(f.id)), custom = draft.fields.filter((f) => !standard.has(f.id))
     const listOf: FieldList = draft
     const rows = (list: FieldList, only: Field[]) => only.map((f) => fieldRow(f, list, list.fields.indexOf(f)))
-    const urls = draft.urls.map((u, n) => h('div', { class: 'ed-line' },
-      text(u, (v) => { draft.urls[n] = v }, { placeholder: 'https://', 'aria-label': t('editor.website') }),
-      iconBtn('trash', t('editor.website.remove'), () => { draft.urls.splice(n, 1); draw() })))
+    const urls = draft.urls.map((u, n) => field({ icon: 'globe', input: text(u, (v) => { draft.urls[n] = v }, { placeholder: 'https://', 'aria-label': t('editor.website') }),
+      actions: [Object.assign(iconBtn('trash', t('editor.website.remove'), () => { draft.urls.splice(n, 1); draw() }), {}) as HTMLElement] }).el)
     urls.forEach((l, n) => l.querySelector('input')!.addEventListener('blur', (ev) => { try { const v = normalizeUrl(draft.urls[n]!); if (v !== draft.urls[n]) { draft.urls[n] = v; (ev.target as HTMLInputElement).value = v } } catch { /* shown on save */ } }))
     const notes = h('textarea', { rows: '4', 'aria-label': t('editor.notes'), placeholder: t('editor.notes.ph') })
     notes.value = draft.notes
     notes.addEventListener('input', () => { draft.notes = notes.value })
     const fav = h('input', { type: 'checkbox' }); fav.checked = !!draft.favorite; fav.addEventListener('change', () => { draft.favorite = fav.checked })
-    const save = h('button', { class: 'primary', type: 'submit', disabled: saving || undefined }, saving ? t('editor.saving') : t('editor.save'))
+    const save = h('button', { class: 'primary sm', type: 'submit', disabled: saving || !draft.title.trim() || undefined }, saving ? t('editor.saving') : t('editor.save'))
     const label = TYPE_LABEL[draft.type]
-    const typeRow = row ? [] : [h('div', { class: 'chips ed-types', role: 'group', 'aria-label': t('editor.type.menu') }, ...NEW_TYPES.map((k) =>
-      h('button', { class: 'chip' + (draft.type === k ? ' on' : ''), type: 'button', 'aria-pressed': String(draft.type === k), onclick: () => swap(k) }, TYPE_LABEL[k])))]
+    const main = MAIN_TYPES.includes(draft.type)
+    const seg = segmented<string>({ label: t('editor.type.menu'), value: main ? draft.type : 'more', onChange: (v) => {
+      if (v !== 'more') { swap(v as ItemType); return }
+      const sync = () => seg.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(i === 5 ? !main : MAIN_TYPES[i] === draft.type)))
+      menu(seg.lastElementChild as HTMLElement, [MORE_TYPES.map((k) => ({ label: TYPE_LABEL[k], run: () => swap(k) }))], t('editor.type.more'))
+      sync()
+    }, options: [...MAIN_TYPES.map((k) => ({ value: k as string, label: typeName(k) })), { value: 'more', label: main ? t('editor.type.more') : TYPE_LABEL[draft.type] }] })
+    seg.classList.add('full', 'ed-seg')
+    if (row) seg.querySelectorAll('button').forEach((b) => b.setAttribute('disabled', ''))
+    const typeRow = [seg]
     const sections = draft.sections!.map((s) => h('div', { class: 'ed-section' },
       confirm === 's:' + s.id
         ? h('div', { class: 'ed-field ed-confirm', role: 'alertdialog' }, h('div', { class: 't' }, t('editor.section.removeAsk', { name: s.name || '…' })),
@@ -174,12 +210,12 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       ...(ssh === 'done' ? [h('button', { class: 'link', type: 'button', onclick: () => { for (const f of draft.fields) if (f.kind === 'ssh_private') f.value = ''; void sshOnOpen() } }, t('editor.ssh.regen'))] : []))] : []
     const leaving = confirm === 'leave'
     const form = h('form', { class: 'ed', novalidate: true }, ...typeRow,
-      h('label', {}, t('editor.title'), text(draft.title, (v) => { draft.title = v }, { placeholder: t('editor.title.ph'), autofocus: !row, 'data-fid': 'title' })),
+      field({ label: t('editor.title'), icon: 'text', input: text(draft.title, (v) => { draft.title = v; if (!saving) save.disabled = !v.trim() }, { placeholder: t('editor.title.ph'), autofocus: !row, 'data-fid': 'title' }) }).el,
       ...sshNote, ...rows(listOf, stdFields),
       h('div', { class: 'ed-sec' }, h('div', { class: 'k' }, t('editor.website')), ...urls,
         h('button', { class: 'chip', type: 'button', onclick: () => { draft.urls.push(''); draw() } }, '+ ' + t('editor.website.add')), ...(draft.type === 'login' ? [h('p', { class: 'sub' }, t('editor.website.hint'))] : [])),
-      ...(draft.type === 'login' || draft.totp ? [h('label', {}, t('editor.totp'), text(draft.totp ?? '', (v) => { draft.totp = v }, { placeholder: t('editor.totp.ph'), type: 'password', 'aria-label': t('editor.totp') }))] : []),
-      h('label', {}, t('editor.notes'), notes),
+      ...(draft.type === 'login' || draft.totp ? [field({ label: t('editor.totp'), icon: 'qr', input: text(draft.totp ?? '', (v) => { draft.totp = v }, { placeholder: t('editor.totp.ph2'), type: 'password', 'aria-label': t('editor.totp') }) }).el] : []),
+      field({ label: t('editor.notes'), icon: 'note', input: notes }).el,
       h('div', { class: 'ed-sec' }, h('div', { class: 'k' }, t('editor.tags')), tagsBox()),
       h('label', { class: 'ed-hide' }, fav, t('editor.favorite')),
       h('div', { class: 'ed-sec' }, h('div', { class: 'k' }, t('editor.fields')), ...rows(listOf, custom),
@@ -187,12 +223,13 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
           h('button', { class: 'chip', type: 'button', onclick: () => { draft.sections!.push(newSection()); draw() } }, '+ ' + t('editor.section.add'))),
         ...sections),
       err,
-      h('div', { class: 'ed-actions' }, save,
-        leaving ? h('span', { class: 'ed-del', role: 'alertdialog' }, t('editor.leave.ask'), h('button', { class: 'danger', type: 'button', onclick: leave }, t('editor.leave.ok')), h('button', { class: 'link', type: 'button', onclick: () => { confirm = ''; draw() } }, t('editor.leave.stay')))
-          : h('button', { class: 'link', type: 'button', onclick: () => { if (dirty()) { confirm = 'leave'; draw() } else leave() } }, t('editor.cancel')),
+      ...(row ? [h('div', { class: 'ed-actions' },
         ...(row ? [confirm === 'trash'
           ? h('span', { class: 'ed-del', role: 'alertdialog' }, t('editor.delete.ask'), h('button', { class: 'danger', type: 'button', onclick: del }, t('editor.delete.ok')), h('button', { class: 'link', type: 'button', onclick: () => { confirm = ''; draw() } }, t('editor.delete.keep')))
-          : h('button', { class: 'danger-link', type: 'button', onclick: () => { confirm = 'trash'; draw() } }, icon('trash', 14), t('editor.delete'))] : [])))
+          : h('button', { class: 'danger-link', type: 'button', onclick: () => { confirm = 'trash'; draw() } }, icon('trash', 14), t('editor.delete'))] : []))] : []))
+    form.prepend(h('div', { class: 'ed-head' }, h('h1', {}, row ? t('editor.edit', { type: sentence(label) }) : t('editor.new', { type: sentence(label) })),
+      h('div', { class: 'ed-hbtns' }, h('button', { class: 'ghost sm', type: 'button', onclick: () => { if (dirty()) { confirm = 'leave'; focusId = 'leave-ok'; draw() } else leave() } }, t('editor.cancel')), save),
+      ...(leaving ? [h('div', { class: 'ed-leave', role: 'alertdialog' }, t('editor.leave.ask'), h('button', { class: 'danger', type: 'button', 'data-fid': 'leave-ok', onclick: leave }, t('editor.leave.ok')), h('button', { class: 'link', type: 'button', onclick: () => { confirm = ''; draw() } }, t('editor.leave.stay')))] : [])))
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       if (saving) return
@@ -210,7 +247,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
         await ctx.load(); ctx.select(id)
       } catch (e) { saving = false; save.removeAttribute('disabled'); save.textContent = t('editor.save'); showErr((e as Error).message) }
     })
-    wrap.replaceChildren(h('h1', {}, row ? t('editor.edit', { type: label }) : t('editor.new', { type: label })), form, live, ...(dialog ? [addDialog()] : []))
+    wrap.replaceChildren(form, live, ...(dialog ? [addDialog()] : []))
     if (focusId) { const el = wrap.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`); focusId = ''; el?.focus() }
   }
   const del = async () => {
