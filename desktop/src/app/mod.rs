@@ -404,7 +404,9 @@ impl State {
     }
 
     fn opened(&mut self, o: Opened) {
-        let first_open = o.keybag.is_some();
+        // The real first open: a keybag is written where this app had none. A token refresh or turning on Windows
+        // Hello also returns a keybag, but over one already held, and must not raise the offer on a routine unlock.
+        let first_open = o.keybag.is_some() && self.keybag.is_none();
         if o.keybag.is_some() {
             self.keybag = o.keybag;
         }
@@ -999,6 +1001,19 @@ mod tests {
         let again = first_open(&server, &dir, chrome, &phrase);
         assert_eq!(again.screen, Screen::Vault, "{:?}", again.problem);
         assert!(settings::Prefs::load(&dir).ext_offer_done);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_keybag_returned_over_a_held_one_is_not_a_first_open() {
+        let dir = temp_dir();
+        let mut s = first_open(&Server::default(), &dir, chrome, &generate_recovery_phrase().unwrap().0);
+        assert_eq!(s.screen, Screen::ExtOffer);
+        // The offer is unanswered. A token refresh or turning on Hello hands back a fresh keybag over the held one.
+        s.screen = Screen::Locked;
+        let o = Opened { vault: s.open.take().unwrap(), keybag: s.keybag.clone(), note: None };
+        s.opened(o);
+        assert_eq!(s.screen, Screen::Vault, "a routine unlock must not raise the offer");
         let _ = std::fs::remove_dir_all(dir);
     }
 
