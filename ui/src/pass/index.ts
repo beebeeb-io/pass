@@ -34,6 +34,9 @@ export class Pass implements PassApi {
   constructor(env: ConstructorParameters<typeof PassCore>[0]) { this.core = new PassCore(env) }
   // Web only (optional on PassApi): instance fields, not prototype methods, because the extension proxy has no op for them.
   vaultInvites = (vaultId: string) => share.vaultInvites(this.core, vaultId)
+  myItemShares = () => share.myItemShares(this.core)
+  revokeItemShare = (shareId: string) => share.revokeItemShare(this.core, shareId)
+  markCompared = (userId: string, keyFp: string) => share.markCompared(this.core, userId, keyFp)
   /** Unlock with the handoff the paired desktop app sent (held in the pair object). Worker-side, so no proxy op (instance field). */
   resumeFromDesktop = (pair: DesktopPairLike) => desktop.resumeFromDesktop(this.core, pair)
   emergencyAccept = (id: string) => emergency.emergencyAccept(this.core, id)

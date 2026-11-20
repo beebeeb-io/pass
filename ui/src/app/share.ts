@@ -1,7 +1,7 @@
 // Sharing (PM-04d, PM-21..22): share a vault or an item by email, compare the fingerprint, roles, revoke with a password
 // step-up, transfer ownership, and the "Shared with me" page. Every key and crypto step is behind PassApi (wasm).
 import type { Ctx, Panel } from './ctx.ts'
-import type { Invite, Member, PeerError, Role, SharedItem } from '../pass.ts'
+import type { Invite, Member, OutgoingShare, PeerError, Role, SharedItem } from '../pass.ts'
 import { peerError } from '../pass/share.ts'
 import { h, icon, toast } from './dom.ts'
 import { t } from '../i18n.ts'
@@ -17,13 +17,41 @@ const groupsEl = (digits: string, cls = '') => {
   const g = fpGroups(digits)
   return h('div', { class: ('shr-groups ' + cls).trim(), 'aria-label': g.join(' ') }, ...g.map((x) => h('span', {}, x)))
 }
-const who = (m: { email: string; userId: string; self?: boolean }) => (m.self ? t('share.you') : m.email || t('share.unknown', { id: m.userId.slice(0, 8) }))
+const who = (m: { email: string; userId: string; self?: boolean }) => (m.self ? t('share.you') : m.email || t('share.unknownMember'))
 const EMAIL_OK = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
 /** A required "the numbers match" checkbox; `on` fires with the new state. */
 function matchBox(label: string, on: (v: boolean) => void): HTMLElement {
   const c = h('input', { type: 'checkbox', 'aria-label': label }) as HTMLInputElement
   c.addEventListener('change', () => on(c.checked))
   return h('label', { class: 'shr-match' }, c, h('span', {}, label))
+}
+
+/** The shared "Compare numbers" dialog of the receiving side: the same 60 digits the sender sees. Ticking "match" and confirming
+ *  marks the pin compared (the number of exactly the key fingerprint shown), then `done` runs. */
+function compareDialog(ctx: Ctx, userId: string, who: string, done: () => void) {
+  const er = h('div', { class: 'error', role: 'alert', hidden: true })
+  const digits = h('div', {}, h('small', {}, t('share.fp.loading')))
+  const ok = h('button', { class: 'primary wide', type: 'button', disabled: true }, t('share.compare.confirm')) as HTMLButtonElement
+  let fp = ''
+  const o = dialog(t('share.compare'), [h('h3', {}, t('share.card.title', { who })), digits, h('small', {}, t('share.compare.help')),
+    matchBox(t('share.card.match'), (v) => { ok.disabled = !v || !fp }), er, ok], () => o.remove())
+  document.body.append(o)
+  ctx.pass.fingerprint(userId).then((sf) => { fp = sf.key_fp; digits.replaceChildren(groupsEl(sf.digits)) },
+    (x) => { er.hidden = false; er.textContent = ctx.fail(x) || t('share.error') })
+  ok.addEventListener('click', async () => {
+    ok.disabled = true
+    try {
+      if (!(await ctx.pass.markCompared?.(userId, fp))) throw new Error(t('share.compare.nopin'))
+      o.remove(); toast(t('share.compare.done')); done()
+    } catch (x) { er.hidden = false; er.textContent = ctx.fail(x) || t('share.error'); ok.disabled = false }
+  })
+}
+/** "Unverified" until the number was compared on this device; a button to compare when the sender's id is known. */
+function senderMarks(ctx: Ctx, compared: boolean | undefined, userId: string | undefined, who: string, redraw: () => void): Node[] {
+  return [
+    ...(compared ? [] : [h('span', { class: 'shr-chip shr-unver' }, t('share.unverified'))]),
+    ...(userId && !compared ? [h('button', { class: 'link', type: 'button', onclick: () => compareDialog(ctx, userId, who, redraw) }, t('share.compare'))] : []),
+  ]
 }
 
 function dialog(title: string, body: Node[], close: () => void): HTMLElement {
@@ -151,21 +179,39 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   let lastKey = ''
   const openFp = new Set<string>()
   const approving = new Map<string, { e: PeerError; ok: boolean; inviteeId: string }>()
+  const unknownPerson = () => t('share.unknownPerson')
   async function drawPeople(force = false) {
     let members: Member[] = []
     let pend: Invite[] = []
     try { members = await ctx.pass.members(vault.id) } catch { /* not shared yet */ }
     // the invites this vault sent (pass.invites() is the other direction: invites sent to me)
     if (canShare) try { pend = (await ctx.pass.vaultInvites?.(vault.id)) ?? [] } catch { /* no invites */ }
-    const key = JSON.stringify([members, pend])
+    // the item shares I made here (this item's only, when the dialog is for one item)
+    let outs: OutgoingShare[] = []
+    if (canShare) try { outs = ((await ctx.pass.myItemShares?.()) ?? []).filter((x) => x.vaultId === vault.id && (!p.itemId || x.itemId === p.itemId)) } catch { /* none */ }
+    const key = JSON.stringify([members, pend, outs])
     if (!force && (key === lastKey || openFp.size || approving.size)) return
     lastKey = key
     if (force) openFp.clear()
     const kids: Node[] = []
     if (pend.length) kids.push(h('div', { class: 'shr-sec' }, t('share.pending')), ...pend.map((i) => pendingRow(i)))
     if (members.length) kids.push(h('div', { class: 'shr-sec' }, t('share.people')), ...members.map((m) => memberRow(m)))
-    else if (!pend.length) kids.push(h('div', { class: 'shr-empty' }, t('share.noone')))
+    else if (!pend.length && !outs.length) kids.push(h('div', { class: 'shr-empty' }, t('share.noone')))
+    if (outs.length) kids.push(h('div', { class: 'shr-sec' }, t('share.itemShares')), ...outs.map((x) => outRow(x)))
     people.replaceChildren(...kids)
+  }
+  const itemName = (id: string) => ctx.rows.find((r) => r.id === id)?.item.title || t('share.item')
+  /** One item share I made: who, which item, the role, and Revoke. */
+  function outRow(x: OutgoingShare): HTMLElement {
+    const who = x.recipientEmail || unknownPerson()
+    const btn = h('button', { class: 'link danger-text', type: 'button' }, t('share.revoke')) as HTMLButtonElement
+    btn.addEventListener('click', async () => {
+      btn.disabled = true
+      try { await ctx.pass.revokeItemShare?.(x.shareId); toast(t('share.itemRevoked', { who })); void drawPeople(true) } catch (e) { btn.disabled = false; toast(ctx.fail(e) || t('share.error')) }
+    })
+    return h('div', { class: 'shr-member' }, h('div', { class: 'shr-row' },
+      h('div', { class: 'shr-who' }, h('div', {}, who), h('small', {}, [itemName(x.itemId), roleLabel(x.role), x.status === 'pending' ? t('share.itemShares.pending') : ''].filter(Boolean).join(' · '))),
+      h('div', { class: 'shr-acts' }, btn)))
   }
   function pendingRow(i: Invite): HTMLElement {
     const msg = i.state === 'accepted' ? t('share.pending.accepted') : i.state === 'ready' ? t('share.pending.ready') : t('share.pending.invited')
@@ -248,7 +294,25 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
       e.preventDefault()
       btn.disabled = true
       try { await ctx.pass.stepUp(pw.value) } catch { er.hidden = false; er.textContent = t('share.revoke.wrong'); btn.disabled = false; return }
-      try { await ctx.pass.removeMember(vault.id, m.userId); d.close(); toast(t('share.revoked')); void drawPeople(true) } catch (x) { er.hidden = false; er.textContent = ctx.fail(x) || t('share.error'); btn.disabled = false }
+      try {
+        const left = await ctx.pass.removeMember(vault.id, m.userId)
+        d.close(); toast(t('share.revoked')); void drawPeople(true)
+        if (left?.length) revokeItemsDialog(m, left)
+      } catch (x) { er.hidden = false; er.textContent = ctx.fail(x) || t('share.error'); btn.disabled = false }
+    })
+  }
+  /** After removing a member: their item shares from me are still live; offer to revoke them. */
+  function revokeItemsDialog(m: Member, shares: OutgoingShare[]) {
+    const er = h('div', { class: 'error', role: 'alert', hidden: true })
+    const btn = h('button', { class: 'danger wide', type: 'button' }, t('share.items.revokeAll', { n: String(shares.length) }))
+    const d = sub(t('share.items.title'), [h('h3', {}, t('share.items.q', { who: who(m), n: String(shares.length) })), h('p', {}, t('share.items.body')), er, btn,
+      h('button', { class: 'wide', type: 'button', onclick: () => d.close() }, t('share.items.keep'))])
+    btn.addEventListener('click', async () => {
+      btn.disabled = true
+      let failed = 0
+      for (const x of shares) { try { await ctx.pass.revokeItemShare?.(x.shareId) } catch { failed++ } }
+      if (failed) { er.hidden = false; er.textContent = t('share.items.partial', { n: String(failed) }); btn.disabled = false; void drawPeople(true); return }
+      d.close(); toast(t('share.items.done')); void drawPeople(true)
     })
   }
   function confirmTransfer(m: Member) {
@@ -304,9 +368,11 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     const vaults = ctx.vaults.filter((v) => v.role !== 'owner')
     const sec = (title: string, ...rows: HTMLElement[]) => [h('div', { class: 'shr-sec' }, title), h('div', { class: 'shr-card' }, ...rows)]
     const kids: Node[] = [h('h2', {}, t('share.shared')), h('p', { class: 'sub' }, t('share.shared.sub'))]
+    const sender = (e?: string) => e || t('share.unknownSender')
     if (inv.length) kids.push(...sec(t('share.shared.invites'), ...inv.map((i) => h('div', { class: 'shr-row' },
       h('span', { class: 'tile' }, icon('vault', 16)),
-      h('div', { class: 'shr-who' }, h('div', {}, i.vaultName || t('share.vault')), h('small', {}, [roleLabel(i.role), i.email && t('share.shared.from', { who: i.email })].filter(Boolean).join(' · '))),
+      h('div', { class: 'shr-who' }, h('div', {}, i.vaultName || t('share.vault')), h('small', {}, [roleLabel(i.role), t('share.shared.from', { who: sender(i.email) })].join(' · ')),
+        h('div', { class: 'shr-acts' }, ...senderMarks(ctx, i.compared, i.inviterId, sender(i.email), () => void draw()))),
       i.state === 'pending'
         ? h('button', { class: 'primary sm', type: 'button', onclick: async () => { try { await ctx.pass.acceptInvite(i.id); toast(t('share.accepted', { name: i.vaultName || t('share.vault') })); void draw() } catch (x) { failMsg(x) } } }, t('share.accept'))
         : h('span', { class: 'shr-chip' }, t('share.waitOwner'))))))
@@ -318,13 +384,36 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       h('p', { class: 'shr-help' }, t('share.leave.help')))
     if (items.length) kids.push(...sec(t('share.shared.items'), ...items.map((x) => {
       const title = x.item?.title ?? ''
+      const open = x.item ? () => openItem(x) : undefined
       return h('div', { class: 'shr-row' },
         h('span', { class: 'tile' }, (title.trim()[0] ?? '?').toUpperCase()),
-        h('div', { class: 'shr-who' }, h('div', {}, title || t('share.shared.untitled')), h('small', {}, x.item ? (x.from ? t('share.shared.from', { who: x.from }) : '') : t('share.shared.noBody'))),
-        h('span', { class: 'shr-chip' }, roleLabel(x.role)))
+        h(open ? 'button' : 'div', { class: open ? 'shr-open' : 'shr-who', ...(open ? { type: 'button', onclick: open } : {}) },
+          h('div', {}, title || t('share.shared.untitled')),
+          h('small', {}, x.item ? t('share.shared.from', { who: sender(x.from) }) : t('share.shared.noBody'))),
+        h('div', { class: 'shr-acts' }, ...senderMarks(ctx, x.compared, x.fromId, sender(x.from), () => void draw()), h('span', { class: 'shr-chip' }, roleLabel(x.role))))
     })))
     if (!inv.length && !vaults.length && !items.length) kids.push(h('div', { class: 'shr-empty' }, t('share.shared.empty')))
     root.replaceChildren(...kids)
+  }
+  /** A shared item, read-only: its fields as text (hidden ones behind Show). Editing happens in the owner's vault. */
+  function openItem(x: SharedItem) {
+    const it = x.item
+    if (!it) return
+    const fieldRow = (name: string, value: string, secret: boolean) => {
+      const val = h('span', { class: 'shr-val' }, secret ? '••••••••' : value)
+      const kids: Node[] = [h('small', {}, name), val]
+      if (secret) {
+        let shown = false
+        kids.push(h('button', { class: 'link', type: 'button', onclick: (e: Event) => { shown = !shown; val.textContent = shown ? value : '••••••••'; (e.currentTarget as HTMLElement).textContent = shown ? t('share.hide') : t('share.show') } }, t('share.show')))
+      }
+      return h('div', { class: 'shr-field' }, ...kids)
+    }
+    const rows: Node[] = [h('p', { class: 'sub' }, t('share.readonly', { who: x.from || t('share.unknownSender') })),
+      ...it.fields.filter((f) => f.value).map((f) => fieldRow(f.name, f.value, f.kind === 'hidden' || f.kind === 'pin' || f.kind === 'ssh_private')),
+      ...it.urls.map((u) => fieldRow(t('share.url'), u, false))]
+    if (it.notes) rows.push(fieldRow(t('share.notes'), it.notes, false))
+    const o = dialog(it.title || t('share.shared.untitled'), rows, () => o.remove())
+    document.body.append(o)
   }
   function leave(id: string, name: string) {
     const nm = name || t('share.vault')

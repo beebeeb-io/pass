@@ -123,7 +123,7 @@ export interface SessionLike {
   approveInvite?(vaultId: string, inviteId: string, email?: string, cmp?: Compare): Promise<void>
   fingerprint?(userId: string): Promise<Safety>
   setRole?(vaultId: string, userId: string, role: Role): Promise<void>
-  removeMember?(vaultId: string, userId: string): Promise<void>
+  removeMember?(vaultId: string, userId: string): Promise<OutgoingShare[]>
   transferOwnership?(vaultId: string, userId: string): Promise<void>
   leaveVault?(vaultId: string): Promise<void>
   shareItem?(vaultId: string, itemId: string, email: string, role: Role, cmp?: Compare): Promise<void>
@@ -253,8 +253,12 @@ export type PeerError =
   | { code: 'compare_required'; digits: string; keyFp: string; userId?: string }
   | { code: 'peer_key_changed'; oldDigits: string; newDigits: string; newKeyFp: string; userId?: string }
   | { code: 'invite_not_accepted' }
-export interface Invite { id: string; vaultId: string; vaultName?: string; email: string; role: Role; state: string; inviteeId?: string }
-export interface SharedItem { vaultId: string; itemId: string; role: Role; from?: string; item?: Item }
+/** `email`: the sender's address from the pin store (the typed one on the owner's side), empty when unknown. `inviterId`/`compared`/`acceptedHere`: receiving side. */
+export interface Invite { id: string; vaultId: string; vaultName?: string; email: string; role: Role; state: string; inviteeId?: string; inviterId?: string; compared?: boolean; acceptedHere?: boolean }
+/** `from`: the sender's address from the pin store (undefined when unknown); `fromId`/`compared`: for the Unverified mark and Compare numbers. */
+export interface SharedItem { vaultId: string; itemId: string; role: Role; from?: string; fromId?: string; compared?: boolean; shareId?: string; item?: Item }
+/** An item share I made (for the owner's list and Revoke). `recipientEmail` is from the pin store, empty when unknown. */
+export interface OutgoingShare { shareId: string; vaultId: string; itemId: string; role: Role; status: string; recipientId: string; recipientEmail: string; recipientCompared: boolean }
 export interface SendLink { id: string; url: string; expiresAt: number }
 export interface SendInfo { id: string; itemTitle: string; expiresAt: number; maxViews: number; views: number; hasPassword: boolean }
 export interface HealthReport { weak: string[]; reused: string[][]; http: string[]; missing2fa: string[]; old: string[]; breached: string[] }
@@ -390,13 +394,19 @@ export interface PassApi {
   invites(): Promise<Invite[]>
   /** The open invites of one vault (owner / manager). Optional: the extension proxy has no op for it. */
   vaultInvites?(vaultId: string): Promise<Invite[]>
+  /** The item shares I made (all vaults). Optional: the extension proxy has no op for it. */
+  myItemShares?(): Promise<OutgoingShare[]>
+  revokeItemShare?(shareId: string): Promise<void>
+  /** The person compared the number of `keyFp` with `userId`: marks that pin compared (false when no such pin). */
+  markCompared?(userId: string, keyFp: string): Promise<boolean>
   acceptInvite(id: string): Promise<void>
   /** `email`: the address the invite was typed for. `cmp`: the person compared the number of `keyFp` (first contact); `repinUserId`: first pin the new key after `peer_key_changed`. */
   approveInvite(vaultId: string, inviteId: string, email?: string, cmp?: Compare): Promise<void>
   /** The number to compare (12 groups of 5 digits, 60) and the key fingerprint it covers. */
   fingerprint(userId: string): Promise<Safety>
   setRole(vaultId: string, userId: string, role: Role): Promise<void>
-  removeMember(vaultId: string, userId: string): Promise<void>
+  /** Removes the member; returns the item shares I made to them in this vault (revoke them with `revokeItemShare`). */
+  removeMember(vaultId: string, userId: string): Promise<OutgoingShare[]>
   transferOwnership(vaultId: string, userId: string): Promise<void>
   leaveVault(vaultId: string): Promise<void>
   /** First contact needs `cmp` (throws `compare_required`, see `peerError`); a changed key throws `peer_key_changed`. */

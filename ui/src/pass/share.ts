@@ -1,11 +1,11 @@
 // Vault and item sharing. Every key and crypto step is in wasm (share_flow); this file maps its snake_case shapes.
 import type { PassCore } from './core.ts'
-import type { Compare, Invite, Member, PeerError, Role, Safety, SharedItem } from './types.ts'
+import type { Compare, Invite, Member, OutgoingShare, PeerError, Role, Safety, SharedItem } from './types.ts'
 
 interface WasmShare {
   members(vaultId: string): Promise<{ user_id: string; email?: string; role: Role }[]>
   invite(vaultId: string, email: string, role: string): Promise<void>
-  invites(): Promise<{ id: string; vault_id: string; vault_name?: string | null; role: Role; inviter_email?: string; status: string }[]>
+  invites(): Promise<{ id: string; vault_id: string; vault_name?: string | null; role: Role; inviter_email?: string; inviter_id?: string; accepted_here?: boolean; inviter_compared?: boolean; status: string }[]>
   vaultInvites(vaultId: string): Promise<{ id: string; vault_id: string; role: Role; status: string; invitee_id?: string }[]>
   acceptInvite(id: string): Promise<void>
   approveInvite(vaultId: string, inviteId: string, email: string, compared: boolean, keyFp: string): Promise<void>
@@ -16,16 +16,21 @@ interface WasmShare {
   peersBlob(): string
   peersDirty(): boolean
   peersClear(): void
+  peerMarkCompared(userId: string, keyFp: string): boolean
   peersList(): { email: string; user_id: string; key_fp: string; compared: boolean }[]
   setRole(vaultId: string, userId: string, role: string): Promise<void>
-  removeMember(vaultId: string, userId: string): Promise<void>
+  removeMember(vaultId: string, userId: string): Promise<WasmOutgoing[]>
+  myItemShares(): Promise<WasmOutgoing[]>
+  revokeItemShare(shareId: string): Promise<void>
   transferOwnership(vaultId: string, userId: string): Promise<void>
   leaveVault(vaultId: string): Promise<void>
   shareItem(vaultId: string, itemId: string, email: string, role: string, compared: boolean, keyFp: string): Promise<void>
   pushItemShares(vaultId: string, itemId: string): Promise<number>
-  sharedItems(): Promise<{ share_id: string; vault_id: string; item_id: string; role: Role; from_email?: string }[]>
+  sharedItems(): Promise<{ share_id: string; vault_id: string; item_id: string; role: Role; from_email?: string; from_id?: string; from_compared?: boolean }[]>
   openSharedItem(shareId: string): Promise<{ id: string; item: SharedItem['item'] }>
 }
+interface WasmOutgoing { share_id: string; vault_id: string; item_id: string; role: Role; status: string; recipient_id: string; recipient_email?: string; recipient_compared?: boolean }
+const outgoing = (x: WasmOutgoing): OutgoingShare => ({ shareId: x.share_id, vaultId: x.vault_id, itemId: x.item_id, role: x.role, status: x.status, recipientId: x.recipient_id, recipientEmail: x.recipient_email ?? '', recipientCompared: !!x.recipient_compared })
 const w = (core: PassCore) => core.s() as unknown as WasmShare
 
 // The pin store (wasm) lives in this page; its sealed blob is the KV key `peers`. It is loaded once per session before the first
@@ -62,6 +67,10 @@ export function peerError(e: unknown): PeerError | undefined {
   } catch { return undefined }
 }
 
+/** A sender's address: the one the server field holds when it is an address, else the pin store's for the id; '' when unknown
+ *  (the field holds the user id when nothing resolved it, and an id is never shown). */
+const senderEmail = (field: string | undefined, id: string | undefined, pins: Map<string, string>): string =>
+  field && field.includes('@') ? field : (id && pins.get(id)) || ''
 const validEmail = (e: string) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)
 const norm = (e: string) => e.trim().toLowerCase()
 
@@ -97,13 +106,16 @@ export async function invite(core: PassCore, vaultId: string, email: string, rol
 export async function invites(core: PassCore): Promise<Invite[]> {
   return withPeers(core, async (s) => {
     const list = await s.invites()
+    const pins = new Map(s.peersList().map((p) => [p.user_id, p.email]))
     const out: Invite[] = []
     for (const i of list) {
       const state = i.status
-      if (state === 'ready') {
+      // Only an invite this client accepted is finished (H1.5); a "ready" one it never accepted stays listed, unfinished.
+      if (state === 'ready' && i.accepted_here !== false) {
         try { await s.finishInvite(i.id); continue } catch { /* stays "ready" and is tried again on the next load */ }
       }
-      out.push({ id: i.id, vaultId: i.vault_id, vaultName: i.vault_name ?? undefined, email: i.inviter_email ?? '', role: i.role, state })
+      out.push({ id: i.id, vaultId: i.vault_id, vaultName: i.vault_name ?? undefined, email: senderEmail(i.inviter_email, i.inviter_id, pins), role: i.role, state,
+        inviterId: i.inviter_id || undefined, compared: !!i.inviter_compared, acceptedHere: i.accepted_here })
     }
     return out
   })
@@ -135,7 +147,17 @@ export async function approveInvite(core: PassCore, vaultId: string, inviteId: s
 }
 export async function fingerprint(core: PassCore, userId: string): Promise<Safety> { return w(core).safety(userId) }
 export async function setRole(core: PassCore, vaultId: string, userId: string, role: Role): Promise<void> { await w(core).setRole(vaultId, userId, role) }
-export async function removeMember(core: PassCore, vaultId: string, userId: string): Promise<void> { await (await peersReady(core)).removeMember(vaultId, userId) }
+/** Removes the member; returns the item shares I made to them in this vault so the caller can offer to revoke them. */
+export async function removeMember(core: PassCore, vaultId: string, userId: string): Promise<OutgoingShare[]> {
+  return ((await (await peersReady(core)).removeMember(vaultId, userId)) ?? []).map(outgoing)
+}
+/** The item shares I made, with the recipient's address from the pin store. */
+export async function myItemShares(core: PassCore): Promise<OutgoingShare[]> { return ((await (await peersReady(core)).myItemShares()) ?? []).map(outgoing) }
+export async function revokeItemShare(core: PassCore, shareId: string): Promise<void> { await w(core).revokeItemShare(shareId) }
+/** "The numbers match" for `userId`'s number (the one of `keyFp`): marks the pin compared and saves the pin store. */
+export async function markCompared(core: PassCore, userId: string, keyFp: string): Promise<boolean> {
+  return withPeers(core, async (s) => s.peerMarkCompared(userId, keyFp))
+}
 export async function transferOwnership(core: PassCore, vaultId: string, userId: string): Promise<void> { await w(core).transferOwnership(vaultId, userId) }
 export async function leaveVault(core: PassCore, vaultId: string): Promise<void> { await w(core).leaveVault(vaultId) }
 
@@ -166,10 +188,11 @@ export async function pushItemShares(core: PassCore, vaultId: string, itemId: st
 /** Items other people shared with me, opened (each with its own item key). One that fails to open is listed without its body. */
 export async function sharedItems(core: PassCore): Promise<SharedItem[]> {
   const s = await peersReady(core)
+  const pins = new Map(s.peersList().map((p) => [p.user_id, p.email]))
   const list = await s.sharedItems()
   return Promise.all(list.map(async (x) => {
     let item: SharedItem['item']
     try { item = (await s.openSharedItem(x.share_id)).item } catch { /* listed without a body */ }
-    return { vaultId: x.vault_id, itemId: x.item_id, role: x.role, from: x.from_email || undefined, item }
+    return { vaultId: x.vault_id, itemId: x.item_id, role: x.role, from: senderEmail(x.from_email, x.from_id, pins) || undefined, fromId: x.from_id || undefined, compared: !!x.from_compared, shareId: x.share_id, item }
   }))
 }

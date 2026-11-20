@@ -20,3 +20,27 @@ test('peerError parses the coded hand-over errors and ignores others', async () 
   expect(peerError(new Error('peer_key_changed:{"old_digits":"1","new_digits":"2","new_key_fp":"cd"}'))).toEqual({ code: 'peer_key_changed', oldDigits: '1', newDigits: '2', newKeyFp: 'cd' })
   expect(peerError(new Error('http 400: nope'))).toBeUndefined()
 })
+
+const fake = (s: Record<string, unknown>) => ({ s: () => ({ peersClear() {}, peersLoad() {}, peersDirty: () => false, ...s }), env: { local: { get: async () => ({}), set: async () => {} } } }) as unknown as PassCore
+
+test('invites: sender from the pin store, never an id; an invite not accepted here is not finished', async () => {
+  const { invites } = await import('../src/pass/share.ts')
+  const finished: string[] = []
+  const list = await invites(fake({
+    peersList: () => [{ email: 'a@x.eu', user_id: 'u1', key_fp: 'f', compared: false }],
+    invites: async () => [
+      { id: 'i1', vault_id: 'v', role: 'viewer', inviter_email: 'u1', inviter_id: 'u1', accepted_here: true, inviter_compared: false, status: 'pending' },
+      { id: 'i2', vault_id: 'v', role: 'viewer', inviter_email: 'u9', inviter_id: 'u9', accepted_here: false, status: 'ready' },
+      { id: 'i3', vault_id: 'v', role: 'viewer', inviter_email: 'u1', inviter_id: 'u1', accepted_here: true, status: 'ready' },
+    ],
+    finishInvite: async (id: string) => { finished.push(id) },
+  }))
+  expect(finished).toEqual(['i3'])
+  expect(list.map((i) => [i.id, i.email, i.compared])).toEqual([['i1', 'a@x.eu', false], ['i2', '', false]])
+})
+
+test('removeMember returns the member item shares mapped for the revoke offer', async () => {
+  const { removeMember } = await import('../src/pass/share.ts')
+  const r = await removeMember(fake({ removeMember: async () => [{ share_id: 's', vault_id: 'v', item_id: 'i', role: 'viewer', status: 'active', recipient_id: 'u', recipient_email: 'b@x.eu', recipient_compared: true }] }), 'v', 'u')
+  expect(r).toEqual([{ shareId: 's', vaultId: 'v', itemId: 'i', role: 'viewer', status: 'active', recipientId: 'u', recipientEmail: 'b@x.eu', recipientCompared: true }])
+})
