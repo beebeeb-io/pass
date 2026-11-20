@@ -15,6 +15,7 @@ use beebeeb_pass::envelope::{ItemKey, VaultKey, decrypt_item, encrypt_item};
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType};
+use beebeeb_pass::peers::{self, PeerStore};
 use beebeeb_pass::share::*;
 use beebeeb_pass::sync::SyncClient;
 use beebeeb_pass::{PassError, TransportError};
@@ -143,7 +144,14 @@ impl Fake {
             ("GET", ["v1", "pass", "shared-items"]) => {
                 let l: Vec<_> = s.shares.iter().filter(|x| x.to == me).map(|x| json!({
                     "share_id": x.id, "vault_id": x.vault, "item_id": x.item, "role": "viewer", "from_id": x.from})).collect();
-                ok(json!({"items": l}))
+                let out: Vec<_> = s.shares.iter().filter(|x| x.from == me).map(|x| json!({
+                    "share_id": x.id, "vault_id": x.vault, "item_id": x.item, "recipient_id": x.to, "role": "viewer",
+                    "status": if x.wrapped.is_some() { "active" } else { "pending" }})).collect();
+                ok(json!({"items": l, "outgoing": out}))
+            }
+            ("DELETE", ["v1", "pass", "shared-items", id]) => {
+                s.shares.retain(|x| x.id != u(id));
+                (204, String::new())
             }
             ("GET", ["v1", "pass", "shared-items", id]) => {
                 let x = s.shares.iter().find(|x| x.id == u(id) && x.to == me).unwrap();
@@ -200,19 +208,22 @@ fn invite_approve_finish_decrypt_fingerprint_remove() {
     server.borrow_mut().members.push((vault, alice.id, "owner".into()));
     let item_id = Uuid::new_v4();
     let env = encrypt_item(&vk, &vault, &item_id, &login_item("Netflix")).unwrap();
+    let (mut astore, mut bstore) = (PeerStore::new(), PeerStore::new());
 
     block_on(async {
         invite(&alice.auth, &vault, " Bob@X.eu ", Role::Editor).await.unwrap();
-        let inv = invites(&bob.auth).await.unwrap();
+        let inv = invites(&bob.auth, &bstore).await.unwrap();
         assert_eq!((inv.len(), inv[0].status.as_str(), inv[0].role), (1, "pending", Role::Editor));
         let iid = inv[0].id.clone();
         // Approving before accept fails: the invitee is unknown to the owner.
         // (The fake lists the invitee id at once, so only finish is gated on approval.)
-        assert!(finish_invite(&bob.auth, &mut bob.client, &iid).await.is_err());
-        accept_invite(&bob.auth, &iid).await.unwrap();
-        approve_invite(&alice.auth, &mut alice.client, &vault, &iid).await.unwrap();
-        assert_eq!(invites(&bob.auth).await.unwrap()[0].status, "ready");
-        finish_invite(&bob.auth, &mut bob.client, &iid).await.unwrap();
+        assert!(finish_invite(&bob.auth, &mut bob.client, &mut bstore, &iid).await.is_err());
+        accept_invite(&bob.auth, &mut bstore, &iid).await.unwrap();
+        assert!(invites(&bob.auth, &bstore).await.unwrap()[0].accepted_here);
+        let fp = safety(&alice.auth, &bob.id.to_string()).await.unwrap().key_fp;
+        approve_invite(&alice.auth, &mut alice.client, &mut astore, &vault, &iid, "bob@x.eu", true, &fp).await.unwrap();
+        assert_eq!(invites(&bob.auth, &bstore).await.unwrap()[0].status, "ready");
+        finish_invite(&bob.auth, &mut bob.client, &mut bstore, &iid).await.unwrap();
 
         // Bob holds the same vault key and opens an item Alice sealed.
         let bvk = bob.client.vault_key(&vault).expect("bob has the vault key");
@@ -262,8 +273,10 @@ fn item_share_opens_only_that_item() {
     client.set_item_key(vault, b, ItemKey::generate());
 
     block_on(async {
-        share_item(&alice.auth, &mut client, &vault, &a, "carol@x.eu", Role::Viewer).await.unwrap();
-        let list = shared_items(&carol.auth).await.unwrap();
+        let mut store = PeerStore::new();
+        let fp = safety(&alice.auth, &carol.id.to_string()).await.unwrap().key_fp;
+        share_item(&alice.auth, &mut client, &mut store, &vault, &a, "carol@x.eu", Role::Viewer, true, &fp).await.unwrap();
+        let list = shared_items(&carol.auth, &PeerStore::new()).await.unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].item_id, a);
         let (id, item) = open_shared_item(&carol.auth, &list[0].share_id).await.unwrap();
@@ -273,5 +286,270 @@ fn item_share_opens_only_that_item() {
         // The wrapped key is bound to item `a`: the same share pointed at item `b` does not open.
         server.borrow_mut().shares[0].item = b;
         assert!(matches!(open_shared_item(&carol.auth, &list[0].share_id).await, Err(PassError::Decrypt)));
+    });
+}
+
+
+// ---- key hand-over: pins, compare, receiving side (pf-202) ----
+
+fn code(e: &PassError) -> (&str, serde_json::Value) {
+    let (c, j) = peers::code_of(e).unwrap_or_else(|| panic!("not a coded error: {e}"));
+    (c, serde_json::from_str(j).unwrap())
+}
+
+/// Swaps the server's key for `u` for the one derived from a different master key.
+fn swap_key(server: &Rc<RefCell<Server>>, u: &User) {
+    let other = MasterKey::from_bytes([99; 32]);
+    let pk = STANDARD.encode(derive_x25519_public(&derive_x25519_private(&other)));
+    server.borrow_mut().keys.iter_mut().find(|k| k.0 == u.id).unwrap().1 = pk;
+}
+
+/// Alice owns a vault with Bob invited and accepted; Bob's store is `bstore`.
+fn invited() -> (Rc<RefCell<Server>>, User, User, Uuid, String, PeerStore) {
+    let server = Rc::new(RefCell::new(Server::default()));
+    let mut alice = user(&server, 1, "alice@x.eu");
+    let bob = user(&server, 2, "bob@x.eu");
+    let vault = Uuid::new_v4();
+    alice.client.add_vault_key(vault, VaultKey::generate());
+    server.borrow_mut().members.push((vault, alice.id, "owner".into()));
+    let mut bstore = PeerStore::new();
+    let iid = block_on(async {
+        invite(&alice.auth, &vault, "bob@x.eu", Role::Editor).await.unwrap();
+        let iid = invites(&bob.auth, &bstore).await.unwrap()[0].id.clone();
+        accept_invite(&bob.auth, &mut bstore, &iid).await.unwrap();
+        iid
+    });
+    (server, alice, bob, vault, iid, bstore)
+}
+
+fn sealed_invites(server: &Rc<RefCell<Server>>) -> usize {
+    server.borrow().invites.iter().filter(|i| i.wrapped.is_some()).count()
+}
+
+#[test]
+fn a_key_swapped_between_the_number_and_the_seal_is_refused() {
+    let (server, mut alice, bob, vault, iid, _) = invited();
+    let mut astore = PeerStore::new();
+    block_on(async {
+        let shown = safety(&alice.auth, &bob.id.to_string()).await.unwrap();
+        swap_key(&server, &bob);
+        let e = approve_invite(&alice.auth, &mut alice.client, &mut astore, &vault, &iid, "bob@x.eu", true, &shown.key_fp)
+            .await
+            .unwrap_err();
+        let (c, j) = code(&e);
+        assert_eq!(c, "peer_key_changed");
+        assert_ne!(j["new_key_fp"].as_str().unwrap(), shown.key_fp);
+        assert_ne!(j["new_digits"].as_str().unwrap(), shown.digits);
+    });
+    assert_eq!(sealed_invites(&server), 0, "nothing was sealed or posted");
+    assert!(astore.peers().is_empty(), "no pin for a key the user never saw");
+}
+
+#[test]
+fn core_refuses_a_key_other_than_the_compared_one() {
+    // The seal itself (not only the gate) is bound to the fingerprint.
+    let (_, alice, bob, ..) = invited();
+    let other = MasterKey::from_bytes([99; 32]);
+    let pk = STANDARD.encode(derive_x25519_public(&derive_x25519_private(&other)));
+    let shown = block_on(safety(&alice.auth, &bob.id.to_string())).unwrap();
+    let fp = peers::norm_fp(&shown.key_fp).unwrap();
+    let mut raw = [0u8; 32];
+    for (i, b) in raw.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&fp[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    let r = beebeeb_core::share_flow::member::approve_request(
+        &Uuid::new_v4().to_string(),
+        &Uuid::new_v4().to_string(),
+        &pk,
+        &MasterKey::from_bytes([1; 32]),
+        &beebeeb_core::kdf::FileKey::from_bytes([5; 32]),
+        beebeeb_core::share_flow::member::PeerKeyExpectation::Compared(raw),
+    );
+    assert!(matches!(r, Err(beebeeb_core::share_flow::ShareFlowError::PeerKeyChanged)));
+}
+
+#[test]
+fn first_contact_needs_a_compare_for_invite_and_item_share() {
+    let (server, mut alice, bob, vault, iid, _) = invited();
+    let mut astore = PeerStore::new();
+    block_on(async {
+        // Vault invite approve.
+        let e = approve_invite(&alice.auth, &mut alice.client, &mut astore, &vault, &iid, "bob@x.eu", false, "").await.unwrap_err();
+        let (c, j) = code(&e);
+        assert_eq!(c, "compare_required");
+        let shown = safety(&alice.auth, &bob.id.to_string()).await.unwrap();
+        assert_eq!(j["digits"].as_str().unwrap(), shown.digits);
+        assert_eq!(j["key_fp"].as_str().unwrap(), shown.key_fp);
+        assert_eq!(shown.digits.split(' ').count(), 12);
+        assert!(shown.digits.split(' ').all(|g| g.len() == 5));
+        assert_eq!(sealed_invites(&server), 0);
+        assert!(astore.peers().is_empty());
+        // compared without the fingerprint of what was shown is not a compare.
+        assert!(approve_invite(&alice.auth, &mut alice.client, &mut astore, &vault, &iid, "bob@x.eu", true, "").await.is_err());
+
+        // First item share to another address.
+        let (a, ik) = (Uuid::new_v4(), ItemKey::generate());
+        let mut cache = MemoryCache::new();
+        cache.put_item(&vault, &a, CachedItem { revision: 1, item: login_item("One") }).unwrap();
+        let mut c2 = SyncClient::new(NoTransport, cache, MergePolicy::LastWriterWins);
+        c2.set_item_key(vault, a, ik);
+        let e = share_item(&alice.auth, &mut c2, &mut astore, &vault, &a, "bob@x.eu", Role::Viewer, false, "").await.unwrap_err();
+        assert_eq!(code(&e).0, "compare_required");
+        assert!(server.borrow().shares.iter().all(|s| s.wrapped.is_none()), "no key handed over");
+    });
+}
+
+#[test]
+fn a_pinned_peer_seals_without_asking_and_a_changed_key_stops() {
+    let server = Rc::new(RefCell::new(Server::default()));
+    let alice = user(&server, 1, "alice@x.eu");
+    let carol = user(&server, 3, "carol@x.eu");
+    let vault = Uuid::new_v4();
+    let a = Uuid::new_v4();
+    let mut cache = MemoryCache::new();
+    cache.put_item(&vault, &a, CachedItem { revision: 1, item: login_item("One") }).unwrap();
+    let mut client = SyncClient::new(NoTransport, cache, MergePolicy::LastWriterWins);
+    client.set_item_key(vault, a, ItemKey::generate());
+    let mut store = PeerStore::new();
+    block_on(async {
+        let shown = safety(&alice.auth, &carol.id.to_string()).await.unwrap();
+        share_item(&alice.auth, &mut client, &mut store, &vault, &a, "Carol@X.eu", Role::Viewer, true, &shown.key_fp).await.unwrap();
+        assert_eq!(store.by_email("carol@x.eu").unwrap().user_id, carol.id.to_string());
+        // Later seals: no compare asked.
+        share_item(&alice.auth, &mut client, &mut store, &vault, &a, "carol@x.eu", Role::Editor, false, "").await.unwrap();
+        assert_eq!(server.borrow().shares.iter().filter(|s| s.wrapped.is_some()).count(), 2);
+
+        // The server now serves another key for Carol: nothing is sealed.
+        swap_key(&server, &carol);
+        let e = share_item(&alice.auth, &mut client, &mut store, &vault, &a, "carol@x.eu", Role::Viewer, false, "").await.unwrap_err();
+        let (c, j) = code(&e);
+        assert_eq!(c, "peer_key_changed");
+        assert_eq!(j["old_digits"].as_str().unwrap(), shown.digits);
+        assert_ne!(j["new_digits"].as_str().unwrap(), shown.digits);
+        assert_eq!(server.borrow().shares.iter().filter(|s| s.wrapped.is_some()).count(), 2, "the third share got no key");
+        // Even with compared = true for the OLD number the changed key is refused.
+        let e = share_item(&alice.auth, &mut client, &mut store, &vault, &a, "carol@x.eu", Role::Viewer, true, &shown.key_fp).await.unwrap_err();
+        assert_eq!(code(&e).0, "peer_key_changed");
+
+        // Re-pin only after a new compare of the new number.
+        let new_fp = j["new_key_fp"].as_str().unwrap().to_string();
+        let e = repin(&alice.auth, &mut store, "carol@x.eu", &carol.id.to_string(), false, &new_fp).await.unwrap_err();
+        assert_eq!(code(&e).0, "compare_required");
+        repin(&alice.auth, &mut store, "carol@x.eu", &carol.id.to_string(), true, &new_fp).await.unwrap();
+        share_item(&alice.auth, &mut client, &mut store, &vault, &a, "carol@x.eu", Role::Viewer, false, "").await.unwrap();
+    });
+}
+
+#[test]
+fn another_user_id_for_a_pinned_address_is_a_change() {
+    let server = Rc::new(RefCell::new(Server::default()));
+    let alice = user(&server, 1, "alice@x.eu");
+    let carol = user(&server, 3, "carol@x.eu");
+    let evil = user(&server, 4, "evil@x.eu");
+    let vault = Uuid::new_v4();
+    let a = Uuid::new_v4();
+    let mut cache = MemoryCache::new();
+    cache.put_item(&vault, &a, CachedItem { revision: 1, item: login_item("One") }).unwrap();
+    let mut client = SyncClient::new(NoTransport, cache, MergePolicy::LastWriterWins);
+    client.set_item_key(vault, a, ItemKey::generate());
+    let mut store = PeerStore::new();
+    block_on(async {
+        let shown = safety(&alice.auth, &carol.id.to_string()).await.unwrap();
+        share_item(&alice.auth, &mut client, &mut store, &vault, &a, "carol@x.eu", Role::Viewer, true, &shown.key_fp).await.unwrap();
+        // The server answers "carol@x.eu" with the evil account from now on.
+        let evil_id = evil.id;
+        server.borrow_mut().emails.iter_mut().find(|e| e.0 == "carol@x.eu").unwrap().1 = evil_id;
+        let e = share_item(&alice.auth, &mut client, &mut store, &vault, &a, "carol@x.eu", Role::Viewer, false, "").await.unwrap_err();
+        assert_eq!(code(&e).0, "peer_key_changed");
+        assert!(server.borrow().shares.iter().filter(|s| s.to == evil_id).all(|s| s.wrapped.is_none()));
+    });
+}
+
+#[test]
+fn the_receiver_computes_the_same_digits_before_anything_is_sealed() {
+    let (_, alice, bob, _, iid, bstore) = invited();
+    block_on(async {
+        let sender = safety(&alice.auth, &bob.id.to_string()).await.unwrap();
+        let receiver = safety(&bob.auth, &alice.id.to_string()).await.unwrap();
+        assert_eq!(sender.digits, receiver.digits);
+        assert_eq!(sender.digits.split(' ').count(), 12);
+        // Each side's fingerprint is that of the OTHER party's key.
+        assert_ne!(sender.key_fp, receiver.key_fp);
+        // The accept recorded the inviter's key (compared = false).
+        let a = bstore.accepted_invite(&iid).unwrap();
+        assert_eq!(a.inviter_id, alice.id.to_string());
+        assert_eq!(a.key_fp, receiver.key_fp);
+        assert!(!bstore.by_user_id(&alice.id.to_string()).unwrap().compared);
+    });
+}
+
+#[test]
+fn an_unaccepted_or_planted_invite_is_never_finished() {
+    let server = Rc::new(RefCell::new(Server::default()));
+    let bob = user(&server, 2, "bob@x.eu");
+    let evil = user(&server, 4, "evil@x.eu");
+    let vault = Uuid::new_v4();
+    let mut store = PeerStore::new();
+    let mut client = SyncClient::new(NoTransport, MemoryCache::new(), MergePolicy::LastWriterWins);
+    let planted = Uuid::new_v4();
+    server.borrow_mut().invites.push(Invite_ {
+        id: planted, vault, inviter: evil.id, invitee: bob.id, role: "editor".into(),
+        status: "approved".into(), wrapped: Some("AAAA".into()),
+    });
+    block_on(async {
+        let e = finish_invite(&bob.auth, &mut client, &mut store, &planted.to_string()).await.unwrap_err();
+        assert_eq!(code(&e).0, "invite_not_accepted");
+        assert!(client.vault_key(&vault).is_none());
+        assert!(!invites(&bob.auth, &store).await.unwrap()[0].accepted_here);
+    });
+    assert!(server.borrow().members.is_empty(), "nothing was finished on the server");
+}
+
+#[test]
+fn an_inviter_key_that_changed_after_accept_is_not_opened() {
+    let (server, mut alice, bob, vault, iid, mut bstore) = invited();
+    let mut astore = PeerStore::new();
+    let mut bclient = SyncClient::new(NoTransport, MemoryCache::new(), MergePolicy::LastWriterWins);
+    block_on(async {
+        let fp = safety(&alice.auth, &bob.id.to_string()).await.unwrap().key_fp;
+        approve_invite(&alice.auth, &mut alice.client, &mut astore, &vault, &iid, "bob@x.eu", true, &fp).await.unwrap();
+        swap_key(&server, &alice);
+        let e = finish_invite(&bob.auth, &mut bclient, &mut bstore, &iid).await.unwrap_err();
+        assert_eq!(code(&e).0, "peer_key_changed");
+        assert!(bclient.vault_key(&vault).is_none());
+    });
+}
+
+#[test]
+fn item_shares_list_revoke_and_show_the_sender_mark() {
+    let server = Rc::new(RefCell::new(Server::default()));
+    let alice = user(&server, 1, "alice@x.eu");
+    let carol = user(&server, 3, "carol@x.eu");
+    let vault = Uuid::new_v4();
+    let a = Uuid::new_v4();
+    let mut cache = MemoryCache::new();
+    cache.put_item(&vault, &a, CachedItem { revision: 1, item: login_item("One") }).unwrap();
+    let mut client = SyncClient::new(NoTransport, cache, MergePolicy::LastWriterWins);
+    client.set_item_key(vault, a, ItemKey::generate());
+    let mut astore = PeerStore::new();
+    let mut cstore = PeerStore::new();
+    block_on(async {
+        let fp = safety(&alice.auth, &carol.id.to_string()).await.unwrap().key_fp;
+        share_item(&alice.auth, &mut client, &mut astore, &vault, &a, "carol@x.eu", Role::Viewer, true, &fp).await.unwrap();
+        let got = shared_items(&carol.auth, &cstore).await.unwrap();
+        assert_eq!((got[0].from_id.clone(), got[0].from_compared), (alice.id.to_string(), false));
+        let alice_info = safety(&carol.auth, &alice.id.to_string()).await.unwrap();
+        // The receiver compares the sender's number, then pins the sender as compared.
+        repin(&carol.auth, &mut cstore, "", &alice.id.to_string(), true, &alice_info.key_fp).await.unwrap();
+        assert!(shared_items(&carol.auth, &cstore).await.unwrap()[0].from_compared);
+        assert!(!cstore.mark_compared(&alice.id.to_string(), &"0".repeat(64)).unwrap());
+
+        // Alice's list carries the address from her pin store; revoking removes the share.
+        let mine = my_item_shares(&alice.auth, &astore).await.unwrap();
+        assert_eq!((mine.len(), mine[0].recipient_email.as_str(), mine[0].recipient_compared, mine[0].status.as_str()), (1, "carol@x.eu", true, "active"));
+        let of_member = member_item_shares(&alice.auth, &astore, &vault, &carol.id.to_string()).await.unwrap();
+        assert_eq!(of_member.len(), 1);
+        revoke_item_share(&alice.auth, &mine[0].share_id).await.unwrap();
+        assert!(my_item_shares(&alice.auth, &astore).await.unwrap().is_empty());
     });
 }

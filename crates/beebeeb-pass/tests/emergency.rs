@@ -18,6 +18,7 @@ use beebeeb_pass::envelope::{VaultKey, encrypt_item, encrypt_vault_meta, wrap_va
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, ItemType, VaultMeta};
+use beebeeb_pass::peers::{self, PeerStore};
 use beebeeb_pass::sync::SyncClient;
 use beebeeb_pass::travel;
 use uuid::Uuid;
@@ -34,8 +35,8 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 
 const GRANT: &str = "11111111-1111-4111-8111-111111111111";
 const GRANT2: &str = "22222222-2222-4222-8222-222222222222";
-const GRANTOR: &str = "user-grantor";
-const GRANTEE: &str = "user-grantee";
+const GRANTOR: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const GRANTEE: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 #[derive(Default)]
 struct State {
@@ -44,10 +45,23 @@ struct State {
     wrapped_root: Option<String>,
     vault: Option<(Uuid, String, String, Uuid, String)>, // vault, wrapped_key, meta, item, ciphertext
     travel: bool,
+    /// The server serves another key for the grantee.
+    swap_grantee: bool,
+    swap_grantor: bool,
 }
 
-#[derive(Clone, Default)]
-struct Server(Rc<RefCell<State>>);
+/// The shared state and the user id this session is signed in as.
+#[derive(Clone)]
+struct Server(Rc<RefCell<State>>, &'static str);
+
+impl Server {
+    fn new() -> Self {
+        Server(Rc::default(), GRANTOR)
+    }
+    fn as_user(&self, id: &'static str) -> Self {
+        Server(self.0.clone(), id)
+    }
+}
 
 fn pubkey(master: &MasterKey) -> String {
     STANDARD.encode(derive_x25519_public(&derive_x25519_private(master)))
@@ -62,8 +76,15 @@ impl HttpDriver for Server {
             ("GET", "/v1/pass/emergency") => ok(format!(
                 r#"{{"granted":[{{"id":"{GRANT}","wait_days":7,"status":"accepted","created_at":0,"requested_at":1,"release_at":604801,"released":false,"grantee_id":"{GRANTEE}"}}],"received":[{{"id":"{GRANT2}","wait_days":3,"status":"approved","created_at":0,"requested_at":null,"release_at":null,"released":true,"grantor_id":"{GRANTOR}"}}]}}"#
             )),
-            ("GET", "/v1/auth/public-key/user-grantor") => ok(format!(r#"{{"user_id":"{GRANTOR}","public_key":"{}"}}"#, pubkey(&grantor_master()))),
-            ("GET", "/v1/auth/public-key/user-grantee") => ok(format!(r#"{{"user_id":"{GRANTEE}","public_key":"{}"}}"#, pubkey(&grantee_master()))),
+            ("GET", "/v1/auth/me") => ok(format!(r#"{{"user_id":"{}"}}"#, self.1)),
+            ("GET", p) if p == format!("/v1/auth/public-key/{GRANTOR}") => {
+                let m = if s.swap_grantor { MasterKey::from_bytes([9u8; 32]) } else { grantor_master() };
+                ok(format!(r#"{{"user_id":"{GRANTOR}","public_key":"{}"}}"#, pubkey(&m)))
+            }
+            ("GET", p) if p == format!("/v1/auth/public-key/{GRANTEE}") => {
+                let m = if s.swap_grantee { MasterKey::from_bytes([9u8; 32]) } else { grantee_master() };
+                ok(format!(r#"{{"user_id":"{GRANTEE}","public_key":"{}"}}"#, pubkey(&m)))
+            }
             ("POST", p) if p == format!("/v1/pass/emergency/{GRANT}/confirm") => {
                 let v: serde_json::Value = serde_json::from_str(&b.unwrap()).unwrap();
                 s.wrapped_root = Some(v["wrapped_root"].as_str().unwrap().into());
@@ -104,7 +125,8 @@ fn grantee_master() -> MasterKey {
 }
 
 fn session(srv: &Server, master: &MasterKey) -> AuthSession<Server> {
-    let mut a = AuthSession::new(srv.clone());
+    let who = if pubkey(master) == pubkey(&grantee_master()) { GRANTEE } else { GRANTOR };
+    let mut a = AuthSession::new(srv.as_user(who));
     a.assume_signed_in();
     a.unlock(master).unwrap();
     a
@@ -137,17 +159,23 @@ fn client() -> SyncClient<NoTransport, MemoryCache> {
 
 #[test]
 fn grantee_reads_only_after_the_server_releases_the_key() {
-    let srv = Server::default();
+    let srv = Server::new();
     let vid = seed(&srv);
     let grantor = session(&srv, &grantor_master());
     let grantee = session(&srv, &grantee_master());
+    let mut store = PeerStore::new();
 
     let grants = block_on(emergency::emergency_list(&grantor)).unwrap();
     assert_eq!((grants[0].mine, grants[0].wait_days, grants[0].status.as_str()), (true, 7, "accepted"));
     assert_eq!(grants[0].requested_at, Some(1000));
     assert_eq!((grants[1].id.as_str(), grants[1].mine, grants[1].status.as_str(), grants[1].requested_at), (GRANT2, false, "released", None));
 
-    block_on(emergency::emergency_confirm(&grantor, GRANT)).unwrap();
+    // The number is the same for both parties, and the confirm needs the compare of exactly that key.
+    let shown = block_on(emergency::emergency_safety_number(&grantor, GRANT)).unwrap();
+    let theirs = block_on(emergency::emergency_safety_number(&grantee, GRANT2)).unwrap();
+    assert_eq!(shown.digits, theirs.digits);
+    assert_eq!(shown.digits.split(' ').count(), 12);
+    block_on(emergency::emergency_confirm(&grantor, &mut store, GRANT, true, &shown.key_fp)).unwrap();
     // The wrapped root is opaque to the server: it is not the raw pass_root.
     let root = derive_product_key(&grantor_master(), Product::Pass).unwrap();
     assert!(!STANDARD.decode(srv.0.borrow().wrapped_root.clone().unwrap()).unwrap().windows(32).any(|w| w == root.as_bytes()));
@@ -155,13 +183,13 @@ fn grantee_reads_only_after_the_server_releases_the_key() {
     // Not released: the key call is refused and nothing else is fetched.
     srv.0.borrow_mut().calls.clear();
     let mut c = client();
-    let err = block_on(emergency::emergency_open(&grantee, &mut c, GRANT)).unwrap_err();
+    let err = block_on(emergency::emergency_open(&grantee, &mut c, &PeerStore::new(), GRANT)).unwrap_err();
     assert!(matches!(err, beebeeb_pass::PassError::Transport(TransportError::Http { status: 403, .. })));
     assert!(srv.0.borrow().calls.iter().all(|(_, p, _)| p.ends_with("/key")), "only the key was asked for");
 
     // Released (wait over or approved): the grantee opens the grantor's vault.
     block_on(emergency::emergency_request(&grantee, GRANT)).unwrap();
-    let vaults = block_on(emergency::emergency_open(&grantee, &mut c, GRANT)).unwrap();
+    let vaults = block_on(emergency::emergency_open(&grantee, &mut c, &PeerStore::new(), GRANT)).unwrap();
     assert_eq!(vaults.len(), 1);
     assert_eq!((vaults[0].vault_id, vaults[0].name.as_str()), (vid, "Family"));
     assert_eq!(vaults[0].items[0].1.title, "Bank");
@@ -170,21 +198,24 @@ fn grantee_reads_only_after_the_server_releases_the_key() {
 
     // A third account cannot open the same grant with the wrapped key.
     let other = session(&srv, &MasterKey::from_bytes([3u8; 32]));
-    assert!(block_on(emergency::emergency_open(&other, &mut c, GRANT)).is_err());
+    assert!(block_on(emergency::emergency_open(&other, &mut c, &PeerStore::new(), GRANT)).is_err());
 }
 
 #[test]
 fn accept_posts_to_the_grant() {
-    let srv = Server::default();
+    let srv = Server::new();
     let a = session(&srv, &grantee_master());
-    let _ = block_on(emergency::emergency_accept(&a, GRANT)); // the stub answers 404; only the call matters
+    let mut store = PeerStore::new();
+    let _ = block_on(emergency::emergency_accept(&a, &mut store, GRANT2)); // the stub answers 404; only the call matters
     let c = srv.0.borrow().calls.last().cloned().unwrap();
-    assert_eq!((c.0.as_str(), c.1.as_str(), c.2), ("POST", format!("/v1/pass/emergency/{GRANT}/accept").as_str(), None));
+    assert_eq!((c.0.as_str(), c.1.as_str(), c.2), ("POST", format!("/v1/pass/emergency/{GRANT2}/accept").as_str(), None));
+    // The grantor's key was pinned (not compared) before the accept.
+    assert!(!store.by_user_id(GRANTOR).unwrap().compared);
 }
 
 #[test]
 fn decide_and_bad_ids() {
-    let srv = Server::default();
+    let srv = Server::new();
     let a = session(&srv, &grantor_master());
     block_on(emergency::emergency_decide(&a, GRANT, true)).unwrap();
     let c = srv.0.borrow().calls.last().cloned().unwrap();
@@ -196,7 +227,7 @@ fn decide_and_bad_ids() {
 
 #[test]
 fn travel_calls_carry_the_token() {
-    let srv = Server::default();
+    let srv = Server::new();
     let a = session(&srv, &grantor_master());
     assert!(!block_on(travel::travel_state(&a)).unwrap());
     block_on(travel::travel_set(&a, false, Some("tok123"))).unwrap();
@@ -212,4 +243,76 @@ fn travel_calls_carry_the_token() {
     assert_eq!(s.calls[2].2.as_deref(), Some(r#"{"on":true}"#));
     assert_eq!((s.calls[3].0.as_str(), s.calls[3].1.as_str()), ("PUT", format!("/v1/pass/vaults/{vid}/travel").as_str()));
     assert_eq!(s.calls[3].2.as_deref(), Some(r#"{"safe":true}"#));
+}
+
+
+fn code(e: &beebeeb_pass::PassError) -> (&str, serde_json::Value) {
+    let (c, j) = peers::code_of(e).unwrap_or_else(|| panic!("not a coded error: {e}"));
+    (c, serde_json::from_str(j).unwrap())
+}
+
+#[test]
+fn confirm_on_first_contact_needs_the_compare_and_seals_nothing_without_it() {
+    let srv = Server::new();
+    let grantor = session(&srv, &grantor_master());
+    let mut store = PeerStore::new();
+    let shown = block_on(emergency::emergency_safety_number(&grantor, GRANT)).unwrap();
+    let e = block_on(emergency::emergency_confirm(&grantor, &mut store, GRANT, false, "")).unwrap_err();
+    let (c, j) = code(&e);
+    assert_eq!(c, "compare_required");
+    assert_eq!((j["digits"].as_str().unwrap(), j["key_fp"].as_str().unwrap()), (shown.digits.as_str(), shown.key_fp.as_str()));
+    assert!(srv.0.borrow().wrapped_root.is_none());
+    assert!(store.peers().is_empty());
+    assert!(srv.0.borrow().calls.iter().all(|(m, ..)| m == "GET"), "no write call was made");
+}
+
+#[test]
+fn a_key_swapped_between_the_number_and_the_confirm_is_refused() {
+    let srv = Server::new();
+    let grantor = session(&srv, &grantor_master());
+    let mut store = PeerStore::new();
+    let shown = block_on(emergency::emergency_safety_number(&grantor, GRANT)).unwrap();
+    srv.0.borrow_mut().swap_grantee = true;
+    let e = block_on(emergency::emergency_confirm(&grantor, &mut store, GRANT, true, &shown.key_fp)).unwrap_err();
+    let (c, j) = code(&e);
+    assert_eq!(c, "peer_key_changed");
+    assert_ne!(j["new_key_fp"].as_str().unwrap(), shown.key_fp);
+    assert!(srv.0.borrow().wrapped_root.is_none(), "pass_root was not sealed");
+    assert!(store.peers().is_empty());
+}
+
+#[test]
+fn a_compared_grantee_is_confirmed_silently_and_a_changed_key_stops() {
+    let srv = Server::new();
+    let grantor = session(&srv, &grantor_master());
+    let mut store = PeerStore::new();
+    let shown = block_on(emergency::emergency_safety_number(&grantor, GRANT)).unwrap();
+    block_on(emergency::emergency_confirm(&grantor, &mut store, GRANT, true, &shown.key_fp)).unwrap();
+    srv.0.borrow_mut().wrapped_root = None;
+    block_on(emergency::emergency_confirm(&grantor, &mut store, GRANT, false, "")).unwrap();
+    assert!(srv.0.borrow().wrapped_root.is_some());
+    srv.0.borrow_mut().wrapped_root = None;
+    srv.0.borrow_mut().swap_grantee = true;
+    let e = block_on(emergency::emergency_confirm(&grantor, &mut store, GRANT, false, "")).unwrap_err();
+    assert_eq!(code(&e).0, "peer_key_changed");
+    assert!(srv.0.borrow().wrapped_root.is_none());
+}
+
+#[test]
+fn the_grantee_refuses_a_grantor_key_that_changed_since_accept() {
+    let srv = Server::new();
+    seed(&srv);
+    let grantor = session(&srv, &grantor_master());
+    let grantee = session(&srv, &grantee_master());
+    let mut store = PeerStore::new();
+    let shown = block_on(emergency::emergency_safety_number(&grantor, GRANT)).unwrap();
+    block_on(emergency::emergency_confirm(&grantor, &mut store, GRANT, true, &shown.key_fp)).unwrap();
+    block_on(emergency::emergency_request(&grantee, GRANT)).unwrap();
+    let mut gstore = PeerStore::new();
+    let _ = block_on(emergency::emergency_accept(&grantee, &mut gstore, GRANT2)); // pins the grantor's key; the stub 404s the post
+    let mut c = client();
+    assert!(block_on(emergency::emergency_open(&grantee, &mut c, &gstore, GRANT)).is_ok(), "the honest key opens");
+    srv.0.borrow_mut().swap_grantor = true;
+    let e = block_on(emergency::emergency_open(&grantee, &mut c, &gstore, GRANT)).unwrap_err();
+    assert_eq!(code(&e).0, "peer_key_changed");
 }

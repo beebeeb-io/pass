@@ -26,6 +26,7 @@ pub mod pair_ext;
 pub mod passkey;
 pub mod passkey_provider;
 pub mod persist;
+pub mod peers;
 pub mod pin;
 pub mod products;
 pub mod send;

@@ -1,15 +1,13 @@
 //! Emergency access: `pass_root` wrapped to the grantee; the server releases it after the wait or approval.
 //!
-//! Wire (`/v1/pass/emergency`, see the epic): the grantor seals `pass_root` for the grantee's X25519 key with
-//! core's share-key rule (`derive_share_key(ecdh, grant_id)`, `nonce || ct`, the same bytes as core's
-//! `seal_file_key_for_member`) and posts it on confirm. The grantee can only fetch it from `/key` after the wait
-//! or the grantor's approval; this module never reads a vault without that answer.
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
+//! Wire (`/v1/pass/emergency`, see the epic): the grantor seals `pass_root` for the grantee's X25519 key through core's
+//! `approve_request` (file id = grant id; `nonce || ct`, the same bytes as core's `seal_file_key_for_member`) and posts
+//! it on confirm. The number the grantor compares, the pin and the seal all come from ONE key fetch and the seal passes
+//! `Compared(fingerprint)`, so core refuses any other key before a byte is sealed. The grantee can only fetch the wrap
+//! from `/key` after the wait or the grantor's approval; this module never reads a vault without that answer.
 use beebeeb_core::encrypt::open_raw_with_aad;
 use beebeeb_core::kdf::FileKey;
-use beebeeb_core::opaque::{derive_share_key, derive_x25519_private, x25519_shared_secret};
-use beebeeb_core::share_flow::{open_member_file_key, wrap_key_for_share};
+use beebeeb_core::share_flow::open_member_file_key;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -24,6 +22,8 @@ use crate::envelope::{
 use crate::error::{PassError, TransportError};
 use crate::http::HttpDriver;
 use crate::model::Item;
+use crate::peers::{self, PeerStore, hex};
+use crate::share::{SafetyInfo, fetch_peer, gate, seal_for};
 use crate::sync::SyncClient;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -135,55 +135,66 @@ pub async fn emergency_invite<D: HttpDriver>(auth: &AuthSession<D>, email: &str,
     call(auth, "POST", BASE, Some(json!({ "email": email.to_lowercase(), "wait_days": wait_days }))).await.map(|_| ())
 }
 
-/// The account's X25519 public key by user id (core's `GET /auth/public-key/{id}`).
-async fn public_key<D: HttpDriver>(auth: &AuthSession<D>, user_id: &str) -> Result<[u8; 32], PassError> {
-    if user_id.is_empty() || !user_id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
-        return Err(PassError::Format("bad user id".into()));
-    }
-    let v = call(auth, "GET", &format!("/v1/auth/public-key/{user_id}"), None).await?;
-    let raw = unb64(&text(&v, "public_key").ok_or_else(|| bad("public_key"))?)?;
-    raw.try_into().map_err(|_| bad("public_key length"))
-}
-
 fn share_err<E: std::fmt::Display>(e: E) -> PassError {
     PassError::Auth(e.to_string())
 }
 
-/// Safety number (12 groups of 5 digits) of the grantee of one of my grants, for the grantor to compare before
-/// `emergency_confirm`. Core `share_flow::safety`, via `share::fingerprint`.
-pub async fn emergency_safety_number<D: HttpDriver>(auth: &AuthSession<D>, id: &str) -> Result<String, PassError> {
-    let id = grant_id(id)?;
+/// The other party of grant `id` (the grantee for the grantor, the grantor for the grantee) as `(row, peer user id)`.
+async fn peer_of<D: HttpDriver>(auth: &AuthSession<D>, id: &str) -> Result<(Row, String), PassError> {
     let row = rows(auth).await?.into_iter().find(|r| r.grant.id == id).ok_or_else(|| bad("grant not found"))?;
-    if !row.grant.mine {
-        return Err(PassError::Format("only the grantor confirms".into()));
-    }
-    let grantee = row.grantee_id.ok_or_else(|| bad("grantee_id"))?;
-    crate::share::fingerprint(auth, &grantee).await
+    let peer = if row.grant.mine { row.grantee_id.clone().ok_or_else(|| bad("grantee_id"))? } else { row.grantor_id.clone().ok_or_else(|| bad("grantor_id"))? };
+    Ok((row, peer))
 }
 
-/// Grantor confirms an accepted grantee: wraps `pass_root` to them.
-pub async fn emergency_confirm<D: HttpDriver>(auth: &AuthSession<D>, id: &str) -> Result<(), PassError> {
+/// The safety number (12 groups of 5 digits, all 60) and the key fingerprint it covers, for either party of grant `id`:
+/// the grantor before `emergency_confirm`, the grantee before (and after) accepting. The function is symmetric, so both
+/// see the same digits. One key fetch; the grantor passes the `key_fp` back to [`emergency_confirm`].
+pub async fn emergency_safety_number<D: HttpDriver>(auth: &AuthSession<D>, id: &str) -> Result<SafetyInfo, PassError> {
     let id = grant_id(id)?;
-    let row = rows(auth).await?.into_iter().find(|r| r.grant.id == id).ok_or_else(|| bad("grant not found"))?;
+    let (_, peer) = peer_of(auth, id).await?;
+    crate::share::safety(auth, &peer).await
+}
+
+/// Grantor confirms an accepted grantee: wraps `pass_root` to them through core's `approve_request` with
+/// `Compared(fingerprint)`. Needs `compared = true` with the `key_fp` of the number shown the first time (`compare_required`
+/// with the digits otherwise); a key that is not the one compared is `peer_key_changed` and nothing is sealed.
+pub async fn emergency_confirm<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    store: &mut PeerStore,
+    id: &str,
+    compared: bool,
+    key_fp: &str,
+) -> Result<(), PassError> {
+    let id = grant_id(id)?;
+    let (row, grantee) = peer_of(auth, id).await?;
     if !row.grant.mine {
         return Err(PassError::Format("only the grantor confirms".into()));
     }
-    let grantee = row.grantee_id.ok_or_else(|| bad("grantee_id"))?;
-    let theirs = public_key(auth, &grantee).await?;
-    let master = auth.master_key().ok_or(PassError::Locked)?;
+    let pk = gate(auth, store, &row.grant.email, &grantee, compared, key_fp).await?;
     let root = auth.pass_root()?;
-    let private = derive_x25519_private(master);
-    let shared = x25519_shared_secret(&private, &theirs).map_err(share_err)?;
-    let wrap_key = derive_share_key(&shared, id.as_bytes());
-    let wrapped = wrap_key_for_share(&wrap_key, root.as_bytes()).map_err(share_err)?;
-    call(auth, "POST", &format!("{BASE}/{id}/confirm"), Some(json!({ "wrapped_root": STANDARD.encode(wrapped) })))
-        .await
-        .map(|_| ())
+    let gid = Uuid::parse_str(id).map_err(|_| PassError::Format("bad grant id".into()))?;
+    let wrapped = seal_for(auth, id, &gid, &pk, root.as_bytes())?;
+    call(auth, "POST", &format!("{BASE}/{id}/confirm"), Some(json!({ "wrapped_root": wrapped }))).await.map(|_| ())
 }
 
-/// Grantee accepts an invite (`POST /{id}/accept`, no body).
-pub async fn emergency_accept<D: HttpDriver>(auth: &AuthSession<D>, id: &str) -> Result<(), PassError> {
+/// Grantee accepts an invite (`POST /{id}/accept`, no body). Pins the grantor's key first (compared = false until the
+/// grantee compares), so `emergency_open` later notices a different key.
+pub async fn emergency_accept<D: HttpDriver>(auth: &AuthSession<D>, store: &mut PeerStore, id: &str) -> Result<(), PassError> {
     let id = grant_id(id)?;
+    let (row, peer) = peer_of(auth, id).await?;
+    if row.grant.mine {
+        return Err(PassError::Format("only the grantee accepts".into()));
+    }
+    let pk = fetch_peer(auth, &peer).await?;
+    let fp = hex(&pk.fp);
+    match store.by_user_id(&peer) {
+        Some(p) if p.key_fp != fp => {
+            let info = crate::share::safety(auth, &peer).await?;
+            return Err(peers::peer_key_changed("", &info.digits, &fp));
+        }
+        Some(_) => {}
+        None => store.pin("", &peer, &fp, &pk.key_b64, false),
+    }
     call(auth, "POST", &format!("{BASE}/{id}/accept"), None).await.map(|_| ())
 }
 
@@ -217,6 +228,7 @@ fn unwrap_with_root(root: &[u8; 32], vault_id: &Uuid, wrapped: &[u8]) -> Result<
 pub async fn emergency_open<D: HttpDriver, T: PassTransport, C: PassCache>(
     auth: &AuthSession<D>,
     _client: &mut SyncClient<T, C>,
+    store: &PeerStore,
     id: &str,
 ) -> Result<Vec<EmergencyVault>, PassError> {
     let id = grant_id(id)?;
@@ -231,9 +243,16 @@ pub async fn emergency_open<D: HttpDriver, T: PassTransport, C: PassCache>(
             .and_then(|r| r.grantor_id)
             .ok_or_else(|| bad("grantor_id"))?,
     };
-    let grantor_pub = public_key(auth, &grantor).await?;
+    let grantor_pub = fetch_peer(auth, &grantor).await?;
+    // A grantor key that is not the one pinned at accept (or compared) is refused before anything is opened.
+    if let Some(p) = store.by_user_id(&grantor)
+        && p.key_fp != hex(&grantor_pub.fp)
+    {
+        let info = crate::share::safety(auth, &grantor).await?;
+        return Err(peers::peer_key_changed("", &info.digits, &hex(&grantor_pub.fp)));
+    }
     let master = auth.master_key().ok_or(PassError::Locked)?;
-    let root = open_member_file_key(master, &grantor_pub, id, &wrapped).map_err(share_err)?;
+    let root = open_member_file_key(master, &grantor_pub.key, id, &wrapped).map_err(share_err)?;
 
     let list = call(auth, "GET", &format!("{BASE}/{id}/vaults"), None).await?;
     let mut out = Vec::new();
