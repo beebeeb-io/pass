@@ -299,11 +299,11 @@ export async function lockOffer(pass: PassApi, passkeyAvailable = false): Promis
     const setPin = h('button', { class: 'primary sm', type: 'button' }, t('lockscreen.offerSetPin'))
     setPin.addEventListener('click', () => pinFlow(setPin))
     card.replaceChildren(h('span', { class: 'tile lock-offer-tile', 'aria-hidden': 'true' }, icon('key', 16)),
-      h('div', { class: 'lock-offer-text' }, h('b', {}, t('lockscreen.offerPinTitle')), h('span', {}, t(v.bodyKey)),
+      h('div', { class: 'lock-offer-text' }, h('b', {}, t('lockscreen.offerPinTitle')), h('span', {}, t('lockscreen.offerShort')),
         ...(noAuth ? [h('div', { class: 'error', role: 'status' }, t('lockscreen.offerNoAuth'))] : [])),
       h('div', { class: 'lock-offer-actions' }, setPin,
         ...(v.passkey ? [h('button', { class: 'sm', type: 'button', onclick: () => void passkey() }, icon('key', 14), t('lockscreen.offerPasskey'))] : []),
-        h('button', { class: 'link', type: 'button', onclick: notNow }, t('lockscreen.notNow'))), err)
+        h('button', { class: 'link sm', type: 'button', onclick: notNow }, t('lockscreen.notNow'))), err)
   }
   const passkey = async () => {
     err.setAttribute('hidden', '')
