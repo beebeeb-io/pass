@@ -13,8 +13,8 @@ jobs:
     name: Build, sign and verify the Windows setup
     runs-on: windows-latest
     # Azure trusts this job's OIDC token only through the GitHub environment `pass-release`
-    # (subject repo:beebeeb-io/pass:environment:pass-release). The environment deploys only from `main`
-    # only; a run from any other branch is refused before the job starts.
+    # (subject repo:beebeeb-io/pass:environment:pass-release). Signing runs only from `main`, enforced
+    # by the environment's deployment-branch policy (main only); a run from any other branch is refused before the job starts.
     environment: pass-release
     timeout-minutes: 45
     permissions:

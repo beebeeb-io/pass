@@ -2,8 +2,9 @@ name: Signing login check
 
 # Proves the Windows signing trust boundary (docs/RELEASING.md, "Windows Authenticode signing") without building or
 # signing anything: the Azure login runs through the GitHub environment `pass-release`, exactly as the release
-# build does. Dispatched from `main` (or a `release/*` branch) it must pass; dispatched from any other branch the
-# environment refuses the job before it starts, and the run must fail.
+# build does. Signing runs only from `main`, enforced by the environment's deployment-branch policy (main only):
+# dispatched from `main` it must pass; dispatched from any other branch the environment refuses the job before it
+# starts, and the run must fail.
 
 on:
   workflow_dispatch:

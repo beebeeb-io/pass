@@ -34,10 +34,11 @@ How a release signs:
 
 - Azure trusts one subject: `repo:beebeeb-io/pass:environment:pass-release`. Only a job that names the environment
   `pass-release` gets it (the `windows` job of `release.yml`, and `signing-login-check.yml`).
-- The environment deploys only from `main`; any other branch is refused before the job starts.
+- Signing runs only from `main`. This is enforced by the `pass-release` environment's deployment-branch policy
+  (`main` only); any other branch, `release/*` included, is refused before the job starts.
 - Required reviewers are not set: a private repository on this plan cannot have them (Drive can, its repository is
-  public). The protection is the branch restriction plus the `release/*` rulesets (create/delete admin only, changes by
-  pull request), set up separately from this workflow.
+  public). The protection is the environment's deployment-branch policy (`main` only); signing does not depend on
+  any `release/*` ruleset.
 - No signing secret is stored in the repository or the environment. The environment secrets are identifiers.
 
 ## Checks
