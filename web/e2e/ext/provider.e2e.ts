@@ -121,6 +121,54 @@ test('Use another way: the browser flow runs and the verifier accepts it', async
   expect(v.multiDevice).toBe(false)
 })
 
+// ---- user verification: the unlock is stale and the site requires UV ----
+const verifyPrompt = (p: Page) => p.getByText('Confirm it is you', { exact: true })
+/** Moves the worker's clock past the 5 minutes an unlock counts as user-verified (no production hook: Date.now in the worker). */
+const ageUnlock = () => L.ctx.serviceWorkers()[0]!.evaluate(() => { const real = Date.now.bind(Date); Date.now = () => real() + 6 * 60_000 })
+const verifyWindow = (click: () => Promise<void>) => Promise.all([L.ctx.waitForEvent('page', { predicate: (p) => p.url().includes('/vault.html#verify=') }), click()]).then(([w]) => w)
+
+test('Stale unlock: Verify in Beebeeb Pass opens the extension window; the password is typed there, never in the page', async () => {
+  await ageUnlock()
+  await site.bringToFront()
+  let win!: Page
+  const v = await verdictAfter(site, '#signin', async () => {
+    await expect(choosePrompt(site)).toBeVisible()
+    await userClick(site, 'Continue')
+    await expect(verifyPrompt(site)).toBeVisible()
+    // nothing to type in the page-injected UI (the shadow root is open in e2e builds, so this looks inside it)
+    await expect(site.locator('input, textarea, [contenteditable]')).toHaveCount(0)
+    win = await verifyWindow(() => userClick(site, 'Verify in Beebeeb Pass'))
+    expect(win.url().startsWith(`${L.vaultUrl}#verify=`)).toBe(true) // the extension's own page, in its own window
+    expect(await win.evaluate(() => window.opener === null && window.top === window)).toBe(true)
+    await expect(win.getByText('localhost', { exact: true })).toBeVisible() // names the site
+    await win.getByLabel('Master password').fill('not the password')
+    await win.getByRole('button', { name: 'Verify', exact: true }).click()
+    await expect(win.getByRole('alert')).toContainText('wrong')
+    await expect(site.locator('#out')).not.toContainText('"kind"') // nothing signed yet
+    await win.getByLabel('Master password').fill(acct.password)
+    await Promise.all([win.waitForEvent('close'), win.getByRole('button', { name: 'Verify', exact: true }).click()])
+  })
+  expect(v.error).toBeUndefined()
+  expect(v.verified).toBe(true) // the verifier requires the UV flag
+  expect(v.multiDevice).toBe(true) // Pass signed it
+})
+
+test('Stale unlock: closing the verify window declines, the browser flow runs', async () => {
+  await ageUnlock() // the verification above is stale again
+  await site.bringToFront()
+  const v = await verdictAfter(site, '#signin', async () => {
+    await expect(choosePrompt(site)).toBeVisible()
+    await userClick(site, 'Continue')
+    await expect(verifyPrompt(site)).toBeVisible()
+    const win = await verifyWindow(() => userClick(site, 'Verify in Beebeeb Pass'))
+    await expect(win.getByLabel('Master password')).toBeEnabled()
+    await win.close()
+  })
+  expect(v.error).toBeUndefined()
+  expect(v.verified).toBe(true)
+  expect(v.multiDevice).toBe(false) // the browser's authenticator, not Pass
+})
+
 test('Pass locked: no prompt, the browser flow runs', async () => {
   await vault.bringToFront()
   await lockNow(vault)

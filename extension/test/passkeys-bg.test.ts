@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test'
 import { b64u } from '../src/passkeys.ts'
 import { UV_FRESH_MS } from '../src/passkeys.ts'
-import { runPasskey, trackUnlocks, wasmPasskeyProvider } from '../src/passkeys-bg.ts'
-import type { PkIn, PkOut, PkStart } from '../src/passkeys-bg.ts'
+import { createVerifier, runPasskey, trackUnlocks, wasmPasskeyProvider, VERIFY_PORT } from '../src/passkeys-bg.ts'
+import type { PkIn, PkOut, PkStart, VfIn, VfOut } from '../src/passkeys-bg.ts'
+import { Pass } from '../../ui/src/pass.ts'
 import { providerDouble } from './passkeys.test.ts'
 import type { UvClock } from '../src/passkeys-bg.ts'
 
@@ -15,11 +16,11 @@ function fakePass(state = 'unlocked') {
     createItem: async (v: string, item: unknown) => { items.push({ id: String(items.length), item, v } as any) } } as any
 }
 function fakePort(url = 'https://webauthn.test/login', frameId = 0, tabUrl = url) {
-  const out: PkOut[] = []; let onMsg!: (m: PkStart | PkIn) => void
-  const port = { name: 'bb-passkey', sender: { id: 'ext', frameId, url, tab: { url: tabUrl } }, onDisconnect: { addListener() {} },
+  const out: PkOut[] = []; let onMsg!: (m: PkStart | PkIn) => void; let onGone: (() => void) | undefined
+  const port = { name: 'bb-passkey', sender: { id: 'ext', frameId, url, tab: { url: tabUrl } }, onDisconnect: { addListener(f: () => void) { onGone = f } },
     onMessage: { addListener: (f: typeof onMsg) => { onMsg = f } }, postMessage: (m: PkOut) => { out.push(m) }, disconnect() {} }
   const tick = () => new Promise((r) => setTimeout(r, 20))
-  return { port, out, send: async (m: PkStart | PkIn) => { onMsg(m); await tick() } }
+  return { port, out, gone: () => onGone?.(), send: async (m: PkStart | PkIn) => { onMsg(m); await tick() } }
 }
 // Rebinds Pass.items(vaultId): rows of the fake.
 const withItems = (p: any) => Object.assign(p, { items: async (v: string) => (v === 'v1' ? p.items_ : []) })
@@ -106,9 +107,45 @@ test('origin comes from sender.url, not sender.tab.url', async () => {
 
 // ---- honest user_verified: fresh unlock, stale + required, stale + preferred ----
 const T0 = 5_000_000
-const clockAt = (at?: number): UvClock & { v?: number } => { const c = { v: at, at: () => c.v, mark: (n = T0) => { c.v = n } }; return c }
-const withStepUp = (pass: any, good = 'pw') => Object.assign(pass, { stepUp: async (p: string) => { if (p !== good) throw new Error('bad'); return 'tok' } })
+const clockAt = (at?: number): UvClock & { v?: number; e: number } => { const c = { v: at, e: 0, at: () => c.v, mark: (n = T0) => { c.v = n }, epoch: () => c.e }; return c }
+/** stepUp as the server does it, plus the Pass lock event (`fire` = any lock path). */
+const withStepUp = (pass: any, good = 'pw') => {
+  const subs: (() => void)[] = []
+  return Object.assign(pass, { stepUp: async (p: string) => { await pass.gate; if (p !== good) throw new Error('bad'); return 'tok' }, onLock: (f: () => void) => { subs.push(f) }, fire: () => subs.forEach((f) => f()) })
+}
 const req = (userVerification?: string) => ({ ...reqC, userVerification })
+const tick = () => new Promise((r) => setTimeout(r, 20))
+
+/** chrome.windows + the verify page's port, as the worker sees them. */
+function fakeWindows() {
+  const made: { id: number; url: string }[] = []; const removed: number[] = []; let onRemoved!: (id: number) => void
+  const win = { create: async (o: { url: string }) => { made.push({ id: 40 + made.length, url: o.url }); return { id: made.at(-1)!.id } },
+    remove: async (id: number) => { removed.push(id) }, onRemoved: { addListener: (f: typeof onRemoved) => { onRemoved = f } } }
+  return { win, made, removed, close: (id: number) => onRemoved(id) }
+}
+const PAGE = 'chrome-extension://ext/vault.html'
+function verifyPort(url: string, windowId: number | undefined, id = 'ext') {
+  const out: VfOut[] = []; let onMsg!: (m: VfIn) => void; let onGone!: () => void; let gone = false
+  const port = { name: VERIFY_PORT, sender: { id, url, tab: { windowId } }, onMessage: { addListener: (f: typeof onMsg) => { onMsg = f } }, onDisconnect: { addListener: (f: typeof onGone) => { onGone = f } },
+    postMessage: (m: VfOut) => { out.push(m) }, disconnect: () => { gone = true } }
+  return { port, out, gone: () => gone, send: async (m: VfIn) => { onMsg(m); await tick() }, drop: () => onGone() }
+}
+const nonceOf = (url: string) => url.split('#verify=')[1]!
+/** A stale + required create, up to the open verify window. */
+async function toVerify(pass: any, d = providerDouble()) {
+  const w = fakeWindows(), clock = clockAt(T0 - UV_FRESH_MS - 1)
+  const v = createVerifier(pass, clock, 'ext', (p) => `chrome-extension://ext/${p}`, w.win as any, () => T0)
+  const a = fakePort()
+  await runPasskey(pass, d.p, 'ext', a.port as any, clock, () => T0, (rp) => v.ask(rp))
+  await a.send({ op: 'create', req: req('required') }); await a.send({ t: 'ok' })
+  expect(a.out.map((m) => m.t)).toEqual(['confirm', 'verify'])
+  expect(w.made).toHaveLength(0) // the window opens only on the card's button
+  await a.send({ t: 'ok' })
+  expect(w.made).toHaveLength(1); expect(w.made[0].url.startsWith(`${PAGE}#verify=`)).toBe(true)
+  const page = verifyPort(w.made[0].url, w.made[0].id)
+  v.onConnect(page.port as any)
+  return { a, d, w, v, clock, page, nonce: nonceOf(w.made[0].url) }
+}
 
 test('UV: unlocked within 5 minutes signs with user_verified=true and asks nothing', async () => {
   const d = providerDouble(), pass = withItems(fakePass())
@@ -118,22 +155,96 @@ test('UV: unlocked within 5 minutes signs with user_verified=true and asks nothi
   expect(d.calls.at(-1)).toMatchObject({ fn: 'create', uv: true })
 })
 
-test('UV: stale unlock and userVerification=required asks for the master password first; wrong then right', async () => {
-  const d = providerDouble(), pass = withStepUp(withItems(fakePass()))
-  const a = fakePort(); const clock = clockAt(T0 - UV_FRESH_MS - 1)
-  await runPasskey(pass, d.p, 'ext', a.port as any, clock, () => T0)
-  await a.send({ op: 'create', req: req('required') }); await a.send({ t: 'ok' })
-  expect(a.out.map((m) => m.t)).toEqual(['confirm', 'verify'])
+test('UV: stale + required opens the verify window; wrong then right password there signs with user_verified=true', async () => {
+  const { a, d, w, clock, page, nonce } = await toVerify(withStepUp(withItems(fakePass())))
+  await page.send({ t: 'hello', nonce })
+  expect(page.out).toEqual([{ t: 'ready', rp: 'webauthn.test' }])
   expect(d.calls.some((c) => c.fn === 'create')).toBe(false)
-  await a.send({ t: 'secret', password: 'nope' })
-  expect(a.out[2]).toEqual({ t: 'verify', rp: 'webauthn.test', wrong: true })
-  await a.send({ t: 'secret', password: 'pw' })
-  expect(a.out[3].t).toBe('cred'); expect(d.calls.at(-1)).toMatchObject({ fn: 'create', uv: true }); expect(clock.v).toBe(T0)
-  // declining the card declines the request and signs nothing
-  const b = fakePort(); await runPasskey(pass, d.p, 'ext', b.port as any, clockAt(undefined), () => T0)
-  const n = d.calls.length
-  await b.send({ op: 'create', req: req('required') }); await b.send({ t: 'ok' }); await b.send({ t: 'cancel' })
-  expect(b.out.at(-1)!.t).toBe('decline'); expect(d.calls.length).toBe(n)
+  await page.send({ t: 'secret', password: 'nope' })
+  expect(page.out.at(-1)).toEqual({ t: 'wrong', left: 2 }); expect(clock.v).not.toBe(T0)
+  await page.send({ t: 'secret', password: 'pw' })
+  expect(page.out.at(-1)).toEqual({ t: 'ok' })
+  expect(a.out.at(-1)!.t).toBe('cred'); expect(d.calls.at(-1)).toMatchObject({ fn: 'create', uv: true }); expect(clock.v).toBe(T0)
+  expect(w.removed).toEqual([40])
+})
+
+test('UV: the page port cannot carry a password, and the card can decline', async () => {
+  const d = providerDouble(), pass = withStepUp(withItems(fakePass()))
+  let asked = 0, stepUps = 0
+  pass.stepUp = async () => { stepUps++; return 'tok' }
+  const b = fakePort(); await runPasskey(pass, d.p, 'ext', b.port as any, clockAt(undefined), () => T0, () => { asked++; return { done: Promise.resolve(false), close() {} } })
+  await b.send({ op: 'create', req: req('required') }); await b.send({ t: 'ok' })
+  await b.send({ t: 'secret', password: 'pw' } as any) // the old message: now just "not ok"
+  expect(b.out.at(-1)!.t).toBe('decline'); expect(asked).toBe(0); expect(stepUps).toBe(0); expect(d.calls.some((c) => c.fn === 'create')).toBe(false)
+  const c = fakePort(); await runPasskey(pass, d.p, 'ext', c.port as any, clockAt(undefined), () => T0, () => { asked++; return { done: Promise.resolve(false), close() {} } })
+  await c.send({ op: 'create', req: req('required') }); await c.send({ t: 'ok' }); await c.send({ t: 'cancel' })
+  expect(c.out.at(-1)!.t).toBe('decline'); expect(asked).toBe(0)
+  // no verifier at all (default): declines without a card
+  const n = fakePort(); await runPasskey(pass, d.p, 'ext', n.port as any, clockAt(undefined), () => T0)
+  await n.send({ op: 'create', req: req('required') }); await n.send({ t: 'ok' })
+  expect(n.out.map((m) => m.t)).toEqual(['confirm', 'decline'])
+})
+
+test('UV: closing the verify window, a dropped verify port or three wrong tries decline the passkey', async () => {
+  const x = await toVerify(withStepUp(withItems(fakePass())))
+  await x.page.send({ t: 'hello', nonce: x.nonce })
+  x.w.close(40); await tick()
+  expect(x.a.out.at(-1)!.t).toBe('decline'); expect(x.d.calls.some((c) => c.fn === 'create')).toBe(false); expect(x.clock.v).not.toBe(T0)
+
+  const y = await toVerify(withStepUp(withItems(fakePass())))
+  await y.page.send({ t: 'hello', nonce: y.nonce })
+  y.page.drop(); await tick()
+  expect(y.a.out.at(-1)!.t).toBe('decline'); expect(y.w.removed).toEqual([40])
+
+  const z = await toVerify(withStepUp(withItems(fakePass())))
+  await z.page.send({ t: 'hello', nonce: z.nonce })
+  for (const p of ['a', 'b', 'c']) await z.page.send({ t: 'secret', password: p })
+  expect(z.page.out.map((m) => m.t)).toEqual(['ready', 'wrong', 'wrong'])
+  expect(z.a.out.at(-1)!.t).toBe('decline'); expect(z.page.gone()).toBe(true); expect(z.w.removed).toEqual([40]); expect(z.clock.v).not.toBe(T0)
+  await z.page.send({ t: 'secret', password: 'pw' }) // too late
+  expect(z.clock.v).not.toBe(T0)
+})
+
+test('UV: only the extension page in the window opened for it, with the one-time nonce, may answer', async () => {
+  const x = await toVerify(withStepUp(withItems(fakePass())))
+  const url = x.w.made[0].url
+  // a content script (same extension id, a web page URL), another extension, another window, a wrong nonce, the popup page
+  const bad = [verifyPort('https://evil.example/' + url.slice(url.indexOf('#')), 40), verifyPort(url, 40, 'other'), verifyPort(url, 41), verifyPort(url, undefined),
+    verifyPort(`${PAGE}#verify=AAAAAAAAAAAAAAAAAAAAAA`, 40), verifyPort(url.replace('vault.html', 'popup.html'), 40)]
+  for (const b of bad) {
+    x.v.onConnect(b.port as any)
+    if (!b.gone()) { await b.send({ t: 'hello', nonce: b === bad[4] ? 'AAAAAAAAAAAAAAAAAAAAAA' : x.nonce }); await b.send({ t: 'secret', password: 'pw' }) }
+    expect(b.gone()).toBe(true); expect(b.out).toEqual([])
+  }
+  expect(x.clock.v).not.toBe(T0); expect(x.a.out.at(-1)!.t).toBe('verify')
+  const early = verifyPort(url, 40); x.v.onConnect(early.port as any)
+  await early.send({ t: 'secret', password: 'pw' }) // before hello: dropped
+  expect(early.gone()).toBe(true); expect(x.clock.v).not.toBe(T0)
+  await x.page.send({ t: 'hello', nonce: x.nonce })
+  const second = verifyPort(url, 40); x.v.onConnect(second.port as any); await second.send({ t: 'hello', nonce: x.nonce })
+  expect(second.gone()).toBe(true) // the nonce is taken
+  await x.page.send({ t: 'secret', password: 'pw' })
+  expect(x.a.out.at(-1)!.t).toBe('cred')
+})
+
+test('UV: a lock while the window is open, or while the server checks, declines and stamps nothing; the site leaving closes the window', async () => {
+  const p1 = withStepUp(withItems(fakePass()))
+  const x = await toVerify(p1)
+  await x.page.send({ t: 'hello', nonce: x.nonce })
+  p1.fire(); await tick()
+  expect(x.a.out.at(-1)!.t).toBe('decline'); expect(x.w.removed).toEqual([40])
+
+  const p2 = withStepUp(withItems(fakePass()))
+  let open!: () => void; p2.gate = new Promise<void>((r) => { open = r })
+  const y = await toVerify(p2)
+  await y.page.send({ t: 'hello', nonce: y.nonce })
+  await y.page.send({ t: 'secret', password: 'pw' }) // the server is still checking
+  y.clock.e++; open(); await tick()                 // a lock came in between (epoch moved)
+  expect(y.clock.v).not.toBe(T0); expect(y.a.out.at(-1)!.t).toBe('decline'); expect(y.d.calls.some((c) => c.fn === 'create')).toBe(false)
+
+  const z = await toVerify(withStepUp(withItems(fakePass())))
+  z.a.gone(); await tick()
+  expect(z.w.removed).toEqual([40])
 })
 
 test('UV: stale unlock and preferred/discouraged/absent proceeds with user_verified=false', async () => {
@@ -151,13 +262,42 @@ test('UV: stale unlock and preferred/discouraged/absent proceeds with user_verif
   }
 })
 
-test('trackUnlocks: successful unlocks mark the clock, second_factor and lock do not keep it', async () => {
-  const pass: any = { unlock: async (p: string) => (p === 'f' ? 'second_factor' : 'signed_in'), unlockWithPin: async (p: string) => { if (p !== '1') throw new Error('x') }, lock: async () => {}, signOut: async () => {} }
-  const c = trackUnlocks(pass)
+// ---- (b) the stamp follows the Pass lock event, not a wrapper of pass.lock ----
+function realPass() {
+  const d: Record<string, any> = {}
+  const env = { local: { get: async (k: string[]) => Object.fromEntries(k.filter((x) => x in d).map((x) => [x, d[x]])), set: async (i: any) => void Object.assign(d, i), remove: async (k: string[]) => void k.forEach((x) => delete d[x]) },
+    fetch: (async () => new Response('{}')) as any, makeSession: async () => ({}), scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {} }
+  const pass = new Pass(env as any) as any
+  pass.unlock = async (p: string) => (p === 'f' ? 'second_factor' : 'signed_in')
+  pass.unlockWithPin = async (p: string) => { if (p !== '1') throw new Error('x') }
+  pass.resumeFromDesktop = async () => {} // the desktop-app handoff unlock
+  return pass
+}
+
+test('trackUnlocks: successful unlocks mark the clock; second_factor and failed tries do not', async () => {
+  const pass = realPass(), c = trackUnlocks(pass)
   expect(c.at()).toBeUndefined()
   await pass.unlock('f'); expect(c.at()).toBeUndefined()
   await expect(pass.unlockWithPin('9')).rejects.toThrow(); expect(c.at()).toBeUndefined()
   await pass.unlockWithPin('1'); expect(c.at()).toBeGreaterThan(0)
   await pass.lock(); expect(c.at()).toBeUndefined()
   await pass.unlock('ok'); expect(c.at()).toBeGreaterThan(0)
+  await pass.signOut(); expect(c.at()).toBeUndefined()
+})
+
+test('trackUnlocks: a desktop-initiated lock (the raw lock bound before the clock) forgets the stamp, and a desktop handoff unlock never sets it', async () => {
+  const pass = realPass()
+  // background.ts order: createDesktopPair binds the unwrapped lock and replaces pass.lock, then listenPasskeys installs the clock.
+  const rawLock = pass.lock.bind(pass)
+  pass.lock = async () => { await rawLock() }
+  const c = trackUnlocks(pass)
+  await pass.unlockWithPin('1'); expect(c.at()).toBeGreaterThan(0)
+  const e = c.epoch()
+  await rawLock() // what a `lock` event from the desktop app and quietLock run
+  expect(c.at()).toBeUndefined(); expect(c.epoch()).toBe(e + 1)
+  await pass.resumeFromDesktop({}) // the app unlocks the extension again
+  expect(c.at()).toBeUndefined()
+  // with a fresh stamp too: handoff after a user unlock + desktop lock leaves nothing behind
+  await pass.unlock('ok'); await rawLock(); await pass.resumeFromDesktop({})
+  expect(c.at()).toBeUndefined()
 })
