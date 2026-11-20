@@ -258,7 +258,7 @@ impl PassSession {
     /// Opens one item shared with this account: `{id, item}`.
     #[wasm_bindgen(js_name = openSharedItem)]
     pub async fn open_shared_item(&self, share_id: &str) -> Result<JsValue, JsError> {
-        let (id, item) = share::open_shared_item(&self.auth, share_id).await.map_err(pe)?;
+        let (id, item) = share::open_shared_item(&self.auth, &peers_copy(), share_id).await.map_err(pe)?;
         to_js(&serde_json::json!({"id": id, "item": item}))
     }
 }

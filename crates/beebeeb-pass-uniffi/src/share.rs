@@ -188,7 +188,7 @@ impl PassSession {
 
     /// JSON `{id, item}`.
     pub fn open_shared_item(&self, share_id: String) -> R<String> {
-        let (id, item) = block_on(share::open_shared_item(&self.g().auth, &share_id))?;
+        let (id, item) = block_on(share::open_shared_item(&self.g().auth, &peers_copy(), &share_id))?;
         json(&serde_json::json!({"id": id, "item": item}))
     }
 }

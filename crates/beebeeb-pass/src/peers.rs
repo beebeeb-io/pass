@@ -145,13 +145,14 @@ impl PeerStore {
     }
 
     /// The pin a seal to `email` / `user_id` is judged against: the address when one is given (so a server that names
-    /// another id for a typed address is caught), else the id. An id pinned under no address yet adopts the typed one.
+    /// another id for a typed address is caught), else the id. A typed address with no pin of its own is first contact (an id-only pin does not vouch for it).
     pub(crate) fn find(&self, email: &str, user_id: &str) -> Option<&Peer> {
         let e = norm_email(email);
         if e.is_empty() {
             return self.by_user_id(user_id);
         }
-        self.peers.iter().find(|p| p.email == e).or_else(|| self.peers.iter().find(|p| p.user_id == user_id && p.email.is_empty()))
+        // A typed address with no pin of its own is first contact, even when the id is pinned without an address.
+        self.peers.iter().find(|p| p.email == e)
     }
 
     /// Pins (or re-pins) a peer. An existing entry for the same address, or for the same id, is replaced.

@@ -279,13 +279,13 @@ fn item_share_opens_only_that_item() {
         let list = shared_items(&carol.auth, &PeerStore::new()).await.unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].item_id, a);
-        let (id, item) = open_shared_item(&carol.auth, &list[0].share_id).await.unwrap();
+        let (id, item) = open_shared_item(&carol.auth, &PeerStore::new(), &list[0].share_id).await.unwrap();
         assert_eq!((id, item.title.as_str()), (a, "Shared one"));
         assert_eq!(item.fields[0].value, "hunter2-secret");
 
         // The wrapped key is bound to item `a`: the same share pointed at item `b` does not open.
         server.borrow_mut().shares[0].item = b;
-        assert!(matches!(open_shared_item(&carol.auth, &list[0].share_id).await, Err(PassError::Decrypt)));
+        assert!(matches!(open_shared_item(&carol.auth, &PeerStore::new(), &list[0].share_id).await, Err(PassError::Decrypt)));
     });
 }
 
@@ -551,5 +551,54 @@ fn item_shares_list_revoke_and_show_the_sender_mark() {
         assert_eq!(of_member.len(), 1);
         revoke_item_share(&alice.auth, &mine[0].share_id).await.unwrap();
         assert!(my_item_shares(&alice.auth, &astore).await.unwrap().is_empty());
+    });
+}
+
+#[test]
+fn opening_an_item_from_a_pinned_sender_whose_key_changed_is_refused() {
+    let server = Rc::new(RefCell::new(Server::default()));
+    let alice = user(&server, 1, "alice@x.eu");
+    let carol = user(&server, 3, "carol@x.eu");
+    let vault = Uuid::new_v4();
+    let a = Uuid::new_v4();
+    let mut cache = MemoryCache::new();
+    cache.put_item(&vault, &a, CachedItem { revision: 1, item: login_item("One") }).unwrap();
+    let mut client = SyncClient::new(NoTransport, cache, MergePolicy::LastWriterWins);
+    client.set_item_key(vault, a, ItemKey::generate());
+    let (mut astore, mut cstore) = (PeerStore::new(), PeerStore::new());
+    block_on(async {
+        let fp = safety(&alice.auth, &carol.id.to_string()).await.unwrap().key_fp;
+        share_item(&alice.auth, &mut client, &mut astore, &vault, &a, "carol@x.eu", Role::Viewer, true, &fp).await.unwrap();
+        let sid = shared_items(&carol.auth, &cstore).await.unwrap()[0].share_id.clone();
+        let info = safety(&carol.auth, &alice.id.to_string()).await.unwrap();
+        repin(&carol.auth, &mut cstore, "", &alice.id.to_string(), true, &info.key_fp).await.unwrap();
+        open_shared_item(&carol.auth, &cstore, &sid).await.unwrap();
+        swap_key(&server, &alice);
+        let e = open_shared_item(&carol.auth, &cstore, &sid).await.unwrap_err();
+        assert_eq!(code(&e).0, "peer_key_changed");
+        // An unpinned sender still opens automatically (the swapped key just fails to decrypt, it is not a pin error).
+        assert!(!matches!(open_shared_item(&carol.auth, &PeerStore::new(), &sid).await, Err(ref e) if peers::code_of(e).is_some()));
+    });
+}
+
+#[test]
+fn an_id_only_pin_does_not_vouch_for_a_new_typed_address() {
+    let server = Rc::new(RefCell::new(Server::default()));
+    let alice = user(&server, 1, "alice@x.eu");
+    let bob = user(&server, 2, "bob@x.eu");
+    let vault = Uuid::new_v4();
+    let a = Uuid::new_v4();
+    let mut cache = MemoryCache::new();
+    cache.put_item(&vault, &a, CachedItem { revision: 1, item: login_item("One") }).unwrap();
+    let mut client = SyncClient::new(NoTransport, cache, MergePolicy::LastWriterWins);
+    client.set_item_key(vault, a, ItemKey::generate());
+    let mut store = PeerStore::new();
+    block_on(async {
+        let info = safety(&alice.auth, &bob.id.to_string()).await.unwrap();
+        // Bob is pinned by id only (as an item-share sender would be), compared.
+        repin(&alice.auth, &mut store, "", &bob.id.to_string(), true, &info.key_fp).await.unwrap();
+        let e = share_item(&alice.auth, &mut client, &mut store, &vault, &a, "bob@x.eu", Role::Viewer, false, "").await.unwrap_err();
+        assert_eq!(code(&e).0, "compare_required");
+        assert!(server.borrow().shares.iter().all(|s| s.wrapped.is_none()), "no key handed over");
     });
 }

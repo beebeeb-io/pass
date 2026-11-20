@@ -316,3 +316,30 @@ fn the_grantee_refuses_a_grantor_key_that_changed_since_accept() {
     let e = block_on(emergency::emergency_open(&grantee, &mut c, &gstore, GRANT)).unwrap_err();
     assert_eq!(code(&e).0, "peer_key_changed");
 }
+
+#[test]
+fn a_changed_grantor_key_reports_old_digits_and_the_fingerprint_it_judged() {
+    let srv = Server::new();
+    seed(&srv);
+    let grantor = session(&srv, &grantor_master());
+    let grantee = session(&srv, &grantee_master());
+    let mut store = PeerStore::new();
+    let shown = block_on(emergency::emergency_safety_number(&grantor, GRANT)).unwrap();
+    block_on(emergency::emergency_confirm(&grantor, &mut store, GRANT, true, &shown.key_fp)).unwrap();
+    block_on(emergency::emergency_request(&grantee, GRANT)).unwrap();
+    let mut gstore = PeerStore::new();
+    let _ = block_on(emergency::emergency_accept(&grantee, &mut gstore, GRANT2));
+    srv.0.borrow_mut().swap_grantor = true;
+    let mut c = client();
+    let e = block_on(emergency::emergency_open(&grantee, &mut c, &gstore, GRANT)).unwrap_err();
+    let (cd, j) = code(&e);
+    assert_eq!(cd, "peer_key_changed");
+    assert!(!j["old_digits"].as_str().unwrap().is_empty(), "old digits come from the pin");
+    assert_ne!(j["old_digits"], j["new_digits"]);
+    // The fingerprint and the digits describe the same (swapped) key.
+    let fp = peers::hex(&beebeeb_core::share_flow::safety::key_fingerprint(&derive_x25519_public(&derive_x25519_private(&MasterKey::from_bytes([9u8; 32])))).unwrap());
+    assert_eq!(j["new_key_fp"].as_str().unwrap(), fp);
+    // Accept against a pin that no longer matches reports the same.
+    let e = block_on(emergency::emergency_accept(&grantee, &mut gstore, GRANT2)).unwrap_err();
+    assert!(!code(&e).1["old_digits"].as_str().unwrap().is_empty());
+}

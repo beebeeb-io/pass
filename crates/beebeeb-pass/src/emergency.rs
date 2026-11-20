@@ -22,7 +22,7 @@ use crate::envelope::{
 use crate::error::{PassError, TransportError};
 use crate::http::HttpDriver;
 use crate::model::Item;
-use crate::peers::{self, PeerStore, hex};
+use crate::peers::{PeerStore, hex};
 use crate::share::{SafetyInfo, fetch_peer, gate, seal_for};
 use crate::sync::SyncClient;
 
@@ -189,8 +189,7 @@ pub async fn emergency_accept<D: HttpDriver>(auth: &AuthSession<D>, store: &mut 
     let fp = hex(&pk.fp);
     match store.by_user_id(&peer) {
         Some(p) if p.key_fp != fp => {
-            let info = crate::share::safety(auth, &peer).await?;
-            return Err(peers::peer_key_changed("", &info.digits, &fp));
+            return Err(crate::share::key_changed(auth, &peer, Some((p.user_id.clone(), p.public_key.clone())), &pk).await);
         }
         Some(_) => {}
         None => store.pin("", &peer, &fp, &pk.key_b64, false),
@@ -248,8 +247,7 @@ pub async fn emergency_open<D: HttpDriver, T: PassTransport, C: PassCache>(
     if let Some(p) = store.by_user_id(&grantor)
         && p.key_fp != hex(&grantor_pub.fp)
     {
-        let info = crate::share::safety(auth, &grantor).await?;
-        return Err(peers::peer_key_changed("", &info.digits, &hex(&grantor_pub.fp)));
+        return Err(crate::share::key_changed(auth, &grantor, Some((p.user_id.clone(), p.public_key.clone())), &grantor_pub).await);
     }
     let master = auth.master_key().ok_or(PassError::Locked)?;
     let root = open_member_file_key(master, &grantor_pub.key, id, &wrapped).map_err(share_err)?;

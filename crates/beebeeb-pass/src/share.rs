@@ -315,7 +315,7 @@ pub async fn fingerprint<D: HttpDriver>(auth: &AuthSession<D>, user_id: &str) ->
 
 /// `peer_key_changed` for a key that is not the pinned one: old digits (from the pinned `(user id, key)`, empty when
 /// none was pinned) and new digits, plus the new fingerprint the user must compare before [`repin`].
-async fn key_changed<D: HttpDriver>(
+pub(crate) async fn key_changed<D: HttpDriver>(
     auth: &AuthSession<D>,
     user_id: &str,
     old: Option<(String, String)>,
@@ -728,11 +728,20 @@ pub async fn revoke_item_share<D: HttpDriver>(auth: &AuthSession<D>, share_id: &
 
 /// Recipient: opens one shared item with the item key sealed for them. Opens only that item.
 /// `GET /v1/pass/shared-items/{share_id}` -> `{vault_id, item_id, from_id, wrapped_key, ciphertext}`.
-pub async fn open_shared_item<D: HttpDriver>(auth: &AuthSession<D>, share_id: &str) -> Result<(Uuid, Item), PassError> {
+///
+/// A sender with a pin must still have the pinned key (else `peer_key_changed`, nothing opened); an unpinned sender
+/// opens automatically (decision d).
+pub async fn open_shared_item<D: HttpDriver>(auth: &AuthSession<D>, store: &PeerStore, share_id: &str) -> Result<(Uuid, Item), PassError> {
     let v = call(auth, "GET", &format!("/v1/pass/shared-items/{}", id(share_id)?), None).await?;
     let (vault_id, item_id) = (id(&s(&v, "vault_id"))?, id(&s(&v, "item_id"))?);
-    let pk = public_key(auth, &s(&v, "from_id")).await?;
-    let ik = ItemKey::from_bytes(open_from(auth, &pk, &item_id, &s(&v, "wrapped_key"))?);
+    let from = s(&v, "from_id");
+    let pk = fetch_peer(auth, &from).await?;
+    if let Some(p) = store.by_user_id(&from)
+        && p.key_fp != hex(&pk.fp)
+    {
+        return Err(key_changed(auth, &from, Some((p.user_id.clone(), p.public_key.clone())), &pk).await);
+    }
+    let ik = ItemKey::from_bytes(open_from(auth, &pk.key_b64, &item_id, &s(&v, "wrapped_key"))?);
     let json = open_raw_with_aad(
         &FileKey::from_bytes(*ik.as_bytes()),
         &unb64(&s(&v, "ciphertext"))?,
