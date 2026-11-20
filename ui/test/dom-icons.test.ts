@@ -22,3 +22,11 @@ test('iconData only reads own keys', () => {
   for (const n of ['__proto__', 'constructor', 'toString', 'nope']) expect(iconData(n)).toBe(ICONS.dot!)
   expect(iconData('key')).toBe(ICONS.key!)
 })
+
+test('hl-* aliases resolve and no app file writes into ICONS', async () => {
+  for (const n of ['hl-alert', 'hl-shield', 'hl-heart']) expect(iconData(n)).not.toBe(ICONS.dot!)
+  const { readdirSync, readFileSync } = await import('node:fs')
+  const dir = new URL('../src/app/', import.meta.url)
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.ts') && x !== 'dom.ts'))
+    expect(/Object\.assign\(\s*ICONS|ICONS\[[^\]]+\]\s*=[^=]/.test(readFileSync(new URL(f, dir), 'utf8'))).toBe(false)
+})

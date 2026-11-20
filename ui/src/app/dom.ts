@@ -86,12 +86,14 @@ const BASE: Record<string, Shape[]> = {
   code: [p('m8 7-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14')],
   refresh: [p('M4 12a8 8 0 0 1 13.7-5.6L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 0 1-13.7 5.6L4 15.5M4 20v-4.5h4.5')],
   minus: [p('M5 12h14')],
+  'alert-circle': [c(12, 12, 8.5), p('M12 7.5v5M12 15.8v.2')],
   dot: [c(12, 12, 3)],
   menu: [p('M4 7h16M4 12h16M4 17h16')],
   offline: [p('M3 3l18 18M8 5.5A9 9 0 0 1 21 11M16.5 12a5 5 0 0 0-3.2-1.4M5 11a9 9 0 0 1 2.2-1.9M8.5 15a5 5 0 0 1 2-1.1M12 19h.01')],
 }
 const ALIASES: Record<string, string> = {
   'sh-star': 'star', 'sh-archive': 'archive', 'sh-heart': 'heart', 'sh-send': 'send', 'sh-users': 'users', 'sh-plane': 'plane',
+  'hl-shield': 'shield', 'hl-heart': 'heart', 'hl-alert': 'alert-circle',
   'sh-terminal': 'terminal', 'sh-wifi': 'wifi', 'sh-menu': 'menu', 'sh-chev': 'chevron-right', 'sh-offline': 'offline',
 }
 export const ICONS: Record<string, Array<[tag: Tag, attrs: Record<string, string>]>> = { ...BASE }
@@ -99,7 +101,7 @@ for (const [alias, to] of Object.entries(ALIASES)) ICONS[alias] = BASE[to]!
 
 /** Pure lookup: own keys only (never `__proto__`, `constructor`...), neutral dot fallback. */
 export function iconData(name: string): Shape[] {
-  return typeof name === 'string' && Object.hasOwn(ICONS, name) ? ICONS[name]! : ICONS.dot!
+  return typeof name === 'string' && Object.hasOwn(ICONS, name) && Array.isArray(ICONS[name]) ? ICONS[name]! : ICONS.dot!
 }
 
 function svgEl(tag: string, attrs: Record<string, string>): SVGElement {
@@ -120,10 +122,12 @@ export function icon(name: string, size = 16): SVGSVGElement {
 // Product lockup (BBProductLockup, product "pass"): amber tile + black b + badge with the pass glyph.
 const B_GLYPH_PATH = 'M754 -19Q663 -19 600.0 12.0Q537 43 497.5 88.5Q458 134 437 179H423V0H128V1490H428V930H437Q457 974 495.5 1021.0Q534 1068 597.5 1100.0Q661 1132 756 1132Q880 1132 983.0 1068.0Q1086 1004 1147.5 876.0Q1209 748 1209 557Q1209 371 1149.0 242.5Q1089 114 986.0 47.5Q883 -19 754 -19ZM662 222Q779 222 840.5 316.0Q902 410 902 558Q902 705 841.0 798.5Q780 892 662 892Q546 892 483.5 801.0Q421 710 421 558Q421 406 484.0 314.0Q547 222 662 222Z'
 const GLYPH_SCALE = 104 / 24
+// Design INK, fixed: the product icon is a brand mark and must stay black in dark theme too.
+const INK = '#1A1714'
 function productIcon(size: number): SVGSVGElement {
   const svg = svgEl('svg', { width: String(size), height: String(size), viewBox: '0 0 512 512', fill: 'none', 'aria-hidden': 'true' }) as SVGSVGElement
   if (svg.style) svg.style.flex = 'none'
-  const g = svgEl('g', { fill: 'var(--ink)', transform: 'translate(116.8 360.7) scale(0.1723 -0.1723)' })
+  const g = svgEl('g', { fill: INK, transform: 'translate(116.8 360.7) scale(0.1723 -0.1723)' })
   g.append(svgEl('path', { d: B_GLYPH_PATH }))
   const glyph = svgEl('g', {
     transform: `translate(${378 - 52} ${378 - 52}) scale(${GLYPH_SCALE.toFixed(4)})`, stroke: 'var(--amber)',
@@ -133,7 +137,7 @@ function productIcon(size: number): SVGSVGElement {
   svg.append(
     svgEl('rect', { width: '512', height: '512', rx: '102', fill: 'var(--amber)' }), g,
     svgEl('circle', { cx: '378', cy: '378', r: '104', fill: 'var(--amber)' }),
-    svgEl('circle', { cx: '378', cy: '378', r: '88', fill: 'var(--ink)' }), glyph,
+    svgEl('circle', { cx: '378', cy: '378', r: '88', fill: INK }), glyph,
   )
   return svg
 }

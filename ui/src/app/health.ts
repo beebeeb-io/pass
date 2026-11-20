@@ -3,13 +3,7 @@
 import type { HealthReport, ItemRow, Vault } from '../pass.ts'
 import { t } from '../i18n.ts'
 import type { Ctx, Panel } from './ctx.ts'
-import { h, ICONS, icon, tile } from './dom.ts'
-
-Object.assign(ICONS, {
-  'hl-alert': '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5M12 15.8v.2"/>',
-  'hl-shield': '<path d="M12 3.5 5 6v5.5c0 4 3 7 7 8.5 4-1.5 7-4.5 7-8.5V6Z"/><path d="m9 12 2.2 2.2L15 10"/>',
-  'hl-heart': '<path d="M12 19s-7-4.3-7-9.5A4 4 0 0 1 12 8a4 4 0 0 1 7 1.5C19 14.7 12 19 12 19Z"/>',
-})
+import { h, icon, tile } from './dom.ts'
 
 type View = NonNullable<Extract<Panel, { k: 'health' }>['view']>
 type Entry = { vault: Vault; row: ItemRow }

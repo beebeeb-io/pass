@@ -4,14 +4,7 @@ import type { Item, PassApi, SendInfo } from '../pass.ts'
 import { t } from '../i18n.ts'
 import { copyText } from './clipboard.ts'
 import type { Ctx, Panel } from './ctx.ts'
-import { h, ICONS, icon, lockup, toast } from './dom.ts'
-
-Object.assign(ICONS, {
-  send: '<path d="M20.5 3.5 10 14M20.5 3.5 14 20.5l-4-6.5-6.5-4Z"/>',
-  shield: '<path d="M12 3.5 5 6v5.5c0 4.2 2.8 7.2 7 9 4.2-1.8 7-4.8 7-9V6Z"/>',
-  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
-  x: '<path d="M6 6l12 12M18 6 6 18"/>',
-})
+import { h, icon, lockup, toast } from './dom.ts'
 
 const HOUR = 3600
 export const EXPIRES = [{ k: '1h', secs: HOUR }, { k: '1d', secs: 24 * HOUR }, { k: '7d', secs: 7 * 24 * HOUR }, { k: '30d', secs: 30 * 24 * HOUR }]
