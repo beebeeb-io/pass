@@ -104,8 +104,13 @@ impl Fake {
             ("GET", ["v1", "pass", "invites"]) => {
                 let inv: Vec<_> = s.invites.iter().filter(|i| i.invitee == me).map(|i| json!({
                     "id": i.id, "vault_id": i.vault, "inviter_id": i.inviter, "role": i.role, "status": i.status,
+                    "inviter_email": s.emails.iter().find(|e| e.1 == i.inviter).map(|e| e.0.clone()),
                     "wrapped_key": i.wrapped})).collect();
                 ok(json!({"invites": inv}))
+            }
+            ("DELETE", ["v1", "pass", "invites", id]) => {
+                s.invites.retain(|i| i.id != u(id));
+                (204, String::new())
             }
             ("POST", ["v1", "pass", "invites", id, "accept"]) => {
                 s.invites.iter_mut().find(|i| i.id == u(id)).unwrap().status = "accepted".into();
@@ -131,8 +136,13 @@ impl Fake {
                 (204, String::new())
             }
             ("POST", ["v1", "pass", "vaults", vid, "items", iid, "shares"]) => {
-                let to = s.emails.iter().find(|e| e.0 == v["email"].as_str().unwrap()).unwrap().1;
                 let id = Uuid::new_v4();
+                let Some(to) = s.emails.iter().find(|e| e.0 == v["email"].as_str().unwrap()).map(|e| e.1) else {
+                    // No account: the real server parks a pending share and answers without a recipient.
+                    s.shares.push(Share_ { id, vault: u(vid), item: u(iid), from: me, to: Uuid::nil(),
+                        ciphertext: v["ciphertext"].as_str().unwrap().into(), wrapped: None });
+                    return (202, json!({"share_id": id}).to_string());
+                };
                 s.shares.push(Share_ { id, vault: u(vid), item: u(iid), from: me, to,
                     ciphertext: v["ciphertext"].as_str().unwrap().into(), wrapped: None });
                 (202, json!({"share_id": id, "recipient_id": to}).to_string())
@@ -600,5 +610,71 @@ fn an_id_only_pin_does_not_vouch_for_a_new_typed_address() {
         let e = share_item(&alice.auth, &mut client, &mut store, &vault, &a, "bob@x.eu", Role::Viewer, false, "").await.unwrap_err();
         assert_eq!(code(&e).0, "compare_required");
         assert!(server.borrow().shares.iter().all(|s| s.wrapped.is_none()), "no key handed over");
+    });
+}
+
+#[test]
+fn accept_pins_the_inviters_address_and_decline_removes_the_invite() {
+    let server = Rc::new(RefCell::new(Server::default()));
+    let alice = user(&server, 1, "alice@x.eu");
+    let bob = user(&server, 2, "bob@x.eu");
+    let vault = Uuid::new_v4();
+    server.borrow_mut().members.push((vault, alice.id, "owner".into()));
+    let mut bstore = PeerStore::new();
+    block_on(async {
+        invite(&alice.auth, &vault, "bob@x.eu", Role::Viewer).await.unwrap();
+        let inv = invites(&bob.auth, &bstore).await.unwrap();
+        assert_eq!(inv[0].inviter_email, "alice@x.eu");
+        accept_invite(&bob.auth, &mut bstore, &inv[0].id).await.unwrap();
+        let pin = bstore.by_user_id(&alice.id.to_string()).unwrap();
+        assert_eq!(pin.email, "alice@x.eu");
+        assert!(!pin.compared);
+        // Decline: the invite is gone on the server and the accepted record with it.
+        decline_invite(&bob.auth, &mut bstore, &inv[0].id).await.unwrap();
+        assert!(invites(&bob.auth, &bstore).await.unwrap().is_empty());
+        assert!(bstore.accepted_invite(&inv[0].id).is_none());
+    });
+}
+
+#[test]
+fn item_share_to_an_unknown_address_is_refused_and_leaves_no_share() {
+    let server = Rc::new(RefCell::new(Server::default()));
+    let alice = user(&server, 1, "alice@x.eu");
+    let vault = Uuid::new_v4();
+    let a = Uuid::new_v4();
+    let mut cache = MemoryCache::new();
+    cache.put_item(&vault, &a, CachedItem { revision: 1, item: login_item("One") }).unwrap();
+    let mut client = SyncClient::new(NoTransport, cache, MergePolicy::LastWriterWins);
+    client.add_vault_key(vault, VaultKey::generate());
+    client.set_item_key(vault, a, ItemKey::generate());
+    let mut store = PeerStore::new();
+    block_on(async {
+        let e = share_item(&alice.auth, &mut client, &mut store, &vault, &a, "nobody@x.eu", Role::Viewer, false, "").await.unwrap_err();
+        assert_eq!(peers::code_of(&e).map(|c| c.0), Some(peers::UNKNOWN_RECIPIENT));
+    });
+    assert!(server.borrow().shares.is_empty(), "no share may remain");
+}
+
+#[test]
+fn an_invite_never_replaces_a_compared_pin_that_holds_the_same_address() {
+    let server = Rc::new(RefCell::new(Server::default()));
+    let alice = user(&server, 1, "alice@x.eu");
+    let bob = user(&server, 2, "bob@x.eu");
+    let vault = Uuid::new_v4();
+    server.borrow_mut().members.push((vault, alice.id, "owner".into()));
+    block_on(async {
+        // Bob already holds a COMPARED pin for "alice@x.eu" that belongs to another account (id and key).
+        let mut bstore = PeerStore::new();
+        let stranger = user(&server, 9, "stranger@x.eu");
+        let fp = safety(&bob.auth, &stranger.id.to_string()).await.unwrap().key_fp;
+        repin(&bob.auth, &mut bstore, "alice@x.eu", &stranger.id.to_string(), true, &fp).await.unwrap();
+        let other = stranger.id;
+        invite(&alice.auth, &vault, "bob@x.eu", Role::Viewer).await.unwrap();
+        let inv = invites(&bob.auth, &bstore).await.unwrap();
+        accept_invite(&bob.auth, &mut bstore, &inv[0].id).await.unwrap();
+        let old = bstore.by_email("alice@x.eu").unwrap();
+        assert_eq!(old.user_id, other.to_string());
+        assert!(old.compared, "the compared pin survives");
+        assert_eq!(bstore.by_user_id(&alice.id.to_string()).unwrap().email, "");
     });
 }

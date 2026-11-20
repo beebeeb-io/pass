@@ -178,12 +178,19 @@ pub async fn invites<D: HttpDriver>(auth: &AuthSession<D>, store: &PeerStore) ->
             };
             let (iid, inviter) = (s(i, "id"), s(i, "inviter_id"));
             let pinned = store.accepted_invite(&iid).filter(|a| a.inviter_id == inviter);
+            // The pinned address first (this client's own record), else the row's, else the id the server keeps.
+            let shown = store
+                .by_user_id(&inviter)
+                .map(|p| p.email.clone())
+                .filter(|e| !e.is_empty())
+                .or_else(|| Some(s(i, "inviter_email")).filter(|e| !e.is_empty()))
+                .unwrap_or_else(|| inviter.clone());
             Ok(Invite {
                 id: iid,
                 vault_id: Uuid::parse_str(&s(i, "vault_id")).map_err(pass_err)?,
                 vault_name: None,
                 role: role_of(i)?,
-                inviter_email: inviter.clone(),
+                inviter_email: shown,
                 status,
                 inviter_compared: pinned.is_some() && store.by_user_id(&inviter).is_some_and(|p| p.compared),
                 accepted_here: pinned.is_some(),
@@ -238,6 +245,7 @@ pub async fn accept_invite<D: HttpDriver>(auth: &AuthSession<D>, store: &mut Pee
         .ok_or_else(|| PassError::Format("unknown invite".into()))?;
     let inviter = s(inv, "inviter_id");
     id(&inviter)?;
+    let inviter_email = norm_email(&s(inv, "inviter_email"));
     let pk = fetch_peer(auth, &inviter).await?;
     // A pin for this inviter that holds another key is a change, not something to overwrite silently.
     match store.by_user_id(&inviter) {
@@ -245,11 +253,33 @@ pub async fn accept_invite<D: HttpDriver>(auth: &AuthSession<D>, store: &mut Pee
             return Err(key_changed(auth, &inviter, Some((p.user_id.clone(), p.public_key.clone())), &pk).await);
         }
         Some(_) => {}
-        None => store.pin("", &inviter, &hex(&pk.fp), &pk.key_b64, false),
+        // The address comes from the invite row (empty only when the server did not send one).
+        None => {
+            // An address already pinned to ANOTHER user id is never replaced by an address match (that pin may be
+            // compared): pin this inviter by id alone.
+            let taken = store.by_email(&inviter_email).is_some_and(|p| p.user_id != inviter);
+            let addr = if taken { "" } else { inviter_email.as_str() };
+            store.pin(addr, &inviter, &hex(&pk.fp), &pk.key_b64, false)
+        }
     }
     call(auth, "POST", &format!("/v1/pass/invites/{iid}/accept"), None).await?;
     store.record_accepted(&iid, &inviter, &hex(&pk.fp));
     Ok(())
+}
+
+/// Invitee declines an invite (`DELETE /v1/pass/invites/{id}`, allowed for the invitee) and forgets what this client
+/// recorded for it. The inviter's pin stays: it is the key of a person, not of the invite.
+pub async fn decline_invite<D: HttpDriver>(auth: &AuthSession<D>, store: &mut PeerStore, invite_id: &str) -> Result<(), PassError> {
+    let iid = id(invite_id)?.to_string();
+    call(auth, "DELETE", &format!("/v1/pass/invites/{iid}"), None).await?;
+    store.finish_accepted(&iid);
+    Ok(())
+}
+
+/// The user id of a person this client already knows by address (a pinned peer), or None. The server offers no address
+/// lookup (it is blind to who has an account), so an unknown address is not "found" here.
+pub fn lookup_pinned(store: &PeerStore, email: &str) -> Option<String> {
+    store.by_email(&norm_email(email)).map(|p| p.user_id.clone())
 }
 
 fn id(s: &str) -> Result<Uuid, PassError> {
@@ -263,7 +293,7 @@ async fn public_key<D: HttpDriver>(auth: &AuthSession<D>, user_id: &str) -> Resu
     Ok(s(&v, "public_key"))
 }
 
-pub(crate) async fn own_user_id<D: HttpDriver>(auth: &AuthSession<D>) -> Result<String, PassError> {
+pub async fn own_user_id<D: HttpDriver>(auth: &AuthSession<D>) -> Result<String, PassError> {
     // The API's `MeResponse` names it `user_id`; an empty id would only fail later as a vague "user id" error.
     let me = call(auth, "GET", "/v1/auth/me", None).await?;
     let id = s(&me, "user_id");
@@ -590,7 +620,14 @@ pub async fn share_item<D: HttpDriver, T: PassTransport, C: PassCache>(
     )
     .await?;
     let (share_id, recipient) = (s(&v, "share_id"), s(&v, "recipient_id"));
-    if !share_id.is_empty() && !recipient.is_empty() {
+    if recipient.is_empty() {
+        // No account behind the address: the server parked a pending share. Take it back so none is created.
+        if !share_id.is_empty() {
+            let _ = call(auth, "DELETE", &format!("/v1/pass/shared-items/{}", id(&share_id)?), None).await;
+        }
+        return Err(peers::coded(peers::UNKNOWN_RECIPIENT, json!({})));
+    }
+    if !share_id.is_empty() {
         let pk = gate(auth, store, email, &recipient, compared, key_fp).await?;
         let wrapped = seal_for(auth, &share_id, item_id, &pk, ik.as_bytes())?;
         call(auth, "POST", &format!("/v1/pass/shared-items/{share_id}/approve"), Some(json!({"wrapped_key": wrapped})))

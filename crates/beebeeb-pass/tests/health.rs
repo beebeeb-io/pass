@@ -156,3 +156,22 @@ fn strength_scores() {
     assert!(health::strength("k9#Vq!2mZr$Lw8@xPt5&Nb").score >= 3);
     assert!(health::strength("k9#Vq!2mZr$Lw8@xPt5&Nb").bits > health::strength("abc").bits);
 }
+
+/// A node without a loaded corpus answers 503: the report stays fail-open (not breached), like the old 404.
+#[derive(Clone)]
+struct Down(u16, &'static str);
+impl HttpDriver for Down {
+    async fn request(&self, _: &str, _: &str, _: Option<String>) -> Result<(u16, String), TransportError> {
+        Ok((self.0, self.1.into()))
+    }
+}
+
+#[test]
+fn breach_check_is_fail_open_on_503_but_not_on_other_errors() {
+    let mut auth = AuthSession::new(Down(503, r#"{"error":"no_corpus"}"#));
+    auth.assume_signed_in();
+    assert_eq!(block_on(health::breach_check(&auth, "hunter2")).unwrap(), 0);
+    let mut auth = AuthSession::new(Down(500, "boom"));
+    auth.assume_signed_in();
+    assert!(block_on(health::breach_check(&auth, "hunter2")).is_err());
+}

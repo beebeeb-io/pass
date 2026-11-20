@@ -75,6 +75,28 @@ impl PassSession {
         r
     }
 
+    /// Invitee declines an invite (the invite is removed on the server).
+    #[wasm_bindgen(js_name = declineInvite)]
+    pub async fn decline_invite(&self, id: &str) -> Result<(), JsError> {
+        let mut store = peers_copy();
+        let r = share::decline_invite(&self.auth, &mut store, id).await.map_err(pe);
+        peers_put(store);
+        r
+    }
+
+    /// This account's own user id (for the "You" row of a member list).
+    #[wasm_bindgen(js_name = ownUserId)]
+    pub async fn own_user_id(&self) -> Result<String, JsError> {
+        share::own_user_id(&self.auth).await.map_err(pe)
+    }
+
+    /// The user id behind an address this page already knows (a pinned peer), else null: the server offers no address
+    /// lookup, so an unknown address is only found out when sharing (`unknown_recipient:{}`).
+    #[wasm_bindgen(js_name = lookupEmail)]
+    pub fn lookup_email(&self, email: &str) -> Option<String> {
+        PEERS.with(|p| share::lookup_pinned(&p.borrow(), email))
+    }
+
     /// Owner: seals the vault key to the invitee. `email` is the address the invite was typed for (may be empty);
     /// `compared` is the user's "the numbers match" for the digits of `key_fp` (from `safety(inviteeId)`). First contact
     /// without it throws `compare_required:{digits,key_fp}`; a different key or id throws `peer_key_changed:{...}`.

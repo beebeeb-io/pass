@@ -36,6 +36,15 @@ pub struct Grant {
     /// "invited" | "accepted" | "active" | "requested" | "released" | "denied".
     pub status: String,
     pub requested_at: Option<i64>,
+    /// When the wait ends (ms); None while the request mail is still pending (the wait has not started).
+    #[serde(default)]
+    pub release_at: Option<i64>,
+    /// When the wait started (ms, the mail was accepted for delivery); None while `mail_pending`.
+    #[serde(default)]
+    pub wait_started_at: Option<i64>,
+    /// True while the request mail to the grantor is not delivered yet: the wait does not run.
+    #[serde(default)]
+    pub mail_pending: bool,
 }
 
 /// A read-only vault opened through a released grant.
@@ -106,6 +115,9 @@ fn row_of(r: &Value, mine: bool) -> Result<Row, PassError> {
             wait_days: r.get("wait_days").and_then(Value::as_u64).unwrap_or(0) as u32,
             status,
             requested_at: r.get("requested_at").and_then(Value::as_i64).map(|s| s * 1000),
+            release_at: r.get("release_at").and_then(Value::as_i64).map(|s| s * 1000),
+            wait_started_at: r.get("wait_started_at").and_then(Value::as_i64).map(|s| s * 1000),
+            mail_pending: r.get("mail_pending").and_then(Value::as_bool).unwrap_or(false),
         },
         grantor_id: text(r, "grantor_id"),
         grantee_id: text(r, "grantee_id"),

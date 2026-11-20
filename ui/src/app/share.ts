@@ -116,7 +116,15 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   }
   drawForm()
 
-  email.addEventListener('input', () => { err.hidden = true; if (cmp) { cmp = undefined; drawCard() } })
+  // "Found": the address belongs to a contact this device already pinned (the server has no address lookup).
+  const found = h('span', { class: 'shr-chip', hidden: true }, t('share.found'))
+  let seq = 0
+  email.addEventListener('input', () => {
+    err.hidden = true; if (cmp) { cmp = undefined; drawCard() }
+    const n = ++seq, v = email.value.trim().toLowerCase()
+    found.hidden = true
+    if (ctx.pass.knowsEmail && EMAIL_OK.test(v)) void ctx.pass.knowsEmail(v).then((k) => { if (n === seq) found.hidden = !k }).catch(() => undefined)
+  })
   function drawCard() {
     waiting.hidden = true
     const e = cmp?.e
@@ -135,7 +143,7 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   }
   const form = h('form', { class: 'shr-form', novalidate: true },
     ...(row ? [scopeBox] : []),
-    h('label', {}, t('share.email'), email), err, card,
+    h('label', {}, t('share.email'), email), found, err, card,
     h('div', { class: 'shr-line' }, h('span', {}, t('share.permission')), roleBox), note,
     waiting, h('div', { class: 'shr-foot' }, h('button', { type: 'button', onclick: close }, t('share.cancel')), go))
   form.addEventListener('submit', async (e) => {
@@ -169,7 +177,7 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
     } catch (x) {
       const pe = peerError(x)
       if (pe && pe.code !== 'invite_not_accepted') { cmp = { e: pe, email: addr, ok: false }; drawCard(); keepOff = true }
-      else shown(ctx.fail(x) || t('share.error'))
+      else shown(/unknown_recipient/.test((x as Error)?.message ?? '') ? t('share.err.unknownRecipient') : ctx.fail(x) || t('share.error'))
     }
     go.textContent = t('share.send')
     if (!keepOff) go.disabled = !!cmp && !cmp.ok
@@ -374,7 +382,9 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       h('div', { class: 'shr-who' }, h('div', {}, i.vaultName || t('share.vault')), h('small', {}, [roleLabel(i.role), t('share.shared.from', { who: sender(i.email) })].join(' · ')),
         h('div', { class: 'shr-acts' }, ...senderMarks(ctx, i.compared, i.acceptedHere ? i.inviterId : undefined, sender(i.email), () => void draw()))),
       i.state === 'pending'
-        ? h('button', { class: 'primary sm', type: 'button', onclick: async () => { try { await ctx.pass.acceptInvite(i.id); toast(t('share.accepted', { name: i.vaultName || t('share.vault') })); void draw() } catch (x) { failMsg(x) } } }, t('share.accept'))
+        ? h('div', { class: 'shr-acts' },
+          ...(ctx.pass.declineInvite ? [h('button', { class: 'sm', type: 'button', onclick: async () => { try { await ctx.pass.declineInvite?.(i.id); toast(t('share.declined')); void draw() } catch (x) { failMsg(x) } } }, t('share.decline'))] : []),
+          h('button', { class: 'primary sm', type: 'button', onclick: async () => { try { await ctx.pass.acceptInvite(i.id); toast(t('share.accepted', { name: i.vaultName || t('share.vault') })); void draw() } catch (x) { failMsg(x) } } }, t('share.accept')))
         : h('span', { class: 'shr-chip' }, t('share.waitOwner'))))))
     if (vaults.length) kids.push(...sec(t('share.shared.vaults'), ...vaults.map((v) => h('div', { class: 'shr-row' },
       h('span', { class: 'tile' }, icon('vault', 16)),

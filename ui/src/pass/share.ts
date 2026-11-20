@@ -8,6 +8,9 @@ interface WasmShare {
   invites(): Promise<{ id: string; vault_id: string; vault_name?: string | null; role: Role; inviter_email?: string; inviter_id?: string; accepted_here?: boolean; inviter_compared?: boolean; status: string }[]>
   vaultInvites(vaultId: string): Promise<{ id: string; vault_id: string; role: Role; status: string; invitee_id?: string }[]>
   acceptInvite(id: string): Promise<void>
+  declineInvite(id: string): Promise<void>
+  ownUserId(): Promise<string>
+  lookupEmail(email: string): string | null | undefined
   approveInvite(vaultId: string, inviteId: string, email: string, compared: boolean, keyFp: string): Promise<void>
   finishInvite(inviteId: string): Promise<void>
   safety(userId: string): Promise<Safety>
@@ -78,9 +81,11 @@ export async function members(core: PassCore, vaultId: string): Promise<Member[]
   const s = await peersReady(core)
   const pins = new Map(s.peersList().map((p) => [p.user_id, p.email]))
   const me = norm(await core.email())
+  // The own id marks "You" for every role (the server gives no address, so a non-owner has no email match).
+  const myId = await s.ownUserId().catch(() => '')
   return (await s.members(vaultId)).map((m) => {
     const email = m.email || pins.get(m.user_id) || ''
-    return { userId: m.user_id, email, role: m.role, self: !!me && norm(email) === me }
+    return { userId: m.user_id, email, role: m.role, self: (!!myId && m.user_id === myId) || (!!me && norm(email) === me) }
   })
 }
 
@@ -128,6 +133,12 @@ export async function vaultInvites(core: PassCore, vaultId: string): Promise<Inv
 }
 
 export async function acceptInvite(core: PassCore, id: string): Promise<void> { await withPeers(core, (s) => s.acceptInvite(id)) }
+export async function declineInvite(core: PassCore, id: string): Promise<void> { await withPeers(core, (s) => s.declineInvite(id)) }
+/** Whether this page already knows the address (a pinned contact), for the "Found" pill; the server offers no lookup. */
+export async function knowsEmail(core: PassCore, email: string): Promise<boolean> {
+  const s = await peersReady(core)
+  try { return !!s.lookupEmail(norm(email)) } catch { return false }
+}
 
 /** The user id a `repin` means: given, or the one the pin store holds for the address. */
 function repinId(s: WasmShare, email: string, r: string | true): string {
