@@ -168,6 +168,8 @@ fn grantee_reads_only_after_the_server_releases_the_key() {
     let grants = block_on(emergency::emergency_list(&grantor)).unwrap();
     assert_eq!((grants[0].mine, grants[0].wait_days, grants[0].status.as_str()), (true, 7, "accepted"));
     assert_eq!(grants[0].requested_at, Some(1000));
+    assert_eq!((grants[0].release_at, grants[0].wait_started_at, grants[0].mail_pending), (Some(604_801_000), None, false));
+    assert_eq!((grants[1].release_at, grants[1].mail_pending), (None, false));
     assert_eq!((grants[1].id.as_str(), grants[1].mine, grants[1].status.as_str(), grants[1].requested_at), (GRANT2, false, "released", None));
 
     // The number is the same for both parties, and the confirm needs the compare of exactly that key.

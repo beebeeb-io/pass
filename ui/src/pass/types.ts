@@ -93,6 +93,7 @@ export interface SessionLike {
   linkPending?(): Promise<LinkRequest[]>
   linkApproveTyped?(linkId: string, code: string): Promise<void>
   linkDeny?(linkId: string): Promise<void>
+  linkCancel?(linkId: string): void
   // account
   stepUp?(password: string): Promise<string>
   deleteAccount?(confirmToken: string): Promise<void>
@@ -120,6 +121,9 @@ export interface SessionLike {
   invite?(vaultId: string, email: string, role: Role): Promise<void>
   invites?(): Promise<Invite[]>
   acceptInvite?(id: string): Promise<void>
+  declineInvite?(id: string): Promise<void>
+  ownUserId?(): Promise<string>
+  lookupEmail?(email: string): string | null | undefined
   approveInvite?(vaultId: string, inviteId: string, email?: string, cmp?: Compare): Promise<void>
   fingerprint?(userId: string): Promise<Safety>
   setRole?(vaultId: string, userId: string, role: Role): Promise<void>
@@ -359,6 +363,8 @@ export interface PassApi {
   linkPending(): Promise<LinkRequest[]>
   linkApprove(linkId: string, code: string): Promise<void>
   linkDeny(linkId: string): Promise<void>
+  /** The new device abandons a link: drops its state in wasm (an approved master key included). Optional: the extension proxy has no op for it. */
+  linkCancel?(linkId: string): void
   // sign-up and recovery
   /** Resolves the digits in the e-mail code (core's sign-up policy). */
   signUpStart(email: string): Promise<number>
@@ -403,6 +409,10 @@ export interface PassApi {
   /** The person compared the number of `keyFp` with `userId`: marks that pin compared (false when no such pin). */
   markCompared?(userId: string, keyFp: string): Promise<boolean>
   acceptInvite(id: string): Promise<void>
+  /** The invitee says no: the invite is removed. Optional: the extension proxy has no op for it. */
+  declineInvite?(id: string): Promise<void>
+  /** True when this page already knows the address (a pinned contact); the server has no address lookup. Optional like `declineInvite`. */
+  knowsEmail?(email: string): Promise<boolean>
   /** `email`: the address the invite was typed for. `cmp`: the person compared the number of `keyFp` (first contact); `repinUserId`: first pin the new key after `peer_key_changed`. */
   approveInvite(vaultId: string, inviteId: string, email?: string, cmp?: Compare): Promise<void>
   /** The number to compare (12 groups of 5 digits, 60) and the key fingerprint it covers. */

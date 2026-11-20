@@ -157,7 +157,7 @@ test('sign-out sweeps recent:* keys', async () => {
 
 test('every PassApi method on Pass has a proxy op, and the driver is credential-less', async () => {
   const { POPUP_OPS } = await import('../../extension/src/messages.ts')
-  const worker = ['constructor', 'matches', 'allLogins', 'findLogin', 'addSiteTo', 'fillData', 'saveDecision', 'saveLogin', 'updatePassword', 'copy']
+  const worker = ['constructor', 'matches', 'allLogins', 'findLogin', 'addSiteTo', 'fillData', 'saveDecision', 'saveLogin', 'updatePassword', 'copy', 'linkCancel', 'declineInvite', 'knowsEmail']
   const methods = Object.getOwnPropertyNames(Pass.prototype).filter((m) => !worker.includes(m))
   expect(methods.filter((m) => !(POPUP_OPS as readonly string[]).includes(m))).toEqual([])
   expect(methods.length).toBeGreaterThan(80)

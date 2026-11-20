@@ -52,7 +52,13 @@ export function attachSnapshot(core: PassCore, s: SessionLike | undefined = core
   wrap('saveItem', forget, guard)
   wrap('deleteItem', forget, guard)
   wrap('restoreRevision', forget, guard)
-  wrap('pushItemShares') // async &mut self like the rest: outside the queue it fails with "recursive use" next to a lookup
+  // The share / key hand-over path and the other async calls below are `&self` or `&mut self` in wasm too: any two in flight at
+  // once (the people list refresh, the invite poll, an approve, an item history capture) fail with "recursive use of an object".
+  for (const n of ['pushItemShares', 'members', 'invite', 'invites', 'vaultInvites', 'acceptInvite', 'declineInvite', 'ownUserId', 'approveInvite',
+    'finishInvite', 'fingerprint', 'safety', 'peerRepin', 'setRole', 'removeMember', 'transferOwnership', 'leaveVault', 'shareItem',
+    'myItemShares', 'revokeItemShare', 'memberItemShares', 'sharedItems', 'openSharedItem', 'itemHistory', 'saveItemMerged', 'moveItem',
+    'purgeTrash', 'healthReport', 'breachCheck', 'emergencyList', 'emergencyInvite', 'emergencyFingerprint', 'emergencySafety',
+    'emergencyConfirm', 'emergencyAccept', 'emergencyRequest', 'emergencyDecide', 'emergencyOpen']) wrap(n)
   wrap('createVault', undefined, guard)
   wrap('updateVaultMeta', undefined, guard)
   wrap('travelSet', () => dropSnapshot(core))

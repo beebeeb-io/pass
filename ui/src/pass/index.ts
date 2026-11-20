@@ -110,6 +110,7 @@ export class Pass implements PassApi {
   linkPending(...a: Parameters<PassApi['linkPending']>): ReturnType<PassApi['linkPending']> { return link.linkPending(this.core, ...a) }
   linkApprove(...a: Parameters<PassApi['linkApprove']>): ReturnType<PassApi['linkApprove']> { return link.linkApprove(this.core, ...a) }
   linkDeny(...a: Parameters<PassApi['linkDeny']>): ReturnType<PassApi['linkDeny']> { return link.linkDeny(this.core, ...a) }
+  linkCancel(linkId: string): void { link.linkCancel(this.core, linkId) }
   signUpStart(...a: Parameters<PassApi['signUpStart']>): ReturnType<PassApi['signUpStart']> { return signup.signUpStart(this.core, ...a) }
   signUpVerifyEmail(...a: Parameters<PassApi['signUpVerifyEmail']>): ReturnType<PassApi['signUpVerifyEmail']> { return signup.signUpVerifyEmail(this.core, ...a) }
   signUpAcceptTerms(...a: Parameters<PassApi['signUpAcceptTerms']>): ReturnType<PassApi['signUpAcceptTerms']> { return signup.signUpAcceptTerms(this.core, ...a) }
@@ -139,6 +140,8 @@ export class Pass implements PassApi {
   invite(...a: Parameters<PassApi['invite']>): ReturnType<PassApi['invite']> { return share.invite(this.core, ...a) }
   invites(...a: Parameters<PassApi['invites']>): ReturnType<PassApi['invites']> { return share.invites(this.core, ...a) }
   acceptInvite(...a: Parameters<PassApi['acceptInvite']>): ReturnType<PassApi['acceptInvite']> { return share.acceptInvite(this.core, ...a) }
+  declineInvite(id: string): Promise<void> { return share.declineInvite(this.core, id) }
+  knowsEmail(email: string): Promise<boolean> { return share.knowsEmail(this.core, email) }
   approveInvite(...a: Parameters<PassApi['approveInvite']>): ReturnType<PassApi['approveInvite']> { return share.approveInvite(this.core, ...a) }
   fingerprint(...a: Parameters<PassApi['fingerprint']>): ReturnType<PassApi['fingerprint']> { return share.fingerprint(this.core, ...a) }
   setRole(...a: Parameters<PassApi['setRole']>): ReturnType<PassApi['setRole']> { return share.setRole(this.core, ...a) }

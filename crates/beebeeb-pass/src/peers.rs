@@ -28,6 +28,8 @@ const VERSION: u32 = 1;
 pub const COMPARE_REQUIRED: &str = "compare_required";
 pub const PEER_KEY_CHANGED: &str = "peer_key_changed";
 pub const INVITE_NOT_ACCEPTED: &str = "invite_not_accepted";
+/// An item share to an address with no account: nothing was shared.
+pub const UNKNOWN_RECIPIENT: &str = "unknown_recipient";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Peer {
@@ -91,7 +93,7 @@ pub fn norm_fp(fp: &str) -> Result<String, PassError> {
 /// `compare_required:{json}` and friends, from a [`PassError::Format`] built by [`coded`].
 pub fn code_of(e: &PassError) -> Option<(&str, &str)> {
     let PassError::Format(m) = e else { return None };
-    [COMPARE_REQUIRED, PEER_KEY_CHANGED, INVITE_NOT_ACCEPTED]
+    [COMPARE_REQUIRED, PEER_KEY_CHANGED, INVITE_NOT_ACCEPTED, UNKNOWN_RECIPIENT]
         .into_iter()
         .find_map(|c| m.strip_prefix(c).and_then(|r| r.strip_prefix(':')).map(|j| (c, j)))
 }

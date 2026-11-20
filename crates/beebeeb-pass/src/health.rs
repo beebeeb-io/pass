@@ -168,8 +168,8 @@ pub async fn breach_check<D: HttpDriver>(auth: &AuthSession<D>, password: &str) 
     let hex: String = Sha1::digest(password.as_bytes()).iter().map(|b| format!("{b:02X}")).collect();
     let (prefix, suffix) = hex.split_at(5);
     let (status, body) = auth.driver().request("GET", &format!("/v1/pass/breach/{prefix}"), None).await?;
-    // The server answers 404 `no_data` when the corpus has no row for this prefix: nothing is breached.
-    if status == 404 && body.contains("no_data") {
+    // Fail-open: 404 `no_data` (no row for this prefix) and 503 (this node has no corpus loaded) both read as "not breached".
+    if (status == 404 && body.contains("no_data")) || status == 503 {
         return Ok(0);
     }
     if !(200..300).contains(&status) {

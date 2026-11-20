@@ -47,6 +47,11 @@ export async function linkApprove(core: PassCore, linkId: string, code: string):
   }
 }
 
+/** Drops a link's state in wasm. Sync and best effort: nothing to drop without a session. */
+export function linkCancel(core: PassCore, linkId: string): void {
+  try { core.session?.linkCancel?.(linkId) } catch { /* nothing to drop */ }
+}
+
 export async function linkDeny(core: PassCore, linkId: string): Promise<void> {
   await need(core.s(), 'linkDeny')(linkId)
 }
