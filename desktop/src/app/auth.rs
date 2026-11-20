@@ -422,6 +422,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    // The same through the real worker and `drain`: the attempt number travels with the job.
+    #[test]
+    fn going_back_while_a_real_check_runs_shows_nothing_of_its_answer() {
+        let (mut s, dir) = fresh("code-c1");
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::SecondFactor;
+        s.code.text = "482091".into();
+        s.submit_code();
+        assert!(s.busy);
+        s.leave_second_step();
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::SignIn);
+        assert_eq!(s.problem, None, "the abandoned check's answer must not show on the sign-in screen");
+        assert!(!signed_in(&s) && s.signin_password.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn leaving_during_the_pass_check_or_while_idle_ends_the_session_too() {
         // Idle: no answer is on the way, so the back link ends the half session itself.
