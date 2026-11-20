@@ -21,6 +21,7 @@
 .il-exp.expired { background: var(--red-bg); color: var(--red); }
 .il-av { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 700;
   background: var(--vault-1); color: var(--paper); }
+.il .il-chips, .il .listbar, .il .search, .il .note { flex: none; }
 .il-chips { overflow-x: auto; flex-wrap: nowrap; padding-bottom: 2px; }
 .il-chips .chip { flex: none; }
 .il-rail { position: sticky; top: 8px; align-self: flex-end; display: flex; flex-direction: column; width: 16px; height: 0; overflow: visible; margin-right: -18px; z-index: 1; }
@@ -28,7 +29,8 @@
 .il-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .il-empty p { margin: 0; }
 .il-et { font-weight: 600; color: var(--ink-2); }
-button.edit.danger { color: var(--red); }
+button.edit.danger { background: var(--paper-3); border-color: transparent; color: var(--red); font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
+button.edit.danger:disabled { opacity: 0.5; }
 button.edit:disabled { opacity: 0.5; cursor: default; }
 .il-skel .tile { background: var(--paper-3); }
 .il-skel .txt { flex: 1; gap: 6px; }
@@ -40,4 +42,5 @@ button.edit:disabled { opacity: 0.5; cursor: default; }
   background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 28px oklch(0 0 0 / 0.18); }
 .il-mi { text-align: left; border: 0; background: none; border-radius: 8px; padding: 7px 10px; color: var(--ink); font-size: 13px; }
 .il-mi:hover, .il-mi:focus { background: var(--paper-2); }
-.il-mi.danger { color: var(--red); }
+.il-mi.danger { background: none; border: 0; color: var(--red); font-weight: 400; }
+.il-mi.danger:hover, .il-mi.danger:focus { background: var(--sel); }
