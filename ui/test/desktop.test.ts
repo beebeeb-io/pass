@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { PassCore } from '../src/pass/core.ts'
-import { resumeFromDesktop } from '../src/pass/desktop.ts'
+import { OwnSessionUnopened, resumeFromDesktop } from '../src/pass/desktop.ts'
 import { SessionEnded } from '../src/pass/lock.ts'
 import type { DesktopPairLike, Env, SessionLike } from '../src/pass/types.ts'
 
@@ -44,6 +44,15 @@ test('other_account leaves the Pass locked and the KV unchanged', async () => {
 test('session_ended removes session and throws SessionEnded', async () => {
   const { core, d } = setup(async () => { throw new Error('session_ended') })
   await expect(resumeFromDesktop(core, pair)).rejects.toBeInstanceOf(SessionEnded)
+  expect('session' in d).toBe(false)
+  expect(d.sealed).toBeDefined()
+  expect(core.session).toBeFalsy()
+})
+
+test('own_session_unopened drops the stale session and throws OwnSessionUnopened', async () => {
+  const { core, d } = setup(async () => { throw new Error('own_session_unopened') })
+  await expect(resumeFromDesktop(core, pair)).rejects.toMatchObject({ message: 'own_session_unopened', name: 'Error' })
+  await expect(resumeFromDesktop(core, pair)).rejects.toBeInstanceOf(OwnSessionUnopened)
   expect('session' in d).toBe(false)
   expect(d.sealed).toBeDefined()
   expect(core.session).toBeFalsy()
