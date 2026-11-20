@@ -131,7 +131,6 @@ pub enum Pane {
 /// What a worker thread hands back.
 pub enum Done {
     Auth(Result<SignInOutcome, Fail>),
-    Code(Result<(), Fail>),
     /// "Does this account have Pass?" came back.
     Pass(Result<bool, Fail>),
     /// A sign-in or unlock finished: the vault opens.
@@ -289,7 +288,10 @@ impl State {
             signin_password: None,
             hello_ok,
             ext_browser: None,
-            ext_probe: crate::browsers::offer_target,
+            ext_probe: {
+                crate::browsers::warm();
+                crate::browsers::offer_target
+            },
             busy: false,
             inbox: Arc::new(Mutex::new(Vec::new())),
             waker: None,
@@ -373,7 +375,7 @@ impl State {
                 self.busy = false;
             }
             match d {
-                Done::Auth(Ok(SignInOutcome::SignedIn)) | Done::Code(Ok(())) => {
+                Done::Auth(Ok(SignInOutcome::SignedIn)) => {
                     self.problem = None;
                     self.check_pass();
                 }
@@ -388,7 +390,6 @@ impl State {
                     self.signin_password = None;
                     self.problem = Some(f.words());
                 }
-                Done::Code(Err(f)) => self.problem = Some(f.words()),
                 Done::Opened(Ok(o)) => self.opened(o),
                 Done::Opened(Err(f)) => self.unlock_failed(&f),
                 Done::Changed { result, note, select, saved } => self.changed(result, note, select, saved),

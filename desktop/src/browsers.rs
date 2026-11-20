@@ -118,30 +118,42 @@ fn read_default_browser() -> Browser {
     Browser::Other
 }
 
+/// What the registry call and the folder scans found, computed once on a background thread.
+struct Probe {
+    default: Browser,
+    links: Vec<Browser>,
+}
+
+static PROBE: std::sync::OnceLock<Probe> = std::sync::OnceLock::new();
+static STARTED: std::sync::Once = std::sync::Once::new();
+
+/// Start the probe if it has not started; never blocks. Called at startup so the answer is ready by the first
+/// vault open and by every Settings render.
+pub fn warm() {
+    STARTED.call_once(|| {
+        std::thread::spawn(|| {
+            let default = default_browser();
+            let all = if default == Browser::Other { vec![Browser::Chrome, Browser::Edge] } else { vec![default] };
+            let links = all.into_iter().filter(|b| !b.url().is_empty() && !installed(*b)).collect();
+            let _ = PROBE.set(Probe { default, links });
+        });
+    });
+}
+
 /// The browser the first-open step is for: Chrome or Edge as the default, with a store URL, extension not there.
+/// None until the probe has finished.
 pub fn offer_target() -> Option<Browser> {
-    let b = default_browser();
-    (!b.url().is_empty() && !installed(b)).then_some(b)
+    warm();
+    let p = PROBE.get()?;
+    p.links.iter().copied().find(|b| *b == p.default)
 }
 
 /// The browsers the Settings row offers: the default one when it is Chrome or Edge, both when it is something
-/// else; only those with a store URL and without the extension. Called on every frame, so the registry call and
-/// the folder scans run once on a background thread; until they finish (or when they find nothing) it is empty.
+/// else; only those with a store URL and without the extension. Called on every frame, so it only reads the
+/// cache; empty until the probe has finished.
 pub fn settings_links() -> Vec<Browser> {
-    static LINKS: std::sync::OnceLock<Vec<Browser>> = std::sync::OnceLock::new();
-    static STARTED: std::sync::Once = std::sync::Once::new();
-    STARTED.call_once(|| {
-        std::thread::spawn(|| {
-            let _ = LINKS.set(compute_settings_links());
-        });
-    });
-    LINKS.get().cloned().unwrap_or_default()
-}
-
-fn compute_settings_links() -> Vec<Browser> {
-    let b = default_browser();
-    let all = if b == Browser::Other { vec![Browser::Chrome, Browser::Edge] } else { vec![b] };
-    all.into_iter().filter(|b| !b.url().is_empty() && !installed(*b)).collect()
+    warm();
+    PROBE.get().map(|p| p.links.clone()).unwrap_or_default()
 }
 
 /// A store URL safe to put on a command line.
