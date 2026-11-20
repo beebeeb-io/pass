@@ -120,13 +120,13 @@ export interface SessionLike {
   invite?(vaultId: string, email: string, role: Role): Promise<void>
   invites?(): Promise<Invite[]>
   acceptInvite?(id: string): Promise<void>
-  approveInvite?(vaultId: string, inviteId: string): Promise<void>
-  fingerprint?(userId: string): Promise<string>
+  approveInvite?(vaultId: string, inviteId: string, email?: string, cmp?: Compare): Promise<void>
+  fingerprint?(userId: string): Promise<Safety>
   setRole?(vaultId: string, userId: string, role: Role): Promise<void>
   removeMember?(vaultId: string, userId: string): Promise<void>
   transferOwnership?(vaultId: string, userId: string): Promise<void>
   leaveVault?(vaultId: string): Promise<void>
-  shareItem?(vaultId: string, itemId: string, email: string, role: Role): Promise<void>
+  shareItem?(vaultId: string, itemId: string, email: string, role: Role, cmp?: Compare): Promise<void>
   sharedItems?(): Promise<SharedItem[]>
   // send
   sendCreate?(vaultId: string, itemId: string, expiresSecs: number, maxViews: number, password?: string): Promise<SendLink>
@@ -242,8 +242,18 @@ export interface DeviceInfo { id: string; name: string; createdAt: number; lastS
 export interface ActivityEntry { id: string; kind: string; at: number; detail?: string; ip?: string }
 export interface ActivityPage { entries: ActivityEntry[]; next?: string }
 export interface ItemRevision { revision: number; createdAt: number; item: Item; seq?: number }
-export interface Member { userId: string; email: string; role: Role }
-export interface Invite { id: string; vaultId: string; vaultName?: string; email: string; role: Role; state: string }
+/** `self`: this is my own row. `email` comes from the pin store when the server gave none. */
+export interface Member { userId: string; email: string; role: Role; self?: boolean }
+/** The 60-digit number of a person and the fingerprint of the key it covers (what a seal call takes back). */
+export interface Safety { digits: string; key_fp: string }
+/** "The numbers match" for the number of `keyFp`; `repinUserId` pins that key first (after a `peer_key_changed` compare); `true` = the person the pin store holds for the address. */
+export interface Compare { keyFp: string; repinUserId?: string | true }
+/** Errors the key hand-over throws as `<code>:<json>`, parsed by `peerError`. */
+export type PeerError =
+  | { code: 'compare_required'; digits: string; keyFp: string; userId?: string }
+  | { code: 'peer_key_changed'; oldDigits: string; newDigits: string; newKeyFp: string; userId?: string }
+  | { code: 'invite_not_accepted' }
+export interface Invite { id: string; vaultId: string; vaultName?: string; email: string; role: Role; state: string; inviteeId?: string }
 export interface SharedItem { vaultId: string; itemId: string; role: Role; from?: string; item?: Item }
 export interface SendLink { id: string; url: string; expiresAt: number }
 export interface SendInfo { id: string; itemTitle: string; expiresAt: number; maxViews: number; views: number; hasPassword: boolean }
@@ -381,13 +391,16 @@ export interface PassApi {
   /** The open invites of one vault (owner / manager). Optional: the extension proxy has no op for it. */
   vaultInvites?(vaultId: string): Promise<Invite[]>
   acceptInvite(id: string): Promise<void>
-  approveInvite(vaultId: string, inviteId: string): Promise<void>
-  fingerprint(userId: string): Promise<string>
+  /** `email`: the address the invite was typed for. `cmp`: the person compared the number of `keyFp` (first contact); `repinUserId`: first pin the new key after `peer_key_changed`. */
+  approveInvite(vaultId: string, inviteId: string, email?: string, cmp?: Compare): Promise<void>
+  /** The number to compare (12 groups of 5 digits, 60) and the key fingerprint it covers. */
+  fingerprint(userId: string): Promise<Safety>
   setRole(vaultId: string, userId: string, role: Role): Promise<void>
   removeMember(vaultId: string, userId: string): Promise<void>
   transferOwnership(vaultId: string, userId: string): Promise<void>
   leaveVault(vaultId: string): Promise<void>
-  shareItem(vaultId: string, itemId: string, email: string, role: Role): Promise<void>
+  /** First contact needs `cmp` (throws `compare_required`, see `peerError`); a changed key throws `peer_key_changed`. */
+  shareItem(vaultId: string, itemId: string, email: string, role: Role, cmp?: Compare): Promise<void>
   sharedItems(): Promise<SharedItem[]>
   // send
   sendCreate(vaultId: string, itemId: string, expiresSecs: number, maxViews: number, password?: string): Promise<SendLink>

@@ -13,3 +13,10 @@ test('a failed share push does not throw: the save stays a success and a warning
 test('a push that works returns no warning', async () => {
   expect(await pushItemShares(core(async () => 2), 'v', 'i')).toBeUndefined()
 })
+
+test('peerError parses the coded hand-over errors and ignores others', async () => {
+  const { peerError } = await import('../src/pass/share.ts')
+  expect(peerError(new Error('compare_required:{"digits":"123","key_fp":"ab"}'))).toEqual({ code: 'compare_required', digits: '123', keyFp: 'ab' })
+  expect(peerError(new Error('peer_key_changed:{"old_digits":"1","new_digits":"2","new_key_fp":"cd"}'))).toEqual({ code: 'peer_key_changed', oldDigits: '1', newDigits: '2', newKeyFp: 'cd' })
+  expect(peerError(new Error('http 400: nope'))).toBeUndefined()
+})

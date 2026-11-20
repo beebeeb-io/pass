@@ -1,68 +1,154 @@
 // Vault and item sharing. Every key and crypto step is in wasm (share_flow); this file maps its snake_case shapes.
 import type { PassCore } from './core.ts'
-import type { Invite, Member, Role, SharedItem } from './types.ts'
+import type { Compare, Invite, Member, PeerError, Role, Safety, SharedItem } from './types.ts'
 
 interface WasmShare {
   members(vaultId: string): Promise<{ user_id: string; email?: string; role: Role }[]>
   invite(vaultId: string, email: string, role: string): Promise<void>
   invites(): Promise<{ id: string; vault_id: string; vault_name?: string | null; role: Role; inviter_email?: string; status: string }[]>
-  vaultInvites(vaultId: string): Promise<{ id: string; vault_id: string; role: Role; status: string }[]>
+  vaultInvites(vaultId: string): Promise<{ id: string; vault_id: string; role: Role; status: string; invitee_id?: string }[]>
   acceptInvite(id: string): Promise<void>
-  approveInvite(vaultId: string, inviteId: string): Promise<void>
+  approveInvite(vaultId: string, inviteId: string, email: string, compared: boolean, keyFp: string): Promise<void>
   finishInvite(inviteId: string): Promise<void>
-  fingerprint(userId: string): Promise<string>
+  safety(userId: string): Promise<Safety>
+  peerRepin(email: string, userId: string, compared: boolean, keyFp: string): Promise<void>
+  peersLoad(blob: string): void
+  peersBlob(): string
+  peersDirty(): boolean
+  peersClear(): void
+  peersList(): { email: string; user_id: string; key_fp: string; compared: boolean }[]
   setRole(vaultId: string, userId: string, role: string): Promise<void>
   removeMember(vaultId: string, userId: string): Promise<void>
   transferOwnership(vaultId: string, userId: string): Promise<void>
   leaveVault(vaultId: string): Promise<void>
-  shareItem(vaultId: string, itemId: string, email: string, role: string): Promise<void>
+  shareItem(vaultId: string, itemId: string, email: string, role: string, compared: boolean, keyFp: string): Promise<void>
   pushItemShares(vaultId: string, itemId: string): Promise<number>
   sharedItems(): Promise<{ share_id: string; vault_id: string; item_id: string; role: Role; from_email?: string }[]>
   openSharedItem(shareId: string): Promise<{ id: string; item: SharedItem['item'] }>
 }
 const w = (core: PassCore) => core.s() as unknown as WasmShare
 
-export async function members(core: PassCore, vaultId: string): Promise<Member[]> {
-  return (await w(core).members(vaultId)).map((m) => ({ userId: m.user_id, email: m.email ?? '', role: m.role }))
+// The pin store (wasm) lives in this page; its sealed blob is the KV key `peers`. It is loaded once per session before the first
+// call that reads or writes it, and written back after every call that left it changed.
+const loaded = new WeakSet<object>()
+async function peersReady(core: PassCore): Promise<WasmShare> {
+  const s = w(core)
+  if (loaded.has(s)) return s
+  s.peersClear()
+  try {
+    const blob = (await core.env.local.get(['peers'])).peers
+    if (typeof blob === 'string' && blob) s.peersLoad(blob)
+  } catch { /* a damaged blob: pins start empty, so the next contact is a first contact again (asks for a compare) */ }
+  loaded.add(s)
+  return s
+}
+async function peersSave(core: PassCore, s: WasmShare): Promise<void> {
+  try { if (s.peersDirty()) await core.env.local.set({ peers: s.peersBlob() }) } catch { /* the next call tries again */ }
+}
+async function withPeers<T>(core: PassCore, f: (s: WasmShare) => Promise<T>): Promise<T> {
+  const s = await peersReady(core)
+  try { return await f(s) } finally { await peersSave(core, s) }
 }
 
+/** Parses the `<code>:<json>` errors of the key hand-over; undefined for any other error. */
+export function peerError(e: unknown): PeerError | undefined {
+  const m = /(compare_required|peer_key_changed|invite_not_accepted):(\{.*\})/s.exec(e instanceof Error ? e.message : String(e))
+  if (!m) return undefined
+  try {
+    const j = JSON.parse(m[2])
+    if (m[1] === 'compare_required') return { code: 'compare_required', digits: j.digits ?? '', keyFp: j.key_fp ?? '' }
+    if (m[1] === 'peer_key_changed') return { code: 'peer_key_changed', oldDigits: j.old_digits ?? '', newDigits: j.new_digits ?? '', newKeyFp: j.new_key_fp ?? '' }
+    return { code: 'invite_not_accepted' }
+  } catch { return undefined }
+}
+
+const validEmail = (e: string) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)
+const norm = (e: string) => e.trim().toLowerCase()
+
+export async function members(core: PassCore, vaultId: string): Promise<Member[]> {
+  const s = await peersReady(core)
+  const pins = new Map(s.peersList().map((p) => [p.user_id, p.email]))
+  const me = norm(await core.email())
+  return (await s.members(vaultId)).map((m) => {
+    const email = m.email || pins.get(m.user_id) || ''
+    return { userId: m.user_id, email, role: m.role, self: !!me && norm(email) === me }
+  })
+}
+
+const INVITE_EMAILS = 'inviteEmails'
+async function inviteEmails(core: PassCore): Promise<Record<string, string>> {
+  try { return (await core.env.local.get([INVITE_EMAILS]))[INVITE_EMAILS] ?? {} } catch { return {} }
+}
+
+/** Invites by address. The server gives no address back, so the typed address is kept here (KV `inviteEmails`, by invite id). */
 export async function invite(core: PassCore, vaultId: string, email: string, role: Role): Promise<void> {
-  const e = email.trim().toLowerCase()
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) throw new Error('Enter a valid Beebeeb address.')
-  await w(core).invite(vaultId, e, role)
+  const e = norm(email)
+  if (!validEmail(e)) throw new Error('Enter a valid email address.')
+  const s = w(core)
+  const before = new Set((await s.vaultInvites(vaultId).catch(() => [])).map((i) => i.id))
+  await s.invite(vaultId, e, role)
+  try {
+    const added = (await s.vaultInvites(vaultId)).filter((i) => !before.has(i.id))
+    if (added.length === 1) await core.env.local.set({ [INVITE_EMAILS]: { ...(await inviteEmails(core)), [added[0].id]: e } })
+  } catch { /* the row then shows without an address */ }
 }
 
 /** My invites. An invite the owner has approved ("ready") is finished here: the vault key is opened and stored under my account. */
 export async function invites(core: PassCore): Promise<Invite[]> {
-  const s = w(core)
-  const list = await s.invites()
-  const out: Invite[] = []
-  for (const i of list) {
-    const state = i.status
-    if (state === 'ready') {
-      try { await s.finishInvite(i.id); continue } catch { /* stays "ready" and is tried again on the next load */ }
+  return withPeers(core, async (s) => {
+    const list = await s.invites()
+    const out: Invite[] = []
+    for (const i of list) {
+      const state = i.status
+      if (state === 'ready') {
+        try { await s.finishInvite(i.id); continue } catch { /* stays "ready" and is tried again on the next load */ }
+      }
+      out.push({ id: i.id, vaultId: i.vault_id, vaultName: i.vault_name ?? undefined, email: i.inviter_email ?? '', role: i.role, state })
     }
-    out.push({ id: i.id, vaultId: i.vault_id, vaultName: i.vault_name ?? undefined, email: i.inviter_email ?? '', role: i.role, state })
-  }
-  return out
+    return out
+  })
 }
 
-/** The open invites of one vault, for its owner or manager. The server gives no address back: `email` is empty. */
+/** The open invites of one vault, for its owner or manager. `email` is the address typed for it on this device (empty elsewhere). */
 export async function vaultInvites(core: PassCore, vaultId: string): Promise<Invite[]> {
-  return (await w(core).vaultInvites(vaultId)).map((i) => ({ id: i.id, vaultId: i.vault_id, email: '', role: i.role, state: i.status }))
+  const typed = await inviteEmails(core)
+  return (await w(core).vaultInvites(vaultId)).map((i) => ({ id: i.id, vaultId: i.vault_id, email: typed[i.id] ?? '', role: i.role, state: i.status, inviteeId: i.invitee_id }))
 }
 
-export async function acceptInvite(core: PassCore, id: string): Promise<void> { await w(core).acceptInvite(id) }
-export async function approveInvite(core: PassCore, vaultId: string, inviteId: string): Promise<void> { await w(core).approveInvite(vaultId, inviteId) }
-export async function fingerprint(core: PassCore, userId: string): Promise<string> { return w(core).fingerprint(userId) }
+export async function acceptInvite(core: PassCore, id: string): Promise<void> { await withPeers(core, (s) => s.acceptInvite(id)) }
+
+/** The user id a `repin` means: given, or the one the pin store holds for the address. */
+function repinId(s: WasmShare, email: string, r: string | true): string {
+  if (r !== true) return r
+  const id = s.peersList().find((p) => norm(p.email) === norm(email))?.user_id
+  if (!id) throw new Error('No pinned key for this address.')
+  return id
+}
+
+/** Owner seals the vault key to the invitee. First contact: throws `compare_required` (see `peerError`) until `cmp` carries the
+ *  key fingerprint of the number the person compared. */
+export async function approveInvite(core: PassCore, vaultId: string, inviteId: string, email = '', cmp?: Compare): Promise<void> {
+  await withPeers(core, async (s) => {
+    if (cmp?.repinUserId) await s.peerRepin(norm(email), repinId(s, email, cmp.repinUserId), true, cmp.keyFp)
+    await s.approveInvite(vaultId, inviteId, norm(email), !!cmp, cmp?.keyFp ?? '')
+  })
+}
+export async function fingerprint(core: PassCore, userId: string): Promise<Safety> { return w(core).safety(userId) }
 export async function setRole(core: PassCore, vaultId: string, userId: string, role: Role): Promise<void> { await w(core).setRole(vaultId, userId, role) }
 export async function removeMember(core: PassCore, vaultId: string, userId: string): Promise<void> { await w(core).removeMember(vaultId, userId) }
 export async function transferOwnership(core: PassCore, vaultId: string, userId: string): Promise<void> { await w(core).transferOwnership(vaultId, userId) }
 export async function leaveVault(core: PassCore, vaultId: string): Promise<void> { await w(core).leaveVault(vaultId) }
 
-export async function shareItem(core: PassCore, vaultId: string, itemId: string, email: string, role: Role): Promise<void> {
+/** Shares one item. First contact: throws `compare_required` until `cmp` carries the key fingerprint of the number compared;
+ *  a changed key throws `peer_key_changed` and seals nothing. `repinUserId` pins the new key first (after that compare). */
+export async function shareItem(core: PassCore, vaultId: string, itemId: string, email: string, role: Role, cmp?: Compare): Promise<void> {
   if (role === 'owner' || role === 'manager') throw new Error('An item can be shared as viewer or editor.')
-  await w(core).shareItem(vaultId, itemId, email.trim().toLowerCase(), role)
+  const e = norm(email)
+  if (!validEmail(e)) throw new Error('Enter a valid email address.')
+  await withPeers(core, async (s) => {
+    if (cmp?.repinUserId) await s.peerRepin(e, repinId(s, e, cmp.repinUserId), true, cmp.keyFp)
+    await s.shareItem(vaultId, itemId, e, role, !!cmp, cmp?.keyFp ?? '')
+  })
 }
 
 /** After the owner saved an item: refreshes the copy of each share of it so recipients see the edit. Runs through the session
