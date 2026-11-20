@@ -373,16 +373,24 @@ struct DeleteConfirmView: View {
                 .background(Color(red: 0.93, green: 0.25, blue: 0.27).opacity(enabled ? 1 : 0.45), in: RoundedRectangle(cornerRadius: Radius.xl))
         }.disabled(!enabled).accessibilityIdentifier(id)
     }
+    private static func isWrongPassword(_ e: Error) -> Bool {
+        if case PassFfiError.Failed(let m) = e { return m.contains("wrong_password") }
+        return false
+    }
     private func go() async {
         busy = true; defer { busy = false }
         let s = app.session, pw = password
         do {
             let token = try await Task.detached { try s.stepUp(password: pw) }.value
             try await Task.detached { try s.deleteAccount(confirmToken: token) }.value
+            // The account is gone: drop the session and keys now, not on Done. The stage
+            // stays put so the deleted screen shows; Done runs the normal sign-out.
+            s.signOut()
+            KeyStore().wipe()
             password = ""; err = nil; done = true
         } catch {
             password = ""
-            err = AppModel.message(error).contains("Wrong") ? "That password is not right. Try again." : AppModel.message(error)
+            err = Self.isWrongPassword(error) ? "That password is not right. Try again." : AppModel.message(error)
         }
     }
 }
