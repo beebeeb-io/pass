@@ -535,7 +535,8 @@ pub fn run() {
     let spec = AppSpec::<State> {
         fonts: FONTS,
         families: FAMILIES,
-        min_size: Some((480.0, 400.0)),
+        // Sidebar 200 + list 300 + a pane of 220 on Windows; macOS keeps its smaller floor.
+        min_size: Some(if cfg!(target_os = "macos") { (480.0, 400.0) } else { (720.0, 480.0) }),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
