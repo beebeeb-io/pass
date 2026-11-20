@@ -153,7 +153,8 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       h('button', { class: 'chip' + (f.type === type ? ' on' : ''), type: 'button', 'aria-pressed': String(f.type === type),
         onclick: () => { f = { ...f, type }; if (!type) delete f.type; sync(); draw() } }, label)
     const empty = (ic: string, title: string, body?: string, actions?: HTMLButtonElement[]) => emptyState({ icon: ic, title, body, actions })
-    const first = (): HTMLButtonElement[] => [
+    const ro = ctx.vault.role === 'viewer' || ctx.vault.role === 'reader' || ctx.vault.role === 'read'
+    const first = (): HTMLButtonElement[] => ro ? [] : [
       h('button', { class: 'primary', type: 'button', onclick: () => ctx.go({ k: 'edit', type: 'login' }) }, icon('plus', 14), t('itemlist.addItem')),
       h('button', { type: 'button', onclick: () => ctx.go({ k: 'import' }) }, icon('upload', 14), t('itemlist.importPw'))]
 
