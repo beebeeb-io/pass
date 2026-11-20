@@ -9,7 +9,7 @@ import { openCmdk } from './cmdk.ts'
 import type { AppOptions, Ctx, ListFilter, Panel } from './ctx.ts'
 import { h, icon, lockup, navBtn } from './dom.ts'
 import { plainError } from './format.ts'
-import { menu as openMenu } from './ui.ts'
+import { avatar, menu as openMenu } from './ui.ts'
 import { editPanel } from './editor.ts'
 import { emergencyPanel } from './emergency.ts'
 import { exportPanel } from './export.ts'
@@ -254,12 +254,18 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     const m = openMenu(anchor, [NEW_FIRST.map(item), NEW_REST.map(item)], t('shell.newItem.menu'))
     m.el.classList.add('newmenu')
     const r = anchor.getBoundingClientRect()
-    m.el.style.left = Math.max(4, r.right - m.el.offsetWidth) + 'px'
-    m.el.style.top = r.bottom + 8 + 'px'
+    const place = () => {
+      const live = anchor.isConnected ? anchor : top.querySelector<HTMLElement>('.newwrap .primary')
+      const a = live ? live.getBoundingClientRect() : r
+      m.el.style.left = Math.max(4, a.right - m.el.offsetWidth) + 'px'
+      m.el.style.top = a.bottom + 8 + 'px'
+    }
+    place()
+    window.addEventListener('resize', place)
     const close = m.close
     newMenu = { close }
     // The menu closes itself (Escape, outside click, a pick): keep our flag in step.
-    new MutationObserver((_, o) => { if (!m.el.isConnected) { o.disconnect(); if (newMenu?.close === close) { newMenu = undefined; menu = 'none'; drawTop() } } }).observe(document.body, { childList: true })
+    new MutationObserver((_, o) => { if (!m.el.isConnected) { o.disconnect(); window.removeEventListener('resize', place); if (newMenu?.close === close) { newMenu = undefined; menu = 'none'; drawTop() } } }).observe(document.body, { childList: true })
   }
 
   function drawTop() {
@@ -272,6 +278,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       h('div', { class: 'searchbox' }, icon('search', 16), search, h('span', { class: 'kbd', 'aria-hidden': 'true' }, /Mac|iPhone|iPad/.test(navigator.platform) ? '\u2318K' : 'Ctrl K')),
       h('div', { class: 'spacer' }),
       ...(canNew ? [h('div', { class: 'newwrap' }, nt)] : []),
+      avatar(email || '?', 28),
     )
   }
 
@@ -296,7 +303,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   }
 
   const PANEL: { [K in Panel['k']]: (p: Extract<Panel, { k: K }>) => HTMLElement } = {
-    item: () => { const r = current(); return r ? itemPanel(ctx, r) : h('div', { class: 'empty big' }, h('p', {}, t('shell.empty'))) },
+    item: () => { const r = current(); return r ? itemPanel(ctx, r) : filt().q && !visible().length ? h('div', { class: 'empty big' }) : h('div', { class: 'empty big' }, h('p', {}, t('shell.empty'))) },
     edit: (p) => editPanel(ctx, p.row, p.type, p.draft as Item | undefined),
     generator: () => generatorPanel(ctx),
     import: () => importPanel(ctx),

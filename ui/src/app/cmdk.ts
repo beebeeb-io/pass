@@ -39,13 +39,13 @@ export function openCmdk(ctx: Ctx): void {
   const commands = (): Entry[] => {
     const mk = (key: string, title: string, ic: string, run: () => void | Promise<void>): Entry => ({ key, title, sub: '', ic, run, score: 0 })
     return [
-      ...NEW_TYPES.map((ty) => mk('new:' + ty, t('cmdk.new', { type: TYPE_LABEL[ty] ?? ty }), 'plus', () => go({ k: 'edit', type: ty }))),
+      ...(ctx.vault.role === 'viewer' || ctx.vault.role === 'reader' || ctx.vault.role === 'read' ? [] : NEW_TYPES).map((ty) => mk('new:' + ty, t('cmdk.new', { type: TYPE_LABEL[ty] ?? ty }), 'plus', () => go({ k: 'edit', type: ty }))),
       mk('lock', t('cmdk.lock'), 'lock', async () => { await ctx.pass.lock(); await ctx.render() }),
       mk('generator', t('cmdk.generator'), 'gen', () => go({ k: 'generator' })),
       mk('settings', t('cmdk.settings'), 'gear', () => go({ k: 'settings' })),
       ...ctx.vaults.filter((v) => v.id !== ctx.vault.id).map((v) => mk('vault:' + v.id, t('cmdk.vault', { name: v.name }), 'vault', () => ctx.setVault(v))),
       mk('tool:health', t('cmdk.tool.health'), 'key', () => go({ k: 'health' })),
-      mk('tool:import', t('cmdk.tool.import'), 'import', () => go({ k: 'import' })),
+      ...(ctx.vault.role === 'viewer' || ctx.vault.role === 'reader' || ctx.vault.role === 'read' ? [] : [mk('tool:import', t('cmdk.tool.import'), 'import', () => go({ k: 'import' }))]),
       mk('tool:export', t('cmdk.tool.export'), 'import', () => go({ k: 'export' })),
       mk('tool:send', t('cmdk.tool.send'), 'copy', () => go({ k: 'send' })),
       mk('tool:share', t('cmdk.tool.share'), 'identity', () => go({ k: 'shared' })),
