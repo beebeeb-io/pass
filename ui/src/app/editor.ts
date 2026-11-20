@@ -1,12 +1,13 @@
 import { DEFAULT_GEN } from '../pass.ts'
 import type { Field, FieldKind, Item, ItemRow, ItemType } from '../pass.ts'
-import { asTrashed, blankItem, CONFLICT_MSG, CUSTOM_KINDS, defaultFieldName, isDirty, moveInList, newField, newSection, normalizeUrl, normTags, NEW_TYPES, prepareItem, TEMPLATES } from '../edit.ts'
+import { asTrashed, blankItem, CONFLICT_MSG, CUSTOM_KINDS, defaultFieldName, isDirty, moveInList, newField, newSection, normalizeUrl, NEW_TYPES, prepareItem, TEMPLATES } from '../edit.ts'
 import { t } from '../i18n.ts'
 import { TYPE_LABEL } from '../list.ts'
 import type { Ctx } from './ctx.ts'
 import { h, icon, iconBtn, toast } from './dom.ts'
-import { field, menu, segmented } from './ui.ts'
+import { field, menu, segmented, strengthMeter, toggleSwitch } from './ui.ts'
 import * as generator from './generator.ts'
+import { strengthOf } from './generator.ts'
 
 type FieldList = { fields: Field[] }
 const MASKED: FieldKind[] = ['hidden', 'pin', 'totp']
@@ -43,7 +44,7 @@ const pad = (n: number) => String(n).padStart(2, '0')
 export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, prefill?: Item): HTMLElement {
   const { pass } = ctx
   const draft: Item = row ? structuredClone(row.item) : prefill ? structuredClone(prefill) : blankItem(type)
-  draft.sections ??= []; draft.tags ??= []
+  draft.sections ??= []
   const standard = new Set<string>()
   const markStandard = () => { standard.clear(); for (const [name, kind] of TEMPLATES[draft.type]) { const f = draft.fields.find((x) => x.name === name && x.kind === kind && !standard.has(x.id)); if (f) standard.add(f.id) } }
   markStandard()
@@ -52,6 +53,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
   const shown = new Set<string>()
   let saving = false, confirm: '' | 'leave' | 'trash' | string = '', dialog: { target: FieldList } | { target: FieldList; kind: FieldKind } | undefined, popFor = '', ssh = ''
   let focusId = ''
+  let target = ctx.vault
   const wrap = h('div', { class: 'editor' })
   const err = h('div', { class: 'error', hidden: true, role: 'alert' })
   const live = h('div', { class: 'sr', 'aria-live': 'polite' })
@@ -111,6 +113,25 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     if (p) return p(ctx, useValue(f))
     return h('div', { class: 'ed-pop' }, h('button', { class: 'chip', type: 'button', onclick: async () => { try { useValue(f)(await pass.generate(DEFAULT_GEN)) } catch (e) { showErr(ctx.fail(e)) } } }, t('editor.generate')))
   }
+  const askRow = (f: Field) => h('div', { class: 'ed-ask' }, h('span', { title: t('editor.field.askHint') }, t('editor.field.ask') + (f.name ? ': ' + f.name : '')),
+    toggleSwitch({ label: `${t('editor.field.ask')}: ${f.name}`, checked: !!f.requestable, onChange: (v) => { f.requestable = v } }))
+  const meterFor = (f: Field, vi: HTMLElement) => {
+    const box = h('div', { class: 'ed-meter' })
+    let seq = 0
+    const upd = async () => {
+      const me = ++seq, v = f.value
+      if (!v) { box.replaceChildren(); return }
+      let bits = NaN
+      try { bits = (await pass.strength(v)).bits } catch { /* no meter */ }
+      if (me !== seq) return
+      if (!Number.isFinite(bits)) { box.replaceChildren(); return }
+      const st = strengthOf(bits)
+      box.replaceChildren(strengthMeter(st.level as 1 | 2 | 3 | 4, t('generator.bits', { word: st.word, bits: Math.round(bits) })))
+    }
+    vi.addEventListener('input', () => { void upd() })
+    void upd()
+    return box
+  }
   const fieldRow = (f: Field, list: FieldList, n: number): HTMLElement => {
     const custom = !standard.has(f.id)
     const label = f.name || defaultFieldName(f.kind)
@@ -125,17 +146,17 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
             g.addEventListener('dragstart', (ev) => { ev.dataTransfer?.setData('text/plain', f.id); ev.dataTransfer && (ev.dataTransfer.effectAllowed = 'move') })
             return g })(),
           text(f.name, (v) => { f.name = v }, { placeholder: t('editor.field.name'), 'aria-label': t('editor.field.rename'), class: 'ed-name' }),
-          iconBtn('back', t('editor.field.up', { name: label }), () => move(n - 1)), iconBtn('back', t('editor.field.down', { name: label }), () => move(n + 1)),
+          iconBtn('up', t('editor.field.up', { name: label }), () => move(n - 1)), iconBtn('down', t('editor.field.down', { name: label }), () => move(n + 1)),
           iconBtn('trash', t('editor.field.remove'), () => { confirm = 'f:' + f.id; draw() }))
       : h('div', { class: 'ed-label' }, f.name)
     const masked = MASKED.includes(f.kind)
-    const ask = masked || custom ? [h('label', { class: 'ed-hide', title: t('editor.field.askHint') }, (() => { const c = h('input', { type: 'checkbox' }); c.checked = !!f.requestable; c.addEventListener('change', () => { f.requestable = c.checked }); return c })(), t('editor.field.ask'))] : []
+    const ask = custom && masked ? [askRow(f)] : []
     const eye = masked ? [iconBtn(shown.has(f.id) ? 'eye-off' : 'eye', shown.has(f.id) ? t('editor.hide') : t('editor.reveal'), () => { shown.has(f.id) ? shown.delete(f.id) : shown.add(f.id); draw() })] : []
     eye.forEach((b) => b.classList.add('act'))
-    const gen = canGenerate(f) ? [h('button', { class: 'chip gen', type: 'button', 'aria-expanded': String(popFor === f.id), onclick: () => { popFor = popFor === f.id ? '' : f.id; draw() } }, icon('gen', 13), t('editor.generate'))] : []
+    const gen = canGenerate(f) ? [h('button', { class: 'sm gen', type: 'button', 'aria-expanded': String(popFor === f.id), onclick: () => { popFor = popFor === f.id ? '' : f.id; draw() } }, icon('gen', 13), t('editor.generate'))] : []
     const vi = valueInput(f)
     const row2 = vi instanceof HTMLInputElement ? field({ icon: fieldIcon(f), input: vi, actions: [...eye, ...gen] }).el : h('div', { class: 'ed-line' }, ...(f.kind === 'month' ? [icon('calendar', 16)] : []), vi, ...eye, ...gen)
-    const el = h('div', { class: 'ed-field', 'data-id': f.id }, head, row2, ...(popFor === f.id ? [popover(f)] : []), ...ask)
+    const el = h('div', { class: 'ed-field', 'data-id': f.id }, head, row2, ...(canGenerate(f) ? [meterFor(f, vi)] : []), ...(popFor === f.id ? [popover(f)] : []), ...ask)
     el.addEventListener('dragover', (ev) => { if (custom) ev.preventDefault() })
     el.addEventListener('drop', (ev) => { const from = list.fields.findIndex((x) => x.id === ev.dataTransfer?.getData('text/plain')); if (custom && from >= 0) { ev.preventDefault(); const to = list.fields.indexOf(f); if (!standard.has(list.fields[from]!.id)) { focusId = 'h:' + list.fields[from]!.id; moveInList(list.fields, from, to); draw() } } })
     return el
@@ -164,28 +185,25 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     return back
   }
 
-  const tagsBox = () => {
-    const input = text('', () => {}, { placeholder: t('editor.tags.ph'), 'aria-label': t('editor.tags') })
-    const add = () => { const v = input.value.replace(/,/g, '').trim(); if (v) { draft.tags = normTags([...draft.tags!, v]); draw() } }
-    input.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' || ev.key === ',') { ev.preventDefault(); add() }
-      else if (ev.key === 'Backspace' && !input.value && draft.tags!.length) { draft.tags!.pop(); draw() }
-    })
-    input.addEventListener('blur', add)
-    return h('div', { class: 'ed-tags' }, ...draft.tags!.map((tag) => h('span', { class: 'chip on' }, tag, h('button', { class: 'ed-x', type: 'button', 'aria-label': t('editor.tag.remove', { tag }), onclick: () => { draft.tags = draft.tags!.filter((x) => x !== tag); draw() } }, '×'))), input)
+  const totpInput = () => {
+    const group = (v: string) => /^[A-Za-z2-7\s-]+$/.test(v) ? v.replace(/[\s-]+/g, '').toUpperCase().replace(/(.{4})(?=.)/g, '$1 ') : v
+    const i = text(group(draft.totp ?? ''), (v) => { draft.totp = v }, { placeholder: t('editor.totp.ph2'), 'aria-label': t('editor.totp'), class: 'mono' })
+    i.addEventListener('blur', () => { i.value = group(i.value) })
+    return i
   }
-
   const draw = () => {
     const stdFields = draft.fields.filter((f) => standard.has(f.id)), custom = draft.fields.filter((f) => !standard.has(f.id))
     const listOf: FieldList = draft
     const rows = (list: FieldList, only: Field[]) => only.map((f) => fieldRow(f, list, list.fields.indexOf(f)))
-    const urls = draft.urls.map((u, n) => field({ icon: 'globe', input: text(u, (v) => { draft.urls[n] = v }, { placeholder: 'https://', 'aria-label': t('editor.website') }),
-      actions: [Object.assign(iconBtn('trash', t('editor.website.remove'), () => { draft.urls.splice(n, 1); draw() }), {}) as HTMLElement] }).el)
-    urls.forEach((l, n) => l.querySelector('input')!.addEventListener('blur', (ev) => { try { const v = normalizeUrl(draft.urls[n]!); if (v !== draft.urls[n]) { draft.urls[n] = v; (ev.target as HTMLInputElement).value = v } } catch { /* shown on save */ } }))
-    const notes = h('textarea', { rows: '4', 'aria-label': t('editor.notes'), placeholder: t('editor.notes.ph') })
+    const urlList = draft.urls.length ? draft.urls : ['']
+    const urls = urlList.map((u, n) => field({ icon: 'globe', input: text(u, (v) => { draft.urls[n] = v }, { placeholder: 'https://', 'aria-label': t('editor.website') }),
+      actions: n > 0 ? [iconBtn('trash', t('editor.website.remove'), () => { draft.urls.splice(n, 1); draw() })] : [] }).el)
+    urls.forEach((l, n) => l.querySelector('input')!.addEventListener('blur', (ev) => { try { const v = normalizeUrl(draft.urls[n] ?? ''); if (v !== draft.urls[n] && n in draft.urls) { draft.urls[n] = v; (ev.target as HTMLInputElement).value = v } } catch { /* shown on save */ } }))
+    const notes = h('textarea', { rows: '1', class: 'ed-notes', 'aria-label': t('editor.notes'), placeholder: t('editor.notes.ph') })
     notes.value = draft.notes
-    notes.addEventListener('input', () => { draft.notes = notes.value })
-    const fav = h('input', { type: 'checkbox' }); fav.checked = !!draft.favorite; fav.addEventListener('change', () => { draft.favorite = fav.checked })
+    const grow = () => { notes.style.height = 'auto'; notes.style.height = notes.scrollHeight + 'px' }
+    notes.addEventListener('input', () => { draft.notes = notes.value; grow() })
+    queueMicrotask(grow)
     const save = h('button', { class: 'primary sm', type: 'submit', disabled: saving || !draft.title.trim() || undefined }, saving ? t('editor.saving') : t('editor.save'))
     const label = TYPE_LABEL[draft.type]
     const main = MAIN_TYPES.includes(draft.type)
@@ -205,23 +223,24 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
             h('button', { class: 'link', type: 'button', onclick: () => { confirm = ''; draw() } }, t('editor.field.keep')))
         : h('div', { class: 'ed-line' }, text(s.name, (v) => { s.name = v }, { placeholder: t('editor.section.name'), 'aria-label': t('editor.section.name') }), iconBtn('trash', t('editor.section.remove'), () => { confirm = 's:' + s.id; draw() })),
       ...rows(s, s.fields),
-      h('button', { class: 'chip', type: 'button', onclick: () => { dialog = { target: s }; draw() } }, '+ ' + t('editor.field.add'))))
+      h('button', { class: 'sm', type: 'button', onclick: () => { dialog = { target: s }; draw() } }, '+ ' + t('editor.field.add'))))
     const sshNote = draft.type === 'ssh' && !row ? [h('p', { class: 'sub ed-ssh', 'aria-live': 'polite' }, ssh === 'making' ? t('editor.ssh.making') : ssh === 'done' ? t('editor.ssh.done') : '',
       ...(ssh === 'done' ? [h('button', { class: 'link', type: 'button', onclick: () => { for (const f of draft.fields) if (f.kind === 'ssh_private') f.value = ''; void sshOnOpen() } }, t('editor.ssh.regen'))] : []))] : []
+    const vaultRow = h('button', { class: 'ed-vault', type: 'button', disabled: !!row || ctx.vaults.length < 2 || undefined, onclick: (ev: Event) => menu(ev.currentTarget as HTMLElement, [ctx.vaults.map((v) => ({ label: v.name, icon: 'lock', run: () => { target = v; draw() } }))], t('editor.vault')) },
+      icon('lock', 14), h('span', { class: 'k' }, t('editor.vault')), h('span', { class: 'v' }, (row ? ctx.vault : target).name), icon('chevron-right', 14))
     const leaving = confirm === 'leave'
     const form = h('form', { class: 'ed', novalidate: true }, ...typeRow,
       field({ label: t('editor.title'), icon: 'text', input: text(draft.title, (v) => { draft.title = v; if (!saving) save.disabled = !v.trim() }, { placeholder: t('editor.title.ph'), autofocus: !row, 'data-fid': 'title' }) }).el,
       ...sshNote, ...rows(listOf, stdFields),
-      h('div', { class: 'ed-sec' }, h('div', { class: 'k' }, t('editor.website')), ...urls,
-        h('button', { class: 'chip', type: 'button', onclick: () => { draft.urls.push(''); draw() } }, '+ ' + t('editor.website.add')), ...(draft.type === 'login' ? [h('p', { class: 'sub' }, t('editor.website.hint'))] : [])),
-      ...(draft.type === 'login' || draft.totp ? [field({ label: t('editor.totp'), icon: 'qr', input: text(draft.totp ?? '', (v) => { draft.totp = v }, { placeholder: t('editor.totp.ph2'), type: 'password', 'aria-label': t('editor.totp') }) }).el] : []),
+      h('div', { class: 'ed-sec' }, h('div', { class: 't-label' }, t('editor.website')), ...urls, ...(draft.type === 'login' ? [h('p', { class: 'hint' }, t('editor.website.hint'))] : []),
+        h('button', { class: 'link', type: 'button', onclick: () => { if (!draft.urls.length) draft.urls.push(''); draft.urls.push(''); draw() } }, '+ ' + t('editor.website.add'))),
+      ...(draft.type === 'login' || draft.totp ? [field({ label: t('editor.totp'), icon: 'qr', input: totpInput() }).el] : []),
       field({ label: t('editor.notes'), icon: 'note', input: notes }).el,
-      h('div', { class: 'ed-sec' }, h('div', { class: 'k' }, t('editor.tags')), tagsBox()),
-      h('label', { class: 'ed-hide' }, fav, t('editor.favorite')),
-      h('div', { class: 'ed-sec' }, h('div', { class: 'k' }, t('editor.fields')), ...rows(listOf, custom),
-        h('div', { class: 'ed-line' }, h('button', { class: 'chip', type: 'button', onclick: () => { dialog = { target: listOf }; draw() } }, '+ ' + t('editor.field.add')), h('span', { class: 'sub' }, t('editor.fields.kinds')),
-          h('button', { class: 'chip', type: 'button', onclick: () => { draft.sections!.push(newSection()); draw() } }, '+ ' + t('editor.section.add'))),
+      h('div', { class: 'ed-sec' }, h('div', { class: 'ed-fh' }, t('editor.fields')),
+        ...stdFields.filter((f) => MASKED.includes(f.kind)).map(askRow), ...rows(listOf, custom),
+        h('div', { class: 'ed-line' }, h('button', { class: 'sm', type: 'button', onclick: () => { dialog = { target: listOf }; draw() } }, icon('plus', 12), t('editor.field.add')), h('span', { class: 'hint' }, t('editor.fields.kinds'))),
         ...sections),
+      vaultRow,
       err,
       ...(row ? [h('div', { class: 'ed-actions' },
         ...(row ? [confirm === 'trash'
@@ -240,7 +259,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       try { item = prepareItem(draft) } catch (e) { showErr((e as Error).message); return }
       saving = true; save.setAttribute('disabled', ''); save.textContent = t('editor.saving')
       try {
-        const id = row ? row.id : await pass.createItem(ctx.vault.id, item)
+        const id = row ? row.id : await pass.createItem(target.id, item)
         if (row) await pass.saveItem(ctx.vault.id, row.id, item, row.revision)
         window.removeEventListener('beforeunload', onUnload)
         toast(t('editor.saved'))
