@@ -39,7 +39,8 @@
 .item .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .item .hact { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: none; }
 .item .hact button { display: inline-flex; align-items: center; gap: 6px; }
-.item button.sq { width: 30px; min-width: 30px; padding: 0; justify-content: center; }
+.item button.sq { width: var(--btn-sm); min-width: var(--btn-sm); height: var(--btn-sm); padding: 0; justify-content: center; }
+.item .hact button { height: var(--btn-sm); }
 .item .navrow { display: none; }
 @media (max-width: 719px) {
   .detail .backbtn:has(+ .item) { display: none; }

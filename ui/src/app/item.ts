@@ -160,8 +160,11 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
       ...(site ? [{ label: t('item.openSite'), icon: 'link-out', run: () => { window.open(site, '_blank', 'noopener,noreferrer') } }] : [])],
     ...(canWrite && !trashed ? [[{ label: t('item.act.trash'), icon: 'trash', danger: true, run: acts.trash }]] : []),
   ]
+  const sqBtn = (name: string, label: string, on: () => void) =>
+    h('button', { class: 'secondary sm sq', type: 'button', title: label, 'aria-label': label, onclick: on }, icon(name, 14)) as HTMLButtonElement
   const moreBtn = () => {
-    const b = h('button', { class: 'secondary sm sq more', type: 'button', title: t('item.more'), 'aria-label': t('item.more'), 'aria-haspopup': 'menu' }, icon('more', 14)) as HTMLButtonElement
+    const b = sqBtn('more', t('item.more'), () => {})
+    b.classList.add('more'); b.setAttribute('aria-haspopup', 'menu')
     b.addEventListener('click', () => { menu(b, groups(), t('item.more')) })
     return b
   }
@@ -170,7 +173,7 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
     h('div', { class: 'navrow' },
       h('button', { class: 'navback', type: 'button', onclick: () => (document.querySelector('.detail .backbtn') as HTMLElement | null)?.click() }, icon('chevron-right', 18), t('item.vault')),
       h('span', { class: 'navspace' }),
-      ...(canWrite && !trashed ? [iconBtn('send', t('item.act.share'), share)] : []),
+      ...(canWrite && !trashed ? [sqBtn('send', t('item.act.share'), share)] : []),
       moreBtn(),
       ...(canWrite && !trashed ? [h('button', { class: 'navedit', type: 'button', onclick: edit }, t('item.edit'))] : [])),
     h('div', { class: 'head' }, tile(it, true),
@@ -180,7 +183,7 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
       h('div', { class: 'hact' },
         ...(canWrite && !trashed ? [h('button', { class: 'secondary sm', type: 'button', onclick: share }, icon('send', 14), t('item.act.share')),
           h('button', { class: 'secondary sm', type: 'button', onclick: edit }, icon('edit', 14), t('item.edit')),
-          h('button', { class: 'secondary sm sq', type: 'button', title: t('item.act.trash'), 'aria-label': t('item.act.trash'), onclick: acts.trash }, icon('trash', 14))] : []),
+          sqBtn('trash', t('item.act.trash'), acts.trash)] : []),
         moreBtn())),
     ...(isSsh && ownsPrivate && Date.now() - it.created < 10 * 60_000
       ? [h('div', { class: 'banner' }, icon('lock', 16), h('div', {}, h('b', {}, t('item.sshMade.title')), h('p', {}, t('item.sshMade.body'))))] : []),
