@@ -122,7 +122,7 @@ const B_GLYPH_PATH = 'M754 -19Q663 -19 600.0 12.0Q537 43 497.5 88.5Q458 134 437 
 const GLYPH_SCALE = 104 / 24
 function productIcon(size: number): SVGSVGElement {
   const svg = svgEl('svg', { width: String(size), height: String(size), viewBox: '0 0 512 512', fill: 'none', 'aria-hidden': 'true' }) as SVGSVGElement
-  svg.style.flex = 'none'
+  if (svg.style) svg.style.flex = 'none'
   const g = svgEl('g', { fill: 'var(--ink)', transform: 'translate(116.8 360.7) scale(0.1723 -0.1723)' })
   g.append(svgEl('path', { d: B_GLYPH_PATH }))
   const glyph = svgEl('g', {
@@ -137,17 +137,22 @@ function productIcon(size: number): SVGSVGElement {
   )
   return svg
 }
+// CSSOM write (allowed under style-src 'self', unlike a style attribute); tolerant of DOM stubs without .style.
+function css(e: Element | null | undefined, text: string) {
+  const st = (e as HTMLElement | undefined)?.style
+  if (st) st.cssText += ';' + text
+}
 export function lockup(opts: { size?: number } = {}): HTMLElement {
   const size = opts.size ?? 26
   const root = h('div', { class: 'lockup' })
-  root.style.gap = `${size * 14 / 52}px`
+  css(root, `gap:${size * 14 / 52}px`)
   const word = h('span', { class: 'lockup-word' }, 'beebeeb', h('span', {}, '.io'))
-  word.style.cssText = `font-weight:700;line-height:1;white-space:nowrap;color:var(--ink);font-size:${size * 34 / 52}px;letter-spacing:${-2 / 72}em`
-  ;(word.lastChild as HTMLElement).style.color = 'var(--amber)'
+  css(word, `font-weight:700;line-height:1;white-space:nowrap;color:var(--ink);font-size:${size * 34 / 52}px;letter-spacing:${-2 / 72}em`)
+  css(word.lastChild as HTMLElement, 'color:var(--amber)')
   const label = h('span', { class: 'lockup-label' }, 'PASS')
-  label.style.cssText = `font-family:var(--mono);font-weight:500;text-transform:uppercase;color:var(--ink-2);line-height:normal;font-size:${Math.max(size * 12 / 52, 9)}px;letter-spacing:.18em`
+  css(label, `font-family:var(--mono);font-weight:500;text-transform:uppercase;color:var(--ink-2);line-height:normal;font-size:${Math.max(size * 12 / 52, 9)}px;letter-spacing:.18em`)
   const col = h('span', { class: 'lockup-text' }, word, label)
-  col.style.cssText = `display:inline-flex;flex-direction:column;gap:${size * 4 / 52}px`
+  css(col, `display:inline-flex;flex-direction:column;gap:${size * 4 / 52}px`)
   root.append(productIcon(size), col)
   return root
 }
