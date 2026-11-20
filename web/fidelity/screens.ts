@@ -154,7 +154,12 @@ suState('device', 'sign-up-device', 'step 6 of 6, name this device', 'device', '
 suState('done', 'sign-up-done', "you're in", 'done', 'PI-A44')
 suState('vault-none', 'first-vault', 'no vault yet', 'vault-none')
 suState('vault-empty', 'item-list', 'empty vault (first run)', 'vault-empty', undefined, async (c) => { await expect(c.page.getByText(t('itemlist.emptyFirst'))).toBeVisible() })
-const emptyView = (id: string, key: string, msg: string, state: string) => add({ id, group: 'vault', screen: 'item-list', state, session: 'signup', reach: async (c) => { await reachSu(c, 'vault-empty'); await nav(c.page).getByRole('button', { name: t(key) }).first().click(); await expect(c.page.getByText(t(msg)).first()).toBeVisible() } })
+const emptyView = (id: string, key: string, msg: string, state: string) => add({ id, group: 'vault', screen: 'item-list', state, session: 'signup', reach: async (c) => { await reachSu(c, 'vault-empty'); await navMore(c.page, key); await expect(c.page.getByText(t(msg)).first()).toBeVisible() } })
+async function navMore(p: Page, key: string) {
+  const m = nav(p).getByRole('button', { name: t('shell.more'), exact: true })
+  if ((await m.getAttribute('aria-expanded')) !== 'true') await m.click()
+  await nav(p).getByRole('button', { name: t(key) }).first().click()
+}
 emptyView('list-empty-favourites', 'shell.favorites', 'itemlist.emptyFav', 'favourites, empty')
 emptyView('list-empty-archive', 'shell.archive', 'itemlist.emptyArchive', 'archive, empty')
 emptyView('list-empty-trash', 'shell.trash', 'itemlist.emptyTrash', 'trash, empty')
@@ -202,11 +207,11 @@ a({ id: 'list-skeleton', group: 'vault', screen: 'item-list', state: 'loading sk
 } })
 a({ id: 'list-search-results', group: 'vault', screen: 'item-list', state: 'search with results', reach: async (c) => { await home(c); await c.page.getByLabel(t('itemlist.searchLabel')).fill('bank'); await sleep(900); await expect(list(c.page).locator('.il-row')).toHaveCount(1) } })
 a({ id: 'list-search-none', group: 'vault', screen: 'item-list', state: 'search, nothing matches', reach: async (c) => { await home(c); await c.page.getByLabel(t('itemlist.searchLabel')).fill('zzzzqq'); await expect(c.page.getByText(t('itemlist.noResult'))).toBeVisible() } })
-a({ id: 'list-favourites', group: 'vault', screen: 'item-list', state: 'favourites', reach: async (c) => { await home(c); await nav(c.page).getByRole('button', { name: t('shell.favorites') }).first().click(); await sleep(400) } })
-a({ id: 'list-archive', group: 'vault', screen: 'item-list', state: 'archive', reach: async (c) => { await home(c, 'Work'); await nav(c.page).getByRole('button', { name: t('shell.archive') }).first().click(); await sleep(400) } })
-a({ id: 'list-trash', group: 'trash', screen: 'trash', state: 'trash with items, days left, empty-trash button', reach: async (c) => { await home(c); await nav(c.page).getByRole('button', { name: t('shell.trash') }).first().click(); await expect(c.page.getByText(t('itemlist.trashNote'))).toBeVisible() } })
-a({ id: 'list-trash-row-menu', group: 'trash', screen: 'trash', state: 'row menu (restore, delete forever)', reach: async (c) => { await home(c); await nav(c.page).getByRole('button', { name: t('shell.trash') }).first().click(); await c.page.getByRole('button', { name: t('itemlist.more') }).first().click(); await expect(c.page.getByRole('menuitem', { name: t('itemlist.restore') })).toBeVisible() } })
-a({ id: 'list-trash-confirm-empty', group: 'trash', screen: 'trash', state: 'empty trash clicked; no confirm appears, same picture as list-trash', reach: async (c) => { await home(c); await nav(c.page).getByRole('button', { name: t('shell.trash') }).first().click(); await c.page.getByRole('button', { name: t('itemlist.emptyTrashBtn') }).click(); await sleep(700) } })
+a({ id: 'list-favourites', group: 'vault', screen: 'item-list', state: 'favourites', reach: async (c) => { await home(c); await navMore(c.page, 'shell.favorites'); await sleep(400) } })
+a({ id: 'list-archive', group: 'vault', screen: 'item-list', state: 'archive', reach: async (c) => { await home(c, 'Work'); await navMore(c.page, 'shell.archive'); await sleep(400) } })
+a({ id: 'list-trash', group: 'trash', screen: 'trash', state: 'trash with items, days left, empty-trash button', reach: async (c) => { await home(c); await navMore(c.page, 'shell.trash'); await expect(c.page.getByText(t('itemlist.trashNote'))).toBeVisible() } })
+a({ id: 'list-trash-row-menu', group: 'trash', screen: 'trash', state: 'row menu (restore, delete forever)', reach: async (c) => { await home(c); await navMore(c.page, 'shell.trash'); await c.page.getByRole('button', { name: t('itemlist.more') }).first().click(); await expect(c.page.getByRole('menuitem', { name: t('itemlist.restore') })).toBeVisible() } })
+a({ id: 'list-trash-confirm-empty', group: 'trash', screen: 'trash', state: 'empty trash clicked; no confirm appears, same picture as list-trash', reach: async (c) => { await home(c); await navMore(c.page, 'shell.trash'); await c.page.getByRole('button', { name: t('itemlist.emptyTrashBtn') }).click(); await sleep(700) } })
 for (const [id, key] of [['logins', 'shell.type.login'], ['notes', 'shell.type.note'], ['cards', 'shell.type.card']] as const)
   a({ id: `list-type-${id}`, group: 'vault', screen: 'item-list', state: `filtered by type ${id}`, reach: async (c) => { await home(c); await nav(c.page).getByRole('button', { name: new RegExp(`^${t(key)}`) }).first().click(); await sleep(300) } })
 a({ id: 'list-row-menu', group: 'vault', screen: 'item-list', state: 'row actions menu open', reach: async (c) => { await home(c); await c.page.getByRole('button', { name: t('itemlist.more') }).first().click(); await expect(c.page.getByRole('menu', { name: t('itemlist.menu') })).toBeVisible() } })
@@ -247,7 +252,7 @@ a({ id: 'history-restore-confirm', group: 'history', screen: 'history', state: '
   await c.page.getByRole('button', { name: t('history.restore'), exact: true }).first().click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
 } })
 a({ id: 'history-trashed-item', group: 'history', screen: 'history', state: 'history of a trashed item', reach: async (c) => {
-  await home(c); await nav(c.page).getByRole('button', { name: t('shell.trash') }).first().click(); await openRow(c.page, 'Old forum')
+  await home(c); await navMore(c.page, 'shell.trash'); await openRow(c.page, 'Old forum')
   await c.page.getByRole('button', { name: t('item.act.history'), exact: true }).click().catch(() => {}); await sleep(400)
 } })
 
@@ -394,8 +399,8 @@ a({ id: 'system-sync-error', group: 'system', screen: 'shell', state: 'could not
   await c.page.keyboard.press('Control+k'); await c.page.keyboard.press('Escape'); await selectVault(c.page, 'Work'); await sleep(1500)
   await c.ctx.unroute('**/api/v1/pass/**')
 } })
-a({ id: 'toast-saved', group: 'system', screen: 'shell', state: 'toast after an action (copy password)', reach: async (c) => {
-  await c.ctx.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {}); await openItem(c, 'Personal', 'Northwind Mail'); await c.page.getByRole('button', { name: /^Copy/ }).first().click(); await sleep(400)
+a({ id: 'toast-saved', group: 'system', settle: 0, screen: 'shell', state: 'toast after an action (copy password)', reach: async (c) => {
+  await c.ctx.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {}); await openItem(c, 'Personal', 'Northwind Mail'); await c.page.getByRole('button', { name: /^Copy/ }).first().click()
 } })
 
 // lock screens (account A, signed in; each state locks and the next reset unlocks)
