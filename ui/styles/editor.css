@@ -65,3 +65,18 @@
 .ed .ed-hidden { display: flex; align-items: center; gap: 8px; min-height: var(--field); padding: 0 var(--pad); border: 1px solid var(--hair); border-radius: var(--field-r); background: var(--paper-2); color: var(--ink-3); font-size: var(--fs-body); }
 .ed .ed-ssh { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .ed .inp input[readonly] { color: var(--ink-2); }
+/* pf-166: note editor, add-a-field dialog, mobile */
+.ed .ed-note { display: flex; flex-direction: column; gap: 6px; }
+.ed .ed-note textarea { width: 100%; min-height: 240px; padding: 10px var(--pad); border: 1px solid var(--hair); border-radius: var(--field-r); background: var(--card); color: var(--ink); font: inherit; font-size: var(--fs-body); line-height: var(--lh-body); resize: vertical; }
+.ed .ed-note textarea:focus { outline: none; border-color: var(--amber-deep); box-shadow: 0 0 0 3.5px color-mix(in oklch, var(--amber) 30%, transparent); }
+.ed .ed-count { font-size: 11px; color: var(--ink-3); }
+.ed .ed-field > .seg { align-self: stretch; }
+.ed-kinds .row { width: 100%; text-align: left; gap: 12px; }
+.ed-kinds .tile { flex: none; width: 30px; height: 30px; display: grid; place-items: center; }
+.ed-kind-t { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.ed-kind-t .s { color: var(--ink-3); font-size: var(--fs-cap); white-space: normal; }
+.ed-kinds .row > svg:last-child { flex: none; color: var(--ink-3); }
+@media (max-width: 719px) {
+  .ed-seg { flex-wrap: wrap; height: auto; }
+  .ed-seg > button { flex: 1 1 28%; min-height: var(--btn-md); }
+}
