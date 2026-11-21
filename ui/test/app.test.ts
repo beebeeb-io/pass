@@ -70,4 +70,11 @@ test('send viewer: a 410 that mentions used-up is "used up", a bare expiry is "e
   expect(goneIsExpired('http 410: views exhausted')).toBe(false)
   expect(goneIsExpired('http 410: gone')).toBe(false)
   expect(goneIsExpired('http 410: link expired')).toBe(true)
+  const { goneReason } = await import('../src/app/send.ts')
+  const b = (r: string) => `http 410: {"error":"gone","message":"send expired or used up","reason":"${r}"}`
+  expect(goneReason(b('used_up'))).toBe('used_up')
+  expect(goneReason(b('expired'))).toBe('expired')
+  expect(goneReason(b('revoked'))).toBe('revoked')
+  expect(goneReason('http 410: link expired')).toBe('expired')
+  expect(goneReason('http 410: gone')).toBe('used_up')
 })

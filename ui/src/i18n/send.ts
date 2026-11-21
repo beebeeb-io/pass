@@ -67,6 +67,8 @@ export const en: Record<string, string> = {
   'send.view.pwLocked': 'Too many tries. Wait a while and try again.',
   'send.view.usedUp': 'This link has been used up',
   'send.view.usedUpSub': 'It could be opened only a set number of times, and that is over.',
+  'send.view.revoked': 'The sender turned this link off',
+  'send.view.revokedSub': 'It no longer opens. Ask the sender for a new one.',
   'send.view.expired': 'This link has expired',
   'send.view.expiredSub': 'Ask the sender for a new one.',
   'send.view.badKey': 'Open the original link again',
