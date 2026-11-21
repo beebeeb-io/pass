@@ -19,7 +19,7 @@ test('device link: B shows a code, A approves it, B unlocks without the phrase (
   await page.getByLabel(t('approve.codeLabel')).fill(code)
   await page.getByRole('button', { name: t('approve.continue') }).click()
   await page.getByRole('button', { name: t('approve.approve') }).click()
-  await expect(page.getByRole('heading', { name: t('approve.doneTitle') })).toBeVisible()
+  await expect(page.getByRole('dialog').getByText(t('approve.doneTitle'))).toBeVisible() // the card is a dialog now, its title is not a heading
   await expect(b.page.getByRole('heading', { name: t('link.approvedTitle') })).toBeVisible({ timeout: 60_000 })
   await b.page.getByLabel(tx('link.password')).fill(a.password)
   await b.page.getByRole('button', { name: t('link.open') }).click()

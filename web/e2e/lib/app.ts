@@ -93,7 +93,14 @@ export async function newUser(browser: Browser): Promise<{ ctx: BrowserContext; 
 export const lockScreen = (p: Page) => p.getByRole('heading', { name: /^Pass is locked$/ })
 export const inShell = (p: Page) => p.getByRole('navigation', { name: t('shell.nav.label') })
 
+/** Settings fill the window (no shell, no account menu): leave them first. */
+async function leaveSettings(page: Page) {
+  const back = page.getByRole('button', { name: t('settings.back') })
+  if (await back.isVisible().catch(() => false)) await back.click()
+}
+
 export async function lockNow(page: Page) {
+  await leaveSettings(page)
   await page.getByRole('button', { name: t('shell.account.menu') }).click()
   await page.getByRole('menuitem', { name: t('shell.menu.lock') }).click()
   await expect(lockScreen(page)).toBeVisible()
@@ -110,7 +117,8 @@ export async function typePin(page: Page, pin: string) {
 }
 
 export async function gotoSettings(page: Page, section?: string) {
-  await page.getByRole('button', { name: t('shell.settings') }).click()
+  const nav = page.getByRole('navigation', { name: t('settings.nav.label') })
+  if (!(await nav.isVisible().catch(() => false))) await page.getByRole('button', { name: t('shell.settings') }).click() // already in Settings: just switch the section
   if (section) await page.getByRole('navigation', { name: t('settings.nav.label') }).getByRole('button', { name: section }).click()
 }
 

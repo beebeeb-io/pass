@@ -27,7 +27,7 @@ async function approve(page: Page, code: string) {
   await page.getByLabel(t('approve.codeLabel')).fill(code)
   await page.getByRole('button', { name: t('approve.continue') }).click()
   await page.getByRole('button', { name: t('approve.approve') }).click()
-  await expect(page.getByRole('heading', { name: t('approve.doneTitle') })).toBeVisible()
+  await expect(page.getByRole('dialog').getByText(t('approve.doneTitle'))).toBeVisible() // the card is a dialog now, its title is not a heading
 }
 
 test('device link: cancel returns to the start, a new start gets a fresh code (206)', async ({ page, browser }) => {
@@ -61,7 +61,8 @@ test('device link: an approval started before lock is gone after lock and unlock
   const approveBtn = page.getByRole('button', { name: t('approve.approve') })
   await expect(approveBtn).toBeVisible()
   // lock and unlock A while the review screen is open: the in-memory approver state is cleared by lock
-  await lockNow(page)
+  await page.keyboard.press('Control+Shift+L') // the review card is a modal dialog over the account menu: lock with the shortcut
+  await expect(lockScreen(page)).toBeVisible()
   await unlockWithPassword(page, a.password)
   // the review screen (and its in-memory approver state) is gone after lock+unlock: no Approve button, nothing was sent to B
   await expect(approveBtn).toHaveCount(0)
