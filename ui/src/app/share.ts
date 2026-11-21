@@ -6,6 +6,7 @@ import { peerError } from '../pass/share.ts'
 import { h, icon, toast } from './dom.ts'
 import { avatar, callout, pill, segmented } from './ui.ts'
 import { t } from '../i18n.ts'
+import { fmtDate } from './format.ts'
 
 type SharePanel = Extract<Panel, { k: 'share' }>
 const roleLabel = (r: string) => t('share.role.' + r)
@@ -398,7 +399,7 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     const chev = () => h('span', { class: 'chev' }, icon('chevron-right', 16))
     if (inv.length) kids.push(...sec(t('share.shared.invites'), ...inv.map((i) => h('div', { class: 'row shr-row' },
       h('span', { class: 'tile' }, icon('users', 16)),
-      h('div', { class: 'txt' }, h('span', { class: 't' }, i.vaultName || t('share.vault')), h('span', { class: 's' }, [roleLabel(i.role), t('share.shared.from', { who: sender(i.email) })].join(' · ')),
+      h('div', { class: 'txt' }, h('span', { class: 't' }, i.vaultName || t('share.vault')), h('span', { class: 's' }, [roleLabel(i.role), t('share.shared.from', { who: sender(i.email) }), ...(i.since ? [t('share.shared.since', { date: fmtDate(i.since, false) })] : [])].join(' · ')),
         h('div', { class: 'shr-acts' }, ...senderMarks(ctx, i.compared, i.acceptedHere ? i.inviterId : undefined, sender(i.email), () => void draw()))),
       i.state === 'pending'
         ? h('div', { class: 'shr-acts' },

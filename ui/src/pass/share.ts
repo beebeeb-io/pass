@@ -5,7 +5,7 @@ import type { Compare, Invite, Member, OutgoingShare, PeerError, Role, Safety, S
 interface WasmShare {
   members(vaultId: string): Promise<{ user_id: string; email?: string; role: Role }[]>
   invite(vaultId: string, email: string, role: string): Promise<void>
-  invites(): Promise<{ id: string; vault_id: string; vault_name?: string | null; role: Role; inviter_email?: string; inviter_id?: string; accepted_here?: boolean; inviter_compared?: boolean; status: string }[]>
+  invites(): Promise<{ id: string; vault_id: string; vault_name?: string | null; role: Role; inviter_email?: string; inviter_id?: string; accepted_here?: boolean; inviter_compared?: boolean; created_at?: string; status: string }[]>
   vaultInvites(vaultId: string): Promise<{ id: string; vault_id: string; role: Role; status: string; invitee_id?: string }[]>
   acceptInvite(id: string): Promise<void>
   declineInvite(id: string): Promise<void>
@@ -120,7 +120,7 @@ export async function invites(core: PassCore): Promise<Invite[]> {
         try { await s.finishInvite(i.id); continue } catch { /* stays "ready" and is tried again on the next load */ }
       }
       out.push({ id: i.id, vaultId: i.vault_id, vaultName: i.vault_name ?? undefined, email: senderEmail(i.inviter_email, i.inviter_id, pins), role: i.role, state,
-        inviterId: i.inviter_id || undefined, compared: !!i.inviter_compared, acceptedHere: i.accepted_here })
+        inviterId: i.inviter_id || undefined, compared: !!i.inviter_compared, acceptedHere: i.accepted_here, since: i.created_at ? Date.parse(i.created_at) || undefined : undefined })
     }
     return out
   })

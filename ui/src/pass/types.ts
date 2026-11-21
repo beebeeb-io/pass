@@ -261,7 +261,7 @@ export type PeerError =
   | { code: 'peer_key_changed'; oldDigits: string; newDigits: string; newKeyFp: string; userId?: string }
   | { code: 'invite_not_accepted' }
 /** `email`: the sender's address from the pin store (the typed one on the owner's side), empty when unknown. `inviterId`/`compared`/`acceptedHere`: receiving side. */
-export interface Invite { id: string; vaultId: string; vaultName?: string; email: string; role: Role; state: string; inviteeId?: string; inviterId?: string; compared?: boolean; acceptedHere?: boolean }
+export interface Invite { id: string; vaultId: string; vaultName?: string; email: string; role: Role; state: string; inviteeId?: string; inviterId?: string; compared?: boolean; acceptedHere?: boolean; since?: number }
 /** `from`: the sender's address from the pin store (undefined when unknown); `fromId`/`compared`: for the Unverified mark and Compare numbers. */
 export interface SharedItem { vaultId: string; itemId: string; role: Role; from?: string; fromId?: string; compared?: boolean; shareId?: string; item?: Item }
 /** An item share I made (for the owner's list and Revoke). `recipientEmail` is from the pin store, empty when unknown. */

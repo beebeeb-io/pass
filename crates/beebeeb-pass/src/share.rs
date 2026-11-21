@@ -62,6 +62,9 @@ pub struct Invite {
     /// True when the inviter's key was compared (the number matched) on this client.
     #[serde(default)]
     pub inviter_compared: bool,
+    /// When the server created the invite (UTC ISO 8601, e.g. `2026-11-21T09:30:00Z`); empty when the row has none.
+    #[serde(default)]
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -196,6 +199,7 @@ pub async fn invites<D: HttpDriver>(auth: &AuthSession<D>, store: &PeerStore) ->
                 accepted_here: pinned.is_some(),
                 inviter_id: inviter,
                 invitee_id: String::new(),
+                created_at: s(i, "created_at"),
             })
         })
         .collect()
@@ -227,6 +231,7 @@ pub async fn vault_invites<D: HttpDriver>(auth: &AuthSession<D>, vault_id: &Uuid
                 invitee_id: s(i, "invitee_id"),
                 accepted_here: false,
                 inviter_compared: false,
+                created_at: s(i, "created_at"),
             })
         })
         .collect()

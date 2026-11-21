@@ -83,6 +83,7 @@ export const en: Record<string, string> = {
   'share.shared.invites': 'Invites',
   'share.shared.empty': 'Nothing has been shared with you yet.',
   'share.shared.from': 'from {who}',
+  'share.shared.since': 'since {date}',
   'share.shared.noBody': 'Could not open this item.',
   'share.shared.untitled': 'Untitled',
   'share.shared.itemsCount': '{n} items',
