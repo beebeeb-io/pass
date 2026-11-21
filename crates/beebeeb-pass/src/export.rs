@@ -198,7 +198,9 @@ fn field<'a>(item: &'a Item, names: &[&str]) -> &'a str {
 ///
 /// The token is the result of the password step-up (`account::step_up_with`). It is not checked against the
 /// server here (the export reads only data this device already holds); an empty one is refused so the UI
-/// cannot skip the step.
+/// cannot skip the step. This is a speed bump for the person at the keyboard, not a barrier: the same unlocked
+/// session already returns every item in plaintext to the page, and `exportEncrypted` takes a file password with
+/// no step-up at all.
 pub async fn export_csv<D: HttpDriver, T: PassTransport, C: PassCache>(
     auth: &AuthSession<D>,
     client: &mut SyncClient<T, C>,

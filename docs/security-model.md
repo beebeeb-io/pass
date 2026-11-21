@@ -26,8 +26,45 @@ Keys and the token live in wasm memory only while unlocked. Reload, a new tab or
 | plus time and hardware | an offline Argon2id search against the account password through `sealed` (256 MiB per guess) |
 | the PIN record | nothing offline: the PIN key needs the server's share, released only for a correct verifier; 3 wrong tries delete the PIN server-side and revoke the session |
 | the passkey record | nothing without the authenticator (the PRF output opens it; `crates/beebeeb-pass/src/passkey.rs`) |
+| the PIN record plus a server database copy | the master key after at most 10^6 offline Argon2id guesses |
 | a server database copy | the PIN share and a hash of the verifier, but not the local salt or blob |
 | the unlocked page (XSS, malicious extension) | everything the open vault shows; this is why the CSP forbids inline script, `unsafe-eval` and untrusted DOM sinks (Trusted Types) |
+
+## Known limits
+- **PIN is 6 digits** (10^6 values). With only the local PIN record it is safe offline, because its key needs the
+  server's share and 3 wrong tries delete it. With both halves (the record and a copy of the server's database) an
+  offline search over 10^6 PINs is possible, so it is not a substitute for the password against someone who can
+  also reach the server.
+- **Hostile server, first contact:** see Sharing. The compare is the only defence; a signed key directory is not
+  built.
+- **Item shares are automatic** and the share endpoint is an account oracle; see Sharing.
+- **No rotation on removal, and rollback by the server:** see Sharing.
+
+### Accepted, smaller points
+- **Memory (N2, N5, N6):** plaintext items, keys and the token are not zeroized on lock, only dropped; the
+  `Item`, `Field` and `Passkey` types derive `Debug` unredacted (nothing logs them today). The unlock back-off lives
+  in client memory and resets on reload; it does not slow an offline attacker. One lock flag exists per wasm
+  instance, so a second session object can delay noticing a revoked session.
+- **PIN endpoint (N4):** it needs no login and is keyed by the device id, so someone who learns a device id can
+  burn its 3 tries (the PIN is deleted and the session revoked), and 410 versus 401 shows whether the id exists.
+- **CSRF (N8):** a request with neither `Origin` nor `Referer` passes (for the CLI). Pass uses no cookie.
+- **Key binding (N9):** a legacy account with no stored public key can have one bound by a session that passed a
+  fresh password step-up; a stolen session plus password on such an account binds an attacker key.
+- **Key wraps and hashes (N10):** the server stores wrapped keys as opaque bytes, so a manager can approve an invite
+  with a useless wrap (denial of service). Invite and emergency e-mail hashes are unsalted, so a database leak
+  allows confirming a guessed address.
+- **Local files (N11):** the desktop keybag is written with default permissions and removed without wiping, and a
+  process that controls the app's environment can point it at another API or directory (sign-in still needs the
+  account record).
+- **Native host (N12, N13):** the app and the host verify each other by path and, on release Windows, signature;
+  same-user malware can replace both. Nothing forces the person to read the pairing code before clicking confirm,
+  and one pairing at a time means a local process can hold the prompt open.
+- **Encrypted export (N15):** the ZIP key uses the format's fixed, low PBKDF2 iteration count, so the password
+  strength gate (enforced in the Pass crate, not in the format) is the only protection against offline guessing.
+  Entry names and sizes are visible.
+- **Dependencies (N16):** the server builds against a core revision five commits behind Pass's pin, with no
+  difference in the share, OPAQUE, key proof or device link code; bump it with the next core-touching change.
+- **Desktop hello (N17):** the Windows Hello secret assumes a deterministic RSA signature; it fails closed.
 
 ## Lock and sign-out
 Lock is not sign-out. It maps to the Screen level of core's two-level lock (`flows::lock`, I/O-free) with a stricter
@@ -60,9 +97,10 @@ Two separate features: Pass stores passkeys for other sites, and Pass can unlock
 - **What it signs.** ES256 (alg -7) over `authenticatorData || SHA-256(clientDataJSON)`, DER signature
   (`passkey_provider::get`). A create request that lists no ES256 gets `passkey_alg_unsupported`; the extension then
   declines and the browser's own passkeys take over.
-- **Flags, counter, attestation.** UP, UV, BE and BS are always set, AT on create; signCount is always 0; attestation
+- **Flags, counter, attestation.** UP, BE and BS are always set, AT on create; UV is set unless the page did not
+  require it and the stored state is stale (`extension/src/passkeys.ts`); signCount is always 0; attestation
   is `"none"` with a fixed Beebeeb Pass AAGUID (`passkey_provider.rs`: `AAGUID`, `create`, `attestation_object`).
-  The flags claim user verification and a backup-eligible, backed-up credential because the vault is unlocked by the
+  The flags claim a backup-eligible, backed-up credential because the vault is unlocked by the
   user and syncs; signCount 0 means a relying party cannot detect a cloned key by counter.
 - **rpId and origin.** `rp_id_allowed` (`passkey_provider.rs`): https, or http on `localhost` / `127.0.0.1`; the
   rpId is the page's host or a parent of it; never a public suffix (the `psl` crate), never an IP or an IP parent.
@@ -123,24 +161,53 @@ Two separate features: Pass stores passkeys for other sites, and Pass can unlock
 ## Sharing
 Sharing a vault or one item wraps the vault key (or item key) to the recipient's public key with core's member-key
 seal. The recipient opens it once and re-wraps it under their own root. Roles are owner, manager, editor, viewer.
-Both sides see a safety number of the two public keys to compare out of band. Inviting is blind: the server does not
-reveal whether an address has an account. Revoking removes the member's access to new data (a key the member already
-held cannot be un-seen; rotate secrets you shared).
+Both sides see a safety number of the two public keys to compare out of band.
+
+- **Compare is required at first contact.** Approving a vault invite, the first item share to a person, and
+  confirming an emergency grantee each need the safety-number compare. The key is then pinned (trust on first
+  use), keyed by the e-mail the user typed, so a swapped account id is caught too. Only a key change asks again.
+  Without the compare, a server that lies once about a public key or account id could receive what you share;
+  this is the zero-knowledge promise's limit against a hostile server, not against one that only stores data.
+- **Item shares are automatic.** After first contact an item share to a pinned person needs no accept step from
+  them. The receiver sees the sender and an "Unverified" mark until they compare. This is a known limitation.
+- **Account oracle (known).** The item-share endpoint returns a recipient id only for an existing account, so it
+  can be used to learn whether an address has an account. Vault invites are blind; item shares are not. Accepted
+  until item shares get an accept step. The endpoint mails the address on each call, capped per user per day.
+- **Revoking is not rotation.** Revoking removes the member's access to new data. A key the member already held
+  cannot be un-seen, and the item key and vault key are not rotated on removal; rotate secrets you shared. On an
+  item share the viewer role is enforced by the server only (the copy uses the same item key as the vault item).
+- **The server can roll back.** The associated data holds ids, not a revision, so the server can serve an older
+  ciphertext of an item. Edits are not protected against rollback.
 
 ## Send links
 A random 32-byte link key encrypts a snapshot of the item (no attachments). The link is
 `https://pass.beebeeb.io/s/<id>#<key>`: the key sits after `#` and never reaches the server. Links expire (1 hour to
 30 days), can limit opens, and can need a password (checked server-side with Argon2 and lockout). The viewer is the
-same bundle and needs no sign-in. Revoking deletes the ciphertext.
+same bundle and needs no sign-in. Revoking deletes the ciphertext. Expired links are purged only when a new link is created, so expired ciphertext
+can stay in the database for a long time. The Send password reaches the server in plaintext on create and on open and is
+hashed there; do not reuse a password for a link. The viewer renders text only.
+
+Delivery limit: the web bundle is served on every load, so whoever controls the Pass web host can ship code that
+reads keys. The strict CSP narrows this to the host itself; it does not remove it.
 
 ## Export
 - **Encrypted file:** a ZIP with AES-256 entries (readable by 7-Zip), password chosen by the user, containing all
   chosen vaults and attachments. Pass can re-import it.
-- **CSV:** unencrypted, one row per item, only after a password step-up. It is plaintext on disk; the user is warned.
+- **CSV:** unencrypted, one row per item, after a password step-up. It is plaintext on disk; the user is warned.
+  The step-up is a speed bump for the person at the keyboard, not a barrier: the unlocked session already holds
+  every item in plaintext, the token is only checked for non-empty on this device, and the encrypted export takes a
+  file password with no step-up.
 
 ## Emergency access
 The grantee receives the account's Pass root wrapped to their public key. The server releases it only after the
 wait period passes without the grantor declining, or when the grantor approves.
+
+- The grantor confirms the grantee with the safety-number compare (required; there is no second contact before the
+  root is sealed).
+- The wait starts when the request mail to the grantor is accepted for delivery, not when it is read.
+  Reminder mails go out halfway through the wait, and 1 day before release only for waits of 3 days or more.
+- A deny after release does not take back what the grantee read, and the Pass root cannot be rotated without
+  changing the master key.
 
 ## What the server sees
 - **Sees:** account email, device and session metadata (client name, times, IP as in the activity log), vault and
@@ -150,7 +217,8 @@ wait period passes without the grantor declining, or when the grantor approves.
 - **Cannot read:** item contents, titles, tags, vault names, attachments, the master key, the recovery phrase,
   passwords, the Send link key, or the local PIN salt and blob.
 - **Travel mode:** vaults not marked safe vanish from the list and item routes while it is on; this is access
-  control on top of encryption, not a replacement for it.
+  control on top of encryption, not a replacement for it. Other devices drop hidden vaults only the next time they
+  connect; a device that has not synced still opens them offline.
 
 ## Desktop and browser pairing
 The Pass desktop app and the browser extension (Chrome, Edge, Windows) can unlock, lock and sign out together
