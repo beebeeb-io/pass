@@ -55,10 +55,20 @@ function senderMarks(ctx: Ctx, compared: boolean | undefined, userId: string | u
   ]
 }
 
-function dialog(title: string, body: Node[], close: () => void): HTMLElement {
+function dialog(title: string, body: Node[], close: () => void, submit?: HTMLButtonElement): HTMLElement {
+  // PI-21 header Share under 720px: mirrors the form's Share button (incl. the compare gate's disabled state)
+  const hs = h('button', { class: 'primary sm shr-hshare', type: 'button', onclick: () => submit?.click() }, submit?.textContent ?? '') as HTMLButtonElement
+  if (submit) {
+    const sync = () => { hs.disabled = submit.disabled; hs.textContent = submit.textContent }
+    sync()
+    new MutationObserver(sync).observe(submit, { attributes: true, attributeFilter: ['disabled'], childList: true, characterData: true, subtree: true })
+  }
   const dlg = h('div', { class: 'dlg shr-dlg', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-    h('div', { class: 'dlg-head' }, h('div', { class: 'dlg-title' }, title),
-      h('button', { class: 'dlg-x ghost', type: 'button', title: t('share.close'), 'aria-label': t('share.close'), onclick: close }, icon('x', 14))),
+    h('div', { class: 'dlg-head' },
+      h('button', { class: 'ghost sm shr-hcancel', type: 'button', onclick: close }, t('share.cancel')),
+      h('div', { class: 'dlg-title' }, title),
+      h('button', { class: 'dlg-x ghost', type: 'button', title: t('share.close'), 'aria-label': t('share.close'), onclick: close }, icon('x', 14)),
+      ...(submit ? [hs] : [])),
     h('div', { class: 'dlg-body shr-body' }, ...body))
   const ov = h('div', { class: 'dlg-scrim shr-ov' }, dlg)
   // Escape at document level (focus may be anywhere); only the topmost dialog closes
@@ -70,7 +80,7 @@ function dialog(title: string, body: Node[], close: () => void): HTMLElement {
   }
   document.addEventListener('keydown', esc)
   ov.addEventListener('pointerdown', (e) => { if (e.target === ov) close() })
-  queueMicrotask(() => (dlg.querySelector('input,button.seg-on,select') as HTMLElement | null)?.focus())
+  queueMicrotask(() => (dlg.querySelector('input,[aria-pressed="true"],select') as HTMLElement | null)?.focus())
   return ov
 }
 
@@ -347,7 +357,7 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const poll = setInterval(() => {
     if (people.isConnected) { mounted = true; void drawPeople() } else if (mounted) clearInterval(poll)
   }, 2500)
-  ovEl = dialog(title, body, close)
+  ovEl = dialog(title, body, close, canShare ? go : undefined)
   return ovEl
 }
 

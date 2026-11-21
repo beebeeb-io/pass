@@ -33,3 +33,12 @@ button.wide { width: 100%; padding: 12px; }
 .shr-card .shr-row + .shr-row { border-top: 1px solid var(--line); }
 .shr-open { flex: 1; min-width: 0; text-align: left; border: 0; background: none; padding: 0; }
 .shr-help { color: var(--ink-3); font-size: 12px; margin: 8px 4px; }
+
+.shr-hcancel, .shr-hshare { display: none; }
+@media (max-width: 719px) {
+  .shr-dlg .dlg-head { display: grid; grid-template-columns: 1fr auto 1fr; }
+  .shr-dlg .dlg-title { text-align: center; }
+  .shr-hcancel { display: inline-flex; justify-self: start; }
+  .shr-hshare { display: inline-flex; justify-self: end; }
+  .shr-dlg .dlg-x, .shr-dlg .shr-foot { display: none; }
+}
