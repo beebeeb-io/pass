@@ -21,6 +21,9 @@ test('user A shares a vault with B, B sees the item; revoke removes it (69)', as
   await b.page.getByRole('button', { name: t('share.accept'), exact: true }).first().click()
   // A approves (fingerprint verified out of band in the UI)
   await page.getByRole('button', { name: t('share.approve') }).click()
+  // the first Approve shows the safety number; tick "The numbers match" (out-of-band compare), then Approve again
+  await page.getByLabel(t('share.card.match')).check()
+  await page.getByRole('button', { name: t('share.approve') }).click()
   await expect(page.getByText(t('share.approved'))).toBeVisible()
   await b.page.reload()
   await unlockWithPassword(b.page, bAcct.password)

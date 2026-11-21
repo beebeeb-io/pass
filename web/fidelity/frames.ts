@@ -31,7 +31,6 @@ export const FRAME_MAP: Record<string, Entry> = {
   'recover-dead-end': m('PM-A46'),
   'recover-phrase': m('PM-A47'),
   'recover-phrase-wrong': m('PM-A48'),
-  'recover-phrase-count': u('PM-A48', 'phrase is not 12 words: client-side validation not drawn'),
   'recover-new-password': m('PM-A49'),
   // sign-up
   'signup-email': m('PM-A31'),

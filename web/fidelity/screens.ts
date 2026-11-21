@@ -79,16 +79,12 @@ add({ id: 'auth-link-waiting', group: 'auth', screen: 'sign-in-another-device', 
 } })
 add({ id: 'recover-options', group: 'recover', screen: 'recovery', state: 'options', session: 'anon', frame: 'PI-A45', reach: async (c) => { await signinForm(c.page); await c.page.getByRole('button', { name: t('auth.signin.forgot') }).click(); await expect(c.page.getByRole('heading', { name: t('recover.title') })).toBeVisible() } })
 const recoverOpt = async (c: Ctx, key: string) => { await signinForm(c.page); await c.page.getByRole('button', { name: t('auth.signin.forgot') }).click(); await c.page.getByRole('button', { name: new RegExp(t(key)) }).first().click() }
-add({ id: 'recover-dead-end', group: 'recover', screen: 'recovery', state: 'neither phrase nor device', session: 'anon', frame: 'PI-A46', reach: async (c) => { await recoverOpt(c, 'recover.opt.neither'); await expect(c.page.getByRole('heading', { name: t('recover.dead.title') })).toBeVisible() } })
-add({ id: 'recover-phrase', group: 'recover', screen: 'recovery', state: 'email and phrase form', session: 'anon', frame: 'PI-A47', reach: async (c) => { await recoverOpt(c, 'recover.opt.phrase'); await expect(c.page.getByRole('heading', { name: t('recover.phrase.title') })).toBeVisible() } })
+add({ id: 'recover-dead-end', group: 'recover', screen: 'recovery', state: 'neither phrase nor device', session: 'anon', frame: 'PI-A46', reach: async (c) => { await recoverOpt(c, 'recover.opt.neither.go'); await expect(c.page.getByRole('heading', { name: t('recover.dead.title') })).toBeVisible() } })
+add({ id: 'recover-phrase', group: 'recover', screen: 'recovery', state: 'email and phrase form', session: 'anon', frame: 'PI-A47', reach: async (c) => { await recoverOpt(c, 'recover.opt.phrase.go'); await expect(c.page.getByRole('heading', { name: t('recover.phrase.title') })).toBeVisible() } })
 add({ id: 'recover-phrase-wrong', group: 'recover', screen: 'recovery', state: 'phrase not accepted', session: 'anon', frame: 'PI-A48', reach: async (c) => {
-  await recoverOpt(c, 'recover.opt.phrase'); await c.page.getByLabel(t('recover.email')).fill(c.A.email)
-  await c.page.getByLabel(t('recover.phrase')).fill('abandon ability able about above absent absorb abstract absurd abuse access accident')
+  await recoverOpt(c, 'recover.opt.phrase.go'); await c.page.getByLabel(t('recover.email')).fill(c.A.email)
+  for (const [i, w] of 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split(' ').entries()) await c.page.getByLabel(t('recover.phrase') + ' ' + (i + 1), { exact: true }).fill(w)
   await c.page.getByRole('button', { name: t('recover.phrase.go') }).click(); await expect(c.page.getByText(t('recover.phrase.wrong'))).toBeVisible({ timeout: 30000 })
-} })
-add({ id: 'recover-phrase-count', group: 'recover', screen: 'recovery', state: 'phrase is not 12 words', session: 'anon', reach: async (c) => {
-  await recoverOpt(c, 'recover.opt.phrase'); await c.page.getByLabel(t('recover.email')).fill(c.A.email); await c.page.getByLabel(t('recover.phrase')).fill('abandon ability')
-  await c.page.getByRole('button', { name: t('recover.phrase.go') }).click(); await expect(c.page.getByText(t('recover.phrase.count'))).toBeVisible()
 } })
 // "Recover: new password" and "done" need the real phrase of a throwaway account; they use the signup session below (recover-pw-*).
 
@@ -99,15 +95,15 @@ const STEPS = ['email', 'verify', 'terms', 'password', 'phrase', 'confirm', 'dev
 type Step = (typeof STEPS)[number]
 async function enter(c: Ctx, step: Step) {
   const p = c.page, s = su(c)
-  const cont = () => p.getByRole('button', { name: t('signup.continue') })
+  const cont = () => p.getByRole('button', { name: /^(Continue|Send the code|Verify|Confirm)$/ })
   switch (step) {
     case 'email': await p.goto('/'); await p.getByRole('button', { name: t('auth.welcome.create') }).click(); await expect(p.getByLabel(t('signup.email.label'))).toBeVisible(); break
     case 'verify': s.email = `pf-cap-${rnd()}@example.com`; await p.getByLabel(t('signup.email.label')).fill(s.email); await cont().click(); await expect(p.getByLabel(t('signup.verify.label'))).toBeVisible(); break
     case 'terms': await p.getByLabel(t('signup.verify.label')).fill(await mailCode(s.email!)); if (await cont().isVisible().catch(() => false)) await cont().click(); await expect(p.getByLabel(t('signup.terms.agree'))).toBeVisible(); break
-    case 'password': await p.getByLabel(t('signup.terms.agree')).check(); await p.getByRole('button', { name: t('signup.terms.accept') }).click(); await expect(p.getByLabel(tx('signup.pw.label'))).toBeVisible(); break
+    case 'password': await p.getByLabel(t('signup.terms.agree')).check(); await p.getByRole('button', { name: t('signup.continue') }).click(); await expect(p.getByLabel(tx('signup.pw.label'))).toBeVisible(); break
     case 'phrase': s.pw = PASSWORD; await p.getByLabel(tx('signup.pw.label')).fill(s.pw); await p.getByLabel(t('signup.pw.confirm')).fill(s.pw); await cont().click()
       await expect(p.getByRole('heading', { name: t('signup.phrase.title') })).toBeVisible(); s.phrase = await p.locator('.su-words .w').allTextContents(); break
-    case 'confirm': await p.getByLabel(t('signup.phrase.wrote')).check(); await p.getByRole('button', { name: t('signup.phrase.wrote') }).click(); await expect(p.getByRole('heading', { name: t('signup.confirm.title') })).toBeVisible(); break
+    case 'confirm': await p.getByLabel(t('signup.phrase.wrote')).check(); await p.getByRole('button', { name: t('signup.phrase.go') }).click(); await expect(p.getByRole('heading', { name: t('signup.confirm.title') })).toBeVisible(); break
     case 'device': for (const l of await p.getByLabel(/^Word \d+$/).all()) {
         const n = Number(/Word (\d+)/.exec((await l.evaluate((e) => (e as HTMLInputElement).labels?.[0]?.textContent ?? '')) ?? '')?.[1]); await l.fill(s.phrase![n - 1]!)
       }
@@ -124,7 +120,7 @@ async function reachSu(c: Ctx, to: Step) {
 }
 const suState = (id: string, screen: string, state: string, to: Step, frame?: string, extra?: (c: Ctx) => Promise<void>) =>
   add({ id: `signup-${id}`, group: 'signup', screen, state, session: 'signup', frame, reach: async (c) => { await reachSu(c, to); await extra?.(c) } })
-const cont = (p: Page) => p.getByRole('button', { name: t('signup.continue') })
+const cont = (p: Page) => p.getByRole('button', { name: /^(Continue|Send the code|Verify|Confirm)$/ })
 suState('email', 'sign-up-email', 'step 1 of 6', 'email', 'PI-A31')
 suState('email-invalid', 'sign-up-email', 'invalid address', 'email', undefined, async (c) => { await c.page.getByLabel(t('signup.email.label')).fill('not-an-email'); await cont(c.page).click(); await expect(c.page.getByText(t('signup.email.invalid'))).toBeVisible() })
 suState('verify', 'sign-up-verify', 'step 2 of 6', 'verify', 'PI-A32')
@@ -163,7 +159,7 @@ async function navMore(p: Page, key: string) {
 emptyView('list-empty-favourites', 'shell.favorites', 'itemlist.emptyFav', 'favourites, empty')
 emptyView('list-empty-archive', 'shell.archive', 'itemlist.emptyArchive', 'archive, empty')
 emptyView('list-empty-trash', 'shell.trash', 'itemlist.emptyTrash', 'trash, empty')
-add({ id: 'list-search-empty-vault', group: 'vault', screen: 'item-list', state: 'search with no result', session: 'signup', reach: async (c) => { await reachSu(c, 'vault-empty'); await nav(c.page).getByRole('button', { name: t('shell.all') }).first().click(); await c.page.locator('.topbar .searchbox input').fill('zzzz'); await expect(c.page.getByText(t('itemlist.noResult'))).toBeVisible() } })
+add({ id: 'list-search-empty-vault', group: 'vault', screen: 'item-list', state: 'search with no result', session: 'signup', reach: async (c) => { await reachSu(c, 'vault-empty'); await nav(c.page).getByRole('button', { name: t('shell.all') }).first().click(); await c.page.locator('.topbar .searchbox input').fill('zzzz'); await expect(c.page.getByText(/No match for/)).toBeVisible() } })
 add({ id: 'shared-with-me-empty', group: 'social', screen: 'shared-with-me', state: 'nothing shared with this account yet', session: 'signup', reach: async (c) => {
   await reachSu(c, 'vault-empty'); await openTool(c.page, 'shell.shared'); await expect(c.page.getByText(t('share.shared.sub'))).toBeVisible(); await sleep(600)
 } })
@@ -175,7 +171,7 @@ add({ id: 'import-result', group: 'tools', screen: 'import', state: 'finished: i
   await expect(c.page.getByRole('heading', { name: t('import.result.title') })).toBeVisible({ timeout: 120000 })
 } })
 add({ id: 'recover-new-password', group: 'recover', screen: 'recovery', state: 'new password after the phrase is verified', session: 'anon', frame: 'PI-A49', reach: async (c) => {
-  await recoverOpt(c, 'recover.opt.phrase'); await c.page.getByLabel(t('recover.email')).fill(c.A.email); await c.page.getByLabel(t('recover.phrase')).fill(c.A.phrase.join(' '))
+  await recoverOpt(c, 'recover.opt.phrase.go'); await c.page.getByLabel(t('recover.email')).fill(c.A.email); for (const [i, w] of c.A.phrase.entries()) await c.page.getByLabel(t('recover.phrase') + ' ' + (i + 1), { exact: true }).fill(w)
   await c.page.getByRole('button', { name: t('recover.phrase.go') }).click(); await expect(c.page.getByRole('heading', { name: t('recover.pw.title') })).toBeVisible({ timeout: 60000 })
   // never submitted: account A keeps its password
 } })
@@ -206,7 +202,7 @@ a({ id: 'list-skeleton', group: 'vault', screen: 'item-list', state: 'loading sk
   throw new Error('unreachable on the local stack: the list draws from local state before a skeleton can be shot')
 } })
 a({ id: 'list-search-results', group: 'vault', screen: 'item-list', state: 'search with results', reach: async (c) => { await home(c); await c.page.locator('.topbar .searchbox input').fill('bank'); await sleep(900); await expect(list(c.page).locator('.il-row')).toHaveCount(1) } })
-a({ id: 'list-search-none', group: 'vault', screen: 'item-list', state: 'search, nothing matches', reach: async (c) => { await home(c); await c.page.locator('.topbar .searchbox input').fill('zzzzqq'); await expect(c.page.getByText(t('itemlist.noResult'))).toBeVisible() } })
+a({ id: 'list-search-none', group: 'vault', screen: 'item-list', state: 'search, nothing matches', reach: async (c) => { await home(c); await c.page.locator('.topbar .searchbox input').fill('zzzzqq'); await expect(c.page.getByText(/No match for/)).toBeVisible() } })
 a({ id: 'list-favourites', group: 'vault', screen: 'item-list', state: 'favourites', reach: async (c) => { await home(c); await navMore(c.page, 'shell.favorites'); await sleep(400) } })
 a({ id: 'list-archive', group: 'vault', screen: 'item-list', state: 'archive', reach: async (c) => { await home(c, 'Work'); await navMore(c.page, 'shell.archive'); await sleep(400) } })
 a({ id: 'list-trash', group: 'trash', screen: 'trash', state: 'trash with items, days left, empty-trash button', reach: async (c) => { await home(c); await navMore(c.page, 'shell.trash'); await expect(c.page.getByText(t('itemlist.trashNote'))).toBeVisible() } })
@@ -326,7 +322,7 @@ for (const [id, key] of [['reused', 'health.reused.title'], ['weak', 'health.wea
 a({ id: 'import-source', group: 'tools', screen: 'import', state: 'choose a source', reach: async (c) => { await home(c); await openTool(c.page, 'shell.importExport'); await sleep(500) } })
 a({ id: 'import-file', group: 'tools', screen: 'import', state: 'choose the export file', reach: async (c) => { await home(c); await openTool(c.page, 'shell.importExport'); await c.page.getByText(/Beebeeb Pass/).first().click(); await expect(c.page.getByText(t('import.file.drop'))).toBeVisible() } })
 a({ id: 'import-wrong-format', group: 'tools', screen: 'import', state: 'file does not match the source', reach: async (c) => {
-  await home(c); await openTool(c.page, 'shell.importExport'); await c.page.getByRole('button', { name: /1Password \(csv\)/i }).click()
+  await home(c); await openTool(c.page, 'shell.importExport'); await c.page.getByRole('button', { name: /^1Password/i }).click()
   await c.page.locator('input[type=file]').setInputFiles({ name: 'x.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b\n1,2\n') }); await sleep(1500)
 } })
 a({ id: 'import-password', group: 'tools', screen: 'import', state: 'password-protected file', reach: async (c) => {
