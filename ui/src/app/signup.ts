@@ -15,7 +15,7 @@ const NAMES: Record<string, string> = { email: 'email', verify: 'verify', terms:
 const NUM: Record<string, number> = { email: 1, verify: 2, terms: 3, password: 4, phrase: 5, confirm: 5, device: 6 }
 const TERMS_URL = 'https://beebeeb.io/terms'
 const PRIVACY_URL = 'https://beebeeb.io/privacy'
-/** Server policy minimum (core's `minLength()` is not exposed through PassApi yet); the server still enforces its own. */
+/** Fallback only: the real minimum is core's `minLength()` via PassApi.signUpMinLength. */
 const MIN_PASSWORD = 12
 const RESEND_SECONDS = 42
 
@@ -122,7 +122,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
   }
 
   const stepPassword = () => {
-    const min = MIN_PASSWORD
+    const min = pass.signUpMinLength?.() ?? MIN_PASSWORD
     const pw = h('input', { type: 'password', autocomplete: 'new-password', required: true }) as HTMLInputElement
     const pw2 = h('input', { type: 'password', autocomplete: 'new-password', required: true }) as HTMLInputElement
     const out = txt({ label: t('signup.pw.confirm'), icon: 'lock', input: pw2 })
@@ -143,10 +143,10 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     const paint = () => {
       const v = pw.value
       const mine = ++seq
-      known = false; ok = false; weakMsg.hidden = true
+      known = false; ok = false; weakMsg.hidden = true; pwf.setError()
       if (!v) { meter.replaceChildren(); sync(); return }
       if (v.length < min) {
-        meter.replaceChildren(strengthMeter(0, t('signup.pw.needs', { n: min, k: min - v.length })))
+        meter.replaceChildren(strengthMeter(1, t('signup.pw.needs', { n: min, k: min - v.length })))
         sync(); return
       }
       void pass.strength(v).catch(() => undefined).then((s) => {
@@ -166,7 +166,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     }, (e) => {
       const r = raw(e)
       if (r.includes(t('signup.pw.mismatch').toLowerCase())) return t('signup.pw.mismatch')
-      if (/breach/.test(r)) { known = true; meter.replaceChildren(strengthMeter(1, t('signup.pw.known'))); return t('signup.pw.breached') }
+      if (/breach/.test(r)) { known = true; meter.replaceChildren(strengthMeter(1, t('signup.pw.known'))); queueMicrotask(sync); pwf.setError(t('signup.pw.breached')); return '' }
       if (/short|min_?len|too_?short/.test(r)) return t('signup.pw.short', { n: min })
       if (/weak/.test(r)) return t('signup.pw.weak')
       return errMessage((e as Error).message) || t('signup.error')

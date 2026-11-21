@@ -371,6 +371,8 @@ export interface PassApi {
   signUpVerifyEmail(code: string): Promise<void>
   signUpAcceptTerms(): Promise<void>
   signUpSetPassword(password: string): Promise<void>
+  /** Server password policy minimum (core's `minLength()`); needs a started sign-up. Optional: the extension proxy has no op for it. */
+  signUpMinLength?(): number
   signUpPhrase(): Promise<string[]>
   signUpConfirmWords(words: Record<number, string>): Promise<void>
   signUpFinish(deviceName: string): Promise<void>
