@@ -214,3 +214,20 @@ test('a lock that bypassed pass.lock: the next page message drops that tab\'s pe
   await new Promise((r) => setTimeout(r, 10))
   expect(await host.store.get([...keys, 'pendingTabs'])).toEqual({})
 })
+
+test('pf-311: overlapping popup calls run one at a time, and the health report is cached per unlock', async () => {
+  let active = 0, peak = 0, reports = 0
+  const guard = async <T>(v: T): Promise<T> => { peak = Math.max(peak, ++active); await new Promise((r) => setTimeout(r, 2)); active--; return v }
+  const pass = await unlockedPass({ healthReport: () => guard((reports++, {})) })
+  ;(pass as any).vaults = () => guard([])
+  const { host } = setup()
+  const b = createBroker(pass, host)
+  const send = (op: string, args: unknown[] = []) => call(b, { t: 'popup', op, args }, popup)
+  const rs = await Promise.all(Array.from({ length: 20 }, (_, i) => send(i % 2 ? 'vaults' : 'healthReport', i % 2 ? [] : [['v']])))
+  expect(rs.every((r) => r.ok)).toBe(true)
+  expect(peak).toBe(1)
+  expect(reports).toBe(1) // 10 asks, one API round trip
+  await send('lock')
+  await send('healthReport', [['v']]) // locked: not served from the cache
+  expect(reports).toBe(1)
+})

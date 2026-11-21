@@ -1,6 +1,6 @@
 // The extension's host adapter: chrome.storage KV, alarms and the wasm loader. The only file besides web/src/wasm.ts that
 // imports the wasm pkg. ui/ never sees chrome.* or the pkg.
-import type { DesktopPairLike, Env, FetchDriver, ImportPreview, KV, SessionLike, TotpState } from '../../ui/src/pass.ts'
+import type { DesktopPairLike, Env, FetchDriver, ImportFormatInfo, ImportPreview, KV, SessionLike, Tools, TotpState } from '../../ui/src/pass.ts'
 
 export const LOCK_ALARM = 'bb-pass-autolock'
 export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
@@ -64,11 +64,23 @@ function wasmTools() {
   })())
 }
 
+/** Free wasm tools, same set as web/src/env.ts: PIN rules (6 digits), generators, strength, import format detection. */
+export const chromeTools: Tools = {
+  generatePassphrase: async (w, s, c, n) => (await wasmTools()).generatePassphrase(w, s, c, n),
+  generatePin: async (len) => (await wasmTools()).generatePin(len),
+  sshKeygen: async (comment) => (await wasmTools()).sshKeygen(comment),
+  importFormats: async () => (await wasmTools()).importFormats() as ImportFormatInfo[],
+  guessImportFormat: async (name, first) => ((await wasmTools()).guessImportFormat(name, first) as string | undefined) ?? null,
+  pinValid: async (pin) => (await wasmTools()).pinValid(pin),
+  strength: async (pw) => (await wasmTools()).strength(pw) as { score: number; bits: number },
+}
+
 export function chromeEnv(): Env {
   return {
     local: chromeKV(chrome.storage.local),
     fetch: (u, i) => fetch(u, i),
     makeSession: wasmSession,
+    tools: chromeTools,
     scheduleLock: (m) => {
       void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 1) })
       void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 }) // only while unlocked: cancelLock clears it

@@ -2,6 +2,7 @@
 // (everything comes in through `Host`) so the sender rules can be tested with plain objects.
 import { DEFAULT_GEN, Locked, decideSave, loginCreds } from '../../ui/src/pass.ts'
 import type { Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
+import { createQueue } from '../../ui/src/pass/items.ts'
 import { normAutofill as normSettingsAutofill } from '../../ui/src/pass/settings.ts'
 import { fillableUrl, hostOf, isNeverOffer, urlMatches } from '../../ui/src/detect.ts'
 import { DESKTOP_OPS, PICK_OPS, POPUP_OPS } from './messages.ts'
@@ -254,7 +255,26 @@ async function handlePick(pass: Pass, host: Host, m: PopupMsg): Promise<PopupRep
   return { ok: true, value: null }
 }
 
-async function handlePopup(pass: Pass, host: Host, m: PopupMsg, desktop?: DesktopOps): Promise<PopupReply> {
+/** The health report is a sync plus a hash of every password: one per unlock is enough. It is kept for HEALTH_TTL_MS and dropped
+ *  on lock, sign-out and any popup op that can change items, so the popup, the vault tab and a reopened popup never hammer the API. */
+export const HEALTH_TTL_MS = 5 * 60_000
+const CHANGES_ITEMS = /^(save|create|delete|move|import|restore|purge|attach|update|accept|forget|leave|remove|transfer)/
+interface HealthCache { key: string; at: number; value: Promise<unknown> }
+
+async function handlePopup(pass: Pass, host: Host, m: PopupMsg, desktop?: DesktopOps, hc?: { c?: HealthCache }): Promise<PopupReply> {
+  if (hc) {
+    if (m.op === 'healthReport') {
+      const key = JSON.stringify(m.args ?? [])
+      if (!hc.c || hc.c.key !== key || Date.now() - hc.c.at > HEALTH_TTL_MS) {
+        const value = (pass as any).healthReport(...(Array.isArray(m.args) ? m.args : []))
+        const entry = { key, at: Date.now(), value }
+        hc.c = entry
+        value.catch(() => { if (hc.c === entry) hc.c = undefined }) // a failure is never cached
+      }
+      return { ok: true, value: await hc.c.value }
+    }
+    if (m.op === 'lock' || m.op === 'signOut' || CHANGES_ITEMS.test(m.op)) hc.c = undefined
+  }
   if ((DESKTOP_OPS as readonly string[]).includes(m.op)) {
     if (!desktop) return { ok: false, error: 'unknown message' }
     const args = Array.isArray(m.args) ? m.args : []
@@ -281,23 +301,27 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
     const raw = pass[op].bind(pass)
     pass[op] = async () => { try { await raw() } finally { await clearPending(host.store) } }
   }
+  // wasm-bindgen sessions throw "recursive use of an object" when two calls overlap. Each message runs alone, in arrival order;
+  // an error does not stall the queue. (The Pass core queues its own mutating calls inside this one: never nested the other way.)
+  const serial = createQueue()
+  const hc: { c?: HealthCache } = {}
   void pass.state().then((s) => (s === 'unlocked' ? undefined : clearPending(host.store))).catch(() => {})
   return {
     onMessage(m: Msg | PopupMsg, sender: Sender, send: (r: unknown) => void): boolean {
       if (m && (m as PopupMsg).t === 'popup') {
         if (!isPopup(host, sender)) return false
-        handlePopup(pass, host, m as PopupMsg, desktop).then(send, (e) => send({ ok: false, error: (e as Error).message } satisfies PopupReply))
+        serial(() => handlePopup(pass, host, m as PopupMsg, desktop, hc)).then(send, (e) => send({ ok: false, error: (e as Error).message } satisfies PopupReply))
         return true
       }
       const url = senderUrl(host, sender)
       if (!url || !m || typeof m.t !== 'string') return false
       const tab = sender.tab!.id!
       void host.store.set({ [skey(tab)]: url, [LAST]: tab })
-      const run = (async () => {
+      const run = serial(async () => {
         // Backstop for a lock that did not come through pass.lock (the desktop app locking us): nothing pending survives it.
         if ((await pass.state()) !== 'unlocked') await host.store.remove([pkey(tab), ckey(tab)])
         return (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab) : handle(pass, host.store, host.settings, m as Msg, url, tab)
-      })()
+      })
       run.then(send, (e) =>
         send({ ok: false, error: e instanceof Locked ? 'locked' : (e as Error).message } satisfies Reply))
       return true
