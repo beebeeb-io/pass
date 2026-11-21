@@ -1,7 +1,7 @@
 //! SSH key generation for the `ssh` item type (ed25519, OpenSSH format). Randomness from `OsRng`.
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
-use ssh_key::{private::Ed25519Keypair, Algorithm, HashAlg, LineEnding, PrivateKey};
+use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey, private::Ed25519Keypair};
 
 use crate::error::PassError;
 
@@ -23,5 +23,9 @@ pub fn ssh_keygen(comment: &str) -> Result<SshKeypair, PassError> {
     let private = key.to_openssh(LineEnding::LF).map_err(fail)?.to_string();
     let public = key.public_key().to_openssh().map_err(fail)?;
     let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
-    Ok(SshKeypair { private, public, fingerprint })
+    Ok(SshKeypair {
+        private,
+        public,
+        fingerprint,
+    })
 }

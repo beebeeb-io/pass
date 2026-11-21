@@ -38,11 +38,21 @@ impl Fake {
 }
 
 impl HttpDriver for Fake {
-    async fn request(&self, m: &str, p: &str, b: Option<String>) -> Result<(u16, String), TransportError> {
+    async fn request(
+        &self,
+        m: &str,
+        p: &str,
+        b: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         self.calls.borrow_mut().push((m.into(), p.into(), b, false));
         Ok(self.answer.borrow().clone())
     }
-    async fn request_public(&self, m: &str, p: &str, b: Option<String>) -> Result<(u16, String), TransportError> {
+    async fn request_public(
+        &self,
+        m: &str,
+        p: &str,
+        b: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         self.calls.borrow_mut().push((m.into(), p.into(), b, true));
         Ok(self.answer.borrow().clone())
     }
@@ -81,7 +91,14 @@ fn parses_devices_and_activity() {
         r#"{"devices":[{"id":"d1","name":"Laptop","kind":"desktop","last_active_at":"2026-11-18T09:00:00Z","is_current":true,"sessions_count":2}]}"#,
     );
     let d = block_on(devices::devices(&auth(&f))).unwrap();
-    assert_eq!((d[0].device_name.as_str(), d[0].client.as_str(), d[0].current), ("Laptop", "desktop", true));
+    assert_eq!(
+        (
+            d[0].device_name.as_str(),
+            d[0].client.as_str(),
+            d[0].current
+        ),
+        ("Laptop", "desktop", true)
+    );
     assert_eq!(f.calls.borrow()[0].1, "/v1/account/devices");
 
     let f = Fake::answering(
@@ -103,7 +120,10 @@ fn revoke_calls_and_errors() {
     block_on(devices::revoke_others(&a)).unwrap();
     block_on(devices::revoke_all(&a)).unwrap();
     let c = f.calls.borrow();
-    assert_eq!((c[0].0.as_str(), c[0].1.as_str()), ("DELETE", "/v1/account/sessions/s2"));
+    assert_eq!(
+        (c[0].0.as_str(), c[0].1.as_str()),
+        ("DELETE", "/v1/account/sessions/s2")
+    );
     assert_eq!(c[1].1, "/v1/account/sessions/revoke-all-others");
     assert_eq!(c[2].1, "/v1/auth/logout-all");
     drop(c);
@@ -120,7 +140,10 @@ fn register_sends_only_the_hash_of_a_32_byte_secret() {
     let other = block_on(devices::register_device(&auth(&f), "dev-1")).unwrap();
     assert_ne!(secret, other);
     let c = f.calls.borrow();
-    assert_eq!((c[0].0.as_str(), c[0].1.as_str()), ("POST", "/v1/pass/devices"));
+    assert_eq!(
+        (c[0].0.as_str(), c[0].1.as_str()),
+        ("POST", "/v1/pass/devices")
+    );
     let body = c[0].2.clone().unwrap();
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["device_id"], "dev-1");

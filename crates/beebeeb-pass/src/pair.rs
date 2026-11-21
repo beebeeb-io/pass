@@ -85,26 +85,39 @@ mod b64 {
         STANDARD.decode(s).map_err(D::Error::custom)
     }
     pub fn de_32<'a, D: Deserializer<'a>>(d: D) -> std::result::Result<[u8; 32], D::Error> {
-        de_vec(d)?.try_into().map_err(|_| D::Error::custom("expected 32 bytes"))
+        de_vec(d)?
+            .try_into()
+            .map_err(|_| D::Error::custom("expected 32 bytes"))
     }
     pub fn de_16<'a, D: Deserializer<'a>>(d: D) -> std::result::Result<[u8; 16], D::Error> {
-        de_vec(d)?.try_into().map_err(|_| D::Error::custom("expected 16 bytes"))
+        de_vec(d)?
+            .try_into()
+            .map_err(|_| D::Error::custom("expected 16 bytes"))
     }
 
     /// Padded standard base64 of 32 bytes.
     const KEY_B64_LEN: usize = 44;
 
     /// A secret key: encoded into a zeroizing buffer of its final size, never into a plain `String`.
-    pub fn ser_key<S: Serializer>(v: &Zeroizing<[u8; 32]>, s: S) -> std::result::Result<S::Ok, S::Error> {
+    pub fn ser_key<S: Serializer>(
+        v: &Zeroizing<[u8; 32]>,
+        s: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::Error;
         let mut buf = Zeroizing::new([0u8; KEY_B64_LEN]);
-        let n = STANDARD.encode_slice(&v[..], &mut buf[..]).map_err(|_| S::Error::custom("key encoding"))?;
-        s.serialize_str(std::str::from_utf8(&buf[..n]).map_err(|_| S::Error::custom("key encoding"))?)
+        let n = STANDARD
+            .encode_slice(&v[..], &mut buf[..])
+            .map_err(|_| S::Error::custom("key encoding"))?;
+        s.serialize_str(
+            std::str::from_utf8(&buf[..n]).map_err(|_| S::Error::custom("key encoding"))?,
+        )
     }
 
     /// A secret key: decoded from the borrowed text straight into zeroizing bytes. The error never quotes
     /// the input.
-    pub fn de_key<'a, D: Deserializer<'a>>(d: D) -> std::result::Result<Zeroizing<[u8; 32]>, D::Error> {
+    pub fn de_key<'a, D: Deserializer<'a>>(
+        d: D,
+    ) -> std::result::Result<Zeroizing<[u8; 32]>, D::Error> {
         struct KeyVisitor;
         impl serde::de::Visitor<'_> for KeyVisitor {
             type Value = Zeroizing<[u8; 32]>;
@@ -151,7 +164,11 @@ pub enum AppState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Wire {
-    Hello { v: u32, origin: String, browser: String },
+    Hello {
+        v: u32,
+        origin: String,
+        browser: String,
+    },
     AppClosed,
     PairCommit {
         #[serde(serialize_with = "b64::ser", deserialize_with = "b64::de_32")]
@@ -160,12 +177,20 @@ pub enum Wire {
         account: [u8; 32],
     },
     PairOffer {
-        #[serde(rename = "pub", serialize_with = "b64::ser", deserialize_with = "b64::de_32")]
+        #[serde(
+            rename = "pub",
+            serialize_with = "b64::ser",
+            deserialize_with = "b64::de_32"
+        )]
         public: [u8; 32],
         pair_id: Uuid,
     },
     PairReveal {
-        #[serde(rename = "pub", serialize_with = "b64::ser", deserialize_with = "b64::de_32")]
+        #[serde(
+            rename = "pub",
+            serialize_with = "b64::ser",
+            deserialize_with = "b64::de_32"
+        )]
         public: [u8; 32],
         #[serde(serialize_with = "b64::ser", deserialize_with = "b64::de_16")]
         salt: [u8; 16],
@@ -178,7 +203,9 @@ pub enum Wire {
         #[serde(serialize_with = "b64::ser", deserialize_with = "b64::de_32")]
         mac: [u8; 32],
     },
-    Refused { reason: Reason },
+    Refused {
+        reason: Reason,
+    },
     Open {
         pair_id: Uuid,
         #[serde(serialize_with = "b64::ser", deserialize_with = "b64::de_16")]
@@ -218,8 +245,19 @@ impl ExtHandshake {
         let mut salt = [0u8; 16];
         OsRng.fill_bytes(&mut salt);
         let account = account_tag(email);
-        let msg = Wire::PairCommit { commit: pair_kdf::commit(&public, &salt), account };
-        (Self { private, public, salt, account }, msg)
+        let msg = Wire::PairCommit {
+            commit: pair_kdf::commit(&public, &salt),
+            account,
+        };
+        (
+            Self {
+                private,
+                public,
+                salt,
+                account,
+            },
+            msg,
+        )
     }
 
     /// The app's `pair_offer` arrives: reveal and derive. A `refused` is surfaced as an error.
@@ -238,7 +276,13 @@ impl ExtHandshake {
             pair_id,
             self.account,
         )?;
-        Ok((pending, Wire::PairReveal { public: self.public, salt: self.salt }))
+        Ok((
+            pending,
+            Wire::PairReveal {
+                public: self.public,
+                salt: self.salt,
+            },
+        ))
     }
 }
 
@@ -265,7 +309,16 @@ impl AppHandshake {
         let public = derive_x25519_public(&private);
         let pair_id = Uuid::new_v4();
         let msg = Wire::PairOffer { public, pair_id };
-        Ok((Self { private, public, pair_id, account, commit }, msg))
+        Ok((
+            Self {
+                private,
+                public,
+                pair_id,
+                account,
+                commit,
+            },
+            msg,
+        ))
     }
 
     /// The extension's `pair_reveal` arrives: the commit must match (`mismatch`), then derive.
@@ -278,7 +331,15 @@ impl AppHandshake {
         if !pair_kdf::commit_matches(&self.commit, &ext_pub, &salt) {
             return Err(PairError::Refused(Reason::Mismatch));
         }
-        PendingPair::derive(Side::App, &self.private, &ext_pub, &self.public, &salt, self.pair_id, self.account)
+        PendingPair::derive(
+            Side::App,
+            &self.private,
+            &ext_pub,
+            &self.public,
+            &salt,
+            self.pair_id,
+            self.account,
+        )
     }
 }
 
@@ -301,9 +362,23 @@ impl PendingPair {
         pair_id: Uuid,
         account: [u8; 32],
     ) -> Result<Self> {
-        let keys = PairKeys::derive(side, my_private, ext_pub, app_pub, salt, pair_id.as_bytes(), &account)
-            .map_err(|_| PairError::Format("bad public key".into()))?;
-        Ok(Self { side, pair_id, account, keys, verified: false })
+        let keys = PairKeys::derive(
+            side,
+            my_private,
+            ext_pub,
+            app_pub,
+            salt,
+            pair_id.as_bytes(),
+            &account,
+        )
+        .map_err(|_| PairError::Format("bad public key".into()))?;
+        Ok(Self {
+            side,
+            pair_id,
+            account,
+            keys,
+            verified: false,
+        })
     }
 
     /// The 6 digits both screens show.
@@ -388,7 +463,9 @@ pub enum Inner {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum InnerRepr {
-    State { app: AppState },
+    State {
+        app: AppState,
+    },
     Unlock {
         #[serde(serialize_with = "b64::ser_key", deserialize_with = "b64::de_key")]
         master: Zeroizing<[u8; 32]>,
@@ -435,7 +512,11 @@ impl Inner {
             serde_json::from_slice(plain).map_err(|e| PairError::Format(e.to_string()))?;
         Ok(match repr {
             InnerRepr::State { app } => Inner::State(app),
-            InnerRepr::Unlock { master, token, account } => Inner::Unlock(Handoff {
+            InnerRepr::Unlock {
+                master,
+                token,
+                account,
+            } => Inner::Unlock(Handoff {
                 master: MasterKey::from_bytes(*master),
                 token,
                 account,
@@ -465,8 +546,19 @@ impl Channel {
     pub fn new(record: &PairRecord, side: Side, ext_nonce: [u8; 16], app_nonce: [u8; 16]) -> Self {
         let keys = pair_kdf::channel_keys(&record.key, &ext_nonce, &app_nonce);
         let (e2a, a2e) = (keys.ext_to_app, keys.app_to_ext);
-        let (send_key, recv_key) = if side == Side::Ext { (e2a, a2e) } else { (a2e, e2a) };
-        Self { pair_id: record.pair_id, send_key, recv_key, send_seq: 0, recv_seq: 0, closed: false }
+        let (send_key, recv_key) = if side == Side::Ext {
+            (e2a, a2e)
+        } else {
+            (a2e, e2a)
+        };
+        Self {
+            pair_id: record.pair_id,
+            send_key,
+            recv_key,
+            send_seq: 0,
+            recv_seq: 0,
+            closed: false,
+        }
     }
 
     fn aad(&self, seq: u64) -> [u8; 24] {
@@ -524,7 +616,12 @@ mod tests {
     #[test]
     fn key_serde_is_byte_identical_and_presized() {
         let key: [u8; 32] = std::array::from_fn(|i| 0xf0 ^ (i as u8).wrapping_mul(7));
-        let rec = PairRecord { pair_id: Uuid::nil(), account: [3u8; 32], key: Zeroizing::new(key), created_ms: 5 };
+        let rec = PairRecord {
+            pair_id: Uuid::nil(),
+            account: [3u8; 32],
+            key: Zeroizing::new(key),
+            created_ms: 5,
+        };
         let json = serde_json::to_string(&rec).unwrap();
         let expect = format!(
             "{{\"pair_id\":\"{}\",\"account\":\"{}\",\"key\":\"{}\",\"created_ms\":5}}",
@@ -538,7 +635,12 @@ mod tests {
         // From a reader too (no borrowed input).
         let back: PairRecord = serde_json::from_reader(json.as_bytes()).unwrap();
         assert_eq!(*back.key, key);
-        for bad in [STANDARD.encode([1u8; 31]), STANDARD.encode([1u8; 33]), "!".repeat(44), String::new()] {
+        for bad in [
+            STANDARD.encode([1u8; 31]),
+            STANDARD.encode([1u8; 33]),
+            "!".repeat(44),
+            String::new(),
+        ] {
             let j = json.replace(&STANDARD.encode(key), &bad);
             assert!(serde_json::from_str::<PairRecord>(&j).is_err(), "{bad}");
         }
@@ -551,7 +653,11 @@ mod tests {
             account: [9u8; 32],
         });
         let plain = msg.to_plain().unwrap();
-        assert_eq!(plain.capacity(), PLAIN_FIXED_MAX + 6 * token.len(), "never reallocated");
+        assert_eq!(
+            plain.capacity(),
+            PLAIN_FIXED_MAX + 6 * token.len(),
+            "never reallocated"
+        );
         let expect = format!(
             "{{\"t\":\"unlock\",\"master\":\"{}\",\"token\":\"{}\",\"account\":\"{}\"}}",
             STANDARD.encode(key),
@@ -560,7 +666,9 @@ mod tests {
         );
         assert_eq!(std::str::from_utf8(&plain).unwrap(), expect);
         assert!(expect.len() - 6 * token.len() < PLAIN_FIXED_MAX);
-        let Inner::Unlock(h) = Inner::from_plain(&plain).unwrap() else { panic!("unlock") };
+        let Inner::Unlock(h) = Inner::from_plain(&plain).unwrap() else {
+            panic!("unlock")
+        };
         assert_eq!(*h.master.to_bytes(), key);
         assert_eq!(*h.token, token);
     }

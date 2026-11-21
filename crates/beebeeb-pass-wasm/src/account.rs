@@ -18,8 +18,16 @@ use crate::driver::FetchDriver;
 use crate::session::{PassSession, err, pe};
 
 fn session_from(auth: AuthSession<FetchDriver>, driver: FetchDriver) -> PassSession {
-    let client = SyncClient::new(HttpTransport(driver.clone()), MemoryCache::new(), MergePolicy::LastWriterWins);
-    PassSession { auth, client, driver }
+    let client = SyncClient::new(
+        HttpTransport(driver.clone()),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    );
+    PassSession {
+        auth,
+        client,
+        driver,
+    }
 }
 
 /// Sign-up in progress; the steps run in order (verifyEmail, acceptTerms, setPassword, phrase,
@@ -84,7 +92,12 @@ impl PassSignUp {
     /// The 1-based word positions `confirmWords` asks for.
     #[wasm_bindgen(js_name = challengePositions)]
     pub fn challenge_positions(&mut self) -> Result<Vec<u32>, JsError> {
-        Ok(self.su()?.challenge_positions().into_iter().map(|p| p as u32).collect())
+        Ok(self
+            .su()?
+            .challenge_positions()
+            .into_iter()
+            .map(|p| p as u32)
+            .collect())
     }
 
     /// `words` are the answers in the order of `challengePositions()`. Rejects `wrong_words`.
@@ -96,7 +109,11 @@ impl PassSignUp {
             return Err(err("wrong_words"));
         }
         let answers: Vec<(usize, String)> = positions.into_iter().zip(words).collect();
-        if su.confirm_words(&answers) { Ok(()) } else { Err(err("wrong_words")) }
+        if su.confirm_words(&answers) {
+            Ok(())
+        } else {
+            Err(err("wrong_words"))
+        }
     }
 
     /// Creates the account; resolves the signed-in, unlocked session. The sign-up is spent after this.
@@ -111,7 +128,10 @@ impl PassSignUp {
 pub async fn sign_up_start(email: &str, fetch: Function) -> Result<PassSignUp, JsError> {
     let driver = FetchDriver::new(fetch);
     let su = SignUp::start(driver.clone(), email).await.map_err(pe)?;
-    Ok(PassSignUp { inner: Some(su), driver })
+    Ok(PassSignUp {
+        inner: Some(su),
+        driver,
+    })
 }
 
 thread_local! {
@@ -123,8 +143,11 @@ thread_local! {
 pub async fn recover_start(email: &str, phrase: &str, fetch: Function) -> Result<(), JsError> {
     RECOVERING.with(|r| r.borrow_mut().take());
     let driver = FetchDriver::new(fetch);
-    account::recover_start(&driver, email, phrase).await.map_err(pe)?;
-    RECOVERING.with(|r| *r.borrow_mut() = Some((driver, zeroize::Zeroizing::new(phrase.to_string()))));
+    account::recover_start(&driver, email, phrase)
+        .await
+        .map_err(pe)?;
+    RECOVERING
+        .with(|r| *r.borrow_mut() = Some((driver, zeroize::Zeroizing::new(phrase.to_string()))));
     Ok(())
 }
 
@@ -135,11 +158,15 @@ pub async fn recover_finish(new_password: &str) -> Result<PassSession, JsError> 
     let (driver, phrase) = RECOVERING
         .with(|r| r.borrow().as_ref().map(|(d, p)| (d.clone(), p.clone())))
         .ok_or_else(|| err("wrong_state"))?;
-    account::recover_finish(&driver, new_password).await.map_err(pe)?;
+    account::recover_finish(&driver, new_password)
+        .await
+        .map_err(pe)?;
     RECOVERING.with(|r| r.borrow_mut().take());
     let mut auth = AuthSession::new(driver.clone());
     // The driver holds the new session token: the auth session adopts it so `sealSession` can read it.
-    let token = driver.session_token().ok_or_else(|| err("no_session_token"))?;
+    let token = driver
+        .session_token()
+        .ok_or_else(|| err("no_session_token"))?;
     auth.adopt_session(&token);
     auth.unlock_with_recovery_phrase(&phrase).map_err(pe)?;
     Ok(session_from(auth, driver))
@@ -151,13 +178,17 @@ impl PassSession {
     /// `invalid_credentials` on a wrong password.
     #[wasm_bindgen(js_name = stepUp)]
     pub async fn step_up(&self, password: &str) -> Result<String, JsError> {
-        account::step_up_with(&self.driver, password).await.map_err(pe)
+        account::step_up_with(&self.driver, password)
+            .await
+            .map_err(pe)
     }
 
     /// Requests account deletion (`POST /v1/auth/account/delete-request`, `X-Confirm-Token`) with the
     /// token `stepUp` returned.
     #[wasm_bindgen(js_name = deleteAccount)]
     pub async fn delete_account(&self, confirm_token: &str) -> Result<(), JsError> {
-        account::delete_account_with(&self.driver, confirm_token).await.map_err(pe)
+        account::delete_account_with(&self.driver, confirm_token)
+            .await
+            .map_err(pe)
     }
 }

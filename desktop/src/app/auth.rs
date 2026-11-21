@@ -18,7 +18,11 @@ thread_local! {
 /// tidied before an edit lands, not after, so its text can still hold a raw paste ("482 091") or a 7th digit.
 /// A backup code goes as typed.
 fn code_to_send(raw: &str, backup: bool) -> String {
-    if backup { raw.trim().to_string() } else { State::code_digits(raw) }
+    if backup {
+        raw.trim().to_string()
+    } else {
+        State::code_digits(raw)
+    }
 }
 
 impl State {
@@ -26,7 +30,10 @@ impl State {
 
     /// The digits in `raw`, at most `CODE_LEN`; everything else (spaces, dashes from a paste) is dropped.
     pub(crate) fn code_digits(raw: &str) -> String {
-        raw.chars().filter(char::is_ascii_digit).take(Self::CODE_LEN).collect()
+        raw.chars()
+            .filter(char::is_ascii_digit)
+            .take(Self::CODE_LEN)
+            .collect()
     }
 
     pub(crate) fn code_backup() -> bool {
@@ -66,7 +73,9 @@ impl State {
     /// Welcome > "Sign in with another device". The link needs the account password first (it seals the keybag), so
     /// this goes to the password step; once signed in, the recovery step offers "Ask another device instead".
     pub fn go_link_sign_in(&mut self) {
-        self.problem = Some("Sign in with your password, then choose another device instead of the recovery phrase.");
+        self.problem = Some(
+            "Sign in with your password, then choose another device instead of the recovery phrase.",
+        );
         self.screen = Screen::SignIn;
     }
 
@@ -108,7 +117,9 @@ impl State {
                 let session = self.session.clone();
                 self.spawn(move || {
                     let pass = flow::check_pass(&session);
-                    Done::Apply(Box::new(move |s: &mut State| s.code_pass_done(attempt, pass)))
+                    Done::Apply(Box::new(move |s: &mut State| {
+                        s.code_pass_done(attempt, pass)
+                    }))
                 });
             }
             Err(f) => self.problem = Some(f.words()),
@@ -173,7 +184,11 @@ impl State {
     /// Pass is on: continue where the sign-in left off (the recovery step, or the lock screen on a known PC).
     pub(crate) fn pass_on(&mut self) {
         self.problem = None;
-        self.screen = if self.signin_password.is_some() || self.keybag.is_none() { Screen::Recovery } else { Screen::Locked };
+        self.screen = if self.signin_password.is_some() || self.keybag.is_none() {
+            Screen::Recovery
+        } else {
+            Screen::Locked
+        };
     }
 
     /// The recovery phrase opens the master key; the vault loads; the keybag is written.
@@ -194,17 +209,28 @@ impl State {
         // The field empties while the attempt runs; a failed attempt puts the words back (see below).
         self.phrase.clear();
         self.problem = None;
-        let (session, dir, api, email, hello) =
-            (self.session.clone(), self.dir.clone(), self.api.clone(), self.email.text.clone(), self.hello_ok);
+        let (session, dir, api, email, hello) = (
+            self.session.clone(),
+            self.dir.clone(),
+            self.api.clone(),
+            self.email.text.clone(),
+            self.hello_ok,
+        );
         self.spawn(move || {
             // The attempt goes through PhraseStep: on failure it keeps the words with the error, on success it wipes them.
             let mut step = flow::PhraseStep::new();
-            let result = step.submit(&phrase, |w| flow::recover(&session, &dir, &api, &email, &password, w, hello)).map_err(|f| (*f == Fail::NotEnabled, f.words()));
+            let result = step
+                .submit(&phrase, |w| {
+                    flow::recover(&session, &dir, &api, &email, &password, w, hello)
+                })
+                .map_err(|f| (*f == Fail::NotEnabled, f.words()));
             match result {
                 Ok(opened) => Done::Apply(Box::new(move |s: &mut State| s.opened(opened))),
                 Err((not_enabled, fail)) => {
                     let words = Zeroizing::new(step.words().to_owned());
-                    Done::Apply(Box::new(move |s: &mut State| s.recovery_failed(fail, not_enabled, &words)))
+                    Done::Apply(Box::new(move |s: &mut State| {
+                        s.recovery_failed(fail, not_enabled, &words)
+                    }))
                 }
             }
             // `step` drops here and zeroises its copy of the words.
@@ -252,13 +278,14 @@ impl State {
         let _ = rune::task::spawn("pass-sign-out", move || {
             // The server's PIN share goes first: removing it needs the session that sign-out ends.
             if let Some(id) = pin_device {
-                let g = session.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let g = session
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let _ = crate::net::block_on(beebeeb_pass::pin::pin_remove(g.auth.driver(), &id));
             }
             flow::sign_out_session(&session)
         });
     }
-
 }
 
 /// Delete this device's pin.json; returns the device id the server knows the PIN by, if there was one.
@@ -284,7 +311,12 @@ mod tests {
     }
 
     fn device(server: &crate::net::fake::Server, dir: &std::path::Path, phrase: &str) -> State {
-        let mut s = State::with(dir.to_path_buf(), Net::new(server.clone()), "http://test/api".into(), false);
+        let mut s = State::with(
+            dir.to_path_buf(),
+            Net::new(server.clone()),
+            "http://test/api".into(),
+            false,
+        );
         s.session.lock().unwrap().adopt_session("tok-1");
         s.email.text = "guus@beebeeb.io".into();
         s.signin_password = Some(Zeroizing::new("hunter2".into()));
@@ -300,19 +332,28 @@ mod tests {
         let server = crate::net::fake::Server::default();
         let (right, _) = beebeeb_core::recovery::generate_recovery_phrase().unwrap();
         let (wrong, _) = beebeeb_core::recovery::generate_recovery_phrase().unwrap();
-        let (dir1, dir2) = (std::env::temp_dir().join(format!("bbpass-ph-{}", Uuid::new_v4())), std::env::temp_dir().join(format!("bbpass-ph-{}", Uuid::new_v4())));
+        let (dir1, dir2) = (
+            std::env::temp_dir().join(format!("bbpass-ph-{}", Uuid::new_v4())),
+            std::env::temp_dir().join(format!("bbpass-ph-{}", Uuid::new_v4())),
+        );
         let first = device(&server, &dir1, &right);
         assert_eq!(first.screen, Screen::Vault, "{:?}", first.problem);
         // Another PC: the wrong words fail; they come back into the field with the error shown.
         let mut s = device(&server, &dir2, &wrong);
         assert_eq!(s.screen, Screen::Recovery);
         assert_eq!(s.problem, Some(Fail::WrongKey.words()));
-        assert!(s.phrase.text == wrong, "the words must stay in the field after a failed attempt");
+        assert!(
+            s.phrase.text == wrong,
+            "the words must stay in the field after a failed attempt"
+        );
         // Retry with the right words (the password is still held for the retry).
         assert!(s.signin_password.is_some());
         s.phrase.text = right.clone();
         s.submit_recovery();
-        assert!(s.phrase.text.is_empty(), "the field empties while the attempt runs");
+        assert!(
+            s.phrase.text.is_empty(),
+            "the field empties while the attempt runs"
+        );
         settle(&mut s);
         assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
         assert!(s.phrase.text.is_empty() && s.problem.is_none());
@@ -322,7 +363,12 @@ mod tests {
     #[test]
     fn pass_not_enabled_during_recovery_leaves_the_recovery_screen() {
         let dir = std::env::temp_dir().join(format!("bbpass-ne-{}", Uuid::new_v4()));
-        let mut s = State::with(dir.clone(), Net::new(crate::net::fake::Server::default()), "http://test/api".into(), false);
+        let mut s = State::with(
+            dir.clone(),
+            Net::new(crate::net::fake::Server::default()),
+            "http://test/api".into(),
+            false,
+        );
         s.screen = Screen::Recovery;
         s.recovery_failed(Fail::NotEnabled.words(), true, "some words");
         assert_eq!(s.screen, Screen::NotEnabled);
@@ -337,7 +383,12 @@ mod tests {
 
     fn fresh(tag: &str) -> (State, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("bbpass-{tag}-{}", Uuid::new_v4()));
-        let s = State::with(dir.clone(), Net::new(crate::net::fake::Server::default()), "http://test/api".into(), false);
+        let s = State::with(
+            dir.clone(),
+            Net::new(crate::net::fake::Server::default()),
+            "http://test/api".into(),
+            false,
+        );
         (s, dir)
     }
 
@@ -378,7 +429,10 @@ mod tests {
         s.screen = Screen::SecondFactor;
         State::set_code_backup(true);
         s.code_done(State::code_attempt(), Err(Fail::WrongCode));
-        assert!(State::code_backup(), "a wrong code keeps the mode for the retry");
+        assert!(
+            State::code_backup(),
+            "a wrong code keeps the mode for the retry"
+        );
         assert_eq!(s.problem, Some(Fail::WrongCode.words()));
         s.code_done(State::code_attempt(), Ok(()));
         assert!(!State::code_backup());
@@ -393,7 +447,10 @@ mod tests {
         s.password.text = "wrong".into();
         s.sign_in();
         settle(&mut s);
-        assert!(s.problem.is_some() && s.signin_password.is_none(), "the sign-in fails: Done::Auth(Err)");
+        assert!(
+            s.problem.is_some() && s.signin_password.is_none(),
+            "the sign-in fails: Done::Auth(Err)"
+        );
         assert!(!State::code_backup());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -411,7 +468,10 @@ mod tests {
         s.leave_second_step();
         assert_eq!(s.screen, Screen::SignIn);
         assert!(s.signin_password.is_none() && s.code.text.is_empty());
-        assert!(s.busy, "no new sign-in while the old check still holds the session");
+        assert!(
+            s.busy,
+            "no new sign-in while the old check still holds the session"
+        );
         s.sign_in();
         // The check comes back accepted, as `drain` hands it over.
         s.busy = false;
@@ -419,7 +479,10 @@ mod tests {
         settle(&mut s);
         assert_eq!(s.screen, Screen::SignIn);
         assert!(s.problem.is_none() && s.signin_password.is_none());
-        assert!(!signed_in(&s), "the session the abandoned code opened is ended");
+        assert!(
+            !signed_in(&s),
+            "the session the abandoned code opened is ended"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -436,7 +499,10 @@ mod tests {
         s.leave_second_step();
         settle(&mut s);
         assert_eq!(s.screen, Screen::SignIn);
-        assert_eq!(s.problem, None, "the abandoned check's answer must not show on the sign-in screen");
+        assert_eq!(
+            s.problem, None,
+            "the abandoned check's answer must not show on the sign-in screen"
+        );
         assert!(!signed_in(&s) && s.signin_password.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -465,7 +531,11 @@ mod tests {
         s.busy = false;
         s.code_pass_done(attempt, Ok(true));
         settle(&mut s);
-        assert_eq!(s.screen, Screen::SignIn, "a late answer must not open the recovery step");
+        assert_eq!(
+            s.screen,
+            Screen::SignIn,
+            "a late answer must not open the recovery step"
+        );
         assert!(!signed_in(&s));
         // A current answer still moves on.
         s.screen = Screen::SecondFactor;

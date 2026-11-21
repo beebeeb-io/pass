@@ -111,8 +111,16 @@ pub trait PassTransport {
     async fn list_vaults(&self) -> Result<VaultList, TransportError>;
     /// 201 `{id, revision}`; returns the revision.
     async fn create_vault(&self, body: &CreateVault) -> Result<u64, TransportError>;
-    async fn update_vault(&self, vault_id: &Uuid, body: &UpdateVault) -> Result<u64, TransportError>;
-    async fn list_items(&self, vault_id: &Uuid, since: u64) -> Result<ItemsResponse, TransportError>;
+    async fn update_vault(
+        &self,
+        vault_id: &Uuid,
+        body: &UpdateVault,
+    ) -> Result<u64, TransportError>;
+    async fn list_items(
+        &self,
+        vault_id: &Uuid,
+        since: u64,
+    ) -> Result<ItemsResponse, TransportError>;
     async fn put_item(
         &self,
         vault_id: &Uuid,
@@ -131,10 +139,18 @@ pub trait PassTransport {
         _vault_id: &Uuid,
         _item_id: &Uuid,
     ) -> Result<HistoryResponse, TransportError> {
-        Err(TransportError::Network("item history is not supported by this transport".into()))
+        Err(TransportError::Network(
+            "item history is not supported by this transport".into(),
+        ))
     }
     /// Deletes a vault (owner only). Defaults to unsupported.
-    async fn delete_vault(&self, _vault_id: &Uuid, _base_revision: u64) -> Result<(), TransportError> {
-        Err(TransportError::Network("vault delete is not supported by this transport".into()))
+    async fn delete_vault(
+        &self,
+        _vault_id: &Uuid,
+        _base_revision: u64,
+    ) -> Result<(), TransportError> {
+        Err(TransportError::Network(
+            "vault delete is not supported by this transport".into(),
+        ))
     }
 }

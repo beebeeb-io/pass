@@ -15,7 +15,9 @@ impl State {
 
     pub fn edit_item(&mut self) {
         let Some(open) = &self.open else { return };
-        let Some((id, item)) = self.selected.and_then(|i| open.items.get(i)) else { return };
+        let Some((id, item)) = self.selected.and_then(|i| open.items.get(i)) else {
+            return;
+        };
         self.draft = Draft::from_item(*id, item);
         self.touch();
         self.problem = None;
@@ -73,5 +75,4 @@ impl State {
             saved: false,
         });
     }
-
 }

@@ -13,10 +13,10 @@ mod dashlane_csv;
 mod dashlane_json;
 mod firefox;
 mod kdbx;
-mod keeper_csv;
-mod keeper_json;
 mod keepass_csv;
 mod keepass_xml;
+mod keeper_csv;
+mod keeper_json;
 mod lastpass;
 mod nordpass;
 mod onepassword;
@@ -31,7 +31,7 @@ use beebeeb_pass::model::{Field, FieldKind, Item};
 
 pub use bitwarden::import_bitwarden_json;
 pub use chrome::import_chrome_csv;
-pub use onepassword::{import_1pux, import_1pux_data, import_1password_csv};
+pub use onepassword::{import_1password_csv, import_1pux, import_1pux_data};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
@@ -102,11 +102,17 @@ impl Builder {
     }
 
     pub fn skip(&mut self, label: impl Into<String>, reason: impl Into<String>) {
-        self.preview.skipped.push(Skipped { label: label.into(), reason: reason.into() });
+        self.preview.skipped.push(Skipped {
+            label: label.into(),
+            reason: reason.into(),
+        });
     }
 
     pub fn finish(self) -> Import {
-        Import { items: self.items, preview: self.preview }
+        Import {
+            items: self.items,
+            preview: self.preview,
+        }
     }
 }
 
@@ -231,7 +237,10 @@ impl Format {
     pub fn extensions(self) -> &'static [&'static str] {
         match self {
             Format::OnePux => &["1pux"],
-            Format::BitwardenJson | Format::DashlaneJson | Format::KeeperJson | Format::ProtonJson => &["json"],
+            Format::BitwardenJson
+            | Format::DashlaneJson
+            | Format::KeeperJson
+            | Format::ProtonJson => &["json"],
             Format::KeepassXml => &["xml"],
             Format::Kdbx => &["kdbx"],
             Format::Beebeeb => &["bbpass", "zip"],
@@ -250,7 +259,12 @@ impl Format {
 }
 
 /// Parse `bytes` as `format`. `password` is only read by formats that need one.
-pub fn import(format: Format, bytes: &[u8], now_ms: i64, password: Option<&str>) -> Result<Import, ImportError> {
+pub fn import(
+    format: Format,
+    bytes: &[u8],
+    now_ms: i64,
+    password: Option<&str>,
+) -> Result<Import, ImportError> {
     match format {
         Format::OnePux => import_1pux(bytes, now_ms),
         Format::OnePasswordCsv => import_1password_csv(bytes, now_ms),
@@ -277,7 +291,11 @@ pub fn import(format: Format, bytes: &[u8], now_ms: i64, password: Option<&str>)
 /// Best guess of the format from the file name and its first bytes (a few KiB is enough). `None` when
 /// nothing matches; the caller then asks the user to pick a source.
 pub fn guess(file_name: &str, first_bytes: &[u8]) -> Option<Format> {
-    let name = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name).to_lowercase();
+    let name = file_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(file_name)
+        .to_lowercase();
     let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     let has = |s: &str| name.contains(s);
     match ext {
@@ -288,24 +306,35 @@ pub fn guess(file_name: &str, first_bytes: &[u8]) -> Option<Format> {
     }
     // zip container: 1pux (has export.data) or our own encrypted export
     if first_bytes.starts_with(b"PK") {
-        return Some(if has("beebeeb") || has("bbpass") { Format::Beebeeb } else { Format::OnePux });
+        return Some(if has("beebeeb") || has("bbpass") {
+            Format::Beebeeb
+        } else {
+            Format::OnePux
+        });
     }
     let text = String::from_utf8_lossy(&first_bytes[..first_bytes.len().min(8192)]);
     let text = text.trim_start_matches('\u{feff}').trim_start();
     let low = text.to_lowercase();
     if text.starts_with('<') || ext == "xml" {
-        return (low.contains("<keepassfile") || has("keepass") || text.starts_with('<')).then_some(Format::KeepassXml);
+        return (low.contains("<keepassfile") || has("keepass") || text.starts_with('<'))
+            .then_some(Format::KeepassXml);
     }
     if text.starts_with('{') || text.starts_with('[') || ext == "json" {
         let compact: String = low.chars().filter(|c| !c.is_whitespace()).collect();
         let f = if compact.starts_with("{\"accounts\"") {
             Format::OnePux // export.data inside a 1pux
         } else if compact.contains("\"encrypted\":")
-            && (compact.contains("\"folders\"") || compact.contains("\"items\"") || compact.contains("enckeyvalidation")) {
+            && (compact.contains("\"folders\"")
+                || compact.contains("\"items\"")
+                || compact.contains("enckeyvalidation"))
+        {
             Format::BitwardenJson
         } else if compact.contains("\"records\"") || has("keeper") {
             Format::KeeperJson
-        } else if compact.contains("\"vaults\"") && (has("proton") || compact.contains("\"userid\"")) || has("proton") {
+        } else if compact.contains("\"vaults\"")
+            && (has("proton") || compact.contains("\"userid\""))
+            || has("proton")
+        {
             Format::ProtonJson
         } else if has("dashlane") || compact.contains("\"authentifiants\"") {
             Format::DashlaneJson
@@ -320,7 +349,10 @@ pub fn guess(file_name: &str, first_bytes: &[u8]) -> Option<Format> {
     if header.is_empty() && ext != "csv" {
         return None;
     }
-    let cols: Vec<&str> = header.split(',').map(|c| c.trim().trim_matches('"')).collect();
+    let cols: Vec<&str> = header
+        .split(',')
+        .map(|c| c.trim().trim_matches('"'))
+        .collect();
     let col = |c: &str| cols.contains(&c);
     let f = if col("login_uri") && col("folder") {
         Format::BitwardenCsv
@@ -332,7 +364,9 @@ pub fn guess(file_name: &str, first_bytes: &[u8]) -> Option<Format> {
         Format::SafariCsv
     } else if col("otpauth") && col("title") && col("website") {
         Format::OnePasswordCsv
-    } else if col("otpsecret") || (col("title") && col("note") && col("category") && col("username")) {
+    } else if col("otpsecret")
+        || (col("title") && col("note") && col("category") && col("username"))
+    {
         Format::DashlaneCsv
     } else if col("cardholdername") || col("cardnumber") {
         Format::NordpassCsv

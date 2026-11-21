@@ -36,23 +36,51 @@ struct Fake(Rc<RefCell<S>>);
 impl PassTransport for Fake {
     async fn list_vaults(&self) -> Result<VaultList, TransportError> {
         Ok(VaultList {
-            vaults: self.0.borrow().vaults.iter().map(|(id, v)| VaultRow {
-                id: *id, role: Role::Owner, wrapped_key: v.0.clone(), encrypted_meta: v.1.clone(), revision: v.2,
-            }).collect(),
+            vaults: self
+                .0
+                .borrow()
+                .vaults
+                .iter()
+                .map(|(id, v)| VaultRow {
+                    id: *id,
+                    role: Role::Owner,
+                    wrapped_key: v.0.clone(),
+                    encrypted_meta: v.1.clone(),
+                    revision: v.2,
+                })
+                .collect(),
         })
     }
     async fn create_vault(&self, b: &CreateVault) -> Result<u64, TransportError> {
-        self.0.borrow_mut().vaults.insert(b.id, (b.wrapped_key.clone(), b.encrypted_meta.clone(), 1, BTreeMap::new()));
+        self.0.borrow_mut().vaults.insert(
+            b.id,
+            (
+                b.wrapped_key.clone(),
+                b.encrypted_meta.clone(),
+                1,
+                BTreeMap::new(),
+            ),
+        );
         Ok(1)
     }
-    async fn update_vault(&self, _: &Uuid, _: &UpdateVault) -> Result<u64, TransportError> { unreachable!() }
+    async fn update_vault(&self, _: &Uuid, _: &UpdateVault) -> Result<u64, TransportError> {
+        unreachable!()
+    }
     async fn list_items(&self, id: &Uuid, since: u64) -> Result<ItemsResponse, TransportError> {
         let s = self.0.borrow();
         let v = &s.vaults[id];
         Ok(ItemsResponse {
-            items: v.3.iter().filter(|(_, (r, _))| *r > since).map(|(i, (r, ct))| ItemRow {
-                id: *i, revision: *r, deleted: false, ciphertext: Some(ct.clone()),
-            }).collect(),
+            items: v
+                .3
+                .iter()
+                .filter(|(_, (r, _))| *r > since)
+                .map(|(i, (r, ct))| ItemRow {
+                    id: *i,
+                    revision: *r,
+                    deleted: false,
+                    ciphertext: Some(ct.clone()),
+                })
+                .collect(),
             revision: v.2,
         })
     }
@@ -64,7 +92,9 @@ impl PassTransport for Fake {
         v.3.insert(*item, (r, b.ciphertext.clone()));
         Ok(r)
     }
-    async fn delete_item(&self, _: &Uuid, _: &Uuid, _: u64) -> Result<u64, TransportError> { unreachable!() }
+    async fn delete_item(&self, _: &Uuid, _: &Uuid, _: u64) -> Result<u64, TransportError> {
+        unreachable!()
+    }
 }
 
 const TITLE: &str = "Zebra-Bank-Secret-Title";
@@ -72,8 +102,20 @@ const TITLE: &str = "Zebra-Bank-Secret-Title";
 #[test]
 fn export_load_opens_offline_and_blob_is_ciphertext() {
     let root = derive_product_key(&MasterKey::from_bytes([7; 32]), Product::Pass).unwrap();
-    let mut a = SyncClient::new(Fake::default(), MemoryCache::new(), MergePolicy::LastWriterWins);
-    let (vid, _) = block_on(a.create_new_vault(&root, &VaultMeta { name: "Personal".into(), icon: String::new(), color: String::new() })).unwrap();
+    let mut a = SyncClient::new(
+        Fake::default(),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    );
+    let (vid, _) = block_on(a.create_new_vault(
+        &root,
+        &VaultMeta {
+            name: "Personal".into(),
+            icon: String::new(),
+            color: String::new(),
+        },
+    ))
+    .unwrap();
     let item = Item::new(ItemType::Login, TITLE, 1_000);
     let iid = Uuid::new_v4();
     block_on(a.save_item(&vid, &iid, item.clone())).unwrap();
@@ -84,25 +126,41 @@ fn export_load_opens_offline_and_blob_is_ciphertext() {
     let blob = snapshot_export(&a).unwrap();
     let text = String::from_utf8_lossy(&blob);
     assert!(!text.contains(TITLE), "plaintext title in snapshot");
-    assert!(!text.contains("Personal"), "plaintext vault name in snapshot");
+    assert!(
+        !text.contains("Personal"),
+        "plaintext vault name in snapshot"
+    );
 
     // A fresh client with a dead transport (offline), only the snapshot and the unlocked pass_root.
-    let mut b = SyncClient::new(Fake::default(), MemoryCache::new(), MergePolicy::LastWriterWins);
+    let mut b = SyncClient::new(
+        Fake::default(),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    );
     snapshot_load(&mut b, &root, &blob).unwrap();
     assert_eq!(last_synced(&b), 1_700_000_000_000);
     let cached = b.cache().list_items(&vid).unwrap();
     assert_eq!(cached.len(), 1);
     assert_eq!(cached[0].1.item.title, TITLE);
     assert_eq!(b.vault_rows().len(), 1);
-    let meta = b.open_vault_meta(&vid, &b.vault_rows()[0].encrypted_meta).unwrap();
+    let meta = b
+        .open_vault_meta(&vid, &b.vault_rows()[0].encrypted_meta)
+        .unwrap();
     assert_eq!(meta.name, "Personal");
     // Re-exporting round-trips.
     assert!(snapshot_export(&b).is_ok());
 
     // Wrong key and corrupt blobs fail without touching the client.
     let other = derive_product_key(&MasterKey::from_bytes([8; 32]), Product::Pass).unwrap();
-    let mut c = SyncClient::new(Fake::default(), MemoryCache::new(), MergePolicy::LastWriterWins);
+    let mut c = SyncClient::new(
+        Fake::default(),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    );
     assert!(snapshot_load(&mut c, &other, &blob).is_err());
     assert!(c.cache().list_items(&vid).unwrap().is_empty());
-    assert!(matches!(snapshot_load(&mut c, &root, b"nope"), Err(PassError::Format(_))));
+    assert!(matches!(
+        snapshot_load(&mut c, &root, b"nope"),
+        Err(PassError::Format(_))
+    ));
 }

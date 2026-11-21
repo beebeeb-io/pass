@@ -23,7 +23,11 @@ pub async fn products<D: HttpDriver>(auth: &AuthSession<D>) -> Result<Vec<String
 
 fn parse_products(me: &Value) -> Vec<String> {
     match me.get("products").and_then(Value::as_array) {
-        Some(list) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+        Some(list) => list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
         None => vec!["drive".to_string(), "pass".to_string()],
     }
 }
@@ -39,7 +43,11 @@ impl PassError {
             PassError::Transport(TransportError::Http { status: 403, body }) => {
                 serde_json::from_str::<Value>(body)
                     .ok()
-                    .and_then(|v| v.get("error").and_then(Value::as_str).map(|e| e == PASS_NOT_ENABLED))
+                    .and_then(|v| {
+                        v.get("error")
+                            .and_then(Value::as_str)
+                            .map(|e| e == PASS_NOT_ENABLED)
+                    })
                     .unwrap_or(false)
             }
             _ => false,
@@ -80,18 +88,26 @@ mod tests {
     }
 
     fn http(status: u16, body: &str) -> PassError {
-        TransportError::Http { status, body: body.into() }.into()
+        TransportError::Http {
+            status,
+            body: body.into(),
+        }
+        .into()
     }
 
     #[test]
     fn exact_server_403_is_not_enabled() {
-        let body = r#"{"error":"pass_not_enabled","message":"Pass isn't enabled for your account yet."}"#;
+        let body =
+            r#"{"error":"pass_not_enabled","message":"Pass isn't enabled for your account yet."}"#;
         assert!(http(403, body).is_pass_not_enabled());
     }
 
     #[test]
     fn other_codes_are_not() {
-        assert!(!http(403, r#"{"error":"forbidden","message":"pass_not_enabled"}"#).is_pass_not_enabled());
+        assert!(
+            !http(403, r#"{"error":"forbidden","message":"pass_not_enabled"}"#)
+                .is_pass_not_enabled()
+        );
         assert!(!http(403, "pass_not_enabled").is_pass_not_enabled());
         assert!(!http(403, "").is_pass_not_enabled());
         assert!(!http(401, r#"{"error":"pass_not_enabled"}"#).is_pass_not_enabled());

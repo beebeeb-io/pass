@@ -50,13 +50,21 @@ fn fmt<E: std::fmt::Display>(e: E) -> PassError {
 fn check_device_id(device_id: &str) -> Result<(), PassError> {
     let ok = !device_id.is_empty()
         && device_id.len() <= 64
-        && device_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    if ok { Ok(()) } else { Err(PassError::Format("bad device id".into())) }
+        && device_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if ok {
+        Ok(())
+    } else {
+        Err(PassError::Format("bad device id".into()))
+    }
 }
 
 fn hkdf32(ikm: &[u8], info: &[u8]) -> Result<Zeroizing<[u8; 32]>, PassError> {
     let mut out = Zeroizing::new([0u8; 32]);
-    Hkdf::<Sha256>::new(None, ikm).expand(info, &mut out[..]).map_err(fmt)?;
+    Hkdf::<Sha256>::new(None, ikm)
+        .expand(info, &mut out[..])
+        .map_err(fmt)?;
     Ok(out)
 }
 
@@ -85,8 +93,11 @@ fn parse_share(text: &str) -> Result<Zeroizing<Vec<u8>>, PassError> {
     struct Share {
         server_share: String,
     }
-    let mut r: Share = serde_json::from_str(text).map_err(|_| PassError::Format("bad pin response".into()))?;
-    let share = STANDARD.decode(&r.server_share).map_err(|_| PassError::Format("bad server share".into()));
+    let mut r: Share =
+        serde_json::from_str(text).map_err(|_| PassError::Format("bad pin response".into()))?;
+    let share = STANDARD
+        .decode(&r.server_share)
+        .map_err(|_| PassError::Format("bad server share".into()));
     r.server_share.zeroize();
     let share = Zeroizing::new(share?);
     if share.len() != 32 {
@@ -96,12 +107,17 @@ fn parse_share(text: &str) -> Result<Zeroizing<Vec<u8>>, PassError> {
 }
 
 fn body(device_id: &str, verifier: &str) -> Result<String, PassError> {
-    serde_json::to_string(&serde_json::json!({ "device_id": device_id, "verifier": verifier })).map_err(fmt)
+    serde_json::to_string(&serde_json::json!({ "device_id": device_id, "verifier": verifier }))
+        .map_err(fmt)
 }
 
 fn http_err(status: u16) -> PassError {
     // The body is dropped on purpose: it could carry a share.
-    TransportError::Http { status, body: String::new() }.into()
+    TransportError::Http {
+        status,
+        body: String::new(),
+    }
+    .into()
 }
 
 /// Sets a PIN while unlocked and online: `POST /v1/pass/pin {device_id, verifier}` -> `server_share`.
@@ -129,7 +145,11 @@ pub async fn pin_set<D: HttpDriver>(
     let k = blob_key(&a, &share)?;
     let blob = beebeeb_core::blob::encrypt_blob(&k, &master.to_bytes()[..])
         .map_err(|e| PassError::Encrypt(e.to_string()))?;
-    Ok(PinRecord { v: 1, salt: salt.to_vec(), blob })
+    Ok(PinRecord {
+        v: 1,
+        salt: salt.to_vec(),
+        blob,
+    })
 }
 
 /// Unlocks with the PIN: public `POST /v1/pass/pin/unlock`. `Ok(Err(PinFailure))` = a wrong PIN or the
@@ -150,13 +170,16 @@ pub async fn pin_unlock<D: HttpDriver>(
     let a = derive_a(pin, &record.salt)?;
     let verifier = verifier_b64(&a)?;
     let req = body(device_id, &verifier)?;
-    let (status, text) = driver.request_public("POST", "/v1/pass/pin/unlock", Some(req)).await?;
+    let (status, text) = driver
+        .request_public("POST", "/v1/pass/pin/unlock", Some(req))
+        .await?;
     let text = Zeroizing::new(text);
     match status {
         200..=299 => {
             let share = parse_share(&text)?;
             let k = blob_key(&a, &share)?;
-            let plain = beebeeb_core::blob::decrypt_blob(&k, &record.blob).map_err(|_| PassError::Decrypt)?;
+            let plain = beebeeb_core::blob::decrypt_blob(&k, &record.blob)
+                .map_err(|_| PassError::Decrypt)?;
             let plain = Zeroizing::new(plain);
             let bytes: [u8; 32] = plain[..].try_into().map_err(|_| PassError::Decrypt)?;
             // `from_bytes` zeroizes its copy of the source array.
@@ -167,7 +190,9 @@ pub async fn pin_unlock<D: HttpDriver>(
             struct Left {
                 attempts_left: u8,
             }
-            let attempts_left = serde_json::from_str::<Left>(&text).map(|l| l.attempts_left).unwrap_or(0);
+            let attempts_left = serde_json::from_str::<Left>(&text)
+                .map(|l| l.attempts_left)
+                .unwrap_or(0);
             Ok(Err(PinFailure::Wrong { attempts_left }))
         }
         410 => Ok(Err(PinFailure::Exhausted)),
@@ -178,7 +203,13 @@ pub async fn pin_unlock<D: HttpDriver>(
 /// `DELETE /v1/pass/pin/{device_id}`.
 pub async fn pin_remove<D: HttpDriver>(driver: &D, device_id: &str) -> Result<(), PassError> {
     check_device_id(device_id)?;
-    let (status, _) = driver.request("DELETE", &format!("/v1/pass/pin/{device_id}"), None).await?;
+    let (status, _) = driver
+        .request("DELETE", &format!("/v1/pass/pin/{device_id}"), None)
+        .await?;
     // 404: already gone.
-    if (200..300).contains(&status) || status == 404 { Ok(()) } else { Err(http_err(status)) }
+    if (200..300).contains(&status) || status == 404 {
+        Ok(())
+    } else {
+        Err(http_err(status))
+    }
 }

@@ -1,7 +1,7 @@
 //! Vault and item sharing (tasks 41, 78): thin wrappers over `beebeeb_pass::share`.
 
-use beebeeb_pass::api::Role;
 use beebeeb_pass::PassError;
+use beebeeb_pass::api::Role;
 use beebeeb_pass::cache::PassCache;
 use beebeeb_pass::peers::{self, PeerStore};
 use beebeeb_pass::share;
@@ -37,7 +37,8 @@ pub(crate) fn pp(e: PassError) -> JsError {
 }
 
 fn role(s: &str) -> Result<Role, JsError> {
-    serde_json::from_value(serde_json::Value::String(s.to_string())).map_err(|_| err("role must be owner, manager, editor or viewer"))
+    serde_json::from_value(serde_json::Value::String(s.to_string()))
+        .map_err(|_| err("role must be owner, manager, editor or viewer"))
 }
 
 #[wasm_bindgen]
@@ -45,32 +46,53 @@ impl PassSession {
     /// `[{user_id, email, role}]` (the server is blind to addresses: `email` may be empty).
     #[wasm_bindgen(js_name = members)]
     pub async fn members(&self, vault_id: &str) -> Result<JsValue, JsError> {
-        to_js(&share::members(&self.auth, &uuid(vault_id)?).await.map_err(pe)?)
+        to_js(
+            &share::members(&self.auth, &uuid(vault_id)?)
+                .await
+                .map_err(pe)?,
+        )
     }
 
     #[wasm_bindgen(js_name = invite)]
-    pub async fn invite(&self, vault_id: &str, email: &str, role_name: &str) -> Result<(), JsError> {
-        share::invite(&self.auth, &uuid(vault_id)?, email, role(role_name)?).await.map_err(pe)
+    pub async fn invite(
+        &self,
+        vault_id: &str,
+        email: &str,
+        role_name: &str,
+    ) -> Result<(), JsError> {
+        share::invite(&self.auth, &uuid(vault_id)?, email, role(role_name)?)
+            .await
+            .map_err(pe)
     }
 
     /// `[{id, vault_id, vault_name, role, inviter_email, status: pending|accepted|ready, inviter_id, invitee_id,
     /// accepted_here, inviter_compared}]`.
     #[wasm_bindgen(js_name = invites)]
     pub async fn invites(&self) -> Result<JsValue, JsError> {
-        to_js(&share::invites(&self.auth, &peers_copy()).await.map_err(pe)?)
+        to_js(
+            &share::invites(&self.auth, &peers_copy())
+                .await
+                .map_err(pe)?,
+        )
     }
 
     /// The open invites of one vault (owner / manager view): same shape as `invites`, no addresses.
     #[wasm_bindgen(js_name = vaultInvites)]
     pub async fn vault_invites(&self, vault_id: &str) -> Result<JsValue, JsError> {
-        to_js(&share::vault_invites(&self.auth, &uuid(vault_id)?).await.map_err(pe)?)
+        to_js(
+            &share::vault_invites(&self.auth, &uuid(vault_id)?)
+                .await
+                .map_err(pe)?,
+        )
     }
 
     /// Invitee accepts: pins the inviter's key (compared = false) and records the invite; only such an invite can be finished.
     #[wasm_bindgen(js_name = acceptInvite)]
     pub async fn accept_invite(&self, id: &str) -> Result<(), JsError> {
         let mut store = peers_copy();
-        let r = share::accept_invite(&self.auth, &mut store, id).await.map_err(pp);
+        let r = share::accept_invite(&self.auth, &mut store, id)
+            .await
+            .map_err(pp);
         peers_put(store);
         r
     }
@@ -79,7 +101,9 @@ impl PassSession {
     #[wasm_bindgen(js_name = declineInvite)]
     pub async fn decline_invite(&self, id: &str) -> Result<(), JsError> {
         let mut store = peers_copy();
-        let r = share::decline_invite(&self.auth, &mut store, id).await.map_err(pe);
+        let r = share::decline_invite(&self.auth, &mut store, id)
+            .await
+            .map_err(pe);
         peers_put(store);
         r
     }
@@ -110,9 +134,18 @@ impl PassSession {
         key_fp: &str,
     ) -> Result<(), JsError> {
         let mut store = peers_copy();
-        let r = share::approve_invite(&self.auth, &mut self.client, &mut store, &uuid(vault_id)?, invite_id, email, compared, key_fp)
-            .await
-            .map_err(pp);
+        let r = share::approve_invite(
+            &self.auth,
+            &mut self.client,
+            &mut store,
+            &uuid(vault_id)?,
+            invite_id,
+            email,
+            compared,
+            key_fp,
+        )
+        .await
+        .map_err(pp);
         peers_put(store);
         r
     }
@@ -122,7 +155,9 @@ impl PassSession {
     #[wasm_bindgen(js_name = finishInvite)]
     pub async fn finish_invite(&mut self, invite_id: &str) -> Result<(), JsError> {
         let mut store = peers_copy();
-        let r = share::finish_invite(&self.auth, &mut self.client, &mut store, invite_id).await.map_err(pp);
+        let r = share::finish_invite(&self.auth, &mut self.client, &mut store, invite_id)
+            .await
+            .map_err(pp);
         peers_put(store);
         r
     }
@@ -143,9 +178,17 @@ impl PassSession {
     /// After `peer_key_changed` (or for a sender known only by id, `email` empty): pins the key of `key_fp` once the user
     /// compared its number (`compared` must be true, else `compare_required`). Seals nothing.
     #[wasm_bindgen(js_name = peerRepin)]
-    pub async fn peer_repin(&self, email: &str, user_id: &str, compared: bool, key_fp: &str) -> Result<(), JsError> {
+    pub async fn peer_repin(
+        &self,
+        email: &str,
+        user_id: &str,
+        compared: bool,
+        key_fp: &str,
+    ) -> Result<(), JsError> {
         let mut store = peers_copy();
-        let r = share::repin(&self.auth, &mut store, email, user_id, compared, key_fp).await.map_err(pp);
+        let r = share::repin(&self.auth, &mut store, email, user_id, compared, key_fp)
+            .await
+            .map_err(pp);
         peers_put(store);
         r
     }
@@ -153,7 +196,10 @@ impl PassSession {
     /// Loads the sealed KV `peers` blob (base64) into this page; a wrong master key or a damaged blob throws.
     #[wasm_bindgen(js_name = peersLoad)]
     pub fn peers_load(&self, blob: &str) -> Result<(), JsError> {
-        let master = self.auth.master_key().ok_or_else(|| pe(PassError::Locked))?;
+        let master = self
+            .auth
+            .master_key()
+            .ok_or_else(|| pe(PassError::Locked))?;
         peers_put(PeerStore::open(master, blob).map_err(pe)?);
         Ok(())
     }
@@ -161,7 +207,10 @@ impl PassSession {
     /// The pin store sealed under the master key, base64, for the KV `peers` blob.
     #[wasm_bindgen(js_name = peersBlob)]
     pub fn peers_blob(&self) -> Result<String, JsError> {
-        let master = self.auth.master_key().ok_or_else(|| pe(PassError::Locked))?;
+        let master = self
+            .auth
+            .master_key()
+            .ok_or_else(|| pe(PassError::Locked))?;
         PEERS.with(|p| p.borrow_mut().seal(master)).map_err(pe)
     }
 
@@ -186,12 +235,21 @@ impl PassSession {
     /// Marks the pinned peer with this id and fingerprint as compared; false when no such pin exists.
     #[wasm_bindgen(js_name = peerMarkCompared)]
     pub fn peer_mark_compared(&self, user_id: &str, key_fp: &str) -> Result<bool, JsError> {
-        PEERS.with(|p| p.borrow_mut().mark_compared(user_id, key_fp)).map_err(pe)
+        PEERS
+            .with(|p| p.borrow_mut().mark_compared(user_id, key_fp))
+            .map_err(pe)
     }
 
     #[wasm_bindgen(js_name = setRole)]
-    pub async fn set_role(&self, vault_id: &str, user_id: &str, role_name: &str) -> Result<(), JsError> {
-        share::set_role(&self.auth, &uuid(vault_id)?, user_id, role(role_name)?).await.map_err(pe)
+    pub async fn set_role(
+        &self,
+        vault_id: &str,
+        user_id: &str,
+        role_name: &str,
+    ) -> Result<(), JsError> {
+        share::set_role(&self.auth, &uuid(vault_id)?, user_id, role(role_name)?)
+            .await
+            .map_err(pe)
     }
 
     /// Removes the member and returns the item shares I made to them in this vault (`[{share_id, item_id, ...}]`, see
@@ -199,19 +257,27 @@ impl PassSession {
     #[wasm_bindgen(js_name = removeMember)]
     pub async fn remove_member(&self, vault_id: &str, user_id: &str) -> Result<JsValue, JsError> {
         let vid = uuid(vault_id)?;
-        let shares = share::member_item_shares(&self.auth, &peers_copy(), &vid, user_id).await.unwrap_or_default();
-        share::remove_member(&self.auth, &vid, user_id).await.map_err(pe)?;
+        let shares = share::member_item_shares(&self.auth, &peers_copy(), &vid, user_id)
+            .await
+            .unwrap_or_default();
+        share::remove_member(&self.auth, &vid, user_id)
+            .await
+            .map_err(pe)?;
         to_js(&shares)
     }
 
     #[wasm_bindgen(js_name = transferOwnership)]
     pub async fn transfer_ownership(&self, vault_id: &str, user_id: &str) -> Result<(), JsError> {
-        share::transfer_ownership(&self.auth, &uuid(vault_id)?, user_id).await.map_err(pe)
+        share::transfer_ownership(&self.auth, &uuid(vault_id)?, user_id)
+            .await
+            .map_err(pe)
     }
 
     #[wasm_bindgen(js_name = leaveVault)]
     pub async fn leave_vault(&self, vault_id: &str) -> Result<(), JsError> {
-        share::leave_vault(&self.auth, &uuid(vault_id)?).await.map_err(pe)
+        share::leave_vault(&self.auth, &uuid(vault_id)?)
+            .await
+            .map_err(pe)
     }
 
     #[wasm_bindgen(js_name = shareItem)]
@@ -228,13 +294,26 @@ impl PassSession {
         // The item list is a stateless fetch (it learns no item keys and fills no cache), so the key is
         // usually unknown here. Re-pull the vault from revision 0 through the stateful client to learn it.
         if self.client.item_key(&vid, &iid).is_none() {
-            self.client.cache_mut().set_vault_revision(&vid, 0).map_err(pe)?;
+            self.client
+                .cache_mut()
+                .set_vault_revision(&vid, 0)
+                .map_err(pe)?;
             self.client.pull(&vid).await.map_err(pe)?;
         }
         let mut store = peers_copy();
-        let r = share::share_item(&self.auth, &mut self.client, &mut store, &vid, &iid, email, role(role_name)?, compared, key_fp)
-            .await
-            .map_err(pp);
+        let r = share::share_item(
+            &self.auth,
+            &mut self.client,
+            &mut store,
+            &vid,
+            &iid,
+            email,
+            role(role_name)?,
+            compared,
+            key_fp,
+        )
+        .await
+        .map_err(pp);
         peers_put(store);
         r
     }
@@ -243,44 +322,73 @@ impl PassSession {
     /// recipient_compared}]` (the address comes from the pin store).
     #[wasm_bindgen(js_name = myItemShares)]
     pub async fn my_item_shares(&self) -> Result<JsValue, JsError> {
-        to_js(&share::my_item_shares(&self.auth, &peers_copy()).await.map_err(pe)?)
+        to_js(
+            &share::my_item_shares(&self.auth, &peers_copy())
+                .await
+                .map_err(pe)?,
+        )
     }
 
     /// Revokes one item share I made.
     #[wasm_bindgen(js_name = revokeItemShare)]
     pub async fn revoke_item_share(&self, share_id: &str) -> Result<(), JsError> {
-        share::revoke_item_share(&self.auth, share_id).await.map_err(pe)
+        share::revoke_item_share(&self.auth, share_id)
+            .await
+            .map_err(pe)
     }
 
     /// The item shares I made in a vault to one member (the list `removeMember` returns), without removing anyone.
     #[wasm_bindgen(js_name = memberItemShares)]
-    pub async fn member_item_shares(&self, vault_id: &str, user_id: &str) -> Result<JsValue, JsError> {
-        to_js(&share::member_item_shares(&self.auth, &peers_copy(), &uuid(vault_id)?, user_id).await.map_err(pe)?)
+    pub async fn member_item_shares(
+        &self,
+        vault_id: &str,
+        user_id: &str,
+    ) -> Result<JsValue, JsError> {
+        to_js(
+            &share::member_item_shares(&self.auth, &peers_copy(), &uuid(vault_id)?, user_id)
+                .await
+                .map_err(pe)?,
+        )
     }
 
     /// After the owner saved an item: refreshes the copy of every share of it. Returns the count refreshed.
     #[wasm_bindgen(js_name = pushItemShares)]
-    pub async fn push_item_shares(&mut self, vault_id: &str, item_id: &str) -> Result<f64, JsError> {
+    pub async fn push_item_shares(
+        &mut self,
+        vault_id: &str,
+        item_id: &str,
+    ) -> Result<f64, JsError> {
         let (vid, iid) = (uuid(vault_id)?, uuid(item_id)?);
         // Learn the key and the saved body: a pull from the cached revision sees the new one; from 0 if the key is unknown.
         if self.client.item_key(&vid, &iid).is_none() {
-            self.client.cache_mut().set_vault_revision(&vid, 0).map_err(pe)?;
+            self.client
+                .cache_mut()
+                .set_vault_revision(&vid, 0)
+                .map_err(pe)?;
         }
         self.client.pull(&vid).await.map_err(pe)?;
-        let n = share::push_item_shares(&self.auth, &self.client, &vid, &iid).await.map_err(pe)?;
+        let n = share::push_item_shares(&self.auth, &self.client, &vid, &iid)
+            .await
+            .map_err(pe)?;
         Ok(n as f64)
     }
 
     /// `[{share_id, vault_id, item_id, role, from_email, from_id, from_compared, created_at}]`.
     #[wasm_bindgen(js_name = sharedItems)]
     pub async fn shared_items(&self) -> Result<JsValue, JsError> {
-        to_js(&share::shared_items(&self.auth, &peers_copy()).await.map_err(pe)?)
+        to_js(
+            &share::shared_items(&self.auth, &peers_copy())
+                .await
+                .map_err(pe)?,
+        )
     }
 
     /// Opens one item shared with this account: `{id, item}`.
     #[wasm_bindgen(js_name = openSharedItem)]
     pub async fn open_shared_item(&self, share_id: &str) -> Result<JsValue, JsError> {
-        let (id, item) = share::open_shared_item(&self.auth, &peers_copy(), share_id).await.map_err(pe)?;
+        let (id, item) = share::open_shared_item(&self.auth, &peers_copy(), share_id)
+            .await
+            .map_err(pe)?;
         to_js(&serde_json::json!({"id": id, "item": item}))
     }
 }

@@ -11,9 +11,9 @@ use beebeeb_pass::http::HttpDriver;
 use js_sys::{Function, Reflect};
 use std::cell::RefCell;
 use std::rc::Rc;
-use zeroize::Zeroizing;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
+use zeroize::Zeroizing;
 
 /// Cheap to clone: clones share the callback and the session token, so the auth session and the sync
 /// transport see the same sign-in.
@@ -25,7 +25,10 @@ pub struct FetchDriver {
 
 impl FetchDriver {
     pub fn new(f: Function) -> Self {
-        Self { f, token: Rc::new(RefCell::new(None)) }
+        Self {
+            f,
+            token: Rc::new(RefCell::new(None)),
+        }
     }
 }
 
@@ -80,7 +83,10 @@ impl FetchDriver {
         }
         let resp = self.call(args).await?;
         let status = status_of(&resp)?;
-        let text = Reflect::get(&resp, &"body".into()).map_err(net)?.as_string().unwrap_or_default();
+        let text = Reflect::get(&resp, &"body".into())
+            .map_err(net)?
+            .as_string()
+            .unwrap_or_default();
         Ok((status, text))
     }
 
@@ -170,7 +176,8 @@ impl HttpDriver for FetchDriver {
         content_type: Option<&str>,
     ) -> Result<(u16, Vec<u8>), TransportError> {
         let token = self.token.borrow().as_ref().map(|t| JsValue::from_str(t));
-        self.call_bytes(method, path, body.as_deref(), token, content_type).await
+        self.call_bytes(method, path, body.as_deref(), token, content_type)
+            .await
     }
 
     fn set_session_token(&self, token: Option<&str>) {

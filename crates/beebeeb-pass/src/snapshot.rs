@@ -36,19 +36,33 @@ struct Snapshot {
 }
 
 /// Serialises the client's ciphertext (no plaintext, no keys).
-pub fn snapshot_export<T: PassTransport, C: PassCache>(client: &SyncClient<T, C>) -> Result<Vec<u8>, PassError> {
+pub fn snapshot_export<T: PassTransport, C: PassCache>(
+    client: &SyncClient<T, C>,
+) -> Result<Vec<u8>, PassError> {
     let mut vaults = Vec::new();
     for row in client.vault_rows() {
         let mut items = Vec::new();
         for (id, c) in client.cache().list_items(&row.id)? {
             let sealed = client.seal_item(&row.id, &id, &c.item)?;
-            items.push(SnapItem { id, revision: c.revision, ciphertext: b64(&sealed) });
+            items.push(SnapItem {
+                id,
+                revision: c.revision,
+                ciphertext: b64(&sealed),
+            });
         }
         items.sort_by_key(|i| i.id);
-        vaults.push(SnapVault { row: row.clone(), revision: client.cache().vault_revision(&row.id)?, items });
+        vaults.push(SnapVault {
+            row: row.clone(),
+            revision: client.cache().vault_revision(&row.id)?,
+            items,
+        });
     }
-    serde_json::to_vec(&Snapshot { v: VERSION, last_synced: client.last_synced(), vaults })
-        .map_err(|e| PassError::Format(e.to_string()))
+    serde_json::to_vec(&Snapshot {
+        v: VERSION,
+        last_synced: client.last_synced(),
+        vaults,
+    })
+    .map_err(|e| PassError::Format(e.to_string()))
 }
 
 /// Loads a snapshot into the client: unwraps the vault keys under `pass_root` and fills the cache (a later
@@ -58,7 +72,8 @@ pub fn snapshot_load<T: PassTransport, C: PassCache>(
     pass_root: &ProductKey,
     bytes: &[u8],
 ) -> Result<(), PassError> {
-    let snap: Snapshot = serde_json::from_slice(bytes).map_err(|_| PassError::Format("bad snapshot".into()))?;
+    let snap: Snapshot =
+        serde_json::from_slice(bytes).map_err(|_| PassError::Format("bad snapshot".into()))?;
     if snap.v != VERSION {
         return Err(PassError::Format("unsupported snapshot version".into()));
     }
@@ -70,7 +85,14 @@ pub fn snapshot_load<T: PassTransport, C: PassCache>(
         let mut items = Vec::new();
         for it in &v.items {
             let (item, ik) = client.open_item_keyed(&id, &it.id, &unb64(&it.ciphertext)?)?;
-            items.push((it.id, ik, CachedItem { revision: it.revision, item }));
+            items.push((
+                it.id,
+                ik,
+                CachedItem {
+                    revision: it.revision,
+                    item,
+                },
+            ));
         }
         opened.push((id, v.revision, items));
     }

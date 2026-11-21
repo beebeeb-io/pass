@@ -113,7 +113,11 @@ impl State {
         self.emergency.problem = None;
         self.emergency.released = None;
         self.emergency.clear_safety();
-        self.screen = if self.open.is_some() { Screen::Vault } else { Screen::Locked };
+        self.screen = if self.open.is_some() {
+            Screen::Vault
+        } else {
+            Screen::Locked
+        };
     }
 
     /// Back to the list from the form or a request.
@@ -185,11 +189,17 @@ impl State {
     pub fn emergency_confirm(&mut self, id: String) {
         self.touch();
         if !self.emergency.may_confirm(&id) {
-            self.emergency.problem = Some("Compare the safety number with your contact first.".into());
+            self.emergency.problem =
+                Some("Compare the safety number with your contact first.".into());
             return;
         }
-        let Some(email) = self.emergency.grant(&id).map(|g| g.email.clone()) else { return };
-        let repin = self.emergency.safety_changed.then(|| self.emergency.safety_user.clone());
+        let Some(email) = self.emergency.grant(&id).map(|g| g.email.clone()) else {
+            return;
+        };
+        let repin = self
+            .emergency
+            .safety_changed
+            .then(|| self.emergency.safety_user.clone());
         self.emergency.problem = None;
         self.tools_job(move |s| match fe::confirm(s, &id, &email, repin.as_deref()) {
             Ok(grants) => Box::new(move |st| {
@@ -250,7 +260,10 @@ impl State {
         self.emergency.problem = None;
         self.tools_job(move |s| match fe::open(s, &id) {
             Ok(vaults) => {
-                let seen = vaults.into_iter().map(|v| (v.name, v.items.len())).collect();
+                let seen = vaults
+                    .into_iter()
+                    .map(|v| (v.name, v.items.len()))
+                    .collect();
                 Box::new(move |st| st.emergency.released = Some(seen))
             }
             Err(f) => error(&f),
@@ -272,10 +285,16 @@ mod tests {
         assert!(e.may_confirm("g1"));
         e.safety_changed = true;
         e.clear_safety();
-        assert!(!e.safety_changed, "leaving the step forgets a key-changed warning");
+        assert!(
+            !e.safety_changed,
+            "leaving the step forgets a key-changed warning"
+        );
         e.safety = Some(("g1".into(), "1".into()));
         e.safety_matched = true;
-        assert!(!e.may_confirm("g2"), "a match for one grant never confirms another");
+        assert!(
+            !e.may_confirm("g2"),
+            "a match for one grant never confirms another"
+        );
         e.clear_safety();
         assert!(!e.may_confirm("g1"), "leaving the step forgets the match");
     }

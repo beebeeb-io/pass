@@ -29,7 +29,10 @@ fn copy(s: &mut State, tx: &mut Tx, what: quick::QuickCopy) {
 
 /// The first URL of the selected item, opened in the default browser. Only http(s) is opened.
 fn open_site(s: &mut State) {
-    let url = s.selected.and_then(|i| s.open.as_ref()?.items.get(i)).and_then(|(_, it)| it.urls.first().cloned());
+    let url = s
+        .selected
+        .and_then(|i| s.open.as_ref()?.items.get(i))
+        .and_then(|(_, it)| it.urls.first().cloned());
     if let Some(u) = url.filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
         let _ = std::process::Command::new("/usr/bin/open").arg(u).spawn();
     }
@@ -40,17 +43,57 @@ fn menu_items() -> Vec<MenuItem<State>> {
         MenuItem::new(t, f).id(id).menu(ITEM).key_equivalent(key(k))
     };
     vec![
-        m("New Login", |s, _| new_of(s, ItemType::Login), "new-login", "cmd+n"),
-        m("New Secure Note", |s, _| new_of(s, ItemType::Note), "new-note", "cmd+shift+n"),
-        m("New Server", |s, _| new_of(s, ItemType::Ssh), "new-server", "cmd+alt+n"),
+        m(
+            "New Login",
+            |s, _| new_of(s, ItemType::Login),
+            "new-login",
+            "cmd+n",
+        ),
+        m(
+            "New Secure Note",
+            |s, _| new_of(s, ItemType::Note),
+            "new-note",
+            "cmd+shift+n",
+        ),
+        m(
+            "New Server",
+            |s, _| new_of(s, ItemType::Ssh),
+            "new-server",
+            "cmd+alt+n",
+        ),
         MenuItem::separator().menu(ITEM),
         m("Edit", |s, _| s.edit_item(), "edit", "cmd+e"),
-        m("Copy Username", |s, tx| copy(s, tx, quick::QuickCopy::User), "copy-user", "cmd+u"),
-        m("Copy Password", |s, tx| copy(s, tx, quick::QuickCopy::Password), "copy-pass", "cmd+shift+c"),
-        m("Copy One-Time Code", |s, tx| copy(s, tx, quick::QuickCopy::Totp), "copy-otp", "cmd+alt+c"),
-        m("Open Website", |s, _| open_site(s), "open-site", "cmd+shift+o"),
+        m(
+            "Copy Username",
+            |s, tx| copy(s, tx, quick::QuickCopy::User),
+            "copy-user",
+            "cmd+u",
+        ),
+        m(
+            "Copy Password",
+            |s, tx| copy(s, tx, quick::QuickCopy::Password),
+            "copy-pass",
+            "cmd+shift+c",
+        ),
+        m(
+            "Copy One-Time Code",
+            |s, tx| copy(s, tx, quick::QuickCopy::Totp),
+            "copy-otp",
+            "cmd+alt+c",
+        ),
+        m(
+            "Open Website",
+            |s, _| open_site(s),
+            "open-site",
+            "cmd+shift+o",
+        ),
         MenuItem::separator().menu(ITEM),
-        m("Share\u{2026}", |s, _| s.open_share(), "share", "cmd+shift+s"),
+        m(
+            "Share\u{2026}",
+            |s, _| s.open_share(),
+            "share",
+            "cmd+shift+s",
+        ),
         m("Delete", |s, _| s.delete_item(), "delete", "cmd+backspace"),
     ]
 }
@@ -83,7 +126,10 @@ fn vault_items() -> Vec<MenuItem<State>> {
 /// status item (Open, Quick Access, Lock, Quit) that mirrors the Vault menu.
 pub fn install(app: App<State>) -> App<State> {
     status::create_when_running();
-    let app = menu_items().into_iter().chain(vault_items()).fold(app.standard_menus(), |a, i| a.menu_item(i));
+    let app = menu_items()
+        .into_iter()
+        .chain(vault_items())
+        .fold(app.standard_menus(), |a, i| a.menu_item(i));
     app
 }
 
@@ -97,7 +143,7 @@ mod status {
     use super::{LOCK, OPEN, QUICK, VAULT};
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, NSObject};
-    use objc2::{define_class, msg_send, sel, MainThreadOnly};
+    use objc2::{MainThreadOnly, define_class, msg_send, sel};
     use objc2_foundation::{MainThreadMarker, NSString};
     use std::cell::RefCell;
     use std::ffi::c_void;
@@ -148,11 +194,17 @@ mod status {
 
     unsafe extern "C" {
         static _dispatch_main_q: c_void;
-        fn dispatch_async_f(queue: *const c_void, ctx: *mut c_void, work: extern "C" fn(*mut c_void));
+        fn dispatch_async_f(
+            queue: *const c_void,
+            ctx: *mut c_void,
+            work: extern "C" fn(*mut c_void),
+        );
     }
 
     extern "C" fn make(_: *mut c_void) {
-        let Some(mtm) = MainThreadMarker::new() else { return };
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
         if KEEP.with(|k| !k.borrow().is_empty()) {
             return;
         }
@@ -167,15 +219,19 @@ mod status {
 
     unsafe fn build(mtm: MainThreadMarker) {
         let cls = |n: &std::ffi::CStr| AnyClass::get(n);
-        let (Some(bar), Some(menu_c), Some(item_c), Some(img_c)) =
-            (cls(c"NSStatusBar"), cls(c"NSMenu"), cls(c"NSMenuItem"), cls(c"NSImage"))
-        else {
+        let (Some(bar), Some(menu_c), Some(item_c), Some(img_c)) = (
+            cls(c"NSStatusBar"),
+            cls(c"NSMenu"),
+            cls(c"NSMenuItem"),
+            cls(c"NSImage"),
+        ) else {
             return;
         };
         let target: Retained<Target> = unsafe { msg_send![mtm.alloc::<Target>(), init] };
         let system: Retained<AnyObject> = unsafe { msg_send![bar, systemStatusBar] };
         // NSVariableStatusItemLength = -1.
-        let status: Retained<AnyObject> = unsafe { msg_send![&*system, statusItemWithLength: -1.0f64] };
+        let status: Retained<AnyObject> =
+            unsafe { msg_send![&*system, statusItemWithLength: -1.0f64] };
         let menu: Retained<AnyObject> = unsafe { msg_send![menu_c, new] };
         let add = |title: &str| {
             let t = NSString::from_str(title);
@@ -199,8 +255,9 @@ mod status {
         if let Some(b) = button {
             let sym = NSString::from_str("lock.shield.fill");
             let desc = NSString::from_str("Beebeeb Pass");
-            let img: Option<Retained<AnyObject>> =
-                unsafe { msg_send![img_c, imageWithSystemSymbolName: &*sym, accessibilityDescription: &*desc] };
+            let img: Option<Retained<AnyObject>> = unsafe {
+                msg_send![img_c, imageWithSystemSymbolName: &*sym, accessibilityDescription: &*desc]
+            };
             unsafe {
                 match img {
                     Some(i) => {
@@ -215,7 +272,9 @@ mod status {
             }
         }
         // A menu on the item opens on left and right click alike.
-        unsafe { let _: () = msg_send![&*status, setMenu: &*menu]; };
+        unsafe {
+            let _: () = msg_send![&*status, setMenu: &*menu];
+        };
         KEEP.with(|k| {
             let mut k = k.borrow_mut();
             k.push(status);
@@ -224,4 +283,3 @@ mod status {
         });
     }
 }
-

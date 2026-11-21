@@ -69,7 +69,10 @@ pub struct PeerStore {
 
 impl std::fmt::Debug for PeerStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PeerStore").field("peers", &self.peers.len()).field("accepted", &self.accepted.len()).finish()
+        f.debug_struct("PeerStore")
+            .field("peers", &self.peers.len())
+            .field("accepted", &self.accepted.len())
+            .finish()
     }
 }
 
@@ -93,9 +96,18 @@ pub fn norm_fp(fp: &str) -> Result<String, PassError> {
 /// `compare_required:{json}` and friends, from a [`PassError::Format`] built by [`coded`].
 pub fn code_of(e: &PassError) -> Option<(&str, &str)> {
     let PassError::Format(m) = e else { return None };
-    [COMPARE_REQUIRED, PEER_KEY_CHANGED, INVITE_NOT_ACCEPTED, UNKNOWN_RECIPIENT]
-        .into_iter()
-        .find_map(|c| m.strip_prefix(c).and_then(|r| r.strip_prefix(':')).map(|j| (c, j)))
+    [
+        COMPARE_REQUIRED,
+        PEER_KEY_CHANGED,
+        INVITE_NOT_ACCEPTED,
+        UNKNOWN_RECIPIENT,
+    ]
+    .into_iter()
+    .find_map(|c| {
+        m.strip_prefix(c)
+            .and_then(|r| r.strip_prefix(':'))
+            .map(|j| (c, j))
+    })
 }
 
 pub(crate) fn coded(code: &str, body: serde_json::Value) -> PassError {
@@ -103,11 +115,22 @@ pub(crate) fn coded(code: &str, body: serde_json::Value) -> PassError {
 }
 
 pub(crate) fn compare_required(digits: &str, key_fp: &str) -> PassError {
-    coded(COMPARE_REQUIRED, json!({"digits": digits, "key_fp": key_fp}))
+    coded(
+        COMPARE_REQUIRED,
+        json!({"digits": digits, "key_fp": key_fp}),
+    )
 }
 
-pub(crate) fn peer_key_changed(user_id: &str, old_digits: &str, new_digits: &str, new_key_fp: &str) -> PassError {
-    coded(PEER_KEY_CHANGED, json!({"user_id": user_id, "old_digits": old_digits, "new_digits": new_digits, "new_key_fp": new_key_fp}))
+pub(crate) fn peer_key_changed(
+    user_id: &str,
+    old_digits: &str,
+    new_digits: &str,
+    new_key_fp: &str,
+) -> PassError {
+    coded(
+        PEER_KEY_CHANGED,
+        json!({"user_id": user_id, "old_digits": old_digits, "new_digits": new_digits, "new_key_fp": new_key_fp}),
+    )
 }
 
 impl PeerStore {
@@ -139,7 +162,9 @@ impl PeerStore {
 
     pub fn by_email(&self, email: &str) -> Option<&Peer> {
         let e = norm_email(email);
-        (!e.is_empty()).then(|| self.peers.iter().find(|p| p.email == e)).flatten()
+        (!e.is_empty())
+            .then(|| self.peers.iter().find(|p| p.email == e))
+            .flatten()
     }
 
     pub fn by_user_id(&self, user_id: &str) -> Option<&Peer> {
@@ -158,7 +183,14 @@ impl PeerStore {
     }
 
     /// Pins (or re-pins) a peer. An existing entry for the same address, or for the same id, is replaced.
-    pub(crate) fn pin(&mut self, email: &str, user_id: &str, key_fp: &str, public_key: &str, compared: bool) {
+    pub(crate) fn pin(
+        &mut self,
+        email: &str,
+        user_id: &str,
+        key_fp: &str,
+        public_key: &str,
+        compared: bool,
+    ) {
         let email = norm_email(email);
         let entry = Peer {
             email: email.clone(),
@@ -172,7 +204,12 @@ impl PeerStore {
             .peers
             .iter()
             .position(|p| !email.is_empty() && p.email == email)
-            .or_else(|| self.peers.iter().position(|p| p.user_id == user_id && (p.email.is_empty() || email.is_empty() || p.email == email)));
+            .or_else(|| {
+                self.peers.iter().position(|p| {
+                    p.user_id == user_id
+                        && (p.email.is_empty() || email.is_empty() || p.email == email)
+                })
+            });
         match idx {
             Some(i) => {
                 // A re-pin of the same key keeps its history; a compare is never lost by an unrelated pin.
@@ -195,7 +232,11 @@ impl PeerStore {
     /// Sets `compared` on the peer with this id and this exact key fingerprint. False when no such pin exists.
     pub fn mark_compared(&mut self, user_id: &str, key_fp: &str) -> Result<bool, PassError> {
         let fp = norm_fp(key_fp)?;
-        let Some(p) = self.peers.iter_mut().find(|p| p.user_id == user_id && p.key_fp == fp) else {
+        let Some(p) = self
+            .peers
+            .iter_mut()
+            .find(|p| p.user_id == user_id && p.key_fp == fp)
+        else {
             return Ok(false);
         };
         if !p.compared {
@@ -239,9 +280,12 @@ impl PeerStore {
     /// The store sealed under the master key: base64 of `nonce || ciphertext`, ready for the KV `peers` blob.
     /// Clears the dirty mark.
     pub fn seal(&mut self, master: &MasterKey) -> Result<String, PassError> {
-        let body = serde_json::to_vec(&json!({"v": VERSION, "peers": self.peers, "accepted": self.accepted}))
-            .map_err(|e| PassError::Format(e.to_string()))?;
-        let sealed = seal_raw_with_aad(&key(master), &body, PEERS_LABEL).map_err(|e| PassError::Encrypt(e.to_string()))?;
+        let body = serde_json::to_vec(
+            &json!({"v": VERSION, "peers": self.peers, "accepted": self.accepted}),
+        )
+        .map_err(|e| PassError::Format(e.to_string()))?;
+        let sealed = seal_raw_with_aad(&key(master), &body, PEERS_LABEL)
+            .map_err(|e| PassError::Encrypt(e.to_string()))?;
         self.dirty = false;
         Ok(b64(&sealed))
     }
@@ -250,7 +294,8 @@ impl PeerStore {
     /// format error (never silently an empty store).
     pub fn open(master: &MasterKey, blob_b64: &str) -> Result<Self, PassError> {
         let raw = unb64(blob_b64.trim())?;
-        let body = open_raw_with_aad(&key(master), &raw, PEERS_LABEL).map_err(|_| PassError::Decrypt)?;
+        let body =
+            open_raw_with_aad(&key(master), &raw, PEERS_LABEL).map_err(|_| PassError::Decrypt)?;
         #[derive(Deserialize)]
         struct Blob {
             v: u32,
@@ -259,11 +304,17 @@ impl PeerStore {
             #[serde(default)]
             accepted: Vec<Accepted>,
         }
-        let b: Blob = serde_json::from_slice(&body).map_err(|_| PassError::Format("peers blob".into()))?;
+        let b: Blob =
+            serde_json::from_slice(&body).map_err(|_| PassError::Format("peers blob".into()))?;
         if b.v != VERSION {
             return Err(PassError::Format("unknown peers blob version".into()));
         }
-        Ok(Self { peers: b.peers, accepted: b.accepted, now_ms: 0, dirty: false })
+        Ok(Self {
+            peers: b.peers,
+            accepted: b.accepted,
+            now_ms: 0,
+            dirty: false,
+        })
     }
 }
 
@@ -289,11 +340,17 @@ mod tests {
         assert_eq!(back.peers(), s.peers());
         assert_eq!(back.by_email("bob@x.eu").unwrap().pinned_at, 5);
         assert!(back.accepted_invite("i1").is_some());
-        assert!(matches!(PeerStore::open(&MasterKey::from_bytes([8; 32]), &blob), Err(PassError::Decrypt)));
+        assert!(matches!(
+            PeerStore::open(&MasterKey::from_bytes([8; 32]), &blob),
+            Err(PassError::Decrypt)
+        ));
         let mut raw = unb64(&blob).unwrap();
         let last = raw.len() - 1;
         raw[last] ^= 1;
-        assert!(matches!(PeerStore::open(&m, &b64(&raw)), Err(PassError::Decrypt)));
+        assert!(matches!(
+            PeerStore::open(&m, &b64(&raw)),
+            Err(PassError::Decrypt)
+        ));
     }
 
     #[test]

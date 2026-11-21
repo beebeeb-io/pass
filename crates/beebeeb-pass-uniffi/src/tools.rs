@@ -46,7 +46,9 @@ pub struct ImportPreview {
 /// `otpauth://` URI or bare base32 secret -> the code at `unix_secs`.
 #[uniffi::export]
 pub fn totp_code(secret_or_uri: String, unix_secs: u64) -> Result<String, PassFfiError> {
-    Ok(Totp::parse(&secret_or_uri).map_err(PassFfiError::msg)?.code_at(unix_secs))
+    Ok(Totp::parse(&secret_or_uri)
+        .map_err(PassFfiError::msg)?
+        .code_at(unix_secs))
 }
 
 #[uniffi::export]
@@ -111,11 +113,17 @@ pub(crate) fn preview_of(import: &Import) -> ImportPreview {
         notes: n("note"),
         cards: n("card"),
         identities: n("identity"),
-        other: other_count(p.total() as u64, [n("login"), n("note"), n("card"), n("identity")]),
+        other: other_count(
+            p.total() as u64,
+            [n("login"), n("note"), n("card"), n("identity")],
+        ),
         skipped: p
             .skipped
             .iter()
-            .map(|s| SkippedItem { label: s.label.clone(), reason: s.reason.clone() })
+            .map(|s| SkippedItem {
+                label: s.label.clone(),
+                reason: s.reason.clone(),
+            })
             .collect(),
     }
 }

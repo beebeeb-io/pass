@@ -18,14 +18,25 @@ pub(super) fn civil(ts: i64) -> (i64, u32, u32, u32, u32) {
     let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month, day, (rem / 3600) as u32, (rem % 3600 / 60) as u32)
+    (
+        year,
+        month,
+        day,
+        (rem / 3600) as u32,
+        (rem % 3600 / 60) as u32,
+    )
 }
 
 /// "12 Sep 2026, 14:20 UTC".
 pub(super) fn when(ts: i64) -> String {
-    const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const M: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
     let (y, m, d, h, min) = civil(ts);
-    format!("{d} {} {y}, {h:02}:{min:02} UTC", M[(m as usize).saturating_sub(1) % 12])
+    format!(
+        "{d} {} {y}, {h:02}:{min:02} UTC",
+        M[(m as usize).saturating_sub(1) % 12]
+    )
 }
 
 pub(super) fn view(s: &State, t: &Theme) -> El {
@@ -35,7 +46,12 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
             .gap(12.0)
             .items_center()
             .child(outline("history-back", "Back", t).on_press(|s: &mut State| s.close_history()))
-            .child(label("history-title", &format!("History: {title}"), type_::TITLE, t.text))
+            .child(label(
+                "history-title",
+                &format!("History: {title}"),
+                type_::TITLE,
+                t.text,
+            ))
             .child(spacer()),
     );
     pane = pane.child(label(
@@ -45,37 +61,77 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
         t.text_secondary,
     ).wrap());
     if let Some(words) = &s.hist.failed {
-        pane = pane.child(label("history-problem", words, type_::STATUS, crate::tokens::red_text(t.dark)).wrap());
+        pane = pane.child(
+            label(
+                "history-problem",
+                words,
+                type_::STATUS,
+                crate::tokens::red_text(t.dark),
+            )
+            .wrap(),
+        );
     }
     if s.hist.loading {
-        return pane.child(label("history-loading", "Opening past versions…", type_::BODY, t.text_secondary));
+        return pane.child(label(
+            "history-loading",
+            "Opening past versions…",
+            type_::BODY,
+            t.text_secondary,
+        ));
     }
-    let (Some(revs), Some(live)) = (&s.hist.revisions, s.shown_item()) else { return pane };
+    let (Some(revs), Some(live)) = (&s.hist.revisions, s.shown_item()) else {
+        return pane;
+    };
     if revs.is_empty() {
-        return pane.child(label("history-empty", "No earlier versions yet. Changes you make from now on show up here.", type_::BODY, t.text_secondary));
+        return pane.child(label(
+            "history-empty",
+            "No earlier versions yet. Changes you make from now on show up here.",
+            type_::BODY,
+            t.text_secondary,
+        ));
     }
     let can_restore = s.open.as_ref().is_some_and(|o| o.online) && !s.busy;
     let mut list = col().radius(8.0).fill(t.paper).border(1.0, t.card_border);
     for (n, r) in revs.iter().enumerate() {
         let parts = crate::flow::changed_parts(&r.item, live);
-        let changed = if parts.is_empty() { "Same as now".to_string() } else { format!("Differs: {}", parts.join(", ")) };
+        let changed = if parts.is_empty() {
+            "Same as now".to_string()
+        } else {
+            format!("Differs: {}", parts.join(", "))
+        };
         let rev = r.revision;
         let sure = s.hist.confirm == Some(rev);
-        let mut line = row()
-            .gap(10.0)
-            .px(12.0)
-            .py(8.0)
-            .items_center()
-            .child(
-                col()
-                    .grow(1.0)
-                    .child(label(&format!("rev-{n}-when"), &when(r.created_at), type_::LIST_ITEM, t.text))
-                    .child(label(&format!("rev-{n}-what"), &changed, type_::BODY, t.text_secondary).wrap()),
-            );
+        let mut line = row().gap(10.0).px(12.0).py(8.0).items_center().child(
+            col()
+                .grow(1.0)
+                .child(label(
+                    &format!("rev-{n}-when"),
+                    &when(r.created_at),
+                    type_::LIST_ITEM,
+                    t.text,
+                ))
+                .child(
+                    label(
+                        &format!("rev-{n}-what"),
+                        &changed,
+                        type_::BODY,
+                        t.text_secondary,
+                    )
+                    .wrap(),
+                ),
+        );
         if can_restore {
             line = line.child(
-                outline(&format!("rev-{n}-restore"), if sure { "Press again to restore" } else { "Restore" }, t)
-                    .on_press(move |s: &mut State| s.restore_revision(rev)),
+                outline(
+                    &format!("rev-{n}-restore"),
+                    if sure {
+                        "Press again to restore"
+                    } else {
+                        "Restore"
+                    },
+                    t,
+                )
+                .on_press(move |s: &mut State| s.restore_revision(rev)),
             );
         }
         list = list.child(line);

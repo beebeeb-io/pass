@@ -17,12 +17,16 @@ pub fn safety_rows(groups: &str) -> Vec<String> {
 pub const WAITS: [u32; 4] = [3, 7, 14, 30];
 
 pub fn list(s: &Shared) -> Result<Vec<Grant>, Fail> {
-    lock(s).with_parts(|auth, _| block_on(crate_em::emergency_list(auth))).map_err(|e| fail(&e))
+    lock(s)
+        .with_parts(|auth, _| block_on(crate_em::emergency_list(auth)))
+        .map_err(|e| fail(&e))
 }
 
 /// Invite a contact, then read the list again.
 pub fn invite(s: &Shared, email: &str, wait_days: u32) -> Result<Vec<Grant>, Fail> {
-    lock(s).with_parts(|auth, _| block_on(crate_em::emergency_invite(auth, email, wait_days))).map_err(|e| fail_write(&e))?;
+    lock(s)
+        .with_parts(|auth, _| block_on(crate_em::emergency_invite(auth, email, wait_days)))
+        .map_err(|e| fail_write(&e))?;
     list(s)
 }
 
@@ -32,7 +36,9 @@ static SHOWN: Mutex<Option<(String, String)>> = Mutex::new(None);
 /// The safety number (12 groups of 5 digits) of the other party, for either side to compare out loud. One key fetch:
 /// the fingerprint it covers is kept for the confirm.
 pub fn safety_number(s: &Shared, id: &str) -> Result<String, Fail> {
-    let info = lock(s).with_parts(|auth, _| block_on(crate_em::emergency_safety_number(auth, id))).map_err(|e| fail(&e))?;
+    let info = lock(s)
+        .with_parts(|auth, _| block_on(crate_em::emergency_safety_number(auth, id)))
+        .map_err(|e| fail(&e))?;
     *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.to_string(), info.key_fp));
     Ok(info.digits)
 }
@@ -41,21 +47,33 @@ pub fn safety_number(s: &Shared, id: &str) -> Result<String, Fail> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConfirmFail {
     /// The contact's key is not the one pinned: the new number to compare (the fingerprint is kept for the retry).
-    Changed { new_digits: String, user_id: String },
+    Changed {
+        new_digits: String,
+        user_id: String,
+    },
     Other(Fail),
 }
 
 /// The grantor seals the key for an accepted contact, to exactly the key whose number was shown (the app calls this
 /// only after "the numbers match", see `EmergencyState::may_confirm`). `repin`: after a key-changed warning and a new
 /// compare, the pin of `email` is replaced first.
-pub fn confirm(s: &Shared, id: &str, email: &str, repin: Option<&str>) -> Result<Vec<Grant>, ConfirmFail> {
+pub fn confirm(
+    s: &Shared,
+    id: &str,
+    email: &str,
+    repin: Option<&str>,
+) -> Result<Vec<Grant>, ConfirmFail> {
     let key_fp = SHOWN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .take()
         .filter(|(g, _)| g == id)
         .map(|(_, fp)| fp)
-        .ok_or_else(|| ConfirmFail::Other(fail(&beebeeb_pass::PassError::Format("safety number not shown".into()))))?;
+        .ok_or_else(|| {
+            ConfirmFail::Other(fail(&beebeeb_pass::PassError::Format(
+                "safety number not shown".into(),
+            )))
+        })?;
     let mut store = crate::flow::share::peers_copy(s);
     let r = lock(s).with_parts(|auth, _| {
         block_on(async {
@@ -70,11 +88,26 @@ pub fn confirm(s: &Shared, id: &str, email: &str, repin: Option<&str>) -> Result
         return Err(match beebeeb_pass::peers::code_of(&e) {
             Some((c, j)) if c == beebeeb_pass::peers::PEER_KEY_CHANGED => {
                 let v: serde_json::Value = serde_json::from_str(j).unwrap_or_default();
-                let new_digits = v.get("new_digits").and_then(|x| x.as_str()).unwrap_or_default().to_string();
-                let user_id = v.get("user_id").and_then(|x| x.as_str()).unwrap_or_default().to_string();
-                let new_fp = v.get("new_key_fp").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                let new_digits = v
+                    .get("new_digits")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let user_id = v
+                    .get("user_id")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let new_fp = v
+                    .get("new_key_fp")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default()
+                    .to_string();
                 *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.to_string(), new_fp));
-                ConfirmFail::Changed { new_digits, user_id }
+                ConfirmFail::Changed {
+                    new_digits,
+                    user_id,
+                }
             }
             _ => ConfirmFail::Other(fail_write(&e)),
         });
@@ -85,7 +118,9 @@ pub fn confirm(s: &Shared, id: &str, email: &str, repin: Option<&str>) -> Result
 /// The contact accepts an invite. Pins the grantor's key first, so a later open notices a different key.
 pub fn accept(s: &Shared, id: &str) -> Result<Vec<Grant>, Fail> {
     let mut store = crate::flow::share::peers_copy(s);
-    let r = lock(s).with_parts(|auth, _| block_on(crate_em::emergency_accept(auth, &mut store, id))).map_err(|e| fail_write(&e));
+    let r = lock(s)
+        .with_parts(|auth, _| block_on(crate_em::emergency_accept(auth, &mut store, id)))
+        .map_err(|e| fail_write(&e));
     crate::flow::share::peers_put(s, store);
     r?;
     list(s)
@@ -93,34 +128,46 @@ pub fn accept(s: &Shared, id: &str) -> Result<Vec<Grant>, Fail> {
 
 /// The contact asks to open the vault.
 pub fn request(s: &Shared, id: &str) -> Result<Vec<Grant>, Fail> {
-    lock(s).with_parts(|auth, _| block_on(crate_em::emergency_request(auth, id))).map_err(|e| fail_write(&e))?;
+    lock(s)
+        .with_parts(|auth, _| block_on(crate_em::emergency_request(auth, id)))
+        .map_err(|e| fail_write(&e))?;
     list(s)
 }
 
 /// The grantor allows or denies a request.
 pub fn decide(s: &Shared, id: &str, approve: bool) -> Result<Vec<Grant>, Fail> {
-    lock(s).with_parts(|auth, _| block_on(crate_em::emergency_decide(auth, id, approve))).map_err(|e| fail_write(&e))?;
+    lock(s)
+        .with_parts(|auth, _| block_on(crate_em::emergency_decide(auth, id, approve)))
+        .map_err(|e| fail_write(&e))?;
     list(s)
 }
 
 /// The vaults of a released grant, read-only.
 pub fn open(s: &Shared, id: &str) -> Result<Vec<EmergencyVault>, Fail> {
     let store = crate::flow::share::peers_copy(s);
-    lock(s).with_parts(|auth, client| block_on(crate_em::emergency_open(auth, client, &store, id))).map_err(|e| fail(&e))
+    lock(s)
+        .with_parts(|auth, client| block_on(crate_em::emergency_open(auth, client, &store, id)))
+        .map_err(|e| fail(&e))
 }
 
 /// A trimmed address that looks like one (`a@b.c`); the server decides whether it belongs to anyone.
 pub fn clean_email(raw: &str) -> Option<String> {
     let e = raw.trim().to_lowercase();
     let (user, host) = e.split_once('@')?;
-    (!user.is_empty() && host.contains('.') && !host.starts_with('.') && !host.ends_with('.') && !e.contains(char::is_whitespace))
-        .then_some(e)
+    (!user.is_empty()
+        && host.contains('.')
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && !e.contains(char::is_whitespace))
+    .then_some(e)
 }
 
 /// Two letters for the avatar: the first letters of the first two words of the name part.
 pub fn initials(email: &str) -> String {
     let name = email.split('@').next().unwrap_or("");
-    let mut parts = name.split(|c: char| !c.is_alphanumeric()).filter(|p| !p.is_empty());
+    let mut parts = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|p| !p.is_empty());
     let a = parts.next().and_then(|p| p.chars().next());
     let b = parts.next().and_then(|p| p.chars().next());
     match (a, b) {
@@ -164,7 +211,9 @@ pub fn days_left(g: &Grant, now_ms: i64) -> Option<i64> {
 
 /// `2 Nov 2026` for a time in milliseconds (UTC), with `, 08:50` when `time` is set.
 pub fn date_words(ms: i64, time: bool) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
     let secs = ms.div_euclid(1000);
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
@@ -179,7 +228,11 @@ pub fn date_words(ms: i64, time: bool) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     let base = format!("{d} {} {y}", MONTHS[(m - 1) as usize]);
-    if time { format!("{base}, {:02}:{:02}", rem / 3600, rem % 3600 / 60) } else { base }
+    if time {
+        format!("{base}, {:02}:{:02}", rem / 3600, rem % 3600 / 60)
+    } else {
+        base
+    }
 }
 
 /// When the wait ends, for the request screen.
@@ -192,7 +245,17 @@ mod tests {
     use super::*;
 
     fn grant(status: &str, requested_at: Option<i64>, wait_days: u32) -> Grant {
-        Grant { id: "g".into(), email: "mara@x.io".into(), mine: true, wait_days, status: status.into(), requested_at, wait_started_at: None, release_at: None, mail_pending: false }
+        Grant {
+            id: "g".into(),
+            email: "mara@x.io".into(),
+            mine: true,
+            wait_days,
+            status: status.into(),
+            requested_at,
+            wait_started_at: None,
+            release_at: None,
+            mail_pending: false,
+        }
     }
 
     #[test]
@@ -216,8 +279,13 @@ mod tests {
 
     #[test]
     fn addresses_and_initials() {
-        assert_eq!(clean_email(" Mara@Northwind.Studio "), Some("mara@northwind.studio".into()));
-        for bad in ["", "mara", "@x.io", "mara@", "mara@x", "a b@x.io", "mara@.io"] {
+        assert_eq!(
+            clean_email(" Mara@Northwind.Studio "),
+            Some("mara@northwind.studio".into())
+        );
+        for bad in [
+            "", "mara", "@x.io", "mara@", "mara@x", "a b@x.io", "mara@.io",
+        ] {
             assert_eq!(clean_email(bad), None, "{bad}");
         }
         assert_eq!(initials("mara.jansen@x.io"), "MJ");
@@ -229,6 +297,9 @@ mod tests {
     fn rows_have_words() {
         assert_eq!(status_words("active"), "Active");
         assert_eq!(status_words("invited"), "Pending");
-        assert_eq!(sub_words(&grant("active", None, 7)), "Can view · 7-day wait");
+        assert_eq!(
+            sub_words(&grant("active", None, 7)),
+            "Can view · 7-day wait"
+        );
     }
 }

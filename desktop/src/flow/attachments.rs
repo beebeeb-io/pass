@@ -17,7 +17,9 @@ pub fn why(e: &PassError) -> String {
         _ if is_offline(e) => "Beebeeb can't be reached. Check your connection.".into(),
         _ if is_unauthorized(e) => Fail::Expired.words().into(),
         PassError::Limit(words) => words.clone(),
-        PassError::Transport(Te::Http { status: 413, .. }) => "Your storage is full. Free some space or pick a smaller file.".into(),
+        PassError::Transport(Te::Http { status: 413, .. }) => {
+            "Your storage is full. Free some space or pick a smaller file.".into()
+        }
         PassError::Decrypt => "That file couldn't be opened. It may be damaged.".into(),
         _ => "Beebeeb couldn't finish that. Nothing was changed.".into(),
     }
@@ -25,7 +27,10 @@ pub fn why(e: &PassError) -> String {
 
 /// A MIME type from the file's extension; anything unknown is plain bytes.
 pub fn mime_for(name: &str) -> &'static str {
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
     match ext.as_str() {
         "pdf" => "application/pdf",
         "png" => "image/png",
@@ -45,9 +50,22 @@ pub fn mime_for(name: &str) -> &'static str {
 /// A file name that is safe to write into a folder: no path parts, no characters Windows refuses.
 pub fn safe_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
-    let cleaned: String = base.chars().map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c }).collect();
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || "<>:\"|?*".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
     let cleaned = cleaned.trim().trim_matches('.').to_string();
-    if cleaned.is_empty() { "attachment".into() } else { cleaned }
+    if cleaned.is_empty() {
+        "attachment".into()
+    } else {
+        cleaned
+    }
 }
 
 /// `dir/name`, or `dir/name (2).ext` and so on when that is taken: a download never overwrites a file.
@@ -69,7 +87,9 @@ pub fn free_path(dir: &Path, name: &str) -> PathBuf {
 
 /// Where downloads go: the person's Downloads folder, else the home folder, else the working folder.
 pub fn downloads_dir() -> PathBuf {
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
     match home {
         Some(h) if h.join("Downloads").is_dir() => h.join("Downloads"),
         Some(h) => h,
@@ -98,35 +118,80 @@ pub fn upload(
         return Err("That isn't a file.".into());
     }
     if meta.len() > MAX_FILE_SIZE as u64 {
-        return Err(format!("Attachments can be at most {} MiB.", MAX_FILE_SIZE / (1024 * 1024)));
+        return Err(format!(
+            "Attachments can be at most {} MiB.",
+            MAX_FILE_SIZE / (1024 * 1024)
+        ));
     }
     let bytes = std::fs::read(path).map_err(|_| "That file can't be read.".to_string())?;
-    let name = safe_name(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let name = safe_name(
+        &path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    );
     let mut guard = lock(s);
     let sess = &mut *guard;
-    block_on(attach::attach_upload(&sess.auth, &mut sess.sync, &vault, &item, &name, mime_for(&name), &bytes, progress))
-        .map_err(|e| why(&e))?;
+    block_on(attach::attach_upload(
+        &sess.auth,
+        &mut sess.sync,
+        &vault,
+        &item,
+        &name,
+        mime_for(&name),
+        &bytes,
+        progress,
+    ))
+    .map_err(|e| why(&e))?;
     let (vault, snap) = sess.current(true).map_err(|e| why(&e))?;
     let _ = snap.save(dir);
     Ok(vault)
 }
 
 /// Download, decrypt and write the attachment into `into`; returns where it landed.
-pub fn download(s: &Shared, vault: Uuid, item: Uuid, att: &str, name: &str, into: &Path) -> Result<PathBuf, String> {
+pub fn download(
+    s: &Shared,
+    vault: Uuid,
+    item: Uuid,
+    att: &str,
+    name: &str,
+    into: &Path,
+) -> Result<PathBuf, String> {
     let bytes = {
         let mut guard = lock(s);
         let sess = &mut *guard;
-        block_on(attach::attach_download(&sess.auth, &mut sess.sync, &vault, &item, att)).map_err(|e| why(&e))?
+        block_on(attach::attach_download(
+            &sess.auth,
+            &mut sess.sync,
+            &vault,
+            &item,
+            att,
+        ))
+        .map_err(|e| why(&e))?
     };
     let target = free_path(into, name);
-    std::fs::write(&target, bytes).map_err(|_| "Beebeeb couldn't save the file to that folder.".to_string())?;
+    std::fs::write(&target, bytes)
+        .map_err(|_| "Beebeeb couldn't save the file to that folder.".to_string())?;
     Ok(target)
 }
 
-pub fn delete_attachment(s: &Shared, dir: &Path, vault: Uuid, item: Uuid, att: &str) -> Result<OpenVault, String> {
+pub fn delete_attachment(
+    s: &Shared,
+    dir: &Path,
+    vault: Uuid,
+    item: Uuid,
+    att: &str,
+) -> Result<OpenVault, String> {
     let mut guard = lock(s);
     let sess = &mut *guard;
-    block_on(attach::attach_delete(&sess.auth, &mut sess.sync, &vault, &item, att)).map_err(|e| why(&e))?;
+    block_on(attach::attach_delete(
+        &sess.auth,
+        &mut sess.sync,
+        &vault,
+        &item,
+        att,
+    ))
+    .map_err(|e| why(&e))?;
     let (vault, snap) = sess.current(true).map_err(|e| why(&e))?;
     let _ = snap.save(dir);
     Ok(vault)
@@ -171,8 +236,17 @@ mod tests {
         let f = dir.join("big.bin");
         let file = std::fs::File::create(&f).unwrap();
         file.set_len(MAX_FILE_SIZE as u64 + 1).unwrap();
-        let shared: Shared = Arc::new(Mutex::new(Session::new(crate::net::Net::live("http://127.0.0.1:1"))));
-        let r = upload(&shared, &dir, Uuid::new_v4(), Uuid::new_v4(), &f, &mut |_, _| {});
+        let shared: Shared = Arc::new(Mutex::new(Session::new(crate::net::Net::live(
+            "http://127.0.0.1:1",
+        ))));
+        let r = upload(
+            &shared,
+            &dir,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            &f,
+            &mut |_, _| {},
+        );
         assert!(r.err().unwrap().contains("at most 100 MiB"));
         let _ = std::fs::remove_dir_all(&dir);
     }

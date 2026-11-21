@@ -9,7 +9,10 @@ use beebeeb_pass::TransportError;
 use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::lock::{LockState, lock_state};
-use beebeeb_pass::pair::{AppHandshake, AppState, Channel, Handoff, Inner, PairError, PairRecord, PendingPair, Reason, Side, Wire, account_tag, new_nonce};
+use beebeeb_pass::pair::{
+    AppHandshake, AppState, Channel, Handoff, Inner, PairError, PairRecord, PendingPair, Reason,
+    Side, Wire, account_tag, new_nonce,
+};
 use beebeeb_pass::pair_ext::*;
 use beebeeb_pass::persist::seal_session;
 use zeroize::Zeroizing;
@@ -37,12 +40,21 @@ struct Fake {
 
 impl Fake {
     fn new(status: u16) -> Self {
-        Self { token: Default::default(), status: Rc::new(RefCell::new(status)), seen: Default::default() }
+        Self {
+            token: Default::default(),
+            status: Rc::new(RefCell::new(status)),
+            seen: Default::default(),
+        }
     }
 }
 
 impl HttpDriver for Fake {
-    async fn request(&self, _m: &str, _p: &str, _b: Option<String>) -> Result<(u16, String), TransportError> {
+    async fn request(
+        &self,
+        _m: &str,
+        _p: &str,
+        _b: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         self.seen.borrow_mut().push(self.token.borrow().clone());
         Ok((*self.status.borrow(), "{}".into()))
     }
@@ -56,7 +68,11 @@ fn master() -> MasterKey {
 }
 
 fn handoff(email: &str, token: &str) -> Handoff {
-    Handoff { master: master(), token: Zeroizing::new(token.into()), account: account_tag(email) }
+    Handoff {
+        master: master(),
+        token: Zeroizing::new(token.into()),
+        account: account_tag(email),
+    }
 }
 
 /// The app's half of a connection.
@@ -69,7 +85,12 @@ struct App {
 
 impl App {
     fn new() -> Self {
-        Self { hs: None, pending: None, record: None, chan: None }
+        Self {
+            hs: None,
+            pending: None,
+            record: None,
+            chan: None,
+        }
     }
     fn on(&mut self, w: &Wire) -> Vec<Wire> {
         match w {
@@ -110,7 +131,9 @@ fn connected() -> (ExtPeer, App) {
     let mut app = App::new();
     let offer = app.on(&ext.begin()).remove(0);
     let step = ext.receive_at(&offer, 0);
-    let Some(ExtEvent::Code(code)) = step.event else { panic!("no code") };
+    let Some(ExtEvent::Code(code)) = step.event else {
+        panic!("no code")
+    };
     assert_eq!(code.len(), 6);
     for w in &step.send {
         app.on(w);
@@ -129,7 +152,10 @@ fn connected() -> (ExtPeer, App) {
 fn pair_open_unlock_resumes_the_session() {
     let (mut ext, mut app) = connected();
     let w = app.seal(Inner::State(AppState::Open));
-    assert_eq!(ext.receive_at(&w, 1).event, Some(ExtEvent::State(AppState::Open)));
+    assert_eq!(
+        ext.receive_at(&w, 1).event,
+        Some(ExtEvent::State(AppState::Open))
+    );
     let w = app.seal(Inner::Unlock(handoff(EMAIL, "app-tok")));
     assert_eq!(ext.receive_at(&w, 2).event, Some(ExtEvent::Unlock));
 
@@ -143,7 +169,10 @@ fn pair_open_unlock_resumes_the_session() {
 
     // the extension's own lock reaches the app
     let w = ext.send(Event::Lock);
-    assert!(matches!(app.chan.as_mut().unwrap().open(&w).unwrap(), Inner::Lock));
+    assert!(matches!(
+        app.chan.as_mut().unwrap().open(&w).unwrap(),
+        Inner::Lock
+    ));
 }
 
 #[test]
@@ -165,24 +194,46 @@ fn own_session_wins_else_the_apps_token() {
 
     let fake = Fake::new(200);
     let mut auth = AuthSession::new(fake.clone());
-    block_on(resume_from_handoff(&mut auth, &handoff(EMAIL, "app-tok"), Some(&own), DEV, EMAIL)).unwrap();
+    block_on(resume_from_handoff(
+        &mut auth,
+        &handoff(EMAIL, "app-tok"),
+        Some(&own),
+        DEV,
+        EMAIL,
+    ))
+    .unwrap();
     assert_eq!(auth.session_token(), Some("own-tok"));
     assert_eq!(*fake.token.borrow(), Some("own-tok".into()));
 
     let fake = Fake::new(200);
     let mut auth = AuthSession::new(fake.clone());
-    block_on(resume_from_handoff(&mut auth, &handoff(EMAIL, "app-tok"), None, DEV, EMAIL)).unwrap();
+    block_on(resume_from_handoff(
+        &mut auth,
+        &handoff(EMAIL, "app-tok"),
+        None,
+        DEV,
+        EMAIL,
+    ))
+    .unwrap();
     assert_eq!(auth.session_token(), Some("app-tok"));
-
 }
 
 #[test]
 fn unopened_own_session_is_refused_without_falling_back_to_the_apps_token() {
     let wrong = seal_session(&MasterKey::from_bytes([1; 32]), DEV, "stale").unwrap();
-    for sealed in [&wrong[..], &seal_session(&master(), "dev-2", "stale").unwrap()[..]] {
+    for sealed in [
+        &wrong[..],
+        &seal_session(&master(), "dev-2", "stale").unwrap()[..],
+    ] {
         let fake = Fake::new(200);
         let mut auth = AuthSession::new(fake.clone());
-        let r = block_on(resume_from_handoff(&mut auth, &handoff(EMAIL, "app-tok"), Some(sealed), DEV, EMAIL));
+        let r = block_on(resume_from_handoff(
+            &mut auth,
+            &handoff(EMAIL, "app-tok"),
+            Some(sealed),
+            DEV,
+            EMAIL,
+        ));
         assert!(r.is_err());
         assert!(fake.seen.borrow().is_empty(), "no request made");
         assert_eq!(auth.session_token(), None);
@@ -198,7 +249,12 @@ fn signed_out_and_unpair_clear_handoff_and_record_without_an_open_channel() {
         ext.receive_at(&w, 1);
         ext.begin(); // reopening: the channel is no longer open, the handoff is still held
         let w = ext.send(ev);
-        assert!(matches!(w, Wire::Refused { reason: Reason::Declined }));
+        assert!(matches!(
+            w,
+            Wire::Refused {
+                reason: Reason::Declined
+            }
+        ));
         assert!(ext.record().is_none(), "{ev:?} drops the record");
         assert!(ext.take_handoff_at(1).is_none(), "{ev:?} drops the handoff");
     }
@@ -207,7 +263,13 @@ fn signed_out_and_unpair_clear_handoff_and_record_without_an_open_channel() {
 #[test]
 fn refused_token_ends_the_session() {
     let mut auth = AuthSession::new(Fake::new(401));
-    let r = block_on(resume_from_handoff(&mut auth, &handoff(EMAIL, "app-tok"), None, DEV, EMAIL));
+    let r = block_on(resume_from_handoff(
+        &mut auth,
+        &handoff(EMAIL, "app-tok"),
+        None,
+        DEV,
+        EMAIL,
+    ));
     assert!(r.is_err());
     assert_eq!(lock_state(&auth), LockState::VaultClosed);
     assert!(!auth.is_unlocked());
@@ -265,12 +327,20 @@ fn unauthenticated_unknown_pair_is_ignored_on_an_open_channel() {
     let (mut ext, mut app) = connected();
     let w = app.seal(Inner::Unlock(handoff(EMAIL, "t")));
     ext.receive_at(&w, 1);
-    let step = ext.receive_at(&Wire::Refused { reason: Reason::UnknownPair }, 2);
+    let step = ext.receive_at(
+        &Wire::Refused {
+            reason: Reason::UnknownPair,
+        },
+        2,
+    );
     assert_eq!(step.event, None);
     assert!(ext.record().is_some(), "record kept");
     // the channel still works and the handoff is still held
     let w = app.seal(Inner::State(AppState::Open));
-    assert_eq!(ext.receive_at(&w, 3).event, Some(ExtEvent::State(AppState::Open)));
+    assert_eq!(
+        ext.receive_at(&w, 3).event,
+        Some(ExtEvent::State(AppState::Open))
+    );
     assert!(ext.take_handoff_at(3).is_some());
 }
 
@@ -280,7 +350,12 @@ fn unknown_pair_makes_record_none() {
     let rec = ext.record().unwrap();
     let mut ext2 = ExtPeer::from_record(&rec, EMAIL).unwrap();
     ext2.begin();
-    let step = ext2.receive_at(&Wire::Refused { reason: Reason::UnknownPair }, 0);
+    let step = ext2.receive_at(
+        &Wire::Refused {
+            reason: Reason::UnknownPair,
+        },
+        0,
+    );
     assert_eq!(step.event, Some(ExtEvent::Refused(Reason::UnknownPair)));
     assert!(ext2.record().is_none());
     // the first peer is untouched

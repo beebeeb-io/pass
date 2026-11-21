@@ -88,11 +88,17 @@ pub async fn resume<D: HttpDriver>(
     match auth.driver().request("GET", "/v1/pass/vaults", None).await {
         Ok((401, _)) => {
             auth.session_ended();
-            return Err(PassError::Transport(crate::TransportError::Http { status: 401, body: String::new() }));
+            return Err(PassError::Transport(crate::TransportError::Http {
+                status: 401,
+                body: String::new(),
+            }));
         }
         Err(crate::TransportError::Http { status: 401, body }) => {
             auth.session_ended();
-            return Err(PassError::Transport(crate::TransportError::Http { status: 401, body }));
+            return Err(PassError::Transport(crate::TransportError::Http {
+                status: 401,
+                body,
+            }));
         }
         _ => {}
     }
@@ -149,6 +155,10 @@ pub fn attempts() -> Attempts {
     let wait = wait_after_ms(st.failures());
     Attempts {
         failures: st.failures(),
-        wait_until_ms: if wait > 0 { st.last_failure_ms().saturating_add(wait) } else { 0 },
+        wait_until_ms: if wait > 0 {
+            st.last_failure_ms().saturating_add(wait)
+        } else {
+            0
+        },
     }
 }

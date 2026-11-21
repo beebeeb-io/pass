@@ -8,7 +8,12 @@ use crate::{Builder, Import, ImportError, add_field, add_url};
 
 /// Folder path (`a\b`) as a tag (`a/b`).
 pub(crate) fn folder_tag(path: &str) -> Option<String> {
-    let t = path.split('\\').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/");
+    let t = path
+        .split('\\')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("/");
     (!t.is_empty()).then_some(t)
 }
 
@@ -20,10 +25,17 @@ pub(crate) fn add_tag(item: &mut Item, tag: Option<String>) {
     }
 }
 
-pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Result<Import, ImportError> {
+pub(crate) fn import(
+    data: &[u8],
+    now_ms: i64,
+    _password: Option<&str>,
+) -> Result<Import, ImportError> {
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
     let err = |e: csv::Error| ImportError::Format("keeper csv", e.to_string());
-    let mut rdr = csv::ReaderBuilder::new().has_headers(false).flexible(true).from_reader(data);
+    let mut rdr = csv::ReaderBuilder::new()
+        .has_headers(false)
+        .flexible(true)
+        .from_reader(data);
     let mut b = Builder::default();
     let mut rows = 0;
     for (i, rec) in rdr.records().enumerate() {
@@ -34,7 +46,11 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
         }
         rows += 1;
         let (title, login, pass, url, notes) = (get(1).trim(), get(2), get(3), get(4), get(5));
-        let label = if title.is_empty() { format!("row {}", i + 1) } else { title.to_string() };
+        let label = if title.is_empty() {
+            format!("row {}", i + 1)
+        } else {
+            title.to_string()
+        };
         if rec.len() < 5 {
             b.skip(label, "malformed row: too few columns");
             continue;
@@ -44,8 +60,12 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
             .map(|n| (get(n).trim(), get(n + 1)))
             .filter(|(k, v)| !k.is_empty() && !v.is_empty())
             .collect();
-        if title.is_empty() && login.is_empty() && pass.is_empty() && url.trim().is_empty()
-            && notes.is_empty() && custom.is_empty()
+        if title.is_empty()
+            && login.is_empty()
+            && pass.is_empty()
+            && url.trim().is_empty()
+            && notes.is_empty()
+            && custom.is_empty()
         {
             b.skip(label, "empty entry");
             continue;

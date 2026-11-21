@@ -13,7 +13,10 @@ fn main() {
             let p = dir.join(name);
             assert!(p.is_file(), "BB_PASS_PAYLOAD_DIR is missing {name}");
             println!("cargo:rerun-if-changed={}", p.display());
-            out.push_str(&format!("    ({name:?}, include_bytes!({:?})),\n", p.to_string_lossy()));
+            out.push_str(&format!(
+                "    ({name:?}, include_bytes!({:?})),\n",
+                p.to_string_lossy()
+            ));
         }
     }
     out.push_str("];\n");

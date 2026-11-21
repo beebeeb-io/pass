@@ -25,7 +25,8 @@ fn session_key(master: &MasterKey) -> Result<FileKey, PassError> {
 pub fn seal_master(password: &str, master: &MasterKey) -> Result<Vec<u8>, PassError> {
     let mut salt = [0u8; SALT_LEN];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut salt);
-    let kek = beebeeb_core::kdf::derive_master_key(password, &salt).map_err(|e| PassError::Auth(e.to_string()))?;
+    let kek = beebeeb_core::kdf::derive_master_key(password, &salt)
+        .map_err(|e| PassError::Auth(e.to_string()))?;
     let blob = beebeeb_core::blob::encrypt_blob(&kek.to_bytes(), &master.to_bytes()[..])
         .map_err(|e| PassError::Encrypt(e.to_string()))?;
     let mut out = salt.to_vec();
@@ -39,24 +40,42 @@ pub fn open_master(sealed: &[u8], password: &str) -> Result<MasterKey, PassError
         return Err(PassError::Auth("wrong_password".into()));
     }
     let (salt, blob) = sealed.split_at(SALT_LEN);
-    let kek = beebeeb_core::kdf::derive_master_key(password, salt).map_err(|e| PassError::Auth(e.to_string()))?;
+    let kek = beebeeb_core::kdf::derive_master_key(password, salt)
+        .map_err(|e| PassError::Auth(e.to_string()))?;
     let plain = Zeroizing::new(
-        beebeeb_core::blob::decrypt_blob(&kek.to_bytes(), blob).map_err(|_| PassError::Auth("wrong_password".into()))?,
+        beebeeb_core::blob::decrypt_blob(&kek.to_bytes(), blob)
+            .map_err(|_| PassError::Auth("wrong_password".into()))?,
     );
-    let bytes: [u8; 32] = plain.as_slice().try_into().map_err(|_| PassError::Auth("wrong_password".into()))?;
+    let bytes: [u8; 32] = plain
+        .as_slice()
+        .try_into()
+        .map_err(|_| PassError::Auth("wrong_password".into()))?;
     Ok(MasterKey::from_bytes(bytes))
 }
 
 /// Seals the session token under a key derived from the master key, bound to `device_id`.
-pub fn seal_session(master: &MasterKey, device_id: &str, token: &str) -> Result<Vec<u8>, PassError> {
-    seal_raw_with_aad(&session_key(master)?, token.as_bytes(), device_id.as_bytes())
-        .map_err(|e| PassError::Encrypt(e.to_string()))
+pub fn seal_session(
+    master: &MasterKey,
+    device_id: &str,
+    token: &str,
+) -> Result<Vec<u8>, PassError> {
+    seal_raw_with_aad(
+        &session_key(master)?,
+        token.as_bytes(),
+        device_id.as_bytes(),
+    )
+    .map_err(|e| PassError::Encrypt(e.to_string()))
 }
 
 /// Opens a sealed session; returns the token. Fails when `device_id` or the master key differ.
-pub fn open_session(master: &MasterKey, device_id: &str, sealed: &[u8]) -> Result<String, PassError> {
+pub fn open_session(
+    master: &MasterKey,
+    device_id: &str,
+    sealed: &[u8],
+) -> Result<String, PassError> {
     let plain = Zeroizing::new(
-        open_raw_with_aad(&session_key(master)?, sealed, device_id.as_bytes()).map_err(|_| PassError::Decrypt)?,
+        open_raw_with_aad(&session_key(master)?, sealed, device_id.as_bytes())
+            .map_err(|_| PassError::Decrypt)?,
     );
     String::from_utf8(plain.to_vec()).map_err(|_| PassError::Decrypt)
 }

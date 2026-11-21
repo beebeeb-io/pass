@@ -69,14 +69,20 @@ impl PassSession {
     /// Back-off state of the lock screen.
     pub fn attempt_state(&self) -> AttemptState {
         let a = lock::attempts();
-        AttemptState { failures: a.failures, wait_until_ms: a.wait_until_ms }
+        AttemptState {
+            failures: a.failures,
+            wait_until_ms: a.wait_until_ms,
+        }
     }
 
     /// Seals the unlocked master key under `password` (`salt || nonce || ciphertext`) for the host's
     /// key store; `unlock_password` opens it.
     pub fn seal_master_key(&self, password: String) -> R<Vec<u8>> {
         let g = self.g();
-        let master = g.auth.master_key().ok_or_else(|| PassFfiError::msg("locked"))?;
+        let master = g
+            .auth
+            .master_key()
+            .ok_or_else(|| PassFfiError::msg("locked"))?;
         Ok(beebeeb_pass::persist::seal_master(&password, master)?)
     }
 
@@ -84,16 +90,27 @@ impl PassSession {
     /// holds its token.
     pub fn seal_session(&self, device_id: String) -> R<Vec<u8>> {
         let g = self.g();
-        let master = g.auth.master_key().ok_or_else(|| PassFfiError::msg("locked"))?;
-        let token = g.auth.session_token().ok_or_else(|| PassFfiError::msg("no_session_token"))?;
-        Ok(beebeeb_pass::persist::seal_session(master, &device_id, token)?)
+        let master = g
+            .auth
+            .master_key()
+            .ok_or_else(|| PassFfiError::msg("locked"))?;
+        let token = g
+            .auth
+            .session_token()
+            .ok_or_else(|| PassFfiError::msg("no_session_token"))?;
+        Ok(beebeeb_pass::persist::seal_session(
+            master, &device_id, token,
+        )?)
     }
 
     /// Gives a session that holds the master key its token back from a `seal_session` blob. Fails when
     /// the master key or `device_id` differ from the sealing ones.
     pub fn resume_sealed(&self, sealed_session: Vec<u8>, device_id: String) -> R<()> {
         let mut g = self.g();
-        let master = g.auth.master_key().ok_or_else(|| PassFfiError::msg("locked"))?;
+        let master = g
+            .auth
+            .master_key()
+            .ok_or_else(|| PassFfiError::msg("locked"))?;
         let token = beebeeb_pass::persist::open_session(master, &device_id, &sealed_session)?;
         g.auth.adopt_token_only(&token);
         Ok(())
@@ -102,21 +119,37 @@ impl PassSession {
     /// Sets the PIN while unlocked and online. Returns the record (JSON) the host stores.
     pub fn pin_set(&self, pin: String, device_id: String) -> R<String> {
         let g = self.g();
-        let master = g.auth.master_key().ok_or_else(|| PassFfiError::msg("locked"))?;
-        let rec = block_on(beebeeb_pass::pin::pin_set(&g.driver, master, &pin, &device_id))?;
+        let master = g
+            .auth
+            .master_key()
+            .ok_or_else(|| PassFfiError::msg("locked"))?;
+        let rec = block_on(beebeeb_pass::pin::pin_set(
+            &g.driver, master, &pin, &device_id,
+        ))?;
         serde_json::to_string(&rec).map_err(PassFfiError::msg)
     }
 
     /// Unlocks a locked session with the PIN record (JSON), the PIN and the sealed session. Fails with
     /// `pin_wrong:attempts_left:<n>`, `pin_gone` (third wrong try: wipe PIN and session) or, on a 401,
     /// leaves `lock_state` at `vault_closed`.
-    pub fn pin_unlock(&self, pin_record: String, pin: String, device_id: String, sealed_session: Vec<u8>) -> R<()> {
-        let rec: PinRecord = serde_json::from_str(&pin_record).map_err(|_| PassFfiError::msg("bad pin record"))?;
+    pub fn pin_unlock(
+        &self,
+        pin_record: String,
+        pin: String,
+        device_id: String,
+        sealed_session: Vec<u8>,
+    ) -> R<()> {
+        let rec: PinRecord =
+            serde_json::from_str(&pin_record).map_err(|_| PassFfiError::msg("bad pin record"))?;
         let mut g = self.g();
-        let master = match block_on(beebeeb_pass::pin::pin_unlock(&g.driver, &rec, &pin, &device_id))? {
+        let master = match block_on(beebeeb_pass::pin::pin_unlock(
+            &g.driver, &rec, &pin, &device_id,
+        ))? {
             Ok(m) => m,
             Err(PinFailure::Wrong { attempts_left }) => {
-                return Err(PassFfiError::msg(format!("pin_wrong:attempts_left:{attempts_left}")));
+                return Err(PassFfiError::msg(format!(
+                    "pin_wrong:attempts_left:{attempts_left}"
+                )));
             }
             Err(PinFailure::Exhausted) => return Err(PassFfiError::msg("pin_gone")),
         };
@@ -130,7 +163,9 @@ impl PassSession {
 
     pub fn pin_remove(&self, device_id: String) -> R<()> {
         let g = self.g();
-        Ok(block_on(beebeeb_pass::pin::pin_remove(&g.driver, &device_id))?)
+        Ok(block_on(beebeeb_pass::pin::pin_remove(
+            &g.driver, &device_id,
+        ))?)
     }
 
     /// The ciphertext-only offline copy. Call it right after a successful sync: it records "now" as

@@ -44,7 +44,11 @@ const YEAR_MS: i64 = 365 * 24 * 3600 * 1000;
 const DOMAINS: &str = include_str!("../data/2fa-domains.txt");
 
 fn tfa_domains() -> HashSet<&'static str> {
-    DOMAINS.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
+    DOMAINS
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect()
 }
 
 /// The item's password: a hidden field called "password", or for a password item its first hidden field.
@@ -69,7 +73,11 @@ fn host_of(url: &str) -> Option<String> {
     };
     let auth = rest.split(['/', '?', '#']).next()?;
     let auth = auth.rsplit('@').next()?;
-    let host = auth.split(':').next()?.trim_end_matches('.').to_ascii_lowercase();
+    let host = auth
+        .split(':')
+        .next()?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     (!host.is_empty()).then_some(host)
 }
 
@@ -88,7 +96,9 @@ fn listed(host: &str, domains: &HashSet<&str>) -> bool {
 }
 
 fn is_http(url: &str) -> bool {
-    url.trim_start().get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+    url.trim_start()
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
 }
 
 /// Pure classification of already-opened items (everything except the breach lookups).
@@ -100,7 +110,10 @@ fn classify(items: &[(Uuid, Uuid, Item)], now_ms: i64) -> HealthReport {
         if item.trashed.is_some() {
             continue;
         }
-        let flag = Flag { vault_id: *vault_id, item_id: *item_id };
+        let flag = Flag {
+            vault_id: *vault_id,
+            item_id: *item_id,
+        };
         if let Some(pw) = password_of(item) {
             if strength(pw).score < 3 {
                 r.weak.push(flag.clone());
@@ -113,7 +126,11 @@ fn classify(items: &[(Uuid, Uuid, Item)], now_ms: i64) -> HealthReport {
             }
             let has_totp = item.totp.as_deref().is_some_and(|t| !t.trim().is_empty());
             if !has_totp
-                && item.urls.iter().filter_map(|u| host_of(u)).any(|h| listed(&h, &domains))
+                && item
+                    .urls
+                    .iter()
+                    .filter_map(|u| host_of(u))
+                    .any(|h| listed(&h, &domains))
             {
                 r.missing_2fa.push(flag.clone());
             }
@@ -146,7 +163,9 @@ pub async fn health_report<D: HttpDriver, T: PassTransport, C: PassCache>(
         if item.trashed.is_some() {
             continue;
         }
-        let Some(pw) = password_of(item) else { continue };
+        let Some(pw) = password_of(item) else {
+            continue;
+        };
         let hit = match verdict.get(pw) {
             Some(h) => *h,
             None => {
@@ -156,7 +175,10 @@ pub async fn health_report<D: HttpDriver, T: PassTransport, C: PassCache>(
             }
         };
         if hit {
-            report.breached.push(Flag { vault_id: *vault_id, item_id: *item_id });
+            report.breached.push(Flag {
+                vault_id: *vault_id,
+                item_id: *item_id,
+            });
         }
     }
     Ok(report)
@@ -164,10 +186,19 @@ pub async fn health_report<D: HttpDriver, T: PassTransport, C: PassCache>(
 
 /// Number of times `password` appears in the breach corpus (0 = not found). Sends only the first five
 /// hex characters of its SHA-1.
-pub async fn breach_check<D: HttpDriver>(auth: &AuthSession<D>, password: &str) -> Result<u32, PassError> {
-    let hex: String = Sha1::digest(password.as_bytes()).iter().map(|b| format!("{b:02X}")).collect();
+pub async fn breach_check<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    password: &str,
+) -> Result<u32, PassError> {
+    let hex: String = Sha1::digest(password.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect();
     let (prefix, suffix) = hex.split_at(5);
-    let (status, body) = auth.driver().request("GET", &format!("/v1/pass/breach/{prefix}"), None).await?;
+    let (status, body) = auth
+        .driver()
+        .request("GET", &format!("/v1/pass/breach/{prefix}"), None)
+        .await?;
     // Fail-open: 404 `no_data` (no row for this prefix) and 503 (this node has no corpus loaded) both read as "not breached".
     if (status == 404 && body.contains("no_data")) || status == 503 {
         return Ok(0);
@@ -187,5 +218,8 @@ pub async fn breach_check<D: HttpDriver>(auth: &AuthSession<D>, password: &str) 
 
 pub fn strength(password: &str) -> Strength {
     let e = zxcvbn::zxcvbn(password, &[]);
-    Strength { score: u8::from(e.score()), bits: e.guesses_log10() * std::f64::consts::LOG2_10 }
+    Strength {
+        score: u8::from(e.score()),
+        bits: e.guesses_log10() * std::f64::consts::LOG2_10,
+    }
 }

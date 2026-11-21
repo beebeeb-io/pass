@@ -3,9 +3,9 @@
 //! The frame after the version byte is core's `encrypt::seal_raw_with_aad` (AES-256-GCM, random 96-bit
 //! nonce, `nonce || ct || tag`); this module only adds the one-byte version prefix.
 
-use rand::RngCore;
 use beebeeb_core::encrypt::{open_raw_with_aad, seal_raw_with_aad};
 use beebeeb_core::kdf::FileKey;
+use rand::RngCore;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::PassError;
@@ -96,7 +96,8 @@ pub(crate) fn open(key: &[u8; 32], envelope: &[u8], aad: &[u8]) -> Result<Vec<u8
             envelope[0]
         )));
     }
-    open_raw_with_aad(&FileKey::from_bytes(*key), &envelope[1..], aad).map_err(|_| PassError::Decrypt)
+    open_raw_with_aad(&FileKey::from_bytes(*key), &envelope[1..], aad)
+        .map_err(|_| PassError::Decrypt)
 }
 
 fn aad(label: &[u8], ids: &[&uuid::Uuid]) -> Vec<u8> {
@@ -146,9 +147,14 @@ pub fn encrypt_item_with_key(
     item: &Item,
 ) -> Result<Vec<u8>, PassError> {
     let json = serde_json::to_vec(item).map_err(|e| PassError::Format(e.to_string()))?;
-    let wrapped = raw_seal(key.as_bytes(), item_key.as_bytes(), &item_key_aad(vault_id, item_id))?;
+    let wrapped = raw_seal(
+        key.as_bytes(),
+        item_key.as_bytes(),
+        &item_key_aad(vault_id, item_id),
+    )?;
     let body = raw_seal(item_key.as_bytes(), &json, &item_aad_v2(vault_id, item_id))?;
-    let len = u16::try_from(wrapped.len()).map_err(|_| PassError::Format("wrapped key too long".into()))?;
+    let len = u16::try_from(wrapped.len())
+        .map_err(|_| PassError::Format("wrapped key too long".into()))?;
     let mut env = Vec::with_capacity(3 + wrapped.len() + body.len());
     env.push(VERSION_V2);
     env.extend_from_slice(&len.to_be_bytes());
@@ -182,7 +188,8 @@ pub fn decrypt_item_keyed(
     match envelope.first() {
         Some(&VERSION_V2) => {
             let short = || PassError::Format("envelope too short".into());
-            let len = u16::from_be_bytes(envelope.get(1..3).ok_or_else(short)?.try_into().unwrap()) as usize;
+            let len = u16::from_be_bytes(envelope.get(1..3).ok_or_else(short)?.try_into().unwrap())
+                as usize;
             let wrapped = envelope.get(3..3 + len).ok_or_else(short)?;
             let body = &envelope[3 + len..];
             let mut raw = open_raw_with_aad(
@@ -202,12 +209,14 @@ pub fn decrypt_item_keyed(
                 &item_aad_v2(vault_id, item_id),
             )
             .map_err(|_| PassError::Decrypt)?;
-            let item = serde_json::from_slice(&json).map_err(|e| PassError::Format(e.to_string()))?;
+            let item =
+                serde_json::from_slice(&json).map_err(|e| PassError::Format(e.to_string()))?;
             Ok((item, Some(ik)))
         }
         _ => {
             let json = open(key.as_bytes(), envelope, &item_aad(vault_id, item_id))?;
-            let item = serde_json::from_slice(&json).map_err(|e| PassError::Format(e.to_string()))?;
+            let item =
+                serde_json::from_slice(&json).map_err(|e| PassError::Format(e.to_string()))?;
             Ok((item, None))
         }
     }
@@ -290,15 +299,22 @@ mod tests {
     fn envelope_matches_known_answers() {
         let key = [7u8; 32];
         let pt = br#"{"hello":"pass"}"#;
-        let item = unhex("01000102030405060708090a0b63a381157165b66b4d9095fd912b4e87e6a93c9f7d0b99c97cc99b32573be78f");
-        let meta = unhex("01000102030405060708090a0b63a381157165b66b4d9095fd912b4e878eea3e223dcbe36a200ac8fc255f35e7");
+        let item = unhex(
+            "01000102030405060708090a0b63a381157165b66b4d9095fd912b4e87e6a93c9f7d0b99c97cc99b32573be78f",
+        );
+        let meta = unhex(
+            "01000102030405060708090a0b63a381157165b66b4d9095fd912b4e878eea3e223dcbe36a200ac8fc255f35e7",
+        );
         assert_eq!(open(&key, &item, &item_aad(&id(1), &id(2))).unwrap(), pt);
         assert_eq!(open(&key, &meta, &vault_meta_aad(&id(1))).unwrap(), pt);
         assert!(open(&key, &item, &vault_meta_aad(&id(1))).is_err());
     }
 
     fn unhex(s: &str) -> Vec<u8> {
-        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     fn sample() -> Item {

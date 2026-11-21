@@ -18,8 +18,15 @@ type R<T> = Result<T, PassFfiError>;
 static PEERS: Mutex<Option<PeerStore>> = Mutex::new(None);
 
 pub(crate) fn peers_copy() -> PeerStore {
-    let mut p = PEERS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let mut p = PEERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
     p.set_now(now);
     p
 }
@@ -37,11 +44,19 @@ fn role(s: &str) -> R<Role> {
 impl PassSession {
     /// JSON `[{user_id, email, role}]`.
     pub fn members(&self, vault_id: String) -> R<String> {
-        json(&block_on(share::members(&self.g().auth, &uuid(&vault_id)?))?)
+        json(&block_on(share::members(
+            &self.g().auth,
+            &uuid(&vault_id)?,
+        ))?)
     }
 
     pub fn invite(&self, vault_id: String, email: String, role_name: String) -> R<()> {
-        Ok(block_on(share::invite(&self.g().auth, &uuid(&vault_id)?, &email, role(&role_name)?))?)
+        Ok(block_on(share::invite(
+            &self.g().auth,
+            &uuid(&vault_id)?,
+            &email,
+            role(&role_name)?,
+        ))?)
     }
 
     /// JSON `[{id, vault_id, vault_name, role, inviter_email, status}]`.
@@ -50,7 +65,10 @@ impl PassSession {
     }
 
     pub fn vault_invites(&self, vault_id: String) -> R<String> {
-        json(&block_on(share::vault_invites(&self.g().auth, &uuid(&vault_id)?))?)
+        json(&block_on(share::vault_invites(
+            &self.g().auth,
+            &uuid(&vault_id)?,
+        ))?)
     }
 
     pub fn accept_invite(&self, id: String) -> R<()> {
@@ -62,11 +80,27 @@ impl PassSession {
 
     /// `email`: the address the invite was typed for (may be empty); `compared` + `key_fp`: the user's "numbers match" for
     /// the digits of `safety(invitee_id)`.
-    pub fn approve_invite(&self, vault_id: String, invite_id: String, email: String, compared: bool, key_fp: String) -> R<()> {
+    pub fn approve_invite(
+        &self,
+        vault_id: String,
+        invite_id: String,
+        email: String,
+        compared: bool,
+        key_fp: String,
+    ) -> R<()> {
         let mut store = peers_copy();
         let mut g = self.g();
         let g = &mut *g;
-        let r = block_on(share::approve_invite(&g.auth, &mut g.client, &mut store, &uuid(&vault_id)?, &invite_id, &email, compared, &key_fp));
+        let r = block_on(share::approve_invite(
+            &g.auth,
+            &mut g.client,
+            &mut store,
+            &uuid(&vault_id)?,
+            &invite_id,
+            &email,
+            compared,
+            &key_fp,
+        ));
         peers_put(store);
         Ok(r?)
     }
@@ -75,7 +109,12 @@ impl PassSession {
         let mut store = peers_copy();
         let mut g = self.g();
         let g = &mut *g;
-        let r = block_on(share::finish_invite(&g.auth, &mut g.client, &mut store, &invite_id));
+        let r = block_on(share::finish_invite(
+            &g.auth,
+            &mut g.client,
+            &mut store,
+            &invite_id,
+        ));
         peers_put(store);
         Ok(r?)
     }
@@ -86,9 +125,22 @@ impl PassSession {
     }
 
     /// Pins a key after a compare (after `peer_key_changed`, or for a sender known only by id: empty `email`).
-    pub fn peer_repin(&self, email: String, user_id: String, compared: bool, key_fp: String) -> R<()> {
+    pub fn peer_repin(
+        &self,
+        email: String,
+        user_id: String,
+        compared: bool,
+        key_fp: String,
+    ) -> R<()> {
         let mut store = peers_copy();
-        let r = block_on(share::repin(&self.g().auth, &mut store, &email, &user_id, compared, &key_fp));
+        let r = block_on(share::repin(
+            &self.g().auth,
+            &mut store,
+            &email,
+            &user_id,
+            compared,
+            &key_fp,
+        ));
         peers_put(store);
         Ok(r?)
     }
@@ -112,7 +164,11 @@ impl PassSession {
     }
 
     pub fn peers_dirty(&self) -> bool {
-        PEERS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(PeerStore::is_dirty)
+        PEERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(PeerStore::is_dirty)
     }
 
     /// JSON `[{email, user_id, key_fp, public_key, compared, pinned_at}]`.
@@ -133,16 +189,27 @@ impl PassSession {
 
     /// JSON `[{share_id, vault_id, item_id, role, status, recipient_id, recipient_email, recipient_compared}]`.
     pub fn my_item_shares(&self) -> R<String> {
-        json(&block_on(share::my_item_shares(&self.g().auth, &peers_copy()))?)
+        json(&block_on(share::my_item_shares(
+            &self.g().auth,
+            &peers_copy(),
+        ))?)
     }
 
     pub fn revoke_item_share(&self, share_id: String) -> R<()> {
-        Ok(block_on(share::revoke_item_share(&self.g().auth, &share_id))?)
+        Ok(block_on(share::revoke_item_share(
+            &self.g().auth,
+            &share_id,
+        ))?)
     }
 
     /// The item shares I made in a vault to one member (offer to revoke them after removing the member).
     pub fn member_item_shares(&self, vault_id: String, user_id: String) -> R<String> {
-        json(&block_on(share::member_item_shares(&self.g().auth, &peers_copy(), &uuid(&vault_id)?, &user_id))?)
+        json(&block_on(share::member_item_shares(
+            &self.g().auth,
+            &peers_copy(),
+            &uuid(&vault_id)?,
+            &user_id,
+        ))?)
     }
 
     /// Safety number, the same on both sides.
@@ -151,22 +218,46 @@ impl PassSession {
     }
 
     pub fn set_role(&self, vault_id: String, user_id: String, role_name: String) -> R<()> {
-        Ok(block_on(share::set_role(&self.g().auth, &uuid(&vault_id)?, &user_id, role(&role_name)?))?)
+        Ok(block_on(share::set_role(
+            &self.g().auth,
+            &uuid(&vault_id)?,
+            &user_id,
+            role(&role_name)?,
+        ))?)
     }
 
     pub fn remove_member(&self, vault_id: String, user_id: String) -> R<()> {
-        Ok(block_on(share::remove_member(&self.g().auth, &uuid(&vault_id)?, &user_id))?)
+        Ok(block_on(share::remove_member(
+            &self.g().auth,
+            &uuid(&vault_id)?,
+            &user_id,
+        ))?)
     }
 
     pub fn transfer_ownership(&self, vault_id: String, user_id: String) -> R<()> {
-        Ok(block_on(share::transfer_ownership(&self.g().auth, &uuid(&vault_id)?, &user_id))?)
+        Ok(block_on(share::transfer_ownership(
+            &self.g().auth,
+            &uuid(&vault_id)?,
+            &user_id,
+        ))?)
     }
 
     pub fn leave_vault(&self, vault_id: String) -> R<()> {
-        Ok(block_on(share::leave_vault(&self.g().auth, &uuid(&vault_id)?))?)
+        Ok(block_on(share::leave_vault(
+            &self.g().auth,
+            &uuid(&vault_id)?,
+        ))?)
     }
 
-    pub fn share_item(&self, vault_id: String, item_id: String, email: String, role_name: String, compared: bool, key_fp: String) -> R<()> {
+    pub fn share_item(
+        &self,
+        vault_id: String,
+        item_id: String,
+        email: String,
+        role_name: String,
+        compared: bool,
+        key_fp: String,
+    ) -> R<()> {
         let (vid, iid) = (uuid(&vault_id)?, uuid(&item_id)?);
         let role = role(&role_name)?;
         let mut g = self.g();
@@ -177,18 +268,35 @@ impl PassSession {
             block_on(g.client.pull(&vid))?;
         }
         let mut store = peers_copy();
-        let r = block_on(share::share_item(&g.auth, &mut g.client, &mut store, &vid, &iid, &email, role, compared, &key_fp));
+        let r = block_on(share::share_item(
+            &g.auth,
+            &mut g.client,
+            &mut store,
+            &vid,
+            &iid,
+            &email,
+            role,
+            compared,
+            &key_fp,
+        ));
         peers_put(store);
         Ok(r?)
     }
 
     pub fn shared_items(&self) -> R<String> {
-        json(&block_on(share::shared_items(&self.g().auth, &peers_copy()))?)
+        json(&block_on(share::shared_items(
+            &self.g().auth,
+            &peers_copy(),
+        ))?)
     }
 
     /// JSON `{id, item}`.
     pub fn open_shared_item(&self, share_id: String) -> R<String> {
-        let (id, item) = block_on(share::open_shared_item(&self.g().auth, &peers_copy(), &share_id))?;
+        let (id, item) = block_on(share::open_shared_item(
+            &self.g().auth,
+            &peers_copy(),
+            &share_id,
+        ))?;
         json(&serde_json::json!({"id": id, "item": item}))
     }
 }

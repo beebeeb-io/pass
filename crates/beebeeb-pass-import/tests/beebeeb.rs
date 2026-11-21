@@ -17,7 +17,8 @@ fn pack(password: &str, json: &[u8]) -> Vec<u8> {
         .with_aes_encryption(zip::AesMode::Aes256, password);
     z.start_file("beebeeb-pass.json", o).unwrap();
     z.write_all(json).unwrap();
-    z.start_file("attachments/00000000-0000-4000-8000-0000000000a2/0", o).unwrap();
+    z.start_file("attachments/00000000-0000-4000-8000-0000000000a2/0", o)
+        .unwrap();
     z.write_all(b"pdf").unwrap();
     z.finish().unwrap();
     buf.into_inner()
@@ -33,17 +34,27 @@ fn own_export_round_trip() {
     assert_eq!(p.type_counts["document"], 1);
     assert_eq!(r.items.len(), 3);
     assert_eq!(p.skipped.len(), 2);
-    assert!(p.skipped.iter().any(|s| s.label == "Contract" && s.reason.contains("attachment")));
+    assert!(
+        p.skipped
+            .iter()
+            .any(|s| s.label == "Contract" && s.reason.contains("attachment"))
+    );
     assert!(p.skipped.iter().any(|s| s.label == "From the future"));
 
     let l = &r.items[0];
     assert_eq!(l.item_type, ItemType::Login);
     assert_eq!(l.tags, ["bank", "Personal"]);
     assert!(l.favorite);
-    assert_eq!((l.created, l.updated), (1_700_000_000_000, 1_700_000_100_000));
+    assert_eq!(
+        (l.created, l.updated),
+        (1_700_000_000_000, 1_700_000_100_000)
+    );
     assert_eq!(l.passkeys.len(), 1);
     assert_eq!(l.fields[1].value, "pw-fixture");
-    assert_eq!(l.extra.get("custom_future").and_then(|v| v.as_str()), Some("kept"));
+    assert_eq!(
+        l.extra.get("custom_future").and_then(|v| v.as_str()),
+        Some("kept")
+    );
     let d = &r.items[1];
     assert_eq!(d.trashed, Some(1_700_000_200_000));
     assert_eq!(d.sections[0].fields[0].value, "R-1");
@@ -73,9 +84,20 @@ fn real_export_re_imports_with_the_same_item_count() {
 
     const PW: &str = "export file password 99!";
     let root: serde_json::Value = serde_json::from_slice(&fx("beebeeb-pass.json")).unwrap();
-    let login: Item = serde_json::from_value(root["vaults"][0]["items"][0]["item"].clone()).unwrap();
+    let login: Item =
+        serde_json::from_value(root["vaults"][0]["items"][0]["item"].clone()).unwrap();
     let items = |n: usize, tag: &str| -> Vec<(Uuid, Item)> {
-        (0..n).map(|i| (Uuid::new_v4(), Item { title: format!("{tag} {i}"), ..login.clone() })).collect()
+        (0..n)
+            .map(|i| {
+                (
+                    Uuid::new_v4(),
+                    Item {
+                        title: format!("{tag} {i}"),
+                        ..login.clone()
+                    },
+                )
+            })
+            .collect()
     };
     let (a, b) = (items(60, "Personal item"), items(6, "Work item"));
     let json = document(&[
@@ -87,7 +109,10 @@ fn real_export_re_imports_with_the_same_item_count() {
     w.attachment(&a[0].0, 0, b"attachment bytes").unwrap();
     let file = w.finish().unwrap();
 
-    assert_eq!(guess("beebeeb-pass-export.zip", &file[..file.len().min(4096)]), Some(Format::Beebeeb));
+    assert_eq!(
+        guess("beebeeb-pass-export.zip", &file[..file.len().min(4096)]),
+        Some(Format::Beebeeb)
+    );
     let r = import(Format::Beebeeb, &file, NOW, Some(PW)).unwrap();
     assert_eq!(r.items.len(), 66);
     assert_eq!(r.preview.total(), 66);
@@ -99,8 +124,17 @@ fn real_export_re_imports_with_the_same_item_count() {
     assert!(import(Format::Beebeeb, &file, NOW, None).is_err());
     assert!(import(Format::Beebeeb, &file, NOW, Some("export file password 99")).is_err());
     // A non-ASCII password round-trips too (bytes as typed on both sides).
-    let file = ArchiveWriter::new("wächtwoord 🐝", &json).unwrap().finish().unwrap();
-    assert_eq!(import(Format::Beebeeb, &file, NOW, Some("wächtwoord 🐝")).unwrap().items.len(), 66);
+    let file = ArchiveWriter::new("wächtwoord 🐝", &json)
+        .unwrap()
+        .finish()
+        .unwrap();
+    assert_eq!(
+        import(Format::Beebeeb, &file, NOW, Some("wächtwoord 🐝"))
+            .unwrap()
+            .items
+            .len(),
+        66
+    );
 }
 
 /// One item of EVERY type (fields, section, urls, TOTP, notes) through the real export and back:

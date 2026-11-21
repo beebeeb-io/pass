@@ -15,38 +15,38 @@ use zeroize::Zeroizing;
 use crate::hello::{self, HelloError};
 use crate::keybag::{KeyError, Keybag};
 use crate::session::{Session, Snapshot, is_offline, is_unauthorized};
-use beebeeb_pass::error::TransportError;
 use crate::store::OpenVault;
+use beebeeb_pass::error::TransportError;
 
-mod auth;
-mod lock;
-mod list;
-mod item;
-mod editor;
-mod generator;
-mod import;
-mod export;
-mod settings;
 mod account;
-pub mod share;
-pub mod send;
+mod attachments;
+mod auth;
+mod editor;
 pub mod emergency;
-pub mod travel;
+mod export;
+mod generator;
 pub mod health;
 mod history;
-mod attachments;
+mod import;
+mod item;
 pub mod link;
+mod list;
+mod lock;
 mod quick;
+pub mod send;
+mod settings;
+pub mod share;
+pub mod travel;
 
-pub use auth::*;
-pub use lock::*;
-pub use list::*;
-pub use item::*;
-pub use import::*;
-pub use export::*;
 pub use account::*;
-pub use history::*;
 pub use attachments::*;
+pub use auth::*;
+pub use export::*;
+pub use history::*;
+pub use import::*;
+pub use item::*;
+pub use list::*;
+pub use lock::*;
 
 pub type Shared = Arc<Mutex<Session>>;
 
@@ -109,7 +109,10 @@ fn disk_words() -> &'static str {
         ))
     }
     #[cfg(not(target_os = "macos"))]
-    interned(format!("Beebeeb couldn't save the local copy on {}.", crate::platform::device_name()))
+    interned(format!(
+        "Beebeeb couldn't save the local copy on {}.",
+        crate::platform::device_name()
+    ))
 }
 
 impl Fail {
@@ -124,8 +127,14 @@ impl Fail {
             Fail::WrongKey => "That recovery phrase doesn't open this account's vault.",
             Fail::NoNetwork => "Beebeeb can't be reached. Check your connection.",
             Fail::NotSaved => "You're offline. That change wasn't saved.",
-            Fail::Hello(HelloError::Cancelled) => interned(format!("{} was cancelled. Use your password instead.", crate::platform::unlock_name())),
-            Fail::Hello(_) => interned(format!("{} couldn't unlock Pass. Use your password instead.", crate::platform::unlock_name())),
+            Fail::Hello(HelloError::Cancelled) => interned(format!(
+                "{} was cancelled. Use your password instead.",
+                crate::platform::unlock_name()
+            )),
+            Fail::Hello(_) => interned(format!(
+                "{} couldn't unlock Pass. Use your password instead.",
+                crate::platform::unlock_name()
+            )),
             Fail::WrongPin(2) => "That PIN isn't right. 2 tries left.",
             Fail::WrongPin(1) => "That PIN isn't right. 1 try left.",
             Fail::WrongPin(_) => "That PIN isn't right.",
@@ -134,8 +143,12 @@ impl Fail {
             Fail::Disk => disk_words(),
             Fail::Failed => "Beebeeb couldn't open the vault. Nothing was unlocked.",
             Fail::NotEnabled => "Pass isn't enabled for your account yet.",
-            Fail::NoPassApi => "This Beebeeb server has no Pass API yet, so the vault can't be opened. Your recovery phrase was not the problem.",
-            Fail::Unavailable => "Deleting your account isn't available in this app yet. Nothing was deleted.",
+            Fail::NoPassApi => {
+                "This Beebeeb server has no Pass API yet, so the vault can't be opened. Your recovery phrase was not the problem."
+            }
+            Fail::Unavailable => {
+                "Deleting your account isn't available in this app yet. Nothing was deleted."
+            }
         }
     }
 }
@@ -146,14 +159,21 @@ fn fail(e: &PassError) -> Fail {
         _ if is_offline(e) => Fail::NoNetwork,
         _ if is_unauthorized(e) => Fail::Expired,
         PassError::Decrypt => Fail::WrongKey,
-        PassError::Transport(TransportError::Http { status: 404 | 405 | 501, .. }) => Fail::NoPassApi,
+        PassError::Transport(TransportError::Http {
+            status: 404 | 405 | 501,
+            ..
+        }) => Fail::NoPassApi,
         PassError::Auth(_) => Fail::Auth,
         _ => Fail::Failed,
     }
 }
 
 fn fail_write(e: &PassError) -> Fail {
-    if is_offline(e) { Fail::NotSaved } else { fail(e) }
+    if is_offline(e) {
+        Fail::NotSaved
+    } else {
+        fail(e)
+    }
 }
 
 fn lock(s: &Shared) -> MutexGuard<'_, Session> {
@@ -169,7 +189,10 @@ pub struct Opened {
     pub note: Option<&'static str>,
 }
 
-fn persist(dir: &Path, result: Result<(OpenVault, Snapshot), PassError>) -> Result<OpenVault, Fail> {
+fn persist(
+    dir: &Path,
+    result: Result<(OpenVault, Snapshot), PassError>,
+) -> Result<OpenVault, Fail> {
     let (vault, snap) = result.map_err(|e| fail_write(&e))?;
     let _ = snap.save(dir);
     Ok(vault)
@@ -181,7 +204,12 @@ mod fail_map_tests {
 
     #[test]
     fn missing_pass_api_is_not_a_wrong_phrase() {
-        let http = |status| PassError::Transport(TransportError::Http { status, body: String::new() });
+        let http = |status| {
+            PassError::Transport(TransportError::Http {
+                status,
+                body: String::new(),
+            })
+        };
         assert_eq!(fail(&http(404)), Fail::NoPassApi);
         assert_ne!(Fail::NoPassApi.words(), Fail::WrongKey.words());
         assert_eq!(fail(&PassError::Decrypt), Fail::WrongKey);

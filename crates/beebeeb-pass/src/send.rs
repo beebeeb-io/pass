@@ -80,13 +80,18 @@ fn check(status: u16, body: &str) -> Result<(), PassError> {
     if (200..300).contains(&status) {
         Ok(())
     } else {
-        Err(TransportError::Http { status, body: body.to_string() }.into())
+        Err(TransportError::Http {
+            status,
+            body: body.to_string(),
+        }
+        .into())
     }
 }
 
 fn parse<R: serde::de::DeserializeOwned>(status: u16, body: &str) -> Result<R, PassError> {
     check(status, body)?;
-    serde_json::from_str(body).map_err(|e| TransportError::Network(format!("bad response: {e}")).into())
+    serde_json::from_str(body)
+        .map_err(|e| TransportError::Network(format!("bad response: {e}")).into())
 }
 
 /// `expires_secs` 3600..=2_592_000, `max_views` 1..=100.
@@ -100,7 +105,9 @@ pub async fn send_create<D: HttpDriver, T: PassTransport, C: PassCache>(
     password: Option<&str>,
 ) -> Result<SendCreated, PassError> {
     if !(MIN_EXPIRES..=MAX_EXPIRES).contains(&expires_secs) {
-        return Err(PassError::Limit(format!("expiry must be {MIN_EXPIRES}..={MAX_EXPIRES} seconds")));
+        return Err(PassError::Limit(format!(
+            "expiry must be {MIN_EXPIRES}..={MAX_EXPIRES} seconds"
+        )));
     }
     if matches!(max_views, Some(v) if !(1..=100).contains(&v)) {
         return Err(PassError::Limit("max views must be 1..=100".into()));
@@ -111,7 +118,9 @@ pub async fn send_create<D: HttpDriver, T: PassTransport, C: PassCache>(
         client.pull(vault_id).await?;
         cached = client.cache().get_item(vault_id, item_id)?;
     }
-    let mut snapshot = cached.ok_or_else(|| PassError::Format("item not found".into()))?.item;
+    let mut snapshot = cached
+        .ok_or_else(|| PassError::Format("item not found".into()))?
+        .item;
     // A Send carries the item only: attachments stay behind, so do the item key and history.
     snapshot.attachments.clear();
     let json = serde_json::to_vec(&snapshot).map_err(|e| PassError::Format(e.to_string()))?;
@@ -131,9 +140,15 @@ pub async fn send_create<D: HttpDriver, T: PassTransport, C: PassCache>(
         password,
     };
     let body = serde_json::to_string(&body).map_err(|e| PassError::Format(e.to_string()))?;
-    let (status, text) = auth.driver().request("POST", "/v1/pass/send", Some(body)).await?;
+    let (status, text) = auth
+        .driver()
+        .request("POST", "/v1/pass/send", Some(body))
+        .await?;
     check(status, &text)?;
-    Ok(SendCreated { url: format!("{SEND_URL_BASE}{id}#{fragment}"), id })
+    Ok(SendCreated {
+        url: format!("{SEND_URL_BASE}{id}#{fragment}"),
+        id,
+    })
 }
 
 pub async fn send_list<D: HttpDriver>(auth: &AuthSession<D>) -> Result<Vec<SendInfo>, PassError> {
@@ -144,7 +159,10 @@ pub async fn send_list<D: HttpDriver>(auth: &AuthSession<D>) -> Result<Vec<SendI
 }
 
 pub async fn send_revoke<D: HttpDriver>(auth: &AuthSession<D>, id: &str) -> Result<(), PassError> {
-    let (status, text) = auth.driver().request("DELETE", &format!("/v1/pass/send/{}", enc(id)?), None).await?;
+    let (status, text) = auth
+        .driver()
+        .request("DELETE", &format!("/v1/pass/send/{}", enc(id)?), None)
+        .await?;
     check(status, &text)
 }
 
@@ -176,18 +194,24 @@ pub async fn send_open<D: HttpDriver>(
         None => driver.request_public("GET", &path, None).await?,
         Some(p) => {
             let body = serde_json::json!({ "password": p }).to_string();
-            driver.request_public("POST", &format!("{path}/open"), Some(body)).await?
+            driver
+                .request_public("POST", &format!("{path}/open"), Some(body))
+                .await?
         }
     };
     check(status, &text)?;
     // A password link answers a bare GET with 200 {"requires_password":true}: no ciphertext, nothing to decrypt.
     if password.is_none()
-        && serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["requires_password"].as_bool()) == Some(true)
+        && serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v["requires_password"].as_bool())
+            == Some(true)
     {
         return Err(PassError::Auth("password_required".into()));
     }
     let opened: Opened = parse(status, &text)?;
     let sealed = unb64(&opened.ciphertext)?;
-    let json = open_raw_with_aad(&FileKey::from_bytes(key), &sealed, &aad(id)).map_err(|_| PassError::Decrypt)?;
+    let json = open_raw_with_aad(&FileKey::from_bytes(key), &sealed, &aad(id))
+        .map_err(|_| PassError::Decrypt)?;
     serde_json::from_slice(&json).map_err(|e| PassError::Format(e.to_string()))
 }

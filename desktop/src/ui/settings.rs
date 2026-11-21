@@ -8,7 +8,9 @@ use crate::app::account::Section;
 use crate::app::settings::{ThemePref, clip_words, lock_words};
 
 pub(super) fn section_label(key: &str, words: &str, t: &Theme) -> El {
-    el().px(14.0).pt(10.0).child(label(key, words, type_::SECTION_LABEL, t.text_secondary))
+    el().px(14.0)
+        .pt(10.0)
+        .child(label(key, words, type_::SECTION_LABEL, t.text_secondary))
 }
 
 pub(super) fn chevron(key: &str, t: &Theme) -> El {
@@ -21,15 +23,41 @@ pub(super) fn value(key: &str, words: &str, t: &Theme) -> El {
 
 /// One white card holding rows.
 pub(super) fn group(rows: Vec<El>, t: &Theme) -> El {
-    col().w_full().radius(10.0).fill(t.paper).border(1.0, t.card_border).children(rows)
+    col()
+        .w_full()
+        .radius(10.0)
+        .fill(t.paper)
+        .border(1.0, t.card_border)
+        .children(rows)
 }
 
 /// A row in a card: the title (and an optional second line) on the left, whatever `trailing` is on the right.
-pub(super) fn item_row(key: &str, title: &str, sub: Option<&str>, trailing: El, red: bool, t: &Theme) -> El {
-    let color = if red { crate::tokens::red_text(t.dark) } else { t.text };
-    let mut words = col().gap(1.0).justify_center().child(label(&format!("{key}-title"), title, type_::LIST_ITEM, color));
+pub(super) fn item_row(
+    key: &str,
+    title: &str,
+    sub: Option<&str>,
+    trailing: El,
+    red: bool,
+    t: &Theme,
+) -> El {
+    let color = if red {
+        crate::tokens::red_text(t.dark)
+    } else {
+        t.text
+    };
+    let mut words = col().gap(1.0).justify_center().child(label(
+        &format!("{key}-title"),
+        title,
+        type_::LIST_ITEM,
+        color,
+    ));
     if let Some(sub) = sub {
-        words = words.child(label(&format!("{key}-sub"), sub, type_::BODY, t.text_secondary));
+        words = words.child(label(
+            &format!("{key}-sub"),
+            sub,
+            type_::BODY,
+            t.text_secondary,
+        ));
     }
     row()
         .key(key.to_string())
@@ -63,7 +91,10 @@ fn side(key: &str, words: &str, on: bool, to: Section, t: &Theme) -> El {
 /// The settings window: its sidebar on the left, one page on the right.
 pub(super) fn shell(s: &State, t: &Theme, page: El) -> El {
     let cur = s.acct.section;
-    let security = matches!(cur, Section::Security | Section::DeleteWarn | Section::DeleteType);
+    let security = matches!(
+        cur,
+        Section::Security | Section::DeleteWarn | Section::DeleteType
+    );
     let sidebar = col()
         .w(200.0)
         .h_full()
@@ -71,20 +102,84 @@ pub(super) fn shell(s: &State, t: &Theme, page: El) -> El {
         .py(12.0)
         .gap(2.0)
         .fill(t.sidebar_bg)
-        .child(nav("settings-back", "‹  Back to Pass", false, t).on_press(|s: &mut State| s.leave_settings()))
+        .child(
+            nav("settings-back", "‹  Back to Pass", false, t)
+                .on_press(|s: &mut State| s.leave_settings()),
+        )
         .child(el().h(8.0))
-        .child(label("side-settings", "SETTINGS", type_::SECTION_LABEL, t.text_secondary))
-        .child(side("set-general", "General", cur == Section::General, Section::General, t))
-        .child(side("set-account", "Account", cur == Section::Account, Section::Account, t))
-        .child(side("set-security", "Security", security, Section::Security, t))
-        .child(side("set-devices", "Devices and sessions", cur == Section::Devices, Section::Devices, t))
-        .child(side("set-browsers", "Browsers", cur == Section::Browsers, Section::Browsers, t))
+        .child(label(
+            "side-settings",
+            "SETTINGS",
+            type_::SECTION_LABEL,
+            t.text_secondary,
+        ))
+        .child(side(
+            "set-general",
+            "General",
+            cur == Section::General,
+            Section::General,
+            t,
+        ))
+        .child(side(
+            "set-account",
+            "Account",
+            cur == Section::Account,
+            Section::Account,
+            t,
+        ))
+        .child(side(
+            "set-security",
+            "Security",
+            security,
+            Section::Security,
+            t,
+        ))
+        .child(side(
+            "set-devices",
+            "Devices and sessions",
+            cur == Section::Devices,
+            Section::Devices,
+            t,
+        ))
+        .child(side(
+            "set-browsers",
+            "Browsers",
+            cur == Section::Browsers,
+            Section::Browsers,
+            t,
+        ))
         .child(el().h(8.0))
-        .child(label("side-pass", "PASS", type_::SECTION_LABEL, t.text_secondary))
-        .child(side("set-autolock", "Auto-lock", cur == Section::AutoLock, Section::AutoLock, t))
-        .child(side("set-data", "Data", cur == Section::Data, Section::Data, t));
+        .child(label(
+            "side-pass",
+            "PASS",
+            type_::SECTION_LABEL,
+            t.text_secondary,
+        ))
+        .child(side(
+            "set-autolock",
+            "Auto-lock",
+            cur == Section::AutoLock,
+            Section::AutoLock,
+            t,
+        ))
+        .child(side(
+            "set-data",
+            "Data",
+            cur == Section::Data,
+            Section::Data,
+            t,
+        ));
     row().w_full().h_full().child(sidebar).child(
-        col().grow(1.0).h_full().fill(t.surface).px(30.0).py(24.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(col().w(520.0).gap(10.0).child(page)),
+        col()
+            .grow(1.0)
+            .h_full()
+            .fill(t.surface)
+            .px(30.0)
+            .py(24.0)
+            .scroll(rune::ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(col().w(520.0).gap(10.0).child(page)),
     )
 }
 
@@ -126,12 +221,25 @@ fn general(s: &State, t: &Theme) -> El {
         let rows = links
             .into_iter()
             .map(|b| {
-                let title = if n == 1 { "Install the browser extension".to_string() } else { format!("Install the extension for {}", b.name()) };
-                item_row(&format!("ext-row-{}", b.name()), &title, None, chevron(&format!("ext-chev-{}", b.name()), t), false, t)
-                    .on_press(move |s: &mut State| s.ext_open_store(b))
+                let title = if n == 1 {
+                    "Install the browser extension".to_string()
+                } else {
+                    format!("Install the extension for {}", b.name())
+                };
+                item_row(
+                    &format!("ext-row-{}", b.name()),
+                    &title,
+                    None,
+                    chevron(&format!("ext-chev-{}", b.name()), t),
+                    false,
+                    t,
+                )
+                .on_press(move |s: &mut State| s.ext_open_store(b))
             })
             .collect();
-        page = page.child(section_label("ext-label", "Browser extension", t)).child(group(rows, t));
+        page = page
+            .child(section_label("ext-label", "Browser extension", t))
+            .child(group(rows, t));
     }
     page
 }
@@ -143,26 +251,62 @@ fn auto_lock(s: &State, t: &Theme) -> El {
         .child(section_label("autolock-label", "Auto-lock and unlock", t))
         .child(group(
             vec![
-                item_row("autolock-row", "Auto-lock", None, row().gap(8.0).child(value("autolock-value", &lock_words(s.auto_lock_secs()), t)).child(chevron("autolock-chev", t)), false, t)
-                    .on_press(|s: &mut State| s.cycle_auto_lock()),
-                item_row("lock-now-row", "Lock now", None, label("lock-now-kbd", "", type_::KBD, t.text_secondary), false, t)
-                    .on_press(|s: &mut State| s.lock()),
+                item_row(
+                    "autolock-row",
+                    "Auto-lock",
+                    None,
+                    row()
+                        .gap(8.0)
+                        .child(value("autolock-value", &lock_words(s.auto_lock_secs()), t))
+                        .child(chevron("autolock-chev", t)),
+                    false,
+                    t,
+                )
+                .on_press(|s: &mut State| s.cycle_auto_lock()),
+                item_row(
+                    "lock-now-row",
+                    "Lock now",
+                    None,
+                    label("lock-now-kbd", "", type_::KBD, t.text_secondary),
+                    false,
+                    t,
+                )
+                .on_press(|s: &mut State| s.lock()),
             ],
             t,
         ))
-        .child(label("autolock-note", "These are Pass's own guards for the vault. They are not another recovery phrase.", type_::BODY, t.text_secondary).wrap())
+        .child(
+            label(
+                "autolock-note",
+                "These are Pass's own guards for the vault. They are not another recovery phrase.",
+                type_::BODY,
+                t.text_secondary,
+            )
+            .wrap(),
+        )
 }
 
 fn data(_s: &State, t: &Theme) -> El {
-    let go = |key: &str, words: &str| item_row(key, words, None, chevron(&format!("{key}-chev"), t), false, t);
+    let go = |key: &str, words: &str| {
+        item_row(
+            key,
+            words,
+            None,
+            chevron(&format!("{key}-chev"), t),
+            false,
+            t,
+        )
+    };
     col()
         .gap(10.0)
         .child(page_title("data-title", "Data", None, t))
         .child(section_label("data-label", "Data", t))
         .child(group(
             vec![
-                go("data-import", "Import from another manager").on_press(|s: &mut State| s.data_import()),
-                go("data-export", "Export a vault").on_press(|s: &mut State| s.data_go(Screen::Export)),
+                go("data-import", "Import from another manager")
+                    .on_press(|s: &mut State| s.data_import()),
+                go("data-export", "Export a vault")
+                    .on_press(|s: &mut State| s.data_go(Screen::Export)),
             ],
             t,
         ))
@@ -170,9 +314,9 @@ fn data(_s: &State, t: &Theme) -> El {
         .child(group(
             vec![
                 go("data-health", "Health").on_press(|s: &mut State| s.data_go(Screen::Health)),
-                go("data-travel", "Travel mode").on_press(|s: &mut State| s.data_go(Screen::Travel)),
+                go("data-travel", "Travel mode")
+                    .on_press(|s: &mut State| s.data_go(Screen::Travel)),
             ],
             t,
         ))
 }
-

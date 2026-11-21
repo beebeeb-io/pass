@@ -21,24 +21,37 @@ fn chrome() {
 fn onepassword_csv() {
     let r = import_1password_csv(&fx("1password.csv"), NOW).unwrap();
     assert_eq!((r.preview.login, r.preview.note, r.preview.card), (1, 1, 1));
-    assert_eq!(r.preview.skipped[0].reason, "unsupported type software license");
+    assert_eq!(
+        r.preview.skipped[0].reason,
+        "unsupported type software license"
+    );
     let gh = &r.items[0];
     assert!(gh.totp.as_deref().unwrap().starts_with("otpauth://"));
-    assert!(gh.fields.iter().any(|f| f.name == "Recovery" && f.value == "rc-1"));
+    assert!(
+        gh.fields
+            .iter()
+            .any(|f| f.name == "Recovery" && f.value == "rc-1")
+    );
 }
 
 #[test]
 fn bitwarden() {
     let r = import_bitwarden_json(&fx("bitwarden.json"), NOW).unwrap();
     assert_eq!(r.preview.counts()["login"], 1);
-    assert_eq!((r.preview.note, r.preview.card, r.preview.identity), (1, 1, 1));
+    assert_eq!(
+        (r.preview.note, r.preview.card, r.preview.identity),
+        (1, 1, 1)
+    );
     assert_eq!(r.preview.skipped.len(), 1);
     let m = &r.items[0];
     assert_eq!(m.urls.len(), 1);
     assert_eq!(m.created, 1_714_566_600_000);
     assert!(m.totp.is_some());
     assert_eq!(r.items[0].item_type, ItemType::Login);
-    assert!(matches!(import_bitwarden_json(&fx("bitwarden-encrypted.json"), NOW), Err(ImportError::Encrypted)));
+    assert!(matches!(
+        import_bitwarden_json(&fx("bitwarden-encrypted.json"), NOW),
+        Err(ImportError::Encrypted)
+    ));
 }
 
 #[test]
@@ -56,7 +69,8 @@ fn onepux() {
 
     let mut buf = std::io::Cursor::new(Vec::new());
     let mut z = zip::ZipWriter::new(&mut buf);
-    z.start_file("export.data", zip::write::SimpleFileOptions::default()).unwrap();
+    z.start_file("export.data", zip::write::SimpleFileOptions::default())
+        .unwrap();
     z.write_all(&data).unwrap();
     z.finish().unwrap();
     let r2 = import_1pux(buf.get_ref(), NOW).unwrap();
@@ -76,8 +90,14 @@ fn registry_ids_unique_and_round_trip() {
 #[test]
 fn registry_import_matches_direct() {
     let a = import(Format::ChromeCsv, &fx("chrome.csv"), NOW, None).unwrap();
-    assert_eq!(a.preview, import_chrome_csv(&fx("chrome.csv"), NOW).unwrap().preview);
-    assert!(matches!(import(Format::Kdbx, b"x", NOW, Some("pw")), Err(ImportError::Format("kdbx", _))));
+    assert_eq!(
+        a.preview,
+        import_chrome_csv(&fx("chrome.csv"), NOW).unwrap().preview
+    );
+    assert!(matches!(
+        import(Format::Kdbx, b"x", NOW, Some("pw")),
+        Err(ImportError::Format("kdbx", _))
+    ));
 }
 
 #[test]
@@ -93,9 +113,27 @@ fn guess_fixtures() {
     }
     assert_eq!(guess("My Vault.1pux", b"PK\x03\x04"), Some(Format::OnePux));
     assert_eq!(guess("x.kdbx", b"\x03\xd9"), Some(Format::Kdbx));
-    assert_eq!(guess("Safari Passwords.csv", b"Title,URL,Username,Password,Notes,OTPAuth\n"), Some(Format::SafariCsv));
-    assert_eq!(guess("a.csv", b"url,username,password,httpRealm,formActionOrigin\n"), Some(Format::FirefoxCsv));
-    assert_eq!(guess("lp.csv", b"url,username,password,totp,extra,name,grouping,fav\n"), Some(Format::LastpassCsv));
+    assert_eq!(
+        guess(
+            "Safari Passwords.csv",
+            b"Title,URL,Username,Password,Notes,OTPAuth\n"
+        ),
+        Some(Format::SafariCsv)
+    );
+    assert_eq!(
+        guess(
+            "a.csv",
+            b"url,username,password,httpRealm,formActionOrigin\n"
+        ),
+        Some(Format::FirefoxCsv)
+    );
+    assert_eq!(
+        guess(
+            "lp.csv",
+            b"url,username,password,totp,extra,name,grouping,fav\n"
+        ),
+        Some(Format::LastpassCsv)
+    );
     assert_eq!(guess("random.bin", b"\x00\x01"), None);
 }
 
@@ -107,7 +145,12 @@ fn firefox() {
     assert_eq!(r.items[0].title, "www.example.org");
     assert_eq!(r.items[0].created, 1_700_000_000_000);
     assert_eq!(r.items[0].updated, 1_700_000_200_000);
-    assert!(r.items[1].fields.iter().any(|f| f.name == "HTTP realm" && f.value == "Private Area"));
+    assert!(
+        r.items[1]
+            .fields
+            .iter()
+            .any(|f| f.name == "HTTP realm" && f.value == "Private Area")
+    );
 }
 
 #[test]
@@ -115,7 +158,13 @@ fn safari_otp_lands_in_totp() {
     let r = import(Format::SafariCsv, &fx("safari.csv"), NOW, None).unwrap();
     assert_eq!(r.preview.login, 2);
     assert_eq!(r.preview.skipped.len(), 1);
-    assert!(r.items[0].totp.as_deref().unwrap().starts_with("otpauth://totp/"));
+    assert!(
+        r.items[0]
+            .totp
+            .as_deref()
+            .unwrap()
+            .starts_with("otpauth://totp/")
+    );
     assert_eq!(r.items[0].notes, "two\nlines");
     assert!(r.items[1].totp.is_none());
 }
@@ -137,6 +186,10 @@ fn bitwarden_csv() {
     assert!(l.favorite);
     assert_eq!(l.urls.len(), 2);
     assert!(l.totp.is_some());
-    assert!(l.fields.iter().any(|f| f.name == "PIN" && f.value == "0000"));
+    assert!(
+        l.fields
+            .iter()
+            .any(|f| f.name == "PIN" && f.value == "0000")
+    );
     assert!(!r.items[1].favorite);
 }

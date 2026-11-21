@@ -68,7 +68,11 @@ impl Conn {
             }
         });
         let mut c = Conn { out, rx, peer };
-        let hello = Wire::Hello { v: 1, origin: format!("chrome-extension://{}/", EXTENSION_IDS[0]), browser: "edge".into() };
+        let hello = Wire::Hello {
+            v: 1,
+            origin: format!("chrome-extension://{}/", EXTENSION_IDS[0]),
+            browser: "edge".into(),
+        };
         c.send(&hello);
         c
     }
@@ -95,7 +99,9 @@ impl Conn {
     fn pair(&mut self, app_yes: impl FnOnce(&str)) {
         let w = self.peer.begin();
         self.send(&w);
-        let ExtEvent::Code(code) = self.expect() else { panic!("no code") };
+        let ExtEvent::Code(code) = self.expect() else {
+            panic!("no code")
+        };
         let w = self.peer.confirm();
         self.send(&w);
         app_yes(&code);
@@ -127,7 +133,9 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
 
 fn records(dir: &std::path::Path) -> usize {
     let s = std::fs::read_to_string(dir.join(PAIRS_FILE)).unwrap_or_else(|_| "[]".into());
-    serde_json::from_str::<Vec<serde_json::Value>>(&s).unwrap().len()
+    serde_json::from_str::<Vec<serde_json::Value>>(&s)
+        .unwrap()
+        .len()
 }
 
 #[test]
@@ -135,7 +143,11 @@ fn the_real_extension_peer_pairs_unlocks_locks_and_signs_out_with_the_service() 
     let (_g, dir, sock) = setup("svc");
     let (tx, events) = channel();
     let tx = Mutex::new(tx);
-    let svc = Browsers::start(dir.clone(), Box::new(move |e| drop(tx.lock().unwrap().send(e))), secrets());
+    let svc = Browsers::start(
+        dir.clone(),
+        Box::new(move |e| drop(tx.lock().unwrap().send(e))),
+        secrets(),
+    );
     svc.set_account(Some(EMAIL.into()));
     svc.set_state(AppState::Open);
 
@@ -163,12 +175,20 @@ fn the_real_extension_peer_pairs_unlocks_locks_and_signs_out_with_the_service() 
     assert_eq!(c.expect(), ExtEvent::Unlock);
     assert!(c.peer.take_handoff().is_some());
     while let Ok(e) = events.recv_timeout(Duration::from_millis(300)) {
-        assert!(!matches!(e, BrowserEvent::Lock | BrowserEvent::RequestUnlock | BrowserEvent::PairPrompt), "{e:?}");
+        assert!(
+            !matches!(
+                e,
+                BrowserEvent::Lock | BrowserEvent::RequestUnlock | BrowserEvent::PairPrompt
+            ),
+            "{e:?}"
+        );
     }
 
     // Lock, extension -> app: the app is told; its own broadcast does not echo it back.
     c.ev(Event::Lock);
-    wait_for("lock event", || matches!(events.try_recv(), Ok(BrowserEvent::Lock)));
+    wait_for("lock event", || {
+        matches!(events.try_recv(), Ok(BrowserEvent::Lock))
+    });
     svc.set_state(AppState::Locked);
     assert!(c.silent(), "lock echoed");
 
@@ -185,7 +205,9 @@ fn the_real_extension_peer_pairs_unlocks_locks_and_signs_out_with_the_service() 
     assert_eq!(c.expect(), ExtEvent::State(AppState::Open));
     assert_eq!(c.expect(), ExtEvent::Unlock);
     c.ev(Event::SignedOut);
-    wait_for("signed-out event", || matches!(events.try_recv(), Ok(BrowserEvent::SignedOut)));
+    wait_for("signed-out event", || {
+        matches!(events.try_recv(), Ok(BrowserEvent::SignedOut))
+    });
     svc.set_state(AppState::SignedOut);
     assert!(c.silent(), "sign-out echoed");
     assert!(svc.paired().is_empty());
@@ -217,18 +239,30 @@ fn the_window_follows_a_browser_and_leads_it() {
     use crate::store::OpenVault;
 
     let (_g, dir, sock) = setup("win");
-    let mut s = State::with(dir.clone(), Net::new(Server::default()), "http://test/api".into(), false);
+    let mut s = State::with(
+        dir.clone(),
+        Net::new(Server::default()),
+        "http://test/api".into(),
+        false,
+    );
     s.email.text = EMAIL.into();
     s.start_browsers(dir.clone());
     let open = |s: &mut State| {
-        s.open = Some(OpenVault::new("Personal".into(), Uuid::nil(), Vec::new(), true));
+        s.open = Some(OpenVault::new(
+            "Personal".into(),
+            Uuid::nil(),
+            Vec::new(),
+            true,
+        ));
         s.screen = Screen::Vault;
         s.browsers_open();
     };
-    let settle = |s: &mut State, f: &dyn Fn(&State) -> bool| wait_for("window", || {
-        s.drain();
-        f(s)
-    });
+    let settle = |s: &mut State, f: &dyn Fn(&State) -> bool| {
+        wait_for("window", || {
+            s.drain();
+            f(s)
+        })
+    };
     open(&mut s);
 
     // A pairing shows a prompt in the window; Confirm completes it.

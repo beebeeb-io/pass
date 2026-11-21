@@ -41,13 +41,19 @@ impl PassSession {
     /// `{entries: [{id, kind, at, device_name, ip_region}], next}`.
     #[wasm_bindgen(js_name = activity)]
     pub async fn activity(&self, cursor: Option<String>) -> Result<JsValue, JsError> {
-        to_js(&core::activity(&self.auth, cursor.as_deref()).await.map_err(pe)?)
+        to_js(
+            &core::activity(&self.auth, cursor.as_deref())
+                .await
+                .map_err(pe)?,
+        )
     }
 
     /// Registers this browser; returns the 32-byte revoke secret (store it in KV `revoke`).
     #[wasm_bindgen(js_name = registerDevice)]
     pub async fn register_device(&self, device_id: &str) -> Result<Vec<u8>, JsError> {
-        core::register_device(&self.auth, device_id).await.map_err(pe)
+        core::register_device(&self.auth, device_id)
+            .await
+            .map_err(pe)
     }
 }
 
@@ -55,15 +61,31 @@ impl PassSession {
 struct Public(FetchDriver);
 
 impl HttpDriver for Public {
-    async fn request(&self, m: &str, p: &str, b: Option<String>) -> Result<(u16, String), TransportError> {
+    async fn request(
+        &self,
+        m: &str,
+        p: &str,
+        b: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         self.0.request_public(m, p, b).await
     }
-    async fn request_public(&self, m: &str, p: &str, b: Option<String>) -> Result<(u16, String), TransportError> {
+    async fn request_public(
+        &self,
+        m: &str,
+        p: &str,
+        b: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         self.0.request_public(m, p, b).await
     }
 }
 
 #[wasm_bindgen(js_name = revokeWithSecret)]
-pub async fn revoke_with_secret(fetch: Function, device_id: &str, secret: &[u8]) -> Result<(), JsError> {
-    core::revoke_with_secret(&Public(FetchDriver::new(fetch)), device_id, secret).await.map_err(pe)
+pub async fn revoke_with_secret(
+    fetch: Function,
+    device_id: &str,
+    secret: &[u8],
+) -> Result<(), JsError> {
+    core::revoke_with_secret(&Public(FetchDriver::new(fetch)), device_id, secret)
+        .await
+        .map_err(pe)
 }

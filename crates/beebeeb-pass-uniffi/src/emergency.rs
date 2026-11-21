@@ -16,18 +16,31 @@ impl PassSession {
     }
 
     pub fn emergency_invite(&self, email: String, wait_days: u32) -> R<()> {
-        Ok(block_on(core::emergency_invite(&self.g().auth, &email, wait_days))?)
+        Ok(block_on(core::emergency_invite(
+            &self.g().auth,
+            &email,
+            wait_days,
+        ))?)
     }
 
     /// JSON `{digits, key_fp}` for grant `id` (either party; the same digits on both sides).
     pub fn emergency_safety(&self, id: String) -> R<String> {
-        json(&block_on(core::emergency_safety_number(&self.g().auth, &id))?)
+        json(&block_on(core::emergency_safety_number(
+            &self.g().auth,
+            &id,
+        ))?)
     }
 
     /// Grantor: seals `pass_root` to the grantee through core with `Compared(key_fp)`; first contact needs `compared`.
     pub fn emergency_confirm(&self, id: String, compared: bool, key_fp: String) -> R<()> {
         let mut store = peers_copy();
-        let r = block_on(core::emergency_confirm(&self.g().auth, &mut store, &id, compared, &key_fp));
+        let r = block_on(core::emergency_confirm(
+            &self.g().auth,
+            &mut store,
+            &id,
+            compared,
+            &key_fp,
+        ));
         peers_put(store);
         Ok(r?)
     }
@@ -44,13 +57,22 @@ impl PassSession {
     }
 
     pub fn emergency_decide(&self, id: String, approve: bool) -> R<()> {
-        Ok(block_on(core::emergency_decide(&self.g().auth, &id, approve))?)
+        Ok(block_on(core::emergency_decide(
+            &self.g().auth,
+            &id,
+            approve,
+        ))?)
     }
 
     /// Grantee, after release: JSON `[{vault_id, name, items: [[item_id, item]]}]`, read-only.
     pub fn emergency_open(&self, id: String) -> R<String> {
         let mut g = self.g();
         let g = &mut *g;
-        json(&block_on(core::emergency_open(&g.auth, &mut g.client, &peers_copy(), &id))?)
+        json(&block_on(core::emergency_open(
+            &g.auth,
+            &mut g.client,
+            &peers_copy(),
+            &id,
+        ))?)
     }
 }

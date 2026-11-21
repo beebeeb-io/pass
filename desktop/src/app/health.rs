@@ -20,7 +20,14 @@ pub struct HealthState {
 
 impl HealthState {
     pub fn new() -> Self {
-        HealthState { report: None, total: 0, at_ms: 0, breach_on: true, detail: None, problem: None }
+        HealthState {
+            report: None,
+            total: 0,
+            at_ms: 0,
+            breach_on: true,
+            detail: None,
+            problem: None,
+        }
     }
 }
 
@@ -35,7 +42,11 @@ impl State {
     pub fn close_health(&mut self) {
         self.health.detail = None;
         self.health.problem = None;
-        self.screen = if self.open.is_some() { Screen::Vault } else { Screen::Locked };
+        self.screen = if self.open.is_some() {
+            Screen::Vault
+        } else {
+            Screen::Locked
+        };
     }
 
     /// Run the check. Without the breach switch it does not run: the crate has no check that skips breaches.
@@ -45,7 +56,11 @@ impl State {
         if !self.health.breach_on {
             return;
         }
-        let total = open.items.iter().filter(|(_, i)| i.trashed.is_none()).count();
+        let total = open
+            .items
+            .iter()
+            .filter(|(_, i)| i.trashed.is_none())
+            .count();
         let vaults = vec![open.vault_id];
         self.tools_job(move |s| match fh::run(s, vaults, now_ms()) {
             Ok(report) => Box::new(move |st| {
@@ -74,7 +89,9 @@ impl State {
 
     /// The titles of the items a kind points at, with their position in the open vault.
     pub fn health_items(&self, kind: Kind) -> Vec<(usize, Uuid, String)> {
-        let (Some(report), Some(open)) = (&self.health.report, &self.open) else { return Vec::new() };
+        let (Some(report), Some(open)) = (&self.health.report, &self.open) else {
+            return Vec::new();
+        };
         fh::flagged(report, kind)
             .into_iter()
             .filter_map(|(v, id)| {

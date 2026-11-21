@@ -11,11 +11,16 @@ impl PassSession {
     /// `{vault_id, item_id}`. Only SHA-1 prefixes of passwords leave the device.
     #[wasm_bindgen(js_name = healthReport)]
     pub async fn health_report(&mut self, vault_ids: Vec<String>) -> Result<JsValue, JsError> {
-        let ids = vault_ids.iter().map(|s| uuid(s)).collect::<Result<Vec<_>, _>>()?;
+        let ids = vault_ids
+            .iter()
+            .map(|s| uuid(s))
+            .collect::<Result<Vec<_>, _>>()?;
         for id in &ids {
             self.client.pull(id).await.map_err(pe)?;
         }
-        let r = core::health_report(&self.auth, &mut self.client, &ids, now_ms()).await.map_err(pe)?;
+        let r = core::health_report(&self.auth, &mut self.client, &ids, now_ms())
+            .await
+            .map_err(pe)?;
         to_js(&r)
     }
 

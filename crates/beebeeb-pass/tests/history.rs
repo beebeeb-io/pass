@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use beebeeb_pass::TransportError;
 use beebeeb_pass::api::*;
 use beebeeb_pass::cache::MemoryCache;
 use beebeeb_pass::envelope::VaultKey;
@@ -11,7 +12,6 @@ use beebeeb_pass::history::{item_history, restore_revision};
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, ItemType, VaultMeta};
 use beebeeb_pass::sync::SyncClient;
-use beebeeb_pass::TransportError;
 use uuid::Uuid;
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
@@ -34,18 +34,36 @@ struct VaultState {
 struct Fake(Rc<RefCell<BTreeMap<Uuid, VaultState>>>);
 
 impl PassTransport for Fake {
-    async fn list_vaults(&self) -> Result<VaultList, TransportError> { unimplemented!() }
+    async fn list_vaults(&self) -> Result<VaultList, TransportError> {
+        unimplemented!()
+    }
     async fn create_vault(&self, b: &CreateVault) -> Result<u64, TransportError> {
-        self.0.borrow_mut().insert(b.id, VaultState { revision: 1, ..Default::default() });
+        self.0.borrow_mut().insert(
+            b.id,
+            VaultState {
+                revision: 1,
+                ..Default::default()
+            },
+        );
         Ok(1)
     }
-    async fn update_vault(&self, _: &Uuid, _: &UpdateVault) -> Result<u64, TransportError> { unimplemented!() }
+    async fn update_vault(&self, _: &Uuid, _: &UpdateVault) -> Result<u64, TransportError> {
+        unimplemented!()
+    }
     async fn list_items(&self, id: &Uuid, since: u64) -> Result<ItemsResponse, TransportError> {
         let s = self.0.borrow();
         let v = &s[id];
         Ok(ItemsResponse {
-            items: v.items.iter().filter(|(_, (r, _))| *r > since)
-                .map(|(i, (r, ct))| ItemRow { id: *i, revision: *r, deleted: ct.is_none(), ciphertext: ct.clone() })
+            items: v
+                .items
+                .iter()
+                .filter(|(_, (r, _))| *r > since)
+                .map(|(i, (r, ct))| ItemRow {
+                    id: *i,
+                    revision: *r,
+                    deleted: ct.is_none(),
+                    ciphertext: ct.clone(),
+                })
                 .collect(),
             revision: v.revision,
         })
@@ -55,27 +73,45 @@ impl PassTransport for Fake {
         let v = s.get_mut(id).unwrap();
         let cur = v.items.get(item).map(|(r, _)| *r).unwrap_or(0);
         if b.base_revision != cur {
-            return Err(TransportError::Conflict { current_revision: v.revision });
+            return Err(TransportError::Conflict {
+                current_revision: v.revision,
+            });
         }
         if let Some((r, Some(ct))) = v.items.get(item).cloned() {
-            v.history.entry(*item).or_default().push(HistoryRow { revision: r, ciphertext: ct, created_at: r as i64 });
+            v.history.entry(*item).or_default().push(HistoryRow {
+                revision: r,
+                ciphertext: ct,
+                created_at: r as i64,
+            });
         }
         v.revision += 1;
-        v.items.insert(*item, (v.revision, Some(b.ciphertext.clone())));
+        v.items
+            .insert(*item, (v.revision, Some(b.ciphertext.clone())));
         Ok(v.revision)
     }
     async fn delete_item(&self, id: &Uuid, item: &Uuid, base: u64) -> Result<u64, TransportError> {
         let mut s = self.0.borrow_mut();
         let v = s.get_mut(id).unwrap();
-        let cur = v.items.get(item).filter(|(_, c)| c.is_some()).map(|(r, _)| *r).unwrap_or(0);
+        let cur = v
+            .items
+            .get(item)
+            .filter(|(_, c)| c.is_some())
+            .map(|(r, _)| *r)
+            .unwrap_or(0);
         if base != cur {
-            return Err(TransportError::Conflict { current_revision: v.revision });
+            return Err(TransportError::Conflict {
+                current_revision: v.revision,
+            });
         }
         v.revision += 1;
         v.items.insert(*item, (v.revision, None));
         Ok(v.revision)
     }
-    async fn item_history(&self, id: &Uuid, item: &Uuid) -> Result<HistoryResponse, TransportError> {
+    async fn item_history(
+        &self,
+        id: &Uuid,
+        item: &Uuid,
+    ) -> Result<HistoryResponse, TransportError> {
         let s = self.0.borrow();
         let mut revisions = s[id].history.get(item).cloned().unwrap_or_default();
         revisions.reverse();
@@ -86,14 +122,26 @@ impl PassTransport for Fake {
 type Client = SyncClient<Fake, MemoryCache>;
 
 fn meta() -> VaultMeta {
-    VaultMeta { name: "P".into(), icon: String::new(), color: String::new() }
+    VaultMeta {
+        name: "P".into(),
+        icon: String::new(),
+        color: String::new(),
+    }
 }
 
 async fn setup() -> (Client, Uuid, Uuid) {
-    let mut c = SyncClient::new(Fake::default(), MemoryCache::new(), MergePolicy::LastWriterWins);
+    let mut c = SyncClient::new(
+        Fake::default(),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    );
     let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-    c.create_vault(a, VaultKey::from_bytes([1; 32]), b"w", &meta()).await.unwrap();
-    c.create_vault(b, VaultKey::from_bytes([2; 32]), b"w", &meta()).await.unwrap();
+    c.create_vault(a, VaultKey::from_bytes([1; 32]), b"w", &meta())
+        .await
+        .unwrap();
+    c.create_vault(b, VaultKey::from_bytes([2; 32]), b"w", &meta())
+        .await
+        .unwrap();
     (c, a, b)
 }
 
@@ -137,7 +185,9 @@ fn move_keeps_item_readable_and_gone_from_source() {
     block_on(async {
         let (mut c, a, b) = setup().await;
         let id = Uuid::new_v4();
-        c.save_item(&a, &id, login("moved", "secret")).await.unwrap();
+        c.save_item(&a, &id, login("moved", "secret"))
+            .await
+            .unwrap();
         let rev = c.move_item(&a, &b, &id).await.unwrap();
 
         let (_, src) = c.fetch_since(&a, 0).await.unwrap();

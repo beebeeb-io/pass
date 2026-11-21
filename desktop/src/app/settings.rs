@@ -66,7 +66,11 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { theme: ThemePref::System, clip_secs: CLIPBOARD_SECS, ext_offer_done: false }
+        Prefs {
+            theme: ThemePref::System,
+            clip_secs: CLIPBOARD_SECS,
+            ext_offer_done: false,
+        }
     }
 }
 
@@ -75,7 +79,10 @@ const FILE: &str = "prefs.json";
 impl Prefs {
     /// Missing or unreadable file: the defaults. A clipboard time outside the choices is snapped to the default.
     pub fn load(dir: &std::path::Path) -> Self {
-        let mut p: Prefs = std::fs::read_to_string(dir.join(FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut p: Prefs = std::fs::read_to_string(dir.join(FILE))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
         if !CLIP_CHOICES.contains(&p.clip_secs) {
             p.clip_secs = CLIPBOARD_SECS;
         }
@@ -90,13 +97,20 @@ impl Prefs {
     }
 
     pub fn next_clip(&self) -> u64 {
-        let i = CLIP_CHOICES.iter().position(|&c| c == self.clip_secs).unwrap_or(0);
+        let i = CLIP_CHOICES
+            .iter()
+            .position(|&c| c == self.clip_secs)
+            .unwrap_or(0);
         CLIP_CHOICES[(i + 1) % CLIP_CHOICES.len()]
     }
 }
 
 pub fn clip_words(secs: u64) -> String {
-    if secs < 60 { format!("After {secs} seconds") } else { format!("After {} min", secs / 60) }
+    if secs < 60 {
+        format!("After {secs} seconds")
+    } else {
+        format!("After {} min", secs / 60)
+    }
 }
 
 pub fn lock_words(secs: Option<f64>) -> String {
@@ -142,7 +156,11 @@ impl State {
         self.acct.prefs.ext_offer_done = true;
         self.acct.prefs.save(&self.dir);
         self.ext_browser = None;
-        self.screen = if self.open.is_some() { Screen::Vault } else { Screen::Locked };
+        self.screen = if self.open.is_some() {
+            Screen::Vault
+        } else {
+            Screen::Locked
+        };
     }
 
     /// "Install": the store page opens in that browser, and the offer is done.
@@ -179,11 +197,19 @@ mod tests {
     fn prefs_round_trip_and_bad_files_fall_back() {
         let dir = std::env::temp_dir().join(format!("bbpass-prefs-{}", Uuid::new_v4()));
         assert_eq!(Prefs::load(&dir), Prefs::default());
-        let p = Prefs { theme: ThemePref::Dark, clip_secs: 60, ext_offer_done: true };
+        let p = Prefs {
+            theme: ThemePref::Dark,
+            clip_secs: 60,
+            ext_offer_done: true,
+        };
         p.save(&dir);
         assert_eq!(Prefs::load(&dir), p);
         std::fs::write(dir.join(FILE), r#"{"theme":"Dark","clip_secs":7}"#).unwrap();
-        assert_eq!(Prefs::load(&dir).clip_secs, CLIPBOARD_SECS, "an odd clipboard time snaps to the default");
+        assert_eq!(
+            Prefs::load(&dir).clip_secs,
+            CLIPBOARD_SECS,
+            "an odd clipboard time snaps to the default"
+        );
         std::fs::write(dir.join(FILE), "not json").unwrap();
         assert_eq!(Prefs::load(&dir), Prefs::default());
         let _ = std::fs::remove_dir_all(dir);
@@ -192,9 +218,18 @@ mod tests {
     #[test]
     fn theme_and_clipboard_cycle_through_their_choices() {
         let mut t = ThemePref::System;
-        let seen: Vec<_> = (0..3).map(|_| { t = t.next(); t }).collect();
+        let seen: Vec<_> = (0..3)
+            .map(|_| {
+                t = t.next();
+                t
+            })
+            .collect();
         assert_eq!(seen, [ThemePref::Light, ThemePref::Dark, ThemePref::System]);
-        assert!(ThemePref::Dark.dark(false) && !ThemePref::Light.dark(true) && ThemePref::System.dark(true));
+        assert!(
+            ThemePref::Dark.dark(false)
+                && !ThemePref::Light.dark(true)
+                && ThemePref::System.dark(true)
+        );
         let mut p = Prefs::default();
         for _ in 0..CLIP_CHOICES.len() {
             p.clip_secs = p.next_clip();

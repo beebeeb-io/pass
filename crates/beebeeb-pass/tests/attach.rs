@@ -38,40 +38,62 @@ struct Inner {
 }
 
 impl PassTransport for Server {
-    async fn list_vaults(&self) -> Result<VaultList, TransportError> { unimplemented!() }
-    async fn create_vault(&self, _: &CreateVault) -> Result<u64, TransportError> { unimplemented!() }
-    async fn update_vault(&self, _: &Uuid, _: &UpdateVault) -> Result<u64, TransportError> { unimplemented!() }
-    async fn list_items(&self, _: &Uuid, _: u64) -> Result<ItemsResponse, TransportError> { unimplemented!() }
+    async fn list_vaults(&self) -> Result<VaultList, TransportError> {
+        unimplemented!()
+    }
+    async fn create_vault(&self, _: &CreateVault) -> Result<u64, TransportError> {
+        unimplemented!()
+    }
+    async fn update_vault(&self, _: &Uuid, _: &UpdateVault) -> Result<u64, TransportError> {
+        unimplemented!()
+    }
+    async fn list_items(&self, _: &Uuid, _: u64) -> Result<ItemsResponse, TransportError> {
+        unimplemented!()
+    }
     async fn put_item(&self, _: &Uuid, item: &Uuid, b: &PutItem) -> Result<u64, TransportError> {
         let mut s = self.0.borrow_mut();
         let cur = s.items.get(item).map(|x| x.0).unwrap_or(0);
         if cur != b.base_revision {
-            return Err(TransportError::Conflict { current_revision: cur });
+            return Err(TransportError::Conflict {
+                current_revision: cur,
+            });
         }
         s.items.insert(*item, (cur + 1, b.ciphertext.clone()));
         Ok(cur + 1)
     }
-    async fn delete_item(&self, _: &Uuid, _: &Uuid, _: u64) -> Result<u64, TransportError> { unimplemented!() }
+    async fn delete_item(&self, _: &Uuid, _: &Uuid, _: u64) -> Result<u64, TransportError> {
+        unimplemented!()
+    }
 }
 
 impl HttpDriver for Server {
-    async fn request(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         let mut s = self.0.borrow_mut();
         let seg: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         match (method, seg.as_slice()) {
             ("POST", ["v1", "pass", "vaults", _, "items", _, "attachments"]) => {
                 let v: serde_json::Value = serde_json::from_str(&body.unwrap()).unwrap();
-                s.blobs.insert(v["attachment_id"].as_str().unwrap().into(), BTreeMap::new());
+                s.blobs
+                    .insert(v["attachment_id"].as_str().unwrap().into(), BTreeMap::new());
                 Ok((200, "{}".into()))
             }
             ("POST", [.., aid, "complete"]) => {
                 s.completed.push((*aid).into());
                 Ok((200, "{}".into()))
             }
-            ("DELETE", [.., "attachments", aid]) => {
-                Ok(if s.blobs.remove(*aid).is_some() { (200, "{}".into()) } else { (404, "{}".into()) })
+            ("DELETE", [.., "attachments", aid]) => Ok(if s.blobs.remove(*aid).is_some() {
+                (200, "{}".into())
+            } else {
+                (404, "{}".into())
+            }),
+            ("GET", ["v1", "pass", "usage"]) => {
+                Ok((200, r#"{"used_bytes":5,"quota_bytes":10}"#.into()))
             }
-            ("GET", ["v1", "pass", "usage"]) => Ok((200, r#"{"used_bytes":5,"quota_bytes":10}"#.into())),
             _ => Ok((404, "{}".into())),
         }
     }
@@ -84,7 +106,9 @@ impl HttpDriver for Server {
     ) -> Result<(u16, Vec<u8>), TransportError> {
         let mut s = self.0.borrow_mut();
         let seg: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-        let [.., aid, "chunks", n] = seg.as_slice() else { return Ok((404, vec![])) };
+        let [.., aid, "chunks", n] = seg.as_slice() else {
+            return Ok((404, vec![]));
+        };
         let n: u32 = n.parse().unwrap();
         match method {
             "PUT" => {
@@ -111,24 +135,53 @@ struct Env {
 fn env() -> Env {
     let server = Server::default();
     let auth = AuthSession::new(server.clone());
-    let mut client = SyncClient::new(server.clone(), MemoryCache::new(), MergePolicy::LastWriterWins);
+    let mut client = SyncClient::new(
+        server.clone(),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    );
     let vault = Uuid::new_v4();
     let item = Uuid::new_v4();
     client.add_vault_key(vault, VaultKey::from_bytes([7u8; 32]));
     block_on(client.save_item(&vault, &item, Item::new(ItemType::Document, "Docs", 1))).unwrap();
-    Env { server, auth, client, vault, item }
+    Env {
+        server,
+        auth,
+        client,
+        vault,
+        item,
+    }
 }
 
 fn data(n: usize) -> Vec<u8> {
     (0..n).map(|i| (i * 31 % 251) as u8).collect()
 }
 
-fn upload(e: &mut Env, bytes: &[u8], progress: &mut Vec<(u32, u32)>) -> Result<attach::Attachment, PassError> {
-    block_on(attach::attach_upload(&e.auth, &mut e.client, &e.vault, &e.item, "a.bin", "application/octet-stream", bytes, &mut |d, t| progress.push((d, t))))
+fn upload(
+    e: &mut Env,
+    bytes: &[u8],
+    progress: &mut Vec<(u32, u32)>,
+) -> Result<attach::Attachment, PassError> {
+    block_on(attach::attach_upload(
+        &e.auth,
+        &mut e.client,
+        &e.vault,
+        &e.item,
+        "a.bin",
+        "application/octet-stream",
+        bytes,
+        &mut |d, t| progress.push((d, t)),
+    ))
 }
 
 fn download(e: &mut Env, id: &str) -> Result<Vec<u8>, PassError> {
-    block_on(attach::attach_download(&e.auth, &mut e.client, &e.vault, &e.item, id))
+    block_on(attach::attach_download(
+        &e.auth,
+        &mut e.client,
+        &e.vault,
+        &e.item,
+        id,
+    ))
 }
 
 #[test]
@@ -142,10 +195,19 @@ fn multi_chunk_round_trip() {
     assert_eq!(p, vec![(1, 3), (2, 3), (3, 3)]);
     assert!(e.server.0.borrow().completed.contains(&att.id));
     // Entry saved on the item, and the stored blob is not plaintext.
-    let item = e.client.cache().get_item(&e.vault, &e.item).unwrap().unwrap().item;
+    let item = e
+        .client
+        .cache()
+        .get_item(&e.vault, &e.item)
+        .unwrap()
+        .unwrap()
+        .item;
     assert_eq!(item.attachments.len(), 1);
     assert_eq!(item.attachments[0].id, att.id);
-    assert_ne!(&e.server.0.borrow().blobs[&att.id][&0][12..40], &bytes[..28]);
+    assert_ne!(
+        &e.server.0.borrow().blobs[&att.id][&0][12..40],
+        &bytes[..28]
+    );
     assert_eq!(download(&mut e, &att.id).unwrap(), bytes);
     // Exact multiple of the chunk size, a tiny file and an empty file also round trip.
     for n in [CHUNK_SIZE, 10, 0] {
@@ -183,7 +245,13 @@ fn swapped_or_truncated_chunk_fails() {
     assert!(matches!(download(&mut e, &att.id), Err(PassError::Decrypt)));
 
     // Server drops the last chunk: the count in the item is authoritative, the fetch of chunk 2 is a 404.
-    e.server.0.borrow_mut().blobs.get_mut(&att.id).unwrap().remove(&2);
+    e.server
+        .0
+        .borrow_mut()
+        .blobs
+        .get_mut(&att.id)
+        .unwrap()
+        .remove(&2);
     assert!(download(&mut e, &att.id).is_err());
 
     // Truncated: the last frame is replaced by an earlier one (right count, wrong position / last flag).
@@ -214,9 +282,28 @@ fn delete_removes_entry_and_blob() {
     let mut e = env();
     let a = upload(&mut e, &data(100), &mut vec![]).unwrap();
     let b = upload(&mut e, &data(200), &mut vec![]).unwrap();
-    block_on(attach::attach_delete(&e.auth, &mut e.client, &e.vault, &e.item, &a.id)).unwrap();
-    let item = e.client.cache().get_item(&e.vault, &e.item).unwrap().unwrap().item;
-    assert_eq!(item.attachments.iter().map(|x| x.id.clone()).collect::<Vec<_>>(), vec![b.id.clone()]);
+    block_on(attach::attach_delete(
+        &e.auth,
+        &mut e.client,
+        &e.vault,
+        &e.item,
+        &a.id,
+    ))
+    .unwrap();
+    let item = e
+        .client
+        .cache()
+        .get_item(&e.vault, &e.item)
+        .unwrap()
+        .unwrap()
+        .item;
+    assert_eq!(
+        item.attachments
+            .iter()
+            .map(|x| x.id.clone())
+            .collect::<Vec<_>>(),
+        vec![b.id.clone()]
+    );
     assert!(!e.server.0.borrow().blobs.contains_key(&a.id));
     assert!(e.server.0.borrow().blobs.contains_key(&b.id));
     assert!(download(&mut e, &a.id).is_err());

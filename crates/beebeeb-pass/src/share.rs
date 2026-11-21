@@ -15,8 +15,8 @@
 use beebeeb_core::encrypt::{open_raw_with_aad, seal_raw_with_aad};
 use beebeeb_core::kdf::FileKey;
 use beebeeb_core::share_flow::member::{PeerKeyExpectation, approve_request};
-use beebeeb_core::share_flow::safety::{key_fingerprint, safety_number};
 use beebeeb_core::share_flow::open_member_file_key;
+use beebeeb_core::share_flow::safety::{key_fingerprint, safety_number};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -119,7 +119,10 @@ async fn call<D: HttpDriver>(
     path: &str,
     body: Option<Value>,
 ) -> Result<Value, PassError> {
-    let (status, text) = auth.driver().request(method, path, body.map(|b| b.to_string())).await?;
+    let (status, text) = auth
+        .driver()
+        .request(method, path, body.map(|b| b.to_string()))
+        .await?;
     if !(200..300).contains(&status) {
         return Err(TransportError::Http { status, body: text }.into());
     }
@@ -130,7 +133,10 @@ async fn call<D: HttpDriver>(
 }
 
 fn s(v: &Value, k: &str) -> String {
-    v.get(k).and_then(Value::as_str).unwrap_or_default().to_string()
+    v.get(k)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn role_of(v: &Value) -> Result<Role, PassError> {
@@ -146,18 +152,38 @@ fn role_str(role: Role) -> &'static str {
     }
 }
 
-pub async fn members<D: HttpDriver>(auth: &AuthSession<D>, vault_id: &Uuid) -> Result<Vec<Member>, PassError> {
-    let v = call(auth, "GET", &format!("/v1/pass/vaults/{vault_id}/members"), None).await?;
+pub async fn members<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    vault_id: &Uuid,
+) -> Result<Vec<Member>, PassError> {
+    let v = call(
+        auth,
+        "GET",
+        &format!("/v1/pass/vaults/{vault_id}/members"),
+        None,
+    )
+    .await?;
     v.get("members")
         .and_then(Value::as_array)
         .map(|a| a.as_slice())
         .unwrap_or(&[])
         .iter()
-        .map(|m| Ok(Member { user_id: s(m, "user_id"), email: s(m, "email"), role: role_of(m)? }))
+        .map(|m| {
+            Ok(Member {
+                user_id: s(m, "user_id"),
+                email: s(m, "email"),
+                role: role_of(m)?,
+            })
+        })
         .collect()
 }
 
-pub async fn invite<D: HttpDriver>(auth: &AuthSession<D>, vault_id: &Uuid, email: &str, role: Role) -> Result<(), PassError> {
+pub async fn invite<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    vault_id: &Uuid,
+    email: &str,
+    role: Role,
+) -> Result<(), PassError> {
     call(
         auth,
         "POST",
@@ -170,7 +196,10 @@ pub async fn invite<D: HttpDriver>(auth: &AuthSession<D>, vault_id: &Uuid, email
 
 /// The caller's invites; the server's `approved` state reads "ready". `store` marks which of them this client accepted
 /// and whether the inviter's key was compared.
-pub async fn invites<D: HttpDriver>(auth: &AuthSession<D>, store: &PeerStore) -> Result<Vec<Invite>, PassError> {
+pub async fn invites<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    store: &PeerStore,
+) -> Result<Vec<Invite>, PassError> {
     let v = call(auth, "GET", "/v1/pass/invites", None).await?;
     v.get("invites")
         .and_then(Value::as_array)
@@ -183,7 +212,9 @@ pub async fn invites<D: HttpDriver>(auth: &AuthSession<D>, store: &PeerStore) ->
                 o => o.to_string(),
             };
             let (iid, inviter) = (s(i, "id"), s(i, "inviter_id"));
-            let pinned = store.accepted_invite(&iid).filter(|a| a.inviter_id == inviter);
+            let pinned = store
+                .accepted_invite(&iid)
+                .filter(|a| a.inviter_id == inviter);
             // The pinned address first (this client's own record), else the row's, else the id the server keeps.
             let shown = store
                 .by_user_id(&inviter)
@@ -198,7 +229,8 @@ pub async fn invites<D: HttpDriver>(auth: &AuthSession<D>, store: &PeerStore) ->
                 role: role_of(i)?,
                 inviter_email: shown,
                 status,
-                inviter_compared: pinned.is_some() && store.by_user_id(&inviter).is_some_and(|p| p.compared),
+                inviter_compared: pinned.is_some()
+                    && store.by_user_id(&inviter).is_some_and(|p| p.compared),
                 accepted_here: pinned.is_some(),
                 inviter_id: inviter,
                 invitee_id: String::new(),
@@ -211,8 +243,17 @@ pub async fn invites<D: HttpDriver>(auth: &AuthSession<D>, store: &PeerStore) ->
 /// The open invites of one vault, as its owner or manager sees them (`invites` of the members answer:
 /// `{id, role, status, invitee_id}`). No address comes back: `inviter_email` stays empty; `invitee_id` is what the
 /// owner's number is computed for ([`safety`]). Finished invites are not listed; `approved` reads "ready".
-pub async fn vault_invites<D: HttpDriver>(auth: &AuthSession<D>, vault_id: &Uuid) -> Result<Vec<Invite>, PassError> {
-    let v = call(auth, "GET", &format!("/v1/pass/vaults/{vault_id}/members"), None).await?;
+pub async fn vault_invites<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    vault_id: &Uuid,
+) -> Result<Vec<Invite>, PassError> {
+    let v = call(
+        auth,
+        "GET",
+        &format!("/v1/pass/vaults/{vault_id}/members"),
+        None,
+    )
+    .await?;
     v.get("invites")
         .and_then(Value::as_array)
         .map(|a| a.as_slice())
@@ -243,7 +284,11 @@ pub async fn vault_invites<D: HttpDriver>(auth: &AuthSession<D>, vault_id: &Uuid
 /// Invitee accepts: first fetches the inviter's key and records `{invite id, inviter id, key fingerprint}` in the pin
 /// store (compared = false until the user compares), then posts the accept. `finish_invite` completes only an invite
 /// recorded here, so a vault the server plants in the list is never opened.
-pub async fn accept_invite<D: HttpDriver>(auth: &AuthSession<D>, store: &mut PeerStore, invite_id: &str) -> Result<(), PassError> {
+pub async fn accept_invite<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    store: &mut PeerStore,
+    invite_id: &str,
+) -> Result<(), PassError> {
     let iid = id(invite_id)?.to_string();
     let v = call(auth, "GET", "/v1/pass/invites", None).await?;
     let inv = v
@@ -258,26 +303,44 @@ pub async fn accept_invite<D: HttpDriver>(auth: &AuthSession<D>, store: &mut Pee
     // A pin for this inviter that holds another key is a change, not something to overwrite silently.
     match store.by_user_id(&inviter) {
         Some(p) if p.key_fp != hex(&pk.fp) => {
-            return Err(key_changed(auth, &inviter, Some((p.user_id.clone(), p.public_key.clone())), &pk).await);
+            return Err(key_changed(
+                auth,
+                &inviter,
+                Some((p.user_id.clone(), p.public_key.clone())),
+                &pk,
+            )
+            .await);
         }
         Some(_) => {}
         // The address comes from the invite row (empty only when the server did not send one).
         None => {
             // An address already pinned to ANOTHER user id is never replaced by an address match (that pin may be
             // compared): pin this inviter by id alone.
-            let taken = store.by_email(&inviter_email).is_some_and(|p| p.user_id != inviter);
+            let taken = store
+                .by_email(&inviter_email)
+                .is_some_and(|p| p.user_id != inviter);
             let addr = if taken { "" } else { inviter_email.as_str() };
             store.pin(addr, &inviter, &hex(&pk.fp), &pk.key_b64, false)
         }
     }
-    call(auth, "POST", &format!("/v1/pass/invites/{iid}/accept"), None).await?;
+    call(
+        auth,
+        "POST",
+        &format!("/v1/pass/invites/{iid}/accept"),
+        None,
+    )
+    .await?;
     store.record_accepted(&iid, &inviter, &hex(&pk.fp));
     Ok(())
 }
 
 /// Invitee declines an invite (`DELETE /v1/pass/invites/{id}`, allowed for the invitee) and forgets what this client
 /// recorded for it. The inviter's pin stays: it is the key of a person, not of the invite.
-pub async fn decline_invite<D: HttpDriver>(auth: &AuthSession<D>, store: &mut PeerStore, invite_id: &str) -> Result<(), PassError> {
+pub async fn decline_invite<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    store: &mut PeerStore,
+    invite_id: &str,
+) -> Result<(), PassError> {
     let iid = id(invite_id)?.to_string();
     call(auth, "DELETE", &format!("/v1/pass/invites/{iid}"), None).await?;
     store.finish_accepted(&iid);
@@ -287,7 +350,9 @@ pub async fn decline_invite<D: HttpDriver>(auth: &AuthSession<D>, store: &mut Pe
 /// The user id of a person this client already knows by address (a pinned peer), or None. The server offers no address
 /// lookup (it is blind to who has an account), so an unknown address is not "found" here.
 pub fn lookup_pinned(store: &PeerStore, email: &str) -> Option<String> {
-    store.by_email(&norm_email(email)).map(|p| p.user_id.clone())
+    store
+        .by_email(&norm_email(email))
+        .map(|p| p.user_id.clone())
 }
 
 fn id(s: &str) -> Result<Uuid, PassError> {
@@ -295,7 +360,10 @@ fn id(s: &str) -> Result<Uuid, PassError> {
 }
 
 /// The server's public key of a user (`GET /auth/public-key/{id}`), base64.
-async fn public_key<D: HttpDriver>(auth: &AuthSession<D>, user_id: &str) -> Result<String, PassError> {
+async fn public_key<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    user_id: &str,
+) -> Result<String, PassError> {
     let user_id = id(user_id)?;
     let v = call(auth, "GET", &format!("/v1/auth/public-key/{user_id}"), None).await?;
     Ok(s(&v, "public_key"))
@@ -312,7 +380,9 @@ pub async fn own_user_id<D: HttpDriver>(auth: &AuthSession<D>) -> Result<String,
 }
 
 fn key32(b64_key: &str) -> Result<[u8; 32], PassError> {
-    unb64(b64_key)?.try_into().map_err(|_| PassError::Format("public key is not 32 bytes".into()))
+    unb64(b64_key)?
+        .try_into()
+        .map_err(|_| PassError::Format("public key is not 32 bytes".into()))
 }
 
 /// One key the server named for a user, validated by core (`key_fingerprint`: 32 bytes, canonical, not small-order).
@@ -323,31 +393,48 @@ pub(crate) struct PeerKey {
 }
 
 /// The single fetch of a peer's key. Everything derived from it (the digits, the pin, the seal) uses these bytes.
-pub(crate) async fn fetch_peer<D: HttpDriver>(auth: &AuthSession<D>, user_id: &str) -> Result<PeerKey, PassError> {
+pub(crate) async fn fetch_peer<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    user_id: &str,
+) -> Result<PeerKey, PassError> {
     let key_b64 = public_key(auth, user_id).await?;
     let key = key32(&key_b64)?;
     let fp = key_fingerprint(&key).map_err(|e| PassError::Format(e.to_string()))?;
     Ok(PeerKey { key_b64, key, fp })
 }
 
-async fn digits_of<D: HttpDriver>(auth: &AuthSession<D>, user_id: &str, key: &[u8]) -> Result<String, PassError> {
+async fn digits_of<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    user_id: &str,
+    key: &[u8],
+) -> Result<String, PassError> {
     let master = auth.master_key().ok_or(PassError::Locked)?;
     let own = own_user_id(auth).await?;
-    let n = safety_number(master, &own, user_id, key).map_err(|e| PassError::Format(e.to_string()))?;
+    let n =
+        safety_number(master, &own, user_id, key).map_err(|e| PassError::Format(e.to_string()))?;
     Ok(n.groups().join(" "))
 }
 
 /// The number to compare with a peer and the fingerprint of the key it covers, from ONE key fetch. The function is
 /// symmetric (both sides compute the same 60 digits), so an invitee, grantee or item recipient calls it with the
 /// inviter's / grantor's / sender's id before anything is sealed for them.
-pub async fn safety<D: HttpDriver>(auth: &AuthSession<D>, user_id: &str) -> Result<SafetyInfo, PassError> {
+pub async fn safety<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    user_id: &str,
+) -> Result<SafetyInfo, PassError> {
     let user_id = id(user_id)?.to_string();
     let pk = fetch_peer(auth, &user_id).await?;
-    Ok(SafetyInfo { digits: digits_of(auth, &user_id, &pk.key).await?, key_fp: hex(&pk.fp) })
+    Ok(SafetyInfo {
+        digits: digits_of(auth, &user_id, &pk.key).await?,
+        key_fp: hex(&pk.fp),
+    })
 }
 
 /// Safety number of both public keys (core `share_flow::safety`), 12 groups of 5 digits.
-pub async fn fingerprint<D: HttpDriver>(auth: &AuthSession<D>, user_id: &str) -> Result<String, PassError> {
+pub async fn fingerprint<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    user_id: &str,
+) -> Result<String, PassError> {
     Ok(safety(auth, user_id).await?.digits)
 }
 
@@ -390,7 +477,11 @@ pub(crate) async fn gate<D: HttpDriver>(
 ) -> Result<PeerKey, PassError> {
     let user_id = id(user_id)?.to_string();
     let email = norm_email(email);
-    let given = if key_fp.trim().is_empty() { None } else { Some(norm_fp(key_fp)?) };
+    let given = if key_fp.trim().is_empty() {
+        None
+    } else {
+        Some(norm_fp(key_fp)?)
+    };
     if compared && given.is_none() {
         return Err(PassError::Format("key_fp is required with compared".into()));
     }
@@ -399,22 +490,32 @@ pub(crate) async fn gate<D: HttpDriver>(
     let unseen = given.as_ref().is_some_and(|g| *g != fp);
     let pinned = store.find(&email, &user_id).cloned();
     match pinned {
-        Some(p) if p.user_id != user_id || p.key_fp != fp => {
-            Err(key_changed(auth, &user_id, Some((p.user_id.clone(), p.public_key.clone())), &pk).await)
-        }
+        Some(p) if p.user_id != user_id || p.key_fp != fp => Err(key_changed(
+            auth,
+            &user_id,
+            Some((p.user_id.clone(), p.public_key.clone())),
+            &pk,
+        )
+        .await),
         Some(p) => {
             if unseen {
                 return Err(key_changed(auth, &user_id, None, &pk).await);
             }
             if !(p.compared || compared) {
-                return Err(peers::compare_required(&digits_of(auth, &user_id, &pk.key).await?, &fp));
+                return Err(peers::compare_required(
+                    &digits_of(auth, &user_id, &pk.key).await?,
+                    &fp,
+                ));
             }
             store.pin(&email, &user_id, &fp, &pk.key_b64, true);
             Ok(pk)
         }
         None => {
             if !compared {
-                return Err(peers::compare_required(&digits_of(auth, &user_id, &pk.key).await?, &fp));
+                return Err(peers::compare_required(
+                    &digits_of(auth, &user_id, &pk.key).await?,
+                    &fp,
+                ));
             }
             if unseen {
                 return Err(key_changed(auth, &user_id, None, &pk).await);
@@ -443,7 +544,10 @@ pub async fn repin<D: HttpDriver>(
     let pk = fetch_peer(auth, &user_id).await?;
     let fp = hex(&pk.fp);
     if !compared {
-        return Err(peers::compare_required(&digits_of(auth, &user_id, &pk.key).await?, &fp));
+        return Err(peers::compare_required(
+            &digits_of(auth, &user_id, &pk.key).await?,
+            &fp,
+        ));
     }
     if given != fp {
         return Err(key_changed(auth, &user_id, None, &pk).await);
@@ -471,7 +575,9 @@ pub(crate) fn seal_for<D: HttpDriver>(
         PeerKeyExpectation::Compared(peer.fp),
     )
     .map_err(|e| match e {
-        beebeeb_core::share_flow::ShareFlowError::PeerKeyChanged => peers::coded(peers::PEER_KEY_CHANGED, serde_json::json!({})),
+        beebeeb_core::share_flow::ShareFlowError::PeerKeyChanged => {
+            peers::coded(peers::PEER_KEY_CHANGED, serde_json::json!({}))
+        }
         e => PassError::Encrypt(e.to_string()),
     })?;
     sealed
@@ -491,8 +597,13 @@ fn open_from<D: HttpDriver>(
     wrapped_b64: &str,
 ) -> Result<[u8; 32], PassError> {
     let master = auth.master_key().ok_or(PassError::Locked)?;
-    let fk = open_member_file_key(master, &key32(sender_pub_b64)?, &file_id.to_string(), &unb64(wrapped_b64)?)
-        .map_err(|_| PassError::Decrypt)?;
+    let fk = open_member_file_key(
+        master,
+        &key32(sender_pub_b64)?,
+        &file_id.to_string(),
+        &unb64(wrapped_b64)?,
+    )
+    .map_err(|_| PassError::Decrypt)?;
     Ok(*fk.as_bytes())
 }
 
@@ -510,7 +621,13 @@ pub async fn approve_invite<D: HttpDriver, T: PassTransport, C: PassCache>(
     key_fp: &str,
 ) -> Result<(), PassError> {
     let iid = id(invite_id)?;
-    let v = call(auth, "GET", &format!("/v1/pass/vaults/{vault_id}/members"), None).await?;
+    let v = call(
+        auth,
+        "GET",
+        &format!("/v1/pass/vaults/{vault_id}/members"),
+        None,
+    )
+    .await?;
     let invitee = v
         .get("invites")
         .and_then(Value::as_array)
@@ -518,7 +635,9 @@ pub async fn approve_invite<D: HttpDriver, T: PassTransport, C: PassCache>(
         .map(|i| s(i, "invitee_id"))
         .filter(|u| !u.is_empty())
         .ok_or_else(|| PassError::Format("invite is not accepted yet".into()))?;
-    let vk = client.vault_key(vault_id).ok_or(PassError::UnknownVault(*vault_id))?;
+    let vk = client
+        .vault_key(vault_id)
+        .ok_or(PassError::UnknownVault(*vault_id))?;
     let pk = gate(auth, store, email, &invitee, compared, key_fp).await?;
     let wrapped = seal_for(auth, invite_id, vault_id, &pk, vk.as_bytes())?;
     call(
@@ -551,53 +670,112 @@ pub async fn finish_invite<D: HttpDriver, T: PassTransport, C: PassCache>(
         .and_then(Value::as_array)
         .and_then(|a| a.iter().find(|i| s(i, "id") == iid.to_string()))
         .ok_or_else(|| PassError::Format("unknown invite".into()))?;
-    let wrapped = inv.get("wrapped_key").and_then(Value::as_str).filter(|w| !w.is_empty());
+    let wrapped = inv
+        .get("wrapped_key")
+        .and_then(Value::as_str)
+        .filter(|w| !w.is_empty());
     let wrapped = wrapped.ok_or_else(|| PassError::Format("invite is not approved yet".into()))?;
     let vault_id = id(&s(inv, "vault_id"))?;
     let inviter = s(inv, "inviter_id");
     let pk = fetch_peer(auth, &inviter).await?;
     if inviter != accepted.inviter_id || hex(&pk.fp) != accepted.key_fp {
-        let old = store.by_user_id(&accepted.inviter_id).map(|p| (p.user_id.clone(), p.public_key.clone()));
+        let old = store
+            .by_user_id(&accepted.inviter_id)
+            .map(|p| (p.user_id.clone(), p.public_key.clone()));
         return Err(key_changed(auth, &inviter, old, &pk).await);
     }
     let vk = VaultKey::from_bytes(open_from(auth, &pk.key_b64, &vault_id, wrapped)?);
     let own = wrap_vault_key(auth.pass_root()?, &vault_id, &vk)?;
-    call(auth, "POST", &format!("/v1/pass/invites/{iid}/finish"), Some(json!({"wrapped_key": b64(&own)})))
-        .await?;
+    call(
+        auth,
+        "POST",
+        &format!("/v1/pass/invites/{iid}/finish"),
+        Some(json!({"wrapped_key": b64(&own)})),
+    )
+    .await?;
     client.add_vault_key(vault_id, vk);
     store.finish_accepted(&iid.to_string());
     Ok(())
 }
 
-pub async fn set_role<D: HttpDriver>(auth: &AuthSession<D>, vault_id: &Uuid, user_id: &str, role: Role) -> Result<(), PassError> {
+pub async fn set_role<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    vault_id: &Uuid,
+    user_id: &str,
+    role: Role,
+) -> Result<(), PassError> {
     let uid = id(user_id)?;
-    call(auth, "PUT", &format!("/v1/pass/vaults/{vault_id}/members/{uid}"), Some(json!({"role": role_str(role)})))
-        .await
-        .map(|_| ())
+    call(
+        auth,
+        "PUT",
+        &format!("/v1/pass/vaults/{vault_id}/members/{uid}"),
+        Some(json!({"role": role_str(role)})),
+    )
+    .await
+    .map(|_| ())
 }
 
 /// Drops the member row. The vault key is not rotated in v1 ("copied data stays copied").
-pub async fn remove_member<D: HttpDriver>(auth: &AuthSession<D>, vault_id: &Uuid, user_id: &str) -> Result<(), PassError> {
+pub async fn remove_member<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    vault_id: &Uuid,
+    user_id: &str,
+) -> Result<(), PassError> {
     let uid = id(user_id)?;
-    call(auth, "DELETE", &format!("/v1/pass/vaults/{vault_id}/members/{uid}"), None).await.map(|_| ())
+    call(
+        auth,
+        "DELETE",
+        &format!("/v1/pass/vaults/{vault_id}/members/{uid}"),
+        None,
+    )
+    .await
+    .map(|_| ())
 }
 
-pub async fn transfer_ownership<D: HttpDriver>(auth: &AuthSession<D>, vault_id: &Uuid, user_id: &str) -> Result<(), PassError> {
+pub async fn transfer_ownership<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    vault_id: &Uuid,
+    user_id: &str,
+) -> Result<(), PassError> {
     let uid = id(user_id)?;
-    call(auth, "POST", &format!("/v1/pass/vaults/{vault_id}/transfer"), Some(json!({"user_id": uid})))
-        .await
-        .map(|_| ())
+    call(
+        auth,
+        "POST",
+        &format!("/v1/pass/vaults/{vault_id}/transfer"),
+        Some(json!({"user_id": uid})),
+    )
+    .await
+    .map(|_| ())
 }
 
-pub async fn leave_vault<D: HttpDriver>(auth: &AuthSession<D>, vault_id: &Uuid) -> Result<(), PassError> {
-    call(auth, "POST", &format!("/v1/pass/vaults/{vault_id}/leave"), None).await.map(|_| ())
+pub async fn leave_vault<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    vault_id: &Uuid,
+) -> Result<(), PassError> {
+    call(
+        auth,
+        "POST",
+        &format!("/v1/pass/vaults/{vault_id}/leave"),
+        None,
+    )
+    .await
+    .map(|_| ())
 }
 
 /// The item body (no vault-key wrap) sealed under the item key alone, so the recipient needs only that key.
-fn seal_item_copy(ik: &ItemKey, vault_id: &Uuid, item_id: &Uuid, item: &Item) -> Result<Vec<u8>, PassError> {
+fn seal_item_copy(
+    ik: &ItemKey,
+    vault_id: &Uuid,
+    item_id: &Uuid,
+    item: &Item,
+) -> Result<Vec<u8>, PassError> {
     let json = serde_json::to_vec(item).map_err(pass_err)?;
-    seal_raw_with_aad(&FileKey::from_bytes(*ik.as_bytes()), &json, &item_aad_v2(vault_id, item_id))
-        .map_err(|e| PassError::Encrypt(e.to_string()))
+    seal_raw_with_aad(
+        &FileKey::from_bytes(*ik.as_bytes()),
+        &json,
+        &item_aad_v2(vault_id, item_id),
+    )
+    .map_err(|e| PassError::Encrypt(e.to_string()))
 }
 
 /// Shares one item (wraps its item key for the recipient). The item must have been opened or saved by this
@@ -617,8 +795,14 @@ pub async fn share_item<D: HttpDriver, T: PassTransport, C: PassCache>(
     compared: bool,
     key_fp: &str,
 ) -> Result<(), PassError> {
-    let ik = client.item_key(vault_id, item_id).ok_or_else(|| PassError::Format("item key unknown: open the item first".into()))?;
-    let item = client.cache().get_item(vault_id, item_id)?.ok_or_else(|| PassError::Format("item not cached".into()))?.item;
+    let ik = client
+        .item_key(vault_id, item_id)
+        .ok_or_else(|| PassError::Format("item key unknown: open the item first".into()))?;
+    let item = client
+        .cache()
+        .get_item(vault_id, item_id)?
+        .ok_or_else(|| PassError::Format("item not cached".into()))?
+        .item;
     let ciphertext = seal_item_copy(ik, vault_id, item_id, &item)?;
     let v = call(
         auth,
@@ -631,15 +815,26 @@ pub async fn share_item<D: HttpDriver, T: PassTransport, C: PassCache>(
     if recipient.is_empty() {
         // No account behind the address: the server parked a pending share. Take it back so none is created.
         if !share_id.is_empty() {
-            let _ = call(auth, "DELETE", &format!("/v1/pass/shared-items/{}", id(&share_id)?), None).await;
+            let _ = call(
+                auth,
+                "DELETE",
+                &format!("/v1/pass/shared-items/{}", id(&share_id)?),
+                None,
+            )
+            .await;
         }
         return Err(peers::coded(peers::UNKNOWN_RECIPIENT, json!({})));
     }
     if !share_id.is_empty() {
         let pk = gate(auth, store, email, &recipient, compared, key_fp).await?;
         let wrapped = seal_for(auth, &share_id, item_id, &pk, ik.as_bytes())?;
-        call(auth, "POST", &format!("/v1/pass/shared-items/{share_id}/approve"), Some(json!({"wrapped_key": wrapped})))
-            .await?;
+        call(
+            auth,
+            "POST",
+            &format!("/v1/pass/shared-items/{share_id}/approve"),
+            Some(json!({"wrapped_key": wrapped})),
+        )
+        .await?;
     }
     Ok(())
 }
@@ -662,15 +857,23 @@ pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
         .map(|a| a.as_slice())
         .unwrap_or(&[])
         .iter()
-        .filter(|o| s(o, "vault_id") == vault_id.to_string() && s(o, "item_id") == item_id.to_string())
+        .filter(|o| {
+            s(o, "vault_id") == vault_id.to_string() && s(o, "item_id") == item_id.to_string()
+        })
         .map(|o| s(o, "share_id"))
         .filter(|x| !x.is_empty())
         .collect();
     if ids.is_empty() {
         return Ok(0);
     }
-    let ik = client.item_key(vault_id, item_id).ok_or_else(|| PassError::Format("item key unknown".into()))?;
-    let item = client.cache().get_item(vault_id, item_id)?.ok_or_else(|| PassError::Format("item not cached".into()))?.item;
+    let ik = client
+        .item_key(vault_id, item_id)
+        .ok_or_else(|| PassError::Format("item key unknown".into()))?;
+    let item = client
+        .cache()
+        .get_item(vault_id, item_id)?
+        .ok_or_else(|| PassError::Format("item not cached".into()))?
+        .item;
     let ciphertext = b64(&seal_item_copy(ik, vault_id, item_id, &item)?);
     let (mut done, mut first_err) = (0, None);
     for share_id in ids {
@@ -687,13 +890,26 @@ pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
 /// One `PUT /shared-items/{share_id}`. The copy has its own revision counter that this client does not track, so it sends 0
 /// and, on the server's 409 `{current_revision}`, sends again with that revision. Only one retry: a second 409 means the
 /// copy changed again in between, which is surfaced and left for the next save.
-async fn put_share_copy<D: HttpDriver>(auth: &AuthSession<D>, share_id: &str, ciphertext: &str) -> Result<(), PassError> {
+async fn put_share_copy<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    share_id: &str,
+    ciphertext: &str,
+) -> Result<(), PassError> {
     let path = format!("/v1/pass/shared-items/{}", id(share_id)?);
     let mut base = 0u64;
     for attempt in 0..2 {
-        match call(auth, "PUT", &path, Some(json!({"ciphertext": ciphertext, "base_revision": base}))).await {
+        match call(
+            auth,
+            "PUT",
+            &path,
+            Some(json!({"ciphertext": ciphertext, "base_revision": base})),
+        )
+        .await
+        {
             Ok(_) => return Ok(()),
-            Err(PassError::Transport(TransportError::Http { status: 409, body })) if attempt == 0 => {
+            Err(PassError::Transport(TransportError::Http { status: 409, body }))
+                if attempt == 0 =>
+            {
                 base = serde_json::from_str::<Value>(&body)
                     .ok()
                     .and_then(|v| v.get("current_revision").and_then(Value::as_u64))
@@ -707,7 +923,10 @@ async fn put_share_copy<D: HttpDriver>(auth: &AuthSession<D>, share_id: &str, ci
 
 /// Item shares received. Opening stays automatic (decision d); `from_compared` is the mark whether the sender's key was
 /// compared on this client, for the UI to show.
-pub async fn shared_items<D: HttpDriver>(auth: &AuthSession<D>, store: &PeerStore) -> Result<Vec<SharedItem>, PassError> {
+pub async fn shared_items<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    store: &PeerStore,
+) -> Result<Vec<SharedItem>, PassError> {
     let v = call(auth, "GET", "/v1/pass/shared-items", None).await?;
     v.get("items")
         .or_else(|| v.get("shares"))
@@ -732,7 +951,10 @@ pub async fn shared_items<D: HttpDriver>(auth: &AuthSession<D>, store: &PeerStor
 }
 
 /// The item shares this account made (`outgoing`), with the recipient's address from the pin store.
-pub async fn my_item_shares<D: HttpDriver>(auth: &AuthSession<D>, store: &PeerStore) -> Result<Vec<OutgoingShare>, PassError> {
+pub async fn my_item_shares<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    store: &PeerStore,
+) -> Result<Vec<OutgoingShare>, PassError> {
     let v = call(auth, "GET", "/v1/pass/shared-items", None).await?;
     v.get("outgoing")
         .and_then(Value::as_array)
@@ -764,12 +986,26 @@ pub async fn member_item_shares<D: HttpDriver>(
     vault_id: &Uuid,
     user_id: &str,
 ) -> Result<Vec<OutgoingShare>, PassError> {
-    Ok(my_item_shares(auth, store).await?.into_iter().filter(|o| o.vault_id == *vault_id && o.recipient_id == user_id).collect())
+    Ok(my_item_shares(auth, store)
+        .await?
+        .into_iter()
+        .filter(|o| o.vault_id == *vault_id && o.recipient_id == user_id)
+        .collect())
 }
 
 /// Revokes one item share I made (`DELETE /v1/pass/shared-items/{share_id}`): the recipient can no longer open it.
-pub async fn revoke_item_share<D: HttpDriver>(auth: &AuthSession<D>, share_id: &str) -> Result<(), PassError> {
-    call(auth, "DELETE", &format!("/v1/pass/shared-items/{}", id(share_id)?), None).await.map(|_| ())
+pub async fn revoke_item_share<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    share_id: &str,
+) -> Result<(), PassError> {
+    call(
+        auth,
+        "DELETE",
+        &format!("/v1/pass/shared-items/{}", id(share_id)?),
+        None,
+    )
+    .await
+    .map(|_| ())
 }
 
 /// Recipient: opens one shared item with the item key sealed for them. Opens only that item.
@@ -777,17 +1013,38 @@ pub async fn revoke_item_share<D: HttpDriver>(auth: &AuthSession<D>, share_id: &
 ///
 /// A sender with a pin must still have the pinned key (else `peer_key_changed`, nothing opened); an unpinned sender
 /// opens automatically (decision d).
-pub async fn open_shared_item<D: HttpDriver>(auth: &AuthSession<D>, store: &PeerStore, share_id: &str) -> Result<(Uuid, Item), PassError> {
-    let v = call(auth, "GET", &format!("/v1/pass/shared-items/{}", id(share_id)?), None).await?;
+pub async fn open_shared_item<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    store: &PeerStore,
+    share_id: &str,
+) -> Result<(Uuid, Item), PassError> {
+    let v = call(
+        auth,
+        "GET",
+        &format!("/v1/pass/shared-items/{}", id(share_id)?),
+        None,
+    )
+    .await?;
     let (vault_id, item_id) = (id(&s(&v, "vault_id"))?, id(&s(&v, "item_id"))?);
     let from = s(&v, "from_id");
     let pk = fetch_peer(auth, &from).await?;
     if let Some(p) = store.by_user_id(&from)
         && p.key_fp != hex(&pk.fp)
     {
-        return Err(key_changed(auth, &from, Some((p.user_id.clone(), p.public_key.clone())), &pk).await);
+        return Err(key_changed(
+            auth,
+            &from,
+            Some((p.user_id.clone(), p.public_key.clone())),
+            &pk,
+        )
+        .await);
     }
-    let ik = ItemKey::from_bytes(open_from(auth, &pk.key_b64, &item_id, &s(&v, "wrapped_key"))?);
+    let ik = ItemKey::from_bytes(open_from(
+        auth,
+        &pk.key_b64,
+        &item_id,
+        &s(&v, "wrapped_key"),
+    )?);
     let json = open_raw_with_aad(
         &FileKey::from_bytes(*ik.as_bytes()),
         &unb64(&s(&v, "ciphertext"))?,
@@ -822,11 +1079,21 @@ mod tests {
     }
 
     impl HttpDriver for Copy {
-        async fn request(&self, _m: &str, _p: &str, b: Option<String>) -> Result<(u16, String), TransportError> {
-            let base = serde_json::from_str::<Value>(&b.unwrap()).unwrap()["base_revision"].as_u64().unwrap();
+        async fn request(
+            &self,
+            _m: &str,
+            _p: &str,
+            b: Option<String>,
+        ) -> Result<(u16, String), TransportError> {
+            let base = serde_json::from_str::<Value>(&b.unwrap()).unwrap()["base_revision"]
+                .as_u64()
+                .unwrap();
             self.puts.borrow_mut().push(base);
             if base != self.current || self.always_conflict {
-                let body = format!(r#"{{"current_revision":{},"error":"revision_conflict","message":"the revision is out of date"}}"#, self.current);
+                let body = format!(
+                    r#"{{"current_revision":{},"error":"revision_conflict","message":"the revision is out of date"}}"#,
+                    self.current
+                );
                 return Ok((409, body));
             }
             Ok((200, format!(r#"{{"revision":{}}}"#, self.current + 1)))
@@ -843,22 +1110,40 @@ mod tests {
 
     #[test]
     fn owner_push_retries_once_with_the_copys_current_revision() {
-        let c = Copy { current: 2, puts: Rc::default(), always_conflict: false };
+        let c = Copy {
+            current: 2,
+            puts: Rc::default(),
+            always_conflict: false,
+        };
         run(&c).unwrap();
         assert_eq!(*c.puts.borrow(), vec![0, 2]);
     }
 
     #[test]
     fn owner_push_on_a_fresh_copy_is_one_request() {
-        let c = Copy { current: 0, puts: Rc::default(), always_conflict: false };
+        let c = Copy {
+            current: 0,
+            puts: Rc::default(),
+            always_conflict: false,
+        };
         run(&c).unwrap();
         assert_eq!(*c.puts.borrow(), vec![0]);
     }
 
     #[test]
     fn a_second_conflict_is_surfaced_not_looped() {
-        let c = Copy { current: 5, puts: Rc::default(), always_conflict: true };
-        assert!(matches!(run(&c), Err(PassError::Transport(TransportError::Http { status: 409, .. }))));
+        let c = Copy {
+            current: 5,
+            puts: Rc::default(),
+            always_conflict: true,
+        };
+        assert!(matches!(
+            run(&c),
+            Err(PassError::Transport(TransportError::Http {
+                status: 409,
+                ..
+            }))
+        ));
         assert_eq!(c.puts.borrow().len(), 2);
     }
 }

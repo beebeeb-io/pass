@@ -12,12 +12,18 @@ use beebeeb_pass::peers::PeerStore;
 const FILE: &str = "peers.json";
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// The store in `dir`, opened with `master`; empty when there is none or it does not open. The clock is set.
 pub fn load_in(dir: &Path, master: &MasterKey) -> PeerStore {
-    let mut store = std::fs::read_to_string(dir.join(FILE)).ok().and_then(|blob| PeerStore::open(master, &blob).ok()).unwrap_or_default();
+    let mut store = std::fs::read_to_string(dir.join(FILE))
+        .ok()
+        .and_then(|blob| PeerStore::open(master, &blob).ok())
+        .unwrap_or_default();
     store.set_now(now_ms());
     store
 }
@@ -89,7 +95,10 @@ mod tests {
         erase_in(&dir);
         assert!(!dir.join(FILE).exists());
         // Same account signing in again keeps its pins; another account (or none) loses them.
-        crate::keybag::Keybag::create("a", "a@b.c", &m, "t", "pw", None).unwrap().save(&dir).unwrap();
+        crate::keybag::Keybag::create("a", "a@b.c", &m, "t", "pw", None)
+            .unwrap()
+            .save(&dir)
+            .unwrap();
         pin(&dir);
         erase_unless_account(&dir, "A@b.c");
         assert!(dir.join(FILE).exists());

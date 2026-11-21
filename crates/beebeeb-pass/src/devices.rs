@@ -46,7 +46,10 @@ fn ok(status: u16, body: &str) -> Result<String, PassError> {
     if (200..300).contains(&status) {
         Ok(body.to_string())
     } else {
-        Err(PassError::Transport(TransportError::Http { status, body: body.to_string() }))
+        Err(PassError::Transport(TransportError::Http {
+            status,
+            body: body.to_string(),
+        }))
     }
 }
 
@@ -62,7 +65,10 @@ async fn send<D: HttpDriver>(
     path: &str,
     body: Option<Value>,
 ) -> Result<(), PassError> {
-    let (st, text) = auth.driver().request(method, path, body.map(|b| b.to_string())).await?;
+    let (st, text) = auth
+        .driver()
+        .request(method, path, body.map(|b| b.to_string()))
+        .await?;
     ok(st, &text).map(|_| ())
 }
 
@@ -81,7 +87,14 @@ fn parse_rfc3339(s: &str) -> Option<i64> {
         return None;
     }
     let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
-    let (y, mo, d, h, mi, sec) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
+    let (y, mo, d, h, mi, sec) = (
+        n(0..4)?,
+        n(5..7)?,
+        n(8..10)?,
+        n(11..13)?,
+        n(14..16)?,
+        n(17..19)?,
+    );
     let mut i = 19;
     let mut ms = 0i64;
     if b.get(i) == Some(&b'.') {
@@ -124,11 +137,20 @@ fn list<'a>(v: &'a Value, key: &str) -> Result<&'a Vec<Value>, PassError> {
 fn session_of(r: &Value) -> Result<SessionInfo, PassError> {
     Ok(SessionInfo {
         id: text(r, "id").ok_or_else(|| bad("id"))?,
-        device_name: text(r, "device_name").or_else(|| text(r, "name")).unwrap_or_default(),
-        client: text(r, "client").or_else(|| text(r, "device_kind")).or_else(|| text(r, "kind")).unwrap_or_default(),
+        device_name: text(r, "device_name")
+            .or_else(|| text(r, "name"))
+            .unwrap_or_default(),
+        client: text(r, "client")
+            .or_else(|| text(r, "device_kind"))
+            .or_else(|| text(r, "kind"))
+            .unwrap_or_default(),
         created_at: millis(r.get("created_at")),
         last_seen_at: millis(r.get("last_active_at").or_else(|| r.get("last_seen_at"))),
-        current: r.get("is_current").or_else(|| r.get("current")).and_then(Value::as_bool).unwrap_or(false),
+        current: r
+            .get("is_current")
+            .or_else(|| r.get("current"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     })
 }
 
@@ -137,7 +159,10 @@ pub async fn sessions<D: HttpDriver>(auth: &AuthSession<D>) -> Result<Vec<Sessio
     list(&v, "sessions")?.iter().map(session_of).collect()
 }
 
-pub async fn revoke_session<D: HttpDriver>(auth: &AuthSession<D>, id: &str) -> Result<(), PassError> {
+pub async fn revoke_session<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    id: &str,
+) -> Result<(), PassError> {
     if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
         return Err(PassError::Format("bad session id".into()));
     }
@@ -159,13 +184,18 @@ pub async fn devices<D: HttpDriver>(auth: &AuthSession<D>) -> Result<Vec<Session
     list(&v, "devices")?.iter().map(session_of).collect()
 }
 
-pub async fn activity<D: HttpDriver>(auth: &AuthSession<D>, cursor: Option<&str>) -> Result<ActivityPage, PassError> {
+pub async fn activity<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    cursor: Option<&str>,
+) -> Result<ActivityPage, PassError> {
     let path = match cursor {
         Some(c) => {
             let enc: String = c
                 .bytes()
                 .map(|b| match b {
-                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                        (b as char).to_string()
+                    }
                     _ => format!("%{b:02X}"),
                 })
                 .collect();
@@ -179,7 +209,9 @@ pub async fn activity<D: HttpDriver>(auth: &AuthSession<D>, cursor: Option<&str>
         .map(|r| {
             Ok(ActivityEntry {
                 id: text(r, "id").ok_or_else(|| bad("id"))?,
-                kind: text(r, "type").or_else(|| text(r, "kind")).unwrap_or_default(),
+                kind: text(r, "type")
+                    .or_else(|| text(r, "kind"))
+                    .unwrap_or_default(),
                 at: millis(r.get("created_at")),
                 device_name: text(r, "device"),
                 ip_region: text(r, "country_code"),
@@ -192,21 +224,44 @@ pub async fn activity<D: HttpDriver>(auth: &AuthSession<D>, cursor: Option<&str>
 
 /// `POST /v1/pass/devices {device_id, revoke_hash}`; returns the 32-byte revoke secret to store in KV `revoke`.
 /// Only `revoke_hash` (standard base64 of SHA-256 of the secret) leaves the device.
-pub async fn register_device<D: HttpDriver>(auth: &AuthSession<D>, device_id: &str) -> Result<Vec<u8>, PassError> {
+pub async fn register_device<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    device_id: &str,
+) -> Result<Vec<u8>, PassError> {
     let mut secret = vec![0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut secret);
     let hash = STANDARD.encode(Sha256::digest(&secret));
-    send(auth, "POST", "/v1/pass/devices", Some(json!({ "device_id": device_id, "revoke_hash": hash }))).await?;
+    send(
+        auth,
+        "POST",
+        "/v1/pass/devices",
+        Some(json!({ "device_id": device_id, "revoke_hash": hash })),
+    )
+    .await?;
     Ok(secret)
 }
 
 /// Unauthenticated: signs a locked browser out with its stored secret (`POST /v1/pass/devices/{id}/revoke`).
-pub async fn revoke_with_secret<D: HttpDriver>(driver: &D, device_id: &str, secret: &[u8]) -> Result<(), PassError> {
-    if device_id.is_empty() || !device_id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+pub async fn revoke_with_secret<D: HttpDriver>(
+    driver: &D,
+    device_id: &str,
+    secret: &[u8],
+) -> Result<(), PassError> {
+    if device_id.is_empty()
+        || !device_id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
         return Err(PassError::Format("bad device id".into()));
     }
     let body = json!({ "secret": STANDARD.encode(secret) }).to_string();
-    let (st, text) = driver.request_public("POST", &format!("/v1/pass/devices/{device_id}/revoke"), Some(body)).await?;
+    let (st, text) = driver
+        .request_public(
+            "POST",
+            &format!("/v1/pass/devices/{device_id}/revoke"),
+            Some(body),
+        )
+        .await?;
     ok(st, &text).map(|_| ())
 }
 
@@ -216,6 +271,9 @@ mod tests {
     #[test]
     fn rfc3339() {
         assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(parse_rfc3339("2026-11-18T10:20:30.5+01:00"), Some(1_794_993_630_500));
+        assert_eq!(
+            parse_rfc3339("2026-11-18T10:20:30.5+01:00"),
+            Some(1_794_993_630_500)
+        );
     }
 }

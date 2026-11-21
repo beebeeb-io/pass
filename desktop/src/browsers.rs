@@ -18,8 +18,18 @@ const fn or(v: Option<&'static str>, d: &'static str) -> &'static str {
 
 /// The four store values, set at build time (the same names the web build reads). An empty URL means the browser
 /// gets no step and no Settings link.
-pub const CHROME_ID: &str = or(option_env!("PASS_EXT_CHROME_ID"), if cfg!(debug_assertions) { DEV_ID } else { CHROME_STORE_ID });
-pub const CHROME_URL: &str = or(option_env!("PASS_EXT_CHROME_URL"), "https://chromewebstore.google.com/detail/bgeoohifkjnkofoldimneekfmdffebib");
+pub const CHROME_ID: &str = or(
+    option_env!("PASS_EXT_CHROME_ID"),
+    if cfg!(debug_assertions) {
+        DEV_ID
+    } else {
+        CHROME_STORE_ID
+    },
+);
+pub const CHROME_URL: &str = or(
+    option_env!("PASS_EXT_CHROME_URL"),
+    "https://chromewebstore.google.com/detail/bgeoohifkjnkofoldimneekfmdffebib",
+);
 pub const EDGE_ID: &str = or(option_env!("PASS_EXT_EDGE_ID"), DEV_ID);
 pub const EDGE_URL: &str = or(option_env!("PASS_EXT_EDGE_URL"), "");
 
@@ -71,11 +81,14 @@ pub fn installed_in(root: &Path, id: &str) -> bool {
     if id.is_empty() {
         return false;
     }
-    let Ok(dir) = std::fs::read_dir(root) else { return false };
+    let Ok(dir) = std::fs::read_dir(root) else {
+        return false;
+    };
     dir.flatten().any(|e| {
         let name = e.file_name();
         let name = name.to_string_lossy();
-        (name == "Default" || name.starts_with("Profile ")) && e.path().join("Extensions").join(id).is_dir()
+        (name == "Default" || name.starts_with("Profile "))
+            && e.path().join("Extensions").join(id).is_dir()
     })
 }
 
@@ -110,7 +123,11 @@ fn read_default_browser() -> Browser {
             .output();
         if let Ok(out) = out {
             let text = String::from_utf8_lossy(&out.stdout);
-            if let Some(v) = text.lines().find_map(|l| l.trim().strip_prefix("ProgId").and_then(|r| r.trim().strip_prefix("REG_SZ"))) {
+            if let Some(v) = text.lines().find_map(|l| {
+                l.trim()
+                    .strip_prefix("ProgId")
+                    .and_then(|r| r.trim().strip_prefix("REG_SZ"))
+            }) {
                 return from_prog_id(v);
             }
         }
@@ -133,8 +150,15 @@ pub fn warm() {
     STARTED.call_once(|| {
         std::thread::spawn(|| {
             let default = default_browser();
-            let all = if default == Browser::Other { vec![Browser::Chrome, Browser::Edge] } else { vec![default] };
-            let links = all.into_iter().filter(|b| !b.url().is_empty() && !installed(*b)).collect();
+            let all = if default == Browser::Other {
+                vec![Browser::Chrome, Browser::Edge]
+            } else {
+                vec![default]
+            };
+            let links = all
+                .into_iter()
+                .filter(|b| !b.url().is_empty() && !installed(*b))
+                .collect();
             let _ = PROBE.set(Probe { default, links });
         });
     });
@@ -158,7 +182,10 @@ pub fn settings_links() -> Vec<Browser> {
 
 /// A store URL safe to put on a command line.
 fn safe_url(url: &str) -> bool {
-    url.starts_with("https://") && !url.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '^' | '%' | '<' | '>' | '|'))
+    url.starts_with("https://")
+        && !url
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '^' | '%' | '<' | '>' | '|'))
 }
 
 /// Open the store page in `b`. Windows only; elsewhere nothing happens.
@@ -171,8 +198,15 @@ pub fn open_store(b: Browser) {
         if !safe_url(url) {
             return;
         }
-        let exe = if b == Browser::Edge { "msedge" } else { "chrome" };
-        let _ = std::process::Command::new("cmd").raw_arg(format!("/c start \"\" {exe} \"{url}\"")).creation_flags(NO_WINDOW).spawn();
+        let exe = if b == Browser::Edge {
+            "msedge"
+        } else {
+            "chrome"
+        };
+        let _ = std::process::Command::new("cmd")
+            .raw_arg(format!("/c start \"\" {exe} \"{url}\""))
+            .creation_flags(NO_WINDOW)
+            .spawn();
     }
     #[cfg(not(windows))]
     let _ = (b, safe_url(""));
@@ -196,9 +230,13 @@ mod tests {
         let root = std::env::temp_dir().join(format!("bbpass-ud-{}", uuid::Uuid::new_v4()));
         assert!(!installed_in(&root, "abc"));
         std::fs::create_dir_all(root.join("Profile 2").join("Extensions").join("abc")).unwrap();
-        std::fs::create_dir_all(root.join("System Profile").join("Extensions").join("zzz")).unwrap();
+        std::fs::create_dir_all(root.join("System Profile").join("Extensions").join("zzz"))
+            .unwrap();
         assert!(installed_in(&root, "abc"));
-        assert!(!installed_in(&root, "zzz"), "only Default and Profile * count");
+        assert!(
+            !installed_in(&root, "zzz"),
+            "only Default and Profile * count"
+        );
         assert!(!installed_in(&root, ""));
         let _ = std::fs::remove_dir_all(root);
     }

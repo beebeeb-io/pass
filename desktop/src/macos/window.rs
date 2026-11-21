@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::tokens::{theme, type_};
-use rune::{col, row, text, Cx, El};
+use rune::{Cx, El, col, row, text};
 
 /// Height of the title bar band, in points.
 pub const TITLEBAR_H: f32 = 40.0;
@@ -25,8 +25,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .window_drag()
         .center()
         .fill(t.bg)
-        .child(text("Beebeeb Pass".to_string()).key("titlebar-title").font(type_::STATUS).color(t.text_secondary));
-    col().w_full().h_full().child(bar).child(crate::ui::view(s, cx).grow(1.0))
+        .child(
+            text("Beebeeb Pass".to_string())
+                .key("titlebar-title")
+                .font(type_::STATUS)
+                .color(t.text_secondary),
+        );
+    col()
+        .w_full()
+        .h_full()
+        .child(bar)
+        .child(crate::ui::view(s, cx).grow(1.0))
 }
 
 /// Quick access wants the compact panel: open, or asked for while locked (the locked variant shows first).
@@ -37,9 +46,11 @@ pub fn panel_wanted(s: &State) -> bool {
 /// Make the app window a floating panel (`on`) or a normal window again: floating level, no traffic lights.
 /// The 520x440 size itself goes through `Tx::resize_window`.
 pub fn set_panel(on: bool) {
-    use objc2::runtime::{AnyClass, AnyObject};
     use objc2::msg_send;
-    let Some(c) = AnyClass::get(c"NSApplication") else { return };
+    use objc2::runtime::{AnyClass, AnyObject};
+    let Some(c) = AnyClass::get(c"NSApplication") else {
+        return;
+    };
     let app: Option<&AnyObject> = unsafe { msg_send![c, sharedApplication] };
     let Some(app) = app else { return };
     let win: Option<&AnyObject> = unsafe { msg_send![app, keyWindow] };

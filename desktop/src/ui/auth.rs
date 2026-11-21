@@ -6,13 +6,24 @@ use super::*;
 /// First-run screens: brand panel on the left, the form centred on the right.
 pub(super) fn auth_card(t: &Theme, content: El) -> El {
     row().w_full().h_full().child(brand_panel(t)).child(
-        col().grow(1.0).h_full().fill(t.surface).center().child(col().w(340.0).gap(14.0).child(content)),
+        col()
+            .grow(1.0)
+            .h_full()
+            .fill(t.surface)
+            .center()
+            .child(col().w(340.0).gap(14.0).child(content)),
     )
 }
 
 /// The closed-beta mark: a small amber-washed pill.
 pub(super) fn beta_pill(t: &Theme) -> El {
-    row().key("beta-pill").px(8.0).py(2.0).radius(10.0).fill(t.accent_wash).child(label("beta-pill-label", "Beta", type_::BADGE, t.text))
+    row()
+        .key("beta-pill")
+        .px(8.0)
+        .py(2.0)
+        .radius(10.0)
+        .fill(t.accent_wash)
+        .child(label("beta-pill-label", "Beta", type_::BADGE, t.text))
 }
 
 /// The Pass app tile from the design (`desktop/macos/icon/pass-logo.svg`): the Beebeeb "b" with the key badge.
@@ -39,15 +50,29 @@ pub(super) fn welcome(t: &Theme) -> El {
         t,
         col()
             .gap(12.0)
-            .child(row().items_center().gap(8.0).child(label("title", "Welcome to Beebeeb Pass", H1, t.text)).child(beta_pill(t)))
-            .child(label(
-                "lede",
-                "Sign in to your Beebeeb account. It works in every Beebeeb app.",
-                type_::BODY,
-                t.text_secondary,
-            ).wrap())
-            .child(primary("welcome-sign-in", "Sign in", t).on_press(|s: &mut State| s.go_sign_in()))
-            .child(outline("welcome-link", "Sign in with another device", t).on_press(|s: &mut State| s.go_link_sign_in())),
+            .child(
+                row()
+                    .items_center()
+                    .gap(8.0)
+                    .child(label("title", "Welcome to Beebeeb Pass", H1, t.text))
+                    .child(beta_pill(t)),
+            )
+            .child(
+                label(
+                    "lede",
+                    "Sign in to your Beebeeb account. It works in every Beebeeb app.",
+                    type_::BODY,
+                    t.text_secondary,
+                )
+                .wrap(),
+            )
+            .child(
+                primary("welcome-sign-in", "Sign in", t).on_press(|s: &mut State| s.go_sign_in()),
+            )
+            .child(
+                outline("welcome-link", "Sign in with another device", t)
+                    .on_press(|s: &mut State| s.go_link_sign_in()),
+            ),
     )
 }
 
@@ -57,14 +82,45 @@ pub(super) fn sign_in(s: &State, t: &Theme) -> El {
         t,
         col()
             .gap(12.0)
-            .child(row().items_center().gap(8.0).child(label("title", "Sign in to Pass", H1, t.text)).child(beta_pill(t)))
-            .child(label("lede", "One Beebeeb account for Drive, Pass, VPN, Chat and Mail.", type_::BODY, t.text_secondary))
-            .child(input("signin-email", "Email", "you@example.com", &s.email, t, |s: &mut State| &mut s.email))
             .child(
-                input_submit("signin-password", "Password", "Your Beebeeb password", &s.password, t, |s: &mut State| &mut s.password, |s: &mut State, _| s.sign_in()),
+                row()
+                    .items_center()
+                    .gap(8.0)
+                    .child(label("title", "Sign in to Pass", H1, t.text))
+                    .child(beta_pill(t)),
             )
+            .child(label(
+                "lede",
+                "One Beebeeb account for Drive, Pass, VPN, Chat and Mail.",
+                type_::BODY,
+                t.text_secondary,
+            ))
+            .child(input(
+                "signin-email",
+                "Email",
+                "you@example.com",
+                &s.email,
+                t,
+                |s: &mut State| &mut s.email,
+            ))
+            .child(input_submit(
+                "signin-password",
+                "Password",
+                "Your Beebeeb password",
+                &s.password,
+                t,
+                |s: &mut State| &mut s.password,
+                |s: &mut State, _| s.sign_in(),
+            ))
             .child(problem(s, t))
-            .child(primary("signin-submit", if s.busy { "Signing in…" } else { "Sign in" }, t).on_press(|s: &mut State| s.sign_in())),
+            .child(
+                primary(
+                    "signin-submit",
+                    if s.busy { "Signing in…" } else { "Sign in" },
+                    t,
+                )
+                .on_press(|s: &mut State| s.sign_in()),
+            ),
     )
 }
 
@@ -81,7 +137,12 @@ pub(super) fn second_factor(s: &State, t: &Theme) -> El {
                     .role("button")
                     .label("Sign in".to_string())
                     .focusable(true)
-                    .child(label("code-back-label", "‹ Sign in", type_::CAPTION, t.text_secondary))
+                    .child(label(
+                        "code-back-label",
+                        "‹ Sign in",
+                        type_::CAPTION,
+                        t.text_secondary,
+                    ))
                     .on_press(|s: &mut State| s.leave_second_step()),
             )
             .child(label("title", "Second step", H1, t.text))
@@ -99,7 +160,15 @@ pub(super) fn second_factor(s: &State, t: &Theme) -> El {
                 .wrap(),
             )
             .child(if backup {
-                input_submit("code-input", "Backup code", "xxxx-xxxx", &s.code, t, |s: &mut State| &mut s.code, |s: &mut State, _| s.submit_code())
+                input_submit(
+                    "code-input",
+                    "Backup code",
+                    "xxxx-xxxx",
+                    &s.code,
+                    t,
+                    |s: &mut State| &mut s.code,
+                    |s: &mut State, _| s.submit_code(),
+                )
             } else {
                 code_input::code_boxes(&s.code, t, |s: &mut State, _| s.submit_code())
             })
@@ -112,7 +181,11 @@ pub(super) fn second_factor(s: &State, t: &Theme) -> El {
                     .focusable(true)
                     .child(label(
                         "code-toggle-label",
-                        if backup { "Use the authenticator code" } else { "Use a backup code" },
+                        if backup {
+                            "Use the authenticator code"
+                        } else {
+                            "Use a backup code"
+                        },
                         type_::CAPTION,
                         t.text_secondary,
                     ))
@@ -121,7 +194,14 @@ pub(super) fn second_factor(s: &State, t: &Theme) -> El {
                         code_input::set_backup(!code_input::backup());
                     }),
             )
-            .child(primary("code-submit", if s.busy { "Checking…" } else { "Continue" }, t).on_press(|s: &mut State| s.submit_code())),
+            .child(
+                primary(
+                    "code-submit",
+                    if s.busy { "Checking…" } else { "Continue" },
+                    t,
+                )
+                .on_press(|s: &mut State| s.submit_code()),
+            ),
     )
 }
 
@@ -134,7 +214,10 @@ pub(super) fn recovery(s: &State, t: &Theme) -> El {
             crate::platform::device_name()
         )
     } else {
-        format!("Your password will protect the key on {}.", crate::platform::device_name())
+        format!(
+            "Your password will protect the key on {}.",
+            crate::platform::device_name()
+        )
     };
     auth_card(
         t,

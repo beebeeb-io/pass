@@ -15,7 +15,10 @@ pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<i64> {
         let (t, o) = rest.split_at(i);
         let sign = if o.starts_with('-') { -1 } else { 1 };
         let (oh, om) = o[1..].split_once(':')?;
-        (t, sign * (oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60))
+        (
+            t,
+            sign * (oh.parse::<i64>().ok()? * 3600 + om.parse::<i64>().ok()? * 60),
+        )
     } else {
         (rest, 0)
     };
@@ -47,8 +50,14 @@ mod tests {
     #[test]
     fn parses() {
         assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(parse_rfc3339_ms("2024-05-01T12:30:00.123Z"), Some(1_714_566_600_123));
-        assert_eq!(parse_rfc3339_ms("2024-05-01T14:30:00+02:00"), Some(1_714_566_600_000));
+        assert_eq!(
+            parse_rfc3339_ms("2024-05-01T12:30:00.123Z"),
+            Some(1_714_566_600_123)
+        );
+        assert_eq!(
+            parse_rfc3339_ms("2024-05-01T14:30:00+02:00"),
+            Some(1_714_566_600_000)
+        );
         assert_eq!(parse_rfc3339_ms("nope"), None);
     }
 }

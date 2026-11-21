@@ -27,14 +27,26 @@ struct Host {
 
 impl Host {
     fn route(&self, key: &str, status: u16, body: &str) {
-        self.routes.lock().unwrap().push((key.into(), status, body.into()));
+        self.routes
+            .lock()
+            .unwrap()
+            .push((key.into(), status, body.into()));
     }
     fn reply(&self, m: &str, p: &str) -> HttpReply {
         let key = format!("{m} {p}");
-        let r = self.routes.lock().unwrap().iter().find(|(k, ..)| key.contains(k.as_str())).cloned();
+        let r = self
+            .routes
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(k, ..)| key.contains(k.as_str()))
+            .cloned();
         match r {
             Some((_, status, body)) => HttpReply { status, body },
-            None => HttpReply { status: 200, body: "{}".into() },
+            None => HttpReply {
+                status: 200,
+                body: "{}".into(),
+            },
         }
     }
     fn reqs(&self) -> Vec<Req> {
@@ -46,25 +58,73 @@ impl Host {
     fn clear(&self) {
         self.log.lock().unwrap().clear();
     }
-    fn push(&self, method: &str, path: &str, body: Option<String>, token: Option<String>, headers: HashMap<String, String>) {
-        self.log.lock().unwrap().push(Req { method: method.into(), path: path.into(), body, headers, token, bytes: None });
+    fn push(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+        token: Option<String>,
+        headers: HashMap<String, String>,
+    ) {
+        self.log.lock().unwrap().push(Req {
+            method: method.into(),
+            path: path.into(),
+            body,
+            headers,
+            token,
+            bytes: None,
+        });
     }
 }
 
 impl HttpFetch for Host {
-    fn request(&self, m: String, p: String, b: Option<String>, t: Option<String>) -> Result<HttpReply, FetchError> {
+    fn request(
+        &self,
+        m: String,
+        p: String,
+        b: Option<String>,
+        t: Option<String>,
+    ) -> Result<HttpReply, FetchError> {
         self.push(&m, &p, b, t, HashMap::new());
         Ok(self.reply(&m, &p))
     }
-    fn request_with_headers(&self, m: String, p: String, b: Option<String>, t: Option<String>, h: HashMap<String, String>) -> Result<HttpReply, FetchError> {
+    fn request_with_headers(
+        &self,
+        m: String,
+        p: String,
+        b: Option<String>,
+        t: Option<String>,
+        h: HashMap<String, String>,
+    ) -> Result<HttpReply, FetchError> {
         self.push(&m, &p, b, t, h);
         Ok(self.reply(&m, &p))
     }
-    fn request_bytes(&self, m: String, p: String, b: Option<Vec<u8>>, _ct: Option<String>, t: Option<String>) -> Result<HttpBytesReply, FetchError> {
-        self.log.lock().unwrap().push(Req { method: m.clone(), path: p.clone(), body: None, headers: HashMap::new(), token: t, bytes: b });
+    fn request_bytes(
+        &self,
+        m: String,
+        p: String,
+        b: Option<Vec<u8>>,
+        _ct: Option<String>,
+        t: Option<String>,
+    ) -> Result<HttpBytesReply, FetchError> {
+        self.log.lock().unwrap().push(Req {
+            method: m.clone(),
+            path: p.clone(),
+            body: None,
+            headers: HashMap::new(),
+            token: t,
+            bytes: b,
+        });
         let r = self.reply(&m, &p);
-        let body = if m == "GET" { self.bytes_reply.lock().unwrap().clone() } else { r.body.into_bytes() };
-        Ok(HttpBytesReply { status: r.status, body })
+        let body = if m == "GET" {
+            self.bytes_reply.lock().unwrap().clone()
+        } else {
+            r.body.into_bytes()
+        };
+        Ok(HttpBytesReply {
+            status: r.status,
+            body,
+        })
     }
 }
 
@@ -82,8 +142,10 @@ const ITEM: &str = r#"{"type":"login","title":"Example","fields":[],"urls":[],"n
 fn stored_item(s: &PassSession, host: &Host, vault: &str) -> String {
     let item = new_id();
     host.route("PUT ", 200, r#"{"revision":1}"#);
-    s.save_item(vault.into(), item.clone(), ITEM.into(), 0).unwrap();
-    let body: serde_json::Value = serde_json::from_str(host.last().body.as_deref().unwrap()).unwrap();
+    s.save_item(vault.into(), item.clone(), ITEM.into(), 0)
+        .unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(host.last().body.as_deref().unwrap()).unwrap();
     let ct = body["ciphertext"].as_str().unwrap().to_string();
     host.routes.lock().unwrap().clear();
     host.route(
@@ -91,13 +153,20 @@ fn stored_item(s: &PassSession, host: &Host, vault: &str) -> String {
         200,
         &format!(r#"{{"revision":1,"items":[{{"id":"{item}","revision":1,"deleted":false,"ciphertext":"{ct}"}}]}}"#),
     );
-    host.route("/history", 200, &format!(r#"{{"revisions":[{{"revision":1,"ciphertext":"{ct}","created_at":5}}]}}"#));
+    host.route(
+        "/history",
+        200,
+        &format!(r#"{{"revisions":[{{"revision":1,"ciphertext":"{ct}","created_at":5}}]}}"#),
+    );
     host.clear();
     item
 }
 
 fn assert_req(host: &Host, method: &str, path_has: &str) -> Req {
-    let r = host.reqs().into_iter().find(|r| r.method == method && r.path.contains(path_has));
+    let r = host
+        .reqs()
+        .into_iter()
+        .find(|r| r.method == method && r.path.contains(path_has));
     r.unwrap_or_else(|| panic!("no {method} …{path_has}… in {:?}", host.reqs()))
 }
 
@@ -111,12 +180,27 @@ fn json(s: &str) -> serde_json::Value {
 fn vault_color_and_delete() {
     let (s, host, vault) = setup();
     host.route("POST /v1/pass/vaults", 201, r#"{"id":"x","revision":1}"#);
-    s.create_vault_with_color("Work".into(), "key".into(), "#fff".into()).unwrap();
-    assert!(!assert_req(&host, "POST", "/v1/pass/vaults").body.unwrap().contains("Work"), "meta is sealed");
+    s.create_vault_with_color("Work".into(), "key".into(), "#fff".into())
+        .unwrap();
+    assert!(
+        !assert_req(&host, "POST", "/v1/pass/vaults")
+            .body
+            .unwrap()
+            .contains("Work"),
+        "meta is sealed"
+    );
     host.route("PUT /v1/pass/vaults/", 200, r#"{"revision":3}"#);
-    assert_eq!(s.update_vault_meta_with_color(vault.clone(), "n".into(), "i".into(), "#000".into(), 2).unwrap(), 3);
+    assert_eq!(
+        s.update_vault_meta_with_color(vault.clone(), "n".into(), "i".into(), "#000".into(), 2)
+            .unwrap(),
+        3
+    );
     s.delete_vault(vault.clone(), 3).unwrap();
-    assert_req(&host, "DELETE", &format!("/v1/pass/vaults/{vault}?base_revision=3"));
+    assert_req(
+        &host,
+        "DELETE",
+        &format!("/v1/pass/vaults/{vault}?base_revision=3"),
+    );
     assert!(s.delete_vault("nope".into(), 1).is_err());
 }
 
@@ -129,10 +213,15 @@ fn share_vault_calls() {
     host.route("/pass/invites", 200, "[]");
     assert_eq!(json(&s.members(v.clone()).unwrap()), serde_json::json!([]));
     assert_req(&host, "GET", &format!("{v}/members"));
-    s.invite(v.clone(), "a@beebeeb.io".into(), "editor".into()).unwrap();
+    s.invite(v.clone(), "a@beebeeb.io".into(), "editor".into())
+        .unwrap();
     let r = assert_req(&host, "POST", &format!("{v}/invites"));
     assert!(r.body.unwrap().contains("editor"));
-    assert!(s.invite(v.clone(), "a@beebeeb.io".into(), "root".into()).is_err(), "unknown role");
+    assert!(
+        s.invite(v.clone(), "a@beebeeb.io".into(), "root".into())
+            .is_err(),
+        "unknown role"
+    );
     assert_eq!(json(&s.invites().unwrap()), serde_json::json!([]));
     assert_req(&host, "GET", "/v1/pass/invites");
     s.vault_invites(v.clone()).unwrap();
@@ -140,26 +229,57 @@ fn share_vault_calls() {
     s.leave_vault(v.clone()).unwrap();
     assert_req(&host, "POST", &format!("{v}/leave"));
     let uid = "00112233445566778899aabbccddeeff";
-    s.set_role(v.clone(), uid.into(), "viewer".into()).unwrap_or(());
+    s.set_role(v.clone(), uid.into(), "viewer".into())
+        .unwrap_or(());
     s.remove_member(v.clone(), uid.into()).unwrap_or(());
     s.transfer_ownership(v.clone(), uid.into()).unwrap_or(());
-    s.approve_invite(v.clone(), uid.into(), String::new(), false, String::new()).unwrap_or(());
+    s.approve_invite(v.clone(), uid.into(), String::new(), false, String::new())
+        .unwrap_or(());
     s.finish_invite(uid.into()).unwrap_or(());
     s.fingerprint(uid.into()).unwrap_or_default();
     // Every wrapper must have reached the share API (or refused locally with a bad id, never panicked).
-    assert!(s.set_role("nope".into(), uid.into(), "viewer".into()).is_err());
+    assert!(
+        s.set_role("nope".into(), uid.into(), "viewer".into())
+            .is_err()
+    );
     assert!(s.remove_member("nope".into(), uid.into()).is_err());
     assert!(s.transfer_ownership("nope".into(), uid.into()).is_err());
-    assert!(s.approve_invite("nope".into(), uid.into(), String::new(), false, String::new()).is_err());
+    assert!(
+        s.approve_invite(
+            "nope".into(),
+            uid.into(),
+            String::new(),
+            false,
+            String::new()
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn share_item_learns_the_key_by_pulling_then_shares() {
     let (s, host, v) = setup();
     let item = stored_item(&s, &host, &v);
-    let _ = s.share_item(v.clone(), item, "a@beebeeb.io".into(), "viewer".into(), false, String::new());
+    let _ = s.share_item(
+        v.clone(),
+        item,
+        "a@beebeeb.io".into(),
+        "viewer".into(),
+        false,
+        String::new(),
+    );
     assert_req(&host, "GET", &format!("{v}/items?since=0"));
-    assert!(s.share_item(v, new_id(), "a@beebeeb.io".into(), "boss".into(), false, String::new()).is_err());
+    assert!(
+        s.share_item(
+            v,
+            new_id(),
+            "a@beebeeb.io".into(),
+            "boss".into(),
+            false,
+            String::new()
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -178,11 +298,20 @@ fn send_create_list_revoke_open() {
     let (s, host, v) = setup();
     let item = stored_item(&s, &host, &v);
     host.route("POST /v1/pass/send", 201, r#"{"id":"abc"}"#);
-    let created = json(&s.send_create(v.clone(), item.clone(), 3600, Some(3), Some("pw".into())).unwrap());
-    assert!(created["url"].as_str().unwrap().contains('#'), "key lives in the fragment: {created}");
+    let created = json(
+        &s.send_create(v.clone(), item.clone(), 3600, Some(3), Some("pw".into()))
+            .unwrap(),
+    );
+    assert!(
+        created["url"].as_str().unwrap().contains('#'),
+        "key lives in the fragment: {created}"
+    );
     let body = assert_req(&host, "POST", "/v1/pass/send").body.unwrap();
     assert!(!body.contains("Example"), "snapshot is sealed");
-    assert!(s.send_create(v, item, 1, None, None).is_err(), "expiry out of range");
+    assert!(
+        s.send_create(v, item, 1, None, None).is_err(),
+        "expiry out of range"
+    );
     host.route("GET /v1/pass/send", 200, "[]");
     assert_eq!(json(&s.send_list().unwrap()), serde_json::json!([]));
     s.send_revoke("abc".into()).unwrap();
@@ -200,10 +329,16 @@ fn send_create_list_revoke_open() {
 #[test]
 fn emergency_calls() {
     let (s, host, _) = setup();
-    host.route("GET /v1/pass/emergency", 200, r#"{"granted":[],"received":[]}"#);
+    host.route(
+        "GET /v1/pass/emergency",
+        200,
+        r#"{"granted":[],"received":[]}"#,
+    );
     assert_eq!(json(&s.emergency_list().unwrap()), serde_json::json!([]));
     s.emergency_invite("a@beebeeb.io".into(), 7).unwrap();
-    let b = assert_req(&host, "POST", "/v1/pass/emergency").body.unwrap();
+    let b = assert_req(&host, "POST", "/v1/pass/emergency")
+        .body
+        .unwrap();
     assert!(b.contains("a@beebeeb.io") && b.contains('7'), "{b}");
     // accept / request / decide / confirm / open look the grant up in the list: serve one received and one granted row.
     let id = new_id();
@@ -219,7 +354,11 @@ fn emergency_calls() {
         ),
     );
     // 32 bytes of 9, base64: the grantor's public key `accept` pins.
-    host.route("GET /v1/auth/public-key/", 200, r#"{"public_key":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk="}"#);
+    host.route(
+        "GET /v1/auth/public-key/",
+        200,
+        r#"{"public_key":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk="}"#,
+    );
     s.emergency_accept(id.clone()).unwrap();
     s.emergency_request(id.clone()).unwrap();
     s.emergency_decide(id.clone(), true).unwrap();
@@ -229,7 +368,10 @@ fn emergency_calls() {
     assert!(s.emergency_accept("nope".into()).is_err());
     assert!(s.emergency_request("nope".into()).is_err());
     assert!(s.emergency_decide("nope".into(), false).is_err());
-    assert!(s.emergency_confirm("nope".into(), false, String::new()).is_err());
+    assert!(
+        s.emergency_confirm("nope".into(), false, String::new())
+            .is_err()
+    );
     assert!(s.emergency_open("nope".into()).is_err());
 }
 
@@ -283,7 +425,12 @@ fn health_report_and_strength() {
     assert_req(&host, "GET", "/v1/pass/breach/");
     let st = json(&strength("correct horse battery staple".into()).unwrap());
     assert!(st["score"].as_u64().unwrap() >= 3 && st["bits"].as_f64().unwrap() > 0.0);
-    assert!(json(&strength("a".into()).unwrap())["score"].as_u64().unwrap() < 2);
+    assert!(
+        json(&strength("a".into()).unwrap())["score"]
+            .as_u64()
+            .unwrap()
+            < 2
+    );
 }
 
 // ---- export ----
@@ -297,9 +444,15 @@ fn export_encrypted_and_csv() {
     // calls must go through the session and refuse an empty password / token locally.
     assert!(s.export_encrypted(vec![v.clone()], String::new()).is_err());
     assert!(s.export_csv(vec![v.clone()], "  ".into()).is_err());
-    assert!(s.export_encrypted(vec!["nope".into()], "pw".into()).is_err());
+    assert!(
+        s.export_encrypted(vec!["nope".into()], "pw".into())
+            .is_err()
+    );
     assert!(s.export_csv(vec!["nope".into()], "tok".into()).is_err());
-    let _ = s.export_encrypted(vec![v.clone()], "correct horse battery staple walnut".into());
+    let _ = s.export_encrypted(
+        vec![v.clone()],
+        "correct horse battery staple walnut".into(),
+    );
     assert_req(&host, "GET", "/v1/pass/vaults");
     let _ = s.export_csv(vec![v], "tok".into());
 }
@@ -309,11 +462,17 @@ fn export_encrypted_and_csv() {
 #[test]
 fn step_up_and_delete_account_send_the_confirm_header() {
     let (s, host, _) = setup();
-    assert!(s.step_up("pw".into()).is_err(), "no OPAQUE server behind the fake");
+    assert!(
+        s.step_up("pw".into()).is_err(),
+        "no OPAQUE server behind the fake"
+    );
     assert_req(&host, "POST", "/v1/auth/confirm-opaque-start");
     s.delete_account("tok123".into()).unwrap();
     let r = assert_req(&host, "POST", "/v1/auth/account/delete-request");
-    assert_eq!(r.headers.get("X-Confirm-Token").map(String::as_str), Some("tok123"));
+    assert_eq!(
+        r.headers.get("X-Confirm-Token").map(String::as_str),
+        Some("tok123")
+    );
     assert_eq!(r.token, None, "fake host session has no token");
 }
 
@@ -323,8 +482,18 @@ fn sign_up_and_recovery_start_over_the_host() {
     host.route("/v1/auth", 500, r#"{"error":"nope"}"#);
     assert!(sign_up_start(Arc::new(host.clone()), "a@beebeeb.io".into()).is_err());
     assert!(!host.reqs().is_empty());
-    assert!(recover_start(Arc::new(host.clone()), "a@beebeeb.io".into(), "one two".into()).is_err());
-    assert!(recover_finish("new-password".into()).is_err(), "no recovery in progress");
+    assert!(
+        recover_start(
+            Arc::new(host.clone()),
+            "a@beebeeb.io".into(),
+            "one two".into()
+        )
+        .is_err()
+    );
+    assert!(
+        recover_finish("new-password".into()).is_err(),
+        "no recovery in progress"
+    );
 }
 
 // ---- devices ----
@@ -333,9 +502,21 @@ fn sign_up_and_recovery_start_over_the_host() {
 fn sessions_devices_activity() {
     let (s, host, _) = setup();
     let row = r#"{"id":"s1","device_name":"iPhone","client":"ios","created_at":1,"last_seen_at":2,"current":true}"#;
-    host.route("GET /v1/account/sessions", 200, &format!(r#"{{"sessions":[{row}]}}"#));
-    host.route("GET /v1/account/devices", 200, &format!(r#"{{"devices":[{row}]}}"#));
-    host.route("GET /v1/account/activity", 200, r#"{"events":[],"next":"c2"}"#);
+    host.route(
+        "GET /v1/account/sessions",
+        200,
+        &format!(r#"{{"sessions":[{row}]}}"#),
+    );
+    host.route(
+        "GET /v1/account/devices",
+        200,
+        &format!(r#"{{"devices":[{row}]}}"#),
+    );
+    host.route(
+        "GET /v1/account/activity",
+        200,
+        r#"{"events":[],"next":"c2"}"#,
+    );
     let list = json(&s.sessions().unwrap());
     assert_eq!(list[0]["id"], "s1");
     assert_eq!(json(&s.devices().unwrap())[0]["device_name"], "iPhone");
@@ -352,7 +533,10 @@ fn sessions_devices_activity() {
     assert_req(&host, "POST", "/v1/pass/devices");
     host.clear();
     let _ = revoke_with_secret(Arc::new(host.clone()), "dev-1".into(), vec![9; 32]);
-    assert!(host.reqs().iter().all(|r| r.token.is_none()), "no session token");
+    assert!(
+        host.reqs().iter().all(|r| r.token.is_none()),
+        "no session token"
+    );
     assert!(!host.reqs().is_empty());
 }
 
@@ -368,23 +552,70 @@ impl AttachProgress for Count {
 #[test]
 fn attach_usage_upload_download_delete() {
     let (s, host, v) = setup();
-    host.route("/v1/pass/usage", 200, r#"{"used_bytes":10,"quota_bytes":100}"#);
-    assert_eq!(json(&s.usage().unwrap()), serde_json::json!({"used": 10, "quota": 100}));
+    host.route(
+        "/v1/pass/usage",
+        200,
+        r#"{"used_bytes":10,"quota_bytes":100}"#,
+    );
+    assert_eq!(
+        json(&s.usage().unwrap()),
+        serde_json::json!({"used": 10, "quota": 100})
+    );
     let item = stored_item(&s, &host, &v);
     host.route("PUT ", 200, r#"{"revision":2}"#);
     host.route("POST ", 200, r#"{"revision":2}"#);
     let progress = Arc::new(Count(Mutex::default()));
-    let entry = json(&s.attach_upload(v.clone(), item.clone(), "a.txt".into(), "text/plain".into(), b"hello".to_vec(), progress.clone()).unwrap());
-    assert_eq!((entry["name"].as_str(), entry["size"].as_u64()), (Some("a.txt"), Some(5)));
+    let entry = json(
+        &s.attach_upload(
+            v.clone(),
+            item.clone(),
+            "a.txt".into(),
+            "text/plain".into(),
+            b"hello".to_vec(),
+            progress.clone(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        (entry["name"].as_str(), entry["size"].as_u64()),
+        (Some("a.txt"), Some(5))
+    );
     assert_eq!(progress.0.lock().unwrap().last().copied(), Some((1, 1)));
-    let chunk = host.reqs().into_iter().find(|r| r.bytes.is_some()).expect("a binary chunk upload");
-    assert_ne!(chunk.bytes.as_deref(), Some(&b"hello"[..]), "chunk is encrypted");
+    let chunk = host
+        .reqs()
+        .into_iter()
+        .find(|r| r.bytes.is_some())
+        .expect("a binary chunk upload");
+    assert_ne!(
+        chunk.bytes.as_deref(),
+        Some(&b"hello"[..]),
+        "chunk is encrypted"
+    );
     // Download/delete need the stored item to carry the entry; at least prove they reach the server
     // and refuse an unknown attachment.
-    assert!(s.attach_download(v.clone(), item.clone(), "nope".into()).is_err());
+    assert!(
+        s.attach_download(v.clone(), item.clone(), "nope".into())
+            .is_err()
+    );
     host.clear();
     host.route("DELETE ", 200, "{}");
     let _ = s.attach_delete(v, item, entry["id"].as_str().unwrap().into());
-    assert!(host.reqs().iter().any(|r| r.method != "GET" || r.path.contains("/items?since")), "{:?}", host.reqs());
-    assert!(s.attach_upload("nope".into(), "x".into(), "n".into(), "m".into(), vec![], progress).is_err());
+    assert!(
+        host.reqs()
+            .iter()
+            .any(|r| r.method != "GET" || r.path.contains("/items?since")),
+        "{:?}",
+        host.reqs()
+    );
+    assert!(
+        s.attach_upload(
+            "nope".into(),
+            "x".into(),
+            "n".into(),
+            "m".into(),
+            vec![],
+            progress
+        )
+        .is_err()
+    );
 }

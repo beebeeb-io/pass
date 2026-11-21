@@ -11,40 +11,40 @@ use crate::tokens::{Theme, theme, type_};
 use beebeeb_pass::generator::{MAX_LEN, MIN_LEN};
 use beebeeb_pass::model::{FieldKind, ItemType};
 
-mod auth;
-mod onboard;
-mod code_input;
-mod lock;
-mod list;
-mod item;
-mod editor;
-mod generator;
-mod import;
-mod export;
-mod settings;
 mod account;
-mod share;
-mod send;
+mod attachments;
+mod auth;
+mod browser;
+mod code_input;
+mod editor;
 mod emergency;
-mod travel;
+mod export;
+mod generator;
 mod health;
 mod history;
-mod attachments;
+mod import;
+mod item;
 mod link;
-mod browser;
+mod list;
+mod lock;
+mod onboard;
 mod quick;
+mod send;
+mod settings;
+mod share;
 mod syncbar;
+mod travel;
 
+use crate::app::quick::{QuickCopy, quick_actions};
 use auth::*;
-use lock::*;
-use list::*;
-use item::*;
 use editor::*;
 use generator::*;
 use import::*;
+use item::*;
+use list::*;
+use lock::*;
 use quick::*;
 use syncbar::*;
-use crate::app::quick::{quick_actions, QuickCopy};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = theme(s.dark(cx.system_dark()));
@@ -82,7 +82,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 // ---------------------------------------------------------------------------
 
 fn label(key: &str, words: &str, style: TextStyle, color: rune::Color) -> El {
-    text(words.to_string()).key(key.to_string()).font(style).color(color)
+    text(words.to_string())
+        .key(key.to_string())
+        .font(style)
+        .color(color)
 }
 
 /// The one amber primary action.
@@ -97,7 +100,12 @@ fn primary(key: &str, words: &str, t: &Theme) -> El {
         .radius(6.0)
         .fill(t.accent)
         .focusable(true)
-        .child(label(&format!("{key}-label"), words, type_::LABEL, t.accent_text_on))
+        .child(label(
+            &format!("{key}-label"),
+            words,
+            type_::LABEL,
+            t.accent_text_on,
+        ))
 }
 
 fn outline(key: &str, words: &str, t: &Theme) -> El {
@@ -114,7 +122,12 @@ fn outline(key: &str, words: &str, t: &Theme) -> El {
         .hover(t.hover)
         .press(t.press)
         .focusable(true)
-        .child(label(&format!("{key}-label"), words, type_::LIST_ITEM, t.text))
+        .child(label(
+            &format!("{key}-label"),
+            words,
+            type_::LIST_ITEM,
+            t.text,
+        ))
 }
 
 /// The closure type `El::on_edit` takes: a borrow of one `TextEdit` inside the state.
@@ -124,7 +137,13 @@ impl<F: for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static> Access for F {}
 /// A labelled field. The binding to the state goes on the `text_input` itself (`access`): Rune only lets a
 /// text input take focus and keys when it has one, and the wrapper column around it cannot carry it.
 fn input(key: &str, name: &str, hint: &str, edit: &TextEdit, t: &Theme, access: impl Access) -> El {
-    field(text_input(edit, type_::LIST_ITEM).on_edit(access), key, name, hint, t)
+    field(
+        text_input(edit, type_::LIST_ITEM).on_edit(access),
+        key,
+        name,
+        hint,
+        t,
+    )
 }
 
 /// `input` that also submits on Return.
@@ -137,7 +156,15 @@ fn input_submit(
     access: impl Access,
     submit: impl Fn(&mut State, &mut rune::Tx) + 'static,
 ) -> El {
-    field(text_input(edit, type_::LIST_ITEM).on_edit(access).on_submit(submit), key, name, hint, t)
+    field(
+        text_input(edit, type_::LIST_ITEM)
+            .on_edit(access)
+            .on_submit(submit),
+        key,
+        name,
+        hint,
+        t,
+    )
 }
 
 fn field(input: El, key: &str, name: &str, hint: &str, t: &Theme) -> El {
@@ -146,7 +173,12 @@ fn field(input: El, key: &str, name: &str, hint: &str, t: &Theme) -> El {
     let field_row = field_row.center_y();
     col()
         .gap(4.0)
-        .child(label(&format!("{key}-name"), name, type_::CAPTION, t.text_secondary))
+        .child(label(
+            &format!("{key}-name"),
+            name,
+            type_::CAPTION,
+            t.text_secondary,
+        ))
         .child(
             field_row
                 .radius(6.0)
@@ -166,7 +198,13 @@ fn field(input: El, key: &str, name: &str, hint: &str, t: &Theme) -> El {
 
 fn problem(s: &State, t: &Theme) -> El {
     match s.problem {
-        Some(words) => label("problem", words, type_::STATUS, crate::tokens::red_text(t.dark)).wrap(),
+        Some(words) => label(
+            "problem",
+            words,
+            type_::STATUS,
+            crate::tokens::red_text(t.dark),
+        )
+        .wrap(),
         None => el().h(0.0),
     }
 }
@@ -183,7 +221,12 @@ fn lockup(t: &Theme) -> El {
             col()
                 .gap(2.0)
                 .child(label("wordmark", "beebeeb.io", type_::WORDMARK, t.text))
-                .child(label("product", "PASS", type_::CAPTION_MONO_SM, t.text_secondary)),
+                .child(label(
+                    "product",
+                    "PASS",
+                    type_::CAPTION_MONO_SM,
+                    t.text_secondary,
+                )),
         )
 }
 
@@ -203,9 +246,28 @@ fn brand_panel(t: &Theme) -> El {
         .py(28.0)
         .gap(14.0)
         .child(lockup(t))
-        .child(label("tagline", "Passwords, notes and keys, in one vault.", type_::BODY, t.text_secondary).wrap())
+        .child(
+            label(
+                "tagline",
+                "Passwords, notes and keys, in one vault.",
+                type_::BODY,
+                t.text_secondary,
+            )
+            .wrap(),
+        )
         .child(spacer())
-        .child(trust_line("trust-1", &format!("Encrypted on {} before anything syncs. Beebeeb can't read it.", crate::platform::device_name()), t))
-        .child(trust_line("trust-2", "One Beebeeb account for Drive, Pass, VPN, Chat and Mail.", t))
+        .child(trust_line(
+            "trust-1",
+            &format!(
+                "Encrypted on {} before anything syncs. Beebeeb can't read it.",
+                crate::platform::device_name()
+            ),
+            t,
+        ))
+        .child(trust_line(
+            "trust-2",
+            "One Beebeeb account for Drive, Pass, VPN, Chat and Mail.",
+            t,
+        ))
         .child(trust_line("trust-3", "Stored in Europe.", t))
 }

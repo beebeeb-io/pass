@@ -38,7 +38,10 @@ impl HttpDriver for Fake {
         _body: Option<String>,
     ) -> Result<(u16, String), TransportError> {
         let tok = self.st.borrow().token.clone();
-        self.st.borrow_mut().calls.push((method.into(), path.into(), tok));
+        self.st
+            .borrow_mut()
+            .calls
+            .push((method.into(), path.into(), tok));
         (self.answer)()
     }
     fn set_session_token(&self, token: Option<&str>) {
@@ -48,14 +51,24 @@ impl HttpDriver for Fake {
 
 fn run(answer: impl Fn() -> Result<(u16, String), TransportError> + 'static) {
     let st = Rc::new(RefCell::new(State::default()));
-    let mut auth = AuthSession::new(Fake { st: st.clone(), answer: Rc::new(answer) });
+    let mut auth = AuthSession::new(Fake {
+        st: st.clone(),
+        answer: Rc::new(answer),
+    });
     auth.adopt_session("tok-123");
     assert!(auth.is_signed_in());
     block_on(auth.sign_out_remote());
     assert!(!auth.is_signed_in());
     assert!(!auth.is_unlocked());
     let s = st.borrow();
-    assert_eq!(s.calls, vec![("POST".into(), "/v1/auth/logout".into(), Some("tok-123".into()))]);
+    assert_eq!(
+        s.calls,
+        vec![(
+            "POST".into(),
+            "/v1/auth/logout".into(),
+            Some("tok-123".into())
+        )]
+    );
     assert_eq!(s.token, None);
 }
 
@@ -77,8 +90,10 @@ fn signs_out_after_transport_error() {
 #[test]
 fn signed_out_makes_no_call() {
     let st = Rc::new(RefCell::new(State::default()));
-    let mut auth =
-        AuthSession::new(Fake { st: st.clone(), answer: Rc::new(|| Ok((200, "{}".into()))) });
+    let mut auth = AuthSession::new(Fake {
+        st: st.clone(),
+        answer: Rc::new(|| Ok((200, "{}".into()))),
+    });
     block_on(auth.sign_out_remote());
     assert!(st.borrow().calls.is_empty());
 }

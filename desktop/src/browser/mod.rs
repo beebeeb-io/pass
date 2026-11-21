@@ -310,7 +310,9 @@ impl<S: Stream> Shared<S> {
             }
         };
         if let Some(c) = declined {
-            let _ = lock(&c).put(&Wire::Refused { reason: Reason::Declined });
+            let _ = lock(&c).put(&Wire::Refused {
+                reason: Reason::Declined,
+            });
         }
         self.emit(BrowserEvent::Changed);
     }
@@ -340,14 +342,18 @@ impl<S: Stream> Shared<S> {
     // ---- One connection ----
 
     fn serve(self: Arc<Self>, id: u64, mut stream: S) {
-        let Ok(write_half) = stream.try_clone() else { return };
+        let Ok(write_half) = stream.try_clone() else {
+            return;
+        };
         let conn: Conn<S> = Arc::new(Mutex::new(Writer {
             stream: write_half,
             chan: None,
             pair_id: None,
             account: [0; 32],
         }));
-        let Some(browser) = self.hello(&mut stream) else { return };
+        let Some(browser) = self.hello(&mut stream) else {
+            return;
+        };
         lock(&self.st).conns.insert(id, conn.clone());
         self.session(id, &browser, &conn, &mut stream);
         let was_pending = {
@@ -371,7 +377,12 @@ impl<S: Stream> Shared<S> {
     /// `hello` first, an allowed origin, a caller that is the host. Anything else: close, say nothing.
     fn hello(&self, stream: &mut S) -> Option<String> {
         let first = frame::read(stream).ok().flatten()?;
-        let Wire::Hello { v: 1, origin, browser } = serde_json::from_slice(&first).ok()? else {
+        let Wire::Hello {
+            v: 1,
+            origin,
+            browser,
+        } = serde_json::from_slice(&first).ok()?
+        else {
             return None;
         };
         if !allowed_origin(&origin) {
@@ -379,7 +390,9 @@ impl<S: Stream> Shared<S> {
         }
         let app_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
         let peer = stream.peer().ok()?;
-        trust::check_host(&peer, &app_dir).is_trusted().then_some(browser)
+        trust::check_host(&peer, &app_dir)
+            .is_trusted()
+            .then_some(browser)
     }
 
     fn session(self: &Arc<Self>, id: u64, browser: &str, conn: &Conn<S>, stream: &mut S) {
@@ -390,7 +403,9 @@ impl<S: Stream> Shared<S> {
         }
         let mut step = Step::Idle;
         loop {
-            let Some(wire) = read_wire(stream) else { return };
+            let Some(wire) = read_wire(stream) else {
+                return;
+            };
             step = match (step, wire) {
                 (Step::Idle, commit @ Wire::PairCommit { .. }) => {
                     match self.begin_pair(id, browser, conn, &commit) {
@@ -413,7 +428,9 @@ impl<S: Stream> Shared<S> {
                         }
                         Err(_) => {
                             self.drop_pending(id);
-                            let _ = lock(conn).put(&Wire::Refused { reason: Reason::Mismatch });
+                            let _ = lock(conn).put(&Wire::Refused {
+                                reason: Reason::Mismatch,
+                            });
                             return;
                         }
                     }
@@ -421,7 +438,9 @@ impl<S: Stream> Shared<S> {
                 (Step::Confirm(mut p, gen_), Wire::PairConfirm { mac }) => {
                     if p.verify_peer(&mac).is_err() {
                         self.drop_pending(id);
-                        let _ = lock(conn).put(&Wire::Refused { reason: Reason::Mismatch });
+                        let _ = lock(conn).put(&Wire::Refused {
+                            reason: Reason::Mismatch,
+                        });
                         return;
                     }
                     if !self.finish_pair(id, gen_, browser, conn, p) {
@@ -510,7 +529,10 @@ impl<S: Stream> Shared<S> {
             if let Some(s) = shared.upgrade() {
                 let expired = {
                     let mut st = lock(&s.st);
-                    let hit = st.pending.as_ref().is_some_and(|p| p.conn == id && p.gen_ == gen_);
+                    let hit = st
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.conn == id && p.gen_ == gen_);
                     if hit {
                         st.pending = None;
                         s.cv.notify_all();
@@ -518,7 +540,9 @@ impl<S: Stream> Shared<S> {
                     hit
                 };
                 if expired {
-                    let _ = lock(&conn).put(&Wire::Refused { reason: Reason::Timeout });
+                    let _ = lock(&conn).put(&Wire::Refused {
+                        reason: Reason::Timeout,
+                    });
                     s.emit(BrowserEvent::Changed);
                 }
             }
@@ -538,7 +562,9 @@ impl<S: Stream> Shared<S> {
     fn show_code(&self, id: u64, code: &str) {
         let auto = {
             let mut st = lock(&self.st);
-            let Some(p) = st.pending.as_mut().filter(|p| p.conn == id) else { return };
+            let Some(p) = st.pending.as_mut().filter(|p| p.conn == id) else {
+                return;
+            };
             p.code = code.to_string();
             let auto = test_pair();
             if auto {
@@ -575,14 +601,19 @@ impl<S: Stream> Shared<S> {
         st.pending = None;
         if st.app != AppState::Open || st.email.is_none() {
             drop(st);
-            let _ = lock(conn).put(&Wire::Refused { reason: Reason::Locked });
+            let _ = lock(conn).put(&Wire::Refused {
+                reason: Reason::Locked,
+            });
             self.emit(BrowserEvent::Changed);
             return false;
         }
         let mac = pair.mac();
         let mut record = pair.finish();
         record.created_ms = now_ms();
-        st.records.push(Stored { record, browser: browser.to_string() });
+        st.records.push(Stored {
+            record,
+            browser: browser.to_string(),
+        });
         if self.save(&st).is_err() {
             st.records.pop();
             return false;
@@ -602,7 +633,9 @@ impl<S: Stream> Shared<S> {
             .map(|s| s.record.clone());
         let mut w = lock(conn);
         let Some(record) = record else {
-            let _ = w.put(&Wire::Refused { reason: Reason::UnknownPair });
+            let _ = w.put(&Wire::Refused {
+                reason: Reason::UnknownPair,
+            });
             return false;
         };
         let app_nonce = new_nonce();
@@ -627,7 +660,9 @@ impl<S: Stream> Shared<S> {
     /// Returns true when the pair ended cleanly and the connection may carry on idle.
     fn channel_loop(&self, id: u64, conn: &Conn<S>, stream: &mut S) -> bool {
         loop {
-            let Some(wire) = read_wire(stream) else { return false };
+            let Some(wire) = read_wire(stream) else {
+                return false;
+            };
             let inner = {
                 let mut w = lock(conn);
                 match w.chan.as_mut().map(|c| c.open(&wire)) {
@@ -724,10 +759,11 @@ struct FileRec {
 
 fn hex(b: &[u8]) -> String {
     use std::fmt::Write;
-    b.iter().fold(String::with_capacity(b.len() * 2), |mut s, x| {
-        let _ = write!(s, "{x:02x}");
-        s
-    })
+    b.iter()
+        .fold(String::with_capacity(b.len() * 2), |mut s, x| {
+            let _ = write!(s, "{x:02x}");
+            s
+        })
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
@@ -757,8 +793,12 @@ fn save_records(path: &Path, records: &[Stored]) -> io::Result<()> {
 
 /// A missing, unreadable or foreign-user file loads as no records; a bad entry is skipped.
 fn load_records(path: &Path) -> Vec<Stored> {
-    let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
-    let Ok(list) = serde_json::from_slice::<Vec<FileRec>>(&bytes) else { return Vec::new() };
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let Ok(list) = serde_json::from_slice::<Vec<FileRec>>(&bytes) else {
+        return Vec::new();
+    };
     list.into_iter()
         .filter_map(|f| {
             let sealed = unhex(&f.sealed)?;
@@ -768,7 +808,10 @@ fn load_records(path: &Path) -> Vec<Stored> {
                 return None;
             }
             record.created_ms = f.created_ms;
-            Some(Stored { record, browser: f.browser })
+            Some(Stored {
+                record,
+                browser: f.browser,
+            })
         })
         .collect()
 }
