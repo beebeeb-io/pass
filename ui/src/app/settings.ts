@@ -5,17 +5,18 @@ import type { Autofill, Settings } from '../pass.ts'
 import { setClipSecsGetter } from './clipboard.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon, iconBtn, toast } from './dom.ts'
+import { IMMEDIATE_LOCK_MIN } from '../pass/types.ts'
 import { canInstall, openStore } from './onboard.ts'
 import { field, menu, toggleSwitch } from './ui.ts'
 
 const AF_ROWS: [Exclude<keyof Autofill, 'never'>, string, string][] = [['enabled', 'login', 'logins'], ['offerSave', 'import', 'savePrompt']] // [field, icon, i18n suffix]
 
 type Tab = 'general' | 'autolock' | 'autofill' | 'data' | 'desktop'
-const AUTOLOCK = [1, 5, 15, 30, 60, 240, 0]
+const AUTOLOCK = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240, 0]
 const CLIPS = [15, 30, 90, 0]
 
 const lockLabel = (m: number): string =>
-  m === 0 ? t('settings.autolock.never') : m === 1 ? t('settings.autolock.one') : m < 60 ? t('settings.autolock.min', { n: m })
+  m === 0 ? t('settings.autolock.never') : m === IMMEDIATE_LOCK_MIN ? t('settings.autolock.now') : m === 1 ? t('settings.autolock.one') : m < 60 ? t('settings.autolock.min', { n: m })
     : m === 60 ? t('settings.autolock.hour') : t('settings.autolock.hours', { n: m / 60 })
 const clipLabel = (s: number): string => (s === 0 ? t('settings.clip.never') : t('settings.clip.secs', { n: s }))
 
@@ -132,7 +133,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       }).finally(() => { pk.disabled = false })
     } })
     const lockRow = h('button', { type: 'button', class: 'set-row set-btn', onclick: () => void pass.lock().then(() => ctx.render()) },
-      icon('lock', 18), h('div', { class: 'txt' }, h('span', { class: 't' }, t('settings.lockNow'))), h('div', { class: 'ctl' }, h('kbd', { class: 'kbd' }, 'Ctrl L')))
+      icon('lock', 18), h('div', { class: 'txt' }, h('span', { class: 't' }, t('settings.lockNow'))), h('div', { class: 'ctl' }, h('kbd', { class: 'kbd' }, 'Ctrl Shift L')))
     return [h('h1', {}, t('settings.autolock.title')), ...group(t('settings.autolock.group'),
       row('clock', t('settings.autolock.after'), t('settings.autolock.after.sub'), valueBtn(t('settings.autolock.after'), AUTOLOCK.map((m): [string, string] => [String(m), lockLabel(m)]), String(min),
         (v) => void saved(pass.setAutoLockMinutes(Number(v))))),

@@ -3,7 +3,9 @@
 /** Production API root (includes `/api`). A dev build overrides it at build time: `BB_API_URL=http://localhost:3001/api bun run build`. */
 declare const BB_API_URL: string | undefined
 export const API_URL: string = typeof BB_API_URL === 'string' && BB_API_URL ? BB_API_URL : 'https://api.beebeeb.io/api'
-export const DEFAULT_AUTOLOCK_MIN = 15
+/** "Immediately": locks after 3 s without use (the extension alarm floors this to 1 minute). */
+export const IMMEDIATE_LOCK_MIN = 0.05
+export const DEFAULT_AUTOLOCK_MIN = 1
 
 export type ItemType = 'login' | 'note' | 'card' | 'identity' | 'password' | 'custom' | 'wifi' | 'ssh' | 'passport'
   | 'driver_licence' | 'api_credential' | 'document' | 'passkey'
@@ -225,7 +227,7 @@ export type ImportFormat = '1pux' | '1password-csv' | 'bitwarden-json' | 'chrome
   | 'dashlane-json' | 'keepass-csv' | 'proton-csv' | 'beebeeb' | (string & {})
 export interface TotpState { code: string; remaining: number; period: number; digits: number }
 
-export const AUTOLOCK_CHOICES = [1, 5, 15, 30, 60, 240] as const
+export const AUTOLOCK_CHOICES = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240] as const
 export const normAutoLock = (m: unknown): number => (AUTOLOCK_CHOICES as readonly number[]).includes(Number(m)) ? Number(m) : DEFAULT_AUTOLOCK_MIN
 export const normHost = (h: string) => h.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '')
 export const bytesOf = (d: Uint8Array | string): Uint8Array => typeof d === 'string' ? Uint8Array.from(atob(d), (c) => c.charCodeAt(0)) : d

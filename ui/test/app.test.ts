@@ -20,7 +20,7 @@ test('generator helpers', () => {
   expect(strengthLabel(40)).toBe('Weak · 40 bits'); expect(strengthLabel(120)).toBe('Very strong · 120 bits')
 })
 test('auto-lock and never-offer normalisation', () => {
-  expect(normAutoLock(5)).toBe(5); expect(normAutoLock(7)).toBe(15); expect(normAutoLock('abc')).toBe(15)
+  expect(normAutoLock(5)).toBe(5); expect(normAutoLock(7)).toBe(1); expect(normAutoLock('abc')).toBe(1)
   expect(normHost(' https://WWW.Example.com/login ')).toBe('example.com')
 })
 
@@ -32,9 +32,9 @@ test('auto-lock setting is stored, applied to the lock timer and survives a work
   const local = kv(); const sched: number[] = []
   const mk = () => new Pass({ local, fetch: (async () => new Response('{}')) as any, makeSession: async () => { throw new Error('x') }, scheduleLock: (m) => void sched.push(m), cancelLock() {}, writeClipboard: async () => {} } satisfies Env)
   const p = mk()
-  expect(await p.autoLockMinutes()).toBe(15)
+  expect(await p.autoLockMinutes()).toBe(1)
   expect(await p.setAutoLockMinutes(5)).toBe(5)
-  expect(await p.setAutoLockMinutes(999)).toBe(15)
+  expect(await p.setAutoLockMinutes(999)).toBe(1)
   await p.setAutoLockMinutes(30)
   const p2 = mk()
   await p2.state()
