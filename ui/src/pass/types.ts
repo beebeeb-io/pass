@@ -228,7 +228,7 @@ export type ImportFormat = '1pux' | '1password-csv' | 'bitwarden-json' | 'chrome
 export interface TotpState { code: string; remaining: number; period: number; digits: number }
 
 export const AUTOLOCK_CHOICES = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240] as const
-export const normAutoLock = (m: unknown): number => (AUTOLOCK_CHOICES as readonly number[]).includes(Number(m)) ? Number(m) : DEFAULT_AUTOLOCK_MIN
+export const normAutoLock = (m: unknown): number => [...AUTOLOCK_CHOICES, 0].includes(Number(m)) && m !== '' && m !== null ? Number(m) : DEFAULT_AUTOLOCK_MIN
 export const normHost = (h: string) => h.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '')
 export const bytesOf = (d: Uint8Array | string): Uint8Array => typeof d === 'string' ? Uint8Array.from(atob(d), (c) => c.charCodeAt(0)) : d
 export const DEFAULT_GEN: GenOptions = { length: 20, lower: true, upper: true, digits: true, symbols: true }

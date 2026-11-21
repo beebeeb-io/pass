@@ -132,7 +132,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         toast(/passkey_no_prf|NotSupported/.test(e instanceof Error ? e.name + e.message : String(e)) ? t('settings.passkey.noprf') : ctx.fail(e))
       }).finally(() => { pk.disabled = false })
     } })
-    const lockRow = h('button', { type: 'button', class: 'set-row set-btn', onclick: () => void pass.lock().then(() => ctx.render()) },
+    const lockRow = h('button', { type: 'button', 'aria-label': t('settings.lockNow'), class: 'set-row set-btn', onclick: () => void pass.lock().then(() => ctx.render()) },
       icon('lock', 18), h('div', { class: 'txt' }, h('span', { class: 't' }, t('settings.lockNow'))), h('div', { class: 'ctl' }, h('kbd', { class: 'kbd' }, 'Ctrl Shift L')))
     return [h('h1', {}, t('settings.autolock.title')), ...group(t('settings.autolock.group'),
       row('clock', t('settings.autolock.after'), t('settings.autolock.after.sub'), valueBtn(t('settings.autolock.after'), AUTOLOCK.map((m): [string, string] => [String(m), lockLabel(m)]), String(min),

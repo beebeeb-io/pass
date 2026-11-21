@@ -21,6 +21,7 @@ test('generator helpers', () => {
 })
 test('auto-lock and never-offer normalisation', () => {
   expect(normAutoLock(5)).toBe(5); expect(normAutoLock(7)).toBe(1); expect(normAutoLock('abc')).toBe(1)
+  expect(normAutoLock(0)).toBe(0); expect(normAutoLock(0.05)).toBe(0.05); expect(normAutoLock(15)).toBe(15); expect(normAutoLock(undefined)).toBe(1); expect(normAutoLock(null)).toBe(1)
   expect(normHost(' https://WWW.Example.com/login ')).toBe('example.com')
 })
 
