@@ -5,6 +5,7 @@ import { existsSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+const PORT = process.env.PASS_WEB_PORT ?? '5175'
 export const API_URL = process.env.E2E_API_URL ?? 'http://localhost:3001/api'
 if (/beebeeb\.io/.test(API_URL) && !/localhost|127\.0\.0\.1/.test(API_URL)) throw new Error('e2e never runs against production')
 
@@ -20,11 +21,11 @@ export default defineConfig({
   workers: Number(process.env.E2E_WORKERS ?? 1),
   retries: 0,
   reporter: [['list']],
-  use: { baseURL: 'http://localhost:5175', trace: 'retain-on-failure', screenshot: 'only-on-failure', acceptDownloads: true },
+  use: { baseURL: `http://localhost:${PORT}`, trace: 'retain-on-failure', screenshot: 'only-on-failure', acceptDownloads: true },
   webServer: {
     // Dummy store listing so the onboarding step is on (e2e/onboard.e2e.ts); the real build values come from the release env.
     command: `export BB_DEV=1 BB_API_URL=${API_URL} PASS_EXT_CHROME_URL=https://store.example/chrome PASS_EXT_CHROME_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; bun run build && bun run dev`,
-    url: 'http://localhost:5175',
+    url: `http://localhost:${PORT}`,
     reuseExistingServer: true,
     timeout: 180_000,
   },
