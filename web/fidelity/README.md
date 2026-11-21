@@ -105,3 +105,37 @@ open fidelity/out/compare/index.html
 Each page shows current 1440x900 next to the PM frame (light and dark, both columns scaled to the same width), then
 the 390x844 shot next to the iOS twin (`PI-*`, same suffix) when one exists, and a notes box (kept in the browser).
 Currently 167 states: 96 mapped, 71 undrawn. Add a state to `screens.ts` and it fails the run until `frames.ts` has an entry.
+
+## Extension capture (`fidelity/ext/`)
+
+The same idea for the browser extension: the unpacked dev build of `extension/` (built against the local API, `BB_E2E=1`) in
+Chromium with a persistent profile, signed in as seed account A, light and dark.
+
+```sh
+cd web
+bun run fidelity/ext/capture.ts                  # full run, about 7 minutes: builds extension/dist, wipes out/ext first
+bun run fidelity/ext/capture.ts --list           # the inventory, no browser
+bun run fidelity/ext/capture.ts --only '^popup-locked'   # some states; the rest of out/ext and its manifest are kept
+bun run fidelity/ext/capture.ts --no-build       # reuse extension/dist
+bun run fidelity/ext/compare.ts                  # out/ext-compare/<id>.html + index.html, and ext/UNDRAWN.md
+```
+Output: `out/ext/<state>-<theme>.png` and `out/ext/manifest.json` (`counts`, `states[]` with `status`, `reason`, `stubbed`, `shots[]`).
+Fixture login pages are served on the first free port of 5181-5189; a route also answers `mail.example.com` (matches a seed login) and
+`fresh.example.com` (matches nothing) so the extension sees real hosts. Nothing is saved: the prompts are shot, never accepted.
+
+| Surface | Size | States |
+| --- | --- | --- |
+| Popup (`popup-*`) | 360x560 | sign-in (empty, typed, wrong), two-step, not enabled, recovery phrase, list (all, for this site, small vault, search, no result, type chip, empty, no vault, load error, health badge), item (hidden, revealed, one-time code, copy toast), generator (password, passphrase), new item, edit, new login, locked (password, wrong, PIN, wrong PIN, passkey, session ended) |
+| Inline menu (`inline-*`) | 960x600 on the fixture | closed, open with matches, search with no result, no match, sign-up generate, locked |
+| Prompts (`prompt-*`) | 960x600 | save (new login on a new site), update (known login, new password) |
+| Verify window (`verify-*`) | 480x600 | waiting, password form, wrong password |
+| Vault tab (`vault-*`) | 1280x800 | welcome, sign-in, linked card, list, item, settings (auto-lock, autofill), lock screen |
+
+`frames.ts` maps each state to the nearest board frame. The board draws no extension frame (only the `.kit-p-ext` size rules), so every
+popup, inline, prompt and verify state is "undrawn" with the nearest macOS frame; the vault tab maps like the web app. `popup-settings`
+is recorded `unreachable`: the popup has no settings screen.
+
+Stubs: a state marked `stubbed` in the manifest has a page answer one message to the service worker itself (never a server call):
+the PIN states (the worker has no PIN tools, so a PIN cannot be set in the extension today), not-enabled, second factor, wrong password,
+empty and error lists, session ended, the health badge, the verify window's port, and the active tab of "For this site". Every popup
+answers the health report itself (the real one asks the breach service, which rate limits repeated runs).
