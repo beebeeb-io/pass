@@ -225,7 +225,15 @@ export function approvePanel(ctx: Ctx, _panel?: Panel): HTMLElement {
         try { await fn(); set(after) } catch (e) {
           const m = fail(e)
           if (/expir/i.test(m)) return set({ k: 'expired' })
-          msg = /code|mismatch|match/i.test(m) ? t('approve.failed') : t('approve.tryAgain')
+          if (/confirmation_failed|mismatch|\bauth\b(?!.*master_key)/i.test(m)) {
+            // Core already denied the link, so there is nothing left to approve: offer Close only.
+            err.textContent = t('approve.cancelled'); err.removeAttribute('hidden')
+            ok.setAttribute('disabled', ''); no.setAttribute('disabled', '')
+            const x = h('button', { class: 'primary', type: 'button', onclick: finish }, t('approve.close'))
+            ok.replaceWith(x); no.remove()
+            return
+          }
+          msg = /code|match/i.test(m) ? t('approve.failed') : t('approve.tryAgain')
           ok.removeAttribute('disabled'); no.removeAttribute('disabled')
           err.textContent = msg; err.removeAttribute('hidden')
         }
@@ -252,6 +260,8 @@ export function approvePanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   }
 
   draw()
-  every(wrap, 2000, () => { if (!wrap.isConnected) { closed = true; dlg.close() } else if (!card.isConnected) closed = true })
+  const watch = setInterval(() => {
+    if (!wrap.isConnected) { clearInterval(watch); closed = true; dlg.close() } else if (!card.isConnected) closed = true
+  }, 2000)
   return wrap
 }

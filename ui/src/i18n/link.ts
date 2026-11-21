@@ -59,6 +59,8 @@ export const en: Record<string, string> = {
   'approve.expiredTitle': 'This request expired',
   'approve.expiredBody': 'Requests last 5 minutes. Nothing was approved. If it was you, ask for a new code on the other device.',
   'approve.failed': 'Could not approve. Check the code and try again.',
+  'approve.cancelled': 'That code did not match, so the request was cancelled. Ask again on the other device.',
+  'approve.close': 'Close',
   'approve.done': 'Done',
   'approve.devices': 'See devices and sessions',
 }
