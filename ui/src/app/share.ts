@@ -405,7 +405,7 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
         ? h('div', { class: 'shr-acts' },
           ...(ctx.pass.declineInvite ? [h('button', { class: 'sm', type: 'button', onclick: async () => { try { await ctx.pass.declineInvite?.(i.id); toast(t('share.declined')); void draw() } catch (x) { failMsg(x) } } }, t('share.decline'))] : []),
           h('button', { class: 'primary sm', type: 'button', onclick: async () => { try { await ctx.pass.acceptInvite(i.id); toast(t('share.accepted', { name: i.vaultName || t('share.vault') })); void draw() } catch (x) { failMsg(x) } } }, t('share.accept')))
-        : pill(t('share.waitOwner'))))))
+        : pill(t(i.state === 'ready' && i.acceptedHere === false ? 'share.readyElsewhere' : 'share.waitOwner'))))))
     if (vaults.length) {
       kids.push(...sec(t('share.shared.vaults'), ...vaults.map((v) => {
         const n = items.filter((x) => x.vaultId === v.id).length
