@@ -42,3 +42,9 @@ button.edit.danger { color: color-mix(in oklch, var(--red) 65%, var(--ink)); }
 .menu .menu-item { justify-content: flex-start; }
 .menu .menu-item.danger { background: none; border: 0; font-weight: 400; }
 .menu .menu-item.danger:hover, .menu .menu-item.danger:focus-visible { background: var(--sel); }
+@media (max-width: 719px) {
+  .listcol .listcol { padding: 0; }
+  .il-body { padding-right: 0; }
+  .il-chips { padding: 0; }
+  .il-rail { margin-right: -14px; }
+}
