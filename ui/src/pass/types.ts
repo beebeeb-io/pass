@@ -263,7 +263,9 @@ export type PeerError =
 /** `email`: the sender's address from the pin store (the typed one on the owner's side), empty when unknown. `inviterId`/`compared`/`acceptedHere`: receiving side. */
 export interface Invite { id: string; vaultId: string; vaultName?: string; email: string; role: Role; state: string; inviteeId?: string; inviterId?: string; compared?: boolean; acceptedHere?: boolean; since?: number }
 /** `from`: the sender's address from the pin store (undefined when unknown); `fromId`/`compared`: for the Unverified mark and Compare numbers. */
-export interface SharedItem { vaultId: string; itemId: string; role: Role; from?: string; fromId?: string; compared?: boolean; shareId?: string; item?: Item }
+export interface SharedItem { vaultId: string; itemId: string; role: Role; from?: string; fromId?: string; compared?: boolean; shareId?: string; item?: Item
+  /** When the share was made (ms); undefined when the server sent none. */
+  since?: number }
 /** An item share I made (for the owner's list and Revoke). `recipientEmail` is from the pin store, empty when unknown. */
 export interface OutgoingShare { shareId: string; vaultId: string; itemId: string; role: Role; status: string; recipientId: string; recipientEmail: string; recipientCompared: boolean }
 export interface SendLink { id: string; url: string; expiresAt: number }

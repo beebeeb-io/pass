@@ -271,7 +271,7 @@ impl PassSession {
         Ok(n as f64)
     }
 
-    /// `[{share_id, vault_id, item_id, role, from_email, from_id, from_compared}]`.
+    /// `[{share_id, vault_id, item_id, role, from_email, from_id, from_compared, created_at}]`.
     #[wasm_bindgen(js_name = sharedItems)]
     pub async fn shared_items(&self) -> Result<JsValue, JsError> {
         to_js(&share::shared_items(&self.auth, &peers_copy()).await.map_err(pe)?)

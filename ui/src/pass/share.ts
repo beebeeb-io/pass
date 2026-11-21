@@ -29,7 +29,7 @@ interface WasmShare {
   leaveVault(vaultId: string): Promise<void>
   shareItem(vaultId: string, itemId: string, email: string, role: string, compared: boolean, keyFp: string): Promise<void>
   pushItemShares(vaultId: string, itemId: string): Promise<number>
-  sharedItems(): Promise<{ share_id: string; vault_id: string; item_id: string; role: Role; from_email?: string; from_id?: string; from_compared?: boolean }[]>
+  sharedItems(): Promise<{ share_id: string; vault_id: string; item_id: string; role: Role; from_email?: string; from_id?: string; from_compared?: boolean; created_at?: number }[]>
   openSharedItem(shareId: string): Promise<{ id: string; item: SharedItem['item'] }>
 }
 interface WasmOutgoing { share_id: string; vault_id: string; item_id: string; role: Role; status: string; recipient_id: string; recipient_email?: string; recipient_compared?: boolean }
@@ -210,6 +210,6 @@ export async function sharedItems(core: PassCore): Promise<SharedItem[]> {
   return Promise.all(list.map(async (x) => {
     let item: SharedItem['item']
     try { item = (await s.openSharedItem(x.share_id)).item } catch { /* listed without a body */ }
-    return { vaultId: x.vault_id, itemId: x.item_id, role: x.role, from: senderEmail(x.from_email, x.from_id, pins) || undefined, fromId: x.from_id || undefined, compared: !!x.from_compared, shareId: x.share_id, item }
+    return { vaultId: x.vault_id, itemId: x.item_id, role: x.role, from: senderEmail(x.from_email, x.from_id, pins) || undefined, fromId: x.from_id || undefined, compared: !!x.from_compared, shareId: x.share_id, item, since: x.created_at ? x.created_at * 1000 : undefined }
   }))
 }

@@ -419,7 +419,7 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     if (items.length) kids.push(...sec(t('share.shared.items'), ...items.map((x) => {
       const title = x.item?.title ?? ''
       const open = x.item ? () => openItem(x) : undefined
-      const sub = x.item ? t('share.shared.from', { who: sender(x.from) }) : t('share.shared.noBody')
+      const sub = x.item ? [t('share.shared.from', { who: sender(x.from) }), ...(x.since ? [t('share.shared.since', { date: fmtDate(x.since, false) })] : [])].join(' · ') : t('share.shared.noBody')
       const tile = h('span', { class: 'tile' }, (title.trim()[0] ?? '?').toUpperCase())
       const body = txt(title || t('share.shared.untitled'), sub)
       return h('div', { class: 'row shr-row' },

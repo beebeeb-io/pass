@@ -44,3 +44,17 @@ test('removeMember returns the member item shares mapped for the revoke offer', 
   const r = await removeMember(fake({ removeMember: async () => [{ share_id: 's', vault_id: 'v', item_id: 'i', role: 'viewer', status: 'active', recipient_id: 'u', recipient_email: 'b@x.eu', recipient_compared: true }] }), 'v', 'u')
   expect(r).toEqual([{ shareId: 's', vaultId: 'v', itemId: 'i', role: 'viewer', status: 'active', recipientId: 'u', recipientEmail: 'b@x.eu', recipientCompared: true }])
 })
+
+test('sharedItems maps the server created_at (seconds) to since (ms); none stays undefined', async () => {
+  const { sharedItems } = await import('../src/pass/share.ts')
+  const list = await sharedItems(fake({
+    peersList: () => [],
+    sharedItems: async () => [
+      { share_id: 's1', vault_id: 'v', item_id: 'i1', role: 'viewer', from_id: 'u1', created_at: 1_700_000_000 },
+      { share_id: 's2', vault_id: 'v', item_id: 'i2', role: 'viewer', from_id: 'u1' },
+    ],
+    openSharedItem: async () => ({ item: { title: 't' } }),
+  }))
+  expect(list[0]!.since).toBe(1_700_000_000_000)
+  expect(list[1]!.since).toBeUndefined()
+})

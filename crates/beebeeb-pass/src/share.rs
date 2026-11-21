@@ -81,6 +81,9 @@ pub struct SharedItem {
     /// this is the mark the UI shows.
     #[serde(default)]
     pub from_compared: bool,
+    /// When the server created the share (Unix seconds); 0 when the row has none (older server).
+    #[serde(default)]
+    pub created_at: i64,
 }
 
 /// An item share this account made (`GET /shared-items` `outgoing`), for the "shared by me" list and revoking.
@@ -722,6 +725,7 @@ pub async fn shared_items<D: HttpDriver>(auth: &AuthSession<D>, store: &PeerStor
                 from_compared: store.by_user_id(&from).is_some_and(|p| p.compared),
                 from_id: from.clone(),
                 from_email: from,
+                created_at: i.get("created_at").and_then(Value::as_i64).unwrap_or(0),
             })
         })
         .collect()
