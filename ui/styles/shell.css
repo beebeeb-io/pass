@@ -13,6 +13,7 @@ body.tab { width: auto; min-height: 100vh; }
 .topbar .kbd { position: absolute; right: 8px; pointer-events: none; border: 1px solid var(--hair); background: var(--card); border-radius: 6px; padding: 2px 6px; font-family: var(--mono, ui-monospace, monospace); font-size: 11px; line-height: 1.3; color: var(--ink-3); }
 .topbar .newwrap .primary { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .topbar .spacer { flex: 1; }
+.topbar .msp, .topbar .newround, .topbar .mtitle { display: none; }
 .cols { display: grid; grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); min-width: 0; flex: 1; }
 /* Sidebar: fixed-height column, same ground as the page; the nav part scrolls, the account row stays pinned. */
 .side { background: var(--ground); border-right: 1px solid var(--hair); padding: 14px 10px; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; height: 100vh; overflow: hidden; }
@@ -98,8 +99,23 @@ button.nav.more[aria-expanded="true"] .chev { transform: rotate(90deg); }
   .banner { padding: 6px 16px; flex-wrap: wrap; row-gap: 2px; }
   .banner b { flex: none; }
   .topbar .kbd { display: none; }
+  /* PI-03: row 1 menu + round amber "+", then the view title, one full-width search; 16px gutters. */
+  .topbar { flex-wrap: wrap; height: auto; padding: 8px 16px 12px; row-gap: 8px; position: static; border-bottom: 0; }
+  .topbar .navtoggle { order: 1; }
+  .topbar .spacer:not(.msp), .topbar .newwrap { display: none; }
+  .topbar .msp { display: block; order: 2; flex: 1; }
+  .topbar .newround { display: inline-grid; place-items: center; order: 3; width: 36px; height: 36px; padding: 0; border-radius: 50%; background: var(--amber); border: 1px solid var(--amber); color: var(--ink); }
+  .topbar .newround:disabled { opacity: .5; }
+  .topbar > .avatar, .topbar > :last-child { order: 4; }
+  .topbar .mtitle { display: block; order: 5; flex: 0 0 100%; }
+  .topbar .mtitle-h { margin: 0; }
+  .topbar .mtitle-s { color: var(--ink-3); font-size: var(--fs-sub); margin-top: 2px; }
+  .topbar .searchbox { order: 6; flex: 0 0 100%; max-width: none; }
+  .topbar .searchbox input { height: var(--search); }
+  .app[data-view="detail"] .topbar .mtitle, .app[data-view="detail"] .topbar .searchbox,
+  .app[data-mode="tool"] .topbar .mtitle, .app[data-mode="tool"] .topbar .searchbox { display: none; }
   .cols { grid-template-columns: minmax(0, 1fr); }
-  .listcol { height: auto; position: static; border-right: 0; }
+  .listcol { height: auto; position: static; border-right: 0; padding: 0 16px 16px; }
   .app[data-view="list"] .detailcol { display: none; }
   .app[data-view="detail"] .listcol { display: none; }
   .detail { padding: 16px; max-width: none; }

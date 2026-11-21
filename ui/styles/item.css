@@ -26,8 +26,6 @@
 .item .pk { display: flex; flex-direction: column; gap: 4px; background: var(--paper-3); border-radius: 12px; padding: 10px 12px; }
 .item .pk .row1 { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .item .pk .s { color: var(--ink-3); font-size: 12px; }
-.item .inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--paper-2); border-radius: 12px; padding: 10px 12px; font-size: 13px; }
-.item .inline .t { flex: 1 1 100%; }
 .item .who { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .item .who .s { color: var(--ink-3); }
 .detail:has(> .item) { padding: var(--pad); }

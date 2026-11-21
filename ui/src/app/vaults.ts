@@ -1,22 +1,41 @@
 import type { Ctx } from './ctx.ts'
 import type { Vault } from '../pass.ts'
-import { h, icon, ICONS, lockup } from './dom.ts'
+import { h, icon, ICONS } from './dom.ts'
 import { t } from '../i18n.ts'
+import { dialog, field } from './ui.ts'
+import { authShell } from './authshell.ts'
 import { CONFLICT_MSG, isConflict } from '../edit.ts'
 
 const VAULT_ICONS = ['vault', 'lock', 'key', 'card', 'identity', 'note', 'all', 'login']
 const COLORS = ['vault-1', 'vault-2', 'vault-3', 'vault-4', 'vault-5', 'vault-6', 'vault-7', 'vault-8']
 const iconOf = (v: Vault) => (v.icon && ICONS[v.icon] ? v.icon : 'vault')
-const colorOf = (v: Vault) => (COLORS.includes(v.color ?? '') ? v.color! : '')
+const colorOf = (v: Vault) => (COLORS.includes(v.color ?? '') ? v.color! : COLORS[0]!)
 const shared = (v: Vault) => v.role !== 'owner'
+const nameTaken = (ctx: Ctx, n: string, self?: string) => ctx.vaults.some((v) => v.id !== self && v.name.trim().toLowerCase() === n.toLowerCase())
 const counts = new Map<string, number>()
+/** One counting rule for vault rows: not trashed, not archived (same as "All items"). */
+const liveN = (rs: { item: { trashed?: number; archived?: boolean | number } }[]) => rs.filter((r) => !r.item.trashed && !r.item.archived).length
+
+const stale = new Set<string>()
+const inflight = new Set<string>()
+
+/** Mark vault counts stale (all, or just `ids`): the cached number stays shown until a fresh fetch lands. */
+export function invalidateCounts(ids?: string[]) {
+  for (const id of ids ?? counts.keys()) stale.add(id)
+}
 
 /** The sidebar's vault list. */
 export function vaultNav(ctx: Ctx): Node[] {
   const row = (v: Vault) => {
-    const cnt = h('span', { class: 'cnt' }, counts.has(v.id) ? String(counts.get(v.id)) : '')
-    if (v.id === ctx.vault.id) counts.set(v.id, ctx.rows.length), cnt.textContent = String(ctx.rows.length)
-    else if (!counts.has(v.id)) void ctx.pass.items(v.id).then((r) => { counts.set(v.id, r.length); cnt.textContent = String(r.length) }, () => {})
+    const cnt = h('span', { class: 'cnt', 'data-vault': v.id }, counts.has(v.id) ? String(counts.get(v.id)) : '')
+    if (v.id === ctx.vault.id) { counts.set(v.id, liveN(ctx.rows)); stale.delete(v.id); cnt.textContent = String(liveN(ctx.rows)) }
+    else if ((!counts.has(v.id) || stale.has(v.id)) && !inflight.has(v.id)) {
+      inflight.add(v.id); stale.delete(v.id)
+      void ctx.pass.items(v.id).then((r) => {
+        counts.set(v.id, liveN(r))
+        document.querySelectorAll('.cnt[data-vault]').forEach((e) => { if (e.getAttribute('data-vault') === v.id) e.textContent = String(liveN(r)) })
+      }, () => { stale.add(v.id) }).finally(() => { inflight.delete(v.id) })
+    }
     const on = v.id === ctx.vault.id
     return h('div', { class: 'vrow' },
       h('button', { class: 'nav', type: 'button', 'aria-current': on ? 'page' : false, title: shared(v) ? t('vaults.role', { role: v.role }) : false, onclick: () => void ctx.setVault(v) },
@@ -35,19 +54,21 @@ export function vaultNav(ctx: Ctx): Node[] {
 
 /** Shown instead of the app when the account has no vault: the first unlock offers one. */
 export function noVaults(ctx: Ctx): HTMLElement {
-  const name = h('input', { type: 'text', value: t('vaults.none.default'), 'aria-label': t('vaults.none.name'), maxlength: 80, autocomplete: 'off' })
+  const name = h('input', { type: 'text', value: t('vaults.none.default'), maxlength: 80, autocomplete: 'off' })
+  const fld = field({ label: t('vaults.none.name'), icon: 'vault', input: name })
   const err = h('div', { class: 'error', role: 'alert', hidden: true })
   const go = h('button', { class: 'primary', type: 'submit' }, t('vaults.none.create'))
-  const form = h('form', { class: 'vnone' }, lockup(), h('h1', {}, t('vaults.none.title')), h('p', { class: 'sub' }, t('vaults.none.body')),
-    h('label', {}, t('vaults.none.name'), name), err, go)
+  const form = h('form', { class: 'vnone' }, h('h1', {}, t('vaults.none.title')), h('p', { class: 'sub' }, t('vaults.none.body')),
+    fld.el, err, go)
   form.addEventListener('submit', async (e) => {
     e.preventDefault()
     if (!name.value.trim()) { err.hidden = false; err.textContent = t('vaults.nameRequired'); return }
+    if (nameTaken(ctx, name.value.trim())) { err.hidden = false; err.textContent = t('vaults.nameTaken'); return }
     go.disabled = true
     try { await ctx.pass.createVault(name.value.trim()); await ctx.render() } catch (x) { err.hidden = false; err.textContent = ctx.fail(x); go.disabled = false }
   })
   queueMicrotask(() => name.select())
-  return h('div', { class: 'auth' }, form)
+  return authShell([form])
 }
 
 function overlay(cls: string, body: HTMLElement): { close(): void } {
@@ -70,7 +91,7 @@ function vaultMenu(ctx: Ctx) {
   pop.append(h('div', { class: 'sec' }, t('vaults.section')),
     ...ctx.vaults.map((v) => h('button', { type: 'button', role: 'menuitem', onclick: () => { m.close(); void ctx.setVault(v) } },
       h('span', { class: colorOf(v) ? `vc-${colorOf(v)}` : '' }, icon(iconOf(v), 17)),
-      h('span', { class: 'tx' }, v.name || t('vaults.default'), h('small', {}, t('vaults.items', { n: counts.get(v.id) ?? (v.id === ctx.vault.id ? ctx.rows.length : 0) }))),
+      h('span', { class: 'tx' }, v.name || t('vaults.default'), h('small', {}, t('vaults.items', { n: counts.get(v.id) ?? (v.id === ctx.vault.id ? liveN(ctx.rows) : 0) }))),
       ...(shared(v) ? [h('span', { class: 'shared' }, t('vaults.shared'))] : []), ...(v.id === ctx.vault.id ? [icon('back', 14)] : []))),
     h('button', { type: 'button', role: 'menuitem', onclick: () => { m.close(); vaultDialog(ctx) } }, icon('plus', 17), h('span', { class: 'tx' }, t('vaults.create'))),
     h('div', { class: 'sec' }, t('vaults.types')),
@@ -99,13 +120,12 @@ function vaultDialog(ctx: Ctx, vault?: Vault) {
   const state = { icon: vault ? iconOf(vault) : 'vault', color: vault ? colorOf(vault) : COLORS[0]! }
   const name = h('input', { type: 'text', value: vault?.name ?? '', maxlength: 80, autocomplete: 'off', 'aria-label': t('vaults.name') })
   const err = h('div', { class: 'error', role: 'alert', hidden: true })
-  const save = h('button', { class: 'primary', type: 'submit' }, vault ? t('vaults.save') : t('vaults.add'))
+  const save = h('button', { class: 'primary', type: 'button', onclick: () => form.requestSubmit() }, vault ? t('vaults.save') : t('vaults.add'))
   const cancel = h('button', { type: 'button', onclick: () => m.close() }, t('vaults.cancel'))
   const del = vault && vault.role === 'owner'
     ? h('button', { class: 'link', type: 'button', onclick: () => { m.close(); deleteDialog(ctx, vault) } }, t('vaults.delete')) : undefined
-  const form = h('form', {}, h('h3', {}, vault ? t('vaults.edit') : t('vaults.new')),
-    h('label', {}, t('vaults.name'), name), ...pickers(vault, state), err, h('div', { class: 'row2' }, ...(del ? [del] : []), cancel, save))
-  const m = overlay('vmodal', form)
+  const form = h('form', { class: 'vform' }, h('label', {}, t('vaults.name'), name), ...pickers(vault, state), err)
+  const m = dialog({ title: vault ? t('vaults.edit') : t('vaults.new'), body: [form], actions: [...(del ? [del] : []), cancel, save], focusFirst: name })
   const show = (msg: string, conflict = false) => {
     err.hidden = false
     err.replaceChildren(msg, ...(conflict ? [h('button', { class: 'link', type: 'button', onclick: async () => { m.close(); await ctx.reloadVaults(); ctx.drawAll() } }, t('vaults.reload'))] : []))
@@ -114,6 +134,7 @@ function vaultDialog(ctx: Ctx, vault?: Vault) {
     e.preventDefault()
     const n = name.value.trim()
     if (!n) return show(t('vaults.nameRequired'))
+    if (nameTaken(ctx, n, vault?.id)) return show(t('vaults.nameTaken'))
     save.disabled = true
     try {
       let id: string
@@ -137,14 +158,14 @@ const vaultConflict = (x: unknown) => isConflict(x) || (x instanceof Error && x.
 function deleteDialog(ctx: Ctx, vault: Vault) {
   const typed = h('input', { type: 'text', autocomplete: 'off', 'aria-label': t('vaults.delete.type') })
   const err = h('div', { class: 'error', role: 'alert', hidden: true })
-  const ok = h('button', { class: 'danger', type: 'submit' }, t('vaults.delete.confirm'))
+  const ok = h('button', { class: 'danger', type: 'button', onclick: () => form.requestSubmit() }, t('vaults.delete.confirm'))
   ok.disabled = true
   typed.addEventListener('input', () => { ok.disabled = typed.value !== vault.name })
-  const form = h('form', {}, h('h3', {}, t('vaults.delete.title', { name: vault.name })), h('p', {}, t('vaults.delete.body')),
-    h('p', {}, t('vaults.delete.shared')),
-    h('label', {}, t('vaults.delete.type'), typed), err,
-    h('div', { class: 'row2' }, h('button', { type: 'button', onclick: () => m.close() }, t('vaults.cancel')), ok))
-  const m = overlay('vmodal', form)
+  const form = h('form', { class: 'vform' }, h('p', {}, t('vaults.delete.body')),
+    ...(shared(vault) ? [h('p', {}, t('vaults.delete.shared'))] : []),
+    h('label', {}, t('vaults.delete.type'), typed), err)
+  const m = dialog({ title: t('vaults.delete.title', { name: vault.name }), body: [form], role: 'alertdialog',
+    actions: [h('button', { type: 'button', onclick: () => m.close() }, t('vaults.cancel')), ok], focusFirst: typed })
   form.addEventListener('submit', async (e) => {
     e.preventDefault()
     if (typed.value !== vault.name) return

@@ -273,7 +273,7 @@ a({ id: 'share-item', group: 'social', screen: 'share', state: 'share an item (f
 a({ id: 'share-vault', group: 'social', screen: 'share', state: 'share a whole vault', reach: async (c) => { await openItem(c, 'Personal', 'Northwind Mail'); await c.page.getByRole('button', { name: t('item.act.share'), exact: true }).click(); await c.page.getByLabel(t('share.scope.vault')).check().catch(async () => { await c.page.getByText(t('share.scope.vault')).first().click() }); await sleep(600) } })
 a({ id: 'send-list', group: 'social', screen: 'send', state: 'Send links list', reach: async (c) => { await home(c); await openTool(c.page, 'shell.send'); await expect(c.page.getByRole('heading', { name: t('send.title') })).toBeVisible() } })
 a({ id: 'send-form', group: 'social', screen: 'send', state: 'new Send link form', reach: async (c) => { await home(c); await openTool(c.page, 'shell.send'); await c.page.getByRole('button', { name: t('send.new') }).click(); await sleep(500) } })
-a({ id: 'send-ready', group: 'social', screen: 'send', state: 'link created (ready to copy)', reach: async (c) => { await openItem(c, 'Personal', 'Home Wi-Fi'); await c.page.locator('article.item button.more:visible').first().click(); await c.page.getByRole('menuitem', { name: t('item.act.send'), exact: true }).click(); await c.page.getByRole('button', { name: t('send.form.create') }).click(); await expect(c.page.getByText(t('send.ready.warn'))).toBeVisible({ timeout: 30000 }) } })
+a({ id: 'send-ready', group: 'social', screen: 'send', state: 'link created (ready to copy)', reach: async (c) => { await home(c); await openTool(c.page, 'shell.send'); await c.page.getByRole('button', { name: t('send.new') }).click(); await c.page.getByRole('button', { name: t('send.form.create') }).click(); await expect(c.page.getByText(/Link created/)).toBeVisible({ timeout: 30000 }) } })
 a({ id: 'send-list-finished', group: 'social', screen: 'send', state: 'Send links list scrolled to the finished (used up) group', reach: async (c) => {
   await home(c); await openTool(c.page, 'shell.send'); await expect(c.page.getByText(t('send.finished'), { exact: true }).first()).toBeVisible({ timeout: 20000 })
   await c.page.getByText(t('send.finished'), { exact: true }).first().scrollIntoViewIfNeeded(); await sleep(400)
@@ -335,6 +335,7 @@ const runHealth = async (c: Ctx) => {
 a({ id: 'health-checked', group: 'tools', screen: 'password-health', state: 'after the check (score, groups)', reach: async (c) => { await home(c); await openTool(c.page, 'shell.health'); await runHealth(c); await sleep(800) } })
 for (const [id, key] of [['reused', 'health.reused.title'], ['weak', 'health.weak.title'], ['old', 'health.old.title'], ['http', 'health.http.title'], ['breached', 'health.breached.title']] as const)
   a({ id: `health-${id}`, group: 'tools', screen: 'password-health', state: `${id} group detail`, reach: async (c) => {
+    if (id === 'old') throw new Error('unreachable: the seed has no old passwords and empty health groups are hidden')
     await home(c); await openTool(c.page, 'shell.health'); const run = c.page.getByRole('button', { name: t('health.run'), exact: true })
     if (await run.isVisible({ timeout: 1500 }).catch(() => false)) await runHealth(c)
     await c.page.getByText(t(key)).first().click(); await sleep(500)
@@ -371,8 +372,15 @@ for (const [id, key] of [['general', 'settings.nav.general'], ['autolock', 'sett
     await c.page.getByRole('navigation', { name: t('settings.nav.label') }).getByRole('button', { name: t(key) }).click(); await sleep(400)
   } })
 a({ id: 'settings-pin-form', group: 'settings', screen: 'settings', state: 'auto-lock tab, setting a PIN', reach: async (c) => { await settings(c, t('settings.nav.autolock')); await c.page.getByRole('button', { name: t('settings.pin.set') }).click(); await expect(c.page.getByLabel(t('settings.pin.new'))).toBeVisible() } })
-for (const [id, key] of [['account', 'account.tab.account'], ['security', 'account.tab.security'], ['devices', 'account.tab.devices'], ['activity', 'account.tab.activity'], ['delete', 'account.tab.delete']] as const)
-  a({ id: `account-${id}`, group: 'account', screen: 'account', state: `${id} tab`, reach: async (c) => { await settings(c, t('settings.nav.account')); await c.page.getByRole('tab', { name: t(key) }).or(c.page.getByRole('button', { name: t(key) })).first().click(); await sleep(900) } })
+const accountReach: Record<string, (c: Ctx) => Promise<void>> = {
+  account: async (c) => { await settings(c, t('settings.nav.account')) },
+  security: async (c) => { await settings(c, t('settings.nav.security')) },
+  devices: async (c) => { await settings(c, t('settings.nav.devices')) },
+  activity: async (c) => { await settings(c, t('settings.nav.security')); await c.page.getByRole('button', { name: t('account.activity.title') }).click() },
+  delete: async (c) => { await settings(c, t('settings.nav.security')); await c.page.getByRole('button', { name: t('account.delete.title') }).click() },
+}
+for (const id of Object.keys(accountReach))
+  a({ id: `account-${id}`, group: 'account', screen: 'account', state: `${id} tab`, reach: async (c) => { await accountReach[id]!(c); await sleep(900) } })
 a({ id: 'account-devices-signout-confirm', group: 'account', screen: 'account', state: 'sign out a device, destructive confirm', reach: async (c) => {
   await settings(c, t('settings.nav.devices')); await c.page.getByRole('button', { name: t('account.devices.others') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
 } })
@@ -380,7 +388,7 @@ a({ id: 'account-devices-signout-one-confirm', group: 'account', screen: 'accoun
   await settings(c, t('settings.nav.devices')); await c.page.getByRole('button', { name: t('account.devices.signOut'), exact: true }).first().click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
 } })
 a({ id: 'account-delete-type', group: 'account', screen: 'account', state: 'delete account, type DELETE step (typed so far, box unchecked)', reach: async (c) => {
-  await settings(c, t('settings.nav.account')); await c.page.getByRole('tab', { name: t('account.tab.delete') }).or(c.page.getByRole('button', { name: t('account.tab.delete') })).first().click()
+  await accountReach.delete!(c)
   await c.page.getByRole('button', { name: t('account.delete.continue') }).click(); await expect(c.page.getByRole('heading', { name: t('account.delete.typeTitle') })).toBeVisible()
   await c.page.getByLabel(t('account.delete.typeLabel')).fill(t('account.delete.word').slice(0, -1)); await sleep(300)
 } })

@@ -24,7 +24,7 @@ import { sendPanel } from './send.ts'
 import { settingsPanel } from './settings.ts'
 import { sharePanel, sharedPanel } from './share.ts'
 import { travelPanel } from './travel.ts'
-import { noVaults, vaultNav } from './vaults.ts'
+import { invalidateCounts, noVaults, vaultNav } from './vaults.ts'
 
 const MAIN: ItemType[] = ['login', 'note', 'ssh', 'card', 'identity', 'passkey']
 const MORE: ItemType[] = ['password', 'wifi', 'api_credential', 'passport', 'driver_licence', 'document', 'custom']
@@ -102,6 +102,9 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       loadErr = fail(e)
     }
     if (ctx.sel && !ctx.rows.some((r) => r.id === ctx.sel)) ctx.sel = undefined
+    // every item mutation reloads through here: other vaults' counts are stale (a move changes two), and the sidebar redraws
+    invalidateCounts()
+    if (sideReady) drawSide()
   }
   async function reloadVaults() {
     ctx.vaults = await pass.vaults()
@@ -111,6 +114,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     ctx.vault = v; ctx.sel = undefined; ctx.filter = {}; search.value = ''; panel = { k: 'item' }; view = 'list'; setNav(false)
     await load(); drawAll()
   }
+  let sideReady = false
   await load()
   try { email = await pass.email() } catch { /* footer shows no address */ }
   try { online = await pass.online(); synced = await pass.lastSynced() } catch { /* assume online */ }
@@ -124,10 +128,27 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   search.addEventListener('input', () => setFilter({ ...filt(), q: search.value || undefined }))
   search.addEventListener('click', (e) => { const k = search.parentElement?.querySelector('.kbd')?.getBoundingClientRect(); if (k && e.clientX >= k.left && e.clientX <= k.right) openCmdk(ctx) }) // the kbd chip opens the palette
   const top = h('header', { class: 'topbar' })
+  // Mobile list header (PI-03): title naming the view like the sidebar does, a "<vault> · N items" line, a plural-aware search placeholder.
+  const mTitle = h('h1', { class: 'mtitle-h' })
+  const mSub = h('div', { class: 'mtitle-s' })
+  const mHead = h('div', { class: 'mtitle' }, mTitle, mSub)
+  const mobile = window.matchMedia?.('(max-width: 719px)')
+  function drawHead() {
+    const f = filt()
+    const vname = ctx.vault.name || t('vaults.default')
+    const n = visible({ ...f, q: undefined }).length
+    const items = (k: number) => `${k} ${k === 1 ? 'item' : 'items'}`
+    mTitle.textContent = f.trash ? t('shell.trash') : f.archived ? t('shell.archive') : f.favorites ? t('shell.favorites')
+      : f.type ? t(`shell.type.${f.type}`) : ctx.vaults.length > 1 && ctx.vault.id !== ctx.vaults[0]?.id ? vname : t('shell.all')
+    mSub.textContent = `${vname} \u00b7 ${items(n)}`
+    search.placeholder = mobile?.matches ? (n === 1 ? t('itemlist.search', { n }).replace(/items$/, 'item') : t('itemlist.search', { n })) : t('shell.search')
+  }
+  mobile?.addEventListener?.('change', () => drawHead())
   const scrim = h('div', { class: 'scrim', onclick: () => setNav(false) })
   const app = h('div', { class: 'app', 'data-view': view }, side, scrim,
     h('div', { class: 'mainwrap' }, top, banners, h('div', { class: 'cols' }, listCol, h('div', { class: 'detailcol' }, detail))))
   show(app)
+  sideReady = true
   root.addEventListener('pointerdown', idle)
   root.addEventListener('keydown', idle)
   const poll = setInterval(() => void watch(), 1000)
@@ -174,8 +195,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   const current = () => ctx.rows.find((r) => r.id === ctx.sel)
 
   /** The rows the list shows for the active filter (same order as the list). */
-  function visible(): ItemRow[] {
-    const f = filt()
+  function visible(f: ListFilter = filt()): ItemRow[] {
     let rs = ctx.rows.filter(f.trash ? (r) => !!r.item.trashed : f.archived ? (r) => !r.item.trashed && !!r.item.archived : live)
     if (f.favorites) rs = rs.filter((r) => r.item.favorite)
     if (f.tag) rs = rs.filter((r) => r.item.tags?.includes(f.tag!))
@@ -275,11 +295,16 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     top.replaceChildren(
       h('button', { class: 'ib navtoggle', type: 'button', title: t('shell.nav.open'), 'aria-label': t('shell.nav.open'), 'aria-expanded': String(navOpen),
         onclick: () => setNav(!navOpen) }, icon('sh-menu')),
+      h('div', { class: 'spacer msp' }),
+      ...(canNew ? [h('button', { class: 'newround', type: 'button', 'aria-label': t('shell.newItem'), 'aria-haspopup': 'menu', disabled: !online || undefined,
+        onclick: (e: Event) => { if (menu === 'new') closeNew(); else openNew(e.currentTarget as HTMLElement); drawTop() } }, icon('plus', 18))] : []),
+      mHead,
       h('div', { class: 'searchbox' }, icon('search', 16), search, h('span', { class: 'kbd', 'aria-hidden': 'true' }, /Mac|iPhone|iPad/.test(navigator.platform) ? '\u2318K' : 'Ctrl K')),
       h('div', { class: 'spacer' }),
       ...(canNew ? [h('div', { class: 'newwrap' }, nt)] : []),
       avatar(email || '?', 28),
     )
+    drawHead()
   }
 
   function drawBanners() {
@@ -298,7 +323,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   }
 
   function drawList() {
-    drawBanners()
+    drawBanners(); drawHead()
     listHost.replaceChildren(itemlistPanel(ctx, { k: 'list', filter: filt() }))
   }
 

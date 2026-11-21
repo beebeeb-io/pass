@@ -1,6 +1,8 @@
 export const en: Record<string, string> = {
   'share.title': 'Share {name}',
-  'share.titleVault': 'Share vault {name}',
+  'share.titleVault': 'Share {name}',
+  'share.ownerYou': 'Owner, you',
+  'share.pendingPill': 'Pending',
   'share.close': 'Close',
   'share.scope': 'What to share',
   'share.scope.item': 'This item',
