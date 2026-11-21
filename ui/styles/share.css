@@ -31,7 +31,8 @@ button.wide { width: 100%; padding: 12px; }
 .shr-page h2 { margin: 0; font-size: 18px; letter-spacing: -0.02em; }
 .shr-card { padding: 0; }
 .shr-card .shr-row { padding: 0 var(--pad); }
-.shr-open { flex: 1; min-width: 0; text-align: left; border: 0; background: none; padding: 0; }
+.shr-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; text-align: left; border: 0; background: none; padding: 0; color: inherit; cursor: pointer; }
+.shr-open .txt { flex: 1; }
 .shr-help { color: var(--ink-3); font-size: 12px; margin: 8px 4px; }
 
 .shr-hcancel, .shr-hshare { display: none; }

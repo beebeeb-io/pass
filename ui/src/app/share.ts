@@ -419,9 +419,10 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       const title = x.item?.title ?? ''
       const open = x.item ? () => openItem(x) : undefined
       const sub = x.item ? t('share.shared.from', { who: sender(x.from) }) : t('share.shared.noBody')
-      return h(open ? 'button' : 'div', { class: 'row shr-row', ...(open ? { type: 'button', onclick: open } : {}) },
-        h('span', { class: 'tile' }, (title.trim()[0] ?? '?').toUpperCase()),
-        txt(title || t('share.shared.untitled'), sub),
+      const tile = h('span', { class: 'tile' }, (title.trim()[0] ?? '?').toUpperCase())
+      const body = txt(title || t('share.shared.untitled'), sub)
+      return h('div', { class: 'row shr-row' },
+        open ? h('button', { class: 'shr-open', type: 'button', onclick: open }, tile, body) : h('div', { class: 'shr-open' }, tile, body),
         h('div', { class: 'shr-acts' }, ...senderMarks(ctx, x.compared, x.fromId, sender(x.from), () => void draw()), pill(roleLabel(x.role))), ...(open ? [chev()] : []))
     })))
     if (!inv.length && !vaults.length && !items.length) kids.push(h('div', { class: 'shr-empty' }, t('share.shared.empty')))
