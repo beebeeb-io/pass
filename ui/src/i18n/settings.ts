@@ -1,6 +1,7 @@
 export const en: Record<string, string> = {
   'settings.title': 'Settings',
   'settings.back': 'Back to Pass',
+  'settings.rail.foot': 'Settings open inside the app. Esc goes back.',
   'settings.nav.label': 'Settings sections',
   'settings.sec.settings': 'Settings',
   'settings.sec.pass': 'Pass',
@@ -33,6 +34,7 @@ export const en: Record<string, string> = {
   'settings.autolock.after': 'Auto-lock',
   'settings.autolock.after.sub': 'Pass locks itself after this long without use.',
   'settings.autolock.min': 'After {n} minutes',
+  'settings.autolock.now': 'Immediately',
   'settings.autolock.one': 'After 1 minute',
   'settings.autolock.hour': 'After 1 hour',
   'settings.autolock.hours': 'After {n} hours',

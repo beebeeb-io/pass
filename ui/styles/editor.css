@@ -59,3 +59,9 @@
 .ed .ed-vault .v { margin-left: auto; color: var(--ink-3); }
 .ed .ed-vault svg { flex: none; color: var(--ink-3); }
 .ed-actions .danger-text { margin-left: auto; }
+/* pf-153: type forms */
+.ed .ed-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+.ed .ed-pair > .ed-field { min-width: 0; }
+.ed .ed-hidden { display: flex; align-items: center; gap: 8px; min-height: var(--field); padding: 0 var(--pad); border: 1px solid var(--hair); border-radius: var(--field-r); background: var(--paper-2); color: var(--ink-3); font-size: var(--fs-body); }
+.ed .ed-ssh { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.ed .inp input[readonly] { color: var(--ink-2); }
