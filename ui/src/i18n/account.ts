@@ -16,7 +16,7 @@ export const en: Record<string, string> = {
   'account.security.signout': 'Sign out',
   'account.security.signoutPass': 'Sign out of Pass',
   'account.security.signoutAll': 'Sign out of all Beebeeb apps',
-  'account.security.signoutNote': 'Signing out of all apps ends every session on your account.',
+  'account.security.signoutNote': 'This signs out this device only. To sign out other devices, go to Devices.',
   'account.security.delete': 'Delete',
   'account.security.deleteNote': 'This removes your account and everything in it. It cannot be undone.',
   'account.plan': 'Plan and billing',
