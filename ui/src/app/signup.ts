@@ -210,7 +210,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     const asked = positions
     const inputs = asked.map((p) => h('input', { type: 'text', class: 'mono', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: true }))
     const fields = asked.map((p, i) => txt({ label: t('signup.confirm.word', { n: p }), input: inputs[i]! }))
-    const out = { setError(m?: string) { if (!m) fields.forEach((f) => f.setError()) } }
+    const out = { setError(m?: string) { if (m === undefined) fields.forEach((f) => f.setError()) } }
     const go = h('button', { class: 'primary', type: 'submit' }, t('signup.confirm.go'))
     const run = guard(go, out, async () => {
       const words: Record<number, string> = {}
