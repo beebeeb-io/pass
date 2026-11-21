@@ -113,7 +113,7 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     const emailF = field({ label: t('emergency.email'), icon: 'mail', input: email })
     let days = 7
     const wait = segmented<string>({ label: t('emergency.wait'), value: '7', onChange: (v) => { days = Number(v) },
-      options: ['1', '3', '7', '14', '30'].map((d) => ({ value: d, label: t('emergency.waitOpt', { n: d }) })) })
+      options: ['1', '3', '7', '14', '30'].map((d) => ({ value: d, label: d === '1' ? t('emergency.waitOpt1') : t('emergency.waitOpt', { n: d }) })) })
     const form = h('form', { class: 'em-form card-form' },
       emailF.el, h('div', { class: 'field' }, h('div', { class: 't-label' }, t('emergency.wait')), wait),
       h('div', { class: 'em-actions' },

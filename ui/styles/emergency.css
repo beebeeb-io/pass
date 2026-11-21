@@ -14,7 +14,7 @@
 .em-foot, .em-empty { margin: 0; color: var(--ink-3); font-size: 12px; padding: 0 4px; }
 .em-form { display: flex; flex-direction: column; gap: 12px; }
 .em-form.card-form { background: var(--card); border: 1px solid var(--line); border-radius: var(--card-r); padding: var(--pad); }
-.em-form .field { display: flex; flex-direction: column; gap: 4px; } .em-form .seg { align-self: flex-start; }
+.em-form .field { display: flex; flex-direction: column; gap: 4px; } .em-form .seg { align-self: stretch; max-width: 100%; flex-wrap: wrap; }
 .em-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .em-back { align-self: flex-start; display: flex; align-items: center; gap: 4px; border: 0; background: none; color: var(--ink-3); padding: 2px 0; }
 .em-person { display: flex; align-items: center; gap: 12px; } .em-person > div { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; }
