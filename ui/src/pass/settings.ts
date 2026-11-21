@@ -1,11 +1,11 @@
 // Per-device settings in KV: auto-lock, never-offer list; get/set for the rest are task work.
 import type { PassCore } from './core.ts'
 import { armAutoLock } from './lock.ts'
-import { DEFAULT_AUTOLOCK_MIN, normHost } from './types.ts'
+import { DEFAULT_AUTOLOCK_MIN, IMMEDIATE_LOCK_MIN, normHost } from './types.ts'
 import type { Autofill, SettingKey, Settings } from './types.ts'
 
 /** Presets in minutes; 0 = never while this tab is open (no idle timer). types.ts' AUTOLOCK_CHOICES may lack 0, so it is allowed here. */
-const LOCK_OK = [1, 5, 15, 30, 60, 240, 0]
+const LOCK_OK = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240, 0]
 const lockMin = (m: unknown): number => (LOCK_OK.includes(Number(m)) && m !== null && m !== '' ? Number(m) : DEFAULT_AUTOLOCK_MIN)
 export const CLIP_OK = [15, 30, 90, 0]
 export const DEFAULT_CLIP_SECS = 90
