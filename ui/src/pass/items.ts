@@ -3,7 +3,37 @@ import type { PassCore } from './core.ts'
 import { DEFAULT_GEN } from './types.ts'
 import type { Field, FillData, GenOptions, Item, ItemRow, LoginMatch, SaveDecision, TotpState } from './types.ts'
 import { fillableUrl, hostOf, urlMatches } from '../detect.ts'
+import { endSession } from './lock.ts'
 import { asArchived, asFavorite, asPinned, asRestored, asTrashed, mapConflict, normalizeTotp, prepareItem, TRASH_KEEP_MS, withUrl } from '../edit.ts'
+
+/** One promise queue: a second call never enters while one runs; an error does not stall the queue. */
+export function createQueue(): <T>(fn: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve()
+  return <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = tail.then(fn, fn)
+    tail = run.catch(() => undefined)
+    return run
+  }
+}
+const queues = new WeakMap<PassCore, ReturnType<typeof createQueue>>()
+const sessionGone = (e: unknown): boolean => /\b401\b|session_ended/i.test(e instanceof Error ? e.message : String(e))
+
+/** A mutating wasm call: serialised per core; a 401 marks the session ended (KV `ended`, no `session`) and drops it so the
+ *  lock screen shows its ended view. The unsaved draft is not kept. */
+export function serialise<T>(core: PassCore, fn: () => Promise<T>): Promise<T> {
+  let q = queues.get(core)
+  if (!q) { q = createQueue(); queues.set(core, q) }
+  return q(async () => {
+    try { return await fn() } catch (e) {
+      if (sessionGone(e) && core.session) {
+        await endSession(core)
+        await core.env.local.set({ ended: { at: Date.now(), reason: 'revoked' } })
+        core.dropSession()
+      }
+      throw e
+    }
+  })
+}
 
 export async function items(core: PassCore, vaultId: string): Promise<ItemRow[]> {
   const r = await core.s().pullItems(vaultId, 0)
@@ -30,17 +60,17 @@ async function checkTotp(core: PassCore, item: Item) {
 export async function saveItem(core: PassCore, vaultId: string, itemId: string, draft: Item, baseRevision: number): Promise<number> {
   const item = prepareItem(draft)
   await checkTotp(core, item)
-  try { return await core.s().saveItem(vaultId, itemId, item, baseRevision) } catch (e) { throw mapConflict(e) }
+  try { return await serialise(core, () => core.s().saveItem(vaultId, itemId, item, baseRevision)) } catch (e) { throw mapConflict(e) }
 }
 export async function createItem(core: PassCore, vaultId: string, draft: Item): Promise<string> {
   const item = prepareItem(draft)
   await checkTotp(core, item)
   const id = crypto.randomUUID()
-  await core.s().saveItem(vaultId, id, item, 0)
+  await serialise(core, () => core.s().saveItem(vaultId, id, item, 0))
   return id
 }
 export async function deleteItem(core: PassCore, vaultId: string, itemId: string, baseRevision: number): Promise<void> {
-  try { await core.s().deleteItem(vaultId, itemId, baseRevision) } catch (e) { throw mapConflict(e) }
+  try { await serialise(core, () => core.s().deleteItem(vaultId, itemId, baseRevision)) } catch (e) { throw mapConflict(e) }
 }
 
 export async function generate(core: PassCore, o: GenOptions = DEFAULT_GEN): Promise<string> {
@@ -54,7 +84,7 @@ export async function entropy(core: PassCore, o: GenOptions): Promise<number> {
 
 // Trash, archive, favourite and pin are item fields: each is one normal save at the revision the caller read.
 async function patch(core: PassCore, vaultId: string, row: ItemRow, next: Item): Promise<number> {
-  try { return await core.s().saveItem(vaultId, row.id, next, row.revision) } catch (e) { throw mapConflict(e) }
+  try { return await serialise(core, () => core.s().saveItem(vaultId, row.id, next, row.revision)) } catch (e) { throw mapConflict(e) }
 }
 /** Delete = move to the trash (kept 30 days). */
 export const trashItem = (core: PassCore, vaultId: string, row: ItemRow) => patch(core, vaultId, row, asTrashed(row.item))
@@ -68,7 +98,7 @@ export const purgeItem = (core: PassCore, vaultId: string, row: ItemRow) => dele
 export async function moveItem(core: PassCore, from: string, to: string, itemId: string): Promise<void> {
   const s = core.s()
   if (!s.moveItem) throw new Error('Moving items is not available.')
-  await s.moveItem(from, to, itemId)
+  await serialise(core, () => s.moveItem!(from, to, itemId))
 }
 
 /** Deletes the trashed items of a vault that were trashed before `Date.now() - olderThanMs` (default 30 days); resolves to the count. */

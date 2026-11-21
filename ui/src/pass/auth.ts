@@ -12,7 +12,7 @@ type EnvX = Env & {
   revokeWithSecret?(deviceId: string, secretB64: string): Promise<void>
   broadcast?(msg: { t: 'signed-out' }): void
 }
-const KEY_LIST = ['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke']
+const KEY_LIST = ['ended', 'email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke']
 const SETTING_LIST = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer']
 const stale = new WeakMap<PassCore, boolean>()
 const registered = new WeakSet<object>() // sessions (one token each) already bound to this device
@@ -24,8 +24,9 @@ export async function state(core: PassCore, recheck = false): Promise<PassState>
     // A reload or a lock drops the wasm session; `sealed` + `session` + email in KV still mean a locked device, not a signed-out one.
     // A failed refresh may have wiped the wasm session while the 403 flag stands: still not enabled, never "locked".
     if (core.session && core.notEnabled) return 'not-enabled'
-    const kv = await core.env.local.get(['sealed', 'session', 'email'])
-    return kv.sealed && kv.session && kv.email ? 'locked' : 'signed-out'
+    const kv = await core.env.local.get(['sealed', 'session', 'email', 'ended'])
+    // `ended` (a write got a 401) keeps the locked screen, in its ended view, also after a reload.
+    return kv.sealed && (kv.session || kv.ended) && kv.email ? 'locked' : 'signed-out'
   }
   if (core.notEnabled && recheck) {
     await checkProducts(core, true)
@@ -106,6 +107,7 @@ export async function registerDevice(core: PassCore): Promise<string | undefined
   const s = core.session
   core.deviceError = undefined
   if (!s) return undefined
+  try { await core.env.local.remove(['ended']) } catch { /* best effort */ }
   const errs: string[] = []
   let id: string | undefined
   try {
