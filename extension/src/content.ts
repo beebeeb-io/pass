@@ -48,11 +48,13 @@ const CSS = `
  border-radius:10px;box-shadow:0 8px 28px rgba(0,0,0,.14);width:320px;overflow:hidden}
 @media(prefers-color-scheme:dark){.card{background:oklch(.20 .012 72);color:oklch(.92 .006 85);border-color:oklch(.30 .012 72)}}
 .hd{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;font-weight:600;border-bottom:1px solid oklch(.90 .008 82)}
-.dot{width:16px;height:16px;border-radius:5px;background:oklch(.82 .17 84)}
+.dot{width:16px;height:16px;border-radius:5px;background:oklch(.82 .17 84);color:oklch(.18 .01 70);display:grid;place-items:center;font-weight:700;font-size:10px;line-height:1}
+.hd .io{color:oklch(.72 .16 80);font-weight:600}.hd .p{font-family:'BB Mono',ui-monospace,monospace;font-size:10px;letter-spacing:.06em;text-transform:uppercase}
 .hd .p{color:oklch(.52 .01 78);font-weight:500}
 button{all:unset;box-sizing:border-box;display:flex;flex-direction:row;align-items:center;gap:10px;width:100%;padding:0 12px;min-height:46px;cursor:pointer}
-button:hover,button:focus-visible,button.sel{background:oklch(.94 .008 82)}
-@media(prefers-color-scheme:dark){button:hover,button:focus-visible,button.sel{background:oklch(.24 .014 74)}}
+button:hover,button.sel{background:oklch(.94 .008 82)}
+button:focus-visible{outline:2px solid oklch(.62 .15 70);outline-offset:-2px;background:oklch(.94 .008 82)}
+@media(prefers-color-scheme:dark){button:hover,button:focus-visible,button.sel{background:oklch(.24 .014 74)}button:focus-visible{outline-color:oklch(.78 .15 80)}}
 .srch{all:unset;box-sizing:border-box;display:block;width:calc(100% - 24px);height:30px;margin:8px 12px 4px;padding:0 10px 0 30px;border-radius:8px;border:1px solid oklch(.90 .008 82);background:oklch(.985 .004 85) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23777' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E") no-repeat 10px center;font-size:13px;line-height:18px}
 .srch::placeholder{color:oklch(.52 .01 78)}
 .srch:focus{border-color:oklch(.82 .17 84);box-shadow:0 0 0 3px color-mix(in oklch,oklch(.82 .17 84) 30%,transparent)}
@@ -82,8 +84,22 @@ button.sel .ret,button:hover .ret,button:focus-visible .ret{display:grid}
 .gen button.link{min-height:24px;width:auto;color:oklch(.52 .01 78);font-size:12px}
 @media(prefers-color-scheme:dark){.gen .pw{border-color:oklch(.30 .012 72)}.gen .cap{color:oklch(.78 .008 82)}}
 .row{display:flex;gap:8px;padding:8px 12px 12px;justify-content:flex-end}
-.row button{width:auto;justify-content:center;border:1px solid oklch(.90 .008 82);border-radius:12px;padding:7px 14px}
-.row button.primary{background:oklch(.82 .17 84);border-color:oklch(.82 .17 84);color:oklch(.18 .01 70);font-weight:600}
+.row button{width:auto;min-height:32px;justify-content:center;border:1px solid oklch(.90 .008 82);border-radius:8px;padding:0 12px}
+.row button.primary,.lock button.primary{background:oklch(.82 .17 84);border-color:oklch(.82 .17 84);color:oklch(.18 .01 70);font-weight:600}
+.row button.primary:focus-visible,.lock button.primary:focus-visible{background:oklch(.82 .17 84);outline:2px solid oklch(.62 .15 70);outline-offset:2px}
+.row button:focus-visible{outline:2px solid oklch(.62 .15 70);outline-offset:2px}
+@media(prefers-color-scheme:dark){.row button:focus-visible,.lock button.primary:focus-visible{outline-color:oklch(.78 .15 80)}}
+.lock{display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px;padding:16px 12px 12px}
+.lock .ic{width:32px;height:32px;border-radius:10px;background:oklch(.94 .008 82);color:oklch(.52 .01 78);display:grid;place-items:center;margin-bottom:4px}
+.lock .et{font-weight:600;line-height:18px}.lock .es{font-size:12px;line-height:16px;color:oklch(.52 .01 78)}
+.lock button.primary{width:auto;min-height:32px;margin-top:8px;padding:0 16px;border-radius:8px;justify-content:center}
+@media(prefers-color-scheme:dark){.lock .ic{background:oklch(.24 .014 74)}}
+.of .ttl{padding:12px 12px 2px;font-size:15px;font-weight:600;line-height:20px}
+.of .cap{padding:6px 12px 4px;font-size:10px;line-height:12px;text-transform:uppercase;letter-spacing:.06em;color:oklch(.52 .01 78)}
+.of .it{display:flex;align-items:center;gap:10px;margin:0 12px;padding:8px;border:1px solid oklch(.90 .008 82);border-radius:8px}
+.of .pwm{font-family:'BB Mono',ui-monospace,monospace;font-size:12px;color:oklch(.52 .01 78)}
+.of .nv{min-height:24px;width:auto;margin:0 12px 10px;font-size:12px;color:oklch(.52 .01 78);text-decoration:underline}
+@media(prefers-color-scheme:dark){.of .it{border-color:oklch(.30 .012 72)}}
 .body{padding:10px 12px}
 .pk{right:16px;top:16px;width:340px}
 .pk .site{margin-left:auto;font-weight:500;color:oklch(.52 .01 78);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -153,7 +169,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '', 
   return e
 }
 function header() {
-  const h = el('div', 'hd'); h.append(el('span', 'dot'), 'Beebeeb', el('span', 'p', 'Pass')); return h
+  const h = el('div', 'hd'); const w = el('span'); w.append('beebeeb', el('span', 'io', '.io')); h.append(el('span', 'dot', 'b'), w, el('span', 'p', 'Pass')); return h
 }
 function place(card: HTMLElement, anchor: HTMLElement) {
   openedAt = Date.now()
@@ -162,7 +178,21 @@ function place(card: HTMLElement, anchor: HTMLElement) {
   card.style.top = `${Math.min(r.bottom + 4, innerHeight - 60)}px`
 }
 let menuCard: HTMLElement | undefined
-const closeMenu = () => { menuCard?.remove(); menuCard = undefined }
+let menuApi: { focus: () => void; fill: () => void } | undefined
+let dismissed = false
+const closeMenu = (back = false) => {
+  const had = !!menuCard
+  menuCard?.remove(); menuCard = undefined; menuApi = undefined
+  if (had && back) { dismissed = true; try { menuFor?.focus() } catch { /* gone */ } }
+}
+const LOCK_IC = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>'
+function lockedView(state: string) {
+  const v = el('div', 'lock'); const ic = el('span', 'ic'); ic.innerHTML = LOCK_IC
+  const locked = state === 'locked'
+  v.append(ic, el('div', 'et', locked ? 'Pass is locked' : 'Sign in to Pass'), el('div', 'es', locked ? 'Unlock to find a login.' : 'Sign in to find a login.'),
+    el('button', 'primary', locked ? 'Unlock' : 'Sign in', () => { void send({ t: 'openPopup' } as unknown as Msg); closeMenu() }))
+  return v
+}
 let toastTimer: number | undefined
 function toast(msg: string) {
   const c = el('div', 'card'); c.style.right = '16px'; c.style.bottom = '16px'
@@ -219,7 +249,7 @@ async function openMenu(input: HTMLInputElement, role: Role) {
   if ((r as { off?: boolean }).off) { closeMenu(); return }
   if (!r.ok) { body.append(el('div', 'muted', 'Beebeeb Pass is unavailable.')); return }
   if (r.state && r.state !== 'unlocked') {
-    body.append(el('div', 'muted', r.state === 'locked' ? 'Pass is locked. Open the Beebeeb Pass icon to unlock.' : 'Sign in with the Beebeeb Pass icon.'))
+    body.append(lockedView(r.state))
     addFoot(); return
   }
   // Only logins whose saved site matches this tab are ever offered here; picking another site's login happens in the popup.
@@ -255,12 +285,13 @@ async function openMenu(input: HTMLInputElement, role: Role) {
     search.addEventListener('input', draw)
     search.addEventListener('keydown', (e) => {
       e.stopPropagation() // keeps the page's own key handlers from acting on these keys; the page can still observe them (it is not a secrecy boundary)
-      if (e.key === 'Escape') closeMenu()
+      if (e.key === 'Escape') closeMenu(true)
       else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (shown.length) { sel = (sel + (e.key === 'ArrowDown' ? 1 : shown.length - 1)) % shown.length; mark() } }
       else if (e.key === 'Enter' && safeClick(e) && shown[sel]) void fillFrom(shown[sel])
     })
     body.append(search, el('div', 'lbl', label), list)
     draw()
+    menuApi = { focus: () => search.focus(), fill: () => { if (shown[sel]) void fillFrom(shown[sel]) } }
     search.focus()
   }
   showList(r.items ?? [], 'Logins for this site')
@@ -290,7 +321,7 @@ async function openKindMenu(input: HTMLInputElement, kind: FillKind) {
   if (r.off) { closeMenu(); return }
   if (!r.ok) { body.append(el('div', 'muted', 'Beebeeb Pass is unavailable.')); return }
   if (r.state && r.state !== 'unlocked') {
-    body.append(el('div', 'muted', r.state === 'locked' ? 'Pass is locked. Open the Beebeeb Pass icon to unlock.' : 'Sign in with the Beebeeb Pass icon.')); return
+    body.append(lockedView(r.state)); return
   }
   const [label, none] = ['One-time codes for this site', 'No one-time code saved for this site.']
   if (!r.items?.length) { body.append(el('div', 'muted', none)); return }
@@ -340,7 +371,12 @@ chrome.runtime.onMessage.addListener((m: FillPickMsg, sender, reply) => {
 const onGesture = (e: Event) => {
   const t = e.target
   if (!opensMenu(e.type, e.isTrusted) || neverHere || !(t instanceof HTMLInputElement)) return
-  if (e.type === 'keyup' && ['Escape', 'Enter', 'Shift'].includes((e as KeyboardEvent).key)) return
+  if (e.type === 'pointerdown') dismissed = false
+  if (e.type === 'keyup') {
+    const k = (e as KeyboardEvent).key
+    if (['Escape', 'Enter', 'Shift'].includes(k)) return
+    if (k !== 'Tab' && k !== 'ArrowDown' && (dismissed || t.value)) return
+  }
   if (menuCard && menuFor === t) return
   menuFor = t
   const role = roleOf(t)
@@ -355,8 +391,17 @@ const onGesture = (e: Event) => {
 let menuFor: HTMLInputElement | undefined
 document.addEventListener('pointerdown', onGesture, true)
 document.addEventListener('keyup', onGesture, true)
-document.addEventListener('mousedown', (e) => { if (menuCard && e.target !== host && e.target !== menuFor) closeMenu() }, true)
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu() }, true)
+document.addEventListener('mousedown', (e) => { if (menuCard && e.target !== host && e.target !== menuFor) { closeMenu(); dismissed = true } }, true)
+let offerDismiss: (() => void) | undefined
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (menuCard) closeMenu(e.target === host || document.activeElement === host)
+    if (offerDismiss) offerDismiss()
+  } else if (menuApi && menuFor && e.target === menuFor && e.isTrusted && (e.key === 'ArrowDown' || e.key === 'Enter')) {
+    e.preventDefault(); e.stopPropagation()
+    if (e.key === 'ArrowDown') menuApi.focus(); else if (safeClick(e)) menuApi.fill()
+  }
+}, true)
 
 // ---- save / update prompt ----
 let lastSubmit = 0
@@ -412,24 +457,36 @@ function showOffer(o: NonNullable<Reply['offer']>) {
     card.append(row); ui().append(card)
     return
   }
-  card.append(el('div', 'body', o.kind === 'new' ? `Save this login${who} to Beebeeb Pass?` : `Update the saved password${who} for “${o.title}”?`))
+  card.classList.add('of')
+  const user = o.username ?? ''
+  const site = o.kind === 'new' ? o.host : o.title
+  card.append(el('div', 'ttl', o.kind === 'new' ? 'Save login?' : 'Update password?'), el('div', 'cap', o.kind === 'new' ? 'New login' : 'Saved login'))
+  const it = el('div', 'it'); const tx = el('span', 'tx'); tx.append(el('span', 't', site || o.host))
+  tx.append(el('span', 's', user ? user : o.host)); const pwm = el('span', 'pwm', '••••••••'); pwm.style.marginLeft = 'auto'
+  it.append(el('span', 'tile', (((site || o.host) ?? '?')[0] ?? '?').toUpperCase()), tx, pwm); card.append(it)
+  card.append(el('div', 'body', o.kind === 'new' ? `Save this login${who} to Beebeeb Pass?` : `Update the password${user ? ` for ${user}` : ''} in “${o.title}”?`))
   const row = el('div', 'row')
-  const done = () => card.remove()
+  const done = () => { card.remove(); offerDismiss = undefined }
+  offerDismiss = () => { void send({ t: 'dismiss' }); done() }
   row.append(
     el('button', '', 'Not now', async () => { await send({ t: 'dismiss' }); done() }),
     el('button', 'primary', o.kind === 'new' ? 'Save' : 'Update', async () => {
       const r = await send({ t: 'save' }); done(); toast(r.ok ? 'Saved to Beebeeb Pass' : 'Could not save')
     }))
-  card.append(row); ui().append(card)
+  card.append(row)
+  card.append(el('button', 'nv', 'Never for this site', async () => { await send({ t: 'never', on: true }); neverHere = true; done() }))
+  ui().append(card)
 }
 function showCardOffer(title: string) {
   closeMenu()
   const card = el('div', 'card'); card.style.right = '16px'; card.style.top = '16px'
   card.append(header(), el('div', 'body', `Save “${title}” to Beebeeb Pass?`))
   const row = el('div', 'row')
+  const gone = () => { card.remove(); offerDismiss = undefined }
+  offerDismiss = () => { void send({ t: 'dismiss' }); gone() }
   row.append(
-    el('button', '', 'Not now', async () => { await send({ t: 'dismiss' }); card.remove() }),
-    el('button', 'primary', 'Save', async () => { const r = await sendKind({ t: 'saveCard' }); card.remove(); toast(r.ok ? 'Saved to Beebeeb Pass' : 'Could not save') }))
+    el('button', '', 'Not now', async () => { await send({ t: 'dismiss' }); gone() }),
+    el('button', 'primary', 'Save', async () => { const r = await sendKind({ t: 'saveCard' }); gone(); toast(r.ok ? 'Saved to Beebeeb Pass' : 'Could not save') }))
   card.append(row); ui().append(card)
 }
 async function checkPending() {
