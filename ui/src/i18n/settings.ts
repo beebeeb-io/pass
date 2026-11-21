@@ -1,6 +1,7 @@
 export const en: Record<string, string> = {
   'settings.title': 'Settings',
   'settings.back': 'Back to Pass',
+  'settings.rail.foot': 'Settings open inside the app. Esc goes back.',
   'settings.nav.label': 'Settings sections',
   'settings.sec.settings': 'Settings',
   'settings.sec.pass': 'Pass',

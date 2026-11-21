@@ -6,6 +6,7 @@ import { setClipSecsGetter } from './clipboard.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon, iconBtn, toast } from './dom.ts'
 import { canInstall, openStore } from './onboard.ts'
+import { field, menu, toggleSwitch } from './ui.ts'
 
 const AF_ROWS: [Exclude<keyof Autofill, 'never'>, string, string][] = [['enabled', 'login', 'logins'], ['offerSave', 'import', 'savePrompt']] // [field, icon, i18n suffix]
 
@@ -24,15 +25,15 @@ export function applyTheme(theme: Settings['theme']): void {
   else delete document.documentElement.dataset.theme
 }
 
-function select(label: string, opts: [string, string][], cur: string, on: (v: string) => void): HTMLSelectElement {
-  const sel = h('select', { 'aria-label': label }, ...opts.map(([v, l]) => h('option', { value: v, selected: v === cur }, l))) as HTMLSelectElement
-  sel.addEventListener('change', () => on(sel.value))
-  return sel
-}
-function toggle(label: string, on: boolean, change: (v: boolean) => void): HTMLInputElement {
-  const box = h('input', { class: 'sw', type: 'checkbox', role: 'switch', 'aria-label': label, checked: on }) as HTMLInputElement
-  box.addEventListener('change', () => change(box.checked))
-  return box
+/** A value + chevron row control: opens a menu with the options (replaces a native select). */
+function valueBtn(label: string, opts: [string, string][], cur: string, on: (v: string) => void): HTMLButtonElement {
+  const shown = () => opts.find(([v]) => v === cur)?.[1] ?? cur
+  const val = h('span', { class: 'v' }, shown())
+  const btn = h('button', { type: 'button', class: 'set-val', 'aria-label': label, 'aria-haspopup': 'menu' }, val, icon('chevron-right', 14)) as HTMLButtonElement
+  btn.addEventListener('click', () => {
+    menu(btn, [opts.map(([v, l]) => ({ label: l, icon: v === cur ? 'check' : undefined, run: () => { cur = v; val.textContent = shown(); on(v) } }))], label)
+  })
+  return btn
 }
 const row = (ic: string, title: string, sub: string | undefined, ctl: Node | undefined) =>
   h('div', { class: 'set-row' }, icon(ic, 18), h('div', { class: 'txt' }, h('span', { class: 't' }, title), ...(sub ? [h('span', { class: 's' }, sub)] : [])),
@@ -40,35 +41,47 @@ const row = (ic: string, title: string, sub: string | undefined, ctl: Node | und
 const group = (label: string | undefined, ...rows: Node[]) =>
   [...(label ? [h('div', { class: 'gl' }, label)] : []), h('div', { class: 'group' }, ...rows)]
 
+type RailTab = Tab | 'account' | 'security' | 'devices'
+/** The settings rail (PM-15): back link, the Settings group, the Pass group. account.ts renders it next to its own content. */
+export function settingsRail(ctx: Ctx, active: string, onTab?: (k: Tab) => void): HTMLElement {
+  const hasDesktop = !!(ctx.pass.desktopStatus && ctx.pass.desktopPairStart)
+  const link = (k: RailTab, ic: string, go: () => void, chev = false) =>
+    h('button', { type: 'button', class: 'set-link', 'aria-current': active === k ? 'page' : undefined, onclick: go },
+      icon(ic, 16), h('span', { class: 'l' }, t(`settings.nav.${k}`)), ...(chev ? [icon('chevron-right', 14)] : []))
+  const tabGo = (k: Tab) => () => (onTab ? onTab(k) : ctx.go({ k: 'settings', tab: k as 'general' }))
+  const acct = (k: 'account' | 'security' | 'devices') => () => ctx.go({ k: 'account', tab: k })
+  const nav = h('nav', { class: 'set-nav', 'aria-label': t('settings.nav.label') },
+    h('button', { type: 'button', class: 'link back', onclick: () => ctx.go({ k: 'item' }) }, icon('back', 14), t('settings.back')),
+    h('div', { class: 'sec' }, t('settings.sec.settings')),
+    link('general', 'gear', tabGo('general')),
+    link('account', 'user', acct('account')),
+    link('security', 'shield', acct('security')),
+    link('devices', 'smartphone', acct('devices')),
+    h('div', { class: 'sec' }, t('settings.sec.pass')),
+    link('autolock', 'clock', tabGo('autolock'), true),
+    link('autofill', 'login', tabGo('autofill'), true),
+    link('data', 'import', tabGo('data'), true),
+    ...(hasDesktop ? [link('desktop', 'lock', tabGo('desktop'), true)] : []),
+    h('div', { class: 'foot' }, t('settings.rail.foot')))
+  const onKey = (ev: KeyboardEvent) => {
+    if (!nav.isConnected) { document.removeEventListener('keydown', onKey); return }
+    if (ev.key !== 'Escape' || ev.defaultPrevented || document.querySelector('.menu, .dlg-scrim')) return
+    ev.preventDefault(); ctx.go({ k: 'item' })
+  }
+  document.addEventListener('keydown', onKey)
+  return nav
+}
+
 export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const { pass } = ctx
-  const ext = ctx.opts.host === 'extension'
-  const hasDesktop = !!(pass.desktopStatus && pass.desktopPairStart)
-  const wrap = h('div', { class: 'panel set' })
+  const wrap = h('div', { class: 'panel set', 'data-view': panel?.k === 'settings' && panel.tab ? 'section' : 'list' })
   const main = h('div', { class: 'set-main' })
   let tab: Tab = panel?.k === 'settings' && panel.tab ? panel.tab : 'general'
-    let pinForm: 'none' | 'edit' = 'none'
+  let pinForm: 'none' | 'edit' = 'none'
+  let focusAfter: (() => void) | undefined
 
   const saved = (p: Promise<unknown>) => p.then(() => toast(t('settings.saved')), (e) => toast(ctx.fail(e) || t('settings.failed')))
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => saved(pass.setSetting(k, v))
-
-  const navBtn = (label: string, ic: string, go: () => void, current = false) =>
-    h('button', { type: 'button', 'aria-current': current ? 'page' : undefined, onclick: go }, icon(ic, 16), label)
-  function nav() {
-    const T = (k: Tab, ic: string) => navBtn(t(`settings.nav.${k}`), ic, () => { tab = k; pinForm = 'none'; void draw() }, tab === k)
-    return h('nav', { class: 'set-nav', 'aria-label': t('settings.nav.label') },
-      h('button', { type: 'button', class: 'back', onclick: () => ctx.go({ k: 'item' }) }, icon('back', 16), t('settings.back')),
-      h('div', { class: 'sec' }, t('settings.sec.settings')),
-      T('general', 'gear'),
-      navBtn(t('settings.nav.account'), 'identity', () => ctx.go({ k: 'account', tab: 'account' })),
-      navBtn(t('settings.nav.security'), 'lock', () => ctx.go({ k: 'account', tab: 'security' })),
-      navBtn(t('settings.nav.devices'), 'key', () => ctx.go({ k: 'account', tab: 'devices' })),
-      h('div', { class: 'sec' }, t('settings.sec.pass')),
-      T('autolock', 'clock'),
-      T('autofill', 'login'),
-      T('data', 'import'),
-      ...(hasDesktop ? [T('desktop', 'lock')] : []))
-  }
 
   async function general(): Promise<Node[]> {
     const [theme, clip] = await Promise.all([pass.getSetting('theme'), pass.getSetting('clipSecs')])
@@ -78,31 +91,29 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     const ext = offer ? group(undefined, row('login', t('settings.ext'), t('settings.ext.sub'),
       h('button', { type: 'button', 'data-testid': 'settings-ext-install', onclick: () => openStore(offer.url) }, t('settings.ext.install')))) : []
     return [h('h1', {}, t('settings.general.title')), ...ext, ...group(undefined,
-      row('gear', t('settings.theme'), undefined, select(t('settings.theme'), [['system', t('settings.theme.system')], ['light', t('settings.theme.light')], ['dark', t('settings.theme.dark')]], theme,
+      row('gear', t('settings.theme'), undefined, valueBtn(t('settings.theme'), [['system', t('settings.theme.system')], ['light', t('settings.theme.light')], ['dark', t('settings.theme.dark')]], theme,
         (v) => { const th = v as Settings['theme']; applyTheme(th); void set('theme', th) })),
-      row('login', t('settings.lang'), undefined, select(t('settings.lang'), [['en', t('settings.lang.en')]], 'en', (v) => void set('lang', v))),
-      row('copy', t('settings.clip'), t('settings.clip.sub'), select(t('settings.clip'), CLIPS.map((s): [string, string] => [String(s), clipLabel(s)]), String(clip),
+      row('login', t('settings.lang'), undefined, valueBtn(t('settings.lang'), [['en', t('settings.lang.en')]], 'en', (v) => void set('lang', v))),
+      row('copy', t('settings.clip'), t('settings.clip.sub'), valueBtn(t('settings.clip'), CLIPS.map((s): [string, string] => [String(s), clipLabel(s)]), String(clip),
         (v) => { cur.clip = Number(v); void set('clipSecs', Number(v)) })))]
   }
 
   function pinBox(): HTMLElement {
-    const a = h('input', { type: 'password', inputmode: 'numeric', autocomplete: 'new-password', 'aria-label': t('settings.pin.new'), placeholder: t('settings.pin.new') }) as HTMLInputElement
-    const b = h('input', { type: 'password', inputmode: 'numeric', autocomplete: 'new-password', 'aria-label': t('settings.pin.again'), placeholder: t('settings.pin.again') }) as HTMLInputElement
-    const err = h('div', { class: 'error', role: 'alert' })
-    err.hidden = true
-    const form = h('form', { class: 'set-pin' }, a, b, err,
-      h('div', { class: 'ctl' }, h('button', { class: 'primary', type: 'submit' }, t('settings.pin.save')),
-        h('button', { type: 'button', onclick: () => { pinForm = 'none'; void draw() } }, t('settings.pin.cancel'))))
+    const mk = (label: string) => h('input', { type: 'password', class: 'mono', inputmode: 'numeric', maxlength: '6', autocomplete: 'new-password', 'aria-label': label }) as HTMLInputElement
+    const a = mk(t('settings.pin.new')), b = mk(t('settings.pin.again'))
+    const fa = field({ label: t('settings.pin.new'), input: a }), fb = field({ label: t('settings.pin.again'), input: b })
+    const cancel = h('button', { type: 'button', onclick: () => { pinForm = 'none'; void draw() } }, t('settings.pin.cancel'))
+    const form = h('form', { class: 'set-pin' }, fa.el, fb.el,
+      h('div', { class: 'acts' }, cancel, h('button', { class: 'primary', type: 'submit' }, t('settings.pin.save'))))
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
-      const bad = (m: string) => { err.textContent = m; err.hidden = false }
-      if (a.value !== b.value) return bad(t('settings.pin.mismatch'))
+      if (a.value !== b.value) return fb.setError(t('settings.pin.mismatch'))
       try { await pass.setPin(a.value) } catch (e) {
-        return bad(/pin_invalid/.test(e instanceof Error ? e.message : String(e)) ? t('settings.pin.invalid') : ctx.fail(e))
+        return fb.setError(/pin_invalid/.test(e instanceof Error ? e.message : String(e)) ? t('settings.pin.invalid') : ctx.fail(e))
       }
       pinForm = 'none'; toast(t('settings.pin.done')); void draw()
     })
-    queueMicrotask(() => a.focus())
+    focusAfter = () => a.focus()
     return form
   }
 
@@ -111,7 +122,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     const pinCtl = h('div', { class: 'ctl' },
       h('button', { type: 'button', onclick: () => { pinForm = 'edit'; void draw() } }, info.pin ? t('settings.pin.change') : t('settings.pin.set')),
       ...(info.pin ? [h('button', { type: 'button', onclick: () => void pass.removePin().then(() => { toast(t('settings.pin.removed')); void draw() }, (e) => toast(ctx.fail(e))) }, t('settings.pin.remove'))] : []))
-    const pk = toggle(t('settings.passkey'), info.passkey, (on) => {
+    const pk: HTMLInputElement = toggleSwitch({ label: t('settings.passkey'), checked: info.passkey, onChange: (on) => {
       pk.disabled = true
       const p = on ? pass.enrollPasskey() : pass.removePasskey()
       p.then(() => toast(t('settings.saved')), (e) => {
@@ -119,16 +130,16 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         if (e instanceof Error && e.name === 'NotAllowedError') return // cancelled: nothing changed
         toast(/passkey_no_prf|NotSupported/.test(e instanceof Error ? e.name + e.message : String(e)) ? t('settings.passkey.noprf') : ctx.fail(e))
       }).finally(() => { pk.disabled = false })
-    })
-    const lockRow = h('div', { class: 'set-row' }, icon('lock', 18), h('div', { class: 'txt' }, h('span', { class: 't' }, t('settings.lockNow'))),
-      h('div', { class: 'ctl' }, h('button', { type: 'button', onclick: () => void pass.lock().then(() => ctx.render()) }, t('settings.lockNow'))))
+    } })
+    const lockRow = h('button', { type: 'button', class: 'set-row set-btn', onclick: () => void pass.lock().then(() => ctx.render()) },
+      icon('lock', 18), h('div', { class: 'txt' }, h('span', { class: 't' }, t('settings.lockNow'))), h('div', { class: 'ctl' }, h('kbd', { class: 'kbd' }, 'Ctrl L')))
     return [h('h1', {}, t('settings.autolock.title')), ...group(t('settings.autolock.group'),
-      row('clock', t('settings.autolock.after'), t('settings.autolock.after.sub'), select(t('settings.autolock.after'), AUTOLOCK.map((m): [string, string] => [String(m), lockLabel(m)]), String(min),
+      row('clock', t('settings.autolock.after'), t('settings.autolock.after.sub'), valueBtn(t('settings.autolock.after'), AUTOLOCK.map((m): [string, string] => [String(m), lockLabel(m)]), String(min),
         (v) => void saved(pass.setAutoLockMinutes(Number(v))))),
       row('key', t('settings.pin'), info.pin ? t('settings.pin.on') : t('settings.pin.off'), pinCtl),
       ...(pinForm === 'edit' ? [pinBox()] : []),
       ...(info.passkeyAvailable && typeof PublicKeyCredential !== 'undefined' ? [row('identity', t('settings.passkey'), t('settings.passkey.sub'), pk)] : []),
-      row('eye', t('settings.ask'), t('settings.ask.sub'), toggle(t('settings.ask'), ask, (on) => void set('askReveal', on))),
+      row('eye', t('settings.ask'), t('settings.ask.sub'), toggleSwitch({ label: t('settings.ask'), checked: ask, onChange: (on) => void set('askReveal', on) })),
       lockRow),
     h('p', { class: 'note' }, t('settings.autolock.note'))]
   }
@@ -136,7 +147,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   async function autofill(): Promise<Node[]> {
     const [never, cur] = await Promise.all([pass.neverOfferList(), pass.getSetting('autofill')])
     const switches = AF_ROWS.map(([k, ic, i]) => row(ic, t(`settings.autofill.${i}`), t(`settings.autofill.${i}.sub`),
-      toggle(t(`settings.autofill.${i}`), cur[k], (on) => { cur[k] = on; void saved(pass.setSetting('autofill', { ...cur })) })))
+      toggleSwitch({ label: t(`settings.autofill.${i}`), checked: cur[k], onChange: (on) => { cur[k] = on; void saved(pass.setSetting('autofill', { ...cur })) } })))
     const add = h('input', { type: 'text', placeholder: 'example.com', 'aria-label': t('settings.never.site'), autocomplete: 'off' }) as HTMLInputElement
     const addForm = h('form', { class: 'ed-line' }, add, h('button', { type: 'submit' }, t('settings.never.add')))
     addForm.addEventListener('submit', async (ev) => { ev.preventDefault(); if (add.value.trim()) { await pass.setNeverOffer(add.value, true); void draw() } })
@@ -149,7 +160,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
 
   function data(): Node[] {
     const link = (ic: string, k: string, p: Panel) => h('button', { class: 'row', type: 'button', onclick: () => ctx.go(p) },
-      icon(ic, 18), h('span', { class: 'txt' }, h('span', { class: 't' }, t(`settings.data.${k}`)), h('span', { class: 's' }, t(`settings.data.${k}.sub`))))
+      icon(ic, 18), h('span', { class: 'txt' }, h('span', { class: 't' }, t(`settings.data.${k}`)), h('span', { class: 's' }, t(`settings.data.${k}.sub`))), icon('chevron-right', 14))
     return [h('h1', {}, t('settings.data.title')), h('div', { class: 'group' },
       link('import', 'import', { k: 'import' }), link('import', 'export', { k: 'export' }),
       link('sh-heart', 'health', { k: 'health' }), link('sh-plane', 'travel', { k: 'travel' }))]
@@ -197,15 +208,18 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
 
   const BODY: Record<Tab, () => Promise<Node[]> | Node[]> = { general, autolock, autofill, data, desktop }
   let seq = 0
+  const mback = h('button', { type: 'button', class: 'link set-mback', onclick: () => { wrap.dataset.view = 'list' } }, icon('back', 14), t('settings.sec.settings'))
   async function draw() {
     const mine = ++seq
     let body: Node[]
     try { body = await BODY[tab]() } catch (e) { body = [h('div', { class: 'error', role: 'alert' }, ctx.fail(e))] }
     if (mine !== seq) return
-    main.replaceChildren(...body)
-    wrap.replaceChildren(nav(), main)
+    main.replaceChildren(mback, ...body)
+    wrap.replaceChildren(settingsRail(ctx, tab, (k) => { tab = k; pinForm = 'none'; wrap.dataset.view = 'section'; void draw() }), main)
+    const f = focusAfter; focusAfter = undefined
+    if (f) setTimeout(f, 0)
   }
-  wrap.replaceChildren(nav(), main)
+  wrap.replaceChildren(settingsRail(ctx, tab, (k) => { tab = k; pinForm = 'none'; wrap.dataset.view = 'section'; void draw() }), main)
   void draw()
   return wrap
 }
