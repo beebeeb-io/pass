@@ -221,3 +221,19 @@ fn bounds_and_locked() {
     s.auth.lock();
     assert!(matches!(block_on(send_create(&s.auth, &mut s.client, &s.vault, &s.item, 3600, None, None)), Err(PassError::Locked)));
 }
+
+#[test]
+fn requires_password_body_is_typed_error() {
+    struct Pw;
+    impl HttpDriver for Pw {
+        async fn request(&self, _: &str, _: &str, _: Option<String>) -> Result<(u16, String), TransportError> { unreachable!() }
+        async fn request_public(&self, _: &str, _: &str, _: Option<String>) -> Result<(u16, String), TransportError> {
+            Ok((200, r#"{"requires_password":true}"#.into()))
+        }
+    }
+    let key = "A".repeat(43);
+    match block_on(send_open(&Pw, "abc", &key, None)) {
+        Err(PassError::Auth(c)) => assert_eq!(c, "password_required"),
+        other => panic!("{other:?}"),
+    }
+}

@@ -165,6 +165,7 @@ export async function sendViewer(root: HTMLElement, key: string, open?: Opener):
     card(h('p', { class: 'sd-muted', role: 'status' }, t('send.view.opening')))
     try { return show(await open(id, key, pw)) } catch (e) {
       const m = msg(e)
+      if (/password_required/.test(m)) return prompt()
       if (/410|used up|expired|gone/i.test(m)) return gone(m)
       if (/429|too many|locked/i.test(m)) return prompt(t('send.view.pwLocked'))
       if (/401|403|password/i.test(m)) return prompt(pw ? t('send.view.pwWrong') : undefined)

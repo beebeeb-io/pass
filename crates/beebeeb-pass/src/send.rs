@@ -179,6 +179,13 @@ pub async fn send_open<D: HttpDriver>(
             driver.request_public("POST", &format!("{path}/open"), Some(body)).await?
         }
     };
+    check(status, &text)?;
+    // A password link answers a bare GET with 200 {"requires_password":true}: no ciphertext, nothing to decrypt.
+    if password.is_none()
+        && serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["requires_password"].as_bool()) == Some(true)
+    {
+        return Err(PassError::Auth("password_required".into()));
+    }
     let opened: Opened = parse(status, &text)?;
     let sealed = unb64(&opened.ciphertext)?;
     let json = open_raw_with_aad(&FileKey::from_bytes(key), &sealed, &aad(id)).map_err(|_| PassError::Decrypt)?;
