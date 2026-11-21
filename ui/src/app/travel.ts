@@ -10,9 +10,13 @@ import { dialog, field, toggleSwitch } from './ui.ts'
 const safeSet = new WeakMap<Ctx, Map<string, boolean>>()
 const isSafe = (ctx: Ctx, v: Vault, on: boolean): boolean => v.travel_safe ?? safeSet.get(ctx)?.get(v.id) ?? on
 
-/** Vaults hidden when travel mode went on, kept per session: while on, the server lists only the safe ones. */
-const hiddenCount = new WeakMap<Ctx, number>()
+/** Vaults hidden when travel mode went on, kept per session (keyed by the Pass api, which outlives lock and unlock): while on, the server lists only the safe ones. */
+const hiddenCount = new WeakMap<object, number>()
 let refocusLabel = ''
+
+/** The note under the toggle. The hidden count is unknown after a page reload with travel already on: say it without a number. */
+const noteBody = (on: boolean, hidden: number | undefined, notSafe: number): string =>
+  on ? (hidden === undefined ? t('travel.on.body.unknown') : t('travel.on.body', { n: String(hidden) })) : t('travel.off.body', { n: String(notSafe) })
 
 const sw = (on: boolean, label: string, disabled: boolean, fn: (on: boolean) => void) => toggleSwitch({ label, checked: on, disabled, onChange: fn })
 const kindIcon = (v: Vault) => (v.icon === 'users' || v.icon === 'building' ? v.icon : 'lock')
@@ -57,7 +61,7 @@ export function travelPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
 
     const main = sw(on, t('travel.toggle.label'), !on && !canOn, async (next) => {
       try {
-        if (next) { hiddenCount.set(ctx, vaults.length - safeCount); await ctx.pass.travelSet(true); return void ctx.render() } // locked: the unlock screen reopens the session
+        if (next) { hiddenCount.set(ctx.pass, vaults.length - safeCount); await ctx.pass.travelSet(true); return void ctx.render() } // locked: the unlock screen reopens the session
         else { main.checked = true; if (!(await confirmOff(ctx))) return }
         await refresh()
       } catch (x) { main.checked = on; failWith(x) }
@@ -67,7 +71,7 @@ export function travelPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       h('span', { class: 'tv-tx' }, t('travel.title'), h('small', {}, t('travel.toggle.sub'))), main))
 
     const note = h('div', { class: 'tv-note', role: 'status' }, icon('plane', 16),
-      h('span', {}, h('strong', {}, t(on ? 'travel.on.title' : 'travel.off.title')), t(on ? 'travel.on.body' : 'travel.off.body', { n: String(on ? hiddenCount.get(ctx) ?? 0 : vaults.length - safeCount) })))
+      h('span', {}, h('strong', {}, t(on ? 'travel.on.title' : 'travel.off.title')), noteBody(on, hiddenCount.get(ctx.pass), vaults.length - safeCount)))
 
     const rows = vaults.map((v) => {
       const name = v.name || t('travel.vault.default')
