@@ -826,6 +826,15 @@ mod tests {
     }
 
     #[test]
+    fn sign_out_deletes_the_pin_store() {
+        let (mut s, _server, dir, _) = signed_in();
+        std::fs::write(dir.join("peers.json"), b"sealed").unwrap();
+        s.sign_out();
+        assert!(!dir.join("peers.json").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn link_entry_points_reach_their_screens() {
         let (mut s, _server, dir, _) = signed_in();
         s.open_link_approve();

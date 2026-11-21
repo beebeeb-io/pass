@@ -153,6 +153,31 @@ pub fn share_one_item(s: &Shared, vault: Uuid, item: Uuid, email: &str, role: Ro
     r
 }
 
+/// The open invites of the vault (an accepted one waits for approval). A failed read is an empty list: the people
+/// list still shows.
+pub fn pending(s: &Shared, vault: Uuid) -> Vec<Invite> {
+    lock(s).with_parts(|auth, _| block_on(crate_share::vault_invites(auth, &vault))).unwrap_or_default()
+}
+
+/// Owner approves an accepted invite: wraps the vault key for the invitee, after the compare. The first call carries
+/// no `Compared` and answers `CompareRequired`; the retry carries the fingerprint that was shown (a changed key re-pins).
+pub fn approve(s: &Shared, vault: Uuid, invite_id: &str, cmp: Option<&Compared>) -> Result<(), ShareFail> {
+    let mut store = peers_copy(s);
+    let r = lock(s)
+        .with_parts(|auth, client| {
+            block_on(async {
+                if let Some(c) = cmp.filter(|c| c.repin) {
+                    crate_share::repin(auth, &mut store, "", &c.user_id, true, &c.key_fp).await?;
+                }
+                let (compared, fp) = cmp.map_or((false, ""), |c| (true, c.key_fp.as_str()));
+                crate_share::approve_invite(auth, client, &mut store, &vault, invite_id, "", compared, fp).await
+            })
+        })
+        .map_err(|e| share_fail(&e));
+    peers_put(s, store);
+    r
+}
+
 /// The number of a person known by id, with the fingerprint it covers (one key fetch).
 pub fn safety(s: &Shared, user_id: &str) -> Result<Safety, ShareFail> {
     lock(s)

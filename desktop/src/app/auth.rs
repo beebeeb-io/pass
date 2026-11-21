@@ -232,6 +232,7 @@ impl State {
         self.lock_ui.has_pin = false;
         self.lock_ui.pin_mode = false;
         Keybag::erase(&self.dir);
+        crate::pins::erase_in(&self.dir);
         Snapshot::erase(&self.dir);
         self.keybag = None;
         self.signin_password = None;
