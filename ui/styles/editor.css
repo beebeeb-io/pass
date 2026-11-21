@@ -58,3 +58,4 @@
 .ed .ed-vault .k { color: var(--ink-2); }
 .ed .ed-vault .v { margin-left: auto; color: var(--ink-3); }
 .ed .ed-vault svg { flex: none; color: var(--ink-3); }
+.ed-actions .danger-text { margin-left: auto; }

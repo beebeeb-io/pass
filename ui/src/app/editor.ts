@@ -5,7 +5,7 @@ import { t } from '../i18n.ts'
 import { TYPE_LABEL } from '../list.ts'
 import type { Ctx } from './ctx.ts'
 import { h, icon, iconBtn, toast } from './dom.ts'
-import { field, menu, segmented, strengthMeter, toggleSwitch } from './ui.ts'
+import { confirmDialog, field, menu, segmented, strengthMeter, toggleSwitch } from './ui.ts'
 import * as generator from './generator.ts'
 import { strengthOf } from './generator.ts'
 
@@ -52,7 +52,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
   const dirty = () => isDirty(JSON.parse(base) as Item, draft)
   const shown = new Set<string>()
   let saving = false, confirm: '' | 'leave' | 'trash' | string = '', dialog: { target: FieldList } | { target: FieldList; kind: FieldKind } | undefined, popFor = '', ssh = ''
-  let focusId = ''
+  let focusId = 'title', titleErr = '', urlErr = -1, urlMsg = ''
   let target = ctx.vault
   const wrap = h('div', { class: 'editor' })
   const err = h('div', { class: 'error', hidden: true, role: 'alert' })
@@ -180,7 +180,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       queueMicrotask(() => name.focus())
     }
     const back = h('div', { class: 'ed-overlay' }, box)
-    back.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeDialog() })
+    back.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); closeDialog() } })
     back.addEventListener('click', (ev) => { if (ev.target === back) closeDialog() })
     return back
   }
@@ -201,15 +201,16 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     const listOf: FieldList = draft
     const rows = (list: FieldList, only: Field[]) => only.map((f) => fieldRow(f, list, list.fields.indexOf(f)))
     const urlList = draft.urls.length ? draft.urls : ['']
-    const urls = urlList.map((u, n) => field({ icon: 'globe', input: text(u, (v) => { draft.urls[n] = v }, { placeholder: 'https://', 'aria-label': t('editor.website') }),
-      actions: n > 0 ? [iconBtn('trash', t('editor.website.remove'), () => { draft.urls.splice(n, 1); draw() })] : [] }).el)
+    const urlFields = urlList.map((u, n) => { const f = field({ icon: 'globe', input: text(u, (v) => { draft.urls[n] = v; if (urlErr === n) { urlErr = -1; f.setError() } }, { placeholder: 'https://', 'aria-label': t('editor.website') }),
+      actions: n > 0 ? [iconBtn('trash', t('editor.website.remove'), () => { draft.urls.splice(n, 1); urlErr = -1; draw() })] : [] }); if (urlErr === n) f.setError(urlMsg); return f })
+    const urls = urlFields.map((f) => f.el)
     urls.forEach((l, n) => l.querySelector('input')!.addEventListener('blur', (ev) => { try { const v = normalizeUrl(draft.urls[n] ?? ''); if (v !== draft.urls[n] && n in draft.urls) { draft.urls[n] = v; (ev.target as HTMLInputElement).value = v } } catch { /* shown on save */ } }))
     const notes = h('textarea', { rows: '1', class: 'ed-notes', 'aria-label': t('editor.notes'), placeholder: t('editor.notes.ph') })
     notes.value = draft.notes
     const grow = () => { notes.style.height = 'auto'; notes.style.height = notes.scrollHeight + 'px' }
     notes.addEventListener('input', () => { draft.notes = notes.value; grow() })
     queueMicrotask(grow)
-    const save = h('button', { class: 'primary sm', type: 'submit', disabled: saving || !draft.title.trim() || undefined }, saving ? t('editor.saving') : t('editor.save'))
+    const save = h('button', { class: 'primary sm', type: 'submit', disabled: saving || undefined }, saving ? t('editor.saving') : t('editor.save'))
     const label = TYPE_LABEL[draft.type]
     const main = MAIN_TYPES.includes(draft.type)
     const seg = segmented<string>({ label: t('editor.type.menu'), value: main ? draft.type : 'more', onChange: (v) => {
@@ -233,9 +234,8 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       ...(ssh === 'done' ? [h('button', { class: 'link', type: 'button', onclick: () => { for (const f of draft.fields) if (f.kind === 'ssh_private') f.value = ''; void sshOnOpen() } }, t('editor.ssh.regen'))] : []))] : []
     const vaultRow = h('button', { class: 'ed-vault', type: 'button', disabled: !!row || ctx.vaults.length < 2 || undefined, onclick: (ev: Event) => menu(ev.currentTarget as HTMLElement, [ctx.vaults.map((v) => ({ label: v.name, icon: 'lock', run: () => { target = v; draw() } }))], t('editor.vault')) },
       icon('lock', 14), h('span', { class: 'k' }, t('editor.vault')), h('span', { class: 'v' }, (row ? ctx.vault : target).name), icon('chevron-right', 14))
-    const leaving = confirm === 'leave'
     const form = h('form', { class: 'ed', novalidate: true }, ...typeRow,
-      field({ label: t('editor.title'), icon: 'text', input: text(draft.title, (v) => { draft.title = v; if (!saving) save.disabled = !v.trim() }, { placeholder: t('editor.title.ph'), autofocus: !row, 'data-fid': 'title' }) }).el,
+      (() => { const f = field({ label: t('editor.title'), icon: 'text', input: text(draft.title, (v) => { draft.title = v; if (titleErr) { titleErr = ''; f.setError() } }, { placeholder: t('editor.title.ph'), 'data-fid': 'title' }) }); if (titleErr) f.setError(titleErr); return f.el })(),
       ...sshNote, ...rows(listOf, stdFields),
       h('div', { class: 'ed-sec' }, h('div', { class: 't-label' }, t('editor.website')), ...urls, ...(draft.type === 'login' ? [h('p', { class: 'hint' }, t('editor.website.hint'))] : []),
         h('button', { class: 'link', type: 'button', onclick: () => { if (!draft.urls.length) draft.urls.push(''); draft.urls.push(''); draw() } }, '+ ' + t('editor.website.add'))),
@@ -248,18 +248,21 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       vaultRow,
       err,
       ...(row ? [h('div', { class: 'ed-actions' },
-        ...(row ? [confirm === 'trash'
-          ? h('span', { class: 'ed-del', role: 'alertdialog' }, t('editor.delete.ask'), h('button', { class: 'danger', type: 'button', onclick: del }, t('editor.delete.ok')), h('button', { class: 'link', type: 'button', onclick: () => { confirm = ''; draw() } }, t('editor.delete.keep')))
-          : h('button', { class: 'danger-link', type: 'button', onclick: () => { confirm = 'trash'; draw() } }, icon('trash', 14), t('editor.delete'))] : []))] : []))
+        h('button', { class: 'danger-text', type: 'button', onclick: askDelete }, t('editor.delete')))] : []))
     form.prepend(h('div', { class: 'ed-head' }, h('h1', {}, row ? t('editor.edit', { type: sentence(label) }) : t('editor.new', { type: sentence(label) })),
-      h('div', { class: 'ed-hbtns' }, h('button', { class: 'ghost sm', type: 'button', onclick: () => { if (dirty()) { confirm = 'leave'; focusId = 'leave-ok'; draw() } else leave() } }, t('editor.cancel')), save),
-      ...(leaving ? [h('div', { class: 'ed-leave', role: 'alertdialog' }, t('editor.leave.ask'), h('button', { class: 'danger', type: 'button', 'data-fid': 'leave-ok', onclick: leave }, t('editor.leave.ok')), h('button', { class: 'link', type: 'button', onclick: () => { confirm = ''; draw() } }, t('editor.leave.stay')))] : [])))
+      h('div', { class: 'ed-hbtns' }, h('button', { class: 'ghost sm', type: 'button', onclick: cancel }, t('editor.cancel')), save)))
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       if (saving) return
       err.setAttribute('hidden', '')
       if (draft.type === 'card') { const e = draft.fields.find((f) => f.kind === 'month'); if (e?.value) draft.expires = e.value; else delete draft.expires }
       if (draft.type === 'passport' || draft.type === 'driver_licence') { const e = draft.fields.find((f) => f.name === 'Expires'); if (e?.value) draft.expires = e.value; else delete draft.expires }
+      if (!draft.title.trim()) { titleErr = t('editor.err.title.field'); draw(); const ti = wrap.querySelector<HTMLElement>('[data-fid="title"]'); ti?.focus(); ti?.scrollIntoView?.({ block: 'center' }); return }
+      for (const [n, u] of draft.urls.entries()) {
+        let bad = false
+        try { const v = normalizeUrl(u); if (v) { const p = new URL(v); if (!p.hostname || /%|\s/.test(p.hostname)) bad = true } } catch { bad = true }
+        if (bad) { urlErr = n; urlMsg = t('editor.err.url'); draw(); const i = wrap.querySelectorAll<HTMLElement>('.ed-sec input')[n]; i?.focus(); i?.scrollIntoView?.({ block: 'center' }); return }
+      }
       let item: Item
       try { item = prepareItem(draft) } catch (e) { showErr((e as Error).message); return }
       saving = true; save.setAttribute('disabled', ''); save.textContent = t('editor.saving')
@@ -274,6 +277,9 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     wrap.replaceChildren(form, live, ...(dialog ? [addDialog()] : []))
     if (focusId) { const el = wrap.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`); focusId = ''; el?.focus() }
   }
+  const cancel = async () => { if (!dirty() || await confirmDialog({ title: t('editor.leave.title'), body: t('editor.leave.body'), confirm: t('editor.leave.ok'), cancel: t('editor.leave.stay'), danger: true })) leave() }
+  wrap.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !ev.defaultPrevented && !document.querySelector('.menu')) { ev.preventDefault(); ev.stopPropagation(); void cancel() } })
+  const askDelete = async () => { if (await confirmDialog({ title: t('editor.delete.title', { name: draft.title.trim() || t('editor.delete.this') }), body: t('editor.delete.body'), confirm: t('editor.delete.ok'), cancel: t('editor.delete.keep'), danger: true })) await del() }
   const del = async () => {
     try {
       await pass.saveItem(ctx.vault.id, row!.id, asTrashed(row!.item), row!.revision)
@@ -282,6 +288,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     } catch (e) { confirm = ''; draw(); showErr((e as Error).message) }
   }
   draw()
+  queueMicrotask(() => wrap.querySelector<HTMLElement>('[data-fid="title"]')?.focus())
   void sshOnOpen()
   return wrap
 }
