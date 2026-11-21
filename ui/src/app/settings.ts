@@ -40,7 +40,7 @@ const row = (ic: string, title: string, sub: string | undefined, ctl: Node | und
   h('div', { class: 'set-row' }, icon(ic, 18), h('div', { class: 'txt' }, h('span', { class: 't' }, title), ...(sub ? [h('span', { class: 's' }, sub)] : [])),
     ...(ctl ? [h('div', { class: 'ctl' }, ctl)] : []))
 const group = (label: string | undefined, ...rows: Node[]) =>
-  [...(label ? [h('div', { class: 'gl' }, label)] : []), h('div', { class: 'group' }, ...rows)]
+  [...(label ? [h('div', { class: 't-label gl' }, label)] : []), h('div', { class: 'group' }, ...rows)]
 
 type RailTab = Tab | 'account' | 'security' | 'devices'
 /** The settings rail (PM-15): back link, the Settings group, the Pass group. account.ts renders it next to its own content. */
@@ -150,21 +150,27 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     const switches = AF_ROWS.map(([k, ic, i]) => row(ic, t(`settings.autofill.${i}`), t(`settings.autofill.${i}.sub`),
       toggleSwitch({ label: t(`settings.autofill.${i}`), checked: cur[k], onChange: (on) => { cur[k] = on; void saved(pass.setSetting('autofill', { ...cur })) } })))
     const add = h('input', { type: 'text', placeholder: 'example.com', 'aria-label': t('settings.never.site'), autocomplete: 'off' }) as HTMLInputElement
-    const addForm = h('form', { class: 'ed-line' }, add, h('button', { type: 'submit' }, t('settings.never.add')))
+    const addF = field({ icon: 'globe', input: add })
+    const addForm = h('form', { class: 'set-add' }, addF.el, h('button', { class: 'sm', type: 'submit' }, t('settings.never.add')))
     addForm.addEventListener('submit', async (ev) => { ev.preventDefault(); if (add.value.trim()) { await pass.setNeverOffer(add.value, true); void draw() } })
-    return [h('h1', {}, t('settings.autofill.title')), ...group(t('settings.autofill.group'), ...switches), h('div', { class: 'ed-sec' }, h('div', { class: 'k' }, t('settings.never.title')),
-      h('p', { class: 'sub' }, t('settings.never.sub')),
-      ...(never.length ? [h('div', { class: 'group' }, ...never.map((s) => h('div', { class: 'row static' }, h('span', { class: 'txt' }, h('span', { class: 't' }, s)),
-        iconBtn('trash', t('settings.never.again', { site: s }), async () => { await pass.setNeverOffer(s, false); void draw() }))))] : [h('div', { class: 'empty' }, t('settings.never.none'))]),
-      addForm)]
+    const sites = never.length
+      ? never.map((s) => row('globe', s, t('settings.never.rowsub'), h('button', { class: 'sm', type: 'button', 'aria-label': t('settings.never.again', { site: s }),
+        onclick: async () => { await pass.setNeverOffer(s, false); void draw() } }, t('settings.never.remove'))))
+      : [h('div', { class: 'set-row set-none' }, h('span', { class: 't' }, t('settings.never.none')))]
+    return [h('h1', {}, t('settings.autofill.title')), ...group(t('settings.autofill.group'), ...switches),
+      ...group(t('settings.never.title'), ...sites), addForm]
   }
 
-  function data(): Node[] {
-    const link = (ic: string, k: string, p: Panel) => h('button', { class: 'row', type: 'button', onclick: () => ctx.go(p) },
-      icon(ic, 18), h('span', { class: 'txt' }, h('span', { class: 't' }, t(`settings.data.${k}`)), h('span', { class: 's' }, t(`settings.data.${k}.sub`))), icon('chevron-right', 14))
-    return [h('h1', {}, t('settings.data.title')), h('div', { class: 'group' },
-      link('import', 'import', { k: 'import' }), link('import', 'export', { k: 'export' }),
-      link('sh-heart', 'health', { k: 'health' }), link('sh-plane', 'travel', { k: 'travel' }))]
+  async function data(): Promise<Node[]> {
+    const link = (ic: string, k: string, p: Panel, val?: string) => h('button', { class: 'set-row set-btn', type: 'button', onclick: () => ctx.go(p) },
+      icon(ic, 18), h('span', { class: 'txt' }, h('span', { class: 't' }, t(`settings.data.${k}`)), h('span', { class: 's' }, t(`settings.data.${k}.sub`))),
+      h('span', { class: 'ctl set-val' }, ...(val ? [h('span', { class: 'v' }, val)] : []), icon('chevron-right', 14)))
+    let weak: string | undefined, travel: string | undefined
+    try { weak = t('settings.data.health.weak', { n: (await pass.healthReport(ctx.vaults.map((v) => v.id))).weak.length }) } catch { /* no count */ }
+    try { if (pass.travelState) travel = t((await pass.travelState()) ? 'settings.data.on' : 'settings.data.off') } catch { /* no state */ }
+    return [h('h1', {}, t('settings.data.title')),
+      ...group(t('settings.data.group'), link('import', 'import', { k: 'import' }), link('import', 'export', { k: 'export' })),
+      ...group(t('settings.data.tools'), link('sh-heart', 'health', { k: 'health' }, weak), link('sh-plane', 'travel', { k: 'travel' }, travel))]
   }
 
   /** Pairing with Beebeeb Pass desktop (extension only: the ops are missing on the web, so the tab never shows). */

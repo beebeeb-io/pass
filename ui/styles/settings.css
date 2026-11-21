@@ -43,3 +43,7 @@ button.set-mback { display: none; align-items: center; gap: 4px; align-self: fle
   .set[data-view=section] .set-nav { display: none; }
   .set[data-view=section] button.set-mback { display: inline-flex; }
 }
+.set-add { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.set-add .inp { flex: 1; min-width: 0; }
+.set-none { color: var(--ink-3); font-size: var(--fs-body); }
+.set-btn .set-val { margin-left: auto; cursor: inherit; }
