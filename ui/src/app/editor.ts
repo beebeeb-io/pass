@@ -260,7 +260,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       if (!draft.title.trim()) { titleErr = t('editor.err.title.field'); draw(); const ti = wrap.querySelector<HTMLElement>('[data-fid="title"]'); ti?.focus(); ti?.scrollIntoView?.({ block: 'center' }); return }
       for (const [n, u] of draft.urls.entries()) {
         let bad = false
-        try { const v = normalizeUrl(u); if (v) { const p = new URL(v); if (!p.hostname.includes('.') && p.hostname !== 'localhost') bad = true } } catch { bad = true }
+        try { const v = normalizeUrl(u); if (v) new URL(v) } catch { bad = true }
         if (bad) { urlErr = n; urlMsg = t('editor.err.url'); draw(); const i = wrap.querySelectorAll<HTMLElement>('.ed-sec input')[n]; i?.focus(); i?.scrollIntoView?.({ block: 'center' }); return }
       }
       let item: Item
@@ -278,7 +278,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     if (focusId) { const el = wrap.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`); focusId = ''; el?.focus() }
   }
   const cancel = async () => { if (!dirty() || await confirmDialog({ title: t('editor.leave.title'), body: t('editor.leave.body'), confirm: t('editor.leave.ok'), cancel: t('editor.leave.stay'), danger: true })) leave() }
-  wrap.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !ev.defaultPrevented && !document.querySelector('.menu')) { ev.preventDefault(); void cancel() } })
+  wrap.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !ev.defaultPrevented && !document.querySelector('.menu')) { ev.preventDefault(); ev.stopPropagation(); void cancel() } })
   const askDelete = async () => { if (await confirmDialog({ title: t('editor.delete.title', { name: draft.title.trim() || t('editor.delete.this') }), body: t('editor.delete.body'), confirm: t('editor.delete.ok'), cancel: t('editor.delete.keep'), danger: true })) await del() }
   const del = async () => {
     try {
@@ -288,6 +288,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     } catch (e) { confirm = ''; draw(); showErr((e as Error).message) }
   }
   draw()
+  queueMicrotask(() => wrap.querySelector<HTMLElement>('[data-fid="title"]')?.focus())
   void sshOnOpen()
   return wrap
 }
