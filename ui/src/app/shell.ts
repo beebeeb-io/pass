@@ -69,7 +69,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   // Emergency request banner (M2): grants where I am the grantor and someone asked; dismissed for this session only.
   let asked: { id: string; email: string; opens: number }[] = []
   let askedDismissed = false
-  let askedAt = 0
+  let askedFetched = false // fetched once per unlock: a timed refetch would count as activity and stop auto-lock
   let email = ''
   let menu: 'none' | 'new' | 'account' = 'none'
   let newMenu: { close(): void } | undefined
@@ -86,6 +86,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       let s: string
       try { s = await pass.state() } catch { return }
       if (s === 'unlocked') { void emergencyAsk(); return void status() }
+      askedFetched = false; asked = []
       stop?.(); ctx.rows = []; ctx.sel = undefined; revealed.clear(); ctx.filter = {}
       await clearClipboardNow()
       await render()
@@ -101,8 +102,8 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   }
 
   async function emergencyAsk() {
-    if (Date.now() - askedAt < 5 * 60_000) return
-    askedAt = Date.now()
+    if (askedFetched) return
+    askedFetched = true
     let list: Awaited<ReturnType<PassApi['emergencyList']>>
     try { list = await pass.emergencyList() } catch { return }
     const DAY = 86_400_000
