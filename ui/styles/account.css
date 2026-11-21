@@ -25,7 +25,13 @@ button.acc-quiet:hover { color: var(--ink); }
 .acc-actions.start { justify-content: flex-start; }
 .acc-actions.start > button { flex: 0 0 auto; }
 .acc-confirm { display: flex; flex-direction: column; gap: 8px; background: var(--card); border: 1px solid var(--red-border); border-radius: var(--card-r); padding: var(--pad); }
-.acc-goes { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-body); color: var(--ink-2); }
+.acc-goes { justify-content: flex-start; font-size: var(--fs-body); color: var(--ink-2); }
 .acc-label { font-size: var(--fs-cap); color: var(--ink-3); }
 .acc-check { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sub); color: var(--ink-2); }
 .acc-form { display: flex; flex-direction: column; gap: 10px; }
+.acc-row.row2 { min-height: var(--row2); padding-top: 6px; padding-bottom: 6px; justify-content: flex-start; }
+.acc-row.row2 > .acc-col { flex: 1; }
+.acc-row.row2 > .pill, .acc-row.row2 > button, .acc-when { margin-left: auto; flex: none; }
+.acc-row[hidden] { display: none; }
+.acc-more { justify-content: center; }
+.acc-empty { padding: var(--pad); color: var(--ink-3); font-size: var(--fs-body); text-align: center; }

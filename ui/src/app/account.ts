@@ -4,7 +4,8 @@ import type { ActivityEntry, SessionInfo } from '../pass.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon } from './dom.ts'
 import { settingsRail } from './settings.ts'
-import { confirmDialog } from './ui.ts'
+import { callout, confirmDialog, pill } from './ui.ts'
+import { fmtDate } from './format.ts'
 import { t } from '../i18n.ts'
 
 type Tab = 'account' | 'security' | 'devices' | 'activity' | 'delete'
@@ -86,34 +87,55 @@ function viewSecurity(ctx: Ctx, body: HTMLElement) {
     h('p', { class: 'note' }, t('account.security.deleteNote')))
 }
 
+const DAY = 86400000
+/** Glyph by client, read from the stored device name (browser + OS, or the app that signed in). */
+const glyphOf = (name: string): string => {
+  const n = name.toLowerCase()
+  if (/cli|terminal|bash|shell/.test(n)) return 'terminal'
+  if (/iphone|ipad|android|mobile/.test(n)) return 'smartphone'
+  if (/mac|windows|linux|desktop|laptop/.test(n)) return 'laptop'
+  return 'globe'
+}
+
 function viewDevices(ctx: Ctx, body: HTMLElement) {
   const list = h('div', { class: 'acc-card' }, h('div', { class: 'acc-row acc-sub', role: 'status' }, t('account.devices.loading')))
-  const confirmBox = h('div', { class: 'acc-confirm-host' })
   const err = h('div', { class: 'error', role: 'alert', hidden: true })
   const fail = (e: unknown) => { err.hidden = false; err.textContent = ctx.fail(e) }
+  const unnamed = () => t('account.devices.unnamed')
 
   const endHere = async () => { try { await ctx.pass.signOut() } catch { /* wiped locally either way */ } await ctx.render() }
-  const confirm = (title: string, text: string, action: string, run: () => Promise<void>) => {
-    const go = h('button', { class: 'danger', type: 'button' }, action) as HTMLButtonElement
-    go.addEventListener('click', () => { go.disabled = true; err.hidden = true; run().catch((e) => { go.disabled = false; fail(e) }) })
-    confirmBox.replaceChildren(h('div', { class: 'acc-confirm', role: 'alertdialog', 'aria-label': title },
-      h('b', {}, title), h('p', { class: 'acc-sub' }, text),
-      h('div', { class: 'acc-actions' }, h('button', { type: 'button', onclick: () => confirmBox.replaceChildren() }, t('account.devices.cancel')), go)))
-    go.focus()
+  const confirm = async (title: string, text: string, action: string, run: () => Promise<void>) => {
+    const ok = await confirmDialog({ title, body: text, confirm: action, cancel: t('account.devices.cancel'), danger: true })
+    if (!ok) return
+    err.hidden = true
+    try { await run() } catch (e) { fail(e) }
   }
 
-  const rowOf = (s: SessionInfo) => h('div', { class: 'acc-row' },
-    h('div', { class: 'acc-col' }, h('b', {}, s.deviceName || t('account.devices.unnamed')), h('span', { class: 'acc-sub' }, ago(s.lastSeen))),
-    s.current ? h('span', { class: 'acc-pill' }, t('account.devices.current'))
-      : h('button', { class: 'acc-quiet', type: 'button', onclick: () => confirm(t('account.devices.confirmOne', { name: s.deviceName || t('account.devices.unnamed') }),
-          t('account.devices.confirmOneBody'), t('account.devices.signOut'), async () => { await ctx.pass.revokeSession(s.id); confirmBox.replaceChildren(); await load() }) },
-        t('account.devices.signOut')))
+  const rowOf = (s: SessionInfo) => {
+    const name = s.deviceName || unnamed()
+    return h('div', { class: 'acc-row row2' },
+      h('span', { class: 'tile' }, icon(glyphOf(name), 16)),
+      h('div', { class: 'acc-col' }, h('b', {}, name), h('span', { class: 'acc-sub' }, t('account.devices.seen', { when: fmtDate(s.lastSeen) }))),
+      s.current ? pill(t('account.devices.current'), 'ok', true)
+        : h('button', { class: 'sm', type: 'button', onclick: () => { void confirm(t('account.devices.confirmOne', { name }), t('account.devices.confirmOneBody'), t('account.devices.signOut'),
+            async () => { await ctx.pass.revokeSession(s.id); await load() }) } }, t('account.devices.signOut')))
+  }
 
   const load = async () => {
     try {
       const rows = await ctx.pass.sessions()
       rows.sort((a, b) => Number(b.current) - Number(a.current) || b.lastSeen - a.lastSeen)
-      list.replaceChildren(...(rows.length ? rows.map(rowOf) : [h('div', { class: 'acc-row acc-sub' }, t('account.devices.empty'))]))
+      const old = rows.filter((r) => !r.current && Date.now() - r.lastSeen > 30 * DAY)
+      const recent = rows.filter((r) => !old.includes(r))
+      const olderRows = old.map(rowOf)
+      for (const r of olderRows) r.hidden = true
+      const kids: Node[] = recent.map(rowOf)
+      if (olderRows.length) {
+        const show = h('button', { class: 'link acc-older', type: 'button' }, t('account.devices.older', { n: olderRows.length })) as HTMLButtonElement
+        show.addEventListener('click', () => { for (const r of olderRows) r.hidden = false; show.remove() })
+        kids.push(...olderRows, h('div', { class: 'acc-row acc-more' }, show))
+      }
+      list.replaceChildren(...(kids.length ? kids : [h('div', { class: 'acc-row acc-sub' }, t('account.devices.empty'))]))
     } catch (e) { list.replaceChildren(h('div', { class: 'acc-row error', role: 'alert' }, `${t('account.devices.failed')} ${ctx.fail(e)}`)) }
   }
   void load()
@@ -121,18 +143,15 @@ function viewDevices(ctx: Ctx, body: HTMLElement) {
   body.replaceChildren(
     h('h1', {}, t('account.devices.title')), h('p', { class: 'acc-sub' }, t('account.devices.sub')), list, err,
     h('div', { class: 'acc-actions start' },
-      h('button', { type: 'button', onclick: () => confirm(t('account.devices.confirmOthers'), t('account.devices.confirmOthersBody'), t('account.devices.others'),
-        async () => { await ctx.pass.revokeOthers(); confirmBox.replaceChildren(); await load() }) }, t('account.devices.others')),
-      h('button', { type: 'button', onclick: () => confirm(t('account.devices.confirmThis'), t('account.devices.confirmThisBody'), t('account.devices.this'), endHere) }, t('account.devices.this')),
-      h('button', { class: 'danger-link', type: 'button', onclick: () => confirm(t('account.devices.confirmAll'), t('account.devices.confirmAllBody'), t('account.devices.all'),
-        async () => { await ctx.pass.revokeOthers(); await endHere() }) }, t('account.devices.all'))),
-    confirmBox)
+      h('button', { type: 'button', onclick: () => { void confirm(t('account.devices.confirmOthers'), t('account.devices.confirmOthersBody'), t('account.devices.others'),
+        async () => { await ctx.pass.revokeOthers(); await load() }) } }, t('account.devices.others'))))
 }
 
 function viewActivity(ctx: Ctx, body: HTMLElement) {
   const list = h('div', { class: 'acc-card' })
   const more = h('button', { type: 'button', hidden: true }, t('account.activity.more')) as HTMLButtonElement
   const status = h('p', { class: 'acc-sub', role: 'status' }, t('account.activity.loading'))
+  const empty = h('div', { class: 'acc-card acc-empty', hidden: true }, t('account.activity.empty'))
   let next: string | undefined
   let shown = 0
   const label = (e: ActivityEntry) => {
@@ -146,10 +165,12 @@ function viewActivity(ctx: Ctx, body: HTMLElement) {
       const p = await ctx.pass.activity(next)
       next = p.next
       shown += p.entries.length
-      list.append(...p.entries.map((e) => h('div', { class: 'acc-row' },
+      list.append(...p.entries.map((e) => h('div', { class: 'acc-row row2' },
+        h('span', { class: 'tile' }, icon('history', 16)),
         h('div', { class: 'acc-col' }, h('b', {}, label(e)), h('span', { class: 'acc-sub' }, [e.detail, e.ip].filter(Boolean).join(' · ') || ' ')),
-        h('span', { class: 'acc-sub' }, ago(e.at)))))
-      status.textContent = shown ? '' : t('account.activity.empty')
+        h('span', { class: 'acc-sub acc-when' }, ago(e.at)))))
+      status.textContent = ''
+      empty.hidden = !!shown
       list.hidden = !shown
       more.hidden = !next
     } catch (e) { status.textContent = `${t('account.activity.failed')} ${ctx.fail(e)}`; status.setAttribute('role', 'alert') }
@@ -158,14 +179,21 @@ function viewActivity(ctx: Ctx, body: HTMLElement) {
   more.addEventListener('click', () => { void load() })
   list.hidden = true
   void load()
-  body.replaceChildren(h('h1', {}, t('account.activity.title')), h('p', { class: 'acc-sub' }, t('account.activity.sub')), list, status, more)
+  body.replaceChildren(h('h1', {}, t('account.activity.title')), h('p', { class: 'acc-sub' }, t('account.activity.sub')), list, empty, status, more)
 }
 
 function viewDelete(ctx: Ctx, body: HTMLElement) {
+  const goes = [['shield', 1], ['file', 2], ['users', 3], ['alert-circle', 4]] as const
   const step1 = () => body.replaceChildren(
     h('h1', {}, t('account.delete.title')), h('p', { class: 'acc-sub' }, t('account.delete.sub')),
-    h('ul', { class: 'acc-goes' }, ...[1, 2, 3, 4].map((n) => h('li', {}, t(`account.delete.goes${n}`)))),
-    h('div', { class: 'acc-actions start' }, h('button', { class: 'danger', type: 'button', onclick: step2 }, t('account.delete.continue'))))
+    callout({ tone: 'bad', icon: 'alert', title: t('account.delete.nothing'), body: t('account.delete.nothingBody') }),
+    h('div', { class: 't-label acc-gl' }, t('account.delete.whatGoes')),
+    h('div', { class: 'acc-card' }, ...goes.map(([ic, n]) => h('div', { class: 'acc-row row2 acc-goes' },
+      h('span', { class: 'tile' }, icon(ic, 16)), h('span', {}, t(`account.delete.goes${n}`))))),
+    h('p', { class: 'note' }, t('account.delete.audit')),
+    h('div', { class: 'acc-actions start' },
+      h('button', { type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'security' }) }, t('account.devices.cancel')),
+      h('button', { class: 'danger', type: 'button', onclick: step2 }, t('account.delete.continue'))))
 
   const step2 = () => {
     const word = h('input', { type: 'text', id: 'acc-del-word', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off' }) as HTMLInputElement
