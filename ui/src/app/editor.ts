@@ -221,12 +221,15 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
   const draw = () => {
     const stdFields = draft.fields.filter((f) => standard.has(f.id)), custom = draft.fields.filter((f) => !standard.has(f.id))
     const listOf: FieldList = draft
+    const sshNote = draft.type === 'ssh' && !row ? [ssh === 'done'
+      ? h('div', { class: 'ed-ssh' }, callout({ tone: 'warn', icon: 'key', title: t('editor.ssh.title'), body: t('editor.ssh.body') }), h('button', { class: 'link', type: 'button', onclick: () => { for (const f of draft.fields) if (f.kind === 'ssh_private') f.value = ''; void sshOnOpen() } }, t('editor.ssh.regen')))
+      : h('p', { class: 'sub ed-ssh', 'aria-live': 'polite' }, ssh === 'making' ? t('editor.ssh.making') : '')] : []
     const layout = (all: Field[]): HTMLElement[] => {
       const by = (n: string) => all.find((f) => f.name === n), R = (f?: Field) => (f ? [fieldRow(f, listOf, listOf.fields.indexOf(f))] : [])
       const pair = (a?: Field, b?: Field) => (a && b ? [h('div', { class: 'ed-pair' }, ...R(a), ...R(b))] : [...R(a), ...R(b)])
       if (draft.type === 'card') return [...R(by('Cardholder')), ...R(by('Number')), ...pair(by('Expiry'), by('CVC')), ...R(by('PIN'))]
       if (draft.type === 'identity') return [...R(by('Full name')), ...R(by('Email')), ...pair(by('Phone'), by('Birth date')), ...R(by('Address')), ...R(by('Company'))]
-      if (draft.type === 'ssh' && !row) return [...R(by('Public key')), ...R(by('Fingerprint')), ...all.filter((f) => f.kind === 'ssh_private').flatMap((f) => R(f)), ...R(by('Host')), ...R(by('User'))]
+      if (draft.type === 'ssh' && !row) return [...R(by('Host')), ...R(by('User')), ...R(by('Password')), ...sshNote, ...R(by('Public key')), ...R(by('Fingerprint')), ...all.filter((f) => f.kind === 'ssh_private').flatMap((f) => R(f))]
       return all.flatMap((f) => R(f))
     }
     const rows = (list: FieldList, only: Field[]) => only.map((f) => fieldRow(f, list, list.fields.indexOf(f)))
@@ -260,15 +263,12 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
         : h('div', { class: 'ed-line' }, text(s.name, (v) => { s.name = v }, { placeholder: t('editor.section.name'), 'aria-label': t('editor.section.name') }), iconBtn('trash', t('editor.section.remove'), () => { confirm = 's:' + s.id; draw() })),
       ...rows(s, s.fields),
       h('button', { class: 'sm', type: 'button', onclick: () => { dialog = { target: s }; draw() } }, '+ ' + t('editor.field.add'))))
-    const sshNote = draft.type === 'ssh' && !row ? [ssh === 'done'
-      ? h('div', { class: 'ed-ssh' }, callout({ tone: 'warn', icon: 'key', title: t('editor.ssh.title'), body: t('editor.ssh.body') }), h('button', { class: 'link', type: 'button', onclick: () => { for (const f of draft.fields) if (f.kind === 'ssh_private') f.value = ''; void sshOnOpen() } }, t('editor.ssh.regen')))
-      : h('p', { class: 'sub ed-ssh', 'aria-live': 'polite' }, ssh === 'making' ? t('editor.ssh.making') : '')] : []
     const vaultRow = h('button', { class: 'ed-vault', type: 'button', disabled: !!row || ctx.vaults.length < 2 || undefined, onclick: (ev: Event) => menu(ev.currentTarget as HTMLElement, [ctx.vaults.map((v) => ({ label: v.name, icon: 'lock', run: () => { target = v; draw() } }))], t('editor.vault')) },
       icon('lock', 14), h('span', { class: 'k' }, t('editor.vault')), h('span', { class: 'v' }, (row ? ctx.vault : target).name), icon('chevron-right', 14))
     const form = h('form', { class: 'ed', novalidate: true }, ...typeRow,
       (() => { const f = field({ label: t('editor.title'), icon: 'text', input: text(draft.title, (v) => { draft.title = v; if (titleErr) { titleErr = ''; f.setError() } }, { placeholder: t('editor.title.ph'), 'data-fid': 'title' }) }); if (titleErr) f.setError(titleErr); return f.el })(),
-      ...sshNote, ...layout(stdFields),
-      ...(draft.type === 'card' ? [] : [h('div', { class: 'ed-sec' }, h('div', { class: 't-label' }, t('editor.website')), ...urls, ...(draft.type === 'login' ? [h('p', { class: 'hint' }, t('editor.website.hint'))] : []),
+      ...(draft.type === 'ssh' && !row ? [] : sshNote), ...layout(stdFields),
+      ...(draft.type === 'card' || (draft.type === 'ssh' && !row) ? [] : [h('div', { class: 'ed-sec' }, h('div', { class: 't-label' }, t('editor.website')), ...urls, ...(draft.type === 'login' ? [h('p', { class: 'hint' }, t('editor.website.hint'))] : []),
         h('button', { class: 'link', type: 'button', onclick: () => { if (!draft.urls.length) draft.urls.push(''); draft.urls.push(''); draw() } }, '+ ' + t('editor.website.add')))]),
       ...(draft.type === 'login' || draft.totp ? [field({ label: t('editor.totp'), icon: 'qr', input: totpInput() }).el] : []),
       field({ label: t('editor.notes'), icon: 'note', input: notes }).el,
