@@ -8,7 +8,7 @@
 .il-item .il-row { flex: 1; min-width: 0; border-top: 0 !important; }
 .il-row .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .il-row .txt { min-width: 0; }
-.il-row:focus-visible, .il-more:focus-visible, .il-mi:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.il-row:focus-visible, .il-more:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .il-more { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 8px; background: none; color: var(--ink-3); }
 .il-more { opacity: 0; }
 .il-item:hover .il-more, .il-item:focus-within .il-more { opacity: 1; }
@@ -36,9 +36,4 @@ button.edit:disabled { opacity: 0.5; cursor: default; }
 .il-skel .bar.w1 { width: 62%; } .il-skel .bar.w2 { width: 38%; height: 7px; }
 @media (prefers-reduced-motion: no-preference) { .il-skel { animation: il-pulse 1.4s ease-in-out infinite; } }
 @keyframes il-pulse { 50% { opacity: 0.55; } }
-.il-menu { position: absolute; left: var(--x, 4px); top: var(--y, 4px); z-index: 20; width: 220px; padding: 4px; display: flex; flex-direction: column;
-  background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 28px oklch(0 0 0 / 0.18); }
-.il-mi { text-align: left; border: 0; background: none; border-radius: 8px; padding: 7px 10px; color: var(--ink); font-size: 13px; }
-.il-mi:hover, .il-mi:focus { background: var(--paper-2); }
-.il-mi.danger { background: none; border: 0; color: var(--red); font-weight: 400; }
-.il-mi.danger:hover, .il-mi.danger:focus { background: var(--sel); }
+button.edit.danger { color: color-mix(in oklch, var(--red) 65%, var(--ink)); }
