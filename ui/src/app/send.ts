@@ -5,10 +5,11 @@ import { t } from '../i18n.ts'
 import { copyText } from './clipboard.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon, lockup, toast } from './dom.ts'
+import { callout, confirmDialog, dialog, field, menu, pill, segmented, toggleSwitch } from './ui.ts'
 
 const HOUR = 3600
-export const EXPIRES = [{ k: '1h', secs: HOUR }, { k: '1d', secs: 24 * HOUR }, { k: '7d', secs: 7 * 24 * HOUR }, { k: '30d', secs: 30 * 24 * HOUR }]
-export const OPENS = [1, 5, 20, 0]
+export const EXPIRES = [{ k: '1h', secs: HOUR }, { k: '1d', secs: 24 * HOUR }, { k: '7d', secs: 7 * 24 * HOUR }]
+export const OPENS = [1, 5, 20]
 
 /** "23 h", "6 d", "12 min": the largest whole unit. */
 export function whenText(ms: number): string {
@@ -33,110 +34,115 @@ function ring(frac: number): SVGElement {
   return svg
 }
 
-const titles = new Map<string, string>() // links made in this tab: id -> item title (the server list has no titles)
-let dismissed: string | undefined // the item whose form the user closed, so a redraw does not reopen it
+// Link id -> where it came from, kept on this device so a reload can still title the row (ids only, no titles, no keys).
+const KEY = 'send_items', REVOKED = 'send_revoked'
+const store = (k: string): Record<string, unknown> => { try { return JSON.parse(localStorage.getItem(k) ?? '{}') as Record<string, unknown> } catch { return {} } }
+const put = (k: string, v: Record<string, unknown>) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch { /* private mode */ } }
+let pending: string | undefined // set by the item's "Send link" action: the item whose form to open when the page shows
+/** The item's "Send link" action calls this before `ctx.go({ k: 'send' })`; entering the page any other way opens no dialog. */
+export const openSendFor = (itemId: string) => { pending = itemId }
 
 export function sendPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   const list = h('div', { class: 'sd-lists' }, h('p', { class: 'sd-muted' }, t('send.loading')))
   const root = h('section', { class: 'panel send', 'aria-label': t('send.title') },
     h('div', { class: 'sd-head' },
       h('div', {}, h('h1', {}, t('send.title')), h('p', { class: 'sd-muted' }, t('send.sub'))),
-      h('button', { class: 'primary', type: 'button', onclick: () => { dismissed = undefined; openForm() } }, icon('plus', 15), t('send.new'))),
+      h('button', { class: 'primary sm', type: 'button', onclick: () => openForm() }, icon('plus', 14), t('send.new'))),
     list)
-  let dlg: HTMLElement | undefined
-  const close = () => { dlg?.remove(); dlg = undefined; document.removeEventListener('keydown', onKey) }
-  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { dismissed = ctx.sel; close() } }
-  const show = (title: string, body: Node[], foot: Node[]) => {
-    close()
-    dlg = h('div', { class: 'sd-ov' }, h('div', { class: 'sd-dlg', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-      h('div', { class: 'sd-dh' }, h('h2', {}, title),
-        h('button', { class: 'sd-x', type: 'button', 'aria-label': t('send.form.close'), onclick: () => { dismissed = ctx.sel; close() } }, icon('x', 16))),
-      h('div', { class: 'sd-db' }, ...body), h('div', { class: 'sd-df' }, ...foot)))
-    document.body.append(dlg)
-    document.addEventListener('keydown', onKey)
-    ;(dlg.querySelector('select, input, button.primary') as HTMLElement | null)?.focus()
+  let dlg: { close(): void } | undefined
+  const show = (title: string, body: Node[], actions: HTMLButtonElement[], focusFirst?: HTMLElement) => {
+    dlg?.close()
+    dlg = dialog({ title, body, actions, focusFirst, onClose: () => { dlg = undefined } })
+  }
+  const close = () => dlg?.close()
+  const titleOf = (id: string): string | undefined => {
+    const src = store(KEY)[id] as { vaultId?: string; itemId?: string } | undefined
+    return src?.itemId ? ctx.rows.find((r) => r.id === src.itemId)?.item.title || undefined : undefined
   }
 
   async function draw() {
     let rows: SendInfo[]
     try { rows = await ctx.pass.sendList() } catch (e) { list.replaceChildren(h('p', { class: 'sd-err', role: 'alert' }, ctx.fail(e))); return }
     const now = Date.now()
+    const revoked = store(REVOKED)
     const act = rows.filter((r) => !isFinished(r, now)).sort((a, b) => a.expiresAt - b.expiresAt)
     const fin = rows.filter((r) => isFinished(r, now)).sort((a, b) => b.expiresAt - a.expiresAt)
     if (!rows.length) return void list.replaceChildren(h('p', { class: 'sd-muted' }, t('send.empty')))
-    const name = (r: SendInfo) => r.itemTitle || titles.get(r.id) || t('send.untitled')
-    const when = (ts: number) => new Date(ts).toISOString().slice(0, 10)
+    const name = (r: SendInfo) => r.itemTitle || titleOf(r.id) || t('send.untitled')
     const rowEl = (r: SendInfo, live: boolean) => {
       const left = r.maxViews > 0 ? r.maxViews - r.views : 0
       const sub = live
         ? [t('send.expiresIn', { when: whenText(r.expiresAt - now) }), r.maxViews > 0 ? t('send.viewsLeft', { left, max: r.maxViews }) : t('send.viewsUnlimited', { n: r.views }), ...(r.hasPassword ? [t('send.password')] : [])].join(' · ')
-        : [r.views > 0 ? t('send.opened') : t('send.expired') + ' ' + when(r.expiresAt), r.views === 0 ? t('send.neverOpened') : ''].filter(Boolean).join(' · ')
-      const badge = !live ? h('span', { class: 'sd-badge' }, r.views > 0 ? (r.expiresAt <= now ? t('send.expired') : t('send.opened')) : t('send.expired')) : undefined
-      return h('li', { class: 'sd-row' }, h('span', { class: 'tile' }, icon('send', 16)),
-        h('div', { class: 'sd-main' }, h('div', { class: 'sd-name' }, name(r)), h('div', { class: 'sd-sub' }, sub)),
-        ...(live ? [ring(r.maxViews > 0 ? left / r.maxViews : (r.expiresAt - now) / (30 * 24 * HOUR * 1000)),
-          h('button', { class: 'sd-revoke', type: 'button', onclick: () => void revoke(r) }, t('send.revoke'))] : [badge!]))
+        : (r.views === 0 ? t('send.neverOpened') : t('send.viewsUnlimited', { n: r.views }))
+      const status = revoked[r.id] ? t('send.revokedPill') : r.views > 0 ? t('send.opened') : t('send.expired')
+      const more = h('button', { class: 'ghost sd-more', type: 'button', 'aria-label': t('send.more'), onclick: () => {
+        menu(more, [[{ label: t('send.revoke'), icon: 'trash', danger: true, run: () => void revoke(r) }]], t('send.more'))
+      } }, icon('more', 16))
+      return h('li', { class: 'row sd-row' }, h('span', { class: 'tile' }, icon('send', 16)),
+        h('div', { class: 'txt' }, h('div', { class: 't' }, name(r)), h('div', { class: 's' }, sub)),
+        ...(live ? [ring(r.maxViews > 0 ? left / r.maxViews : (r.expiresAt - now) / (7 * 24 * HOUR * 1000)), more]
+          : [pill(status, revoked[r.id] ? 'bad' : 'neutral')]))
     }
-    const group = (label: string, rs: SendInfo[], live: boolean) => rs.length ? [h('h3', { class: 'sd-gh' }, label), h('ul', { class: 'sd-group' }, ...rs.map((r) => rowEl(r, live)))] : []
+    const group = (label: string, rs: SendInfo[], live: boolean) => rs.length ? [h('div', { class: 't-label sd-gh' }, label), h('ul', { class: 'group sd-group' }, ...rs.map((r) => rowEl(r, live)))] : []
     list.replaceChildren(...group(t('send.active'), act, true), ...group(t('send.finished'), fin, false), h('p', { class: 'sd-note' }, t('send.revokeHint')))
   }
   async function revoke(r: SendInfo) {
-    if (!confirm(t('send.revokeConfirm'))) return
-    try { await ctx.pass.sendRevoke(r.id); toast(t('send.revoked')); await draw() } catch (e) { toast(ctx.fail(e)) }
+    if (!await confirmDialog({ title: t('send.revokeTitle'), body: t('send.revokeConfirm'), confirm: t('send.revoke'), danger: true })) return
+    try { await ctx.pass.sendRevoke(r.id); put(REVOKED, { ...store(REVOKED), [r.id]: 1 }); toast(t('send.revoked')); await draw() } catch (e) { toast(ctx.fail(e)) }
   }
 
-  function openForm() {
+  function openForm(itemId?: string) {
     const items = ctx.rows.filter((r) => !r.item.trashed)
     if (!items.length) return show(t('send.form.title'), [h('p', {}, t('send.form.noItem'))], [h('button', { type: 'button', onclick: close }, t('send.form.close'))])
-    const sel = h('select', { id: 'sd-item', 'aria-label': t('send.form.item') }, ...items.map((r) => h('option', { value: r.id, selected: r.id === ctx.sel }, r.item.title || t('send.untitled')))) as HTMLSelectElement
+    const sel = h('select', { id: 'sd-item' }, ...items.map((r) => h('option', { value: r.id, selected: r.id === (itemId ?? ctx.sel) }, r.item.title || t('send.untitled')))) as HTMLSelectElement
+    const pick = field({ label: t('send.form.item'), icon: 'lock', input: sel, actions: [icon('chevron-down', 14) as unknown as HTMLElement] })
+    pick.el.classList.add('sd-pick')
     let exp = EXPIRES[1]!, max = OPENS[0]!
-    const seg = <T,>(label: string, opts: { v: T; text: string }[], cur: T, set: (v: T) => void) => {
-      const bs = opts.map((o) => h('button', { type: 'button', class: 'sd-seg', 'aria-pressed': o.v === cur, onclick: () => { set(o.v); bs.forEach((b, i) => b.setAttribute('aria-pressed', String(opts[i]!.v === o.v))) } }, o.text))
-      return h('div', { class: 'sd-line' }, h('span', { class: 'sd-lbl' }, label), h('div', { class: 'sd-segs', role: 'group', 'aria-label': label }, ...bs))
-    }
+    const seg = (label: string, opts: { v: string; text: string }[], cur: string, set: (v: string) => void) =>
+      h('div', { class: 'field' }, h('span', { class: 't-label' }, label), segmented({ label, options: opts.map((o) => ({ value: o.v, label: o.text })), value: cur, onChange: set }))
     const pw = h('input', { type: 'password', class: 'sd-pw', autocomplete: 'new-password', 'aria-label': t('send.form.pwLabel'), hidden: true }) as HTMLInputElement
-    const sw = h('input', { type: 'checkbox', role: 'switch', id: 'sd-sw', class: 'sd-sw', onchange: () => { pw.hidden = !sw.checked; if (sw.checked) pw.focus() } }) as HTMLInputElement
+    const sw = toggleSwitch({ label: t('send.form.pwTitle'), checked: false, onChange: (v) => { pw.hidden = !v; if (v) pw.focus() } })
     const err = h('p', { class: 'sd-err', role: 'alert', hidden: true })
-    const go = h('button', { class: 'primary', type: 'button', onclick: async () => {
+    const go = h('button', { class: 'primary sm', type: 'button', onclick: async () => {
       const row = items.find((r) => r.id === sel.value)
       if (!row) return
       if (sw.checked && !pw.value) { pw.focus(); return }
       go.disabled = true; go.textContent = t('send.form.creating'); err.hidden = true
       try {
         const r = await ctx.pass.sendCreate(ctx.vault.id, row.id, exp.secs, max, sw.checked ? pw.value : undefined)
-        titles.set(r.id, row.item.title)
-        dismissed = ctx.sel
+        put(KEY, { ...store(KEY), [r.id]: { vaultId: ctx.vault.id, itemId: row.id } })
         ready(r.url, exp.secs, max)
         void draw()
       } catch (e) { err.textContent = ctx.fail(e); err.hidden = false; go.disabled = false; go.textContent = t('send.form.create') }
     } }, t('send.form.create'))
     show(t('send.form.title'), [
-      h('label', { class: 'sd-lbl', for: 'sd-item' }, t('send.form.item')), sel,
-      seg(t('send.form.expires'), EXPIRES.map((e) => ({ v: e, text: t(`send.exp.${e.k}`) })), exp, (v) => { exp = v }),
-      seg(t('send.form.opens'), OPENS.map((n) => ({ v: n, text: t(`send.max.${n}`) })), max, (v) => { max = v }),
-      h('div', { class: 'sd-pwbox' }, icon('lock', 18),
-        h('label', { for: 'sd-sw', class: 'sd-pwt' }, h('b', {}, t('send.form.pwTitle')), h('small', {}, t('send.form.pwSub'))), sw),
+      pick.el,
+      seg(t('send.form.expires'), EXPIRES.map((e) => ({ v: e.k, text: t(`send.exp.${e.k}`) })), exp.k, (v) => { exp = EXPIRES.find((e) => e.k === v)! }),
+      seg(t('send.form.opens'), OPENS.map((n) => ({ v: String(n), text: t(`send.max.${n}`) })), String(max), (v) => { max = Number(v) }),
+      h('div', { class: 'sd-pwbox' }, icon('lock', 16),
+        h('div', { class: 'sd-pwt' }, h('b', {}, t('send.form.pwTitle')), h('small', {}, t('send.form.pwSub'))), sw),
       pw,
-      h('div', { class: 'sd-warn' }, icon('shield', 16), h('span', {}, t('send.form.keyNote'))), err,
-    ], [go])
+      callout({ tone: 'warn', icon: 'shield', body: t('send.form.keyNote') }), err,
+    ], [go], go)
   }
 
   function ready(url: string, secs: number, max: number) {
     const span = whenText(secs * 1000)
-    const opens = max === 1 ? t('send.ready.once') : max > 0 ? t('send.ready.times', { n: max }) : t('send.ready.unlimited')
+    const opens = max === 1 ? t('send.ready.once') : t('send.ready.times', { n: max })
     const copy = () => void copyText(ctx.pass, url, t('send.ready.copyLabel'))
+    const copyBtn = h('button', { class: 'primary sm', type: 'button', onclick: copy }, icon('copy', 14), t('send.ready.copy'))
     show(t('send.ready.title'), [
-      h('div', { class: 'sd-ok', role: 'status' }, icon('check', 16), t('send.ready.created', { opens, span })),
-      h('span', { class: 'sd-lbl' }, t('send.ready.link')),
-      h('div', { class: 'sd-url' }, h('code', { 'data-testid': 'send-url' }, url),
-        h('button', { class: 'sd-x', type: 'button', title: t('send.ready.copy'), 'aria-label': t('send.ready.copy'), onclick: copy }, icon('copy', 16))),
-      h('div', { class: 'sd-warn' }, icon('shield', 16), h('span', {}, t('send.ready.warn'))),
-      h('div', { class: 'sd-exp' }, h('b', {}, t('send.ready.expires', { when: span })),
-        h('small', {}, max === 1 ? t('send.ready.left', { n: 1 }) : max > 0 ? t('send.ready.leftN', { n: max }) : '')),
-    ], [h('button', { type: 'button', onclick: close }, t('send.ready.done')), h('button', { class: 'primary', type: 'button', onclick: copy }, icon('copy', 15), t('send.ready.copy'))])
+      pill(t('send.ready.created', { opens, span }), 'ok', true),
+      h('div', { class: 'sd-url' }, h('code', { 'data-testid': 'send-url', title: url }, url)),
+      h('div', { class: 'sd-exp' }, ring(1), h('div', {}, h('b', {}, t('send.ready.expires', { when: span })),
+        h('small', {}, max === 1 ? t('send.ready.left', { n: 1 }) : t('send.ready.leftN', { n: max })))),
+    ], [copyBtn], copyBtn)
   }
 
-  void draw().then(() => { if (ctx.sel && dismissed !== ctx.sel && ctx.rows.some((r) => r.id === ctx.sel && !r.item.trashed) && root.isConnected) openForm() })
+  void draw().then(() => {
+    const want = pending; pending = undefined
+    if (want && root.isConnected && ctx.rows.some((r) => r.id === want && !r.item.trashed)) openForm(want)
+  })
   return root
 }
 
@@ -166,10 +172,10 @@ export async function sendViewer(root: HTMLElement, key: string, open?: Opener):
     try { return show(await open(id, key, pw)) } catch (e) {
       const m = msg(e)
       if (/password_required/.test(m)) return prompt()
+      if (/revoked|404|not found/i.test(m)) return state(t('send.view.unavailable'), t('send.view.unavailableSub'))
       if (/410|used up|expired|gone/i.test(m)) return gone(m)
       if (/429|too many|locked/i.test(m)) return prompt(t('send.view.pwLocked'))
       if (/401|403|password/i.test(m)) return prompt(pw ? t('send.view.pwWrong') : undefined)
-      if (/404|not found/i.test(m)) return gone('')
       return state(t('send.view.error'), t('send.view.errorSub'))
     }
   }
