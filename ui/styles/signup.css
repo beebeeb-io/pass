@@ -13,9 +13,6 @@
 .signup .auth button.link.authshell-back { font-size: var(--fs-body); text-decoration: none; margin-top: 0; }
 .signup .auth-form { gap: 12px; }
 @media (max-width: 719px) {
-  .su-words { gap: 6px; }
-  .su-words li { gap: 4px; padding: 8px 6px; }
-  .su-words .w { font-size: 13px; }
   .signup .authshell-main .auth { flex: 1; }
   .signup .auth-form { flex: 1; }
   .signup .auth-form > .primary { margin-top: auto; }
@@ -34,6 +31,11 @@
 .su-words li { display: flex; align-items: baseline; gap: 8px; background: var(--card); border: 1px solid var(--hair); border-radius: 8px; padding: 8px 10px; min-width: 0; }
 .su-words .n { flex: none; font-size: var(--fs-cap); color: var(--ink-4); min-width: 1.4em; font-variant-numeric: tabular-nums; }
 .su-words .w { font-family: var(--mono); font-size: var(--fs-body); color: var(--ink); white-space: nowrap; }
+@media (max-width: 719px) {
+  .su-words { gap: 6px; }
+  .su-words li { gap: 4px; padding: 8px 6px; }
+  .su-words .w { font-size: var(--fs-cap); }
+}
 .su-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .su-actions .sm { display: inline-flex; align-items: center; gap: 6px; }
 .signup .auth-form input.mono { font-family: var(--mono); }
