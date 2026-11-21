@@ -6,7 +6,7 @@ import { copyText } from './clipboard.ts'
 import type { Ctx } from './ctx.ts'
 import { h, icon, iconBtn, tile, toast } from './dom.ts'
 import { fmtDate, fmtDay as fmtDayMs } from './format.ts'
-import { callout, confirmDialog, menu, pill, type MenuItem } from './ui.ts'
+import { callout, confirmDialog, dialog, menu, pill, segmented, type MenuItem } from './ui.ts'
 import { pickBlock } from './pick.ts'
 
 /** Hidden fields the user chose to show. The shell clears it when the selection changes or the app locks. */
@@ -257,22 +257,22 @@ function actions(ctx: Ctx, r: ItemRow): { slot: HTMLElement; move: () => void; t
   const slot = h('div', {})
   const move = () => {
     const others = ctx.vaults.filter((v) => v.id !== ctx.vault.id && v.role !== 'viewer')
-    const sel = h('select', { 'aria-label': t('item.move.to') }, ...others.map((v) => h('option', { value: v.id }, v.name))) as HTMLSelectElement
-    slot.replaceChildren(h('div', { class: 'inline' }, h('div', { class: 't' }, t('item.move.to')), sel,
-      h('button', { class: 'primary', type: 'button', onclick: async () => {
-        const to = others.find((v) => v.id === sel.value)
-        if (!to) return
-        try { await ctx.pass.moveItem(ctx.vault.id, to.id, r.id); toast(t('item.move.done', { vault: to.name })); ctx.sel = undefined; await ctx.load(); ctx.drawAll() } catch (e) { toast(ctx.fail(e)) }
-      } }, t('item.move.ok')),
-      h('button', { class: 'link', type: 'button', onclick: () => slot.replaceChildren() }, t('item.cancel'))))
-    if (!others.length) slot.replaceChildren()
+    if (!others.length) return
+    let to = others[0]!
+    const pick = segmented({ label: t('item.move.to'), options: others.map((v) => ({ value: v.id, label: v.name })), value: to.id,
+      onChange: (id) => { to = others.find((v) => v.id === id) ?? to } })
+    const cancel = h('button', { class: 'ghost sm', type: 'button', onclick: () => d.close() }, t('item.cancel'))
+    const ok = h('button', { class: 'primary sm', type: 'button', onclick: async () => {
+      d.close()
+      try { await ctx.pass.moveItem(ctx.vault.id, to.id, r.id); toast(t('item.move.done', { vault: to.name })); ctx.sel = undefined; await ctx.load(); ctx.drawAll() } catch (e) { toast(ctx.fail(e)) }
+    } }, t('item.move.ok'))
+    const d = dialog({ title: t('item.move.to'), body: [pick], actions: [cancel, ok] })
   }
-  const trash = () => slot.replaceChildren(h('div', { class: 'inline', role: 'alertdialog' }, h('div', { class: 't' }, t('item.trash.confirm', { title: r.item.title })),
-    h('button', { class: 'danger', type: 'button', onclick: async () => {
-      try { await ctx.pass.saveItem(ctx.vault.id, r.id, { ...r.item, trashed: Date.now(), updated: Date.now() }, r.revision); toast(t('item.trash.done')); ctx.sel = undefined; await ctx.load(); ctx.drawAll() } catch (e) { toast(ctx.fail(e)) }
-    } }, t('item.trash.ok')),
-    h('button', { class: 'link', type: 'button', onclick: () => slot.replaceChildren() }, t('item.cancel'))))
-  return { slot, move, trash }
+  const trash = async () => {
+    if (!await confirmDialog({ title: t('item.trash.title', { title: r.item.title }), body: t('item.trash.body'), confirm: t('item.trash.ok'), cancel: t('item.cancel'), danger: true })) return
+    try { await ctx.pass.saveItem(ctx.vault.id, r.id, { ...r.item, trashed: Date.now(), updated: Date.now() }, r.revision); toast(t('item.trash.done')); ctx.sel = undefined; await ctx.load(); ctx.drawAll() } catch (e) { toast(ctx.fail(e)) }
+  }
+  return { slot, move, trash: () => void trash() }
 }
 
 function totpLive(ctx: Ctx, secret: string): HTMLElement {
