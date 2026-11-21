@@ -50,8 +50,8 @@ export const isExpired = (expires: string | undefined, now = Date.now()) => {
 const fmt = (ms: number) => fmtDate(ms)
 const KIND_ICON: Record<string, string> = { email: 'mail', phone: 'phone', date: 'calendar', url: 'globe', hidden: 'lock', pin: 'lock', totp: 'clock', ssh_private: 'lock', ssh_public: 'key' }
 /** Leading 16px icon by field kind (username by name). */
-const lead = (f: Pick<Field, 'kind' | 'name'>): HTMLElement =>
-  h('span', { class: 'lead' }, icon(/^user ?name$/i.test(f.name.trim()) ? 'user' : /expir/i.test(f.name) ? 'calendar' : (Object.hasOwn(KIND_ICON, f.kind) ? KIND_ICON[f.kind]! : 'user'), 16))
+const lead = (f: Pick<Field, 'kind' | 'name'> & { value?: string }): HTMLElement =>
+  h('span', { class: 'lead' }, icon(/^user ?name$/i.test(f.name.trim()) ? (/^[^@\s]+@[^@\s]+$/.test(f.value ?? '') ? 'mail' : 'user') : /expir/i.test(f.name) ? 'calendar' : (Object.hasOwn(KIND_ICON, f.kind) ? KIND_ICON[f.kind]! : 'user'), 16))
 const MONO_KINDS = new Set(['hidden', 'pin', 'url', 'date', 'totp', 'ssh_private', 'ssh_public'])
 const fmtDay = (s: string) => fmtDayMs(s) || s
 /** Card field labels (PM-16) and the MM/YY expiry shown for a YYYY-MM value. */
@@ -140,7 +140,7 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
   const canWrite = ctx.vault.role !== 'viewer'
   const trashed = !!it.trashed
 
-  const code = it.totp ? h('div', { class: 'field' }, h('div', { class: 'k' }, t('item.code')), h('div', { class: 'box' }, h('span', { class: 'lead' }, icon('clock', 16)), totpLive(ctx, it.totp))) : undefined
+  const code = it.totp ? h('div', { class: 'field' }, h('div', { class: 'k' }, t('item.code')), h('div', { class: 'box' }, totpLive(ctx, it.totp))) : undefined
   const cardNumber = (f: Field) => it.type === 'card' && f.name.trim().toLowerCase() === 'number' && f.kind !== 'hidden'
   const fieldOrCard = (f: Field) => {
     if (!cardNumber(f)) return field(f)

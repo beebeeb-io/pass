@@ -88,3 +88,8 @@
 .verify-auth .auth-form, .verify-auth .field { text-align: left; }
 .verify-auth h1 { font-size: 18px; line-height: 24px; font-weight: 650; }
 .verify-auth .sub { margin: 0; font-size: 13px; color: var(--ink-3); }
+.auth label { font-size: 11px; color: var(--ink-2); text-transform: none; letter-spacing: 0; }
+.auth-row2 button.link { font-size: 12px; font-weight: 400; color: var(--ink-3); text-decoration: underline; }
+.auth-foot button.link { text-decoration: underline; }
+.authshell-actions button { font-weight: 500; }
+.authshell-sub { margin-top: 8px; }

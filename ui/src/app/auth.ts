@@ -2,7 +2,7 @@ import type { PassApi } from '../pass.ts'
 import { errMessage } from '../pass.ts'
 import { t } from '../i18n.ts'
 import type { AppOptions } from './ctx.ts'
-import { h, icon } from './dom.ts'
+import { h, icon, lockup } from './dom.ts'
 import { callout, field } from './ui.ts'
 import { offerAfterSignIn } from './lockscreen.ts'
 import { linkScreen } from './link.ts'
@@ -109,8 +109,8 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
         row('globe', t('auth.trust.eu'), '')),
       h('p', { class: 'sub authshell-sub' }, t('auth.welcome.sub')),
       h('div', { class: 'authshell-actions' },
-        h('button', { class: 'primary lg wide', type: 'button', onclick: () => show('sign-in') }, t('auth.welcome.signin')),
-        h('button', { class: 'lg wide', type: 'button', onclick: () => external(signupScreen) }, t('auth.welcome.create')),
+        h('button', { class: 'primary lg wide', type: 'button', onclick: () => external(signupScreen) }, t('auth.welcome.create')),
+        h('button', { class: 'lg wide', type: 'button', onclick: () => show('sign-in') }, t('auth.welcome.signin')),
         h('p', { class: 'hint authshell-foot' }, t('auth.welcome.foot')))])
   }
 
@@ -219,7 +219,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
         showErr(e)
       }
     })
-    frame([h('h1', {}, t(unlocking ? 'auth.unlock.title' : 'auth.signin.title')),
+    frame([lockup({ size: 22 }), h('h1', {}, t(unlocking ? 'auth.unlock.title' : 'auth.signin.title')),
       h('p', { class: 'sub' }, t(unlocking ? 'auth.unlock.sub' : 'auth.signin.sub')),
       off,
       form,

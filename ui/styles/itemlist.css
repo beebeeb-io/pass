@@ -48,3 +48,5 @@ button.edit.danger { color: color-mix(in oklch, var(--red) 65%, var(--ink)); }
   .il-chips { padding: 0; }
   .il-rail { margin-right: -14px; }
 }
+.il-chips { flex-wrap: nowrap; gap: 4px; overflow: hidden; }
+.il-chips .chip { height: 26px; padding: 0 8px; font-weight: 500; }
