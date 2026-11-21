@@ -84,3 +84,7 @@
   .auth-signin .auth-actions { margin-top: auto; }
 }
 .verify-main { padding: 24px 16px; }
+.verify-auth { align-items: center; text-align: center; }
+.verify-auth .auth-form, .verify-auth .field { text-align: left; }
+.verify-auth h1 { font-size: 18px; line-height: 24px; font-weight: 650; }
+.verify-auth .sub { margin: 0; font-size: 13px; color: var(--ink-3); }
