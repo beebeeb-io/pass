@@ -391,33 +391,38 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     }
     try { items = await ctx.pass.sharedItems() } catch { /* none */ }
     const vaults = ctx.vaults.filter((v) => v.role !== 'owner')
-    const sec = (title: string, ...rows: HTMLElement[]) => [h('div', { class: 'shr-sec' }, title), h('div', { class: 'shr-card' }, ...rows)]
+    const sec = (title: string, ...rows: HTMLElement[]) => [h('div', { class: 'shr-sec' }, title), h('div', { class: 'group shr-card' }, ...rows)]
     const kids: Node[] = [h('h2', {}, t('share.shared')), h('p', { class: 'sub' }, t('share.shared.sub'))]
     const sender = (e?: string) => e || t('share.unknownSender')
-    if (inv.length) kids.push(...sec(t('share.shared.invites'), ...inv.map((i) => h('div', { class: 'shr-row' },
-      h('span', { class: 'tile' }, icon('vault', 16)),
-      h('div', { class: 'shr-who' }, h('div', {}, i.vaultName || t('share.vault')), h('small', {}, [roleLabel(i.role), t('share.shared.from', { who: sender(i.email) })].join(' · ')),
+    const txt = (title: string, sub: string) => h('div', { class: 'txt' }, h('span', { class: 't' }, title), h('span', { class: 's' }, sub))
+    const chev = () => h('span', { class: 'chev' }, icon('chevron-right', 16))
+    if (inv.length) kids.push(...sec(t('share.shared.invites'), ...inv.map((i) => h('div', { class: 'row shr-row' },
+      h('span', { class: 'tile' }, icon('users', 16)),
+      h('div', { class: 'txt' }, h('span', { class: 't' }, i.vaultName || t('share.vault')), h('span', { class: 's' }, [roleLabel(i.role), t('share.shared.from', { who: sender(i.email) })].join(' · ')),
         h('div', { class: 'shr-acts' }, ...senderMarks(ctx, i.compared, i.acceptedHere ? i.inviterId : undefined, sender(i.email), () => void draw()))),
       i.state === 'pending'
         ? h('div', { class: 'shr-acts' },
           ...(ctx.pass.declineInvite ? [h('button', { class: 'sm', type: 'button', onclick: async () => { try { await ctx.pass.declineInvite?.(i.id); toast(t('share.declined')); void draw() } catch (x) { failMsg(x) } } }, t('share.decline'))] : []),
           h('button', { class: 'primary sm', type: 'button', onclick: async () => { try { await ctx.pass.acceptInvite(i.id); toast(t('share.accepted', { name: i.vaultName || t('share.vault') })); void draw() } catch (x) { failMsg(x) } } }, t('share.accept')))
-        : h('span', { class: 'shr-chip' }, t('share.waitOwner'))))))
-    if (vaults.length) kids.push(...sec(t('share.shared.vaults'), ...vaults.map((v) => h('div', { class: 'shr-row' },
-      h('span', { class: 'tile' }, icon('vault', 16)),
-      h('button', { class: 'shr-open', type: 'button', onclick: () => void ctx.setVault(v) }, h('div', {}, v.name || t('share.vault')), h('small', {}, roleLabel(v.role))),
-      h('span', { class: 'shr-chip' }, roleLabel(v.role)),
-      h('button', { class: 'link danger-text', type: 'button', onclick: () => leave(v.id, v.name) }, t('share.leave', { name: v.name || t('share.vault') }))))),
-      h('p', { class: 'shr-help' }, t('share.leave.help')))
+        : pill(t('share.waitOwner'))))))
+    if (vaults.length) {
+      kids.push(...sec(t('share.shared.vaults'), ...vaults.map((v) => {
+        const n = items.filter((x) => x.vaultId === v.id).length
+        return h('button', { class: 'row shr-row', type: 'button', onclick: () => void ctx.setVault(v) },
+          h('span', { class: 'tile' }, icon('users', 16)),
+          txt(v.name || t('share.vault'), [roleLabel(v.role), ...(n ? [t('share.shared.itemsCount', { n: String(n) })] : [])].join(' · ')),
+          pill(roleLabel(v.role)), chev())
+      })), h('p', { class: 'shr-help' }, t('share.leave.help')))
+      for (const v of vaults) kids.push(h('div', { class: 'shr-leave' }, h('button', { class: 'danger-text', type: 'button', onclick: () => leave(v.id, v.name) }, t('share.leave', { name: v.name || t('share.vault') }))))
+    }
     if (items.length) kids.push(...sec(t('share.shared.items'), ...items.map((x) => {
       const title = x.item?.title ?? ''
       const open = x.item ? () => openItem(x) : undefined
-      return h('div', { class: 'shr-row' },
+      const sub = x.item ? t('share.shared.from', { who: sender(x.from) }) : t('share.shared.noBody')
+      return h(open ? 'button' : 'div', { class: 'row shr-row', ...(open ? { type: 'button', onclick: open } : {}) },
         h('span', { class: 'tile' }, (title.trim()[0] ?? '?').toUpperCase()),
-        h(open ? 'button' : 'div', { class: open ? 'shr-open' : 'shr-who', ...(open ? { type: 'button', onclick: open } : {}) },
-          h('div', {}, title || t('share.shared.untitled')),
-          h('small', {}, x.item ? t('share.shared.from', { who: sender(x.from) }) : t('share.shared.noBody'))),
-        h('div', { class: 'shr-acts' }, ...senderMarks(ctx, x.compared, x.fromId, sender(x.from), () => void draw()), h('span', { class: 'shr-chip' }, roleLabel(x.role))))
+        txt(title || t('share.shared.untitled'), sub),
+        h('div', { class: 'shr-acts' }, ...senderMarks(ctx, x.compared, x.fromId, sender(x.from), () => void draw()), pill(roleLabel(x.role))), ...(open ? [chev()] : []))
     })))
     if (!inv.length && !vaults.length && !items.length) kids.push(h('div', { class: 'shr-empty' }, t('share.shared.empty')))
     root.replaceChildren(...kids)

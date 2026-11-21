@@ -14,7 +14,7 @@ button.sm { padding: 6px 12px; border-radius: 10px; }
 button.wide { width: 100%; padding: 12px; }
 .danger-text { color: var(--red); }
 .shr-people { display: flex; flex-direction: column; gap: 0; }
-.shr-sec { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--ink-3); padding: 6px 4px 2px; }
+.shr-sec { font-size: var(--fs-cap); line-height: var(--lh-cap); font-weight: 600; color: var(--ink-3); padding: 14px 4px 6px; }
 .shr-empty { color: var(--ink-3); font-size: 13px; padding: 8px 4px; }
 .shr-member { border-radius: 12px; }
 .shr-row { display: flex; align-items: center; gap: 10px; padding: 8px 4px; flex-wrap: nowrap; min-width: 0; }
@@ -29,8 +29,8 @@ button.wide { width: 100%; padding: 12px; }
 .shr-fp small, .shr-form small { color: var(--ink-3); font-size: 12px; }
 .shr-page { padding: 24px; max-width: 640px; }
 .shr-page h2 { margin: 0; font-size: 18px; letter-spacing: -0.02em; }
-.shr-card { background: var(--card); border-radius: 14px; border: 1px solid var(--line); padding: 4px 10px; }
-.shr-card .shr-row + .shr-row { border-top: 1px solid var(--line); }
+.shr-card { padding: 0; }
+.shr-card .shr-row { padding: 0 var(--pad); }
 .shr-open { flex: 1; min-width: 0; text-align: left; border: 0; background: none; padding: 0; }
 .shr-help { color: var(--ink-3); font-size: 12px; margin: 8px 4px; }
 
@@ -42,3 +42,6 @@ button.wide { width: 100%; padding: 12px; }
   .shr-hshare { display: inline-flex; justify-self: end; }
   .shr-dlg .dlg-x, .shr-dlg .shr-foot { display: none; }
 }
+
+.shr-leave { display: flex; justify-content: center; margin-top: 10px; }
+.shr-leave .danger-text { font-size: var(--fs-body); padding: 6px 12px; cursor: pointer; }

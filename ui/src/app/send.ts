@@ -152,6 +152,13 @@ export function sendPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
 /** A 410 body may say "expired or used up": any hint of views running out wins; only a bare "expired" is expired. */
 export const goneIsExpired = (m: string): boolean => /expired/i.test(m) && !/used|exhaust|views|opens|consumed/i.test(m)
 
+/** The server's 410 body carries `reason`; the wasm error reads "http 410: {json}". Without it, fall back to guessing from the text. */
+export type GoneReason = 'used_up' | 'expired' | 'revoked'
+export function goneReason(m: string): GoneReason {
+  const r = /"reason"\s*:\s*"(used_up|expired|revoked)"/.exec(m)?.[1] as GoneReason | undefined
+  return r ?? (goneIsExpired(m) ? 'expired' : 'used_up')
+}
+
 type Opener = (id: string, key: string, password?: string) => Promise<Item>
 
 /** `/s/<id>`: no sign-in. `open` is the host's `pass.sendOpen` (wasm free sendOpen); the key comes from the URL fragment. */
@@ -166,8 +173,9 @@ export async function sendViewer(root: HTMLElement, key: string, open?: Opener):
   const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
   // A 410 body may say "expired or used up": any hint of views running out wins; only a bare "expired" is expired.
   const gone = (m: string) => {
-    const expired = goneIsExpired(m)
-    return state(expired ? t('send.view.expired') : t('send.view.usedUp'), expired ? t('send.view.expiredSub') : t('send.view.usedUpSub'))
+    const r = goneReason(m)
+    const k = r === 'expired' ? 'expired' : r === 'revoked' ? 'revoked' : 'usedUp'
+    return state(t(`send.view.${k}`), t(`send.view.${k}Sub`))
   }
 
   const attempt = async (pw?: string): Promise<void> => {
