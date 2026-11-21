@@ -260,7 +260,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       if (!draft.title.trim()) { titleErr = t('editor.err.title.field'); draw(); const ti = wrap.querySelector<HTMLElement>('[data-fid="title"]'); ti?.focus(); ti?.scrollIntoView?.({ block: 'center' }); return }
       for (const [n, u] of draft.urls.entries()) {
         let bad = false
-        try { const v = normalizeUrl(u); if (v) new URL(v) } catch { bad = true }
+        try { const v = normalizeUrl(u); if (v) { const p = new URL(v); if (!p.hostname || /%|\s/.test(p.hostname)) bad = true } } catch { bad = true }
         if (bad) { urlErr = n; urlMsg = t('editor.err.url'); draw(); const i = wrap.querySelectorAll<HTMLElement>('.ed-sec input')[n]; i?.focus(); i?.scrollIntoView?.({ block: 'center' }); return }
       }
       let item: Item
