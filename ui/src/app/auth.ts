@@ -345,7 +345,8 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
           : callout({ tone: 'bad', icon: 'info', title: t('auth.phrase.wrong'), body: t('auth.phrase.wrong.body') }))
       }
     })
-    frame([h('h1', {}, t('auth.phrase.title')), h('p', { class: 'sub' }, t('auth.phrase.sub'), ' ', t('auth.phrase.pick'), ' ',
+    frame([h('h1', {}, t('auth.phrase.title')), h('p', { class: 'sub' }, t('auth.phrase.sub')),
+      h('p', { class: 'sub' }, carry !== undefined ? t('auth.phrase.sub2') + ' ' : '', t('auth.phrase.pick'), ' ',
         h('button', { class: 'text', type: 'button', onclick: () => external(linkScreen) }, t('auth.phrase.approve')), '.'), stale,
       form], { label: t('auth.back.signin'), onClick: async () => { carry = undefined; await pass.lock(); show('sign-in') } })
     boxes[0]!.focus()

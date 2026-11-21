@@ -64,6 +64,7 @@
 .auth .sub button.text { color: var(--ink); }
 .auth-list a.row { text-decoration: none; color: var(--ink); }
 .auth-list a.row.danger-row, .auth-list a.row.danger-row .ic { color: var(--red); }
+.auth-list a.row > svg:last-child, .auth-list a.row.danger-row > svg:last-child { color: var(--ink-4); }
 .beta-pill { margin-left: 2px; padding: 1px 8px; border-radius: 999px; background: var(--amber); color: var(--ink); font-size: 11px; font-weight: 600; letter-spacing: .02em; line-height: 16px; }
 .notenabled { display: flex; flex-direction: column; gap: 12px; max-width: 420px; margin: 12vh auto 0; }
 .notenabled .auth-banner { margin: 0; }
