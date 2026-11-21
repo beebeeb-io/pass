@@ -320,10 +320,14 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     account: (p) => accountPanel(ctx, p),
     approve: (p) => approvePanel(ctx, p),
   }
+  const TOOLS = ['health', 'send', 'shared', 'import', 'export', 'emergency', 'travel', 'generator']
+  /** Layout mode from the panel kind: list (sidebar + list + detail), tool (one content column), settings (whole window). */
+  const modeOf = (k: string) => k === 'settings' || k === 'account' ? 'settings' : TOOLS.includes(k) ? 'tool' : 'list'
   function drawDetail() {
+    app.setAttribute('data-mode', modeOf(panel.k))
     const body = (PANEL[panel.k] as (p: Panel) => HTMLElement)(panel)
     detail.replaceChildren(
-      h('button', { class: 'backbtn', type: 'button', onclick: () => { setView('list') } }, icon('back', 16), t('shell.back')), body)
+      h('button', { class: 'backbtn', type: 'button', onclick: () => { if (modeOf(panel.k) === 'list') setView('list'); else setFilter(filt()) } }, icon('back', 16), t('shell.back')), body)
   }
   function drawAll() { drawSide(); drawTop(); drawList(); drawDetail() }
 
