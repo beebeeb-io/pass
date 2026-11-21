@@ -23,8 +23,14 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, 
   e.append(...kids)
   return e
 }
-const lockup = () => h('div', { class: 'lockup' }, h('span', { class: 'dot' }), 'Beebeeb', h('span', { class: 'product' }, 'Pass'))
+const lockup = () => {
+  const mark = !document.createElementNS ? h('span', { class: 'dot' }) : svgEl('svg', { viewBox: '0 0 24 24', width: '22', height: '22', 'aria-hidden': 'true', class: 'mark' })
+  if (mark.tagName === 'svg') mark.append(svgEl('rect', { width: '24', height: '24', rx: '6', fill: 'var(--amber, #f5b800)' }),
+    svgEl('path', { d: 'M8 5.5v13M8 12.5a3.5 3.5 0 1 1 0 .01', fill: 'none', stroke: '#111', 'stroke-width': '2.4', 'stroke-linecap': 'round' }))
+  return h('div', { class: 'lockup', 'aria-label': 'Beebeeb Pass' }, mark, h('span', { class: 'wm' }, 'beebeeb', h('span', { class: 'io', style: 'color:var(--amber-deep,#b8860b)' }, '.io')), h('span', { class: 'product', style: 'font-family:var(--mono,monospace);font-size:10px;letter-spacing:.08em' }, 'PASS'))
+}
 const ICONS: Record<string, string> = {
+  key: '<circle cx="8" cy="15" r="3.5"/><path d="m10.5 12.5 8-8M15 8l2.5 2.5"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15"/>',
   eye: '<path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
   'eye-off': '<path d="M3 3l18 18"/><path d="M10.6 5.7A10 10 0 0 1 12 5.5c6.4 0 10 6.5 10 6.5a17 17 0 0 1-3.2 3.9M6.4 7.4A16.5 16.5 0 0 0 2 12s3.6 6.5 10 6.5a9.6 9.6 0 0 0 4-.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
@@ -33,6 +39,7 @@ const ICONS: Record<string, string> = {
   identity: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="9" cy="11" r="2"/><path d="M6 16c.6-1.4 1.8-2 3-2s2.4.6 3 2M14.5 10h4M14.5 13.5h3"/>',
   note: '<path d="M6 3.5h8l4 4V20a.5.5 0 0 1-.5.5h-11A.5.5 0 0 1 6 20Z"/><path d="M14 3.5v4h4M9 12h6M9 15.5h6"/>',
   edit: '<path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17Z"/><path d="m14.5 7.5 3 3"/>',
+  open: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
   lock: '<rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>',
   back: '<path d="m15 5-7 7 7 7"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -60,7 +67,7 @@ function icon(name: string, size = 16): SVGSVGElement {
 const iconBtn = (name: string, label: string, on: () => void) =>
   h('button', { class: 'ib', type: 'button', title: label, 'aria-label': label, onclick: on }, icon(name))
 const tile = (item: { title: string; type?: string }, big = false) =>
-  h('span', { class: 'tile' + (big ? ' lg' : '') }, item.type && ICONS[item.type] && item.type !== 'login' ? icon(item.type, big ? 22 : 16) : (item.title.trim()[0] ?? '?').toUpperCase())
+  h('span', { class: 'tile' + (big ? ' lg' : '') }, item.type && (item.type === 'login' || ICONS[item.type]) ? icon(item.type === 'login' ? 'key' : item.type, big ? 22 : 16) : (item.title.trim()[0] ?? '?').toUpperCase())
 
 /** Countdown ring: the arc shrinks as the code ages, the number is seconds left. */
 function ring(remaining: number, period: number) {
@@ -83,6 +90,9 @@ function totpLive(secret: string, mk: (code: string, ringEl: HTMLElement) => Nod
   void tick()
   return box
 }
+/** Escape on a sub-screen = its Back/Cancel. Set at sub-screen entry, cleared on every root render. */
+let onEsc: (() => void) | undefined
+document.addEventListener?.('keydown', (e) => { if (e.key === 'Escape' && onEsc && !e.defaultPrevented) { e.preventDefault(); onEsc() } })
 const show = (...n: Node[]) => {
   app.replaceChildren(h('div', { class: 'screen' }, ...n))
   ;(app.querySelector?.('[autofocus]') as HTMLElement | null)?.focus?.()
@@ -255,25 +265,47 @@ function secondFactorScreen() {
     h('button', { class: 'link', onclick: async () => { await pass.signOut(); await render() } }, 'Cancel'))
 }
 
+const isAuthDead = (e: unknown) => /\b401\b|unauthorized/i.test((e as Error)?.message ?? '')
+/** The API said 401: the session was revoked elsewhere. Same screen as a known-ended session, never the raw body. */
+async function sessionEndedScreen() {
+  const email = await pass.email().catch(() => '')
+  show(h('div', { class: 'lockscreen' }, lockup(), h('h1', {}, 'Pass is locked'),
+    h('p', { class: 'sub' }, 'Your session ended. Enter your password to sign in again.'), authForm('unlock', email, true)),
+    h('button', { class: 'link', onclick: async () => { await pass.signOut(); await render() } }, 'Use another account'))
+}
+/** Load failure: callout with title, body and one Try again. */
+const errorView = (msg: string) => h('div', { class: 'error-view' },
+  h('div', { class: 'callout bad', role: 'alert' }, icon('shield', 18), h('div', {}, h('b', {}, 'Could not load your vault'), h('span', {}, errText({ message: msg } as Error)))),
+  h('button', { class: 'alt', style: 'min-height:32px;margin-top:12px', onclick: () => render() }, 'Try again'))
+const emptyState = (ic: string, title: string, body: string, ...act: Node[]) =>
+  h('div', { class: 'empty-state' }, h('span', { class: 'tile' }, icon(ic, 22)), h('h2', {}, title), h('p', {}, body), ...act)
+const VAULT_KEY = 'popup:vault'
+const canWrite = (v: Vault) => v.role === 'owner' || v.role === 'editor'
+
 async function vaultScreen() {
   let vaults: Vault[]
   try { vaults = await pass.vaults() } catch (e) {
     if (await notEnabledInstead()) return
-    return show(lockup(), h('div', { class: 'error' }, (e as Error).message),
-      h('button', { onclick: () => render() }, 'Try again'))
+    if (isAuthDead(e)) return sessionEndedScreen()
+    return show(lockup(), errorView((e as Error).message))
   }
   if (!vaults.length) {
-    return show(lockup(), h('div', { class: 'empty' }, 'No vaults yet. Create your first one in Pass.'),
-      h('button', { class: 'primary', onclick: openVaultTab }, 'Create a vault'), lockBtn())
+    return show(lockup(), emptyState('key', 'No vaults yet', 'Create your first one in Pass.',
+      h('button', { class: 'primary', onclick: openVaultTab }, 'Create a vault')), lockBtn())
   }
-  const vault = vaults[0]!
+  const savedId = ((await chrome.storage.local.get(VAULT_KEY).catch(() => ({} as Record<string, unknown>)))[VAULT_KEY] as string | undefined)
+  const vault = vaults.find((v) => v.id === savedId) ?? vaults.find(canWrite) ?? vaults[0]!
   const account = await pass.email().catch(() => '')
+  const picker = vaults.length > 1 ? h('select', { class: 'vault-pick', 'aria-label': 'Vault', onchange: async (ev: Event) => {
+    await chrome.storage.local.set({ [VAULT_KEY]: (ev.target as HTMLSelectElement).value }); await render() } },
+    ...vaults.map((v) => { const o = h('option', { value: v.id }, v.name); if (v.id === vault.id) o.selected = true; return o })) : undefined
   let rows: ItemRow[] = []
   let type: ItemType | 'all' | 'codes' = 'all'
   let q = ''
   try { rows = (await pass.items(vault.id)).filter((r) => viewOf(r.item) === 'active') } catch (e) {
     if (await notEnabledInstead()) return
-    return show(lockup(), h('div', { class: 'error' }, (e as Error).message), h('button', { onclick: () => render() }, 'Try again'))
+    if (isAuthDead(e)) return sessionEndedScreen()
+    return show(lockup(), errorView((e as Error).message))
   }
   const list = h('div', { class: 'list' })
   const recentKey = `recent:${vault.id}`
@@ -303,7 +335,9 @@ async function vaultScreen() {
     chips.replaceChildren(...kinds.map((t) =>
       h('button', { class: 'chip' + (type === t ? ' on' : ''), onclick: () => { type = t; draw() } }, chipLabel(t))))
     const shown = filterItems(rows, type === 'codes' ? 'all' : type, q).filter((r) => type !== 'codes' || r.item.totp)
-    if (!shown.length) return list.replaceChildren(h('div', { class: 'empty' }, rows.length ? 'No result' : 'This vault is empty'))
+    if (!shown.length) return list.replaceChildren(rows.length
+      ? emptyState('search', 'No match', 'Nothing matches what you typed.')
+      : emptyState('key', 'Nothing here yet', 'This vault is empty.', ...(canWrite(vault) ? [h('button', { class: 'primary', onclick: () => newScreen(vault.id, back) }, '+ Add an item')] : [])))
     if (type === 'codes') return list.replaceChildren(h('div', { class: 'letter' }, 'One-time codes'), h('div', { class: 'group' }, ...shown.map((r) => row(r, true))))
     const grp = (label: string, rs: ItemRow[]) => [h('div', { class: 'letter' }, label), h('div', { class: 'group' }, ...rs.map((r) => row(r)))]
     // Only unfiltered "All": this site's matches, then Recent, above the full list.
@@ -334,11 +368,11 @@ async function vaultScreen() {
     healthBadge.setAttribute('title', `${n} password ${n === 1 ? 'issue' : 'issues'}`)
     healthBadge.removeAttribute('hidden')
   }).catch(() => { /* health is optional in the popup */ })
-  const vaultScreenDraw = () => { show(top(), h('div', { class: 'search' }, icon('search', 18), search), chips, list, ...(account ? [h('div', { class: 'account' }, `Signed in as ${account}`)] : [])); draw() }
+  const vaultScreenDraw = () => { onEsc = undefined; show(top(), ...(picker ? [picker] : []), h('div', { class: 'search' }, icon('search', 18), search), chips, list, ...(account ? [h('div', { class: 'account' }, `Signed in as ${account}`)] : [])); draw() }
   const top = () => h('div', { class: 'bar' }, lockup(),
     h('span', { class: 'bar-r' }, healthBadge, iconBtn('gen', 'Generator', () => generatorScreen(back)),
-      h('button', { class: 'edit', onclick: () => newScreen(vault.id, back) }, icon('plus', 14), 'New'),
-      h('button', { class: 'link', title: 'Open the full vault in a tab', onclick: openVaultTab }, 'Open'), lockBtn()))
+      iconBtn('open', 'Open the full vault in a tab', openVaultTab), lockBtn(),
+      ...(canWrite(vault) ? [h('button', { class: 'primary', style: 'min-height:26px;height:26px;padding:0 10px;font-size:12px', onclick: () => newScreen(vault.id, back) }, '+ New')] : [])))
   vaultScreenDraw()
 }
 
@@ -349,6 +383,7 @@ export function healthCount(rep: HealthReport): number {
 
 type GenMode = 'password' | 'passphrase' | 'pin'
 function generatorScreen(back: () => void) {
+  onEsc = back
   let mode: GenMode = 'password'
   const o: GenOptions = { ...DEFAULT_GEN }
   let words = 5, pinLen = 6, value = ''
@@ -390,9 +425,10 @@ function generatorScreen(back: () => void) {
   void make()
 }
 
-const lockBtn = () => h('button', { class: 'link', onclick: async () => { await pass.lock(); await render() } }, 'Lock')
+const lockBtn = () => h('button', { class: 'ib', type: 'button', title: 'Lock', 'aria-label': 'Lock', onclick: async () => { await pass.lock(); await render() } }, icon('lock'))
 
 function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
+  onEsc = back
   const it: Item = r.item
   const revealed = new Set<string>()
   const copy = async (value: string) => { await navigator.clipboard.writeText(value); await pass.touch(); toast('Copied') }
@@ -433,6 +469,7 @@ function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
 
 const TYPES: ItemType[] = ['login', 'card', 'identity', 'note']
 function newScreen(vaultId: string, back: () => void) {
+  onEsc = back
   show(h('div', { class: 'bar' }, h('button', { class: 'link back', onclick: back }, icon('back', 14), 'Back'), lockBtn()),
     h('h1', {}, 'New item'), h('p', { class: 'sub' }, 'What do you want to store?'),
     h('div', { class: 'group' }, ...TYPES.map((t) => h('button', { class: 'row', onclick: () => editScreen(vaultId, undefined, t, back) },
@@ -441,6 +478,7 @@ function newScreen(vaultId: string, back: () => void) {
 
 /** Edit or create an item: title, fields, websites, one-time secret, notes. Save pushes; a conflict keeps the draft on screen. */
 function editScreen(vaultId: string, row: ItemRow | undefined, type: ItemType, back: () => void) {
+  onEsc = back
   const draft: Item = row ? structuredClone(row.item) : blankItem(type)
   const shownPw = new Set<string>()
   let confirmDelete = false
@@ -508,6 +546,7 @@ function editScreen(vaultId: string, row: ItemRow | undefined, type: ItemType, b
 }
 
 async function render() {
+  onEsc = undefined
   const s = await pass.state()
   if (s === 'signed-out') await signInScreen()
   else if ((s as string) === 'not-enabled') await notEnabledScreen()
@@ -515,4 +554,4 @@ async function render() {
   else await vaultScreen()
 }
 
-render().catch(async (e) => { if (await notEnabledInstead().catch(() => false)) return; show(lockup(), h('div', { class: 'error' }, String(e))) })
+render().catch(async (e) => { if (await notEnabledInstead().catch(() => false)) return; if (isAuthDead(e)) return sessionEndedScreen(); show(lockup(), errorView(String(e))) })
