@@ -38,9 +38,13 @@ if (!process.env.BB_API_URL && !process.env.BB_E2E) {
   for (const w of manifest.web_accessible_resources) w.matches = w.matches.filter((m: string) => !local(m))
 }
 await Bun.write('dist/manifest.json', JSON.stringify(manifest, null, 2))
-for (const f of ['popup.html', 'popup.css', 'vault.html']) await cp(f, `dist/${f}`)
+for (const f of ['popup.html', 'popup.css']) await cp(f, `dist/${f}`)
 // Shared styles and fonts come from ui/ (flat, so base.css finds fonts/).
 for (const f of new Bun.Glob('*.css').scanSync('../ui/styles')) await cp(`../ui/styles/${f}`, `dist/${f}`)
+// vault.html links every shared sheet, as the web shell does (base first, the rest sorted).
+const sheets = [...new Bun.Glob('*.css').scanSync('../ui/styles')].sort((a, b) => (a === 'base.css' ? -1 : b === 'base.css' ? 1 : a.localeCompare(b)))
+const vaultHtml = (await Bun.file('vault.html').text()).replace('<!--STYLES-->', sheets.map((f) => `<link rel="stylesheet" href="${f}">`).join(''))
+await Bun.write('dist/vault.html', vaultHtml)
 await cp('icons', 'dist/icons', { recursive: true })
 await cp('../ui/fonts', 'dist/fonts', { recursive: true })
 await cp(`${pkg}/beebeeb_pass_wasm_bg.wasm`, 'dist/beebeeb_pass_wasm_bg.wasm')
