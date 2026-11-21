@@ -8,6 +8,7 @@ import { h, icon, iconBtn, tile, toast } from './dom.ts'
 import { fmtDate, fmtDay as fmtDayMs } from './format.ts'
 import { callout, confirmDialog, dialog, menu, pill, segmented, type MenuItem } from './ui.ts'
 import { pickBlock } from './pick.ts'
+import { openSendFor } from './send.ts'
 
 /** Hidden fields the user chose to show. The shell clears it when the selection changes or the app locks. */
 export const revealed = new Set<string>()
@@ -167,7 +168,7 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
   const site = it.urls[0] ? safeHref(it.urls[0]) : undefined
   const groups = (): MenuItem[][] => [
     [{ label: t('item.act.history'), icon: 'history', run: () => ctx.go({ k: 'history', row: r }) },
-      ...(canWrite && !trashed ? [{ label: t('item.act.send'), icon: 'send', run: () => ctx.go({ k: 'send' }) }, { label: t('item.move.to'), icon: 'vault', run: acts.move }] : [])],
+      ...(canWrite && !trashed ? [{ label: t('item.act.send'), icon: 'send', run: () => { openSendFor(ctx.sel!); ctx.go({ k: 'send' }) } }, { label: t('item.move.to'), icon: 'vault', run: acts.move }] : [])],
     [...(user ? [{ label: t('item.copy', { name: t('item.username') }), icon: 'copy', run: copy(t('item.username'), user.value) }] : []),
       ...(pw ? [{ label: t('item.copy', { name: t('item.password') }), icon: 'copy', run: copy(t('item.password'), pw.value) }] : []),
       ...(it.totp ? [{ label: t('item.copyCode'), icon: 'copy', run: () => void ctx.pass.totp(it.totp!).then((c) => copyText(pass, c.code, t('item.code'))).catch((e) => toast(ctx.fail(e))) }] : []),
