@@ -60,6 +60,7 @@ export const en: Record<string, string> = {
   'auth.twofa.title': 'Two-factor authentication',
   'auth.twofa.sub': 'Your account is protected with two-factor. Enter the 6-digit code from your authenticator app.',
   'auth.twofa.code': 'Code',
+  'auth.twofa.digit': 'Digit {n}',
   'auth.twofa.hint': 'The code is checked as soon as you type the sixth digit.',
   'auth.twofa.verify': 'Verify',
   'auth.twofa.useBackup': 'Use a backup code',
@@ -69,6 +70,8 @@ export const en: Record<string, string> = {
   'auth.twofa.backup.verify': 'Verify backup code',
   'auth.twofa.useApp': 'Use the authenticator code',
   'auth.twofa.wrong': 'That code is not right. Check it and try again.',
+  'auth.twofa.wrong.title': "That code isn't right",
+  'auth.twofa.wrong.body': 'Codes change every 30 seconds. Check the time on this device, then try the next one. Nothing was signed in.',
 
   'auth.phrase.title': 'Set up this device',
   'auth.phrase.sub': 'This browser doesn\'t have your encryption keys yet. Restore them to continue.',
