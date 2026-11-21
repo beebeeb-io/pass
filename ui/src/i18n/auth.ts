@@ -74,7 +74,7 @@ export const en: Record<string, string> = {
   'auth.twofa.wrong.body': 'Codes change every 30 seconds. Check the time on this device, then try the next one. Nothing was signed in.',
 
   'auth.phrase.title': 'Set up this device',
-  'auth.phrase.sub': 'This browser doesn\'t have your encryption keys yet. Restore them to continue.',
+  'auth.phrase.sub': 'Your password is right.',
   'auth.phrase.pick': 'Enter your 12 words (paste all 12 into any box), or',
   'auth.phrase.approve': 'approve from another device',
   'auth.phrase.word': 'Word {n}',
