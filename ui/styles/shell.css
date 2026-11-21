@@ -137,3 +137,6 @@ button.nav.more[aria-expanded="true"] .chev { transform: rotate(90deg); }
   .app[data-mode="tool"] .detailcol, .app[data-mode="settings"] .detailcol { display: block; }
   .app[data-mode="tool"] .detail { max-width: none; }
 }
+
+/* pf-325: rail counts in sans, one chip row, header action stays visible. */
+button.nav .cnt { font-family: inherit; font-size: 11px; color: var(--ink-3); }

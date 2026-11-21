@@ -231,7 +231,6 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     const moreActive = MORE.some((ty) => f.type === ty)
     const more = moreOpen || moreActive
     const nav2 = h('div', { class: 'navscroll' },
-      h('div', { class: 'sec' }, t('shell.types')),
       nav('all', t('shell.all'), {}, count(live)),
       ...MAIN.map(typed),
       h('button', { class: 'nav more', type: 'button', 'aria-expanded': String(more),
