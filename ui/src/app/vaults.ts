@@ -13,17 +13,26 @@ const counts = new Map<string, number>()
 /** One counting rule for vault rows: not trashed, not archived (same as "All items"). */
 const liveN = (rs: { item: { trashed?: number; archived?: boolean | number } }[]) => rs.filter((r) => !r.item.trashed && !r.item.archived).length
 
-/** Forget cached vault counts (all, or just `ids`): the next sidebar draw fetches them again. */
+const stale = new Set<string>()
+const inflight = new Set<string>()
+
+/** Mark vault counts stale (all, or just `ids`): the cached number stays shown until a fresh fetch lands. */
 export function invalidateCounts(ids?: string[]) {
-  if (!ids) counts.clear(); else for (const id of ids) counts.delete(id)
+  for (const id of ids ?? counts.keys()) stale.add(id)
 }
 
 /** The sidebar's vault list. */
 export function vaultNav(ctx: Ctx): Node[] {
   const row = (v: Vault) => {
-    const cnt = h('span', { class: 'cnt' }, counts.has(v.id) ? String(counts.get(v.id)) : '')
-    if (v.id === ctx.vault.id) counts.set(v.id, liveN(ctx.rows)), cnt.textContent = String(liveN(ctx.rows))
-    else if (!counts.has(v.id)) void ctx.pass.items(v.id).then((r) => { counts.set(v.id, liveN(r)); cnt.textContent = String(liveN(r)) }, () => {})
+    const cnt = h('span', { class: 'cnt', 'data-vault': v.id }, counts.has(v.id) ? String(counts.get(v.id)) : '')
+    if (v.id === ctx.vault.id) { counts.set(v.id, liveN(ctx.rows)); stale.delete(v.id); cnt.textContent = String(liveN(ctx.rows)) }
+    else if ((!counts.has(v.id) || stale.has(v.id)) && !inflight.has(v.id)) {
+      inflight.add(v.id); stale.delete(v.id)
+      void ctx.pass.items(v.id).then((r) => {
+        counts.set(v.id, liveN(r))
+        document.querySelectorAll('.cnt[data-vault]').forEach((e) => { if (e.getAttribute('data-vault') === v.id) e.textContent = String(liveN(r)) })
+      }, () => { stale.add(v.id) }).finally(() => { inflight.delete(v.id) })
+    }
     const on = v.id === ctx.vault.id
     return h('div', { class: 'vrow' },
       h('button', { class: 'nav', type: 'button', 'aria-current': on ? 'page' : false, title: shared(v) ? t('vaults.role', { role: v.role }) : false, onclick: () => void ctx.setVault(v) },
