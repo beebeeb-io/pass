@@ -36,8 +36,8 @@ test('export then import round trip keeps the count of every type (209)', async 
   // none skipped; the per-type line names a count for each type (11 types, 1 each: "1 logins, 1 cards, ...")
   await expect(page.getByText(/skipped$/)).toHaveCount(0)
   const counts = await page.locator('.imp-row small').first().innerText()
-  expect(counts.split(',').length + 0).toBeGreaterThanOrEqual(n - 1) // "Other" may fold some types, never drop them
-  expect(counts.split(',').map((s) => Number(/^\s*(\d+)/.exec(s)![1])).reduce((x, y) => x + y, 0)).toBe(n)
+  for (const ty of TYPES) expect(counts, ty).toContain(`1 ${t(`import.count.${ty}`).toLowerCase()}`)
+  expect(counts.split(',')).toHaveLength(n)
   await page.getByRole('button', { name: new RegExp(`^Import ${n} items`) }).click()
   await expect(page.getByText(t('import.result.done', { n }))).toBeVisible({ timeout: 60_000 })
 })

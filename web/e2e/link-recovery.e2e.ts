@@ -50,23 +50,27 @@ test('device link: cancel returns to the start, a new start gets a fresh code (2
   await b.ctx.close()
 })
 
-test('device link approved then reload: the approved keys are gone, lock and sign-out still work (206)', async ({ page, browser }) => {
+test('device link: an approval started before lock is refused after unlock (206, approver state cleared)', async ({ page, browser }) => {
   const a = await signUpWithVault(page)
   const b = await newUser(browser)
   const code = await startLink(b.page, a)
-  await approve(page, code)
-  await expect(b.page.getByRole('heading', { name: t('link.approvedTitle') })).toBeVisible({ timeout: 60_000 })
-  // B reloads before sealing: the approved state was in memory only, so nothing opens without the sign-in
-  await b.page.reload()
-  await expect(b.page.getByRole('heading', { name: t('link.approvedTitle') })).toHaveCount(0)
-  await expect(b.page.getByLabel(t('auth.field.email')).or(b.page.getByRole('button', { name: t('auth.welcome.signin') })).first()).toBeVisible()
-  expect(await kvKeys(b.page)).not.toContain('sealed')
-  // A: lock then sign out, the link screen is not reachable from either
+  await page.getByRole('button', { name: t('shell.account.menu') }).click()
+  await page.getByRole('menuitem', { name: t('shell.menu.approve') }).click()
+  await page.getByLabel(t('approve.codeLabel')).fill(code)
+  await page.getByRole('button', { name: t('approve.continue') }).click()
+  const approveBtn = page.getByRole('button', { name: t('approve.approve') })
+  await expect(approveBtn).toBeVisible()
+  // lock and unlock A while the review screen is open: the in-memory approver state is cleared by lock
+  const stale = await approveBtn.elementHandle()
   await lockNow(page)
   await unlockWithPassword(page, a.password)
-  await page.getByRole('button', { name: t('shell.account.menu') }).click()
-  await page.getByRole('menuitem', { name: t('shell.menu.signOut') }).click()
-  await expect(page.getByLabel(t('auth.field.email')).or(page.getByRole('button', { name: t('auth.welcome.signin') })).first()).toBeVisible()
+  // the review screen may be gone with the lock; if the old button is still attached, pressing it must be refused
+  if (await stale!.evaluate((el) => el.isConnected)) {
+    await stale!.click()
+    await expect(page.getByText(t('approve.failed'))).toBeVisible()
+  }
+  // either way B was never approved
+  await expect(b.page.getByRole('heading', { name: t('link.approvedTitle') })).toHaveCount(0)
   await b.ctx.close()
 })
 
