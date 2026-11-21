@@ -260,11 +260,19 @@ async function handlePick(pass: Pass, host: Host, m: PopupMsg): Promise<PopupRep
 export const HEALTH_TTL_MS = 5 * 60_000
 const CHANGES_ITEMS = /^(save|create|delete|move|import|restore|purge|attach|update|accept|forget|leave|remove|transfer)/
 interface HealthCache { key: string; at: number; value: Promise<unknown> }
+/** The one queue per Pass for every call into the worker's wasm session (broker messages and passkey store calls). */
+const queues = new WeakMap<object, ReturnType<typeof createQueue>>()
+export function workerQueue(pass: object): ReturnType<typeof createQueue> {
+  let q = queues.get(pass)
+  if (!q) queues.set(pass, (q = createQueue()))
+  return q
+}
 
 async function handlePopup(pass: Pass, host: Host, m: PopupMsg, desktop?: DesktopOps, hc?: { c?: HealthCache }): Promise<PopupReply> {
   if (hc) {
     if (m.op === 'healthReport') {
       const key = JSON.stringify(m.args ?? [])
+      if ((await pass.state()) !== 'unlocked') hc.c = undefined // never serve a report while locked
       if (!hc.c || hc.c.key !== key || Date.now() - hc.c.at > HEALTH_TTL_MS) {
         const value = (pass as any).healthReport(...(Array.isArray(m.args) ? m.args : []))
         const entry = { key, at: Date.now(), value }
@@ -301,22 +309,26 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
     const raw = pass[op].bind(pass)
     pass[op] = async () => { try { await raw() } finally { await clearPending(host.store) } }
   }
+  const hc: { c?: HealthCache } = {}
   // wasm-bindgen sessions throw "recursive use of an object" when two calls overlap. Each message runs alone, in arrival order;
   // an error does not stall the queue. (The Pass core queues its own mutating calls inside this one: never nested the other way.)
-  const serial = createQueue()
-  const hc: { c?: HealthCache } = {}
+  const serial = workerQueue(pass)
+  pass.onLock?.(() => { hc.c = undefined }) // any lock: user, auto-lock alarm, desktop app, sign-out
   void pass.state().then((s) => (s === 'unlocked' ? undefined : clearPending(host.store))).catch(() => {})
   return {
     onMessage(m: Msg | PopupMsg, sender: Sender, send: (r: unknown) => void): boolean {
       if (m && (m as PopupMsg).t === 'popup') {
         if (!isPopup(host, sender)) return false
-        serial(() => handlePopup(pass, host, m as PopupMsg, desktop, hc)).then(send, (e) => send({ ok: false, error: (e as Error).message } satisfies PopupReply))
+        // Desktop-app ops wait on the native host (up to 60 s, or no timeout) and only read email/state: they stay out of the queue.
+        const run = (DESKTOP_OPS as readonly string[]).includes((m as PopupMsg).op) ? handlePopup(pass, host, m as PopupMsg, desktop, hc) : serial(() => handlePopup(pass, host, m as PopupMsg, desktop, hc))
+        run.then(send, (e) => send({ ok: false, error: (e as Error).message } satisfies PopupReply))
         return true
       }
       const url = senderUrl(host, sender)
       if (!url || !m || typeof m.t !== 'string') return false
       const tab = sender.tab!.id!
       void host.store.set({ [skey(tab)]: url, [LAST]: tab })
+      if (m.t === 'save' || m.t === 'submitted' || (m.t as string).toLowerCase().includes('card')) hc.c = undefined
       const run = serial(async () => {
         // Backstop for a lock that did not come through pass.lock (the desktop app locking us): nothing pending survives it.
         if ((await pass.state()) !== 'unlocked') await host.store.remove([pkey(tab), ckey(tab)])

@@ -228,6 +228,23 @@ test('pf-311: overlapping popup calls run one at a time, and the health report i
   expect(peak).toBe(1)
   expect(reports).toBe(1) // 10 asks, one API round trip
   await send('lock')
-  await send('healthReport', [['v']]) // locked: not served from the cache
+  const locked = await send('healthReport', [['v']]) // locked: never served from the cache
+  expect(locked.ok).toBe(false)
   expect(reports).toBe(1)
+})
+
+test('pf-311: a lock that bypasses the broker (auto-lock) clears the health cache', async () => {
+  let reports = 0
+  const pass = await unlockedPass({ healthReport: async () => (reports++, {}) })
+  const { host } = setup()
+  const b = createBroker(pass, host)
+  const ask = () => call(b, { t: 'popup', op: 'healthReport', args: [['v']] }, popup)
+  expect((await ask()).ok).toBe(true)
+  expect((await ask()).ok).toBe(true)
+  expect(reports).toBe(1)
+  await pass.lock() // what the alarm does
+  expect((await ask()).ok).toBe(false)
+  await pass.signIn('a@b.c', 'pw'); await pass.unlockWithPhrase('x', 'pw')
+  expect((await ask()).ok).toBe(true)
+  expect(reports).toBe(2) // fresh after the unlock
 })
