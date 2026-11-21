@@ -7,7 +7,7 @@ import type { AppOptions } from './ctx.ts'
 import { copyText } from './clipboard.ts'
 import { h, icon, lockup } from './dom.ts'
 import { authShell } from './authshell.ts'
-import { field, strengthMeter } from './ui.ts'
+import { callout, field, strengthMeter } from './ui.ts'
 import { t } from '../i18n.ts'
 
 type Step = 'email' | 'verify' | 'terms' | 'password' | 'phrase' | 'confirm' | 'device' | 'creating' | 'done'
@@ -177,16 +177,27 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     pw.focus()
   }
 
+  const blur = () => (document.activeElement as HTMLElement | null)?.blur()
   const stepPhrase = async () => {
     phrase = await pass.signUpPhrase()
     const wrote = h('input', { type: 'checkbox', id: 'su-wrote' })
     const go = h('button', { class: 'primary', type: 'button', disabled: true, onclick: () => void stepConfirm() }, t('signup.phrase.go'))
     wrote.addEventListener('change', () => (wrote as HTMLInputElement).checked ? go.removeAttribute('disabled') : go.setAttribute('disabled', ''))
+    const sm = (ic: string, label: string, fn: () => void) => h('button', { type: 'button', class: 'sm', onclick: fn }, icon(ic, 14), label)
+    const saveFile = () => {
+      const url = URL.createObjectURL(new Blob([phrase.join(' ') + '\n'], { type: 'text/plain' }))
+      const a = h('a', { href: url, download: 'beebeeb-recovery-phrase.txt' }) as HTMLAnchorElement
+      a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
+    }
     draw(back(() => void stepPassword()), ...head('phrase', t('signup.phrase.title'), t('signup.phrase.sub')),
       h('ol', { class: 'su-words' }, ...phrase.map((w, i) => h('li', {}, h('span', { class: 'n' }, String(i + 1)), h('span', { class: 'w' }, w)))),
-      h('div', { class: 'su-warn', role: 'note' }, icon('lock', 18), h('div', {}, h('b', {}, t('signup.phrase.warn.title')), h('p', {}, t('signup.phrase.warn.body')))),
-      h('button', { type: 'button', class: 'su-copy', onclick: () => void copyText(pass, phrase.join(' '), t('signup.phrase.copied')) }, icon('copy', 15), t('signup.phrase.copy')),
+      callout({ tone: 'bad', icon: 'alert', title: t('signup.phrase.warn.title'), body: t('signup.phrase.warn.body') }),
+      h('div', { class: 'su-actions' },
+        sm('link', t('signup.phrase.copy'), () => void copyText(pass, phrase.join(' '), t('signup.phrase.copied'))),
+        sm('download', t('signup.phrase.save'), saveFile),
+        sm('file', t('signup.phrase.print'), () => window.print())),
       h('label', { class: 'su-check', for: 'su-wrote' }, wrote, t('signup.phrase.wrote')), go)
+    blur()
   }
 
   const stepConfirm = async (positions?: number[]) => {
@@ -197,24 +208,33 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
       }
     }
     const asked = positions
-    const inputs = asked.map((p) => h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: true }))
-    const out = txt({ input: h('input', { type: 'hidden' }) })
+    const inputs = asked.map((p) => h('input', { type: 'text', class: 'mono', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: true }))
+    const fields = asked.map((p, i) => txt({ label: t('signup.confirm.word', { n: p }), input: inputs[i]! }))
+    const out = { setError(m?: string) { if (!m) fields.forEach((f) => f.setError()) } }
     const go = h('button', { class: 'primary', type: 'submit' }, t('signup.confirm.go'))
     const run = guard(go, out, async () => {
       const words: Record<number, string> = {}
       asked.forEach((p, i) => { words[p] = inputs[i]!.value })
       await pass.signUpConfirmWords(words)
       stepDevice()
-    }, (e) => /wrong|words|match/.test(raw(e)) ? t('signup.confirm.wrong') : errMessage((e as Error).message) || t('signup.error'))
+    }, (e) => {
+      if (!/wrong|words|match/.test(raw(e))) return errMessage((e as Error).message) || t('signup.error')
+      // Only the field that differs is marked, and only on the field itself.
+      const bad = asked.map((p, i) => inputs[i]!.value.trim().toLowerCase() !== (phrase[p - 1] ?? '').toLowerCase())
+      if (!bad.some(Boolean)) bad.fill(true)
+      fields.forEach((f, i) => f.setError(bad[i] ? t('signup.confirm.wrong') : undefined))
+      go.removeAttribute('disabled')
+      return ''
+    })
     draw(back(() => void stepPhrase()), ...head('confirm', t('signup.confirm.title'), t('signup.confirm.sub')),
-      form(run, ...asked.map((p, i) => txt({ label: t('signup.confirm.word', { n: p }), input: inputs[i]! }).el), out.el, go),
+      form(run, ...fields.map((f) => f.el), go),
       h('button', { class: 'link', type: 'button', onclick: () => void stepPhrase() }, t('signup.confirm.show')))
     inputs[0]?.focus()
   }
 
   const stepDevice = () => {
     const name = h('input', { type: 'text', autocomplete: 'off', maxlength: '64', value: t('signup.device.default'), required: true })
-    const out = txt({ label: t('signup.device.label'), input: name })
+    const out = txt({ label: t('signup.device.label'), icon: 'laptop', input: name, hint: t('signup.device.hint') })
     const go = h('button', { class: 'primary', type: 'submit' }, t('signup.device.create'))
     const run = async () => {
       const n = name.value.trim()
@@ -235,8 +255,12 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
   }
 
   const stepDone = () => {
-    draw(undefined, lockup(), h('span', { class: 'locktile' }, icon('lock', 34)), h('h1', {}, t('signup.done.title')), h('p', { class: 'sub' }, t('signup.done.sub')),
+    const ok = h('span', { class: 'su-ok' }, icon('check', 30))
+    const heading = h('h1', { tabindex: '-1' }, t('signup.done.title'))
+    draw(undefined, lockup(), ok, heading, h('p', { class: 'sub' }, t('signup.done.sub', { email })),
+      callout({ tone: 'warn', icon: 'shield', title: t('signup.done.note.title'), body: t('signup.done.note.body') }),
       h('button', { class: 'primary', type: 'button', onclick: () => void done() }, t('signup.done.open')))
+    heading.focus()
   }
 
   stepEmail()

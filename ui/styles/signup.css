@@ -27,14 +27,16 @@
 .su-meterhost:empty { display: none; }
 .su-note { margin: 0; font-size: 12px; color: var(--ink-3); }
 .note { background: var(--amber-bg); color: var(--ink-2); border-radius: 12px; padding: 10px 12px; font-size: 13px; }
-.su-words { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.su-words li { display: flex; align-items: center; gap: 10px; background: var(--paper-3); border-radius: 12px; padding: 10px 12px; }
-.su-words .n { font-size: 12px; color: var(--ink-3); width: 18px; font-variant-numeric: tabular-nums; }
-.su-words .w { font-family: var(--mono); font-size: 14px; color: var(--ink); }
-.su-warn { display: flex; gap: 10px; background: var(--red-bg); color: var(--red); border-radius: 12px; padding: 12px; }
-.su-warn p { margin: 4px 0 0; font-size: 13px; color: var(--ink-2); }
-.su-copy { display: inline-flex; align-items: center; justify-content: center; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font-weight: 600; color: var(--ink); }
+.su-words { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.su-words li { display: flex; align-items: baseline; gap: 8px; background: var(--card); border: 1px solid var(--hair); border-radius: 8px; padding: 8px 10px; min-width: 0; }
+.su-words .n { font-size: var(--fs-cap); color: var(--ink-4); min-width: 1.4em; font-variant-numeric: tabular-nums; }
+.su-words .w { font-family: var(--mono); font-size: var(--fs-body); color: var(--ink); overflow-wrap: anywhere; }
+.su-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.su-actions .sm { display: inline-flex; align-items: center; gap: 6px; }
+.signup .auth-form input.mono { font-family: var(--mono); }
+.su-ok { align-self: center; display: grid; place-items: center; width: 56px; height: 56px; border-radius: 16px; background: var(--green-bg); color: var(--green); margin-top: 12px; }
+.signup .auth:has(.su-ok) { align-items: center; text-align: center; }
+.signup h1:focus { outline: none; }
 .su-spin { width: 56px; height: 56px; border-radius: 50%; border: 4px solid var(--line); border-top-color: var(--ink); animation: su-spin 0.9s linear infinite; margin-top: 24px; }
 @keyframes su-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .su-spin { animation: none; } }
-@media (max-width: 480px) { .su-words { grid-template-columns: 1fr; } }
