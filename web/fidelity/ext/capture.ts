@@ -110,7 +110,7 @@ add({ id: 'popup-list-small', group: 'popup', screen: 'items', state: 'a small v
 add({ id: 'popup-search', group: 'popup', screen: 'items', state: 'search with results', need: 'unlocked', reach: async (c) => {
   const p = await c.popup(personal); await p.getByPlaceholder('Search Pass').fill('bank'); await settle(p, 300); return p } })
 add({ id: 'popup-search-none', group: 'popup', screen: 'items', state: 'search without results', need: 'unlocked', reach: async (c) => {
-  const p = await c.popup(personal); await p.getByPlaceholder('Search Pass').fill('zzzz'); await p.getByText('No result').waitFor(); return p } })
+  const p = await c.popup(personal); await p.getByPlaceholder('Search Pass').fill('zzzz'); await p.getByText('No match').waitFor(); return p } })
 add({ id: 'popup-filter-cards', group: 'popup', screen: 'items', state: 'type chip: Cards', need: 'unlocked', reach: async (c) => {
   const p = await c.popup(personal); await p.locator('.chip', { hasText: /^Cards$/ }).click(); await settle(p, 300); return p } })
 add({ id: 'popup-empty', group: 'popup', screen: 'items', state: 'empty vault', need: 'unlocked', stubbed: 'items answers []', reach: async (c) => {
@@ -133,11 +133,11 @@ add({ id: 'popup-generator', group: 'popup', screen: 'generator', state: 'passwo
 add({ id: 'popup-generator-passphrase', group: 'popup', screen: 'generator', state: 'passphrase', need: 'unlocked', reach: async (c) => {
   const p = await c.popup(personal); await p.getByRole('button', { name: 'Generator' }).click(); await p.locator('.chip', { hasText: 'Passphrase' }).click(); await settle(p, 500); return p } })
 add({ id: 'popup-new', group: 'popup', screen: 'new item', state: 'pick a type', need: 'unlocked', reach: async (c) => {
-  const p = await c.popup(personal); await p.locator('button.edit', { hasText: 'New' }).click(); await p.getByRole('heading', { name: 'New item' }).waitFor(); return p } })
+  const p = await c.popup(personal); await p.locator('button.primary', { hasText: 'New' }).click(); await p.getByRole('heading', { name: 'New item' }).waitFor(); return p } })
 add({ id: 'popup-edit', group: 'popup', screen: 'edit item', state: 'edit a login (never saved)', need: 'unlocked', reach: async (c) => {
   const p = await c.popup(personal); await clickRow(p, 'Northwind Mail'); await p.locator('button.edit', { hasText: 'Edit' }).click(); await p.getByRole('heading', { name: 'Edit item' }).waitFor(); await settle(p); return p } })
 add({ id: 'popup-new-login', group: 'popup', screen: 'edit item', state: 'new login, empty', need: 'unlocked', reach: async (c) => {
-  const p = await c.popup(personal); await p.locator('button.edit', { hasText: 'New' }).click(); await p.locator('button.row', { hasText: 'Login' }).first().click(); await p.getByRole('heading', { name: /^New login/ }).waitFor(); return p } })
+  const p = await c.popup(personal); await p.locator('button.primary', { hasText: 'New' }).click(); await p.locator('button.row', { hasText: 'Login' }).first().click(); await p.getByRole('heading', { name: /^New login/ }).waitFor(); return p } })
 add({ id: 'popup-health-badge', group: 'popup', screen: 'items', state: 'with the password-health badge', need: 'unlocked', stubbed: 'healthReport answers 4 issues (the real answer is rate limited on repeated runs)', reach: async (c) => {
   const rep = { ok: true, value: { weak: ['a', 'b', 'c'], reused: [['d', 'a']], http: [], missing2fa: [], old: [], breached: [] } }
   const p = await c.popup({ ...personal, reply: { healthReport: rep } }); await p.locator('.ib.health:not([hidden])').waitFor({ timeout: 8000 }); await settle(p, 300); return p } })
