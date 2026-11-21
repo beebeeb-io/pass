@@ -111,7 +111,8 @@ button.nav.more[aria-expanded="true"] .chev { transform: rotate(90deg); }
 /* Layout modes (set by shell.ts from the panel kind): tool = one content column, settings = the whole window. */
 .app[data-mode="tool"] .listcol, .app[data-mode="settings"] .listcol { display: none; }
 .app[data-mode="tool"] .cols, .app[data-mode="settings"] .cols { grid-template-columns: minmax(0, 1fr); }
-.app[data-mode="tool"] .detail { max-width: 592px; padding: var(--pad); }
+.app[data-mode="tool"] .detail { max-width: 592px; padding: var(--pad) var(--pad) var(--pad) 24px; }
+.app[data-mode="settings"] .detail .backbtn:not(:has(+ .set)) { display: inline-flex; }
 .app[data-mode="settings"] > .side, .app[data-mode="settings"] .topbar { display: none; }
 .app[data-mode="settings"] { grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 719px) {
