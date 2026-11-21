@@ -1,5 +1,6 @@
 // PM-24 / PM-24b: emergency access. Trusted contacts (grantor) and access to someone else's vaults (grantee).
 import { h, icon, toast } from './dom.ts'
+import { avatar, callout, field, pill as uiPill, segmented } from './ui.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import type { EmergencyGrant, Item } from '../pass.ts'
 import { t } from '../i18n.ts'
@@ -23,15 +24,15 @@ function opensAtMs(g: Pick<EmergencyGrant, 'releaseAt' | 'waitDays' | 'requested
 }
 
 const DAY = 86_400_000
-const initials = (email: string) => (email.split('@')[0] ?? '?').split(/[._-]+/).filter(Boolean).slice(0, 2).map((p) => p[0]!.toUpperCase()).join('') || '?'
 const fmt = (ms: number) => new Date(ms).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 const fmtDay = (ms: number) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 const opensAt = (g: EmergencyGrant) => opensAtMs(g)
 const daysLeft = (g: EmergencyGrant) => Math.max(0, Math.ceil((opensAt(g) - Date.now()) / DAY))
 const STATES = ['invited', 'accepted', 'active', 'requested', 'released']
 const state = (g: EmergencyGrant) => (STATES.includes(g.state) ? g.state : 'invited')
-const avatar = (email: string) => h('span', { class: 'em-av' }, initials(email))
-const pill = (g: EmergencyGrant) => h('span', { class: 'em-pill ' + state(g) }, t('emergency.state.' + state(g)))
+const TONE: Record<string, 'neutral' | 'ok' | 'bad' | 'warn'> = { active: 'ok', released: 'ok', requested: 'bad' }
+const pill = (g: EmergencyGrant) => uiPill(t('emergency.state.' + state(g)), TONE[state(g)] ?? 'neutral', state(g) === 'active')
+const av = (email: string) => avatar(email, 32)
 
 /** The shared lines of a request: when the mail went out and when access opens, or the delivery warning (server times, same on both sides). */
 function requestLine(g: EmergencyGrant): string {
@@ -73,9 +74,10 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   const head = () => h('div', { class: 'em-head' }, h('h1', {}, t('emergency.title')), h('p', { class: 'sub' }, t('emergency.sub')))
 
   function row(g: EmergencyGrant, go: () => void) {
-    const meta = t('emergency.meta.' + state(g), { wait: t('emergency.waitMeta', { n: g.waitDays }) })
+    const sentAt = g.waitStartedAt ?? g.requestedAt
+    const meta = state(g) === 'invited' && sentAt ? t('emergency.inviteSent', { date: fmtDay(sentAt) }) : t('emergency.meta.' + state(g), { wait: t('emergency.waitMeta', { n: g.waitDays }) })
     return h('button', { class: 'em-row', type: 'button', onclick: go },
-      avatar(g.email), h('span', { class: 'em-who' }, h('b', {}, g.email), h('small', {}, meta)), pill(g), icon('back', 14))
+      av(g.email), h('span', { class: 'em-who' }, h('b', {}, g.email), h('small', {}, meta)), pill(g), icon('back', 14))
   }
 
   /** A grant someone offered me that I have not answered: not a link to a detail view, it carries the Accept button. */
@@ -91,14 +93,14 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       } catch (e) { btn.disabled = false; fail(e) }
     })
     return h('div', { class: 'em-row em-invite' },
-      avatar(g.email), h('span', { class: 'em-who' }, h('b', {}, g.email), h('small', {}, t('emergency.meta.invitedYou', { wait: t('emergency.waitMeta', { n: g.waitDays }) }))), btn)
+      av(g.email), h('span', { class: 'em-who' }, h('b', {}, g.email), h('small', {}, t('emergency.meta.invitedYou', { wait: t('emergency.waitMeta', { n: g.waitDays }) }))), btn)
   }
 
   function listView(grants: EmergencyGrant[]) {
     const mine = grants.filter((g) => g.direction === 'grantor')
     const theirs = grants.filter((g) => g.direction === 'grantee')
     return h('div', { class: 'em-body' },
-      h('div', { class: 'em-note' }, icon('lock', 18), h('div', {}, h('b', {}, t('emergency.note.title')), h('p', {}, t('emergency.note.body')))),
+      callout({ tone: 'warn', icon: 'shield', title: t('emergency.note.title'), body: t('emergency.note.body') }),
       h('div', { class: 'em-sec' }, t('emergency.contacts')),
       mine.length ? h('div', { class: 'em-card' }, ...mine.map((g) => row(g, () => to({ k: 'grant', id: g.id })))) : h('p', { class: 'em-empty' }, t('emergency.none')),
       h('button', { class: 'em-add', type: 'button', onclick: () => to({ k: 'add' }) }, icon('plus', 15), t('emergency.add')),
@@ -107,14 +109,17 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   }
 
   function addView() {
-    const email = h('input', { type: 'email', required: true, autocomplete: 'off', 'aria-label': t('emergency.email') })
-    const wait = h('input', { type: 'number', min: 1, max: 30, value: 7, required: true, 'aria-label': t('emergency.wait') })
-    const form = h('form', { class: 'em-form' },
-      h('label', {}, t('emergency.email'), email), h('label', {}, t('emergency.wait'), wait),
+    const email = h('input', { type: 'email', required: true, autocomplete: 'off', placeholder: 'name@example.com' })
+    const emailF = field({ label: t('emergency.email'), icon: 'mail', input: email })
+    let days = 7
+    const wait = segmented<string>({ label: t('emergency.wait'), value: '7', onChange: (v) => { days = Number(v) },
+      options: ['1', '3', '7', '14', '30'].map((d) => ({ value: d, label: t('emergency.waitOpt', { n: d }) })) })
+    const form = h('form', { class: 'em-form card-form' },
+      emailF.el, h('div', { class: 'field' }, h('div', { class: 't-label' }, t('emergency.wait')), wait),
       h('div', { class: 'em-actions' },
-        h('button', { class: 'primary', type: 'submit' }, t('emergency.invite')),
-        h('button', { type: 'button', onclick: () => to({ k: 'list' }) }, t('emergency.cancel'))))
-    form.addEventListener('submit', (e) => { e.preventDefault(); void invite(email.value.trim(), Number(wait.value)) })
+        h('button', { type: 'button', onclick: () => to({ k: 'list' }) }, t('emergency.cancel')),
+        h('button', { class: 'primary', type: 'submit' }, t('emergency.invite'))))
+    form.addEventListener('submit', (e) => { e.preventDefault(); void invite(email.value.trim(), days) })
     queueMicrotask(() => email.focus())
     return form
   }
@@ -124,7 +129,7 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   function grantView(g?: EmergencyGrant) {
     if (!g) return h('div', {}, backBtn())
     const s = state(g)
-    const who = h('div', { class: 'em-person' }, avatar(g.email), h('div', {}, h('b', {}, g.email), pill(g)))
+    const who = h('div', { class: 'em-person' }, av(g.email), h('div', {}, h('b', {}, g.email), pill(g)))
     const parts: Node[] = [backBtn()]
     if (g.direction === 'grantor') {
       if (s === 'accepted') {
@@ -164,7 +169,7 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
         const n = daysLeft(g)
         const title = g.mailPending ? t('emergency.mailPending') : n === 0 ? t('emergency.opensSoon') : n === 1 ? t('emergency.opensIn1') : t('emergency.opensIn', { n })
         parts.push(
-          h('div', { class: 'em-person' }, avatar(g.email), h('div', {}, h('b', {}, t('emergency.asked', { email: g.email })), h('small', {}, requestLine(g)))),
+          h('div', { class: 'em-person' }, av(g.email), h('div', {}, h('b', {}, t('emergency.asked', { email: g.email })), h('small', {}, requestLine(g)))),
           h('div', { class: 'em-info' }, icon('clock', 18), h('div', {}, h('b', {}, title), ...(g.mailPending ? [] : [h('p', {}, t('emergency.opensOn', { date: fmtDay(opensAt(g)) }))]))),
           h('p', { class: 'em-foot' }, t('emergency.emailsDaily', { n: g.waitDays, email: g.email })),
           h('button', { class: 'primary', type: 'button', onclick: () => void act(async () => { await ctx.pass.emergencyDecide(g.id, false); toast(t('emergency.denied', { email: g.email })) }) }, t('emergency.deny')),
