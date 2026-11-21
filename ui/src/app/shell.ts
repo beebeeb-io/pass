@@ -128,6 +128,22 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   search.addEventListener('input', () => setFilter({ ...filt(), q: search.value || undefined }))
   search.addEventListener('click', (e) => { const k = search.parentElement?.querySelector('.kbd')?.getBoundingClientRect(); if (k && e.clientX >= k.left && e.clientX <= k.right) openCmdk(ctx) }) // the kbd chip opens the palette
   const top = h('header', { class: 'topbar' })
+  // Mobile list header (PI-03): title naming the view like the sidebar does, a "<vault> · N items" line, a plural-aware search placeholder.
+  const mTitle = h('h1', { class: 'mtitle-h' })
+  const mSub = h('div', { class: 'mtitle-s' })
+  const mHead = h('div', { class: 'mtitle' }, mTitle, mSub)
+  const mobile = window.matchMedia?.('(max-width: 719px)')
+  function drawHead() {
+    const f = filt()
+    const vname = ctx.vault.name || t('vaults.default')
+    const n = ctx.rows.filter(live).length
+    const items = (k: number) => `${k} ${k === 1 ? 'item' : 'items'}`
+    mTitle.textContent = f.trash ? t('shell.trash') : f.archived ? t('shell.archive') : f.favorites ? t('shell.favorites')
+      : f.type ? t(`shell.type.${f.type}`) : ctx.vaults.length > 1 && ctx.vault.id !== ctx.vaults[0]?.id ? vname : t('shell.all')
+    mSub.textContent = `${vname} \u00b7 ${items(visible().length)}`
+    search.placeholder = mobile?.matches ? (n === 1 ? t('itemlist.search', { n }).replace(/items$/, 'item') : t('itemlist.search', { n })) : t('shell.search')
+  }
+  mobile?.addEventListener?.('change', () => drawHead())
   const scrim = h('div', { class: 'scrim', onclick: () => setNav(false) })
   const app = h('div', { class: 'app', 'data-view': view }, side, scrim,
     h('div', { class: 'mainwrap' }, top, banners, h('div', { class: 'cols' }, listCol, h('div', { class: 'detailcol' }, detail))))
@@ -280,11 +296,16 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     top.replaceChildren(
       h('button', { class: 'ib navtoggle', type: 'button', title: t('shell.nav.open'), 'aria-label': t('shell.nav.open'), 'aria-expanded': String(navOpen),
         onclick: () => setNav(!navOpen) }, icon('sh-menu')),
+      h('div', { class: 'spacer msp' }),
+      ...(canNew ? [h('button', { class: 'newround', type: 'button', 'aria-label': t('shell.newItem'), 'aria-haspopup': 'menu', disabled: !online || undefined,
+        onclick: (e: Event) => { if (menu === 'new') closeNew(); else openNew(e.currentTarget as HTMLElement); drawTop() } }, icon('plus', 18))] : []),
+      mHead,
       h('div', { class: 'searchbox' }, icon('search', 16), search, h('span', { class: 'kbd', 'aria-hidden': 'true' }, /Mac|iPhone|iPad/.test(navigator.platform) ? '\u2318K' : 'Ctrl K')),
       h('div', { class: 'spacer' }),
       ...(canNew ? [h('div', { class: 'newwrap' }, nt)] : []),
       avatar(email || '?', 28),
     )
+    drawHead()
   }
 
   function drawBanners() {
@@ -303,7 +324,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   }
 
   function drawList() {
-    drawBanners()
+    drawBanners(); drawHead()
     listHost.replaceChildren(itemlistPanel(ctx, { k: 'list', filter: filt() }))
   }
 
