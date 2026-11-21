@@ -25,6 +25,8 @@ if (!res.success || !main.success) {
 // A dev API origin gets its host permission in the built manifest only; the committed manifest stays production-only.
 const manifest = JSON.parse(await Bun.file('manifest.json').text())
 if (process.env.BB_API_URL) {
+  // Dev only: the page policy may also reach the dev API.
+  manifest.content_security_policy.extension_pages = manifest.content_security_policy.extension_pages.replace("connect-src 'self'", `connect-src 'self' ${new URL(process.env.BB_API_URL).origin}`)
   manifest.host_permissions.push(`${new URL(process.env.BB_API_URL).origin}/*`)
   // Dev only: the local web app may say hello too.
   manifest.externally_connectable.matches.push('http://localhost/*', 'http://127.0.0.1/*')

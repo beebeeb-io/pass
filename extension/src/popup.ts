@@ -38,11 +38,21 @@ const ICONS: Record<string, string> = {
   send: '<path d="M21 3 10 14M21 3l-7 18-4-7-7-4Z"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12.5h10L18 7M9 7V4.5h6V7"/>',
 }
-/** Static, trusted markup only (never user data). */
-function icon(name: keyof typeof ICONS | string, size = 16): SVGSVGElement {
-  const t = document.createElement('template')
-  t.innerHTML = `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`
-  return t.content.firstChild as SVGSVGElement
+const SVGNS = 'http://www.w3.org/2000/svg'
+function svgEl(tag: string, attrs: Record<string, string>): SVGElement {
+  const e = document.createElementNS(SVGNS, tag)
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v)
+  return e
+}
+/** Built with createElementNS from the static ICONS table (own keys only; vault data can name any type). */
+function icon(name: string, size = 16): SVGSVGElement {
+  const svg = svgEl('svg', { class: 'ic', width: String(size), height: String(size), viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.7', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }) as SVGSVGElement
+  const body = Object.hasOwn(ICONS, name) ? ICONS[name] : ''
+  // ICONS values are our own self-closing <tag a="b"/> literals; no HTML parser (a Trusted Types sink) is involved.
+  for (const [, tag, attrs] of body.matchAll(/<(\w+)((?:\s+[\w-]+="[^"]*")*)\s*\/>/g)) {
+    svg.append(svgEl(tag, Object.fromEntries(Array.from(attrs.matchAll(/([\w-]+)="([^"]*)"/g), (m) => [m[1], m[2]]))))
+  }
+  return svg
 }
 const iconBtn = (name: string, label: string, on: () => void) =>
   h('button', { class: 'ib', type: 'button', title: label, 'aria-label': label, onclick: on }, icon(name))
@@ -52,9 +62,10 @@ const tile = (item: { title: string; type?: string }, big = false) =>
 /** Countdown ring: the arc shrinks as the code ages, the number is seconds left. */
 function ring(remaining: number, period: number) {
   const r = 11, c = 2 * Math.PI * r
-  const t = document.createElement('template')
-  t.innerHTML = `<span class="ring${remaining <= 5 ? ' low' : ''}"><svg width="28" height="28" viewBox="0 0 28 28"><circle cx="14" cy="14" r="${r}" class="trk"/><circle cx="14" cy="14" r="${r}" class="arc" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - remaining / period)}" transform="rotate(-90 14 14)"/></svg><b>${remaining}</b></span>`
-  return t.content.firstChild as HTMLElement
+  const circle = (cls: string, extra: Record<string, string> = {}) => svgEl('circle', { cx: '14', cy: '14', r: String(r), class: cls, ...extra })
+  const svg = svgEl('svg', { width: '28', height: '28', viewBox: '0 0 28 28' })
+  svg.append(circle('trk'), circle('arc', { 'stroke-dasharray': String(c), 'stroke-dashoffset': String(c * (1 - remaining / period)), transform: 'rotate(-90 14 14)' }))
+  return h('span', { class: 'ring' + (remaining <= 5 ? ' low' : '') }, svg, h('b', {}, String(remaining)))
 }
 /** One code + ring that re-renders itself every second while attached. */
 function totpLive(secret: string, mk: (code: string, ringEl: HTMLElement) => Node): HTMLElement {
@@ -81,7 +92,7 @@ function authForm(kind: 'sign-in' | 'unlock', email: string) {
   const em = h('input', { type: 'email', autocomplete: 'username', value: email, ...(kind === 'unlock' ? { readonly: '' } : {}) })
   const pw = h('input', { type: 'password', autocomplete: 'current-password', autofocus: '' })
   const go = h('button', { class: 'primary', type: 'submit' }, kind === 'sign-in' ? 'Sign in' : 'Unlock')
-  const form = h('form', { class: 'screen', style: 'padding:0;min-height:0' },
+  const form = h('form', { class: 'screen bare' },
     h('label', {}, 'Email', em), h('label', {}, 'Password', pw), err, go)
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault()
@@ -184,7 +195,7 @@ function phraseScreen() {
   const phrase = h('textarea', { rows: '3', autocomplete: 'off', spellcheck: 'false', autofocus: '' })
   const pw = h('input', { type: 'password', autocomplete: 'current-password' })
   const go = h('button', { class: 'primary', type: 'submit' }, 'Unlock')
-  const form = h('form', { class: 'screen', style: 'padding:0;min-height:0' },
+  const form = h('form', { class: 'screen bare' },
     h('label', {}, 'Recovery phrase', phrase), h('label', {}, 'Password', pw), err, go)
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault()
@@ -207,7 +218,7 @@ function secondFactorScreen() {
   const err = h('div', { class: 'error', hidden: '' })
   const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', autofocus: '' })
   const go = h('button', { class: 'primary', type: 'submit' }, 'Verify')
-  const form = h('form', { class: 'screen', style: 'padding:0;min-height:0' }, h('label', {}, 'Code', code), err, go)
+  const form = h('form', { class: 'screen bare' }, h('label', {}, 'Code', code), err, go)
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault()
     go.setAttribute('disabled', '')
