@@ -75,3 +75,6 @@
 .ringwrap { width: 22px; height: 22px; }
 .ringwrap .ring-n, .ringwrap .ring-n.low { font-size: 10px; color: var(--ink); }
 .ring-n { font-variant-numeric: tabular-nums; }
+/* pf-143 note body (PM-06) */
+.item .notebox { background: var(--card); border: 1px solid var(--hair); border-radius: var(--card-r); padding: 14px; max-width: 552px; box-sizing: border-box; font-size: var(--fs-body); white-space: pre-wrap; overflow-wrap: anywhere; }
+.item .meta.edited { font-size: 11px; }
