@@ -94,6 +94,7 @@ export const en: Record<string, string> = {
   'share.err.unknownRecipient': 'No Beebeeb account uses that address. Nothing was shared.',
   'share.accepted': 'Accepted. {name} appears once the owner approves.',
   'share.waitOwner': 'Waiting for the owner to approve',
+  'share.readyElsewhere': 'Approved. Open this page on the device where you accepted it to finish',
   'share.leave': 'Leave {name}',
   'share.leave.help': 'Leaving a shared vault removes it from your devices. It stays with the people who still share it.',
   'share.leave.q': 'Leave {name}?',
