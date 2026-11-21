@@ -4,6 +4,7 @@ export const en: Record<string, string> = {
   'travel.toggle.label': 'Travel mode',
   'travel.on.title': 'Travel mode is on',
   'travel.on.body': "{n} vaults are removed from this device until you turn it off. They aren't deleted.",
+  'travel.on.body.one': "1 vault is removed from this device until you turn it off. It isn't deleted.",
   'travel.on.body.unknown': "Vaults not marked safe are removed from this device until you turn it off. They aren't deleted.",
   'travel.off.title': 'Travel mode is off',
   'travel.off.body': 'Only the vaults marked safe stay on this device while it is on. The others are removed here now, and from your other devices the next time they connect.',

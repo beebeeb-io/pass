@@ -16,7 +16,7 @@ let refocusLabel = ''
 
 /** The note under the toggle. The hidden count is unknown after a page reload with travel already on: say it without a number. */
 const noteBody = (on: boolean, hidden: number | undefined, notSafe: number): string =>
-  on ? (hidden === undefined ? t('travel.on.body.unknown') : t('travel.on.body', { n: String(hidden) })) : t('travel.off.body', { n: String(notSafe) })
+  on ? (hidden === undefined ? t('travel.on.body.unknown') : hidden === 1 ? t('travel.on.body.one') : t('travel.on.body', { n: String(hidden) })) : t('travel.off.body', { n: String(notSafe) })
 
 const sw = (on: boolean, label: string, disabled: boolean, fn: (on: boolean) => void) => toggleSwitch({ label, checked: on, disabled, onChange: fn })
 const kindIcon = (v: Vault) => (v.icon === 'users' || v.icon === 'building' ? v.icon : 'lock')
