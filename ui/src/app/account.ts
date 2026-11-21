@@ -77,9 +77,12 @@ function viewSecurity(ctx: Ctx, body: HTMLElement) {
       h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'activity' }) }, txt(t('account.activity.title')), icon('chevron-right', 16)),
       out(ctx, t('account.security.approve'))),
     ...grp(t('account.security.signout'),
-      redRow(t('account.security.signoutPass'), () => { void signOut() }),
-      redRow(t('account.security.signoutAll'), () => {
+      redRow(t('account.security.signoutPass'), () => {
         void confirmDialog({ title: t('account.devices.confirmThis'), body: t('account.devices.confirmThisBody'), confirm: t('account.devices.this'), cancel: t('account.devices.cancel'), danger: true })
+          .then((ok) => { if (ok) void signOut() })
+      }),
+      redRow(t('account.security.signoutAll'), () => {
+        void confirmDialog({ title: t('account.devices.confirmAll'), body: t('account.devices.confirmAllBody'), confirm: t('account.devices.all'), cancel: t('account.devices.cancel'), danger: true })
           .then((ok) => { if (ok) void signOut() })
       })),
     h('p', { class: 'note' }, t('account.security.signoutNote')),
@@ -155,9 +158,12 @@ function viewActivity(ctx: Ctx, body: HTMLElement) {
   let next: string | undefined
   let shown = 0
   const label = (e: ActivityEntry) => {
-    const k = `account.activity.${e.kind}`
+    const kind = e.kind.replace(/^[a-z_]+\./, '')
+    const k = `account.activity.${kind}`
     const s = t(k)
-    return s === k ? e.kind.replace(/_/g, ' ') : s
+    if (s !== k) return s
+    const words = kind.replace(/[_.]/g, ' ')
+    return words.charAt(0).toUpperCase() + words.slice(1)
   }
   const load = async () => {
     more.disabled = true
