@@ -359,7 +359,7 @@ pub(crate) async fn key_changed<D: HttpDriver>(
         Some((uid, k)) => digits_of(auth, &uid, &k).await.unwrap_or_default(),
         None => String::new(),
     };
-    peers::peer_key_changed(&old_digits, &new_digits, &hex(&new.fp))
+    peers::peer_key_changed(user_id, &old_digits, &new_digits, &hex(&new.fp))
 }
 
 /// The check in front of every seal to a person (H1.4). Fetches the peer's key ONCE, then:

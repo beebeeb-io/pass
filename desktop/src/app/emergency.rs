@@ -33,6 +33,8 @@ pub struct EmergencyState {
     pub safety_matched: bool,
     /// The contact's key is not the one pinned: the number shown is the new one, and confirming replaces the pin.
     pub safety_changed: bool,
+    /// With `safety_changed`: the account the new key belongs to, for the re-pin.
+    pub safety_user: String,
 }
 
 impl EmergencyState {
@@ -45,6 +47,7 @@ impl EmergencyState {
         self.safety = None;
         self.safety_matched = false;
         self.safety_changed = false;
+        self.safety_user.clear();
     }
 
     pub fn new() -> Self {
@@ -59,6 +62,7 @@ impl EmergencyState {
             safety: None,
             safety_matched: false,
             safety_changed: false,
+            safety_user: String::new(),
         }
     }
 
@@ -185,19 +189,20 @@ impl State {
             return;
         }
         let Some(email) = self.emergency.grant(&id).map(|g| g.email.clone()) else { return };
-        let repin = self.emergency.safety_changed;
+        let repin = self.emergency.safety_changed.then(|| self.emergency.safety_user.clone());
         self.emergency.problem = None;
-        self.tools_job(move |s| match fe::confirm(s, &id, &email, repin) {
+        self.tools_job(move |s| match fe::confirm(s, &id, &email, repin.as_deref()) {
             Ok(grants) => Box::new(move |st| {
                 st.emergency.clear_safety();
                 st.emergency.grants = grants;
                 st.emergency.loaded = true;
                 st.emergency.mode = Mode::List;
             }),
-            Err(fe::ConfirmFail::Changed { new_digits }) => Box::new(move |st| {
+            Err(fe::ConfirmFail::Changed { new_digits, user_id }) => Box::new(move |st| {
                 st.emergency.safety = Some((id, new_digits));
                 st.emergency.safety_matched = false;
                 st.emergency.safety_changed = true;
+                st.emergency.safety_user = user_id;
                 st.emergency.problem = Some(format!("{email}'s key changed since you pinned it. Compare the new number with them before you trust it."));
             }),
             Err(fe::ConfirmFail::Other(f)) => error(&f),

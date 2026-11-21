@@ -35,6 +35,8 @@ pub struct Safety {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Compared {
     pub key_fp: String,
+    /// The account the new key belongs to (empty when not a key change).
+    pub user_id: String,
     pub repin: bool,
 }
 
@@ -45,7 +47,7 @@ pub enum ShareFail {
     /// First contact: the safety number must be compared before a key is sealed.
     CompareRequired(Safety),
     /// The server named a different key or account than the one pinned: compare the new number, then trust it.
-    PeerChanged { old_digits: String, new: Safety },
+    PeerChanged { user_id: String, old_digits: String, new: Safety },
     /// An invite this device did not accept.
     NotAccepted,
     Other(Fail),
@@ -80,7 +82,7 @@ fn share_fail(e: &PassError) -> ShareFail {
         }
         e if peers::code_of(e).is_some_and(|(c, _)| c == peers::PEER_KEY_CHANGED) => {
             let b = body_of(e, peers::PEER_KEY_CHANGED);
-            ShareFail::PeerChanged { old_digits: text(&b, "old_digits"), new: Safety { digits: text(&b, "new_digits"), key_fp: text(&b, "new_key_fp") } }
+            ShareFail::PeerChanged { user_id: text(&b, "user_id"), old_digits: text(&b, "old_digits"), new: Safety { digits: text(&b, "new_digits"), key_fp: text(&b, "new_key_fp") } }
         }
         e if peers::code_of(e).is_some_and(|(c, _)| c == peers::INVITE_NOT_ACCEPTED) => ShareFail::NotAccepted,
         _ => ShareFail::Other(fail_write(e)),
@@ -140,8 +142,7 @@ pub fn share_one_item(s: &Shared, vault: Uuid, item: Uuid, email: &str, role: Ro
         .with_parts(|auth, client| {
             block_on(async {
                 if let Some(c) = cmp.filter(|c| c.repin) {
-                    let uid = store.by_email(email).map(|p| p.user_id.clone()).ok_or_else(|| PassError::Format("no pinned key for this address".into()))?;
-                    crate_share::repin(auth, &mut store, email, &uid, true, &c.key_fp).await?;
+                    crate_share::repin(auth, &mut store, email, &c.user_id, true, &c.key_fp).await?;
                 }
                 let (compared, fp) = cmp.map_or((false, ""), |c| (true, c.key_fp.as_str()));
                 crate_share::share_item(auth, client, &mut store, &vault, &item, email, role, compared, fp).await

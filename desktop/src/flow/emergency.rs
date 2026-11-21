@@ -41,14 +41,14 @@ pub fn safety_number(s: &Shared, id: &str) -> Result<String, Fail> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConfirmFail {
     /// The contact's key is not the one pinned: the new number to compare (the fingerprint is kept for the retry).
-    Changed { new_digits: String },
+    Changed { new_digits: String, user_id: String },
     Other(Fail),
 }
 
 /// The grantor seals the key for an accepted contact, to exactly the key whose number was shown (the app calls this
 /// only after "the numbers match", see `EmergencyState::may_confirm`). `repin`: after a key-changed warning and a new
 /// compare, the pin of `email` is replaced first.
-pub fn confirm(s: &Shared, id: &str, email: &str, repin: bool) -> Result<Vec<Grant>, ConfirmFail> {
+pub fn confirm(s: &Shared, id: &str, email: &str, repin: Option<&str>) -> Result<Vec<Grant>, ConfirmFail> {
     let key_fp = SHOWN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -59,9 +59,8 @@ pub fn confirm(s: &Shared, id: &str, email: &str, repin: bool) -> Result<Vec<Gra
     let mut store = crate::flow::share::peers_copy(s);
     let r = lock(s).with_parts(|auth, _| {
         block_on(async {
-            if repin {
-                let uid = store.by_email(email).map(|p| p.user_id.clone()).ok_or_else(|| beebeeb_pass::PassError::Format("no pinned key for this address".into()))?;
-                beebeeb_pass::share::repin(auth, &mut store, email, &uid, true, &key_fp).await?;
+            if let Some(uid) = repin {
+                beebeeb_pass::share::repin(auth, &mut store, email, uid, true, &key_fp).await?;
             }
             crate_em::emergency_confirm(auth, &mut store, id, true, &key_fp).await
         })
@@ -72,9 +71,10 @@ pub fn confirm(s: &Shared, id: &str, email: &str, repin: bool) -> Result<Vec<Gra
             Some((c, j)) if c == beebeeb_pass::peers::PEER_KEY_CHANGED => {
                 let v: serde_json::Value = serde_json::from_str(j).unwrap_or_default();
                 let new_digits = v.get("new_digits").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+                let user_id = v.get("user_id").and_then(|x| x.as_str()).unwrap_or_default().to_string();
                 let new_fp = v.get("new_key_fp").and_then(|x| x.as_str()).unwrap_or_default().to_string();
                 *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.to_string(), new_fp));
-                ConfirmFail::Changed { new_digits }
+                ConfirmFail::Changed { new_digits, user_id }
             }
             _ => ConfirmFail::Other(fail_write(&e)),
         });

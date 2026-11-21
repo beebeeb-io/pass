@@ -106,8 +106,8 @@ pub(crate) fn compare_required(digits: &str, key_fp: &str) -> PassError {
     coded(COMPARE_REQUIRED, json!({"digits": digits, "key_fp": key_fp}))
 }
 
-pub(crate) fn peer_key_changed(old_digits: &str, new_digits: &str, new_key_fp: &str) -> PassError {
-    coded(PEER_KEY_CHANGED, json!({"old_digits": old_digits, "new_digits": new_digits, "new_key_fp": new_key_fp}))
+pub(crate) fn peer_key_changed(user_id: &str, old_digits: &str, new_digits: &str, new_key_fp: &str) -> PassError {
+    coded(PEER_KEY_CHANGED, json!({"user_id": user_id, "old_digits": old_digits, "new_digits": new_digits, "new_key_fp": new_key_fp}))
 }
 
 impl PeerStore {

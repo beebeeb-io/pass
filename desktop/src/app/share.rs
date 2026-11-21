@@ -39,6 +39,8 @@ pub struct CompareCard {
     pub key_fp: String,
     /// Set when the key is not the one pinned: the number it was before ("" when unknown).
     pub old_digits: Option<String>,
+    /// With `old_digits`: the account the new key belongs to.
+    pub user_id: String,
     pub matched: bool,
 }
 
@@ -170,7 +172,7 @@ impl State {
             self.share.problem = Some("Tick that the numbers match before you share.".into());
             return;
         }
-        let cmp = card.filter(|c| c.matched).map(|c| Compared { key_fp: c.key_fp, repin: c.old_digits.is_some() });
+        let cmp = card.filter(|c| c.matched).map(|c| Compared { key_fp: c.key_fp, user_id: c.user_id, repin: c.old_digits.is_some() });
         self.share_job(move |s| {
             let done = match (whole, target) {
                 (false, Some((v, i, _))) => fs::share_one_item(s, v, i, &email, role, cmp.as_ref()).and_then(|()| fs::members(s, v)),
@@ -184,17 +186,17 @@ impl State {
                     st.share.compare = None;
                     st.share.mode = Mode::People;
                 }),
-                Err(ShareFail::CompareRequired(Safety { digits, key_fp })) => Self::compare_card(email, digits, key_fp, None),
-                Err(ShareFail::PeerChanged { old_digits, new }) => Self::compare_card(email, new.digits, new.key_fp, Some(old_digits)),
+                Err(ShareFail::CompareRequired(Safety { digits, key_fp })) => Self::compare_card(email, digits, key_fp, None, String::new()),
+                Err(ShareFail::PeerChanged { user_id, old_digits, new }) => Self::compare_card(email, new.digits, new.key_fp, Some(old_digits), user_id),
                 Err(f) => Self::share_error(&f),
             }
         });
     }
 
-    fn compare_card(email: String, digits: String, key_fp: String, old_digits: Option<String>) -> Apply {
+    fn compare_card(email: String, digits: String, key_fp: String, old_digits: Option<String>, user_id: String) -> Apply {
         Box::new(move |st| {
             st.share.problem = None;
-            st.share.compare = Some(CompareCard { for_: CompareFor::Send { email: email.clone() }, who: email, digits, key_fp, old_digits, matched: false });
+            st.share.compare = Some(CompareCard { for_: CompareFor::Send { email: email.clone() }, who: email, digits, key_fp, old_digits, user_id, matched: false });
         })
     }
 
@@ -215,7 +217,7 @@ impl State {
         self.touch();
         self.share_job(move |s| match fs::safety(s, &user_id) {
             Ok(Safety { digits, key_fp }) => Box::new(move |st| {
-                st.share.compare = Some(CompareCard { for_: CompareFor::Receive { user_id }, who, digits, key_fp, old_digits: None, matched: false });
+                st.share.compare = Some(CompareCard { for_: CompareFor::Receive { user_id }, who, digits, key_fp, old_digits: None, user_id: String::new(), matched: false });
             }),
             Err(f) => Self::share_error(&f),
         });
