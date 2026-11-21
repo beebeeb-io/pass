@@ -127,9 +127,9 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
     })
     const emailF = field({ label: t('auth.field.email'), icon: 'mail', input: emailIn })
     const pwF = field({ label: t('auth.field.password'), icon: 'lock', input: pw, actions: [eye] })
-    const info = callout({ tone: 'info', icon: 'lock', body: t('auth.err.locked.info') })
+    const info = callout({ tone: 'info', icon: 'info', body: t('auth.err.locked.info') })
     info.hidden = true
-    const gone = callout({ tone: 'bad', icon: 'lock', body: t('auth.err.deleted') })
+    const gone = callout({ tone: 'bad', icon: 'info', body: t('auth.err.deleted') })
     gone.hidden = true
     const off = callout({ tone: 'bad', icon: 'cloud-off', title: t('auth.err.offline.title'), body: t('auth.err.offline.body') })
     const go = h('button', { class: 'primary lg wide', type: 'submit' }, t(unlocking ? 'auth.unlock.submit' : 'auth.signin.submit'))
@@ -308,7 +308,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
       'aria-label': t('auth.phrase.word', { n: i + 1 }) }))
     const fill = (words: string[]) => { boxes.forEach((b, i) => { b.value = words[i] ?? '' }); sync(); boxes[Math.min(words.length, 11)]!.focus() }
     const own = carry === undefined ? pwField(t('auth.field.password')) : undefined
-    const err = alertBox()
+    const err = h('div', { hidden: true })
     const go = h('button', { class: 'primary wide', type: 'submit', disabled: true }, icon('key', 16), t('auth.phrase.submit'))
     const sync = () => { go.toggleAttribute('disabled', !boxes.every((b) => b.value.trim()) || (own ? !own.pw.value : false)) }
     boxes.forEach((b) => {
@@ -324,9 +324,9 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
     own?.pw.addEventListener('input', sync)
     const stale = h('div', { hidden: true })
     void pass.staleKey().then((s) => { if (s) { stale.removeAttribute('hidden'); stale.replaceChildren(banner('warn', t('auth.phrase.stale'), t('auth.phrase.stale.body'), 'key')) } }, () => {})
-    const form = h('form', { class: 'auth-form' }, h('div', { class: 'auth-words' },
+    const form = h('form', { class: 'auth-form' }, err, h('div', { class: 'auth-words' },
       ...boxes.map((b, i) => h('label', { class: 'auth-word' }, h('span', {}, String(i + 1)), b))),
-      ...(own ? [own.label] : []), err, go,
+      ...(own ? [own.label] : []), go,
       h('button', { class: 'text', type: 'button', onclick: () => show('lost') }, t('auth.phrase.lost')))
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
@@ -340,26 +340,28 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
         const c = classify(e)
         sync()
         err.removeAttribute('hidden')
-        err.replaceChildren(...(c.kind === 'offline' ? [t('auth.err.offline.body')]
-          : [h('b', {}, t('auth.phrase.wrong')), t('auth.phrase.wrong.body')]))
+        err.replaceChildren(c.kind === 'offline'
+          ? callout({ tone: 'bad', icon: 'cloud-off', title: t('auth.err.offline.title'), body: t('auth.err.offline.body') })
+          : callout({ tone: 'bad', icon: 'info', title: t('auth.phrase.wrong'), body: t('auth.phrase.wrong.body') }))
       }
     })
-    frame([h('h1', {}, t('auth.phrase.title')), h('p', { class: 'sub' }, t('auth.phrase.sub')), stale,
-      h('p', { class: 'sub' }, t('auth.phrase.pick'), ' ',
-        h('button', { class: 'text', type: 'button', onclick: () => external(linkScreen) }, t('auth.phrase.approve'))),
+    frame([h('h1', {}, t('auth.phrase.title')), h('p', { class: 'sub' }, t('auth.phrase.sub')),
+      h('p', { class: 'sub auth-phrase-sub' }, carry !== undefined ? t('auth.phrase.sub2') + ' ' : '', t('auth.phrase.pick'), ' ',
+        h('button', { class: 'text', type: 'button', onclick: () => external(linkScreen) }, t('auth.phrase.approve')), '.'), stale,
       form], { label: t('auth.back.signin'), onClick: async () => { carry = undefined; await pass.lock(); show('sign-in') } })
     boxes[0]!.focus()
   }
 
   function lost(): void {
-    const row = (cls: string, title: string, sub: string) =>
-      h('a', { class: cls, href: opts.accountUrl, target: '_blank', rel: 'noopener noreferrer' }, h('b', {}, title), h('small', {}, sub))
+    const row = (cls: string, ic: string, title: string, sub: string) =>
+      h('a', { class: `row ${cls}`, href: opts.accountUrl, target: '_blank', rel: 'noopener noreferrer' }, icon(ic, 16),
+        h('div', { class: 'txt' }, h('span', { class: 't' }, title), h('span', { class: 's' }, sub)), icon('chevron-right', 16))
     frame([h('h1', {}, t('auth.lost.title')), h('p', { class: 'sub' }, t('auth.lost.sub')),
-      h('div', { class: 'auth-list' },
-        row('', t('auth.lost.billing'), t('auth.lost.billing.sub')),
-        row('danger-row', t('auth.lost.erase'), t('auth.lost.erase.sub')),
-        row('danger-row', t('auth.lost.delete'), t('auth.lost.delete.sub'))),
-      banner('', t('auth.lost.help'), t('auth.lost.help.body'), 'note'),
+      h('div', { class: 'group auth-list' },
+        row('', 'clock', t('auth.lost.billing'), t('auth.lost.billing.sub')),
+        row('danger-row', 'trash', t('auth.lost.erase'), t('auth.lost.erase.sub')),
+        row('danger-row', 'x', t('auth.lost.delete'), t('auth.lost.delete.sub'))),
+      banner('', t('auth.lost.help'), t('auth.lost.help.body'), 'mail'),
       h('button', { class: 'wide', type: 'button', onclick: () => show('phrase') }, t('auth.lost.found'))],
       { label: t('auth.back.phrase'), onClick: () => show('phrase') })
   }

@@ -56,16 +56,17 @@
 .auth-twofa-err[hidden] { display: none; }
 .auth-hint { color: var(--ink-3); font-size: 12px; text-align: center; margin: 0; }
 .auth-words { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.auth-word { flex-direction: row; align-items: center; gap: 6px; padding: 0 10px; background: var(--paper-3); border-radius: 12px; }
-.auth-word span { font-size: 11px; color: var(--ink-3); min-width: 14px; }
-.auth-word input { flex: 1; min-width: 0; padding: 10px 0; background: none; border: 0; font-family: var(--mono); font-size: 13px; }
-.auth-word:focus-within { outline: 2px solid var(--focus); }
-.auth-word.bad { outline: 1px solid var(--red); }
-.auth-list { background: var(--card); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; }
-.auth-list a { display: flex; flex-direction: column; padding: 10px 14px; text-decoration: none; color: var(--ink); }
-.auth-list a + a { border-top: 1px solid var(--line); }
-.auth-list a small { color: var(--ink-3); font-size: 12px; }
-.auth-list a.danger-row b { color: var(--red); }
+.auth-word { flex-direction: row; align-items: center; gap: 6px; padding: 0 10px; height: var(--field); background: var(--field-bg); border: 1px solid var(--hair); border-radius: var(--field-r); }
+.auth-word span { font-size: var(--fs-cap); line-height: var(--lh-cap); color: var(--ink-4); min-width: 14px; }
+.auth-word input { flex: 1; min-width: 0; height: 100%; padding: 0; background: none; border: 0; box-shadow: none; font-family: var(--mono); font-size: var(--fs-body); }
+.auth-word:has(input[aria-invalid=true]) { border-color: var(--red); }
+.auth-word:has(input:focus-visible) { border-color: var(--amber-deep); }
+.auth .sub button.text { color: var(--ink); }
+.auth .auth-phrase-sub { font-size: var(--fs-cap); line-height: var(--lh-cap); }
+.auth .auth-phrase-sub button.text { display: inline; min-height: 0; font-size: inherit; line-height: inherit; }
+.auth-list a.row { text-decoration: none; color: var(--ink); }
+.auth-list a.row.danger-row, .auth-list a.row.danger-row .ic { color: var(--red); }
+.auth-list a.row > svg:last-child, .auth-list a.row.danger-row > svg:last-child { color: var(--ink-4); }
 .beta-pill { margin-left: 2px; padding: 1px 8px; border-radius: 999px; background: var(--amber); color: var(--ink); font-size: 11px; font-weight: 600; letter-spacing: .02em; line-height: 16px; }
 .notenabled-title { font-size: var(--fs-h1); line-height: var(--lh-h1); text-wrap: balance; margin: 0; }
 .notenabled-acts { display: flex; flex-direction: column; gap: 8px; }

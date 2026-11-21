@@ -75,6 +75,7 @@ export const en: Record<string, string> = {
 
   'auth.phrase.title': 'Set up this device',
   'auth.phrase.sub': 'This browser doesn\'t have your encryption keys yet. Restore them to continue.',
+  'auth.phrase.sub2': 'Your password is right.',
   'auth.phrase.pick': 'Enter your 12 words (paste all 12 into any box), or',
   'auth.phrase.approve': 'approve from another device',
   'auth.phrase.word': 'Word {n}',
