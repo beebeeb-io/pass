@@ -93,8 +93,9 @@ test('attachment: 6 MiB upload (2 chunks), download equals original; delete remo
   await (await dl).saveAs(saved)
   const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex')
   expect(sha(readFileSync(saved))).toBe(sha(bytes))
-  await page.getByRole('button', { name: t('attachments.deleteFile', { name: 'six.bin' }) }).click()
-  await page.getByRole('button', { name: tx('attachments.delete') }).click().catch(() => {})
+  await page.getByRole('button', { name: t('attachments.more', { name: 'six.bin' }) }).click()
+  await page.getByRole('menuitem', { name: tx('attachments.delete') }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: tx('attachments.delete') }).click()
   await expect(page.getByText(t('attachments.deleted'))).toBeVisible()
 })
 
