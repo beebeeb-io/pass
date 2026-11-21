@@ -163,7 +163,7 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         chipBtn(t('itemlist.chipAll'), undefined), ...CHIP_TYPES.map((ty) => chipBtn(TYPE_PLURAL[ty]!, ty))),
       ...(f.trash ? [h('div', { class: 'il-trashbar' }, callout({ tone: 'info', icon: 'trash', body: t('itemlist.trashNote') }),
         h('button', { class: 'edit danger', type: 'button', disabled: trashed.length ? false : true, onclick: async () => {
-          if (trashed.length && await confirmDialog({ title: t('itemlist.confirmEmptyTitle', { n: trashed.length }), body: t('itemlist.confirmBody'), confirm: t('itemlist.deleteForever'), danger: true })) void remove(trashed, t('itemlist.done.empty')) } }, icon('trash', 14), t('itemlist.emptyTrashBtn')))] : []),
+          if (trashed.length && await confirmDialog({ title: trashed.length === 1 ? t('itemlist.confirmEmptyTitleOne') : t('itemlist.confirmEmptyTitle', { n: trashed.length }), body: t('itemlist.confirmBody'), confirm: t('itemlist.deleteForever'), danger: true })) void remove(trashed, t('itemlist.done.empty')) } }, icon('trash', 14), t('itemlist.emptyTrashBtn')))] : []),
       body)
   }
 

@@ -57,6 +57,7 @@ export const en: Record<string, string> = {
   'itemlist.edit': 'Edit',
   'itemlist.emptyTrashBtn': 'Empty trash',
   'itemlist.confirmEmptyTitle': 'Delete {n} items forever?',
+  'itemlist.confirmEmptyTitleOne': 'Delete 1 item forever?',
   'itemlist.trashNote': 'Items are deleted for good after 30 days.',
   'itemlist.daysLeft': '{n} days left',
   'itemlist.dayLeft': '{n} day left',
