@@ -43,7 +43,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
   const show = (o: Out, msg: string) => o.setError(msg)
   const back = (onClick: () => void, label = t('signup.back')): Back => ({ label, onClick })
   const txt = (o: { label?: string; icon?: string; input: HTMLInputElement; hint?: string; actions?: HTMLElement[] }) => field(o)
-  const head = (step: Step, title: string, sub: string) => [bar(step), h('h1', {}, title), h('p', { class: 'sub' }, sub)]
+  const head = (step: Step, title: string, sub: string) => [bar(step), h('h1', { tabindex: '-1' }, title), h('p', { class: 'sub' }, sub)]
   /** Runs `fn` with the submit button disabled; failures go to `out`. */
   const guard = (btn: HTMLElement, out: Out, fn: () => Promise<void>, map?: (e: unknown) => string) => async () => {
     btn.setAttribute('disabled', '')
@@ -119,6 +119,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
         h('div', { class: 'group' }, link(TERMS_URL, 'file', t('signup.terms.tos'), t('signup.terms.opens', { url: 'beebeeb.io/terms' })),
           link(PRIVACY_URL, 'shield', t('signup.terms.privacy'), t('signup.terms.opens', { url: 'beebeeb.io/privacy' }))),
         h('div', { class: 'group' }, check(agree, t('signup.terms.agree')), check(know, t('signup.terms.know'))), out.el, go))
+    focusHead()
   }
 
   const stepPassword = () => {
@@ -177,7 +178,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     pw.focus()
   }
 
-  const blur = () => (document.activeElement as HTMLElement | null)?.blur()
+  const focusHead = () => (root.querySelector('h1') as HTMLElement | null)?.focus()
   const stepPhrase = async () => {
     phrase = await pass.signUpPhrase()
     const wrote = h('input', { type: 'checkbox', id: 'su-wrote' })
@@ -197,7 +198,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
         sm('download', t('signup.phrase.save'), saveFile),
         sm('file', t('signup.phrase.print'), () => window.print())),
       h('label', { class: 'su-check', for: 'su-wrote' }, wrote, t('signup.phrase.wrote')), go)
-    blur()
+    focusHead()
   }
 
   const stepConfirm = async (positions?: number[]) => {

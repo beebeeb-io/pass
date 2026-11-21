@@ -19,7 +19,7 @@
   .signup h1 { line-height: 32px; }
 }
 .signup .locktile, .signup .su-spin { align-self: center; }
-.su-check { cursor: pointer; align-items: flex-start; font-size: var(--fs-body); color: var(--ink-2); }
+.su-check { display: flex; gap: 8px; cursor: pointer; align-items: flex-start; font-size: var(--fs-body); color: var(--ink-2); }
 .su-check input { margin-top: 2px; }
 .signup .group .row { text-decoration: none; color: var(--ink); }
 .signup .group .row .ic:first-child { color: var(--ink-3); flex: none; }
@@ -35,7 +35,7 @@
 .su-actions .sm { display: inline-flex; align-items: center; gap: 6px; }
 .signup .auth-form input.mono { font-family: var(--mono); }
 .su-ok { align-self: center; display: grid; place-items: center; width: 56px; height: 56px; border-radius: 16px; background: var(--green-bg); color: var(--green); margin-top: 12px; }
-.signup .auth:has(.su-ok) { align-items: center; text-align: center; }
+.signup .auth:has(.su-ok) > h1, .signup .auth:has(.su-ok) > .sub { text-align: center; }
 .signup h1:focus { outline: none; }
 .su-spin { width: 56px; height: 56px; border-radius: 50%; border: 4px solid var(--line); border-top-color: var(--ink); animation: su-spin 0.9s linear infinite; margin-top: 24px; }
 @keyframes su-spin { to { transform: rotate(360deg); } }
