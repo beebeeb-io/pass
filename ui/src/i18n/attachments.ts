@@ -10,6 +10,7 @@ export const en: Record<string, string> = {
   'attachments.deleteBody': 'This cannot be undone.',
   'attachments.more': 'Actions for {name}',
   'attachments.count': '{n} files · {size}',
+  'attachments.count.one': '1 file · {size}',
   'attachments.caption': 'Files are encrypted on this device before they upload. {used} of {limit} used.',
   'attachments.deleted': 'Attachment deleted',
   'attachments.added': 'Attachment added',

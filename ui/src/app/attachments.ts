@@ -82,7 +82,7 @@ export function attachmentsList(ctx: Ctx, row: ItemRow): HTMLElement {
   const sec = h('section', { class: 'attachments' })
   if (list.length) {
     sec.append(
-      h('div', { class: 'att-head' }, h('span', { class: 'ttl' }, t('attachments.title')), h('span', { class: 'cnt' }, t('attachments.count', { n: list.length, size: fmtSize(total) }))),
+      h('div', { class: 'att-head' }, h('span', { class: 'ttl' }, t('attachments.title')), h('span', { class: 'cnt' }, t(list.length === 1 ? 'attachments.count.one' : 'attachments.count', { n: list.length, size: fmtSize(total) }))),
       h('div', { class: 'group' }, ...list.map((a) => entry(ctx, row, a, canWrite))))
   } else if (!canWrite) sec.append(h('p', { class: 'empty' }, t('attachments.empty')))
   if (canWrite) sec.append(attachmentsPanel(ctx, row, sec, list.length > 0))
@@ -102,7 +102,9 @@ export function attachmentsPanel(ctx: Ctx, row: ItemRow, dropTarget: HTMLElement
     try {
       const u = await ctx.pass.usage()
       const pct = u.limit > 0 ? Math.min(100, Math.round((u.used / u.limit) * 100)) : 0
-      const bar = h('div', { class: 'bar', role: 'progressbar', 'aria-label': t('attachments.meterLabel'), 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('i', { style: `width:${pct}%` }))
+      const fill = h('i')
+      fill.style.width = pct + '%'
+      const bar = h('div', { class: 'bar', role: 'progressbar', 'aria-label': t('attachments.meterLabel'), 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, fill)
       meter.replaceChildren(h('span', { class: 'cap' }, t('attachments.caption', { used: fmtSize(u.used), limit: fmtSize(u.limit) })), bar)
     } catch { meter.replaceChildren() }
   }
