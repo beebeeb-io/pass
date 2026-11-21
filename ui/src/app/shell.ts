@@ -24,7 +24,7 @@ import { sendPanel } from './send.ts'
 import { settingsPanel } from './settings.ts'
 import { sharePanel, sharedPanel } from './share.ts'
 import { travelPanel } from './travel.ts'
-import { noVaults, vaultNav } from './vaults.ts'
+import { invalidateCounts, noVaults, vaultNav } from './vaults.ts'
 
 const MAIN: ItemType[] = ['login', 'note', 'ssh', 'card', 'identity', 'passkey']
 const MORE: ItemType[] = ['password', 'wifi', 'api_credential', 'passport', 'driver_licence', 'document', 'custom']
@@ -102,6 +102,9 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       loadErr = fail(e)
     }
     if (ctx.sel && !ctx.rows.some((r) => r.id === ctx.sel)) ctx.sel = undefined
+    // every item mutation reloads through here: other vaults' counts are stale (a move changes two), and the sidebar redraws
+    invalidateCounts()
+    if (sideReady) drawSide()
   }
   async function reloadVaults() {
     ctx.vaults = await pass.vaults()
@@ -111,6 +114,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     ctx.vault = v; ctx.sel = undefined; ctx.filter = {}; search.value = ''; panel = { k: 'item' }; view = 'list'; setNav(false)
     await load(); drawAll()
   }
+  let sideReady = false
   await load()
   try { email = await pass.email() } catch { /* footer shows no address */ }
   try { online = await pass.online(); synced = await pass.lastSynced() } catch { /* assume online */ }
@@ -128,6 +132,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   const app = h('div', { class: 'app', 'data-view': view }, side, scrim,
     h('div', { class: 'mainwrap' }, top, banners, h('div', { class: 'cols' }, listCol, h('div', { class: 'detailcol' }, detail))))
   show(app)
+  sideReady = true
   root.addEventListener('pointerdown', idle)
   root.addEventListener('keydown', idle)
   const poll = setInterval(() => void watch(), 1000)

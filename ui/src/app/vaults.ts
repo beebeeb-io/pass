@@ -10,13 +10,20 @@ const iconOf = (v: Vault) => (v.icon && ICONS[v.icon] ? v.icon : 'vault')
 const colorOf = (v: Vault) => (COLORS.includes(v.color ?? '') ? v.color! : '')
 const shared = (v: Vault) => v.role !== 'owner'
 const counts = new Map<string, number>()
+/** One counting rule for vault rows: not trashed, not archived (same as "All items"). */
+const liveN = (rs: { item: { trashed?: number; archived?: boolean | number } }[]) => rs.filter((r) => !r.item.trashed && !r.item.archived).length
+
+/** Forget cached vault counts (all, or just `ids`): the next sidebar draw fetches them again. */
+export function invalidateCounts(ids?: string[]) {
+  if (!ids) counts.clear(); else for (const id of ids) counts.delete(id)
+}
 
 /** The sidebar's vault list. */
 export function vaultNav(ctx: Ctx): Node[] {
   const row = (v: Vault) => {
     const cnt = h('span', { class: 'cnt' }, counts.has(v.id) ? String(counts.get(v.id)) : '')
-    if (v.id === ctx.vault.id) counts.set(v.id, ctx.rows.length), cnt.textContent = String(ctx.rows.length)
-    else if (!counts.has(v.id)) void ctx.pass.items(v.id).then((r) => { counts.set(v.id, r.length); cnt.textContent = String(r.length) }, () => {})
+    if (v.id === ctx.vault.id) counts.set(v.id, liveN(ctx.rows)), cnt.textContent = String(liveN(ctx.rows))
+    else if (!counts.has(v.id)) void ctx.pass.items(v.id).then((r) => { counts.set(v.id, liveN(r)); cnt.textContent = String(liveN(r)) }, () => {})
     const on = v.id === ctx.vault.id
     return h('div', { class: 'vrow' },
       h('button', { class: 'nav', type: 'button', 'aria-current': on ? 'page' : false, title: shared(v) ? t('vaults.role', { role: v.role }) : false, onclick: () => void ctx.setVault(v) },
@@ -70,7 +77,7 @@ function vaultMenu(ctx: Ctx) {
   pop.append(h('div', { class: 'sec' }, t('vaults.section')),
     ...ctx.vaults.map((v) => h('button', { type: 'button', role: 'menuitem', onclick: () => { m.close(); void ctx.setVault(v) } },
       h('span', { class: colorOf(v) ? `vc-${colorOf(v)}` : '' }, icon(iconOf(v), 17)),
-      h('span', { class: 'tx' }, v.name || t('vaults.default'), h('small', {}, t('vaults.items', { n: counts.get(v.id) ?? (v.id === ctx.vault.id ? ctx.rows.length : 0) }))),
+      h('span', { class: 'tx' }, v.name || t('vaults.default'), h('small', {}, t('vaults.items', { n: counts.get(v.id) ?? (v.id === ctx.vault.id ? liveN(ctx.rows) : 0) }))),
       ...(shared(v) ? [h('span', { class: 'shared' }, t('vaults.shared'))] : []), ...(v.id === ctx.vault.id ? [icon('back', 14)] : []))),
     h('button', { type: 'button', role: 'menuitem', onclick: () => { m.close(); vaultDialog(ctx) } }, icon('plus', 17), h('span', { class: 'tx' }, t('vaults.create'))),
     h('div', { class: 'sec' }, t('vaults.types')),
