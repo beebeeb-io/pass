@@ -40,6 +40,7 @@ export function attachSnapshot(core: PassCore, s: SessionLike | undefined = core
       return run
     }
   }
+  guardUnlocked(s)
   const guard = () => { if (offlineLoaded.has(s)) { if (!isOnline(s)) throw new OfflineReadOnly(); offlineLoaded.delete(s) } }
   const forget = (a: any[]) => { (s as any).forgetCached?.(a[0], a[1]) } // the mirror must not serve the pre-save copy
   wrap('listVaults', () => writeSnapshot(core, s))
@@ -63,6 +64,20 @@ export function attachSnapshot(core: PassCore, s: SessionLike | undefined = core
   wrap('updateVaultMeta', undefined, guard)
   wrap('travelSet', () => dropSnapshot(core))
   wrap('vaultTravelSafe', () => dropSnapshot(core))
+}
+
+/** `isUnlocked` is a sync `&self` wasm call: while an async call holds the session's borrow it throws "recursive use of an object",
+ *  and core.s() runs it before every call (a sidebar count fetch racing a vault open made the open fail). A session that is busy is
+ *  unlocked, so a borrow clash answers with the last known state; any other error still throws. */
+export function guardUnlocked(s: SessionLike): void {
+  const orig = s.isUnlocked.bind(s)
+  let last = true
+  s.isUnlocked = () => {
+    try { return (last = orig()) } catch (e) {
+      if (/recursive use of an object|unsafe aliasing/i.test(e instanceof Error ? e.message : String(e))) return last
+      throw e
+    }
+  }
 }
 
 /** After an unlock: with no network, load the stored snapshot so the list is readable. True when it was loaded. */
