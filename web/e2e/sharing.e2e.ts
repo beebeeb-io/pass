@@ -1,7 +1,27 @@
 // Tasks 69, 70, 71: share across two accounts, Send link opens once, emergency access.
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { createItem, newUser, openItem, openTool, recordRequests, rnd, signUpWithVault, unlockWithPassword } from './lib/app.ts'
 import { t, tx } from './lib/t.ts'
+
+/** Open the item's Share dialog (scope "This item"), type the address, press Share. `compare`: the 60-digit safety-number card must come
+ *  first and Share stays off until it is ticked; otherwise it must not appear at all. Ends on the "Waiting for <email>" notice. */
+async function shareItemTo(page: Page, title: string, email: string, opts: { compare: boolean }): Promise<void> {
+  await openItem(page, title)
+  await page.getByRole('button', { name: t('item.act.share'), exact: true }).click()
+  await page.getByLabel(t('share.email')).fill(email)
+  await page.getByRole('button', { name: tx('share.send') }).click()
+  const match = page.getByLabel(t('share.card.match'))
+  if (opts.compare) {
+    await expect(match).toBeVisible()
+    expect(((await page.locator('.shr-card-cmp .shr-groups').first().textContent()) ?? '').replace(/\D/g, '')).toHaveLength(60)
+    await expect(page.getByRole('button', { name: tx('share.send') })).toBeDisabled()
+    await match.check()
+    await page.getByRole('button', { name: tx('share.send') }).click()
+  }
+  await expect(page.getByText(t('share.waiting', { email }))).toBeVisible()
+  if (!opts.compare) await expect(match).toHaveCount(0)
+}
+const closeShare = (page: Page) => page.getByRole('button', { name: t('share.close'), exact: true }).click()
 
 test('user A shares a vault with B, B sees the item; revoke removes it (69)', async ({ page, browser }) => {
   const a = await signUpWithVault(page, 'Team')
@@ -51,16 +71,40 @@ test('user A shares ONE item (scope "This item") with B, who opens it from Share
   await createItem(page, 'shell.new.login', title, [[/^password/i, 'pw-' + rnd()]])
   const b = await newUser(browser)
   const bAcct = await signUpWithVault(b.page, 'Mine')
-  await openItem(page, title)
-  await page.getByRole('button', { name: t('item.act.share'), exact: true }).click()
-  // the dialog opens on "This item": no scope switch, no "item key unknown" error
-  await page.getByLabel(t('share.email')).fill(bAcct.email)
-  await page.getByRole('button', { name: tx('share.send') }).click()
-  await expect(page.getByText(t('share.sentItem', { name: title, email: bAcct.email }))).toBeVisible()
+  await shareItemTo(page, title, bAcct.email, { compare: true })
   await b.page.reload()
   await unlockWithPassword(b.page, bAcct.password)
   await openTool(b.page, 'shell.shared')
   await expect(b.page.getByText(title).first()).toBeVisible({ timeout: 60_000 })
+  await b.ctx.close()
+})
+
+test('first item share asks A to compare, B sees Unverified until B compares; the second share does not ask again (pf-203/216)', async ({ page, browser }) => {
+  await signUpWithVault(page, 'Solo')
+  const one = 'first-' + rnd(), two = 'second-' + rnd()
+  await createItem(page, 'shell.new.login', one, [[/^password/i, 'pw-' + rnd()]])
+  await createItem(page, 'shell.new.login', two, [[/^password/i, 'pw-' + rnd()]])
+  const b = await newUser(browser)
+  const bAcct = await signUpWithVault(b.page, 'Mine')
+  await shareItemTo(page, one, bAcct.email, { compare: true })
+  await closeShare(page)
+  // pinned now: the next share to the same address goes straight through
+  await shareItemTo(page, two, bAcct.email, { compare: false })
+  // B's side: the sender is "Unverified" with a Compare button until B has compared the same number
+  await b.page.reload()
+  await unlockWithPassword(b.page, bAcct.password)
+  await openTool(b.page, 'shell.shared')
+  await expect(b.page.getByText(one).first()).toBeVisible({ timeout: 60_000 })
+  await expect(b.page.getByText(t('share.unverified')).first()).toBeVisible()
+  await b.page.getByRole('button', { name: t('share.compare'), exact: true }).first().click()
+  const bGroups = b.page.locator('.shr-ov .shr-groups').first()
+  await expect(bGroups).toBeVisible()
+  expect(((await bGroups.textContent()) ?? '').replace(/\D/g, '')).toHaveLength(60)
+  await expect(b.page.getByRole('button', { name: t('share.compare.confirm'), exact: true })).toBeDisabled()
+  await b.page.getByLabel(t('share.card.match')).check()
+  await b.page.getByRole('button', { name: t('share.compare.confirm'), exact: true }).click()
+  await expect(b.page.getByText(t('share.compare.done'))).toBeVisible()
+  await expect(b.page.getByText(t('share.unverified'))).toHaveCount(0)
   await b.ctx.close()
 })
 
@@ -70,17 +114,13 @@ test('owner edits a shared item, B sees the edit after reload (pass-review-bugs 
   await createItem(page, 'shell.new.login', title, [[/^password/i, 'pw-' + rnd()]])
   const b = await newUser(browser)
   const bAcct = await signUpWithVault(b.page, 'Mine')
-  await openItem(page, title)
-  await page.getByRole('button', { name: t('item.act.share'), exact: true }).click()
-  await page.getByLabel(t('share.email')).fill(bAcct.email)
-  await page.getByRole('button', { name: tx('share.send') }).click()
-  await expect(page.getByText(t('share.sentItem', { name: title, email: bAcct.email }))).toBeVisible()
+  await shareItemTo(page, title, bAcct.email, { compare: true })
   await b.page.reload()
   await unlockWithPassword(b.page, bAcct.password)
   await openTool(b.page, 'shell.shared')
   await expect(b.page.getByText(title).first()).toBeVisible({ timeout: 60_000 })
   // the owner edits the title; the refreshed copy is pushed
-  await page.getByRole('button', { name: t('share.close'), exact: true }).click() // focus is gone after Send, so Escape would not reach the dialog
+  await closeShare(page) // focus is gone after Send, so Escape would not reach the dialog
   await openItem(page, title)
   await page.getByRole('button', { name: t('item.edit'), exact: true }).click()
   await page.getByLabel(t('editor.title')).fill(title + '-edited')
@@ -135,7 +175,7 @@ test('emergency access: grant, request, approve sooner, grantee reads an item (7
   await page.getByLabel(t('emergency.email')).fill(bAcct.email)
   await page.getByLabel(t('emergency.wait')).fill('7')
   await page.getByRole('button', { name: t('emergency.invite') }).click()
-  await expect(page.getByText(bAcct.email).first()).toBeVisible()
+  await expect(page.getByText(t('emergency.invited'))).toBeVisible()
   await openTool(b.page, 'shell.emergency')
   await b.page.getByRole('button', { name: t('emergency.accept'), exact: true }).first().click()
   await expect(b.page.getByText(t('emergency.accepted'))).toBeVisible()

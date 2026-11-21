@@ -167,7 +167,13 @@ export async function myItemShares(core: PassCore): Promise<OutgoingShare[]> { r
 export async function revokeItemShare(core: PassCore, shareId: string): Promise<void> { await w(core).revokeItemShare(shareId) }
 /** "The numbers match" for `userId`'s number (the one of `keyFp`): marks the pin compared and saves the pin store. */
 export async function markCompared(core: PassCore, userId: string, keyFp: string): Promise<boolean> {
-  return withPeers(core, async (s) => s.peerMarkCompared(userId, keyFp))
+  return withPeers(core, async (s) => {
+    if (s.peerMarkCompared(userId, keyFp)) return true
+    // An item share's sender is never pinned (item shares open automatically): pin it by id now, as compared (core's `repin`
+    // fetches the key again and refuses when its fingerprint is not the one compared).
+    await s.peerRepin('', userId, true, keyFp)
+    return true
+  })
 }
 export async function transferOwnership(core: PassCore, vaultId: string, userId: string): Promise<void> { await w(core).transferOwnership(vaultId, userId) }
 export async function leaveVault(core: PassCore, vaultId: string): Promise<void> { await w(core).leaveVault(vaultId) }
