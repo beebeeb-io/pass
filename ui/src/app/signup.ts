@@ -7,6 +7,7 @@ import type { AppOptions } from './ctx.ts'
 import { copyText } from './clipboard.ts'
 import { h, icon, lockup } from './dom.ts'
 import { authShell } from './authshell.ts'
+import { plainError } from './format.ts'
 import { callout, field, strengthMeter } from './ui.ts'
 import { t } from '../i18n.ts'
 
@@ -211,7 +212,12 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     const asked = positions
     const inputs = asked.map((p) => h('input', { type: 'text', class: 'mono', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: true }))
     const fields = asked.map((p, i) => txt({ label: t('signup.confirm.word', { n: p }), input: inputs[i]! }))
-    const out = { setError(m?: string) { if (m === undefined) fields.forEach((f) => f.setError()) } }
+    const errBox = h('div', { class: 'error', role: 'alert', hidden: true })
+    const out = { setError(m?: string) {
+      if (m === undefined) fields.forEach((f) => f.setError())
+      errBox.textContent = m ?? ''
+      errBox.hidden = !m
+    } }
     const go = h('button', { class: 'primary', type: 'submit' }, t('signup.confirm.go'))
     const run = guard(go, out, async () => {
       const words: Record<number, string> = {}
@@ -219,7 +225,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
       await pass.signUpConfirmWords(words)
       stepDevice()
     }, (e) => {
-      if (!/wrong|words|match/.test(raw(e))) return errMessage((e as Error).message) || t('signup.error')
+      if (!/wrong|words|match/.test(raw(e))) return plainError(new Error(errMessage((e as Error).message) || (e as Error).message))
       // Only the field that differs is marked, and only on the field itself.
       const bad = asked.map((p, i) => inputs[i]!.value.trim().toLowerCase() !== (phrase[p - 1] ?? '').toLowerCase())
       if (!bad.some(Boolean)) bad.fill(true)
@@ -228,7 +234,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
       return ''
     })
     draw(back(() => void stepPhrase()), ...head('confirm', t('signup.confirm.title'), t('signup.confirm.sub')),
-      form(run, ...fields.map((f) => f.el), go),
+      form(run, ...fields.map((f) => f.el), errBox, go),
       h('button', { class: 'link', type: 'button', onclick: () => void stepPhrase() }, t('signup.confirm.show')))
     inputs[0]?.focus()
   }
