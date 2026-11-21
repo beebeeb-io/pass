@@ -47,7 +47,7 @@ const su = (core: PassCore): SignUpLike => {
 }
 
 /** The new session is signed in and unlocked: keep it, remember the email and seal the key for later password unlocks. */
-async function adopt(core: PassCore, session: SessionLike, email: string, phrase: string, password: string): Promise<void> {
+async function adopt(core: PassCore, session: SessionLike, email: string, phrase: string, password: string): Promise<string | undefined> {
   core.dropSession()
   core.session = core.watch(session)
   attachSnapshot(core)
@@ -57,7 +57,7 @@ async function adopt(core: PassCore, session: SessionLike, email: string, phrase
     await core.env.local.set({ sealed: { email: email.toLowerCase(), b64: btoa(String.fromCharCode(...sealed)) } })
   }
   core.touch()
-  await registerDevice(core)
+  return registerDevice(core)
 }
 
 export async function signUpStart(core: PassCore, email: string): Promise<number> {
@@ -108,5 +108,7 @@ export async function recoverFinish(core: PassCore, newPassword: string): Promis
   const session = await account(core).recoverFinish(newPassword)
   const { email, recoverPhrase } = f
   flows.delete(core)
-  await adopt(core, session, email, recoverPhrase, newPassword)
+  // Recovery registers the device and seals the session like sign-up; a failure reaches the caller (plainError).
+  const failed = await adopt(core, session, email, recoverPhrase, newPassword)
+  if (failed) throw new Error(failed)
 }

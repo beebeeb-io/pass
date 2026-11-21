@@ -138,8 +138,9 @@ pub async fn recover_finish(new_password: &str) -> Result<PassSession, JsError> 
     account::recover_finish(&driver, new_password).await.map_err(pe)?;
     RECOVERING.with(|r| r.borrow_mut().take());
     let mut auth = AuthSession::new(driver.clone());
-    // The driver holds the new session token already.
-    auth.assume_signed_in();
+    // The driver holds the new session token: the auth session adopts it so `sealSession` can read it.
+    let token = driver.session_token().ok_or_else(|| err("no_session_token"))?;
+    auth.adopt_session(&token);
     auth.unlock_with_recovery_phrase(&phrase).map_err(pe)?;
     Ok(session_from(auth, driver))
 }
