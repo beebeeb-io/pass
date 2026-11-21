@@ -50,7 +50,7 @@ test('device link: cancel returns to the start, a new start gets a fresh code (2
   await b.ctx.close()
 })
 
-test('device link: an approval started before lock is refused after unlock (206, approver state cleared)', async ({ page, browser }) => {
+test('device link: an approval started before lock is gone after lock and unlock, B is not approved (206)', async ({ page, browser }) => {
   const a = await signUpWithVault(page)
   const b = await newUser(browser)
   const code = await startLink(b.page, a)
@@ -61,15 +61,12 @@ test('device link: an approval started before lock is refused after unlock (206,
   const approveBtn = page.getByRole('button', { name: t('approve.approve') })
   await expect(approveBtn).toBeVisible()
   // lock and unlock A while the review screen is open: the in-memory approver state is cleared by lock
-  const stale = await approveBtn.elementHandle()
   await lockNow(page)
   await unlockWithPassword(page, a.password)
-  // the review screen may be gone with the lock; if the old button is still attached, pressing it must be refused
-  if (await stale!.evaluate((el) => el.isConnected)) {
-    await stale!.click()
-    await expect(page.getByText(t('approve.failed'))).toBeVisible()
-  }
-  // either way B was never approved
+  // the review screen (and its in-memory approver state) is gone after lock+unlock: no Approve button, nothing was sent to B
+  await expect(approveBtn).toHaveCount(0)
+  await expect(page.getByText(t('approve.reviewSub'))).toHaveCount(0)
+  // B was never approved
   await expect(b.page.getByRole('heading', { name: t('link.approvedTitle') })).toHaveCount(0)
   await b.ctx.close()
 })
