@@ -102,13 +102,20 @@ export function pinBoxes(onFull: (pin: string) => void) {
 
 const note = (kind: 'bad' | 'info', title: string, body: string, _live = true) => callout({ tone: kind, icon: 'info', title, body })
 
+let extHost = false
+/** Password field with a lock icon and the "Password" placeholder (PM-02). */
+const pwField = (input: HTMLInputElement): HTMLElement => {
+  input.setAttribute('placeholder', t('lockscreen.password'))
+  return h('div', { class: 'lock-field' }, h('span', { class: 'lock-field-ic', 'aria-hidden': 'true' }, icon('lock', 14)), input)
+}
+
 function shell(root: HTMLElement, title: string, sub: string, reason: string | undefined, ...body: Node[]) {
   document.querySelectorAll('.toast').forEach((el) => el.remove()) // a Settings toast must not outlive the unlock (V6-08)
   root.replaceChildren(h('div', { class: 'lock-screen' }, h('div', { class: 'auth lock-group' }, lockup({ size: 44 }),
     h('h1', {}, title), h('p', { class: 'sub' }, sub), ...(reason ? [h('p', { class: 'sub lock-reason' }, reason)] : []),
     h('div', { class: 'lock-card' }, ...body))))
 }
-const reasonText = (r?: 'travel' | 'reload') => r === 'travel' ? t('lockscreen.reasonTravel') : r === 'reload' ? t('lockscreen.reasonReload') : undefined
+const reasonText = (r?: 'travel' | 'reload') => r === 'travel' ? t('lockscreen.reasonTravel') : r === 'reload' && !extHost ? t('lockscreen.reasonReload') : undefined
 /** Label above the password field (PM-02). */
 const pwLabel = () => h('label', { class: 'lock-label', for: 'lock-pw' }, t('lockscreen.password'))
 
@@ -127,6 +134,7 @@ export async function offerAfterSignIn(pass: PassApi): Promise<void> {
 
 export function lockScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Done): void {
   dismissOffer()
+  extHost = opts.host === 'extension' // a reload does not lock in the extension, so the web sentence is hidden there
   void draw(root, pass, opts, done, {})
 }
 
@@ -153,7 +161,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
     const err = h('div', { class: 'error', hidden: true, role: 'alert' })
     const go = h('button', { class: 'primary', type: 'submit' }, t('lockscreen.signIn'))
     const form = h('form', { class: 'lock-card', autocomplete: 'on' }, h('input', { type: 'hidden', name: 'username', autocomplete: 'username', value: email }),
-      pwLabel(), pw, err, go)
+      pwLabel(), pwField(pw), err, go)
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       go.setAttribute('disabled', '')
@@ -207,7 +215,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
   const pw = h('input', { id: 'lock-pw', type: 'password', autocomplete: 'current-password', 'aria-label': t('lockscreen.password') })
   const go = h('button', { class: 'primary', type: 'submit' }, t('lockscreen.unlock'))
   const msg = h('div', {})
-  const form = h('form', { class: 'lock-card' }, pwLabel(), pw, go)
+  const form = h('form', { class: 'lock-card' }, pwLabel(), pwField(pw), go)
   let timer: ReturnType<typeof setInterval> | undefined
   const wait = () => {
     const s = Math.ceil((info.waitUntilMs - Date.now()) / 1000)
