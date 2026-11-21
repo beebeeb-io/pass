@@ -4,25 +4,40 @@
 use beebeeb_pass::api::Role;
 use beebeeb_pass::peers::{self, PeerStore};
 use beebeeb_pass::share::{self as crate_share, Invite, Member, SharedItem};
-use std::sync::Mutex;
 
 use crate::net::block_on;
 
 use super::*;
 
-/// The pin store of this run (crypto-review H1.4/H1.5). Held in memory only until the desktop screens for the compare
-/// step and the sealed `peers` file land (pf-205): until then a first item share answers `CompareRequired`.
-static PEERS: Mutex<Option<PeerStore>> = Mutex::new(None);
-
-pub(crate) fn peers_copy() -> PeerStore {
-    let mut p = PEERS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-    p.set_now(now);
-    p
+/// The pin store, opened from `peers.json` with the session's master key (empty when there is none yet). The clock is set.
+pub(crate) fn peers_copy(s: &Shared) -> PeerStore {
+    lock(s).with_parts(|auth, _| auth.master_key().map(crate::pins::load)).unwrap_or_default()
 }
 
-pub(crate) fn peers_put(p: PeerStore) {
-    *PEERS.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+/// Writes the store back when a call changed it (a pin, an accepted invite, a compare).
+pub(crate) fn peers_put(s: &Shared, mut p: PeerStore) {
+    lock(s).with_parts(|auth, _| {
+        if let Some(m) = auth.master_key() {
+            crate::pins::save(m, &mut p);
+        }
+    });
+}
+
+/// A number to compare out loud: the 12 groups of 5 digits and the fingerprint of the key they cover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Safety {
+    pub digits: String,
+    pub key_fp: String,
+}
+
+/// What a share job needs to carry on after a compare: the fingerprint that was shown, and whether the pin of a changed
+/// key is replaced first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compared {
+    pub key_fp: String,
+    /// The account the new key belongs to (empty when not a key change).
+    pub user_id: String,
+    pub repin: bool,
 }
 
 /// Why a share job failed. `NotFound` is the server saying nobody has that Beebeeb address.
@@ -30,9 +45,9 @@ pub(crate) fn peers_put(p: PeerStore) {
 pub enum ShareFail {
     NotFound,
     /// First contact: the safety number must be compared before a key is sealed.
-    CompareRequired,
-    /// The server named a different key or account than the one pinned.
-    PeerChanged,
+    CompareRequired(Safety),
+    /// The server named a different key or account than the one pinned: compare the new number, then trust it.
+    PeerChanged { user_id: String, old_digits: String, new: Safety },
     /// An invite this device did not accept.
     NotAccepted,
     Other(Fail),
@@ -42,19 +57,33 @@ impl ShareFail {
     pub fn words(&self) -> &'static str {
         match self {
             ShareFail::NotFound => "No Beebeeb account uses that address. Ask them to sign up first.",
-            ShareFail::CompareRequired => "Compare the safety number with them before sharing.",
-            ShareFail::PeerChanged => "Their key changed. Compare the new safety number with them before sharing.",
+            ShareFail::CompareRequired(_) => "Compare the safety number with them before sharing.",
+            ShareFail::PeerChanged { .. } => "Their key changed. Compare the new safety number with them before sharing.",
             ShareFail::NotAccepted => "This invite was not accepted on this device.",
             ShareFail::Other(f) => f.words(),
         }
     }
 }
 
+fn body_of(e: &PassError, code: &str) -> serde_json::Value {
+    peers::code_of(e).filter(|(c, _)| *c == code).and_then(|(_, j)| serde_json::from_str(j).ok()).unwrap_or_default()
+}
+
+fn text(v: &serde_json::Value, k: &str) -> String {
+    v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string()
+}
+
 fn share_fail(e: &PassError) -> ShareFail {
     match e {
         PassError::Transport(TransportError::Http { status: 404, .. }) => ShareFail::NotFound,
-        e if peers::code_of(e).is_some_and(|(c, _)| c == peers::COMPARE_REQUIRED) => ShareFail::CompareRequired,
-        e if peers::code_of(e).is_some_and(|(c, _)| c == peers::PEER_KEY_CHANGED) => ShareFail::PeerChanged,
+        e if peers::code_of(e).is_some_and(|(c, _)| c == peers::COMPARE_REQUIRED) => {
+            let b = body_of(e, peers::COMPARE_REQUIRED);
+            ShareFail::CompareRequired(Safety { digits: text(&b, "digits"), key_fp: text(&b, "key_fp") })
+        }
+        e if peers::code_of(e).is_some_and(|(c, _)| c == peers::PEER_KEY_CHANGED) => {
+            let b = body_of(e, peers::PEER_KEY_CHANGED);
+            ShareFail::PeerChanged { user_id: text(&b, "user_id"), old_digits: text(&b, "old_digits"), new: Safety { digits: text(&b, "new_digits"), key_fp: text(&b, "new_key_fp") } }
+        }
         e if peers::code_of(e).is_some_and(|(c, _)| c == peers::INVITE_NOT_ACCEPTED) => ShareFail::NotAccepted,
         _ => ShareFail::Other(fail_write(e)),
     }
@@ -105,12 +134,38 @@ pub fn share_vault(s: &Shared, vault: Uuid, email: &str, role: Role) -> Result<V
     sess.with_parts(|auth, _| block_on(crate_share::members(auth, &vault))).map_err(|e| share_fail(&e))
 }
 
-pub fn share_one_item(s: &Shared, vault: Uuid, item: Uuid, email: &str, role: Role) -> Result<(), ShareFail> {
-    let mut store = peers_copy();
+/// Shares one item. The first share to an address answers `CompareRequired` with the number; the retry carries
+/// `Compared` for the fingerprint that was shown. After a changed key (`PeerChanged`) the retry re-pins first.
+pub fn share_one_item(s: &Shared, vault: Uuid, item: Uuid, email: &str, role: Role, cmp: Option<&Compared>) -> Result<(), ShareFail> {
+    let mut store = peers_copy(s);
     let r = lock(s)
-        .with_parts(|auth, client| block_on(crate_share::share_item(auth, client, &mut store, &vault, &item, email, role, false, "")))
+        .with_parts(|auth, client| {
+            block_on(async {
+                if let Some(c) = cmp.filter(|c| c.repin) {
+                    crate_share::repin(auth, &mut store, email, &c.user_id, true, &c.key_fp).await?;
+                }
+                let (compared, fp) = cmp.map_or((false, ""), |c| (true, c.key_fp.as_str()));
+                crate_share::share_item(auth, client, &mut store, &vault, &item, email, role, compared, fp).await
+            })
+        })
         .map_err(|e| share_fail(&e));
-    peers_put(store);
+    peers_put(s, store);
+    r
+}
+
+/// The number of a person known by id, with the fingerprint it covers (one key fetch).
+pub fn safety(s: &Shared, user_id: &str) -> Result<Safety, ShareFail> {
+    lock(s)
+        .with_parts(|auth, _| block_on(crate_share::safety(auth, user_id)))
+        .map(|i| Safety { digits: i.digits, key_fp: i.key_fp })
+        .map_err(|e| share_fail(&e))
+}
+
+/// The receiving side ticked "the numbers match": pins that exact key as compared. False when no such pin exists.
+pub fn mark_compared(s: &Shared, user_id: &str, key_fp: &str) -> Result<bool, ShareFail> {
+    let mut store = peers_copy(s);
+    let r = store.mark_compared(user_id, key_fp).map_err(|e| share_fail(&e));
+    peers_put(s, store);
     r
 }
 
@@ -126,8 +181,8 @@ pub fn revoke(s: &Shared, vault: Uuid, user_id: &str) -> Result<Vec<Member>, Sha
 }
 
 pub fn incoming(s: &Shared) -> Result<Incoming, ShareFail> {
+    let store = peers_copy(s);
     let mut sess = lock(s);
-    let store = peers_copy();
     let invites = sess.with_parts(|auth, _| block_on(crate_share::invites(auth, &store))).map_err(|e| share_fail(&e))?;
     let items = sess.with_parts(|auth, _| block_on(crate_share::shared_items(auth, &store))).map_err(|e| share_fail(&e))?;
     Ok(Incoming { invites, items })
@@ -136,8 +191,8 @@ pub fn incoming(s: &Shared) -> Result<Incoming, ShareFail> {
 /// Accept an invite; when the owner has already wrapped the key, finish it in the same go.
 pub fn accept(s: &Shared, invite: &Invite) -> Result<Incoming, ShareFail> {
     {
+        let mut store = peers_copy(s);
         let mut sess = lock(s);
-        let mut store = peers_copy();
         let r = match invite.status.as_str() {
             "pending" => sess
                 .with_parts(|auth, _| block_on(crate_share::accept_invite(auth, &mut store, &invite.id)))
@@ -147,7 +202,8 @@ pub fn accept(s: &Shared, invite: &Invite) -> Result<Incoming, ShareFail> {
                 .map_err(|e| share_fail(&e)),
             _ => Ok(()),
         };
-        peers_put(store);
+        drop(sess);
+        peers_put(s, store);
         r?
     }
     incoming(s)

@@ -3,7 +3,7 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::app::share::Mode;
+use crate::app::share::{CompareCard, CompareFor, Mode};
 use crate::flow::share::{can_revoke, fingerprint_rows, role_words};
 use beebeeb_pass::api::Role;
 
@@ -68,6 +68,48 @@ fn compose_title(s: &State) -> String {
     }
 }
 
+/// The number to read out, with the tick that says it matches. `Send` cards gate the Share button (see `compose`);
+/// `Receive` cards carry their own confirm.
+fn compare_card(c: &CompareCard, t: &Theme) -> El {
+    let mut card = col().key("compare-card").gap(6.0).px(12.0).py(10.0).radius(8.0).border(1.0, t.card_border);
+    if c.old_digits.is_some() {
+        card = card.child(
+            label("compare-changed", &format!("{}'s key changed since you last shared with them. Compare the new number before you trust it.", c.who), type_::BODY_SEMI, crate::tokens::red_text(t.dark)).wrap(),
+        );
+    }
+    let title = match c.for_ {
+        CompareFor::Send { .. } => format!("Is this really {}?", c.who),
+        CompareFor::Receive { .. } => format!("Your safety number with {}", c.who),
+    };
+    card = card.child(label("compare-title", &title, type_::BODY_SEMI, t.text).wrap());
+    for (i, r) in fingerprint_rows(&c.digits, 4).iter().enumerate() {
+        card = card.child(label(&format!("compare-row-{i}"), r, type_::META_MONO, t.text));
+    }
+    card = card.child(
+        label("compare-help", "Ask them to read their number out loud, by phone or in person. If every group matches, only they can open what is shared. If anything differs, stop.", type_::BODY, t.text_secondary).wrap(),
+    );
+    card.child(
+        row()
+            .gap(8.0)
+            .child(outline("compare-cancel", "Cancel", t).on_press(|s: &mut State| s.compare_cancel()))
+            .child(spacer())
+            .child(outline("compare-matches", if c.matched { "They match ✓" } else { "They match" }, t).on_press(|s: &mut State| s.compare_toggle())),
+    )
+}
+
+/// "Unverified" until compared on this device, with the button to compare when the sender's id is known.
+fn sender_line(key: &str, who: &str, compared: bool, user_id: Option<&str>, t: &Theme) -> El {
+    let mut r = row().gap(6.0).items_center().child(label(&format!("{key}-from"), &format!("From {who}"), type_::BODY_SM, t.text_secondary));
+    if !compared {
+        r = r.child(pill(&format!("{key}-unverified"), "Unverified", t));
+        if let Some(u) = user_id.filter(|u| !u.is_empty()) {
+            let (u, w) = (u.to_string(), who.to_string());
+            r = r.child(outline(&format!("{key}-compare"), "Compare numbers", t).on_press(move |s: &mut State| s.compare_sender(u.clone(), w.clone())));
+        }
+    }
+    r
+}
+
 fn compose(s: &State, t: &Theme) -> El {
     let sh = &s.share;
     let what = match (&sh.target, sh.whole_vault) {
@@ -100,6 +142,10 @@ fn compose(s: &State, t: &Theme) -> El {
             )
             .wrap(),
         )
+        .child(match &sh.compare {
+            Some(c) if matches!(c.for_, CompareFor::Send { .. }) => compare_card(c, t),
+            _ => el().h(0.0),
+        })
         .child(note(s, t))
         .child(
             row()
@@ -108,6 +154,11 @@ fn compose(s: &State, t: &Theme) -> El {
                 .child(spacer())
                 .child(primary("share-submit", if s.busy { "Sharing…" } else { "Share" }, t).on_press(|s: &mut State| s.submit_share())),
         )
+}
+
+/// The sender's address, or "someone" while the server's blind and no pin carries it.
+fn sender(email: &str) -> String {
+    if email.is_empty() { "someone (address not known on this device)".to_string() } else { email.to_string() }
 }
 
 fn who(m: &beebeeb_pass::share::Member) -> String {
@@ -211,6 +262,13 @@ fn revoke(s: &State, t: &Theme) -> El {
 
 fn incoming(s: &State, t: &Theme) -> El {
     let mut c = col().gap(12.0).child(label("incoming-lede", "Vaults and items other people shared with you.", type_::BODY, t.text_secondary));
+    if let Some(card) = s.share.compare.as_ref().filter(|c| matches!(c.for_, CompareFor::Receive { .. })) {
+        let mut done = primary("compare-confirm", "Mark as compared", t);
+        if card.matched {
+            done = done.on_press(|s: &mut State| s.compare_confirm());
+        }
+        return c.child(compare_card(card, t)).child(note(s, t)).child(row().child(spacer()).child(done));
+    }
     let Some(inc) = &s.share.incoming else {
         return c.child(label("incoming-wait", "Looking…", type_::BODY, t.text_secondary)).child(note(s, t));
     };
@@ -235,7 +293,12 @@ fn incoming(s: &State, t: &Theme) -> El {
                 .gap(8.0)
                 .px(10.0)
                 .py(8.0)
-                .child(col().child(label(&format!("invite-{i}-name"), &name, type_::LIST_ITEM, t.text)).child(label(&format!("invite-{i}-sub"), sub, type_::BODY_SM, t.text_secondary)))
+                .child(
+                    col()
+                        .child(label(&format!("invite-{i}-name"), &name, type_::LIST_ITEM, t.text))
+                        .child(label(&format!("invite-{i}-sub"), sub, type_::BODY_SM, t.text_secondary))
+                        .child(sender_line(&format!("invite-{i}"), &sender(&inv.inviter_email), inv.inviter_compared, inv.accepted_here.then_some(inv.inviter_id.as_str()), t)),
+                )
                 .child(spacer())
                 .child(pill(&format!("invite-{i}-role"), role_words(inv.role), t));
             if let Some(a) = action {
@@ -259,7 +322,11 @@ fn incoming(s: &State, t: &Theme) -> El {
                     .gap(8.0)
                     .px(10.0)
                     .py(8.0)
-                    .child(label(&format!("shared-{i}-name"), &format!("Item {}", it.item_id.to_string().chars().take(8).collect::<String>()), type_::LIST_ITEM, t.text))
+                    .child(
+                        col()
+                            .child(label(&format!("shared-{i}-name"), &format!("Item {}", it.item_id.to_string().chars().take(8).collect::<String>()), type_::LIST_ITEM, t.text))
+                            .child(sender_line(&format!("shared-{i}"), &sender(&it.from_email), it.from_compared, Some(it.from_id.as_str()), t)),
+                    )
                     .child(spacer())
                     .child(pill(&format!("shared-{i}-role"), role_words(it.role), t)),
             );

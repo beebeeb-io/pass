@@ -13,6 +13,7 @@ mod flow;
 mod importer;
 mod keybag;
 mod net;
+mod pins;
 mod platform;
 mod session;
 mod ui;

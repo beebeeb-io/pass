@@ -53,6 +53,10 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
             Some(g) => safety(s, g, t),
             None => list(s, t),
         },
+        Mode::Number(id) => match s.emergency.grant(id) {
+            Some(g) => number(s, g, t),
+            None => list(s, t),
+        },
     }
 }
 
@@ -83,6 +87,12 @@ fn contact_row(i: usize, g: &Grant, t: &Theme) -> El {
         (true, "requested") => {
             r = r.role("button").label(format!("{} asked for access", g.email)).focusable(true).hover(t.hover).on_press(move |s: &mut State| s.emergency_show(id.clone()));
         }
+        (false, "invited") => {
+            r = r.child(primary(&format!("contact-{i}-accept"), "Accept", t).on_press(move |s: &mut State| s.emergency_accept(id.clone())));
+        }
+        (false, "accepted") => {
+            r = r.child(outline(&format!("contact-{i}-number"), "Compare numbers", t).on_press(move |s: &mut State| s.emergency_number(id.clone())));
+        }
         (false, "active") => {
             r = r.child(outline(&format!("contact-{i}-ask"), "Ask for access", t).on_press(move |s: &mut State| s.emergency_request(id.clone())));
         }
@@ -103,6 +113,25 @@ fn list(s: &State, t: &Theme) -> El {
         t.accent_wash,
         t,
     ));
+    // A contact asked for access: said first, above everything, until the grantor answers.
+    for (i, g) in em.mine().filter(|g| g.status == "requested").enumerate() {
+        let id = g.id.clone();
+        let left = days_left(g, now_ms()).unwrap_or(i64::from(g.wait_days));
+        let words = format!("{} asked for emergency access. It opens in {left} {} unless you deny it.", g.email, if left == 1 { "day" } else { "days" });
+        body = body.child(
+            row()
+                .key(format!("request-alert-{i}"))
+                .items_center()
+                .gap(10.0)
+                .px(12.0)
+                .py(10.0)
+                .radius(8.0)
+                .fill(t.field)
+                .border(1.0, t.card_border)
+                .child(label(&format!("request-alert-{i}-text"), &words, type_::BODY_SEMI, t.text).wrap().grow(1.0))
+                .child(primary(&format!("request-alert-{i}-review"), "Review", t).on_press(move |s: &mut State| s.emergency_show(id.clone()))),
+        );
+    }
     body = body.child(section("emergency-head", "Trusted contacts", t));
     let mine: Vec<&Grant> = em.mine().collect();
     if mine.is_empty() {
@@ -235,7 +264,7 @@ fn safety(s: &State, g: &Grant, t: &Theme) -> El {
         }
     }
     let matched = em.safety_matched;
-    let mut confirm = primary("safety-confirm", "Confirm and give access", t);
+    let mut confirm = primary("safety-confirm", if em.safety_changed { "Trust the new key and give access" } else { "Confirm and give access" }, t);
     if matched {
         confirm = confirm.on_press(move |s: &mut State| s.emergency_confirm(id.clone()));
     }
@@ -259,4 +288,26 @@ fn safety(s: &State, g: &Grant, t: &Theme) -> El {
                 .child(confirm),
         );
     page("emergency", "Confirm trusted contact", None, close(t), body, t)
+}
+
+fn number(s: &State, g: &Grant, t: &Theme) -> El {
+    let mut numbers = col().key("number-digits").gap(4.0).px(12.0).py(10.0).radius(8.0).border(1.0, t.card_border);
+    if let Some((_, n)) = &s.emergency.safety {
+        for (i, r) in safety_rows(n).iter().enumerate() {
+            numbers = numbers.child(label(&format!("number-row-{i}"), r, type_::META_MONO, t.text));
+        }
+    }
+    let body = col()
+        .gap(12.0)
+        .child(label("number-title", &format!("Your safety number with {}", g.email), type_::BODY_SEMI, t.text).wrap())
+        .child(numbers)
+        .child(label(
+            "number-help",
+            "Read this out loud to them, by phone or in person. They see the same number. If any group differs, don't go on.",
+            type_::BODY,
+            t.text_secondary,
+        ).wrap())
+        .child(problem_line(s, t))
+        .child(row().child(outline("number-back", "Back", t).on_press(|s: &mut State| s.emergency_back())));
+    page("emergency", "Compare numbers", None, close(t), body, t)
 }

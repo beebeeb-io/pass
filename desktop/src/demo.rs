@@ -117,7 +117,7 @@ pub fn apply(s: &mut State, name: &str) {
             vault(s);
             let ms = |d: i64| 1_793_609_400_000 + d * 86_400_000;
             let g = |id: &str, email: &str, status: &str, req: Option<i64>| beebeeb_pass::emergency::Grant {
-                id: id.into(), email: email.into(), mine: true, wait_days: 7, status: status.into(), requested_at: req,
+                id: id.into(), email: email.into(), mine: true, wait_days: 7, status: status.into(), requested_at: req, wait_started_at: None, release_at: None, mail_pending: false,
             };
             s.emergency.grants = vec![g("g1", "mara.jansen@northwind.studio", "active", None), g("g2", "jonas.meier@northwind.studio", "invited", None)];
             if name == "emergency-request" {

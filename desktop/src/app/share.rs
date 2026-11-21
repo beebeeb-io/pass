@@ -7,7 +7,7 @@ use beebeeb_pass::api::Role;
 use beebeeb_pass::share::Member;
 
 use super::*;
-use crate::flow::share::{self as fs, Incoming, ShareFail};
+use crate::flow::share::{self as fs, Compared, Incoming, Safety, ShareFail};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -19,6 +19,29 @@ pub enum Mode {
     Revoke,
     /// Shared with me (PM-22).
     Incoming,
+}
+
+/// Who a compare card is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompareFor {
+    /// Sending: the address the item goes to. Nothing is sealed until the numbers are said to match.
+    Send { email: String },
+    /// Receiving: the sender (user id); ticking "match" marks the pin compared.
+    Receive { user_id: String },
+}
+
+/// The number on the screen, with what it covers and whether the person said it matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompareCard {
+    pub for_: CompareFor,
+    pub who: String,
+    pub digits: String,
+    pub key_fp: String,
+    /// Set when the key is not the one pinned: the number it was before ("" when unknown).
+    pub old_digits: Option<String>,
+    /// With `old_digits`: the account the new key belongs to.
+    pub user_id: String,
+    pub matched: bool,
 }
 
 pub struct ShareState {
@@ -40,6 +63,7 @@ pub struct ShareState {
     pub password: TextEdit,
     pub incoming: Option<Incoming>,
     pub problem: Option<String>,
+    pub compare: Option<CompareCard>,
 }
 
 impl ShareState {
@@ -58,6 +82,7 @@ impl ShareState {
             password: TextEdit::default().secure(),
             incoming: None,
             problem: None,
+            compare: None,
         }
     }
 }
@@ -94,6 +119,7 @@ impl State {
         self.share.waiting_for = None;
         self.share.fingerprint = None;
         self.share.revoking = None;
+        self.share.compare = None;
         self.share.members.clear();
         self.share.mode = Mode::Compose;
         self.screen = Screen::Share;
@@ -105,6 +131,7 @@ impl State {
     }
 
     pub fn close_share(&mut self) {
+        self.share.compare = None;
         self.share.password.clear();
         self.share.problem = None;
         self.screen = if self.open.is_some() { Screen::Vault } else { Screen::Locked };
@@ -135,9 +162,20 @@ impl State {
         };
         let Some(vault) = self.open.as_ref().map(|o| o.vault_id) else { return };
         let (role, whole, target) = (self.share.role, self.share.whole_vault, self.share.target.clone());
+        // A card for another address is stale. One for this address must be ticked before anything is sealed.
+        let card = self.share.compare.clone().filter(|c| matches!(&c.for_, CompareFor::Send { email: e } if *e == email));
+        if card.is_none() {
+            self.share.compare = None;
+        }
+        let item_share = !whole && target.is_some();
+        if item_share && card.as_ref().is_some_and(|c| !c.matched) {
+            self.share.problem = Some("Tick that the numbers match before you share.".into());
+            return;
+        }
+        let cmp = card.filter(|c| c.matched).map(|c| Compared { key_fp: c.key_fp, user_id: c.user_id, repin: c.old_digits.is_some() });
         self.share_job(move |s| {
             let done = match (whole, target) {
-                (false, Some((v, i, _))) => fs::share_one_item(s, v, i, &email, role).and_then(|()| fs::members(s, v)),
+                (false, Some((v, i, _))) => fs::share_one_item(s, v, i, &email, role, cmp.as_ref()).and_then(|()| fs::members(s, v)),
                 _ => fs::share_vault(s, vault, &email, role),
             };
             match done {
@@ -145,10 +183,63 @@ impl State {
                     st.share.members = m;
                     st.share.waiting_for = Some(email);
                     st.share.email.clear();
+                    st.share.compare = None;
                     st.share.mode = Mode::People;
                 }),
+                Err(ShareFail::CompareRequired(Safety { digits, key_fp })) => Self::compare_card(email, digits, key_fp, None, String::new()),
+                Err(ShareFail::PeerChanged { user_id, old_digits, new }) => Self::compare_card(email, new.digits, new.key_fp, Some(old_digits), user_id),
                 Err(f) => Self::share_error(&f),
             }
+        });
+    }
+
+    fn compare_card(email: String, digits: String, key_fp: String, old_digits: Option<String>, user_id: String) -> Apply {
+        Box::new(move |st| {
+            st.share.problem = None;
+            st.share.compare = Some(CompareCard { for_: CompareFor::Send { email: email.clone() }, who: email, digits, key_fp, old_digits, user_id, matched: false });
+        })
+    }
+
+    /// The person said the numbers match (or took it back).
+    pub fn compare_toggle(&mut self) {
+        if let Some(c) = &mut self.share.compare {
+            c.matched = !c.matched;
+        }
+    }
+
+    pub fn compare_cancel(&mut self) {
+        self.share.compare = None;
+        self.share.problem = None;
+    }
+
+    /// Receiving side: show the number with the person who shared something (their user id).
+    pub fn compare_sender(&mut self, user_id: String, who: String) {
+        self.touch();
+        self.share_job(move |s| match fs::safety(s, &user_id) {
+            Ok(Safety { digits, key_fp }) => Box::new(move |st| {
+                st.share.compare = Some(CompareCard { for_: CompareFor::Receive { user_id }, who, digits, key_fp, old_digits: None, user_id: String::new(), matched: false });
+            }),
+            Err(f) => Self::share_error(&f),
+        });
+    }
+
+    /// Receiving side: the numbers match, so that exact key is marked compared on this device.
+    pub fn compare_confirm(&mut self) {
+        self.touch();
+        let Some(CompareCard { for_: CompareFor::Receive { user_id }, key_fp, matched: true, .. }) = self.share.compare.clone() else {
+            self.share.problem = Some("Tick that the numbers match first.".into());
+            return;
+        };
+        self.share_job(move |s| match fs::mark_compared(s, &user_id, &key_fp) {
+            Ok(true) => match fs::incoming(s) {
+                Ok(i) => Box::new(move |st| {
+                    st.share.incoming = Some(i);
+                    st.share.compare = None;
+                }),
+                Err(f) => Self::share_error(&f),
+            },
+            Ok(false) => Box::new(|st| st.share.problem = Some("Accept what they shared first, then compare.".into())),
+            Err(f) => Self::share_error(&f),
         });
     }
 
@@ -212,6 +303,7 @@ impl State {
     pub fn open_incoming(&mut self) {
         self.touch();
         self.share.incoming = None;
+        self.share.compare = None;
         self.share.mode = Mode::Incoming;
         self.screen = Screen::Share;
         self.share_job(|s| match fs::incoming(s) {
