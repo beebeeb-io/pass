@@ -12,5 +12,5 @@
 .rc-mail { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); text-decoration: underline; }
 .rc-meter:empty { display: none; }
 .authshell-main .auth-word span { color: var(--ink-4); }
-.authshell-main .auth-word input[aria-invalid="true"] { border-color: transparent; box-shadow: none; }
+.authshell-main .auth-word input[aria-invalid="true"] { border-color: transparent; box-shadow: none; background: none; }
 .authshell-main .auth-word:has(input[aria-invalid="true"]) { outline: 1px solid var(--red); box-shadow: 0 0 0 3.5px color-mix(in srgb, var(--red) 16%, transparent); }
