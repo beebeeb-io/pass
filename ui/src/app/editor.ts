@@ -64,6 +64,8 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
   const standard = new Set<string>()
   const markStandard = () => { standard.clear(); for (const [name, kind] of TEMPLATES[draft.type]) { const f = draft.fields.find((x) => x.name === name && x.kind === kind && !standard.has(x.id)); if (f) standard.add(f.id) } }
   markStandard()
+  const wifiDefault = () => { if (!row && draft.type === 'wifi') { const sec = draft.fields.find((f) => f.name === 'Security'); if (sec && !sec.value) sec.value = 'WPA2' } }
+  wifiDefault()
   let base = JSON.stringify(draft)
   const dirty = () => isDirty(JSON.parse(base) as Item, draft)
   const shown = new Set<string>()
@@ -88,7 +90,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     i.addEventListener('input', () => on(i.value))
     return i
   }
-  const swap = (kind: ItemType) => { const d = blankItem(kind); d.title = draft.title; draft.type = kind; draft.fields = d.fields; markStandard(); ssh = ''; void sshOnOpen(); draw() }
+  const swap = (kind: ItemType) => { const d = blankItem(kind); d.title = draft.title; draft.type = kind; draft.fields = d.fields; wifiDefault(); markStandard(); ssh = ''; void sshOnOpen(); draw() }
 
   // SSH item: the key is made on this device when the form opens (PM-07k).
   const sshOnOpen = async () => {
@@ -174,7 +176,6 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     eye.forEach((b) => b.classList.add('act'))
     const gen: HTMLElement[] = canGenerate(f) ? [h('button', { class: 'sm gen', type: 'button', 'aria-expanded': String(popFor === f.id), onclick: () => { popFor = popFor === f.id ? '' : f.id; draw() } }, icon('gen', 13), t('editor.generate'))] : []
     if (draft.type === 'wifi' && f.name === 'Security') {
-      if (!f.value && !row) f.value = 'WPA2'
       const sg = segmented<string>({ label: label, value: f.value, onChange: (v) => { f.value = v }, options: ['WPA2', 'WPA3', 'None'].map((v) => ({ value: v, label: v })) })
       return h('div', { class: 'ed-field', 'data-id': f.id }, head, sg)
     }
