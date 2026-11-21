@@ -18,7 +18,7 @@ export function mountVerify(root: HTMLElement, nonce: string, connect = (): Port
   const go = h('button', { class: 'primary wide', type: 'submit', disabled: true }, 'Verify')
   const form = h('form', { class: 'auth-form' }, h('label', {}, 'Master password', h('div', { class: 'auth-pw' }, pw)), err, go,
     h('button', { class: 'wide', type: 'button', onclick: () => close() }, 'Cancel'))
-  root.replaceChildren(h('main', { style: 'padding:24px 16px' }, h('div', { class: 'auth' },
+  root.replaceChildren(h('main', { class: 'verify-main' }, h('div', { class: 'auth' },
     h('h1', {}, 'Confirm it is you'), h('p', { class: 'sub' }, 'Signing in to ', site, ' with a passkey needs your master password.'), form)))
   const ready = (on: boolean) => { pw.disabled = !on; go.disabled = !on; if (on) pw.focus() }
   const port = connect()

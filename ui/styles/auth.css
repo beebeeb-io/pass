@@ -75,3 +75,4 @@
   .auth-signin { flex: 1; }
   .auth-signin .auth-actions { margin-top: auto; }
 }
+.verify-main { padding: 24px 16px; }
