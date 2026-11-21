@@ -12,7 +12,7 @@ export const en: Record<string, string> = {
   'health.breachNotRun': 'Not checked for breaches yet',
   'health.breachNeverRun': 'Turn on the check below.',
   'health.lastChecked': 'Last checked {date}',
-  'health.back': '‹ Health',
+  'health.back': 'Health',
   'health.score': 'Health score',
   'health.scoreOf': '{n}% of your logins are in good shape',
   'health.empty': 'No logins with a password yet. Add some and check again.',
