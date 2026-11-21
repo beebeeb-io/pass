@@ -67,11 +67,12 @@ export function attachSnapshot(core: PassCore, s: SessionLike | undefined = core
 }
 
 /** `isUnlocked` is a sync `&self` wasm call: while an async call holds the session's borrow it throws "recursive use of an object",
- *  and core.s() runs it before every call (a sidebar count fetch racing a vault open made the open fail). A session that is busy is
- *  unlocked, so a borrow clash answers with the last known state; any other error still throws. */
+ *  and core.s() runs it before every call (a sidebar count fetch racing a vault open made the open fail). A borrow clash answers with the last known
+ *  state (primed at attach, locked if never answered); any other error still throws. */
 export function guardUnlocked(s: SessionLike): void {
   const orig = s.isUnlocked.bind(s)
-  let last = true
+  let last = false // fail-safe: a clash before any real answer stays locked
+  try { last = orig() } catch { /* busy at attach time: stays false until a call answers */ }
   s.isUnlocked = () => {
     try { return (last = orig()) } catch (e) {
       if (/recursive use of an object|unsafe aliasing/i.test(e instanceof Error ? e.message : String(e))) return last

@@ -22,3 +22,9 @@ test('other errors still throw', () => {
   guardUnlocked(s)
   expect(() => s.isUnlocked()).toThrow('boom')
 })
+
+test('a clash before any answered call stays locked', () => {
+  const s = { isUnlocked: clash } as unknown as SessionLike
+  guardUnlocked(s)
+  expect(s.isUnlocked()).toBe(false)
+})
