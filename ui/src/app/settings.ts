@@ -107,12 +107,15 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     const a = mk(t('settings.pin.new')), b = mk(t('settings.pin.again'))
     const fa = field({ label: t('settings.pin.new'), input: a }), fb = field({ label: t('settings.pin.again'), input: b })
     const cancel = h('button', { type: 'button', onclick: () => { pinForm = 'none'; void draw() } }, t('settings.pin.cancel'))
-    const form = h('form', { class: 'set-pin' }, fa.el, fb.el,
-      h('div', { class: 'acts' }, cancel, h('button', { class: 'primary', type: 'submit' }, t('settings.pin.save'))))
+    const save = h('button', { class: 'primary', type: 'submit' }, t('settings.pin.save')) as HTMLButtonElement
+    const form = h('form', { class: 'set-pin' }, fa.el, fb.el, h('div', { class: 'acts' }, cancel, save))
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
+      if (save.disabled) return
       if (a.value !== b.value) return fb.setError(t('settings.pin.mismatch'))
+      save.disabled = true; cancel.setAttribute('disabled', ''); save.setAttribute('aria-busy', 'true')
       try { await pass.setPin(a.value) } catch (e) {
+        save.disabled = false; cancel.removeAttribute('disabled'); save.removeAttribute('aria-busy')
         return fb.setError(/pin_invalid/.test(e instanceof Error ? e.message : String(e)) ? t('settings.pin.invalid') : ctx.fail(e))
       }
       pinForm = 'none'; toast(t('settings.pin.done')); void draw()
@@ -138,7 +141,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     const lockRow = h('button', { type: 'button', 'aria-label': t('settings.lockNow'), class: 'set-row set-btn', onclick: () => void pass.lock().then(() => ctx.render()) },
       icon('lock', 18), h('div', { class: 'txt' }, h('span', { class: 't' }, t('settings.lockNow'))), h('div', { class: 'ctl' }, h('kbd', { class: 'kbd' }, 'Ctrl Shift L')))
     return [h('h1', {}, t('settings.autolock.title')), ...group(t('settings.autolock.group'),
-      row('clock', t('settings.autolock.after'), t('settings.autolock.after.sub'), valueBtn(t('settings.autolock.after'), AUTOLOCK.map((m): [string, string] => [String(m), lockLabel(m)]), String(min),
+      row('clock', t('settings.autolock.after'), undefined, valueBtn(t('settings.autolock.after'), AUTOLOCK.map((m): [string, string] => [String(m), lockLabel(m)]), String(min),
         (v) => void saved(pass.setAutoLockMinutes(Number(v))))),
       row('key', t('settings.pin'), info.pin ? t('settings.pin.on') : t('settings.pin.off'), pinCtl),
       ...(pinForm === 'edit' ? [pinBox()] : []),
@@ -150,18 +153,18 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
 
   async function autofill(): Promise<Node[]> {
     const [never, cur] = await Promise.all([pass.neverOfferList(), pass.getSetting('autofill')])
-    const switches = AF_ROWS.map(([k, ic, i]) => row(ic, t(`settings.autofill.${i}`), t(`settings.autofill.${i}.sub`),
+    const switches = AF_ROWS.map(([k, ic, i]) => row(ic, t(`settings.autofill.${i}`), undefined,
       toggleSwitch({ label: t(`settings.autofill.${i}`), checked: cur[k], onChange: (on) => { cur[k] = on; void saved(pass.setSetting('autofill', { ...cur })) } })))
     const add = h('input', { type: 'text', placeholder: 'example.com', 'aria-label': t('settings.never.site'), autocomplete: 'off' }) as HTMLInputElement
     const addF = field({ icon: 'globe', input: add })
-    const addForm = h('form', { class: 'set-add' }, addF.el, h('button', { class: 'sm', type: 'submit' }, t('settings.never.add')))
+    const addForm = h('form', { class: 'set-add' }, addF.el, h('button', { type: 'submit' }, t('settings.never.add')))
     addForm.addEventListener('submit', async (ev) => { ev.preventDefault(); if (add.value.trim()) { await pass.setNeverOffer(add.value, true); void draw() } })
     const sites = never.length
-      ? never.map((s) => row('globe', s, t('settings.never.rowsub'), h('button', { class: 'sm', type: 'button', 'aria-label': t('settings.never.again', { site: s }),
+      ? never.map((s) => row('globe', s, t('settings.never.rowsub'), h('button', { class: 'sm pill', type: 'button', 'aria-label': t('settings.never.again', { site: s }),
         onclick: async () => { await pass.setNeverOffer(s, false); void draw() } }, t('settings.never.remove'))))
       : [h('div', { class: 'set-row set-none' }, h('span', { class: 't' }, t('settings.never.none')))]
     return [h('h1', {}, t('settings.autofill.title')), ...group(t('settings.autofill.group'), ...switches),
-      ...group(t('settings.never.title'), ...sites), addForm]
+      ...group(t('settings.never.title'), ...sites, addForm)]
   }
 
   async function data(): Promise<Node[]> {
