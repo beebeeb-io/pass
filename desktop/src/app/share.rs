@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn approve_needs_the_tick_before_anything_is_wrapped() {
         let mut s = share_state();
-        let inv = Invite { id: "i1".into(), vault_id: Uuid::new_v4(), vault_name: None, role: Role::Viewer, inviter_email: String::new(), status: "accepted".into(), inviter_id: String::new(), invitee_id: "u2".into(), accepted_here: false, inviter_compared: false };
+        let inv = Invite { id: "i1".into(), vault_id: Uuid::new_v4(), vault_name: None, role: Role::Viewer, inviter_email: String::new(), status: "accepted".into(), inviter_id: String::new(), invitee_id: "u2".into(), accepted_here: false, inviter_compared: false, created_at: String::new() };
         s.share.pending = vec![inv];
         s.share.compare = Some(CompareCard { for_: CompareFor::Approve { invite_id: "i1".into() }, who: "Member u2".into(), digits: "1 2".into(), key_fp: "fp".into(), old_digits: None, user_id: String::new(), matched: false });
         s.approve_invite(0);
