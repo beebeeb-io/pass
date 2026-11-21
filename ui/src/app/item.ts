@@ -106,7 +106,8 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
   const valueNode = (f: Field, masked: boolean): Node => {
     if (masked) return h('div', { class: f.kind === 'ssh_private' ? 'v hint' : 'v masked' }, f.kind === 'ssh_private' ? t('item.hiddenUntil') : maskDots(f.value))
     if (f.kind === 'url') { const href = safeHref(f.value); if (href) return linkNode(href, f.value) }
-    if (f.kind === 'date' && isCard && /expir/i.test(f.name)) return h('div', { class: 'v mono' }, fmtExpiry(f.value))
+    if ((f.kind === 'month' || f.kind === 'date') && isCard && /expir/i.test(f.name)) return h('div', { class: 'v mono' }, fmtExpiry(f.value))
+    if (it.type === 'identity' && f.kind === 'multiline' && /address/i.test(f.name)) return h('div', { class: 'v' }, f.value.split('\n').join(', '))
     if (f.kind === 'date') return h('div', { class: 'v mono' }, fmtDay(f.value))
     return h('div', { class: 'v' + (MONO_KINDS.has(f.kind) ? ' mono' : '') + (f.kind === 'multiline' || f.kind === 'ssh_private' || f.kind === 'ssh_public' ? ' multi' : '') }, f.value)
   }
@@ -199,7 +200,7 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
           h('button', { class: 'secondary sm', type: 'button', onclick: edit }, icon('edit', 14), t('item.edit')),
           sqBtn('trash', t('item.act.trash'), acts.trash)] : []),
         moreBtn())),
-    ...(isSsh && ownsPrivate && Date.now() - it.created < 10 * 60_000
+    ...(isSsh && ownsPrivate && sshAlg(it) === 'ed25519' && Date.now() - it.created < 10 * 60_000
       ? [callout({ tone: 'warn', icon: 'key', title: t('item.sshMade.title'), body: t('item.sshMade.body') })] : []),
     askBox,
     ...main.map(fieldOrCard),
@@ -207,7 +208,7 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
     ...it.urls.map(website),
     ...(sshOrder.length ? [h('div', { class: 'sec' }, t('item.sshKey'), ...(sshAlg(it) ? [pill(sshAlg(it)!)] : [])), ...sshOrder.map(field)] : []),
     ...(it.sections ?? []).flatMap((s) => [...(s.name ? [h('div', { class: 'sec' }, s.name)] : []), ...s.fields.filter((f) => f.value !== '').map(field)]),
-    ...(it.passkeys?.length ? [callout({ tone: 'warn', icon: 'shield', title: t('item.passkey.stored.title'), body: t('item.passkey.stored.body') }), ...it.passkeys.flatMap((p) => passkeyRows(p, plain, website))] : []),
+    ...(it.passkeys?.length ? [...it.passkeys.flatMap((p) => passkeyRows(p, plain, website, !it.urls.length, !user)), callout({ tone: 'warn', icon: 'shield', title: t('item.passkey.stored.title'), body: t('item.passkey.stored.body') })] : []),
     ...(it.notes ? (it.type === 'note' ? [h('div', { class: 'notebox' }, it.notes), h('p', { class: 'meta edited' }, t('item.edited', { date: fmt(it.updated) }))] : [plain('notes', t('item.notes'), it.notes, true)]) : []),
     pickBlock(pass, ctx.vault.id, r, toast),
     attachmentsList(ctx, r),
@@ -228,10 +229,10 @@ function linkNode(href: string, text: string): HTMLElement {
   return h('div', { class: 'v mono' }, h('a', { href, target: '_blank', rel: 'noopener noreferrer', title: t('item.openLink', { url: href }) }, text))
 }
 
-function passkeyRows(p: PasskeyRecord, plain: (id: string, name: string, value: string) => HTMLElement, website: (u: string) => HTMLElement): HTMLElement[] {
+function passkeyRows(p: PasskeyRecord, plain: (id: string, name: string, value: string) => HTMLElement, website: (u: string) => HTMLElement, withSite: boolean, withUser: boolean): HTMLElement[] {
   const created = plain('pk-created', t('item.createdLabel'), fmt(p.created))
   created.querySelector('.lead')?.replaceChildren(icon('calendar', 16))
-  return [website(p.rp_id), plain('pk-user', t('item.username').replace(/^./, (c) => c.toUpperCase()), p.user_name), created]
+  return [...(withSite ? [website(p.rp_id)] : []), ...(withUser ? [plain('pk-user', t('item.username').replace(/^./, (c) => c.toUpperCase()), p.user_name)] : []), created]
 }
 
 async function deletePasskey(ctx: Ctx, r: ItemRow, p: PasskeyRecord): Promise<void> {
