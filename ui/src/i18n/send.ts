@@ -40,6 +40,8 @@ export const en: Record<string, string> = {
   'send.max.1': '1 time',
   'send.max.5': '5 times',
   'send.max.20': '20 times',
+  'send.ready.link': 'Send link',
+  'send.ready.day': 'a day',
   'send.ready.title': 'Send link',
   'send.ready.created': 'Link created. It works {opens}, for {span}.',
   'send.ready.once': 'once',

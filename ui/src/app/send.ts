@@ -27,10 +27,10 @@ const svgEl = (name: string, attrs: Record<string, string>) => {
   return e
 }
 function ring(frac: number): SVGElement {
-  const C = 2 * Math.PI * 11
-  const svg = svgEl('svg', { class: 'sd-ring', viewBox: '0 0 28 28', 'aria-hidden': 'true' })
-  svg.append(svgEl('circle', { class: 'track', cx: '14', cy: '14', r: '11' }),
-    svgEl('circle', { class: 'arc', cx: '14', cy: '14', r: '11', 'stroke-dasharray': String(C), 'stroke-dashoffset': String(C * (1 - Math.min(1, Math.max(0, frac)))) }))
+  const C = 2 * Math.PI * 9.5
+  const svg = svgEl('svg', { class: 'sd-ring', viewBox: '0 0 24 24', 'aria-hidden': 'true' })
+  svg.append(svgEl('circle', { class: 'track', cx: '12', cy: '12', r: '9.5' }),
+    svgEl('circle', { class: 'arc', cx: '12', cy: '12', r: '9.5', 'stroke-dasharray': String(C), 'stroke-dashoffset': String(C * (1 - Math.min(1, Math.max(0, frac)))) }))
   return svg
 }
 
@@ -130,11 +130,12 @@ export function sendPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
 
   function ready(url: string, secs: number, max: number) {
     const span = whenText(secs * 1000)
+    const spanFor = secs === 24 * HOUR ? t('send.ready.day') : span
     const opens = max === 1 ? t('send.ready.once') : t('send.ready.times', { n: max })
     const copy = () => void copyText(ctx.pass, url, t('send.ready.copyLabel'))
     const copyBtn = h('button', { class: 'primary sm', type: 'button', onclick: copy }, icon('copy', 14), t('send.ready.copy'))
     show(t('send.ready.title'), [
-      pill(t('send.ready.created', { opens, span }), 'ok', true),
+      pill(t('send.ready.created', { opens, span: spanFor }), 'ok', true),
       h('div', { class: 'sd-url' }, h('code', { 'data-testid': 'send-url', title: url }, url)),
       h('div', { class: 'sd-exp' }, ring(1), h('div', {}, h('b', {}, t('send.ready.expires', { when: span })),
         h('small', {}, max === 1 ? t('send.ready.left', { n: 1 }) : t('send.ready.leftN', { n: max })))),
@@ -174,7 +175,7 @@ export async function sendViewer(root: HTMLElement, key: string, open?: Opener):
     try { return show(await open(id, key, pw)) } catch (e) {
       const m = msg(e)
       if (/password_required/.test(m)) return prompt()
-      if (/revoked|404|not found/i.test(m)) return state(t('send.view.unavailable'), t('send.view.unavailableSub'))
+      if (/\b404\b|not found/i.test(m)) return state(t('send.view.unavailable'), t('send.view.unavailableSub'))
       if (/410|used up|expired|gone/i.test(m)) return gone(m)
       if (/429|too many|locked/i.test(m)) return prompt(t('send.view.pwLocked'))
       if (/401|403|password/i.test(m)) return prompt(pw ? t('send.view.pwWrong') : undefined)
