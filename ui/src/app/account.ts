@@ -4,6 +4,7 @@ import type { ActivityEntry, SessionInfo } from '../pass.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon } from './dom.ts'
 import { settingsRail } from './settings.ts'
+import { confirmDialog } from './ui.ts'
 import { t } from '../i18n.ts'
 
 type Tab = 'account' | 'security' | 'devices' | 'activity' | 'delete'
@@ -28,7 +29,9 @@ const redRow = (title: string, run: () => void) =>
 export function accountPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const tab: Tab = panel && panel.k === 'account' ? panel.tab : 'account'
   const body = h('div', { class: 'set-main acc-body' })
-  const root = h('div', { class: 'panel set acc' }, settingsRail(ctx, tab), body)
+  const root = h('div', { class: 'panel set acc', 'data-view': 'section' })
+  const mback = h('button', { type: 'button', class: 'link set-mback', onclick: () => { root.dataset.view = 'list' } }, icon('back', 14), t('settings.sec.settings'))
+  root.append(settingsRail(ctx, tab), body)
   const views: Record<Tab, () => void> = {
     account: () => viewAccount(ctx, body),
     security: () => viewSecurity(ctx, body),
@@ -37,6 +40,7 @@ export function accountPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     delete: () => viewDelete(ctx, body),
   }
   views[tab]()
+  body.prepend(mback)
   return root
 }
 
@@ -59,8 +63,7 @@ function viewAccount(ctx: Ctx, body: HTMLElement) {
 }
 
 function viewSecurity(ctx: Ctx, body: HTMLElement) {
-  const signOut = (all: boolean) => async () => {
-    if (all) { try { await ctx.pass.revokeOthers() } catch { /* this device is wiped below either way */ } }
+  const signOut = async () => {
     try { await ctx.pass.signOut() } catch { /* wiped locally either way */ }
     await ctx.render()
   }
@@ -70,10 +73,14 @@ function viewSecurity(ctx: Ctx, body: HTMLElement) {
       out(ctx, t('account.security.password')), out(ctx, t('account.security.twofa')), out(ctx, t('account.security.passkeys'))),
     ...grp(t('account.security.devices'),
       h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'devices' }) }, txt(t('account.security.devicesRow')), icon('chevron-right', 16)),
+      h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'activity' }) }, txt(t('account.activity.title')), icon('chevron-right', 16)),
       out(ctx, t('account.security.approve'))),
     ...grp(t('account.security.signout'),
-      redRow(t('account.security.signoutPass'), () => { void signOut(false)() }),
-      redRow(t('account.security.signoutAll'), () => { void signOut(true)() })),
+      redRow(t('account.security.signoutPass'), () => { void signOut() }),
+      redRow(t('account.security.signoutAll'), () => {
+        void confirmDialog({ title: t('account.devices.confirmThis'), body: t('account.devices.confirmThisBody'), confirm: t('account.devices.this'), cancel: t('account.devices.cancel'), danger: true })
+          .then((ok) => { if (ok) void signOut() })
+      })),
     h('p', { class: 'note' }, t('account.security.signoutNote')),
     ...grp(t('account.security.delete'), redRow(t('account.delete.title'), () => ctx.go({ k: 'account', tab: 'delete' }))),
     h('p', { class: 'note' }, t('account.security.deleteNote')))
