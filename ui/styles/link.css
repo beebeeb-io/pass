@@ -29,3 +29,6 @@
 .approve-group { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
 .approve-rows .approve-row { padding: 8px var(--pad); }
 .dlg-body .approve-code { font-family: var(--mono); background: var(--paper-3); border-radius: 10px; padding: 10px 12px; }
+.approve-pick { width: 100%; background: none; border: 0; border-bottom: 1px solid var(--line, currentColor); font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.approve-rows .approve-pick:last-child { border-bottom: 0; }
+.approve-pick:hover { background: var(--hover, rgba(127,127,127,.1)); }

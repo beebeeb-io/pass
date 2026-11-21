@@ -156,7 +156,7 @@ export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, d
   void start()
 }
 
-type Stage = { k: 'enter' } | { k: 'review'; req: LinkRequest } | { k: 'done'; name: string } | { k: 'denied'; name: string } | { k: 'expired' }
+type Stage = { k: 'enter' } | { k: 'pick'; reqs: LinkRequest[] } | { k: 'review'; req: LinkRequest } | { k: 'done'; name: string } | { k: 'denied'; name: string } | { k: 'expired' }
 
 /** Optional facts the API may return about a request; only those present are shown. */
 type Facts = LinkRequest & { country?: string; ip?: string; ipAddress?: string; app?: string; appName?: string }
@@ -206,10 +206,15 @@ export function approvePanel(ctx: Ctx, _panel?: Panel): HTMLElement {
         if (c.length !== 8 || hits.length === 0) { msg = t('approve.noMatch'); return draw() }
         const exact = hits.find((r) => r.code && norm(r.code) === c)
         if (exact || hits.length === 1) set({ k: 'review', req: (exact ?? hits[0]) as LinkRequest })
-        else { msg = t('approve.noMatch'); draw() }
+        else set({ k: 'pick', reqs: hits })
       })
       paint(t('approve.title'), [form], [])
       inp.focus()
+    } else if (stage.k === 'pick') {
+      const rows = stage.reqs.map((r) => h('button', { class: 'approve-row approve-pick', type: 'button', onclick: () => set({ k: 'review', req: r }) },
+        h('span', {}, r.deviceName), h('span', { class: 'sub' }, `${t('approve.askedAt')} ${when(r)}`)))
+      paint(t('approve.title'), [h('p', { class: 'sub' }, t('approve.pickSub')), h('div', { class: 'group approve-rows' }, ...rows)],
+        [h('button', { type: 'button', onclick: () => set({ k: 'enter' }) }, t('approve.back'))])
     } else if (stage.k === 'review') {
       const req = stage.req as Facts
       const err = h('div', { class: 'error', role: 'alert', hidden: !msg }, msg)
@@ -247,6 +252,6 @@ export function approvePanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   }
 
   draw()
-  every(wrap, 2000, () => { if (!card.isConnected) closed = true })
+  every(wrap, 2000, () => { if (!wrap.isConnected) { closed = true; dlg.close() } else if (!card.isConnected) closed = true })
   return wrap
 }

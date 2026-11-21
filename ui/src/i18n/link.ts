@@ -35,6 +35,8 @@ export const en: Record<string, string> = {
   'approve.pendingNone': 'No sign-in requests right now.',
   'approve.pendingFailed': 'Could not load requests.',
   'approve.pick': 'Choose',
+  'approve.pickSub': 'More than one device is waiting. Pick the one showing this code.',
+  'approve.back': 'Back',
   'approve.noMatch': 'No request matches that code. Check the code on the other device.',
   'approve.reviewTitle': "Allow Pass on {name}?",
   'approve.reviewSub': 'Someone asked to sign in to your Beebeeb account. Only approve it if that was you.',
