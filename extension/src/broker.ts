@@ -83,7 +83,8 @@ export function newCard(number: string, name: string, exp: string, csc: string):
       { id: 'number', name: 'Number', kind: 'hidden', value: d }, { id: 'expiry', name: 'Expiry', kind: 'text', value: exp }, { id: 'cvc', name: 'CVC', kind: 'hidden', value: csc }] }
 }
 async function firstVault(pass: Pass): Promise<string> {
-  const v = (await pass.vaults())[0]
+  const all = await pass.vaults()
+  const v = all.find((x) => x.role === 'owner' || x.role === 'editor') ?? all[0]
   if (!v) throw new Error('no vault to save into')
   return v.id
 }
