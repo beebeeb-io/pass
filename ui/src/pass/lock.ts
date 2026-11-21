@@ -130,6 +130,7 @@ export async function unlock(core: PassCore, password: string): Promise<'signed_
   const ss = await sealedSession(core)
   if (!sealed || !ss || !(await core.email())) {
     const out = await auth.unlock(core, password)
+    reasons.delete(core); unlockedOnce.add(core)
     attachSnapshot(core)
     return out
   }
@@ -156,6 +157,7 @@ async function staleCheck(core: PassCore, password: string): Promise<'signed_in'
   release(core)
   let out: 'signed_in' | 'second_factor'
   try { out = await auth.unlock(core, password) } catch { return undefined }
+  reasons.delete(core); unlockedOnce.add(core)
   if (!(await core.sealedBytes())) await core.env.local.remove(['session', 'pin'])
   return out
 }

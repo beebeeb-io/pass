@@ -10,6 +10,10 @@ import { dialog, field, toggleSwitch } from './ui.ts'
 const safeSet = new WeakMap<Ctx, Map<string, boolean>>()
 const isSafe = (ctx: Ctx, v: Vault, on: boolean): boolean => v.travel_safe ?? safeSet.get(ctx)?.get(v.id) ?? on
 
+/** Vaults hidden when travel mode went on, kept per session: while on, the server lists only the safe ones. */
+const hiddenCount = new WeakMap<Ctx, number>()
+let refocusLabel = ''
+
 const sw = (on: boolean, label: string, disabled: boolean, fn: (on: boolean) => void) => toggleSwitch({ label, checked: on, disabled, onChange: fn })
 const kindIcon = (v: Vault) => (v.icon === 'users' || v.icon === 'building' ? v.icon : 'lock')
 
@@ -53,7 +57,7 @@ export function travelPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
 
     const main = sw(on, t('travel.toggle.label'), !on && !canOn, async (next) => {
       try {
-        if (next) { await ctx.pass.travelSet(true); return void ctx.render() } // locked: the unlock screen reopens the session
+        if (next) { hiddenCount.set(ctx, vaults.length - safeCount); await ctx.pass.travelSet(true); return void ctx.render() } // locked: the unlock screen reopens the session
         else { main.checked = true; if (!(await confirmOff(ctx))) return }
         await refresh()
       } catch (x) { main.checked = on; failWith(x) }
@@ -63,7 +67,7 @@ export function travelPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       h('span', { class: 'tv-tx' }, t('travel.title'), h('small', {}, t('travel.toggle.sub'))), main))
 
     const note = h('div', { class: 'tv-note', role: 'status' }, icon('plane', 16),
-      h('span', {}, h('strong', {}, t(on ? 'travel.on.title' : 'travel.off.title')), t(on ? 'travel.on.body' : 'travel.off.body', { n: String(vaults.length - safeCount) })))
+      h('span', {}, h('strong', {}, t(on ? 'travel.on.title' : 'travel.off.title')), t(on ? 'travel.on.body' : 'travel.off.body', { n: String(on ? hiddenCount.get(ctx) ?? 0 : vaults.length - safeCount) })))
 
     const rows = vaults.map((v) => {
       const name = v.name || t('travel.vault.default')
@@ -74,7 +78,7 @@ export function travelPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
         try {
           await ctx.pass.vaultTravelSafe(v.id, safe)
           const m = safeSet.get(ctx) ?? new Map<string, boolean>(); m.set(v.id, safe); safeSet.set(ctx, m)
-          await refresh(); requestAnimationFrame(() => (document.querySelector(`[aria-label="${CSS.escape(t('travel.safe.toggle', { name }))}"]`) as HTMLElement | null)?.focus()) } catch (x) { toggle.checked = !safe; toggle.disabled = false; failWith(x) }
+          refocusLabel = t('travel.safe.toggle', { name }); await refresh() } catch (x) { toggle.checked = !safe; toggle.disabled = false; failWith(x) }
       })
       const sub = safeNow ? t('travel.safe.yes') : t(on ? 'travel.safe.no' : 'travel.safe.pending')
       return h('div', { class: 'tv-row' }, h('span', { class: 'tv-ic' }, icon(kindIcon(v), 16)),
@@ -86,6 +90,7 @@ export function travelPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       h('div', { class: 'tv-card' }, ...rows),
       ...(!on && !canOn ? [h('p', { class: 'tv-foot' }, t('travel.safe.none'))] : []),
       h('p', { class: 'tv-foot' }, t('travel.foot')))
+    if (refocusLabel) { (root.querySelector(`[aria-label="${CSS.escape(refocusLabel)}"]`) as HTMLElement | null)?.focus(); refocusLabel = '' }
   }
 
   void ctx.pass.travelState().then(draw, (x) => body.replaceChildren(h('div', { class: 'error', role: 'alert' }, ctx.fail(x))))
