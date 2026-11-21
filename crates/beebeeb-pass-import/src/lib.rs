@@ -60,17 +60,18 @@ pub struct Preview {
 }
 
 impl Preview {
+    /// Every item that will be created, whatever its type (equals the created count of a commit).
     pub fn total(&self) -> usize {
-        self.login + self.note + self.card + self.identity
+        self.type_counts.values().sum()
     }
 
-    pub fn counts(&self) -> BTreeMap<&'static str, usize> {
-        BTreeMap::from([
-            ("login", self.login),
-            ("note", self.note),
-            ("card", self.card),
-            ("identity", self.identity),
-        ])
+    /// Items per serde type name; the four common types are always present (0 when none).
+    pub fn counts(&self) -> BTreeMap<String, usize> {
+        let mut m = self.type_counts.clone();
+        for k in ["login", "note", "card", "identity"] {
+            m.entry(k.to_string()).or_insert(0);
+        }
+        m
     }
 }
 

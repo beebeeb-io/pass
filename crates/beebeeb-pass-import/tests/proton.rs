@@ -57,6 +57,8 @@ fn check_json(r: &Import) {
 fn proton_json_counts() {
     let r = import(Format::ProtonJson, &fx("proton.json"), NOW, None).unwrap();
     check_json(&r);
+    // The preview total is every item that will be created, whatever its type.
+    assert_eq!(r.preview.total(), r.items.len());
 }
 
 #[test]

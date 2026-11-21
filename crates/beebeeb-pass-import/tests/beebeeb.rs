@@ -102,3 +102,50 @@ fn real_export_re_imports_with_the_same_item_count() {
     let file = ArchiveWriter::new("wächtwoord 🐝", &json).unwrap().finish().unwrap();
     assert_eq!(import(Format::Beebeeb, &file, NOW, Some("wächtwoord 🐝")).unwrap().items.len(), 66);
 }
+
+/// One item of EVERY type (fields, section, urls, TOTP, notes) through the real export and back:
+/// identical items, and the preview total equals the item count (L2-08, L2-09).
+#[test]
+fn every_item_type_round_trips() {
+    use beebeeb_pass::export::{ArchiveWriter, document};
+    use beebeeb_pass::model::{Field, FieldKind, Item, Section};
+    use uuid::Uuid;
+
+    let mut items: Vec<(Uuid, Item)> = Vec::new();
+    for t in ItemType::ALL {
+        let mut it = Item::new(t, format!("{} item", t.name()), NOW);
+        it.fields.push(Field {
+            id: "f1".into(),
+            name: "Secret".into(),
+            kind: FieldKind::Hidden,
+            value: format!("s-{}", t.name()),
+            requestable: false,
+        });
+        it.sections.push(Section {
+            id: "s1".into(),
+            name: "More".into(),
+            fields: vec![Field {
+                id: "f2".into(),
+                name: "Extra".into(),
+                kind: FieldKind::Text,
+                value: "x".into(),
+                requestable: false,
+            }],
+        });
+        it.urls.push("https://example.test/a".into());
+        it.totp = Some("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP".into());
+        it.notes = format!("note for {}", t.name());
+        it.tags.push("Personal".into());
+        items.push((Uuid::new_v4(), it));
+    }
+    let json = document(&[(Uuid::new_v4(), "Personal", "key", items.as_slice())]).unwrap();
+    let file = ArchiveWriter::new("pw", &json).unwrap().finish().unwrap();
+    let r = import(Format::Beebeeb, &file, NOW, Some("pw")).unwrap();
+    assert_eq!(r.items.len(), ItemType::ALL.len());
+    assert_eq!(r.preview.total(), ItemType::ALL.len());
+    assert!(r.preview.skipped.is_empty());
+    for ((_, want), got) in items.iter().zip(&r.items) {
+        assert_eq!(want, got, "{}", want.title);
+    }
+    assert_eq!(r.preview.counts()["wifi"], 1);
+}

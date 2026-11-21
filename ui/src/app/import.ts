@@ -1,12 +1,11 @@
 // Import (PM-40..42b): source -> file -> (password) -> preview + target vault -> result. The file is read on this device,
 // parsed and written through PassApi (wasm); the bytes live only in this closure and are dropped after commit.
 import { t } from '../i18n.ts'
-import { GROUP_LABEL } from '../list.ts'
-import type { ImportFormat, ImportFormatInfo, ImportPreview, ImportResult, ItemType } from '../pass.ts'
+import type { ImportFormat, ImportFormatInfo, ImportPreview, ImportResult } from '../pass.ts'
 import type { Ctx } from './ctx.ts'
 import { h, icon } from './dom.ts'
 import { callout, field, pill, segmented } from './ui.ts'
-import { IMPORT_MAX_BYTES, importErrorKind, importLine, needsPassword, skippedCsv, sourceName } from './model.ts'
+import { IMPORT_MAX_BYTES, importCounts, importErrorKind, importLine, needsPassword, skippedCsv, sourceName } from './model.ts'
 
 type Step = 'source' | 'file' | 'password' | 'parsing' | 'preview' | 'unsupported' | 'importing' | 'result'
 type Done = { imported: number; total: number; skipped: { label: string; reason: string }[]; failed: boolean }
@@ -100,8 +99,7 @@ export function importPanel(ctx: Ctx): HTMLElement {
     const p = preview!
     const vault = ctx.vaults.find((v) => v.id === vaultId) ?? ctx.vault
     const vname = vault.name || t('vaults.default')
-    const counts = (['login', 'card', 'identity', 'note'] as ItemType[]).filter((k) => (p.counts[k] ?? 0) > 0)
-      .map((k) => `${p.counts[k]} ${GROUP_LABEL[k].toLowerCase()}`).join(', ')
+    const counts = importCounts(p)
     const reasons = new Map<string, number>()
     for (const s of p.skipped) reasons.set(s.reason, (reasons.get(s.reason) ?? 0) + 1)
     const row = (ic: string, title: string, sub: string) => h('div', { class: 'imp-row' }, h('span', { class: 'tile' }, icon(ic, 14)), h('span', { class: 'tx' }, h('b', {}, title), h('small', {}, sub)))

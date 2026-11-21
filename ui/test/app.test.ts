@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { genLengthOk, importLine, strengthLabel } from '../src/app/model.ts'
+import { genLengthOk, importCounts, importLine, strengthLabel } from '../src/app/model.ts'
 import { normAutoLock, normHost, Pass } from '../src/pass.ts'
 import type { Env, KV } from '../src/pass.ts'
 
@@ -7,6 +7,13 @@ test('import line shows counts and skips', () => {
   expect(importLine({ total: 0, counts: {}, skipped: [] }, 'V')).toBe('Nothing to import')
   expect(importLine({ total: 3, counts: { login: 3 }, skipped: [{ label: 'x', reason: 'r' }] }, 'Personal')).toBe('Import 3 items into Personal (1 skipped)')
   expect(importLine({ total: 1, counts: { note: 1 }, skipped: [] }, 'V')).toBe('Import 1 item into V')
+})
+test('import preview counts every type and adds up to the total', () => {
+  const counts = { login: 3, wifi: 1, passport: 1, driver_licence: 2, ssh: 1, custom: 1, future_type: 2 }
+  const total = Object.values(counts).reduce((a, b) => a + b, 0)
+  const line = importCounts({ total, counts: counts as any, skipped: [] })
+  expect(line).toBe('3 logins, 1 custom items, 1 wi-fi networks, 1 ssh keys, 1 passports, 2 driver licences, 2 other')
+  expect(line.split(', ').reduce((a, x) => a + Number(x.split(' ')[0]), 0)).toBe(total)
 })
 test('generator helpers', () => {
   expect(genLengthOk(7)).toBe(false); expect(genLengthOk(20)).toBe(true); expect(genLengthOk(41)).toBe(false)
