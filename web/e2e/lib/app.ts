@@ -30,9 +30,11 @@ export async function signUp(page: Page, opts: { password?: string } = {}): Prom
   await page.getByRole('button', { name: t('auth.welcome.create') }).click()
   await page.getByLabel(t('signup.email.label')).fill(email)
   await page.getByRole('button', { name: t('signup.email.go') }).click()
-  await page.getByLabel(t('signup.verify.label')).fill(await mailCode(email))
-  await page.getByRole('button', { name: t('signup.verify.go') }).click()
+  await page.getByLabel(/-digit code$/).fill(await mailCode(email))
+  const go = page.getByRole('button', { name: t('signup.verify.go') })
+  if (await go.isVisible().catch(() => false)) await go.click() // the code step may submit on its own
   await page.getByLabel(t('signup.terms.agree')).check()
+  await page.getByLabel(t('signup.terms.know')).check()
   await page.getByRole('button', { name: t('signup.continue') }).click()
   await page.getByLabel(tx('signup.pw.label')).fill(password)
   await page.getByLabel(t('signup.pw.confirm')).fill(password)

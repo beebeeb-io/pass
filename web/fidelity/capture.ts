@@ -29,7 +29,12 @@ const [A, B, C] = [get('A'), get('B'), get('C')]
 
 const live = new Map<Session, Live>()
 let browser: Browser
-const open = (session: Session) => openSession(browser, seed, session, OUT)
+// The anonymous states hit the sign-in and API rate limits; a sign-in right after them can fail until the window passes: try again.
+const open = async (session: Session) => {
+  for (let i = 0; ; i++) {
+    try { return await openSession(browser, seed, session, OUT) } catch (e) { if (session !== 'a' || i >= 3) throw e; console.log(`retry open ${session} in 40 s: ${String((e as Error).message).split('\n')[0]!.slice(0, 80)}`); await new Promise((r) => setTimeout(r, 40000)) }
+  }
+}
 
 async function closeSession(s: Session) { const l = live.get(s); if (l) { await l.ctx.close().catch(() => {}); live.delete(s) } }
 
