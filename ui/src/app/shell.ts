@@ -136,11 +136,11 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   function drawHead() {
     const f = filt()
     const vname = ctx.vault.name || t('vaults.default')
-    const n = ctx.rows.filter(live).length
+    const n = visible({ ...f, q: undefined }).length
     const items = (k: number) => `${k} ${k === 1 ? 'item' : 'items'}`
     mTitle.textContent = f.trash ? t('shell.trash') : f.archived ? t('shell.archive') : f.favorites ? t('shell.favorites')
       : f.type ? t(`shell.type.${f.type}`) : ctx.vaults.length > 1 && ctx.vault.id !== ctx.vaults[0]?.id ? vname : t('shell.all')
-    mSub.textContent = `${vname} \u00b7 ${items(visible().length)}`
+    mSub.textContent = `${vname} \u00b7 ${items(n)}`
     search.placeholder = mobile?.matches ? (n === 1 ? t('itemlist.search', { n }).replace(/items$/, 'item') : t('itemlist.search', { n })) : t('shell.search')
   }
   mobile?.addEventListener?.('change', () => drawHead())
@@ -195,8 +195,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   const current = () => ctx.rows.find((r) => r.id === ctx.sel)
 
   /** The rows the list shows for the active filter (same order as the list). */
-  function visible(): ItemRow[] {
-    const f = filt()
+  function visible(f: ListFilter = filt()): ItemRow[] {
     let rs = ctx.rows.filter(f.trash ? (r) => !!r.item.trashed : f.archived ? (r) => !r.item.trashed && !!r.item.archived : live)
     if (f.favorites) rs = rs.filter((r) => r.item.favorite)
     if (f.tag) rs = rs.filter((r) => r.item.tags?.includes(f.tag!))
