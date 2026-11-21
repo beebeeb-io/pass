@@ -265,7 +265,16 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
     boxes.forEach((b, i) => {
       b.addEventListener('input', () => {
         const d = b.value.replace(/\D/g, '')
-        b.value = d.slice(-1)
+        if (d.length > 1) {
+          // One-time-code autofill delivers the whole code into one box: spread it like a paste.
+          const all = d.slice(0, 6)
+          boxes.forEach((x, j) => { x.value = all[j] ?? '' })
+          boxes[Math.min(all.length, 5)]!.focus()
+          touched()
+          if (all.length === 6) void submit()
+          return
+        }
+        b.value = d
         if (d && i < 5) boxes[i + 1]!.focus()
         touched()
         if (/^\d{6}$/.test(value())) void submit()
