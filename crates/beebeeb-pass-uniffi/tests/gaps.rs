@@ -205,7 +205,21 @@ fn emergency_calls() {
     s.emergency_invite("a@beebeeb.io".into(), 7).unwrap();
     let b = assert_req(&host, "POST", "/v1/pass/emergency").body.unwrap();
     assert!(b.contains("a@beebeeb.io") && b.contains('7'), "{b}");
+    // accept / request / decide / confirm / open look the grant up in the list: serve one received and one granted row.
     let id = new_id();
+    let mine = new_id();
+    host.routes.lock().unwrap().clear();
+    host.route(
+        "GET /v1/pass/emergency",
+        200,
+        &format!(
+            r#"{{"granted":[{{"id":"{mine}","email":"b@beebeeb.io","wait_days":7,"status":"accepted","grantee_id":"{}"}}],"received":[{{"id":"{id}","email":"a@beebeeb.io","wait_days":7,"status":"pending","grantor_id":"{}"}}]}}"#,
+            new_id(),
+            new_id()
+        ),
+    );
+    // 32 bytes of 9, base64: the grantor's public key `accept` pins.
+    host.route("GET /v1/auth/public-key/", 200, r#"{"public_key":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk="}"#);
     s.emergency_accept(id.clone()).unwrap();
     s.emergency_request(id.clone()).unwrap();
     s.emergency_decide(id.clone(), true).unwrap();
