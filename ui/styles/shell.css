@@ -100,7 +100,7 @@ button.nav.more[aria-expanded="true"] .chev { transform: rotate(90deg); }
   .banner b { flex: none; }
   .topbar .kbd { display: none; }
   /* PI-03: row 1 menu + round amber "+", then the view title, one full-width search; 16px gutters. */
-  .topbar { flex-wrap: wrap; height: auto; padding: 8px 16px 12px; row-gap: 8px; position: static; }
+  .topbar { flex-wrap: wrap; height: auto; padding: 8px 16px 12px; row-gap: 8px; position: static; border-bottom: 0; }
   .topbar .navtoggle { order: 1; }
   .topbar .spacer:not(.msp), .topbar .newwrap { display: none; }
   .topbar .msp { display: block; order: 2; flex: 1; }
