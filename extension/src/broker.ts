@@ -5,7 +5,7 @@ import type { Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
 import { normAutofill as normSettingsAutofill } from '../../ui/src/pass/settings.ts'
 import { fillableUrl, hostOf, isNeverOffer, urlMatches } from '../../ui/src/detect.ts'
 import { DESKTOP_OPS, PICK_OPS, POPUP_OPS } from './messages.ts'
-import { KIND_MSGS, cardValues, digitsOf, hasTotp, identityValues, live, luhn } from './detect.ts'
+import { INLINE_KINDS, KIND_MSGS, cardValues, digitsOf, hasTotp, live, luhn } from './detect.ts'
 import type { Autofill, CardOffer, FillKind, KindItem, KindMsg, KindReply } from './detect.ts'
 import type { DesktopOps } from './desktop-pair.ts'
 import type { Msg, Offer, PickTarget, PopupMsg, PopupReply, Reply } from './messages.ts'
@@ -68,7 +68,7 @@ const AUTOFILL_KEY = 'autofill'
  *  `enabled` gates every kind of fill; `offerSave` gates the save prompts. Missing or malformed → everything on. */
 export async function readAutofill(settings: KV): Promise<Autofill> {
   const a = normSettingsAutofill((await settings.get([AUTOFILL_KEY]))[AUTOFILL_KEY])
-  return { logins: a.enabled, cards: a.enabled, identities: a.enabled, totp: a.enabled, savePrompt: a.offerSave }
+  return { logins: a.enabled, cards: false, identities: false, totp: a.enabled, savePrompt: a.offerSave }
 }
 /** Logins for this page that may be offered: trashed and archived items never are. */
 async function liveMatches(pass: Pass, url: string): Promise<LoginMatch[]> {
@@ -172,19 +172,10 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
 interface PendingCard { at: number; origin: string; number: string; name: string; exp: string; csc: string }
 const KIND_SETTING: Record<FillKind, keyof Autofill> = { card: 'cards', identity: 'identities', totp: 'totp' }
 
-async function listKind(pass: Pass, kind: FillKind, url: string): Promise<KindItem[]> {
-  if (kind === 'totp') {
-    return (await liveMatches(pass, url)).filter((x) => hasTotp(x.row.item)).map((x) => ({
-      vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username }))
-  }
-  const out: KindItem[] = []
-  for (const v of await pass.vaults()) for (const row of await pass.items(v.id)) {
-    const it = row.item
-    if (it.type !== kind || !live(it)) continue
-    const sub = kind === 'card' ? (cardValues(it)['cc-number'] ? `•••• ${cardValues(it)['cc-number']!.slice(-4)}` : '') : (identityValues(it).email ?? identityValues(it).name ?? '')
-    out.push({ vaultId: v.id, id: row.id, title: it.title, sub })
-  }
-  return out.sort((a, b) => a.title.localeCompare(b.title))
+/** One-time codes of logins for this site only; cards and identities are never listed inline. */
+async function listKind(pass: Pass, _kind: FillKind, url: string): Promise<KindItem[]> {
+  return (await liveMatches(pass, url)).filter((x) => hasTotp(x.row.item)).map((x) => ({
+    vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username }))
 }
 
 async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: string, tab: number): Promise<KindReply> {
@@ -192,20 +183,16 @@ async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: 
   if (isNeverOffer(await pass.neverOfferList(), url)) return { ok: true, never: true }
   const state = await pass.state()
   if (m.t === 'listKind' || m.t === 'fillKind') {
+    if (!INLINE_KINDS.includes(m.kind)) return { ok: false, error: 'not offered inline' }
     if (!af[KIND_SETTING[m.kind]]) return { ok: true, off: true }
     if (state !== 'unlocked') return m.t === 'fillKind' ? { ok: false, error: 'locked' } : { ok: true, state }
     if (m.t === 'listKind') return { ok: true, state: 'unlocked', items: await listKind(pass, m.kind, url) }
     if (typeof m.vaultId !== 'string' || typeof m.id !== 'string') return { ok: false, error: 'bad request' }
-    if (m.kind === 'totp') {
-      const hit = (await liveMatches(pass, url)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
-      if (!hit?.row.item.totp) throw new Error('no matching login for this site')
-      return { ok: true, values: { otp: (await pass.totp(hit.row.item.totp)).code } }
-    }
-    const row = (await pass.items(m.vaultId)).find((r) => r.id === m.id && r.item.type === m.kind && live(r.item))
-    if (!row) throw new Error('that item no longer exists')
-    return { ok: true, values: (m.kind === 'card' ? cardValues(row.item) : identityValues(row.item)) as Record<string, string> }
+    const hit = (await liveMatches(pass, url)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
+    if (!hit?.row.item.totp) throw new Error('no matching login for this site')
+    return { ok: true, values: { otp: (await pass.totp(hit.row.item.totp)).code } }
   }
-  if (state !== 'unlocked' || !af.savePrompt || !af.cards) return { ok: true }
+  if (state !== 'unlocked' || !af.savePrompt) return { ok: true }
   const cardOffer = async (p: PendingCard): Promise<CardOffer | undefined> => {
     // Same number already saved (in any vault, trashed or not): nothing to offer.
     for (const v of await pass.vaults()) for (const r of await pass.items(v.id)) if (r.item.type === 'card' && cardValues(r.item)['cc-number'] === digitsOf(p.number)) return undefined

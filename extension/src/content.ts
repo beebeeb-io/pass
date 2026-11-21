@@ -1,9 +1,11 @@
 // Content script (top frame only): detects login / sign-up fields, shows the inline Beebeeb Pass menu, fills on a
-// user click, and offers to save or update after a submit. The page never sees vault data: the menu lives in a
-// closed shadow root, and the background only returns a secret for the site of the tab that asked.
+// trusted click, and offers to save or update after a submit. A page can observe and script its own DOM, so nothing
+// from the vault is drawn before a trusted pointer or key gesture on a field, and the menu offers logins (and one-time
+// codes) for this exact site only. The closed shadow root is not a secrecy boundary; the guards are: top layer, !important
+// host styles, opacity and elementFromPoint checks, a 500 ms click delay. Cards and identities are never offered here.
 import { classify, formKind } from '../../ui/src/detect.ts'
 import type { FieldInfo, Role } from '../../ui/src/detect.ts'
-import { classifyFill, formCategory, formatExpiry, isCardRole, parseExpiry } from './detect.ts'
+import { classifyFill, clickSafe, fillableBox, opensMenu } from './detect.ts'
 import type { FillKind, FillRole, KindMsg, KindReply } from './detect.ts'
 import { startPasskeyBridge } from './passkeys-content.ts'
 import type { FillPickMsg, MenuItem, Msg, Reply } from './messages.ts'
@@ -21,7 +23,11 @@ function info(el: HTMLInputElement): FieldInfo {
   return { type: (el.type || 'text').toLowerCase(), name: el.name, id: el.id, autocomplete: el.autocomplete,
     placeholder: el.placeholder, label: `${el.getAttribute('aria-label') ?? ''} ${lbl}`.trim(), maxLength: el.maxLength }
 }
-const visible = (el: HTMLElement) => { const r = el.getBoundingClientRect(); return r.width > 4 && r.height > 4 && getComputedStyle(el).visibility !== 'hidden' }
+const visible = (el: HTMLElement) => {
+  const r = el.getBoundingClientRect(), chain: CSSStyleDeclaration[] = []
+  for (let n: Element | null = el; n; n = n.parentElement) chain.push(getComputedStyle(n))
+  return fillableBox(r.width, r.height, chain)
+}
 const roleOf = (el: Element): Role => (el instanceof HTMLInputElement && !el.disabled && !el.readOnly && visible(el) ? classify(info(el)) : null)
 const fillRoleOf = (el: Element): FillRole | null => (el instanceof HTMLInputElement && !el.disabled && !el.readOnly && visible(el) ? classifyFill(info(el)) : null)
 const scopeOf = (el: HTMLElement): ParentNode => el.closest('form') ?? document
@@ -89,6 +95,19 @@ function pageFonts() {
 }
 declare const BB_E2E: string | undefined
 let host: HTMLElement | undefined
+const HOST_STYLE: [string, string][] = [['all', 'initial'], ['display', 'block'], ['position', 'fixed'], ['inset', '0 auto auto 0'], ['width', '0'], ['height', '0'],
+  ['overflow', 'visible'], ['opacity', '1'], ['visibility', 'visible'], ['pointer-events', 'auto'], ['transform', 'none'], ['filter', 'none'],
+  ['clip-path', 'none'], ['mask', 'none'], ['mix-blend-mode', 'normal'], ['isolation', 'isolate'], ['background', 'transparent'], ['border', '0'], ['margin', '0'], ['padding', '0']]
+let openedAt = 0
+/** Page-controlled styling can hide or cover the host; act on a click only if it is opaque, old enough, and what the pointer hit. */
+function safeClick(ev: Event): boolean {
+  if (!ev.isTrusted || !host) return false
+  const opacities: string[] = []
+  for (let n: Element | null = host; n; n = n.parentElement) opacities.push(getComputedStyle(n).opacity)
+  const m = ev as MouseEvent
+  const hit = typeof m.clientX === 'number' && (m.clientX || m.clientY) ? document.elementFromPoint(m.clientX, m.clientY) === host : true
+  return clickSafe(Date.now() - openedAt, opacities, hit)
+}
 let root: ShadowRoot | undefined
 function ui(): ShadowRoot {
   if (!root) {
@@ -97,22 +116,26 @@ function ui(): ShadowRoot {
     const st = document.createElement('style')
     st.textContent = CSS
     root.append(st)
+    host.setAttribute('popover', 'manual')
+    for (const [k, v] of HOST_STYLE) host.style.setProperty(k, v, 'important')
     document.documentElement.append(host)
     pageFonts()
   }
+  try { (host as HTMLElement & { showPopover?: () => void }).showPopover?.() } catch { /* already open */ }
   return root
 }
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '', on?: (e: Event) => void) {
   const e = document.createElement(tag)
   if (cls) e.className = cls
   if (text) e.textContent = text
-  if (on) e.addEventListener('click', (ev) => { if (ev.isTrusted) on(ev) })
+  if (on) e.addEventListener('click', (ev) => { if (safeClick(ev)) on(ev) })
   return e
 }
 function header() {
   const h = el('div', 'hd'); h.append(el('span', 'dot'), 'Beebeeb', el('span', 'p', 'Pass')); return h
 }
 function place(card: HTMLElement, anchor: HTMLElement) {
+  openedAt = Date.now()
   const r = anchor.getBoundingClientRect()
   card.style.left = `${Math.max(8, Math.min(r.left, innerWidth - 348))}px`
   card.style.top = `${Math.min(r.bottom + 4, innerHeight - 60)}px`
@@ -195,7 +218,7 @@ async function openMenu(input: HTMLInputElement, role: Role) {
       search.addEventListener('keydown', (e) => {
         e.stopPropagation() // keeps the page's own key handlers from acting on these keys; the page can still observe them (it is not a secrecy boundary)
         if (e.key === 'Escape') closeMenu()
-        else if (e.key === 'Enter' && e.isTrusted && shown[0]) void fillFrom(shown[0])
+        else if (e.key === 'Enter' && safeClick(e) && shown[0]) void fillFrom(shown[0])
       })
       body.append(search, list)
       draw()
@@ -206,24 +229,7 @@ async function openMenu(input: HTMLInputElement, role: Role) {
   addFoot()
 }
 
-// ---- cards, identities, one-time codes ----
-const KIND_LABEL: Record<FillKind, [string, string]> = { card: ['Cards', 'No saved cards.'], identity: ['Identities', 'No saved identities.'], totp: ['One-time codes for this site', 'No one-time code saved for this site.'] }
-
-/** Write values by role into the form of `origin`. Only fields that are on screen and editable are touched. */
-function fillByRole(origin: HTMLInputElement, values: Record<string, string>) {
-  const inputs = inputsIn(scopeOf(origin))
-  for (const i of inputs) {
-    const role = fillRoleOf(i)
-    if (!role) continue
-    if (role === 'cc-exp') {
-      const e = parseExpiry(values['cc-exp'] ?? '')
-      if (e) setValue(i, formatExpiry(e, i.maxLength))
-    } else if (role === 'cc-exp-year') {
-      const y = values['cc-exp-year']
-      if (y) setValue(i, i.maxLength === 2 ? y.slice(2) : y)
-    } else if (values[role]) setValue(i, values[role])
-  }
-}
+// ---- one-time codes ----
 /** A code split over single-digit boxes goes one digit per box, starting at the focused one. */
 function fillOtp(origin: HTMLInputElement, code: string) {
   if (origin.maxLength !== 1) return setValue(origin, code)
@@ -233,6 +239,7 @@ function fillOtp(origin: HTMLInputElement, code: string) {
 }
 
 async function openKindMenu(input: HTMLInputElement, kind: FillKind) {
+  if (kind !== 'totp') return
   closeMenu()
   const card = el('div', 'card'); menuCard = card
   card.append(header())
@@ -246,7 +253,7 @@ async function openKindMenu(input: HTMLInputElement, kind: FillKind) {
   if (r.state && r.state !== 'unlocked') {
     body.append(el('div', 'muted', r.state === 'locked' ? 'Pass is locked. Open the Beebeeb Pass icon to unlock.' : 'Sign in with the Beebeeb Pass icon.')); return
   }
-  const [label, none] = KIND_LABEL[kind]
+  const [label, none] = ['One-time codes for this site', 'No one-time code saved for this site.']
   if (!r.items?.length) { body.append(el('div', 'muted', none)); return }
   body.append(el('div', 'lbl', label))
   for (const it of r.items) {
@@ -254,8 +261,7 @@ async function openKindMenu(input: HTMLInputElement, kind: FillKind) {
       const f = await sendKind({ t: 'fillKind', kind, vaultId: it.vaultId, id: it.id })
       closeMenu()
       if (!f.ok || !f.values) return toast(f.error === 'locked' ? 'Pass is locked' : 'Could not fill')
-      if (kind === 'totp') fillOtp(input, f.values.otp ?? '')
-      else fillByRole(input, f.values)
+      fillOtp(input, f.values.otp ?? '')
     })
     const tx = el('span', 'tx'); tx.append(el('span', 't', it.title)); if (it.sub) tx.append(el('span', 's', it.sub))
     const ret = el('span', 'ret'); ret.innerHTML = RET
@@ -264,17 +270,7 @@ async function openKindMenu(input: HTMLInputElement, kind: FillKind) {
   }
 }
 
-function fillAction(t: HTMLInputElement, role: Role): { kind: FillKind } | undefined {
-  const scope = inputsIn(scopeOf(t))
-  const fr = fillRoleOf(t)
-  const hasPassword = scope.some((i) => roleOf(i) === 'password' || roleOf(i) === 'new-password')
-  if (fr && (isCardRole(fr) || !hasPassword)) {
-    const cat = formCategory(scope.map(fillRoleOf), hasPassword)
-    if (cat === 'card' && isCardRole(fr)) return { kind: 'card' }
-    if (cat === 'identity' && !isCardRole(fr)) return { kind: 'identity' }
-  }
-  return role === 'otp' ? { kind: 'totp' } : undefined
-}
+const fillAction = (role: Role): { kind: FillKind } | undefined => (role === 'otp' ? { kind: 'totp' } : undefined)
 
 function fillLogin(origin: HTMLInputElement, username: string, password: string) {
   const fields = inputsIn(scopeOf(origin)).filter((i) => roleOf(i) === 'username' || roleOf(i) === 'password')
@@ -301,18 +297,25 @@ chrome.runtime.onMessage.addListener((m: FillPickMsg, sender, reply) => {
   return false
 })
 
-document.addEventListener('focusin', (e) => {
+// Only a real pointer press or key release on the field opens the menu; a scripted focus() / click() never does.
+const onGesture = (e: Event) => {
   const t = e.target
-  if (neverHere || !(t instanceof HTMLInputElement)) return
+  if (!opensMenu(e.type, e.isTrusted) || neverHere || !(t instanceof HTMLInputElement)) return
+  if (e.type === 'keyup' && ['Escape', 'Enter', 'Shift'].includes((e as KeyboardEvent).key)) return
+  if (menuCard && menuFor === t) return
+  menuFor = t
   const role = roleOf(t)
-  const act = fillAction(t, role)
+  const act = fillAction(role)
   if (act) return void openKindMenu(t, act.kind)
   if (role === 'otp' || !role) return closeMenu()
   const kind = formKind(inputsIn(scopeOf(t)).map(roleOf))
   // A bare text field is only a login field when the form has a password or the page says it is a username.
   if (role === 'username' && kind === 'none' && !/username/.test(t.autocomplete)) return closeMenu()
   void openMenu(t, role)
-}, true)
+}
+let menuFor: HTMLInputElement | undefined
+document.addEventListener('pointerdown', onGesture, true)
+document.addEventListener('keyup', onGesture, true)
 document.addEventListener('mousedown', (e) => { if (menuCard && e.target !== host) closeMenu() }, true)
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu() }, true)
 

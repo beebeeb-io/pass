@@ -6,7 +6,7 @@ import { Pass } from '../../ui/src/pass.ts'
 import type { Env, Item, KV, SessionLike } from '../../ui/src/pass.ts'
 import { createBroker, newCard, readAutofill } from '../src/broker.ts'
 import type { Host, Sender } from '../src/broker.ts'
-import { cardValues, classifyFill, formCategory, formatExpiry, identityValues, luhn, normAutofill, parseExpiry } from '../src/detect.ts'
+import { clickSafe, fillableBox, opensMenu, cardValues, classifyFill, formCategory, formatExpiry, identityValues, luhn, normAutofill, parseExpiry } from '../src/detect.ts'
 
 // ---- fixture page: every form of test/fixtures/fill.html gets the category a browser fill would act on ----
 const fixture = readFileSync(new URL('./fixtures/fill.html', import.meta.url), 'utf8')
@@ -48,7 +48,7 @@ test('expiry formats, luhn, autofill defaults', () => {
   expect(formatExpiry({ mm: '05', yyyy: '2027' }, 7)).toBe('05/2027')
   expect(luhn('4242 4242 4242 4242'.replace(/ /g, ''))).toBe(true)
   expect(luhn('4242424242424241')).toBe(false)
-  expect(normAutofill({ cards: false, totp: 'x' })).toEqual({ logins: true, cards: false, identities: true, totp: true, savePrompt: true })
+  expect(normAutofill({ cards: true, identities: true, totp: 'x' })).toEqual({ logins: true, cards: false, identities: false, totp: true, savePrompt: true })
 })
 test('new card item', () => {
   expect(newCard('4242 4242 4242 4242', 'A', '05/27', '1').title).toBe('Card ending 4242')
@@ -86,13 +86,12 @@ async function setup() {
   return { call, saved, host, pass }
 }
 
-test('cards and identities list and fill; a trashed login is neither listed nor offered a code', async () => {
+test('cards and identities are refused inline; a trashed login is neither listed nor offered a code', async () => {
   const { call } = await setup()
-  const cards = await call({ t: 'listKind', kind: 'card' })
-  expect(cards.items).toEqual([{ vaultId: 'v', id: 'visa', title: 'Visa', sub: '•••• 4242' }])
-  expect((await call({ t: 'fillKind', kind: 'card', vaultId: 'v', id: 'visa' })).values['cc-number']).toBe('4242424242424242')
-  expect((await call({ t: 'fillKind', kind: 'identity', vaultId: 'v', id: 'visa' })).error).toBeDefined() // wrong type
-  expect((await call({ t: 'listKind', kind: 'identity' })).items.map((i: any) => i.id)).toEqual(['me'])
+  for (const kind of ['card', 'identity']) {
+    expect((await call({ t: 'listKind', kind })).ok).toBe(false) // refused by the broker
+    expect((await call({ t: 'fillKind', kind, vaultId: 'v', id: kind === 'card' ? 'visa' : 'me' })).values).toBeUndefined()
+  }
   const codes = await call({ t: 'listKind', kind: 'totp' })
   expect(codes.items.map((i: any) => i.id)).toEqual(['shop'])
   expect((await call({ t: 'fillKind', kind: 'totp', vaultId: 'v', id: 'shop' })).values).toEqual({ otp: '123456' })
@@ -104,7 +103,7 @@ test('a setting written through Settings changes what the broker does', async ()
   const { call, host, pass } = await setup()
   expect((await call({ t: 'list' })).items.map((i: any) => i.id)).toEqual(['shop']) // default: on
   await pass.setSetting('autofill', { enabled: false, offerSave: false, never: [] }) // exactly what the Settings view writes
-  for (const kind of ['card', 'identity', 'totp']) expect((await call({ t: 'listKind', kind })).off).toBe(true)
+  expect((await call({ t: 'listKind', kind: 'totp' })).off).toBe(true)
   expect((await call({ t: 'list' })).off).toBe(true)
   expect((await call({ t: 'fill', vaultId: 'v', id: 'shop' })).ok).toBe(false)
   expect((await call({ t: 'submitted', username: 'me', password: 'brand-new' })).offer).toBeUndefined()
@@ -130,4 +129,19 @@ test('save prompts: new card once, known card never; update goes through updateP
   expect((await call({ t: 'save' })).ok).toBe(true)
   expect(saved.at(-1)).toMatchObject({ id: 'shop', rev: 3, item: { totp: 'JBSWY3DP', tags: ['work'], favorite: true } })
   expect(saved.at(-1).item.fields.find((f: any) => f.id === 'p').value).toBe('rotated')
+})
+
+test('inline menu gates', () => {
+  const ok = { visibility: 'visible', opacity: '1', display: 'block' }
+  expect(fillableBox(100, 20, [ok])).toBe(true)
+  expect(fillableBox(100, 20, [{ ...ok, opacity: '0' }, ok])).toBe(false) // transparent input
+  expect(fillableBox(100, 20, [ok, { ...ok, opacity: '0' }])).toBe(false) // transparent ancestor
+  expect(fillableBox(0, 0, [ok])).toBe(false)
+  expect(opensMenu('focusin', true)).toBe(false) // scripted or not, focus alone never opens it
+  expect(opensMenu('pointerdown', false)).toBe(false)
+  expect(opensMenu('pointerdown', true)).toBe(true)
+  expect(clickSafe(100, ['1'], true)).toBe(false) // too soon
+  expect(clickSafe(600, ['1', '0.5'], true)).toBe(false) // overlay with opacity
+  expect(clickSafe(600, ['1'], false)).toBe(false) // covered
+  expect(clickSafe(600, ['1', '1'], true)).toBe(true)
 })
