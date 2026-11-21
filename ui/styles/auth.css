@@ -62,8 +62,8 @@
 .auth-word:has(input[aria-invalid=true]) { border-color: var(--red); }
 .auth-word:has(input:focus-visible) { border-color: var(--amber-deep); }
 .auth .sub button.text { color: var(--ink); }
-.auth .sub + .sub { font-size: var(--fs-cap); line-height: var(--lh-cap); }
-.auth .sub + .sub button.text { font-size: inherit; line-height: inherit; }
+.auth .auth-phrase-sub { font-size: var(--fs-cap); line-height: var(--lh-cap); }
+.auth .auth-phrase-sub button.text { display: inline; min-height: 0; font-size: inherit; line-height: inherit; }
 .auth-list a.row { text-decoration: none; color: var(--ink); }
 .auth-list a.row.danger-row, .auth-list a.row.danger-row .ic { color: var(--red); }
 .auth-list a.row > svg:last-child, .auth-list a.row.danger-row > svg:last-child { color: var(--ink-4); }
