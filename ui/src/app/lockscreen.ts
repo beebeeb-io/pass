@@ -163,7 +163,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
       } catch (e) { err.textContent = say(e); err.removeAttribute('hidden'); go.removeAttribute('disabled') }
     })
     shell(root, t('lockscreen.title'), t('lockscreen.sub'), reasonText(info.lockReason),
-      flash.kind === 'pin-gone' ? note('bad', t('lockscreen.pinGoneTitle'), t('lockscreen.pinGoneBody')) : note('info', t('lockscreen.endedTitle'), t('lockscreen.endedBody'), false),
+      flash.kind === 'pin-gone' ? note('bad', t('lockscreen.pinGoneTitle'), t('lockscreen.pinGoneBody')) : note('info', t('lockscreen.endedTitle'), `${t('lockscreen.endedBody')} Your last change was not saved.`, false),
       form, h('div', { class: 'lock-links' }, signOut))
     pw.focus()
     return
