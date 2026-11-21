@@ -36,3 +36,5 @@
 .sv-notes { margin: 0; white-space: pre-wrap; font-size: 14px; }
 .sv-get { align-self: flex-start; color: var(--amber-deep); font-weight: 600; font-size: 14px; }
 .sd-lbl { font-size: var(--fs-cap); color: var(--ink-3); }
+.sd-group { list-style: none; margin: 0; padding: 0; }
+.sd-row { position: relative; }
