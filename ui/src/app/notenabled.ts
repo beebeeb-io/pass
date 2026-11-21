@@ -2,14 +2,9 @@
 import { t } from '../i18n.ts'
 import type { PassApi } from '../pass.ts'
 import type { AppOptions } from './ctx.ts'
-import { h, lockup } from './dom.ts'
-
-/** The lockup with the "Beta" pill beside it (welcome, sign-in, first sign-up screen). */
-export function betaLockup(): HTMLElement {
-  const l = lockup()
-  l.append(h('span', { class: 'beta-pill' }, t('notenabled.beta')))
-  return l
-}
+import { authShell } from './authshell.ts'
+import { h } from './dom.ts'
+import { callout } from './ui.ts'
 
 /** Only an answer other than not-enabled leaves the screen; a failed or refused re-ask keeps it. */
 export function leavesNotEnabled(state: string | undefined): boolean {
@@ -18,8 +13,8 @@ export function leavesNotEnabled(state: string | undefined): boolean {
 
 /** "Check again" asks the server for the account's products once more, then re-renders; Sign out wipes and re-renders. */
 export function notEnabledScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, render: () => Promise<void>): void {
-  const who = h('p', { class: 'auth-hint', 'data-testid': 'notenabled-email' })
-  const still = h('div', { class: 'auth-banner', role: 'status', hidden: true }, t('notenabled.still'))
+  const who = h('p', { class: 'notenabled-who', 'data-testid': 'notenabled-email' })
+  const still = h('div', { class: 'notenabled-still', role: 'status', hidden: true }, t('notenabled.still'))
   const check = h('button', { class: 'primary wide', type: 'button' }, t('notenabled.check'))
   const out = h('button', { class: 'wide', type: 'button' }, t('notenabled.signout'))
   check.addEventListener('click', async () => {
@@ -37,8 +32,13 @@ export function notEnabledScreen(root: HTMLElement, pass: PassApi, opts: AppOpti
     out.setAttribute('disabled', '')
     try { await pass.signOut() } finally { await render() }
   })
-  root.replaceChildren(h('div', { class: 'auth notenabled' }, betaLockup(),
-    h('h1', {}, t('notenabled.title')), h('p', { class: 'sub' }, t('notenabled.sub')), who, still, check, out,
-    h('a', { class: 'link', href: opts.accountUrl, target: '_blank', rel: 'noopener noreferrer' }, t('notenabled.account.link'))))
+  root.replaceChildren(authShell([
+    h('h1', { class: 'notenabled-title' }, t('notenabled.title')),
+    callout({ tone: 'info', icon: 'shield', title: t('notenabled.callout'), body: t('notenabled.sub') }),
+    still,
+    h('div', { class: 'notenabled-acts' }, check, out),
+    h('button', { class: 'link notenabled-account', type: 'button', onclick: () => window.open(opts.accountUrl, '_blank', 'noopener,noreferrer') }, t('notenabled.account.link')),
+    who,
+  ]))
   void pass.email().then((e) => { if (e) who.textContent = t('notenabled.account', { email: e }) }, () => {})
 }

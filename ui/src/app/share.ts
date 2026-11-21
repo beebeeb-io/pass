@@ -4,6 +4,7 @@ import type { Ctx, Panel } from './ctx.ts'
 import type { Invite, Member, OutgoingShare, PeerError, Role, SharedItem } from '../pass.ts'
 import { peerError } from '../pass/share.ts'
 import { h, icon, toast } from './dom.ts'
+import { avatar, callout, pill, segmented } from './ui.ts'
 import { t } from '../i18n.ts'
 
 type SharePanel = Extract<Panel, { k: 'share' }>
@@ -54,22 +55,32 @@ function senderMarks(ctx: Ctx, compared: boolean | undefined, userId: string | u
   ]
 }
 
-function dialog(title: string, body: Node[], close: () => void): HTMLElement {
-  const dlg = h('div', { class: 'shr-dlg', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-    h('div', { class: 'shr-head' }, h('b', {}, title),
-      h('button', { class: 'ib', type: 'button', title: t('share.close'), 'aria-label': t('share.close'), onclick: close }, icon('plus', 16))),
-    h('div', { class: 'shr-body' }, ...body))
-  const ov = h('div', { class: 'shr-ov' }, dlg)
+function dialog(title: string, body: Node[], close: () => void, submit?: HTMLButtonElement): HTMLElement {
+  // PI-21 header Share under 720px: mirrors the form's Share button (incl. the compare gate's disabled state)
+  const hs = h('button', { class: 'primary sm shr-hshare', type: 'button', onclick: () => submit?.click() }, submit?.textContent ?? '') as HTMLButtonElement
+  if (submit) {
+    const sync = () => { hs.disabled = submit.disabled; hs.textContent = submit.textContent }
+    sync()
+    new MutationObserver(sync).observe(submit, { attributes: true, attributeFilter: ['disabled'], childList: true, characterData: true, subtree: true })
+  }
+  const dlg = h('div', { class: 'dlg shr-dlg', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+    h('div', { class: 'dlg-head' },
+      h('button', { class: 'ghost sm shr-hcancel', type: 'button', onclick: close }, t('share.cancel')),
+      h('div', { class: 'dlg-title' }, title),
+      h('button', { class: 'dlg-x ghost', type: 'button', title: t('share.close'), 'aria-label': t('share.close'), onclick: close }, icon('x', 14)),
+      ...(submit ? [hs] : [])),
+    h('div', { class: 'dlg-body shr-body' }, ...body))
+  const ov = h('div', { class: 'dlg-scrim shr-ov' }, dlg)
   // Escape at document level (focus may be anywhere); only the topmost dialog closes
   const esc = (e: KeyboardEvent) => {
     if (!ov.isConnected) { document.removeEventListener('keydown', esc); return }
     if (e.key !== 'Escape') return
-    const all = document.querySelectorAll('.shr-ov')
+    const all = document.querySelectorAll('.dlg-scrim')
     if (all[all.length - 1] === ov) { document.removeEventListener('keydown', esc); close() }
   }
   document.addEventListener('keydown', esc)
   ov.addEventListener('pointerdown', (e) => { if (e.target === ov) close() })
-  queueMicrotask(() => (dlg.querySelector('input,button.seg-on,select') as HTMLElement | null)?.focus())
+  queueMicrotask(() => (dlg.querySelector('input,[aria-pressed="true"],select') as HTMLElement | null)?.focus())
   return ov
 }
 
@@ -91,10 +102,11 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
 
   const email = h('input', { type: 'email', placeholder: t('share.email.ph'), autocomplete: 'off', required: true, 'aria-label': t('share.email') })
   const err = h('div', { class: 'error', role: 'alert', hidden: true })
-  const roleBox = h('div', { class: 'shr-seg', role: 'group', 'aria-label': t('share.permission') })
+  const roleBox = h('div', { class: 'shr-segbox' })
   const note = h('div', { class: 'shr-note' })
-  const scopeBox = h('div', { class: 'shr-seg shr-scope', role: 'group', 'aria-label': t('share.scope') })
-  const go = h('button', { class: 'primary', type: 'submit' }, t('share.send'))
+  const scopeBox = h('div', { class: 'shr-segbox' })
+  let ovEl: HTMLElement | undefined
+  const go = h('button', { class: 'primary sm', type: 'submit' }, t('share.send'))
   const card = h('div', { class: 'shr-card-cmp', hidden: true })
   const waiting = h('div', { class: 'shr-wait', role: 'status', hidden: true })
   /** The person to compare with: a first contact (`compare_required`) or a changed key (`peer_key_changed`). Share stays off until ticked. */
@@ -102,17 +114,18 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const people = h('div', { class: 'shr-people' })
   const nameOf = () => (scope === 'item' && row ? row.item.title : vault.name) || t('share.vault')
 
-  const segs = (box: HTMLElement, items: { id: string; label: string }[], cur: string, set: (id: string) => void) =>
-    box.replaceChildren(...items.map((x) => h('button', {
-      type: 'button', class: x.id === cur ? 'seg-on' : '', 'aria-pressed': x.id === cur ? 'true' : 'false',
-      onclick: () => { set(x.id); drawForm() },
-    }, x.label)))
+  const segs = (box: HTMLElement, label: string, items: { id: string; label: string }[], cur: string, set: (id: string) => void) =>
+    box.replaceChildren(segmented({ label, options: items.map((x) => ({ value: x.id, label: x.label })), value: cur, onChange: (id) => { set(id); drawForm() } }))
+  const titleFor = () => (scope === 'item' && row ? t('share.title', { name: row.item.title }) : t('share.titleVault', { name: vault.name }))
   function drawForm() {
     const roles: Role[] = scope === 'item' ? ['viewer', 'editor'] : ['viewer', 'editor', 'manager']
     if (!roles.includes(role)) role = 'viewer'
-    if (row) segs(scopeBox, [{ id: 'item', label: t('share.scope.item') }, { id: 'vault', label: t('share.scope.vault') }], scope, (id) => { scope = id as typeof scope })
-    segs(roleBox, roles.map((r) => ({ id: r, label: roleLabel(r) })), role, (id) => { role = id as Role })
-    note.replaceChildren(icon('lock', 15), h('span', {}, t('share.note', { name: nameOf() })))
+    if (row) segs(scopeBox, t('share.scope'), [{ id: 'item', label: t('share.scope.item') }, { id: 'vault', label: t('share.scope.vault') }], scope, (id) => { scope = id as typeof scope })
+    segs(roleBox, t('share.permission'), roles.map((r) => ({ id: r, label: roleLabel(r) })), role, (id) => { role = id as Role })
+    note.replaceChildren(callout({ tone: 'info', icon: 'info', body: t('share.note', { name: nameOf() }) }))
+    const ttl = titleFor()
+    const te = ovEl?.querySelector('.dlg-title'); if (te) te.textContent = ttl
+    ovEl?.querySelector('.dlg')?.setAttribute('aria-label', ttl)
   }
   drawForm()
 
@@ -145,7 +158,7 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
     ...(row ? [scopeBox] : []),
     h('label', {}, t('share.email'), email), found, err, card,
     h('div', { class: 'shr-line' }, h('span', {}, t('share.permission')), roleBox), note,
-    waiting, h('div', { class: 'shr-foot' }, h('button', { type: 'button', onclick: close }, t('share.cancel')), go))
+    waiting, h('div', { class: 'dlg-foot shr-foot' }, h('button', { class: 'ghost sm', type: 'button', onclick: close }, t('share.cancel')), go))
   form.addEventListener('submit', async (e) => {
     e.preventDefault()
     err.hidden = true
@@ -256,7 +269,8 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
       }
     }
     drawBox()
-    return h('div', { class: 'shr-pend' }, h('div', { class: 'shr-row' }, h('div', { class: 'shr-who' }, h('div', {}, i.email || roleLabel(i.role)), h('small', {}, msg)),
+    return h('div', { class: 'shr-pend' }, h('div', { class: 'shr-row' }, avatar(i.email || roleLabel(i.role), 28), h('div', { class: 'shr-who' }, h('div', {}, i.email || roleLabel(i.role)), h('small', {}, msg)),
+      pill(t('share.pendingPill'), 'warn'),
       ...(i.state === 'accepted' && canShare ? [approve] : [])), box)
   }
   function memberRow(m: Member): HTMLElement {
@@ -280,8 +294,10 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
       }))
       if (isOwner) acts.push(h('button', { class: 'link', type: 'button', onclick: () => confirmTransfer(m) }, t('share.transfer')))
       acts.push(h('button', { class: 'link danger-text', type: 'button', onclick: () => revokeDialog(m) }, t('share.revoke')))
-    } else acts.unshift(h('span', { class: 'shr-chip' }, roleLabel(m.role)))
-    return h('div', { class: 'shr-member' }, h('div', { class: 'shr-row' }, h('div', { class: 'shr-who' }, h('div', {}, self ? t('share.you') : who(m))), h('div', { class: 'shr-acts' }, ...acts)), fp)
+    } else acts.unshift(h('span', { class: 'shr-chip' }, self && mine ? t('share.ownerYou') : roleLabel(m.role)))
+    return h('div', { class: 'shr-member' }, h('div', { class: 'shr-row' }, avatar(m.email || who(m), 28),
+      h('div', { class: 'shr-who' }, h('div', {}, self ? t('share.you') : who(m)), ...(m.email && !self ? [h('small', { class: 'mono' }, m.email)] : [])),
+      h('div', { class: 'shr-acts' }, ...acts)), fp)
   }
 
   /** A second dialog on top of this one; resolves nothing, calls `done` after success. */
@@ -333,7 +349,7 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
     })
   }
 
-  const title = row ? t('share.title', { name: row.item.title }) : t('share.titleVault', { name: vault.name })
+  const title = titleFor()
   const body: Node[] = canShare ? [form, people] : [h('p', { class: 'sub' }, t('share.noRights')), people]
   void drawPeople()
   // the other side accepts while this dialog is open: refresh the pending / people lists until the dialog is gone
@@ -341,7 +357,8 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const poll = setInterval(() => {
     if (people.isConnected) { mounted = true; void drawPeople() } else if (mounted) clearInterval(poll)
   }, 2500)
-  return dialog(title, body, close)
+  ovEl = dialog(title, body, close, canShare ? go : undefined)
+  return ovEl
 }
 
 export function sharedPanel(ctx: Ctx, _panel?: Panel): HTMLElement {

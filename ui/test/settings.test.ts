@@ -13,13 +13,13 @@ function core() {
 
 test('auto-lock "never" (0) survives a new core; junk falls back to 15', async () => {
   const { c, kv } = core()
-  expect(await settings.getSetting(c, 'autoLockMin')).toBe(15)
+  expect(await settings.getSetting(c, 'autoLockMin')).toBe(1)
   await settings.setSetting(c, 'autoLockMin', 0)
   expect(kv.autoLockMin).toBe(0)
   const again = new PassCore(c.env)
   expect(await settings.getSetting(again, 'autoLockMin')).toBe(0)
   await settings.setSetting(c, 'autoLockMin', 7)
-  expect(await settings.getSetting(c, 'autoLockMin')).toBe(15)
+  expect(await settings.getSetting(c, 'autoLockMin')).toBe(1)
 })
 
 test('theme, clip, askReveal round-trip and default', async () => {

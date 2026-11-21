@@ -30,6 +30,7 @@ export const en: Record<string, string> = {
   'vaults.conflict': 'This vault was changed on another device. Your change was not saved.',
   'vaults.reload': 'Reload',
   'vaults.nameRequired': 'Give the vault a name.',
+  'vaults.nameTaken': 'You already have a vault with this name.',
   'vaults.default': 'Vault',
   'vaults.icon.vault': 'Vault',
   'vaults.icon.lock': 'Lock',
