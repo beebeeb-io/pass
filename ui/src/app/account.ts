@@ -3,10 +3,10 @@
 import type { ActivityEntry, SessionInfo } from '../pass.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon } from './dom.ts'
+import { settingsRail } from './settings.ts'
 import { t } from '../i18n.ts'
 
 type Tab = 'account' | 'security' | 'devices' | 'activity' | 'delete'
-const TABS: Tab[] = ['account', 'security', 'devices', 'activity', 'delete']
 
 const ago = (ms: number): string => {
   const m = Math.max(0, Math.floor((Date.now() - ms) / 60000))
@@ -16,15 +16,19 @@ const ago = (ms: number): string => {
   return t('account.time.day', { n: Math.floor(m / 1440) })
 }
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e))
-const link = (href: string, text: string) => h('a', { class: 'acc-link', href, target: '_blank', rel: 'noopener noreferrer' }, text, icon('back', 12))
+const grp = (label: string, ...rows: Node[]) => [h('div', { class: 't-label acc-gl' }, label), h('div', { class: 'group' }, ...rows)]
+const txt = (title: string, sub?: string) => h('div', { class: 'txt' }, h('span', { class: 't' }, title), ...(sub ? [h('span', { class: 's' }, sub)] : []))
+/** A row that opens the Beebeeb account on app.beebeeb.io in a new tab: value + chevron. */
+const out = (ctx: Ctx, title: string, value?: string, sub?: string) =>
+  h('a', { class: 'row acc-out', href: ctx.opts.accountUrl, target: '_blank', rel: 'noopener noreferrer' }, txt(title, sub),
+    ...(value ? [h('span', { class: 'acc-value' }, value)] : []), icon('chevron-right', 16))
+const redRow = (title: string, run: () => void) =>
+  h('button', { class: 'row acc-red', type: 'button', onclick: run }, txt(title), icon('chevron-right', 16))
 
 export function accountPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const tab: Tab = panel && panel.k === 'account' ? panel.tab : 'account'
-  const body = h('div', { class: 'acc-body' })
-  const nav = h('div', { class: 'acc-tabs', role: 'tablist', 'aria-label': t('account.tabs') },
-    ...TABS.map((k) => h('button', { class: 'acc-tab' + (k === tab ? ' on' : ''), type: 'button', role: 'tab', 'aria-selected': String(k === tab),
-      onclick: () => ctx.go({ k: 'account', tab: k }) }, t(`account.tab.${k}`))))
-  const root = h('section', { class: 'acc' }, nav, body)
+  const body = h('div', { class: 'set-main acc-body' })
+  const root = h('div', { class: 'panel set acc' }, settingsRail(ctx, tab), body)
   const views: Record<Tab, () => void> = {
     account: () => viewAccount(ctx, body),
     security: () => viewSecurity(ctx, body),
@@ -37,25 +41,42 @@ export function accountPanel(ctx: Ctx, panel?: Panel): HTMLElement {
 }
 
 function viewAccount(ctx: Ctx, body: HTMLElement) {
-  const email = h('div', { class: 'acc-val' }, '')
-  void ctx.pass.email().then((e) => { email.textContent = e }).catch(() => {})
+  const email = h('div', { class: 'acc-email' }, '')
+  const avatar = h('span', { class: 'avatar hue-e acc-avatar', 'aria-hidden': 'true' }, '')
+  void ctx.pass.email().then((e) => { email.textContent = e; avatar.textContent = (e[0] || '').toUpperCase() }).catch(() => {})
+  // The API carries no display name and no verified flag for web, so neither is shown (the pill only when the API says so).
+  const lockSet = (tab: 'autolock') => () => ctx.go({ k: 'settings', tab })
   body.replaceChildren(
     h('h1', {}, t('account.title')),
-    h('div', { class: 'acc-card' },
-      h('div', { class: 'acc-row' }, h('div', { class: 'acc-col' }, h('b', {}, t('account.email')), h('span', { class: 'acc-sub' }, t('account.emailHint'))), email),
-      h('div', { class: 'acc-row' }, h('div', { class: 'acc-col' }, h('b', {}, t('account.plan')), h('span', { class: 'acc-sub' }, t('account.planHint'))),
-        link(ctx.opts.accountUrl, t('account.planLink')))))
+    h('div', { class: 'group acc-profile' }, avatar, email),
+    ...grp(t('account.recovery'),
+      h('div', { class: 'row acc-static' }, icon('key', 18), txt(t('account.phrase'), t('account.phraseSub')))),
+    h('p', { class: 'note' }, t('account.phraseNote')),
+    ...grp(t('account.pass'),
+      h('button', { class: 'row', type: 'button', onclick: lockSet('autolock') }, icon('clock', 18), txt(t('account.autolock')), icon('chevron-right', 16)),
+      h('button', { class: 'row', type: 'button', onclick: lockSet('autolock') }, icon('eye', 18), txt(t('account.ask')), icon('chevron-right', 16))),
+    ...grp(t('account.plan'), out(ctx, t('account.plan'), undefined, t('account.planHint'))))
 }
 
 function viewSecurity(ctx: Ctx, body: HTMLElement) {
+  const signOut = (all: boolean) => async () => {
+    if (all) { try { await ctx.pass.revokeOthers() } catch { /* this device is wiped below either way */ } }
+    try { await ctx.pass.signOut() } catch { /* wiped locally either way */ }
+    await ctx.render()
+  }
   body.replaceChildren(
     h('h1', {}, t('account.security.title')),
-    h('p', { class: 'acc-sub' }, t('account.security.sub')),
-    h('div', { class: 'acc-card' },
-      h('div', { class: 'acc-row' }, h('div', { class: 'acc-col' }, h('b', {}, t('account.security.password')), h('span', { class: 'acc-sub' }, t('account.security.passwordHint'))),
-        link(ctx.opts.accountUrl, t('account.security.open'))),
-      h('div', { class: 'acc-row' }, h('div', { class: 'acc-col' }, h('b', {}, t('account.security.twofa')), h('span', { class: 'acc-sub' }, t('account.security.twofaHint'))),
-        link(ctx.opts.accountUrl, t('account.security.open')))))
+    ...grp(t('account.security.signin'),
+      out(ctx, t('account.security.password')), out(ctx, t('account.security.twofa')), out(ctx, t('account.security.passkeys'))),
+    ...grp(t('account.security.devices'),
+      h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'devices' }) }, txt(t('account.security.devicesRow')), icon('chevron-right', 16)),
+      out(ctx, t('account.security.approve'))),
+    ...grp(t('account.security.signout'),
+      redRow(t('account.security.signoutPass'), () => { void signOut(false)() }),
+      redRow(t('account.security.signoutAll'), () => { void signOut(true)() })),
+    h('p', { class: 'note' }, t('account.security.signoutNote')),
+    ...grp(t('account.security.delete'), redRow(t('account.delete.title'), () => ctx.go({ k: 'account', tab: 'delete' }))),
+    h('p', { class: 'note' }, t('account.security.deleteNote')))
 }
 
 function viewDevices(ctx: Ctx, body: HTMLElement) {

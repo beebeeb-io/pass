@@ -1,27 +1,31 @@
-.acc { max-width: 560px; display: flex; flex-direction: column; gap: 14px; padding: 8px 4px 32px; }
-.acc h1 { margin: 0; font-size: 22px; }
-.acc-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
-.acc-tab { border: 0; background: none; color: var(--ink-3); padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; }
-.acc-tab:hover { color: var(--ink); }
-.acc-tab.on { background: var(--paper-3); color: var(--ink); }
-.acc-body { display: flex; flex-direction: column; gap: 12px; }
-.acc-sub { color: var(--ink-3); font-size: 13px; margin: 0; }
-.acc-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
-.acc-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; }
-.acc-row + .acc-row { border-top: 1px solid var(--line); }
+.acc .acc-body { gap: 12px; }
+.acc h1 { margin: 0; font-size: var(--fs-h1); line-height: var(--lh-h1); }
+.acc-gl { margin: 8px 0 -6px 14px; }
+.acc-sub { color: var(--ink-3); font-size: var(--fs-sub); margin: 0; }
+.acc-profile { display: flex; align-items: center; gap: 12px; padding: var(--pad); }
+.acc-avatar { width: 40px; height: 40px; font-size: var(--fs-title); }
+.acc-email { font-family: var(--mono); font-size: var(--fs-body); color: var(--ink-2); overflow-wrap: anywhere; }
+.acc-static { cursor: default; }
+.acc-static:hover { background: none; }
+a.row, a.row:hover { color: inherit; text-decoration: none; }
+.acc-value { margin-left: auto; color: var(--ink-3); font-size: var(--fs-sub); }
+.acc-out .acc-value + .ic { margin-left: 0; }
+.acc-out > .ic:last-child, .acc .row > .ic:last-child:not(:first-child) { margin-left: auto; color: var(--ink-4); }
+.acc-value ~ .ic:last-child { margin-left: 0; }
+.acc-red .t { color: var(--red); }
+.acc-card { background: var(--card); border: 1px solid var(--hair); border-radius: var(--card-r); overflow: hidden; }
+.acc-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px var(--pad); }
+.acc-row + .acc-row { border-top: 1px solid var(--hair); }
 .acc-col { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.acc-val { font-family: var(--mono); font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
-.acc-link { display: inline-flex; align-items: center; gap: 4px; color: var(--amber-deep); font-weight: 600; font-size: 13px; white-space: nowrap; }
-.acc-link .ic { transform: rotate(135deg); }
-.acc-pill { background: var(--amber-bg); color: var(--amber-deep); border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; white-space: nowrap; }
-button.acc-quiet { border: 0; background: none; color: var(--ink-2); padding: 4px 8px; font-size: 13px; }
+.acc-pill { background: var(--amber-bg); color: var(--amber-deep); border-radius: 999px; padding: 3px 10px; font-size: var(--fs-cap); font-weight: 600; white-space: nowrap; }
+button.acc-quiet { border: 0; background: none; color: var(--ink-2); padding: 4px 8px; font-size: var(--fs-sub); }
 button.acc-quiet:hover { color: var(--ink); }
 .acc-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .acc-actions > button { flex: 1; }
 .acc-actions.start { justify-content: flex-start; }
 .acc-actions.start > button { flex: 0 0 auto; }
-.acc-confirm { display: flex; flex-direction: column; gap: 8px; background: var(--card); border: 1px solid var(--red); border-radius: 14px; padding: 14px; }
-.acc-goes { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--ink-2); }
-.acc-label { font-size: 12px; color: var(--ink-3); }
-.acc-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); }
+.acc-confirm { display: flex; flex-direction: column; gap: 8px; background: var(--card); border: 1px solid var(--red-border); border-radius: var(--card-r); padding: var(--pad); }
+.acc-goes { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-body); color: var(--ink-2); }
+.acc-label { font-size: var(--fs-cap); color: var(--ink-3); }
+.acc-check { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sub); color: var(--ink-2); }
 .acc-form { display: flex; flex-direction: column; gap: 10px; }
