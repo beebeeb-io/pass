@@ -107,3 +107,13 @@ export function errMessage(text: string): string {
 export function isNotEnabled(text: string): boolean {
   try { return JSON.parse(text)?.error === 'pass_not_enabled' } catch { return false }
 }
+
+/** A user-facing sentence for a failed call: no `auth:` prefix, no internal code. `unlock` picks the unlock wording. */
+export function plainError(raw: string, unlock = false): string {
+  const text = (errMessage(raw) || raw).replace(/^auth:\s*/i, '').trim()
+  if (/invalid[_ ]credentials|wrong[_ ]credentials|wrong[_ ]password|unauthori[sz]ed/i.test(text))
+    return unlock ? 'That password is not right. Nothing was unlocked.' : 'That email and password do not match an account. Nothing was unlocked.'
+  if (/invalid recovery phrase|wrong[_ ]phrase/i.test(text)) return 'That recovery phrase is not right.'
+  if (/pin_wrong/i.test(text)) return 'Wrong PIN'
+  return text.replace(/_/g, ' ')
+}

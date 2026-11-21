@@ -1,4 +1,5 @@
 import { errMessage } from '../../ui/src/pass.ts'
+import { plainError } from '../../ui/src/pass/core.ts'
 import { groupCode, filterItems, groupByLetter, viewOf, GROUP_LABEL, pushRecent, recentRows, siteRows, subtitle, TYPE_LABEL } from '../../ui/src/list.ts'
 import { blankItem, CONFLICT_MSG } from '../../ui/src/edit.ts'
 import { remotePass } from './remote.ts'
@@ -82,31 +83,40 @@ function totpLive(secret: string, mk: (code: string, ringEl: HTMLElement) => Nod
   void tick()
   return box
 }
-const show = (...n: Node[]) => app.replaceChildren(h('div', { class: 'screen' }, ...n))
+const show = (...n: Node[]) => {
+  app.replaceChildren(h('div', { class: 'screen' }, ...n))
+  ;(app.querySelector?.('[autofocus]') as HTMLElement | null)?.focus?.()
+}
+const markBad = (el: HTMLElement, on = true) => on ? el.setAttribute('aria-invalid', 'true') : el.removeAttribute('aria-invalid')
 function toast(msg: string) {
   const t = h('div', { class: 'toast' }, msg)
   document.body.append(t)
   setTimeout(() => t.remove(), 1500)
 }
 
-function authForm(kind: 'sign-in' | 'unlock', email: string) {
+/** The password typed at sign-in, kept in this popup page only until the phrase step, so it is not asked twice. */
+let carriedPw: string | undefined
+function authForm(kind: 'sign-in' | 'unlock', email: string, sessionEnded = false) {
   const err = h('div', { class: 'error', hidden: '' })
-  const em = h('input', { type: 'email', autocomplete: 'username', value: email, ...(kind === 'unlock' ? { readonly: '' } : {}) })
-  const pw = h('input', { type: 'password', autocomplete: 'current-password', autofocus: '' })
-  const go = h('button', { class: 'primary', type: 'submit' }, kind === 'sign-in' ? 'Sign in' : 'Unlock')
+  const em = h('input', { type: 'email', autocomplete: 'username', value: email, ...(kind === 'unlock' ? { readonly: '', hidden: '' } : email ? {} : { autofocus: '' }) })
+  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Password', ...(kind === 'unlock' || email ? { autofocus: '' } : {}) })
+  const go = h('button', { class: 'primary', type: 'submit' }, kind === 'sign-in' || sessionEnded ? 'Sign in' : 'Unlock')
   const form = h('form', { class: 'screen bare' },
-    h('label', {}, 'Email', em), h('label', {}, 'Password', pw), err, go)
+    ...(kind === 'unlock' ? [em] : [h('label', {}, 'Email', em)]), h('label', {}, 'Password', pw), err, go)
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault()
     go.setAttribute('disabled', '')
     try {
       const out = await (kind === 'sign-in' ? pass.signIn(em.value.trim(), pw.value) : pass.unlock(pw.value))
+      if (kind === 'sign-in') carriedPw = pw.value
       if (out === 'second_factor') return secondFactorScreen()
       await render()
     } catch (e) {
-      err.textContent = errMessage((e as Error).message) || (e as Error).message
+      err.textContent = plainError((e as Error).message, kind === 'unlock')
       err.removeAttribute('hidden')
+      markBad(pw)
       go.removeAttribute('disabled')
+      pw.focus()
     }
   })
   return form
@@ -133,11 +143,11 @@ async function notEnabledScreen() {
 }
 
 async function signInScreen() {
-  show(lockup(), h('div', { class: 'title-row' }, h('h1', {}, 'Sign in'), betaPill()), h('p', { class: 'sub' }, 'Use your Beebeeb account. Same password, same recovery phrase.'),
+  show(lockup(), h('div', { class: 'title-row' }, h('h1', {}, 'Sign in to Pass'), betaPill()), h('p', { class: 'sub' }, 'One Beebeeb account for Drive, Pass, VPN, Chat and Mail.'),
     authForm('sign-in', await pass.email()))
 }
 const openVaultTab = () => void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') })
-const errText = (e: unknown) => errMessage((e as Error).message) || (e as Error).message
+const errText = (e: unknown) => plainError((e as Error).message)
 
 /** "Unlock with Beebeeb Pass desktop" when paired and the app answers; empty when the worker has no such op. */
 async function desktopButton(): Promise<Node[]> {
@@ -162,11 +172,11 @@ async function unlockScreen(usePassword = false): Promise<void> {
   const info = await pass.lockInfo().catch((): LockInfo => ({ pin: false, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: false }))
   const email = await pass.email()
   const dk = info.sessionEnded ? [] : await desktopButton()
-  const out = (...n: Node[]) => show(h('div', { class: 'lockscreen' }, lockup(), h('span', { class: 'locktile' }, icon('lock', 34)),
+  const out = (...n: Node[]) => show(h('div', { class: 'lockscreen' }, lockup(),
     h('h1', {}, 'Pass is locked'), ...dk, ...n),
     h('button', { class: 'link', onclick: async () => { await pass.signOut(); await render() } }, 'Use another account'))
   const openPass = () => h('button', { class: 'alt', type: 'button', onclick: openVaultTab }, icon('lock', 16), 'Open Pass')
-  if (info.sessionEnded) return out(h('p', { class: 'sub' }, 'Your session ended. Enter your password to sign in again.'), authForm('unlock', email))
+  if (info.sessionEnded) return out(h('p', { class: 'sub' }, 'Your session ended. Enter your password to sign in again.'), authForm('unlock', email, true))
   if (info.pin && !usePassword) {
     const err = h('div', { class: 'error', hidden: '' })
     const pin = h('input', { class: 'pin', type: 'password', inputmode: 'numeric', maxlength: '6', autocomplete: 'off', autofocus: '', 'aria-label': 'PIN' })
@@ -175,7 +185,12 @@ async function unlockScreen(usePassword = false): Promise<void> {
       try { await pass.unlockWithPin(pin.value); await render() } catch (e) {
         const m = (e as Error).message
         if (m === 'pin_gone' || m === 'session_ended') return unlockScreen(true)
-        const left = (e as Error & { attemptsLeft?: number }).attemptsLeft
+        let left = (e as Error & { attemptsLeft?: number }).attemptsLeft
+        if (typeof left !== 'number' && m === 'pin_wrong') {
+          const li = await pass.lockInfo().catch(() => undefined)
+          if (li && li.attempts > 0) left = Math.max(0, 3 - li.attempts)
+        }
+        markBad(pin)
         err.textContent = m === 'pin_wrong' ? `Wrong PIN${typeof left === 'number' ? `, ${left} ${left === 1 ? 'try' : 'tries'} left` : ''}` : errText(e)
         err.removeAttribute('hidden'); pin.value = ''; pin.removeAttribute('disabled'); pin.focus()
       }
@@ -186,7 +201,7 @@ async function unlockScreen(usePassword = false): Promise<void> {
       h('button', { class: 'link', onclick: () => void unlockScreen(true) }, 'Use password'))
     return pin.focus()
   }
-  out(h('p', { class: 'sub' }, 'Enter your password to unlock your vaults.'), authForm('unlock', email),
+  out(h('p', { class: 'sub' }, 'Your vault is encrypted on this device.'), authForm('unlock', email),
     ...(info.passkey ? [openPass()] : []),
     ...(info.pin ? [h('button', { class: 'link', onclick: () => void unlockScreen() }, 'Use PIN')] : []))
 }
@@ -198,21 +213,23 @@ function phraseScreen() {
   const pw = h('input', { type: 'password', autocomplete: 'current-password' })
   const go = h('button', { class: 'primary', type: 'submit' }, 'Unlock')
   const form = h('form', { class: 'screen bare' },
-    h('label', {}, 'Recovery phrase', phrase), h('label', {}, 'Password', pw), err, go)
+    h('label', {}, 'Recovery phrase', phrase), ...(carriedPw ? [] : [h('label', {}, 'Password', pw)]), err, go)
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault()
     go.setAttribute('disabled', '')
     try {
-      await pass.unlockWithPhrase(phrase.value, pw.value)
+      await pass.unlockWithPhrase(phrase.value, carriedPw ?? pw.value)
+      carriedPw = undefined
       await render()
     } catch (e) {
-      err.textContent = errMessage((e as Error).message) || (e as Error).message
+      err.textContent = plainError((e as Error).message)
       err.removeAttribute('hidden')
+      markBad(phrase)
       go.removeAttribute('disabled')
     }
   })
   show(lockup(), h('h1', {}, 'Unlock this device'),
-    h('p', { class: 'sub' }, 'Enter your 12-word recovery phrase once. It is sealed on this device under your password, so later you only need the password.'),
+    h('p', { class: 'sub' }, 'Enter your 12-word recovery phrase once. It is sealed on this device, so later you only need your password.'),
     form, h('button', { class: 'link', onclick: async () => { await pass.signOut(); await render() } }, 'Cancel'))
 }
 
@@ -228,9 +245,10 @@ function secondFactorScreen() {
       await pass.verifySecondFactor(code.value.trim())
       await render()
     } catch (e) {
-      err.textContent = errMessage((e as Error).message) || (e as Error).message
+      err.textContent = plainError((e as Error).message)
       err.removeAttribute('hidden')
       go.removeAttribute('disabled')
+      code.focus()
     }
   })
   show(lockup(), h('h1', {}, 'Two-step check'), h('p', { class: 'sub' }, 'Enter the 6-digit code from your app, or a backup code.'), form,
