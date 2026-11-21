@@ -49,8 +49,11 @@
 .auth-banner b { display: block; color: var(--ink); }
 .auth-banner.ok { background: var(--amber-bg); }
 .auth-banner.warn { background: var(--amber-bg); color: var(--ink); }
-.auth-code { font-family: var(--mono); font-size: 24px; letter-spacing: .5em; text-align: center; }
-.auth-code.backup { font-size: 18px; letter-spacing: .2em; }
+.auth-digits { display: flex; justify-content: space-between; gap: 8px; }
+.auth .auth-digit { width: 44px; height: 50px; flex: none; padding: 0; text-align: center; font-family: var(--mono); font-size: 20px; background: var(--field-bg); border-radius: var(--field-r); }
+.auth .auth-digit:focus { outline: 2px solid var(--focus); outline-offset: 0; }
+.auth-code.backup { font-family: var(--mono); }
+.auth-twofa-err[hidden] { display: none; }
 .auth-hint { color: var(--ink-3); font-size: 12px; text-align: center; margin: 0; }
 .auth-words { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .auth-word { flex-direction: row; align-items: center; gap: 6px; padding: 0 10px; background: var(--paper-3); border-radius: 12px; }

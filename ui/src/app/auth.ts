@@ -230,14 +230,19 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
   }
 
   function twoFactor(backup: boolean): void {
-    const code = input({ type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: backup ? 12 : 6,
-      class: backup ? 'auth-code backup' : 'auth-code', 'aria-label': t(backup ? 'auth.twofa.backup' : 'auth.twofa.code') })
-    const err = alertBox()
-    const go = h('button', { class: 'primary wide', type: 'submit' }, t(backup ? 'auth.twofa.backup.verify' : 'auth.twofa.verify'))
+    const boxes = backup ? [] : Array.from({ length: 6 }, (_, i) => input({ type: 'text', inputmode: 'numeric', autocomplete: i === 0 ? 'one-time-code' : 'off',
+      maxlength: 1, class: 'auth-digit', 'aria-label': t('auth.twofa.digit', { n: i + 1 }) }) as HTMLInputElement)
+    const backupIn = backup ? input({ type: 'text', autocomplete: 'off', maxlength: 12, class: 'auth-code backup', 'aria-label': t('auth.twofa.backup') }) as HTMLInputElement : undefined
+    const err = h('div', { class: 'auth-twofa-err', hidden: true })
+    const go = h('button', { class: 'primary wide', type: 'submit', disabled: true }, t(backup ? 'auth.twofa.backup.verify' : 'auth.twofa.verify'))
     let busy = false
+    const value = () => backup ? backupIn!.value.replace(/\s+/g, '') : boxes.map((b) => b.value).join('')
+    const ready = () => backup ? value().length > 0 : /^\d{6}$/.test(value())
+    const setInvalid = (on: boolean) => { for (const b of backup ? [backupIn!] : boxes) { if (on) b.setAttribute('aria-invalid', 'true'); else b.removeAttribute('aria-invalid') } }
+    const sync = () => { if (ready() && !busy) go.removeAttribute('disabled'); else go.setAttribute('disabled', '') }
     async function submit() {
-      const v = code.value.replace(/\s+/g, '')
-      if (busy || !v) return
+      const v = value()
+      if (busy || !ready()) return
       busy = true
       go.setAttribute('disabled', '')
       err.setAttribute('hidden', '')
@@ -246,22 +251,47 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
         await after()
       } catch (e) {
         busy = false
-        go.removeAttribute('disabled')
         const c = classify(e)
+        setInvalid(true)
+        err.replaceChildren(c.kind === 'offline' || c.kind === 'rate'
+          ? callout({ tone: 'bad', icon: 'info', body: c.kind === 'rate' ? t('auth.err.rate', { n: c.wait }) : t('auth.err.offline.body') })
+          : callout({ tone: 'bad', icon: 'info', title: t('auth.twofa.wrong.title'), body: t('auth.twofa.wrong.body') }))
         err.removeAttribute('hidden')
-        err.textContent = c.kind === 'offline' || c.kind === 'rate' ? (c.kind === 'rate' ? t('auth.err.rate', { n: c.wait }) : t('auth.err.offline.body')) : t('auth.twofa.wrong')
-        code.value = ''
-        code.focus()
+        sync();
+        (backup ? backupIn! : boxes[5]!).focus()
       }
     }
-    code.addEventListener('input', () => { if (!backup && /^\d{6}$/.test(code.value)) void submit() })
-    const form = h('form', { class: 'auth-form' }, code, err, h('p', { class: 'auth-hint' }, t(backup ? 'auth.twofa.backup.hint' : 'auth.twofa.hint')),
+    const touched = () => { setInvalid(false); err.setAttribute('hidden', ''); sync() }
+    boxes.forEach((b, i) => {
+      b.addEventListener('input', () => {
+        const d = b.value.replace(/\D/g, '')
+        b.value = d.slice(-1)
+        if (d && i < 5) boxes[i + 1]!.focus()
+        touched()
+        if (/^\d{6}$/.test(value())) void submit()
+      })
+      b.addEventListener('keydown', (ev) => { if (ev.key === 'Backspace' && !b.value && i > 0) boxes[i - 1]!.focus() })
+      b.addEventListener('paste', (ev) => {
+        const d = (ev.clipboardData?.getData('text') ?? '').replace(/\D/g, '').slice(0, 6)
+        if (!d) return
+        ev.preventDefault()
+        boxes.forEach((x, j) => { x.value = d[j] ?? '' })
+        boxes[Math.min(d.length, 5)]!.focus()
+        touched()
+        if (d.length === 6) void submit()
+      })
+    })
+    backupIn?.addEventListener('input', touched)
+    const entry = backup
+      ? field({ label: t('auth.twofa.backup'), input: backupIn! }).el
+      : h('div', { class: 'auth-digits', role: 'group', 'aria-label': t('auth.twofa.code') }, ...boxes)
+    const form = h('form', { class: 'auth-form' }, entry, err, h('p', { class: 'auth-hint' }, t(backup ? 'auth.twofa.backup.hint' : 'auth.twofa.hint')),
       h('button', { class: 'text', type: 'button', onclick: () => show(backup ? '2fa' : 'backup') }, t(backup ? 'auth.twofa.useApp' : 'auth.twofa.useBackup')), go)
     form.addEventListener('submit', (ev) => { ev.preventDefault(); void submit() })
     // Leaving the flow drops the half-open session and with it the held password.
     frame([h('h1', {}, t('auth.twofa.title')), h('p', { class: 'sub' }, t(backup ? 'auth.twofa.backup.sub' : 'auth.twofa.sub')), form],
       { label: t('auth.back.signin'), onClick: async () => { carry = undefined; await pass.lock(); show('sign-in') } })
-    code.focus()
+    ;(backup ? backupIn! : boxes[0]!).focus()
   }
 
   function phraseView(): void {
