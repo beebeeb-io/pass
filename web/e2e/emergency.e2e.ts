@@ -2,7 +2,7 @@
 // date once the request mail was accepted for delivery (release_at exists); until then both sides say the mail is pending.
 import { expect, test } from '@playwright/test'
 import { newUser, openTool, rnd, signUpWithVault, unlockWithPassword, createItem } from './lib/app.ts'
-import { t } from './lib/t.ts'
+import { t, tx } from './lib/t.ts'
 
 test('emergency: confirm needs the compare; a request says "waiting for the mail" until release_at, then the date (pf-204)', async ({ page, browser }) => {
   const a = await signUpWithVault(page, 'Legacy')
@@ -12,7 +12,7 @@ test('emergency: confirm needs the compare; a request says "waiting for the mail
   await openTool(page, 'shell.emergency')
   await page.getByRole('button', { name: t('emergency.add') }).click()
   await page.getByLabel(t('emergency.email')).fill(bAcct.email)
-  await page.getByLabel(t('emergency.wait')).fill('7')
+  await page.getByRole('button', { name: tx('emergency.waitOpt', { n: 7 }), exact: true }).click()
   await page.getByRole('button', { name: t('emergency.invite') }).click()
   await expect(page.getByText(t('emergency.invited'))).toBeVisible()
   await openTool(b.page, 'shell.emergency')

@@ -1,6 +1,6 @@
 // Tasks 14, 15, 65, 73: view, copy, reveal, TOTP; create/edit/trash/restore; history restore.
 import { expect, test } from '@playwright/test'
-import { clipboard, createItem, openItem, rnd, signUpWithVault } from './lib/app.ts'
+import { saveButton, clipboard, createItem, openItem, rnd, signUpWithVault } from './lib/app.ts'
 import { t, tx } from './lib/t.ts'
 
 const TOTP = 'JBSWY3DPEHPK3PXP'
@@ -14,7 +14,7 @@ test('login: copy, reveal, TOTP code (14)', async ({ page, browserName }) => {
   await createItem(page, 'shell.new.login', title, [[/username/i, 'ada'], [/^password/i, 'hunter2-' + title]])
   await page.getByRole('button', { name: t('item.edit'), exact: true }).click()
   await page.getByLabel(t('editor.totp')).fill(TOTP)
-  await page.getByRole('button', { name: tx('editor.save') }).click()
+  await saveButton(page).click()
   await openItem(page, title)
   await expect(page.getByText('hunter2-' + title)).toHaveCount(0)
   await page.getByRole('button', { name: t('item.reveal') }).first().click()
@@ -33,7 +33,7 @@ test('create, edit, trash, restore (15, 65)', async ({ page }) => {
   await openItem(page, title)
   await page.getByRole('button', { name: t('item.edit'), exact: true }).click()
   await page.getByLabel(t('editor.title')).fill(title + '-edited')
-  await page.getByRole('button', { name: tx('editor.save') }).click()
+  await saveButton(page).click()
   await expect(page.getByText(title + '-edited').first()).toBeVisible()
   await openItem(page, title + '-edited')
   await page.getByRole('button', { name: t('item.act.trash') }).click()
@@ -58,7 +58,7 @@ test('edit twice, restore the first version (73)', async ({ page }) => {
     await openItem(page, title)
     await page.getByRole('button', { name: t('item.edit'), exact: true }).click()
     await page.getByLabel(t('editor.notes')).fill(v)
-    await page.getByRole('button', { name: tx('editor.save') }).click()
+    await saveButton(page).click()
     await expect(page.getByRole('button', { name: t('item.edit'), exact: true })).toBeVisible()
   }
   await page.locator('article.item button.more:visible').first().click()

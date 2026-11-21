@@ -72,8 +72,8 @@ test('auto-lock after 1 minute (clock override)', async ({ page }) => {
   await page.getByLabel(tx('settings.autolock.after'), { exact: true }).click()
   await page.getByRole('menuitem', { name: t('settings.autolock.one') }).click()
   await page.getByRole('button', { name: t('settings.back') }).click()
-  await page.clock.fastForward(61_000)
-  await expect(lockScreen(page)).toBeVisible()
+  // Leaving Settings re-arms the timer after the shell reloads (async): move the clock until it has fired.
+  await expect(async () => { await page.clock.fastForward(61_000); await expect(lockScreen(page)).toBeVisible({ timeout: 2000 }) }).toPass({ timeout: 20_000 })
 })
 
 test('sign-out leaves only settings in bb-pass', async ({ page }) => {

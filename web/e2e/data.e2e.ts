@@ -19,7 +19,6 @@ const files = readdirSync(FIX).filter((f) => f in SOURCE)
 
 async function importFile(page: Page, source: string, path: string) {
   await openTool(page, 'shell.importExport')
-  await page.getByRole('button', { name: t('settings.data.import') }).first().click().catch(() => {})
   await page.getByLabel(t('import.source.search')).fill(source)
   // The source rows are <button role=listitem> (no accessible name), so match them by class and text.
   const rows = page.locator('.imp-src').filter({ hasText: new RegExp(source, 'i') })

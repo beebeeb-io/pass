@@ -95,6 +95,9 @@ export const inShell = (p: Page) => p.getByRole('navigation', { name: t('shell.n
 
 /** Settings fill the window (no shell, no account menu): leave them first. */
 async function leaveSettings(page: Page) {
+  // A pending emergency-request banner (pf-171) sits over the Back button inside Settings: dismiss it first.
+  const dismiss = page.getByRole('button', { name: t('shell.emergencyDismiss') })
+  if (await dismiss.isVisible().catch(() => false)) await dismiss.click()
   const back = page.getByRole('button', { name: t('settings.back') })
   if (await back.isVisible().catch(() => false)) await back.click()
 }
@@ -127,12 +130,15 @@ export async function openTool(page: Page, key: string) {
 }
 
 /** New item of `type` (shell.new.<type> menu entry), title filled, optional fields by label regex, saved. */
+/** The editor's submit button: Save, or Done for a note (editor.ts). */
+export const saveButton = (page: Page) => page.getByRole('button', { name: new RegExp(`^(${t('editor.save')}|${t('editor.done')})$`) })
+
 export async function createItem(page: Page, newKey: string, title: string, fields: [RegExp, string][] = []) {
   await page.getByRole('button', { name: t('shell.newItem') }).first().click()
   await page.getByRole('menuitem', { name: t(newKey) }).click()
   await page.getByLabel(t('editor.title')).fill(title)
   for (const [label, value] of fields) await page.getByLabel(label).first().fill(value)
-  await page.getByRole('button', { name: tx('editor.save') }).click()
+  await saveButton(page).click()
   await expect(page.getByText(title).first()).toBeVisible()
 }
 

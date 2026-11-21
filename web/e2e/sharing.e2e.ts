@@ -1,6 +1,6 @@
 // Tasks 69, 70, 71: share across two accounts, Send link opens once, emergency access.
 import { expect, test, type Page } from '@playwright/test'
-import { createItem, newUser, openItem, openTool, recordRequests, rnd, signUpWithVault, unlockWithPassword } from './lib/app.ts'
+import { saveButton, createItem, newUser, openItem, openTool, recordRequests, rnd, signUpWithVault, unlockWithPassword } from './lib/app.ts'
 import { t, tx } from './lib/t.ts'
 
 /** Open the item's Share dialog (scope "This item"), type the address, press Share. `compare`: the 60-digit safety-number card must come
@@ -124,7 +124,7 @@ test('owner edits a shared item, B sees the edit after reload (pass-review-bugs 
   await openItem(page, title)
   await page.getByRole('button', { name: t('item.edit'), exact: true }).click()
   await page.getByLabel(t('editor.title')).fill(title + '-edited')
-  await page.getByRole('button', { name: tx('editor.save') }).click()
+  await saveButton(page).click()
   await expect(page.getByText(title + '-edited').first()).toBeVisible()
   await b.page.reload()
   await unlockWithPassword(b.page, bAcct.password)
@@ -173,7 +173,7 @@ test('emergency access: grant, request, approve sooner, grantee reads an item (7
   await openTool(page, 'shell.emergency')
   await page.getByRole('button', { name: t('emergency.add') }).click()
   await page.getByLabel(t('emergency.email')).fill(bAcct.email)
-  await page.getByLabel(t('emergency.wait')).fill('7')
+  await page.getByRole('button', { name: tx('emergency.waitOpt', { n: 7 }), exact: true }).click()
   await page.getByRole('button', { name: t('emergency.invite') }).click()
   await expect(page.getByText(t('emergency.invited'))).toBeVisible()
   await openTool(b.page, 'shell.emergency')

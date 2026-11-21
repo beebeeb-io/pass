@@ -144,7 +144,7 @@ suState('phrase', 'sign-up-phrase', 'step 5 of 6, shown once', 'phrase', 'PI-A39
 suState('confirm', 'sign-up-phrase', 'confirm three words', 'confirm', 'PI-A40')
 suState('confirm-wrong', 'sign-up-phrase', 'words do not match', 'confirm', 'PI-A41', async (c) => {
   for (const l of await c.page.getByLabel(/^Word \d+$/).all()) await l.fill('wrong')
-  await cont(c.page).click(); await expect(c.page.getByText(t('signup.confirm.wrong'))).toBeVisible()
+  await cont(c.page).click(); await expect(c.page.getByText(t('signup.confirm.wrong')).first()).toBeVisible()
 })
 suState('device', 'sign-up-device', 'step 6 of 6, name this device', 'device', 'PI-A42')
 suState('done', 'sign-up-done', "you're in", 'done', 'PI-A44')
@@ -393,10 +393,10 @@ a({ id: 'account-delete-type', group: 'account', screen: 'account', state: 'dele
   await c.page.getByLabel(t('account.delete.typeLabel')).fill(t('account.delete.word').slice(0, -1)); await sleep(300)
 } })
 a({ id: 'account-devices-signout-all-confirm', group: 'account', screen: 'account', state: 'sign out of all apps, destructive confirm', reach: async (c) => {
-  await settings(c, t('settings.nav.devices')); await c.page.getByRole('button', { name: t('account.devices.all') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
+  await settings(c, t('settings.nav.security')); await c.page.getByRole('button', { name: t('account.security.signoutAll') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
 } })
 a({ id: 'account-devices-signout-this-confirm', group: 'account', screen: 'account', state: 'sign out of this app, destructive confirm', reach: async (c) => {
-  await settings(c, t('settings.nav.devices')); await c.page.getByRole('button', { name: t('account.devices.this') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
+  await settings(c, t('settings.nav.security')); await c.page.getByRole('button', { name: t('account.security.signoutPass') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
 } })
 a({ id: 'approve-code', group: 'account', screen: 'approve-a-sign-in', state: 'type the code from the other device', reach: async (c) => { await home(c); await c.page.getByRole('button', { name: t('shell.account.menu') }).click(); await c.page.getByRole('menuitem', { name: t('shell.menu.approve') }).click(); await expect(c.page.getByRole('dialog').getByText(t('approve.title')).first()).toBeVisible() } })
 a({ id: 'approve-no-match', chain: true, group: 'account', screen: 'approve-a-sign-in', state: 'no request matches that code', reach: async (c) => { await c.page.getByLabel(t('approve.codeLabel')).fill('ABCD2345'); await c.page.getByRole('button', { name: t('approve.continue') }).click(); await expect(c.page.getByText(t('approve.noMatch'))).toBeVisible({ timeout: 20000 }) } })
@@ -455,7 +455,7 @@ add({ id: 'lock-offer', group: 'lock', screen: 'lock', state: 'after a password 
   await expect(c.page.getByRole('heading', { name: /^Pass is locked$/ })).toBeVisible(); await unlockWithPassword(c.page, acct.password); await expect(c.page.locator('aside.lock-offer-banner')).toBeVisible({ timeout: 15000 }); await sleep(400)
 } })
 /** Settings fill the window and have no account menu: go back to Pass first. */
-const lockFromSettings = async (c: Ctx) => { const back = c.page.getByRole('button', { name: t('settings.back') }); if (await back.isVisible().catch(() => false)) await back.click(); await lockNow(c.page) }
+const lockFromSettings = async (c: Ctx) => { const dismiss = c.page.getByRole('button', { name: t('shell.emergencyDismiss') }); if (await dismiss.isVisible().catch(() => false)) await dismiss.click(); const back = c.page.getByRole('button', { name: t('settings.back') }); if (await back.isVisible().catch(() => false)) await back.click(); await lockNow(c.page) }
 const withPin = async (c: Ctx) => {
   if (!c.mem.pin) {
     await unlockIfLocked(c); await gotoSettings(c.page, t('settings.nav.autolock')); await c.page.getByRole('button', { name: t('settings.pin.set') }).click()
