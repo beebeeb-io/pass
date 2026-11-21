@@ -33,6 +33,18 @@ pub fn save_in(dir: &Path, master: &MasterKey, store: &mut PeerStore) -> bool {
     }
 }
 
+/// Deletes the pin store in `dir` (sign-out, account change): the next share compares again.
+pub fn erase_in(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(FILE));
+}
+
+/// Deletes the pin store when the account in `dir` is not `email` (nothing there counts as another account).
+pub fn erase_unless_account(dir: &Path, email: &str) {
+    if crate::keybag::Keybag::load(dir).is_none_or(|b| !b.email.eq_ignore_ascii_case(email)) {
+        erase_in(dir);
+    }
+}
+
 pub fn load(master: &MasterKey) -> PeerStore {
     load_in(&crate::keybag::data_dir(), master)
 }
@@ -61,6 +73,28 @@ mod tests {
         assert!(!dir.join(FILE).exists(), "nothing changed, nothing written");
         std::fs::write(dir.join(FILE), "not a blob").unwrap();
         assert!(load_in(&dir, &m).peers().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn erase_removes_the_pin_file_and_an_account_change_does_too() {
+        let dir = std::env::temp_dir().join(format!("bbpass-pins-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = master("one");
+        let pin = |dir: &Path| {
+            let blob = PeerStore::new().seal(&m).unwrap();
+            std::fs::write(dir.join(FILE), blob).unwrap();
+        };
+        pin(&dir);
+        erase_in(&dir);
+        assert!(!dir.join(FILE).exists());
+        // Same account signing in again keeps its pins; another account (or none) loses them.
+        crate::keybag::Keybag::create("a", "a@b.c", &m, "t", "pw", None).unwrap().save(&dir).unwrap();
+        pin(&dir);
+        erase_unless_account(&dir, "A@b.c");
+        assert!(dir.join(FILE).exists());
+        erase_unless_account(&dir, "other@b.c");
+        assert!(!dir.join(FILE).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -78,6 +78,7 @@ fn recover_finish(
     let (vault, snap) = sess.load_online().map_err(|e| fail(&e))?;
     let token = sess.token().ok_or(Fail::Failed)?;
     let hello = if want_hello { hello::secret(true).ok() } else { None };
+    crate::pins::erase_unless_account(dir, email);
     let bag = Keybag::create(api, email, master, &token, password, hello.as_deref()).map_err(|_| Fail::Failed)?;
     bag.save(dir).map_err(|_| Fail::Disk)?;
     snap.save(dir).map_err(|_| Fail::Disk)?;

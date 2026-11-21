@@ -144,7 +144,7 @@ fn generator_obeys_spec() {
 fn import_preview_counts_and_rejects_unknown_format() {
     let csv = b"name,url,username,password,note\nExample,https://example.com,me,pw,\n";
     let p = import_preview("chrome-csv".into(), csv.to_vec()).unwrap();
-    assert_eq!((p.total, p.logins), (1, 1));
+    assert_eq!((p.total, p.logins, p.other), (1, 1, 0));
     assert!(import_preview("keepass".into(), vec![]).is_err());
 }
 

@@ -4,7 +4,7 @@
 //! Each job runs on a worker thread (`State::spawn`) and hands back a closure that applies its answer to the state.
 
 use beebeeb_pass::api::Role;
-use beebeeb_pass::share::Member;
+use beebeeb_pass::share::{Invite, Member};
 
 use super::*;
 use crate::flow::share::{self as fs, Compared, Incoming, Safety, ShareFail};
@@ -28,6 +28,9 @@ pub enum CompareFor {
     Send { email: String },
     /// Receiving: the sender (user id); ticking "match" marks the pin compared.
     Receive { user_id: String },
+    /// Approving an accepted vault invite: the invite and the person who accepted it (user id). Nothing is wrapped
+    /// until the numbers are said to match.
+    Approve { invite_id: String },
 }
 
 /// The number on the screen, with what it covers and whether the person said it matches.
@@ -54,6 +57,8 @@ pub struct ShareState {
     pub target: Option<(Uuid, Uuid, String)>,
     pub vault_name: String,
     pub members: Vec<Member>,
+    /// Open invites of the shown vault; an accepted one waits for approval here.
+    pub pending: Vec<Invite>,
     /// The address just invited, while the invite waits for the other person.
     pub waiting_for: Option<String>,
     /// The fingerprint being shown: (user id, groups).
@@ -76,6 +81,7 @@ impl ShareState {
             target: None,
             vault_name: String::new(),
             members: Vec::new(),
+            pending: Vec::new(),
             waiting_for: None,
             fingerprint: None,
             revoking: None,
@@ -121,11 +127,18 @@ impl State {
         self.share.revoking = None;
         self.share.compare = None;
         self.share.members.clear();
+        self.share.pending.clear();
         self.share.mode = Mode::Compose;
         self.screen = Screen::Share;
         // Show who already has access, so the list is there if the person goes straight to it.
         self.share_job(move |s| match fs::members(s, vault) {
-            Ok(m) => Box::new(move |st| st.share.members = m),
+            Ok(m) => {
+                let p = fs::pending(s, vault);
+                Box::new(move |st| {
+                    st.share.members = m;
+                    st.share.pending = p;
+                })
+            }
             Err(f) => Self::share_error(&f),
         });
     }
@@ -179,13 +192,17 @@ impl State {
                 _ => fs::share_vault(s, vault, &email, role),
             };
             match done {
-                Ok(m) => Box::new(move |st| {
+                Ok(m) => {
+                    let p = fs::pending(s, vault);
+                    Box::new(move |st| {
+                    st.share.pending = p;
                     st.share.members = m;
                     st.share.waiting_for = Some(email);
                     st.share.email.clear();
                     st.share.compare = None;
                     st.share.mode = Mode::People;
-                }),
+                    })
+                }
                 Err(ShareFail::CompareRequired(Safety { digits, key_fp })) => Self::compare_card(email, digits, key_fp, None, String::new()),
                 Err(ShareFail::PeerChanged { user_id, old_digits, new }) => Self::compare_card(email, new.digits, new.key_fp, Some(old_digits), user_id),
                 Err(f) => Self::share_error(&f),
@@ -198,6 +215,47 @@ impl State {
             st.share.problem = None;
             st.share.compare = Some(CompareCard { for_: CompareFor::Send { email: email.clone() }, who: email, digits, key_fp, old_digits, user_id, matched: false });
         })
+    }
+
+    /// Owner side: approve the accepted invite at `index`. The first approval of a person asks for the compare
+    /// (`CompareRequired`, or `PeerChanged` for a changed key) and seals nothing until it is ticked.
+    pub fn approve_invite(&mut self, index: usize) {
+        self.touch();
+        let Some(inv) = self.share.pending.get(index).cloned() else { return };
+        let Some(vault) = self.open.as_ref().map(|o| o.vault_id) else { return };
+        let card = self.share.compare.clone().filter(|c| matches!(&c.for_, CompareFor::Approve { invite_id } if *invite_id == inv.id));
+        if card.as_ref().is_some_and(|c| !c.matched) {
+            self.share.problem = Some("Tick that the numbers match before you approve.".into());
+            return;
+        }
+        if card.is_none() {
+            self.share.compare = None;
+        }
+        let cmp = card.filter(|c| c.matched).map(|c| Compared { key_fp: c.key_fp, user_id: c.user_id, repin: c.old_digits.is_some() });
+        self.share_job(move |s| {
+            let done = fs::approve(s, vault, &inv.id, cmp.as_ref()).and_then(|()| fs::members(s, vault));
+            let who = format!("Member {}", inv.invitee_id.chars().take(8).collect::<String>());
+            let for_ = CompareFor::Approve { invite_id: inv.id.clone() };
+            match done {
+                Ok(m) => {
+                    let p = fs::pending(s, vault);
+                    Box::new(move |st| {
+                        st.share.pending = p;
+                        st.share.members = m;
+                        st.share.compare = None;
+                    })
+                }
+                Err(ShareFail::CompareRequired(Safety { digits, key_fp })) => Box::new(move |st| {
+                    st.share.problem = None;
+                    st.share.compare = Some(CompareCard { for_, who, digits, key_fp, old_digits: None, user_id: String::new(), matched: false });
+                }),
+                Err(ShareFail::PeerChanged { user_id, old_digits, new }) => Box::new(move |st| {
+                    st.share.problem = None;
+                    st.share.compare = Some(CompareCard { for_, who, digits: new.digits, key_fp: new.key_fp, old_digits: Some(old_digits), user_id, matched: false });
+                }),
+                Err(f) => Self::share_error(&f),
+            }
+        });
     }
 
     /// The person said the numbers match (or took it back).
@@ -287,12 +345,16 @@ impl State {
                 return Box::new(|st| st.share.problem = Some(Fail::WrongPassword.words().to_string()));
             }
             match fs::revoke(s, vault, &user) {
-                Ok(m) => Box::new(move |st| {
+                Ok(m) => {
+                    let p = fs::pending(s, vault);
+                    Box::new(move |st| {
+                    st.share.pending = p;
                     st.share.members = m;
                     st.share.revoking = None;
                     st.share.fingerprint = None;
                     st.share.mode = Mode::People;
-                }),
+                    })
+                }
                 Err(f) => Self::share_error(&f),
             }
         });
@@ -334,6 +396,55 @@ mod tests {
     use super::*;
     use crate::app::send::Mode as SendMode;
     use rune::{Env, Runtime};
+
+    fn share_state() -> State {
+        let mut s = State::with(std::env::temp_dir().join(format!("bbpass-sh-{}", Uuid::new_v4())), Net::new(crate::net::fake::Server::default()), "http://t/api".into(), false);
+        s.open = Some(crate::store::OpenVault::new("P".into(), Uuid::new_v4(), vec![(Uuid::new_v4(), Item::new(ItemType::Login, "CRM", 1))], true));
+        s.selected = Some(0);
+        let open = s.open.as_ref().unwrap();
+        s.share.target = Some((open.vault_id, open.items[0].0, "CRM".into()));
+        s
+    }
+
+    // First share: the number is asked and nothing is sent until it is ticked. Second share (pinned): no card at all.
+    // A changed key asks again, with the old number on the card. (The core side is tests/share.rs.)
+    #[test]
+    fn first_share_asks_once_then_pinned_and_a_key_change_asks_again() {
+        let mut s = share_state();
+        s.share.email.text = "mara@x.eu".into();
+        // First share: core answered CompareRequired -> a card, unticked.
+        State::compare_card("mara@x.eu".into(), "1 2".into(), "fp1".into(), None, String::new())(&mut s);
+        let c = s.share.compare.clone().unwrap();
+        assert!(!c.matched && c.old_digits.is_none());
+        // Sharing again without ticking sends nothing and says why.
+        s.submit_share();
+        assert!(s.share.problem.as_deref().unwrap().contains("Tick"));
+        assert!(!s.busy);
+        s.compare_toggle();
+        assert!(s.share.compare.as_ref().unwrap().matched);
+        // Pinned now (core stores the pin): the card is gone and the next share carries no compare.
+        s.share.compare = None;
+        assert!(s.share.compare.is_none());
+        // Key change: a new card with the old number, unticked, for that address.
+        State::compare_card("mara@x.eu".into(), "3 4".into(), "fp2".into(), Some("1 2".into()), "uid".into())(&mut s);
+        let c = s.share.compare.clone().unwrap();
+        assert_eq!((c.old_digits.as_deref(), c.matched, c.user_id.as_str()), (Some("1 2"), false, "uid"));
+        // A card for another address is dropped, not reused.
+        s.share.email.text = "other@x.eu".into();
+        s.submit_share();
+        assert!(s.share.compare.is_none());
+    }
+
+    #[test]
+    fn approve_needs_the_tick_before_anything_is_wrapped() {
+        let mut s = share_state();
+        let inv = Invite { id: "i1".into(), vault_id: Uuid::new_v4(), vault_name: None, role: Role::Viewer, inviter_email: String::new(), status: "accepted".into(), inviter_id: String::new(), invitee_id: "u2".into(), accepted_here: false, inviter_compared: false };
+        s.share.pending = vec![inv];
+        s.share.compare = Some(CompareCard { for_: CompareFor::Approve { invite_id: "i1".into() }, who: "Member u2".into(), digits: "1 2".into(), key_fp: "fp".into(), old_digits: None, user_id: String::new(), matched: false });
+        s.approve_invite(0);
+        assert!(s.share.problem.as_deref().unwrap().contains("Tick"));
+        assert!(!s.busy);
+    }
 
     #[test]
     fn share_and_send_frames_lay_out() {

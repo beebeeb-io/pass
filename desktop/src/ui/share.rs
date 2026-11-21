@@ -80,6 +80,7 @@ fn compare_card(c: &CompareCard, t: &Theme) -> El {
     let title = match c.for_ {
         CompareFor::Send { .. } => format!("Is this really {}?", c.who),
         CompareFor::Receive { .. } => format!("Your safety number with {}", c.who),
+        CompareFor::Approve { .. } => format!("Is this really {}? Approve only if the numbers match.", c.who),
     };
     card = card.child(label("compare-title", &title, type_::BODY_SEMI, t.text).wrap());
     for (i, r) in fingerprint_rows(&c.digits, 4).iter().enumerate() {
@@ -180,6 +181,33 @@ fn people(s: &State, t: &Theme) -> El {
                 .child(label("share-waiting-title", &format!("Waiting for {email}"), type_::BODY_SEMI, t.text))
                 .child(label("share-waiting-body", "They see it in Shared with me. Nothing opens for them until they accept.", type_::BODY, t.text_secondary).wrap()),
         );
+    }
+    let waiting: Vec<(usize, &beebeeb_pass::share::Invite)> = sh.pending.iter().enumerate().filter(|(_, i)| i.status == "accepted" || i.status == "ready").collect();
+    if !waiting.is_empty() {
+        c = c.child(label("share-pending-head", "Waiting for your approval", type_::SECTION_LABEL, t.text_secondary));
+        let mut pl = col().fill(t.paper).border(1.0, t.card_border).radius(8.0);
+        for (i, inv) in waiting {
+            let who = format!("Member {}", inv.invitee_id.chars().take(8).collect::<String>());
+            let mut line = row()
+                .key(format!("pending-{i}"))
+                .items_center()
+                .gap(8.0)
+                .px(10.0)
+                .py(8.0)
+                .child(label(&format!("pending-{i}-name"), &who, type_::LIST_ITEM, t.text))
+                .child(spacer())
+                .child(pill(&format!("pending-{i}-role"), role_words(inv.role), t));
+            line = if inv.status == "accepted" {
+                line.child(primary(&format!("pending-{i}-approve"), "Approve", t).on_press(move |s: &mut State| s.approve_invite(i)))
+            } else {
+                line.child(pill(&format!("pending-{i}-approved"), "Approved", t))
+            };
+            pl = pl.child(line);
+        }
+        c = c.child(pl);
+        if let Some(card) = sh.compare.as_ref().filter(|c| matches!(c.for_, CompareFor::Approve { .. })) {
+            c = c.child(compare_card(card, t));
+        }
     }
     c = c.child(label("share-people-head", "People with access", type_::SECTION_LABEL, t.text_secondary));
     let mut list = col().fill(t.paper).border(1.0, t.card_border).radius(8.0);
