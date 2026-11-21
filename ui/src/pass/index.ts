@@ -115,6 +115,7 @@ export class Pass implements PassApi {
   signUpVerifyEmail(...a: Parameters<PassApi['signUpVerifyEmail']>): ReturnType<PassApi['signUpVerifyEmail']> { return signup.signUpVerifyEmail(this.core, ...a) }
   signUpAcceptTerms(...a: Parameters<PassApi['signUpAcceptTerms']>): ReturnType<PassApi['signUpAcceptTerms']> { return signup.signUpAcceptTerms(this.core, ...a) }
   signUpSetPassword(...a: Parameters<PassApi['signUpSetPassword']>): ReturnType<PassApi['signUpSetPassword']> { return signup.signUpSetPassword(this.core, ...a) }
+  signUpMinLength(): number { return signup.signUpMinLength(this.core) }
   signUpPhrase(...a: Parameters<PassApi['signUpPhrase']>): ReturnType<PassApi['signUpPhrase']> { return signup.signUpPhrase(this.core, ...a) }
   signUpConfirmWords(...a: Parameters<PassApi['signUpConfirmWords']>): ReturnType<PassApi['signUpConfirmWords']> { return signup.signUpConfirmWords(this.core, ...a) }
   signUpFinish(...a: Parameters<PassApi['signUpFinish']>): ReturnType<PassApi['signUpFinish']> { return signup.signUpFinish(this.core, ...a) }

@@ -7,7 +7,7 @@ import type { AppOptions } from './ctx.ts'
 import { copyText } from './clipboard.ts'
 import { h, icon, lockup } from './dom.ts'
 import { authShell } from './authshell.ts'
-import { field } from './ui.ts'
+import { field, strengthMeter } from './ui.ts'
 import { t } from '../i18n.ts'
 
 type Step = 'email' | 'verify' | 'terms' | 'password' | 'phrase' | 'confirm' | 'device' | 'creating' | 'done'
@@ -15,6 +15,9 @@ const NAMES: Record<string, string> = { email: 'email', verify: 'verify', terms:
 const NUM: Record<string, number> = { email: 1, verify: 2, terms: 3, password: 4, phrase: 5, confirm: 5, device: 6 }
 const TERMS_URL = 'https://beebeeb.io/terms'
 const PRIVACY_URL = 'https://beebeeb.io/privacy'
+/** Fallback only: the real minimum is core's `minLength()` via PassApi.signUpMinLength. */
+const MIN_PASSWORD = 12
+const RESEND_SECONDS = 42
 
 const raw = (e: unknown): string => {
   const m = (e as Error)?.message ?? String(e)
@@ -75,56 +78,87 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
 
   const stepVerify = (notice = '') => {
     const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: String(codeLength), required: true })
-    const out = txt({ label: t('signup.verify.label'), input: code })
-    const info = h('div', { class: 'note', role: 'status', hidden: !notice }, notice)
-    const go = h('button', { class: 'primary', type: 'submit' }, t('signup.verify.go'))
-    const run = guard(go, out, async () => { await pass.signUpVerifyEmail(code.value); stepTerms() },
+    const out = txt({ label: t('signup.verify.label', { n: codeLength }), input: code })
+    const info = h('div', { class: 'hint', role: 'status', hidden: !notice }, notice)
+    const go = h('button', { class: 'primary', type: 'submit', disabled: true }, t('signup.verify.go'))
+    code.addEventListener('input', () => (code as HTMLInputElement).value.trim().length >= codeLength ? go.removeAttribute('disabled') : go.setAttribute('disabled', ''))
+    const run = guard(go, out, async () => { await pass.signUpVerifyEmail((code as HTMLInputElement).value); stepTerms() },
       (e) => /wrong_code/.test(raw(e)) ? t('signup.verify.wrong') : errMessage((e as Error).message) || t('signup.error'))
-    draw(back(stepEmail), ...head('verify', t('signup.verify.title'), t('signup.verify.sub', { n: codeLength, email })),
-      form(run, out.el, info, go),
-      h('button', { class: 'link', type: 'button', onclick: async () => {
-        try { codeLength = await pass.signUpStart(email); stepVerify(t('signup.verify.resent')) } catch (e) { show(out, errMessage((e as Error).message) || t('signup.error')) }
-      } }, t('signup.verify.resend')))
+    const resend = h('button', { class: 'link', type: 'button', hidden: true, onclick: async () => {
+      try { codeLength = await pass.signUpStart(email); stepVerify(t('signup.verify.resent')) } catch (e) { show(out, errMessage((e as Error).message) || t('signup.error')) }
+    } }, t('signup.verify.resend'))
+    const timer = h('span', { class: 'mono' })
+    const wait = h('div', { class: 'hint' }, ...t('signup.verify.wait', { time: '\u0000' }).split('\u0000').flatMap((x, i) => i ? [timer, x] : [x]))
+    let left = RESEND_SECONDS
+    const tick = () => {
+      timer.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`
+      if (left <= 0) { wait.hidden = true; resend.hidden = false; return }
+      left--; setTimeout(() => { if (timer.isConnected) tick() }, 1000)
+    }
+    tick()
+    draw(back(stepEmail), ...head('verify', t('signup.verify.title'), t('signup.verify.sub', { email })),
+      form(run, out.el, info, wait, go),
+      resend,
+      h('button', { class: 'link', type: 'button', onclick: stepEmail }, t('signup.verify.other')))
     code.focus()
   }
 
   const stepTerms = () => {
-    const agree = h('input', { type: 'checkbox', id: 'su-agree' })
+    const agree = h('input', { type: 'checkbox', id: 'su-agree' }) as HTMLInputElement
+    const know = h('input', { type: 'checkbox', id: 'su-know' }) as HTMLInputElement
     const out = txt({ input: h('input', { type: 'hidden' }) })
     const go = h('button', { class: 'primary', type: 'submit', disabled: true }, t('signup.continue'))
-    agree.addEventListener('change', () => (agree as HTMLInputElement).checked ? go.removeAttribute('disabled') : go.setAttribute('disabled', ''))
+    const sync = () => agree.checked && know.checked ? go.removeAttribute('disabled') : go.setAttribute('disabled', '')
+    agree.addEventListener('change', sync); know.addEventListener('change', sync)
     const run = guard(go, out, async () => { await pass.signUpAcceptTerms(); stepPassword() })
-    const link = (href: string, text: string) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text)
+    const link = (href: string, ic: string, title: string, sub: string) => h('a', { class: 'row', href, target: '_blank', rel: 'noopener noreferrer' },
+      icon(ic, 18), h('span', { class: 'txt' }, h('span', { class: 't' }, title), h('span', { class: 's' }, sub)), icon('chevron-right', 16).cloneNode(true))
+    const check = (box: HTMLInputElement, text: string) => h('label', { class: 'row su-check', for: box.id }, box, text)
     draw(back(() => stepVerify()), ...head('terms', t('signup.terms.title'), t('signup.terms.sub')),
       form(run,
-        h('p', { class: 'su-links' }, link(TERMS_URL, t('signup.terms.tos')), ' · ', link(PRIVACY_URL, t('signup.terms.privacy'))),
-        h('label', { class: 'su-check', for: 'su-agree' }, agree, t('signup.terms.agree')), out.el, go))
+        h('div', { class: 'group' }, link(TERMS_URL, 'file', t('signup.terms.tos'), t('signup.terms.opens', { url: 'beebeeb.io/terms' })),
+          link(PRIVACY_URL, 'shield', t('signup.terms.privacy'), t('signup.terms.opens', { url: 'beebeeb.io/privacy' }))),
+        h('div', { class: 'group' }, check(agree, t('signup.terms.agree')), check(know, t('signup.terms.know'))), out.el, go))
   }
 
   const stepPassword = () => {
-    const pw = h('input', { type: 'password', autocomplete: 'new-password', required: true })
-    const pw2 = h('input', { type: 'password', autocomplete: 'new-password', required: true })
-    const out = txt({ label: t('signup.pw.confirm'), input: pw2 })
-    const meter = h('div', { class: 'su-meter', 'aria-hidden': 'true' }, ...[1, 2, 3, 4].map(() => h('span', { class: 'seg' })))
-    const label = h('span', { class: 'su-strength', role: 'status' })
-    const eye = h('button', { class: 'ib', type: 'button', title: t('signup.pw.show'), 'aria-label': t('signup.pw.show'), onclick: () => {
+    const min = pass.signUpMinLength?.() ?? MIN_PASSWORD
+    const pw = h('input', { type: 'password', autocomplete: 'new-password', required: true }) as HTMLInputElement
+    const pw2 = h('input', { type: 'password', autocomplete: 'new-password', required: true }) as HTMLInputElement
+    const out = txt({ label: t('signup.pw.confirm'), icon: 'lock', input: pw2 })
+    const meter = h('div', { class: 'su-meterhost' })
+    const weakMsg = h('div', { class: 'error', hidden: true }, t('signup.pw.easy'))
+    const eye = h('button', { class: 'act', type: 'button', title: t('signup.pw.show'), 'aria-label': t('signup.pw.show'), onclick: () => {
       const shown = pw.getAttribute('type') === 'text'
       pw.setAttribute('type', shown ? 'password' : 'text')
       pw2.setAttribute('type', shown ? 'password' : 'text')
       eye.setAttribute('aria-label', t(shown ? 'signup.pw.show' : 'signup.pw.hide'))
       eye.replaceChildren(icon(shown ? 'eye' : 'eye-off'))
     } }, icon('eye'))
+    const go = h('button', { class: 'primary', type: 'submit', disabled: true }, t('signup.continue'))
     let seq = 0
-    pw.addEventListener('input', async () => {
+    let ok = false
+    let known = false
+    const sync = () => ok && !known ? go.removeAttribute('disabled') : go.setAttribute('disabled', '')
+    const paint = () => {
+      const v = pw.value
       const mine = ++seq
-      if (!pw.value) { meter.className = 'su-meter'; label.textContent = ''; return }
-      const s = await pass.strength(pw.value).catch(() => undefined)
-      if (!s || mine !== seq) return
-      const score = Math.max(0, Math.min(4, Math.round(s.score)))
-      meter.className = 'su-meter s' + score
-      label.textContent = t('signup.pw.strength.' + score)
-    })
-    const go = h('button', { class: 'primary', type: 'submit' }, t('signup.continue'))
+      known = false; ok = false; weakMsg.hidden = true; pwf.setError()
+      if (!v) { meter.replaceChildren(); sync(); return }
+      if (v.length < min) {
+        meter.replaceChildren(strengthMeter(1, t('signup.pw.needs', { n: min, k: min - v.length })))
+        sync(); return
+      }
+      void pass.strength(v).catch(() => undefined).then((s) => {
+        if (mine !== seq) return
+        const score = s ? Math.max(0, Math.min(4, Math.round(s.score))) : 2
+        weakMsg.hidden = score > 1
+        ok = score > 1
+        meter.replaceChildren(strengthMeter(score as 0 | 1 | 2 | 3 | 4, t('signup.pw.strength.' + score)))
+        sync()
+      })
+    }
+    pw.addEventListener('input', paint)
     const run = guard(go, out, async () => {
       if (pw.value !== pw2.value) throw new Error(t('signup.pw.mismatch'))
       await pass.signUpSetPassword(pw.value)
@@ -132,14 +166,14 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     }, (e) => {
       const r = raw(e)
       if (r.includes(t('signup.pw.mismatch').toLowerCase())) return t('signup.pw.mismatch')
-      if (/breach/.test(r)) return t('signup.pw.breached')
-      if (/short|min_?len|too_?short/.test(r)) return t('signup.pw.short')
+      if (/breach/.test(r)) { known = true; meter.replaceChildren(strengthMeter(1, t('signup.pw.known'))); queueMicrotask(sync); pwf.setError(t('signup.pw.breached')); return '' }
+      if (/short|min_?len|too_?short/.test(r)) return t('signup.pw.short', { n: min })
       if (/weak/.test(r)) return t('signup.pw.weak')
       return errMessage((e as Error).message) || t('signup.error')
     })
+    const pwf = txt({ label: t('signup.pw.label'), icon: 'lock', input: pw, actions: [eye] })
     draw(back(stepTerms), ...head('password', t('signup.pw.title'), t('signup.pw.sub')),
-      form(run, txt({ label: t('signup.pw.label'), input: pw, actions: [eye] }).el, h('div', { class: 'su-meterrow' }, meter, label),
-        out.el, h('p', { class: 'su-note' }, t('signup.pw.note')), go))
+      form(run, pwf.el, meter, weakMsg, out.el, h('p', { class: 'su-note' }, t('signup.pw.note')), go))
     pw.focus()
   }
 

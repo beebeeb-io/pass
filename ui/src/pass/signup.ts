@@ -74,6 +74,7 @@ export async function signUpSetPassword(core: PassCore, password: string): Promi
   await su(core).setPassword(password)
   flow(core).password = password
 }
+export const signUpMinLength = (core: PassCore): number => su(core).minLength?.() ?? 12
 export async function signUpPhrase(core: PassCore): Promise<string[]> {
   const f = flow(core)
   f.phrase = su(core).phrase()
