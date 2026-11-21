@@ -22,7 +22,10 @@
 .linkpage form { display: flex; flex-direction: column; gap: 10px; text-align: left; }
 .approve-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .approve .code-in { font-family: var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
-.approve-card { max-width: 400px; display: flex; flex-direction: column; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; }
-.approve-card h2 { margin: 0; font-size: 20px; }
 .approve-code { font-family: var(--mono); background: var(--paper-3); border-radius: 10px; padding: 10px 12px; }
-.approve-actions { display: flex; flex-direction: column; gap: 8px; }
+.approve-form { display: flex; flex-direction: column; gap: 12px; }
+.approve-form .field .hint { margin-top: 6px; }
+.approve-go { display: flex; flex-direction: column; }
+.approve-group { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.approve-rows .approve-row { padding: 8px var(--pad); }
+.dlg-body .approve-code { font-family: var(--mono); background: var(--paper-3); border-radius: 10px; padding: 10px 12px; }
