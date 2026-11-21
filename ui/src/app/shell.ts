@@ -8,7 +8,7 @@ import { clearClipboardNow } from './clipboard.ts'
 import { openCmdk } from './cmdk.ts'
 import type { AppOptions, Ctx, ListFilter, Panel } from './ctx.ts'
 import { h, icon, lockup, navBtn } from './dom.ts'
-import { plainError } from './format.ts'
+import { fmtDay, plainError } from './format.ts'
 import { avatar, menu as openMenu } from './ui.ts'
 import { editPanel } from './editor.ts'
 import { emergencyPanel } from './emergency.ts'
@@ -66,6 +66,10 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   let loadErr = ''
   let online = true
   let synced = 0
+  // Emergency request banner (M2): grants where I am the grantor and someone asked; dismissed for this session only.
+  let asked: { id: string; email: string; opens: number }[] = []
+  let askedDismissed = false
+  let askedAt = 0
   let email = ''
   let menu: 'none' | 'new' | 'account' = 'none'
   let newMenu: { close(): void } | undefined
@@ -81,7 +85,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     try {
       let s: string
       try { s = await pass.state() } catch { return }
-      if (s === 'unlocked') return void status()
+      if (s === 'unlocked') { void emergencyAsk(); return void status() }
       stop?.(); ctx.rows = []; ctx.sel = undefined; revealed.clear(); ctx.filter = {}
       await clearClipboardNow()
       await render()
@@ -94,6 +98,18 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     if (on === online && at === synced) return
     online = on; synced = at
     drawBanners(); drawTop()
+  }
+
+  async function emergencyAsk() {
+    if (Date.now() - askedAt < 5 * 60_000) return
+    askedAt = Date.now()
+    let list: Awaited<ReturnType<PassApi['emergencyList']>>
+    try { list = await pass.emergencyList() } catch { return }
+    const DAY = 86_400_000
+    const next = list.filter((g) => g.direction === 'grantor' && g.state === 'requested')
+      .map((g) => ({ id: g.id, email: g.email, opens: g.releaseAt ?? (g.waitStartedAt ?? g.requestedAt ?? Date.now()) + g.waitDays * DAY }))
+    if (JSON.stringify(next) === JSON.stringify(asked)) return
+    asked = next; drawBanners()
   }
 
   async function load() {
@@ -316,6 +332,13 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     if (loadErr) {
       kids.push(h('div', { class: 'banner err', role: 'alert' }, h('span', {}, loadErr || t('shell.syncError')),
         h('button', { type: 'button', onclick: () => void load().then(() => { drawBanners(); drawList(); drawSide() }) }, t('shell.retry'))))
+    }
+    const ask = askedDismissed ? undefined : asked[0]
+    if (ask) {
+      kids.push(h('div', { class: 'banner warn', role: 'status' },
+        h('span', {}, t('shell.emergencyAsked', { contact: ask.email || t('shell.emergencyContact'), date: fmtDay(ask.opens) })),
+        h('button', { type: 'button', class: 'sm', onclick: () => go({ k: 'emergency' } as Panel) }, t('shell.emergencyReview')),
+        h('button', { type: 'button', class: 'ghost sm', 'aria-label': t('shell.emergencyDismiss'), onclick: () => { askedDismissed = true; drawBanners() } }, icon('x', 14))))
     }
     banners.replaceChildren(...kids)
     banners.hidden = !kids.length

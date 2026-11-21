@@ -57,7 +57,9 @@ button.nav.more[aria-expanded="true"] .chev { transform: rotate(90deg); }
 .banner { display: flex; align-items: center; gap: 12px; min-height: 36px; box-sizing: border-box; padding: 0 18px; background: var(--paper-3); border-bottom: 1px solid var(--hair); font-size: var(--fs-sub); color: var(--ink-2); }
 .banner b { display: flex; align-items: center; gap: 8px; color: var(--ink); }
 .banner.err { background: var(--amber-bg); }
+.banner.warn { background: var(--amber-bg); }
 .banner button { margin-left: auto; }
+.banner button + button { margin-left: 0; }
 .topbar .newwrap .primary:disabled { background: var(--amber); border-color: var(--amber); opacity: .5; }
 /* New item menu: flush under the amber button, 260 wide, 24px icon tiles. */
 .menu.newmenu { min-width: 260px; }
