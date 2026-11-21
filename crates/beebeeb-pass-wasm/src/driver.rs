@@ -30,6 +30,11 @@ impl FetchDriver {
 }
 
 impl FetchDriver {
+    /// The session token the driver holds (set by a sign-in or a recovery), for the auth session to adopt.
+    pub fn session_token(&self) -> Option<Zeroizing<String>> {
+        self.token.borrow().clone()
+    }
+
     /// Bytes request (attachment chunks): `body` goes out as a `Uint8Array`, the answer is read from the
     /// callback's `bytes` (`ArrayBuffer` from `arrayBuffer()` or `Uint8Array`). The callback sees the
     /// content type as a fifth argument, `"application/octet-stream"`. Authenticated like `request`.
