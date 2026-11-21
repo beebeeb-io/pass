@@ -3,6 +3,7 @@
 // from the vault is drawn before a trusted pointer or key gesture on a field, and the menu offers logins (and one-time
 // codes) for this exact site only. The closed shadow root is not a secrecy boundary; the guards are: top layer, !important
 // host styles, opacity and elementFromPoint checks, a 500 ms click delay. Cards and identities are never offered here.
+import { logoMark } from '../../ui/src/logo.ts'
 import { classify, formKind } from '../../ui/src/detect.ts'
 import type { FieldInfo, Role } from '../../ui/src/detect.ts'
 import { classifyFill, clickSafe, fillableBox, opensMenu } from './detect.ts'
@@ -40,6 +41,7 @@ function setValue(el: HTMLInputElement, v: string) {
   el.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
+const AMBER = 'oklch(.82 .17 84)'
 // ---- shadow UI (board style: paper / ink / amber, Inter, one amber primary) ----
 const CSS = `
 :host{all:initial}
@@ -169,7 +171,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '', 
   return e
 }
 function header() {
-  const h = el('div', 'hd'); const w = el('span'); w.append('beebeeb', el('span', 'io', '.io')); h.append(el('span', 'dot', 'b'), w, el('span', 'p', 'Pass')); return h
+  const h = el('div', 'hd'); const w = el('span'); w.append('beebeeb', el('span', 'io', '.io')); h.append(typeof document.createElementNS === 'function' ? logoMark(16, AMBER) : el('span', 'dot', 'b'), w, el('span', 'p', 'Pass')); return h
 }
 function place(card: HTMLElement, anchor: HTMLElement) {
   openedAt = Date.now()

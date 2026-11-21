@@ -1,0 +1,78 @@
+import { expect, test } from 'bun:test'
+
+// XL4 (a 401 on render lands on the session-ended screen, never the raw HTTP body) and XL6 (a vault chooser; the
+// default vault is one the user can write to). Same tiny DOM as popup-entitlement.test.ts.
+class El {
+  children: El[] = []
+  listeners: Record<string, (ev?: any) => void> = {}
+  attrs: Record<string, string> = {}
+  className = ''
+  text = ''
+  value = ''
+  selected = false
+  disabled = false
+  hidden = false
+  style: Record<string, string> = {}
+  constructor(public tag: string) {}
+  append(...k: (El | string)[]) { for (const x of k) { if (typeof x === 'string') this.text += x; else this.children.push(x) } }
+  replaceChildren(...k: (El | string)[]) { this.children = []; this.text = ''; this.append(...k) }
+  addEventListener(n: string, f: (ev?: any) => void) { this.listeners[n] = f }
+  setAttribute(k: string, v: string) { this.attrs[k] = v; if (k === 'value') this.value = v }
+  removeAttribute(k: string) { delete this.attrs[k] }
+  focus() {}
+  remove() {}
+  all(): El[] { return [this, ...this.children.flatMap((c) => c.all())] }
+  get content(): string { return this.text + this.children.map((c) => c.content).join(' ') }
+}
+
+const g = globalThis as any
+let app = new El('div')
+let vaults: any[] = []
+let itemsError: string | undefined
+const mk = () => {
+  app = new El('div')
+  g.document = { getElementById: () => app, createElement: (t: string) => new El(t), body: new El('body'), addEventListener() {}, createElementNS: (_n: string, t: string) => new El(t) }
+  g.chrome = {
+    storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
+    tabs: { query: async () => [] },
+    runtime: {
+      sendMessage: async (m: { op: string }) => {
+        if (m.op === 'state') return { ok: true, value: 'unlocked' }
+        if (m.op === 'email') return { ok: true, value: 'ada@example.com' }
+        if (m.op === 'lockInfo') return { ok: true, value: { pin: false, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: false } }
+        if (m.op === 'vaults') return { ok: true, value: vaults }
+        if (m.op === 'items') return itemsError ? { ok: false, error: itemsError } : { ok: true, value: [] }
+        return { ok: true, value: undefined }
+      },
+    },
+  }
+}
+const tick = () => new Promise((r) => setTimeout(r, 50))
+
+test('XL4: a 401 while listing items shows the session-ended screen, not the raw body', async () => {
+  mk()
+  vaults = [{ id: 'v1', role: 'owner', name: 'Personal', revision: 1, icon: '' }]
+  itemsError = 'http 401: {"error":"unauthorized"}'
+  // @ts-ignore query string gives a fresh module instance
+  await import('../src/popup.ts?xl4')
+  await tick()
+  expect(app.content).toContain('Your session ended')
+  expect(app.content).not.toContain('http 401')
+})
+
+test('XL6: with several vaults the popup has a vault chooser and defaults to a writable one', async () => {
+  mk()
+  vaults = [
+    { id: 'ro', role: 'viewer', name: 'Shared read-only', revision: 1, icon: '' },
+    { id: 'w', role: 'owner', name: 'Work', revision: 1, icon: '' },
+  ]
+  itemsError = undefined
+  // @ts-ignore query string gives a fresh module instance
+  await import('../src/popup.ts?xl6')
+  await tick()
+  const pick = app.all().find((e) => e.tag === 'select' && e.className === 'vault-pick')
+  expect(pick).toBeDefined()
+  const opts = pick!.children.filter((c) => c.tag === 'option')
+  expect(opts.map((o) => o.text)).toEqual(['Shared read-only', 'Work'])
+  expect(opts.find((o) => o.selected)?.text).toBe('Work')
+})

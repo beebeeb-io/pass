@@ -9,7 +9,7 @@ export const en: Record<string, string> = {
 
   'auth.welcome.title': 'Welcome to Beebeeb Pass',
   'auth.welcome.sub': 'Sign in to your Beebeeb account, or create one. It works in every Beebeeb app.',
-  'auth.welcome.create': 'Create an account',
+  'auth.welcome.create': 'Create a Beebeeb account',
   'auth.welcome.foot': 'By continuing you accept the terms on the next screens.',
   'auth.trust.local': 'Encrypted on this device',
   'auth.trust.local.sub': 'Beebeeb can\'t read it.',

@@ -1,3 +1,4 @@
+import { logoMark } from '../../ui/src/logo.ts'
 import { errMessage } from '../../ui/src/pass.ts'
 import { plainError } from '../../ui/src/pass/core.ts'
 import { groupCode, filterItems, groupByLetter, viewOf, GROUP_LABEL, pushRecent, recentRows, siteRows, subtitle, TYPE_LABEL } from '../../ui/src/list.ts'
@@ -24,9 +25,7 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, 
   return e
 }
 const lockup = () => {
-  const mark = !document.createElementNS ? h('span', { class: 'dot' }) : svgEl('svg', { viewBox: '0 0 24 24', width: '22', height: '22', 'aria-hidden': 'true', class: 'mark' })
-  if (mark.tagName === 'svg') mark.append(svgEl('rect', { width: '24', height: '24', rx: '6', fill: 'var(--amber, #f5b800)' }),
-    svgEl('path', { d: 'M8 5.5v13M8 12.5a3.5 3.5 0 1 1 0 .01', fill: 'none', stroke: '#111', 'stroke-width': '2.4', 'stroke-linecap': 'round' }))
+  const mark = typeof document.createElementNS === 'function' ? logoMark(22) : h('span', { class: 'dot' })
   return h('div', { class: 'lockup', 'aria-label': 'Beebeeb Pass' }, mark, h('span', { class: 'wm' }, 'beebeeb', h('span', { class: 'io', style: 'color:var(--amber-deep,#b8860b)' }, '.io')), h('span', { class: 'product', style: 'font-family:var(--mono,monospace);font-size:10px;letter-spacing:.08em' }, 'PASS'))
 }
 const ICONS: Record<string, string> = {
