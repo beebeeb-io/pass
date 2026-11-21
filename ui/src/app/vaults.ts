@@ -1,8 +1,9 @@
 import type { Ctx } from './ctx.ts'
 import type { Vault } from '../pass.ts'
-import { h, icon, ICONS, lockup } from './dom.ts'
+import { h, icon, ICONS } from './dom.ts'
 import { t } from '../i18n.ts'
-import { dialog } from './ui.ts'
+import { dialog, field } from './ui.ts'
+import { authShell } from './authshell.ts'
 import { CONFLICT_MSG, isConflict } from '../edit.ts'
 
 const VAULT_ICONS = ['vault', 'lock', 'key', 'card', 'identity', 'note', 'all', 'login']
@@ -53,11 +54,12 @@ export function vaultNav(ctx: Ctx): Node[] {
 
 /** Shown instead of the app when the account has no vault: the first unlock offers one. */
 export function noVaults(ctx: Ctx): HTMLElement {
-  const name = h('input', { type: 'text', value: t('vaults.none.default'), 'aria-label': t('vaults.none.name'), maxlength: 80, autocomplete: 'off' })
+  const name = h('input', { type: 'text', value: t('vaults.none.default'), maxlength: 80, autocomplete: 'off' })
+  const fld = field({ label: t('vaults.none.name'), icon: 'vault', input: name })
   const err = h('div', { class: 'error', role: 'alert', hidden: true })
   const go = h('button', { class: 'primary', type: 'submit' }, t('vaults.none.create'))
-  const form = h('form', { class: 'vnone' }, lockup(), h('h1', {}, t('vaults.none.title')), h('p', { class: 'sub' }, t('vaults.none.body')),
-    h('label', {}, t('vaults.none.name'), name), err, go)
+  const form = h('form', { class: 'vnone' }, h('h1', {}, t('vaults.none.title')), h('p', { class: 'sub' }, t('vaults.none.body')),
+    fld.el, err, go)
   form.addEventListener('submit', async (e) => {
     e.preventDefault()
     if (!name.value.trim()) { err.hidden = false; err.textContent = t('vaults.nameRequired'); return }
@@ -66,7 +68,7 @@ export function noVaults(ctx: Ctx): HTMLElement {
     try { await ctx.pass.createVault(name.value.trim()); await ctx.render() } catch (x) { err.hidden = false; err.textContent = ctx.fail(x); go.disabled = false }
   })
   queueMicrotask(() => name.select())
-  return h('div', { class: 'auth' }, form)
+  return authShell([form])
 }
 
 function overlay(cls: string, body: HTMLElement): { close(): void } {
