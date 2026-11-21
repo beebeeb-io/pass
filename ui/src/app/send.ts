@@ -1,6 +1,6 @@
 // Send links (PM-23..23c): the list, the new-link form, the link-ready dialog, and the recipient's viewer for /s/<id>.
 // Every key step runs in wasm through PassApi; the link key only ever lives in the URL fragment.
-import type { Item, PassApi, SendInfo } from '../pass.ts'
+import type { Item, ItemRow, PassApi, SendInfo } from '../pass.ts'
 import { t } from '../i18n.ts'
 import { copyText } from './clipboard.ts'
 import type { Ctx, Panel } from './ctx.ts'
@@ -94,7 +94,10 @@ export function sendPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   function openForm(itemId?: string) {
     const items = ctx.rows.filter((r) => !r.item.trashed)
     if (!items.length) return show(t('send.form.title'), [h('p', {}, t('send.form.noItem'))], [h('button', { type: 'button', onclick: close }, t('send.form.close'))])
-    const sel = h('select', { id: 'sd-item' }, ...items.map((r) => h('option', { value: r.id, selected: r.id === (itemId ?? ctx.sel) }, r.item.title || t('send.untitled')))) as HTMLSelectElement
+    let chosen = items.find((r) => r.id === (itemId ?? ctx.sel)) ?? items[0]!
+    const nameOf = (r: ItemRow) => r.item.title || t('send.untitled')
+    const sel = h('input', { id: 'sd-item', readonly: true, role: 'combobox', 'aria-haspopup': 'listbox', value: nameOf(chosen), onclick: () => choose(), onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); choose() } } }) as HTMLInputElement
+    const choose = () => menu(sel, [items.map((r) => ({ label: nameOf(r), icon: 'lock', run: () => { chosen = r; sel.value = nameOf(r) } }))], t('send.form.item'))
     const pick = field({ label: t('send.form.item'), icon: 'lock', input: sel, actions: [icon('chevron-down', 14) as unknown as HTMLElement] })
     pick.el.classList.add('sd-pick')
     let exp = EXPIRES[1]!, max = OPENS[0]!
@@ -104,8 +107,7 @@ export function sendPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     const sw = toggleSwitch({ label: t('send.form.pwTitle'), checked: false, onChange: (v) => { pw.hidden = !v; if (v) pw.focus() } })
     const err = h('p', { class: 'sd-err', role: 'alert', hidden: true })
     const go = h('button', { class: 'primary sm', type: 'button', onclick: async () => {
-      const row = items.find((r) => r.id === sel.value)
-      if (!row) return
+      const row = chosen
       if (sw.checked && !pw.value) { pw.focus(); return }
       go.disabled = true; go.textContent = t('send.form.creating'); err.hidden = true
       try {

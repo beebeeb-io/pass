@@ -11,6 +11,8 @@
 .sd-ring .track { fill: none; stroke: var(--hair); stroke-width: 3; }
 .sd-ring .arc { fill: none; stroke: var(--green); stroke-width: 3; stroke-linecap: round; }
 .sd-pick .inp { position: relative; }
+.sd-pick input {  cursor: pointer; text-overflow: ellipsis;
+}
 .sd-pick select { appearance: none; -webkit-appearance: none; flex: 1; min-width: 0; border: 0; background: transparent; color: var(--ink); font: inherit; outline: none; box-shadow: none; padding-right: 20px; }
 .sd-pick .inp > svg:last-child { position: absolute; right: 10px; pointer-events: none; color: var(--ink-3); }
 .sd-pwbox { display: flex; align-items: center; gap: 10px; border-radius: var(--card-r); box-shadow: 0 0 0 .5px var(--hair); padding: 10px 12px; }
