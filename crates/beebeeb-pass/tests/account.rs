@@ -302,6 +302,14 @@ fn recovery_with_the_phrase_sets_a_new_password_and_signs_in() {
         let new_pw = "another fresh password 9";
         recover_finish(&fake, new_pw).await.unwrap();
         assert_eq!(fake.s.borrow().token.as_deref(), Some("sess-2"));
+        // The host adopts the driver's token (wasm `recoverFinish`): the session is then sealable.
+        let token = fake.s.borrow().token.clone().unwrap();
+        let mut again = beebeeb_pass::auth::AuthSession::new(fake.clone());
+        again.adopt_session(&token);
+        again.unlock_with_recovery_phrase(&words.join(" ")).unwrap();
+        assert_eq!(again.session_token(), Some("sess-2"));
+        let sealed = beebeeb_pass::persist::seal_session(again.master_key().unwrap(), "dev-1", again.session_token().unwrap()).unwrap();
+        assert_eq!(beebeeb_pass::persist::open_session(again.master_key().unwrap(), "dev-1", &sealed).unwrap(), "sess-2");
         // The new password now answers a step-up; the old one does not.
         assert_eq!(step_up_with(&fake, new_pw).await.unwrap(), "confirm-xyz");
         assert!(step_up_with(&fake, PW).await.is_err());
