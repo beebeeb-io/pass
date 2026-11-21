@@ -5,7 +5,7 @@
 // account A (3 vaults, every item type, trash, history, attachment, shares from B); c-stub = account C with Pass stubbed off.
 import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { createHash } from 'node:crypto'
-import { gotoSettings, lockNow, mailCode, openTool, PASSWORD, rnd, typePin, unlockWithPassword, createFirstVault, signUpWithVault } from '../e2e/lib/app.ts'
+import { createItem, openItem as openItemE, gotoSettings, lockNow, mailCode, openTool, PASSWORD, rnd, typePin, unlockWithPassword, createFirstVault, signUpWithVault } from '../e2e/lib/app.ts'
 import { addVirtualAuthenticator } from '../e2e/lib/webauthn.ts'
 import { STATE_DIR, VIEWPORTS, dismissOffer, editClick, list, nav, newItemMenu, openRow, selectVault, sleep, stub, t, tx, type Acct, type Ctx, type State } from './lib.ts'
 
@@ -207,7 +207,7 @@ a({ id: 'list-favourites', group: 'vault', screen: 'item-list', state: 'favourit
 a({ id: 'list-archive', group: 'vault', screen: 'item-list', state: 'archive', reach: async (c) => { await home(c, 'Work'); await navMore(c.page, 'shell.archive'); await sleep(400) } })
 a({ id: 'list-trash', group: 'trash', screen: 'trash', state: 'trash with items, days left, empty-trash button', reach: async (c) => { await home(c); await navMore(c.page, 'shell.trash'); await expect(c.page.getByText(t('itemlist.trashNote'))).toBeVisible() } })
 a({ id: 'list-trash-row-menu', group: 'trash', screen: 'trash', state: 'row menu (restore, delete forever)', reach: async (c) => { await home(c); await navMore(c.page, 'shell.trash'); await c.page.getByRole('button', { name: t('itemlist.more') }).first().click(); await expect(c.page.getByRole('menuitem', { name: t('itemlist.restore') })).toBeVisible() } })
-a({ id: 'list-trash-confirm-empty', group: 'trash', screen: 'trash', state: 'empty trash clicked; no confirm appears, same picture as list-trash', reach: async (c) => { await home(c); await navMore(c.page, 'shell.trash'); await c.page.getByRole('button', { name: t('itemlist.emptyTrashBtn') }).click(); await sleep(700) } })
+a({ id: 'list-trash-confirm-empty', group: 'trash', screen: 'trash', state: 'empty trash clicked: the confirm dialog', reach: async (c) => { await home(c); await navMore(c.page, 'shell.trash'); await c.page.getByRole('button', { name: t('itemlist.emptyTrashBtn') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible(); await sleep(400) } })
 for (const [id, key] of [['logins', 'shell.type.login'], ['notes', 'shell.type.note'], ['cards', 'shell.type.card']] as const)
   a({ id: `list-type-${id}`, group: 'vault', screen: 'item-list', state: `filtered by type ${id}`, reach: async (c) => { await home(c); await nav(c.page).getByRole('button', { name: new RegExp(`^${t(key)}`) }).first().click(); await sleep(300) } })
 a({ id: 'list-row-menu', group: 'vault', screen: 'item-list', state: 'row actions menu open', reach: async (c) => { await home(c); await c.page.getByRole('button', { name: t('itemlist.more') }).first().click(); await expect(c.page.getByRole('menu', { name: t('itemlist.menu') })).toBeVisible() } })
@@ -237,7 +237,7 @@ for (const [id, vault, title, state] of VIEW) a({ id: `item-${id}`, group: 'item
 a({ id: 'item-login-revealed', group: 'item', screen: 'item-view', state: 'login, password revealed', reach: async (c) => { await openItem(c, 'Personal', 'Northwind Mail'); await c.page.getByRole('button', { name: t('item.reveal') }).first().click(); await sleep(300) } })
 a({ id: 'item-login-expiring-card', group: 'item', screen: 'item-view', state: 'card with an expiry', reach: async (c) => { await openItem(c, 'Personal', 'Amex travel') } })
 a({ id: 'item-shared', group: 'item', screen: 'item-view', state: 'Shared nav entry; same picture as shared-with-me, no shared item view is opened yet', reach: async (c) => { await home(c); await nav(c.page).getByRole('button', { name: t('shell.shared') }).click(); await sleep(400) } })
-a({ id: 'item-actions-menu', group: 'item', screen: 'item-view', state: 'share / history / send / move / trash actions', reach: async (c) => { await openItem(c, 'Personal', 'Northwind Mail'); await c.page.locator('article.item button.more:visible').first().click(); await expect(c.page.getByRole('menuitem', { name: t('item.act.history'), exact: true })).toBeVisible() } })
+a({ id: 'item-actions-menu', group: 'item', screen: 'item-view', state: 'the More menu: share / history / send / move / trash actions', reach: async (c) => { await openItem(c, 'Personal', 'Northwind Mail'); await c.page.locator('article.item button.more:visible').first().click(); await expect(c.page.getByRole('menuitem', { name: t('item.act.history'), exact: true })).toBeVisible() } })
 a({ id: 'item-move', group: 'item', screen: 'item-view', state: 'move to vault', reach: async (c) => { await openItem(c, 'Personal', 'Streamflix'); await c.page.locator('article.item button.more:visible').first().click(); await c.page.getByRole('menuitem', { name: t('item.move.to'), exact: true }).click(); await sleep(400) } })
 a({ id: 'item-trash-confirm', group: 'item', screen: 'item-view', state: 'move to trash confirm', reach: async (c) => { await openItem(c, 'Personal', 'Streamflix'); await c.page.getByRole('button', { name: t('item.act.trash') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible() } })
 a({ id: 'item-attachments', group: 'attachments', screen: 'attachments', state: 'attachment list with meter', reach: async (c) => { await openItem(c, 'Personal', 'Tenancy agreement (attachment)'); await expect(c.page.getByText(t('attachments.title')).first()).toBeVisible(); await c.page.getByText(t('attachments.title')).first().scrollIntoViewIfNeeded() } })
@@ -259,7 +259,7 @@ a({ id: 'editor-edit-login', group: 'editor', screen: 'item-editor', state: 'edi
 a({ id: 'editor-save-empty-title', group: 'editor', screen: 'item-editor', state: 'saved without a title', reach: async (c) => { await home(c); await newItemMenu(c.page, 'login'); await c.page.getByRole('button', { name: tx('editor.save') }).click(); await sleep(400) } })
 a({ id: 'editor-add-field', group: 'editor', screen: 'item-editor', state: 'add a field picker', reach: async (c) => { await home(c); await newItemMenu(c.page, 'custom'); await c.page.getByRole('button', { name: t('editor.field.add') }).first().click(); await expect(c.page.getByText(t('editor.add.title'))).toBeVisible() } })
 a({ id: 'editor-generate-popover', group: 'editor', screen: 'item-editor', state: 'password generator popover', reach: async (c) => { await home(c); await newItemMenu(c.page, 'login'); await c.page.getByRole('button', { name: t('editor.generate') }).first().click(); await sleep(400) } })
-a({ id: 'editor-delete-confirm', group: 'editor', screen: 'item-editor', state: 'move to trash from the editor', reach: async (c) => { await openItem(c, 'Personal', 'Streamflix'); await editClick(c.page); await c.page.getByRole('button', { name: t('editor.delete') }).click(); await sleep(400) } })
+a({ id: 'editor-delete-confirm', group: 'editor', screen: 'item-editor', state: 'Delete item from the editor: the confirm dialog', reach: async (c) => { await openItem(c, 'Personal', 'Streamflix'); await editClick(c.page); await c.page.getByRole('button', { name: t('editor.delete') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible(); await sleep(400) } })
 
 // generator
 const generator = async (c: Ctx) => { await home(c); await c.page.keyboard.press('Control+k'); await c.page.getByPlaceholder(t('cmdk.placeholder')).fill('generator'); await c.page.keyboard.press('Enter'); await expect(c.page.getByRole('heading', { name: t('generator.title') })).toBeVisible() }
@@ -284,6 +284,118 @@ const grantee = (c: Ctx) => c.seed.accounts.find((x) => x.id === 'E')?.email ?? 
 a({ id: 'emergency-requested', group: 'social', screen: 'emergency-access', state: 'a trusted contact has asked for access (grantor view: wait, deny, allow now)', reach: async (c) => {
   await home(c); await openTool(c.page, 'shell.emergency'); await c.page.getByRole('button', { name: grantee(c) }).first().click()
   await expect(c.page.getByRole('button', { name: t('emergency.deny') })).toBeVisible({ timeout: 20000 }); await sleep(500)
+} })
+// ---- sharing and emergency compare (pf-215). Account C is the other side; it signs in once in a second browser (c.mem.cPage).
+const openShare = async (c: Ctx) => {
+  await openItem(c, 'Personal', 'Northwind Mail'); await c.page.getByRole('button', { name: t('item.act.share'), exact: true }).click()
+  await expect(c.page.getByLabel(t('share.email'))).toBeVisible()
+}
+const shareClick = (p: Page) => p.getByRole('button', { name: tx('share.send') }).click()
+/** The key-changed picture: while armed, the server's key for every address reads as another valid key (the curve base point), so a pinned contact looks rekeyed. */
+const armKeyChange = async (c: Ctx) => {
+  c.mem.kcUntil = Date.now() + 60_000
+  if (c.mem.kcRoute) return
+  c.mem.kcRoute = true
+  await c.ctx.route('**/auth/public-key/**', async (r) => {
+    if (Date.now() > ((c.mem.kcUntil as number) ?? 0)) return r.fallback()
+    await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ public_key: 'CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' }) })
+  })
+}
+const disarmKeyChange = (c: Ctx) => { c.mem.kcUntil = 0 }
+/** C in its own browser, signed in and unlocked, past the first-vault step. */
+const cPage = async (c: Ctx): Promise<Page> => {
+  if (c.mem.cPage) return c.mem.cPage as Page
+  const ctx = await c.browser.newContext({ baseURL: c.seed.web, viewport: VIEWPORTS.desktop }); otherDevices.push(ctx)
+  const p = await ctx.newPage(); c.mem.cPage = p
+  try {
+    await p.goto('/'); await p.getByRole('button', { name: t('auth.welcome.signin') }).click()
+    await p.getByLabel(t('auth.field.email')).fill(c.C.email); await p.getByLabel(tx('auth.field.password')).fill(c.C.password); await submitSignin(p)
+    for (let i = 0; i < 12; i++) await p.getByLabel(t('auth.phrase.word', { n: i + 1 }), { exact: true }).fill(c.C.phrase![i]!)
+    await p.getByRole('button', { name: t('auth.phrase.submit') }).click()
+    await p.getByLabel(t('vaults.none.name')).or(nav(p)).first().waitFor({ timeout: 60000 })
+    if (!(await nav(p).isVisible().catch(() => false))) await createFirstVault(p, 'Mine')
+  } finally { /* nothing to release */ }
+  return p
+}
+/** This browser has pinned nobody yet (the seed pinned B in another one): share one item to B once, ticking the safety-number compare. */
+const pinB = async (c: Ctx) => {
+  if (c.mem.bPinned) return
+  await openShare(c); await c.page.getByLabel(t('share.email')).fill(c.B.email); await shareClick(c.page)
+  await c.page.getByLabel(t('share.card.match')).check(); await shareClick(c.page)
+  await expect(c.page.getByText(t('share.waiting', { email: c.B.email }))).toBeVisible({ timeout: 30000 }); c.mem.bPinned = true
+  await c.page.getByRole('button', { name: t('share.close'), exact: true }).click()
+}
+a({ id: 'share-found', group: 'social', screen: 'share', state: 'address of a known contact typed: the Found pill', reach: async (c) => { disarmKeyChange(c); await pinB(c); await openShare(c); await c.page.getByLabel(t('share.email')).fill(c.B.email); await expect(c.page.getByText(t('share.found'), { exact: true })).toBeVisible({ timeout: 20000 }) } })
+a({ id: 'share-notfound', group: 'social', screen: 'share', state: 'address with no Beebeeb account: nothing is shared', reach: async (c) => { disarmKeyChange(c); await openShare(c); await c.page.getByLabel(t('share.email')).fill('nobody-' + rnd() + '@example.com'); await shareClick(c.page); await expect(c.page.getByText(t('share.err.unknownRecipient'))).toBeVisible({ timeout: 30000 }) } })
+/** A invites C to the whole Family vault (once); leaves the share dialog of that vault open on A. */
+const inviteC = async (c: Ctx) => {
+  await home(c, 'Family'); await openRow(c.page, 'Family photos')
+  await c.page.getByRole('button', { name: t('item.act.share'), exact: true }).click()
+  await c.page.getByRole('button', { name: t('share.scope.vault'), exact: true }).click()
+  await expect(c.page.getByText(t('share.people'), { exact: true })).toBeVisible({ timeout: 30000 }) // the people list has loaded
+  const already = await c.page.getByText(t('share.pending'), { exact: true }).isVisible({ timeout: 1000 }).catch(() => false) // a rerun on the same seed
+  if (!c.mem.cInvited && !already) {
+    await c.page.getByLabel(t('share.email')).fill(c.C.email); await shareClick(c.page)
+    await expect(c.page.getByText(t('share.sentVault', { email: c.C.email }))).toBeVisible({ timeout: 30000 }); c.mem.cInvited = true
+  }
+}
+a({ id: 'share-pending', group: 'social', screen: 'share', state: 'whole vault invite sent, not accepted yet', reach: async (c) => { disarmKeyChange(c); await inviteC(c); await expect(c.page.getByText(t('share.pending.invited'))).toBeVisible({ timeout: 20000 }) } })
+const cAccepts = async (c: Ctx) => {
+  if (c.mem.cAccepted) return
+  const p = await cPage(c); await openTool(p, 'shell.shared'); const ac = p.getByRole('button', { name: t('share.accept'), exact: true }).first()
+  if (await ac.isVisible({ timeout: 10000 }).catch(() => false)) await ac.click(); c.mem.cAccepted = true
+}
+const acceptedC = async (c: Ctx) => { await inviteC(c); await cAccepts(c); await c.page.reload(); await unlockWithPassword(c.page, c.A.password); await inviteC(c) }
+a({ id: 'share-accepted', group: 'social', screen: 'share', state: 'the invite was accepted: waiting for the owner to approve', reach: async (c) => { disarmKeyChange(c); await acceptedC(c); await expect(c.page.getByText(t('share.pending.accepted'))).toBeVisible({ timeout: 30000 }) } })
+a({ id: 'share-revoke', group: 'social', screen: 'share', state: 'approve C, C finishes, then Revoke: the password dialog', reach: async (c) => {
+  disarmKeyChange(c); await acceptedC(c)
+  const approve = c.page.getByRole('button', { name: t('share.approve') })
+  if (await approve.isVisible({ timeout: 4000 }).catch(() => false)) {
+    await approve.click(); await c.page.getByLabel(t('share.card.match')).check(); await approve.click()
+    await expect(c.page.getByText(t('share.approved'))).toBeVisible({ timeout: 30000 })
+  }
+  if (!c.mem.cFinished) { // C's Shared with me finishes the approved invite; only then is C a member A can revoke
+    const p = await cPage(c); const fam = p.getByRole('button', { name: /^Family/ }).first()
+    for (let i = 0; i < 5 && !(await fam.isVisible().catch(() => false)); i++) { await p.reload(); await unlockWithPassword(p, c.C.password); await openTool(p, 'shell.shared'); await fam.waitFor({ timeout: 8000 }).catch(() => {}) }
+    await fam.click({ timeout: 10000 }); c.mem.cFinished = true
+  }
+  await c.page.reload(); await unlockWithPassword(c.page, c.A.password); await inviteC(c)
+  await c.page.getByRole('button', { name: t('share.revoke') }).first().click(); await expect(c.page.getByLabel(t('share.revoke.password'))).toBeVisible()
+} })
+a({ id: 'share-key-changed', group: 'social', screen: 'share', state: 'a pinned contact\'s key changed: both numbers, nothing shared', reach: async (c) => {
+  disarmKeyChange(c); await pinB(c); await armKeyChange(c); await openShare(c); await c.page.getByLabel(t('share.email')).fill(c.B.email); await shareClick(c.page)
+  await expect(c.page.getByText(t('share.changed.title', { who: c.B.email }))).toBeVisible({ timeout: 30000 }); disarmKeyChange(c)
+} })
+/** C (never compared by A) shares one item to A: A's Shared with me lists it as Unverified. */
+const cSharesToA = async (c: Ctx) => {
+  if (c.mem.cShared) return
+  const p = await cPage(c); const title = 'From C ' + rnd()
+  await createItem(p, 'shell.new.login', title, [[/^password/i, 'pw-' + rnd()]])
+  await openItemE(p, title); await p.getByRole('button', { name: t('item.act.share'), exact: true }).click()
+  await p.getByLabel(t('share.email')).fill(c.A.email); await shareClick(p)
+  await p.getByLabel(t('share.card.match')).check(); await shareClick(p)
+  await expect(p.getByText(t('share.waiting', { email: c.A.email }))).toBeVisible({ timeout: 30000 }); c.mem.cShared = true
+}
+a({ id: 'shared-with-me-unverified', group: 'social', screen: 'shared-with-me', state: 'a shared item whose sender this device has not compared yet: Unverified + Compare', reach: async (c) => { disarmKeyChange(c); await cSharesToA(c); await c.page.reload(); await unlockWithPassword(c.page, c.A.password); await home(c); await openTool(c.page, 'shell.shared'); await expect(c.page.getByText(t('share.unverified')).first()).toBeVisible({ timeout: 30000 }) } })
+a({ id: 'emergency-compare-grantor', group: 'social', screen: 'emergency-access', state: 'grantor: contact C accepted, the safety number to compare before Confirm', reach: async (c) => {
+  disarmKeyChange(c); await home(c); await openTool(c.page, 'shell.emergency')
+  if (!c.mem.eInvited) {
+    await c.page.getByRole('button', { name: t('emergency.add') }).click(); await c.page.getByLabel(t('emergency.email')).fill(c.C.email); await c.page.getByRole('button', { name: tx('emergency.waitOpt', { n: 7 }), exact: true }).click()
+    await c.page.getByRole('button', { name: t('emergency.invite') }).click(); await expect(c.page.getByText(t('emergency.invited'))).toBeVisible({ timeout: 30000 }); c.mem.eInvited = true
+  }
+  if (!c.mem.eAccepted) { const p = await cPage(c); await openTool(p, 'shell.emergency'); await p.getByRole('button', { name: t('emergency.accept'), exact: true }).first().click({ timeout: 30000 }); await expect(p.getByText(t('emergency.accepted'))).toBeVisible(); c.mem.eAccepted = true }
+  await c.page.reload(); await unlockWithPassword(c.page, c.A.password); await openTool(c.page, 'shell.emergency')
+  await c.page.getByRole('button', { name: c.C.email }).first().click(); await expect(c.page.locator('.shr-groups').first()).toBeVisible({ timeout: 30000 })
+} })
+a({ id: 'emergency-compare-grantee', group: 'social', screen: 'emergency-access', state: 'grantee: C invited A and A accepted, the number to read out', reach: async (c) => {
+  disarmKeyChange(c); const p = await cPage(c); await openTool(p, 'shell.emergency')
+  if (!c.mem.gInvited) {
+    await p.getByRole('button', { name: t('emergency.add') }).click(); await p.getByLabel(t('emergency.email')).fill(c.A.email); await p.getByRole('button', { name: tx('emergency.waitOpt', { n: 7 }), exact: true }).click()
+    await p.getByRole('button', { name: t('emergency.invite') }).click(); await expect(p.getByText(t('emergency.invited'))).toBeVisible({ timeout: 30000 }); c.mem.gInvited = true
+  }
+  await c.page.reload(); await unlockWithPassword(c.page, c.A.password); await openTool(c.page, 'shell.emergency')
+  await c.page.getByRole('button', { name: t('emergency.accept'), exact: true }).first().click({ timeout: 30000 }); await expect(c.page.getByText(t('emergency.accepted'))).toBeVisible()
+  await c.page.getByRole('button', { name: c.C.email }).first().click(); await expect(c.page.locator('.shr-groups').first()).toBeVisible({ timeout: 30000 })
 } })
 const travelToggle = (c: Ctx) => c.page.getByRole('switch', { name: t('travel.toggle.label'), exact: true })
 const travelSafe = (c: Ctx) => c.page.getByRole('switch', { name: t('travel.safe.toggle', { name: 'Personal' }) })
