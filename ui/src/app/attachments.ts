@@ -1,5 +1,6 @@
 // Attachments on an item: the list embedded in the item view and the add panel (picker, drop, progress, cancel, quota).
 import { h, icon, toast } from './dom.ts'
+import { confirmDialog, menu } from './ui.ts'
 import type { Ctx } from './ctx.ts'
 import type { ItemRow } from '../pass.ts'
 import type { Attachment } from '../pass/types.ts'
@@ -26,36 +27,38 @@ function save(a: Attachment, bytes: Uint8Array) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
+const KIND: Record<string, string[]> = { image: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'heic'], sheet: ['csv', 'xls', 'xlsx', 'ods', 'tsv'] }
+function kindIcon(name: string): string {
+  const ext = name.split('.').pop()?.toLowerCase() ?? ''
+  return Object.keys(KIND).find((k) => KIND[k]!.includes(ext)) ?? 'file'
+}
+
 function entry(ctx: Ctx, r: ItemRow, a: Attachment, canWrite: boolean): HTMLElement {
   const row = h('div', { class: 'att' })
   const thumb = h('div', { class: 'thumb' })
   thumb.hidden = true
   const err = h('span', { class: 'err', role: 'alert' })
-  const ask = h('span', { class: 'att-ask', role: 'alertdialog', 'aria-label': t('attachments.deleteConfirm', { name: a.name }) })
-  ask.hidden = true
-  const del = h('button', {
-    class: 'ib', type: 'button', title: t('attachments.deleteFile', { name: a.name }), 'aria-label': t('attachments.deleteFile', { name: a.name }),
-    onclick: () => { err.textContent = ''; del.hidden = true; ask.hidden = false },
-  }, icon('trash'))
-  // In-page confirm (a native confirm() is blocked or auto-dismissed in embedded and automated browsers).
-  ask.append(
-    h('span', { class: 't' }, t('attachments.deleteConfirm', { name: a.name })),
-    h('button', {
-      class: 'danger', type: 'button',
-      onclick: async () => {
-        try { await ctx.pass.attachDelete(ctx.vault.id, r.id, a.id); toast(t('attachments.deleted')); await ctx.load(); ctx.drawAll() } catch (e) { err.textContent = ctx.fail(e); ask.hidden = true; del.hidden = false }
-      },
-    }, t('attachments.delete')),
-    h('button', { class: 'link', type: 'button', onclick: () => { ask.hidden = true; del.hidden = false } }, t('attachments.cancel')),
-  )
+  const download = async () => {
+    err.textContent = ''
+    try { save(a, await ctx.pass.attachDownload(ctx.vault.id, r.id, a.id)) } catch (e) { err.textContent = ctx.fail(e) }
+  }
+  const remove = async () => {
+    err.textContent = ''
+    if (!(await confirmDialog({ title: t('attachments.deleteTitle', { name: a.name }), body: t('attachments.deleteBody'), confirm: t('attachments.delete'), danger: true }))) return
+    try { await ctx.pass.attachDelete(ctx.vault.id, r.id, a.id); toast(t('attachments.deleted')); await ctx.load(); ctx.drawAll() } catch (e) { err.textContent = ctx.fail(e) }
+  }
   const dl = h('button', {
-    class: 'ib', type: 'button', title: t('attachments.downloadFile', { name: a.name }), 'aria-label': t('attachments.downloadFile', { name: a.name }),
-    onclick: async () => {
-      err.textContent = ''
-      try { save(a, await ctx.pass.attachDownload(ctx.vault.id, r.id, a.id)) } catch (e) { err.textContent = ctx.fail(e) }
-    },
-  }, icon('import'))
-  row.append(h('div', { class: 'line' }, icon('note'), h('span', { class: 'name' }, a.name), h('span', { class: 'size' }, fmtSize(a.size)), dl, ...(canWrite ? [del, ask] : [])), thumb, err)
+    class: 'ghost ib round', type: 'button', title: t('attachments.downloadFile', { name: a.name }), 'aria-label': t('attachments.downloadFile', { name: a.name }),
+    onclick: () => { void download() },
+  }, icon('import', 14))
+  const more = h('button', {
+    class: 'ghost ib round', type: 'button', title: t('attachments.more', { name: a.name }), 'aria-label': t('attachments.more', { name: a.name }),
+    onclick: () => { menu(more, [[{ label: t('attachments.download'), icon: 'import', run: () => { void download() } }], [{ label: t('attachments.delete'), icon: 'trash', danger: true, run: () => { void remove() } }]], t('attachments.more', { name: a.name })) },
+  }, icon('more', 14))
+  row.append(h('div', { class: 'line' },
+    h('span', { class: 'tile' }, icon(kindIcon(a.name), 14)),
+    h('div', { class: 'nm' }, h('span', { class: 'name' }, a.name), h('span', { class: 'size' }, fmtSize(a.size))),
+    dl, ...(canWrite ? [more] : [])), thumb, err)
   if (PREVIEW.has(a.mime)) void preview(ctx, r, a, thumb, err)
   return row
 }
@@ -75,27 +78,34 @@ async function preview(ctx: Ctx, r: ItemRow, a: Attachment, box: HTMLElement, er
 export function attachmentsList(ctx: Ctx, row: ItemRow): HTMLElement {
   const canWrite = ctx.vault.role !== 'viewer' && !row.item.trashed
   const list = row.item.attachments ?? []
-  return h('section', { class: 'attachments' },
-    h('div', { class: 'sec' }, t('attachments.title')),
-    ...(list.length ? list.map((a) => entry(ctx, row, a, canWrite)) : (canWrite ? [] : [h('p', { class: 'empty' }, t('attachments.empty'))])),
-    ...(canWrite ? [attachmentsPanel(ctx, row)] : []))
+  const total = list.reduce((n, a) => n + a.size, 0)
+  const sec = h('section', { class: 'attachments' })
+  if (list.length) {
+    sec.append(
+      h('div', { class: 'att-head' }, h('span', { class: 'ttl' }, t('attachments.title')), h('span', { class: 'cnt' }, t(list.length === 1 ? 'attachments.count.one' : 'attachments.count', { n: list.length, size: fmtSize(total) }))),
+      h('div', { class: 'group' }, ...list.map((a) => entry(ctx, row, a, canWrite))))
+  } else if (!canWrite) sec.append(h('p', { class: 'empty' }, t('attachments.empty')))
+  if (canWrite) sec.append(attachmentsPanel(ctx, row, sec, list.length > 0))
+  return sec
 }
 
 const isQuota = (e: unknown) => /413|quota|storage/i.test(e instanceof Error ? e.message : String(e))
 
-export function attachmentsPanel(ctx: Ctx, row: ItemRow): HTMLElement {
+export function attachmentsPanel(ctx: Ctx, row: ItemRow, dropTarget: HTMLElement, hasFiles: boolean): HTMLElement {
   const status = h('div', { class: 'status', role: 'status' })
   const meter = h('div', { class: 'meter' })
   const input = h('input', { type: 'file', multiple: true, hidden: true }) as HTMLInputElement
-  const zone = h('div', { class: 'drop' })
+  const zone = dropTarget
   let busy = false
 
   async function drawMeter() {
     try {
       const u = await ctx.pass.usage()
       const pct = u.limit > 0 ? Math.min(100, Math.round((u.used / u.limit) * 100)) : 0
-      const bar = h('progress', { max: 100, value: pct, 'aria-label': t('attachments.meterLabel') })
-      meter.replaceChildren(bar, h('span', {}, t('attachments.meter', { used: fmtSize(u.used), limit: fmtSize(u.limit) })))
+      const fill = h('i')
+      fill.style.width = pct + '%'
+      const bar = h('div', { class: 'bar', role: 'progressbar', 'aria-label': t('attachments.meterLabel'), 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, fill)
+      meter.replaceChildren(h('span', { class: 'cap' }, t('attachments.caption', { used: fmtSize(u.used), limit: fmtSize(u.limit) })), bar)
     } catch { meter.replaceChildren() }
   }
 
@@ -108,7 +118,7 @@ export function attachmentsPanel(ctx: Ctx, row: ItemRow): HTMLElement {
       if (f.size > MAX_BYTES) { status.replaceChildren(h('span', { class: 'err' }, t('attachments.tooBig', { name: f.name, max: MAX_BYTES / 1024 / 1024 }))); continue }
       // The wasm upload cannot be interrupted, so cancel means: let the chunk loop finish, then remove what it stored.
       let cancelled = false
-      const cancel = h('button', { class: 'btn ghost', type: 'button', onclick: () => { cancelled = true; cancel.disabled = true } }, t('attachments.cancel'))
+      const cancel = h('button', { class: 'ghost sm', type: 'button', onclick: () => { cancelled = true; cancel.disabled = true } }, t('attachments.cancel'))
       status.replaceChildren(h('progress', { 'aria-label': t('attachments.uploading', { name: f.name }) }), h('span', {}, t('attachments.uploading', { name: f.name })), cancel)
       try {
         const bytes = new Uint8Array(await f.arrayBuffer())
@@ -128,7 +138,7 @@ export function attachmentsPanel(ctx: Ctx, row: ItemRow): HTMLElement {
   zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over') })
   zone.addEventListener('dragleave', () => zone.classList.remove('over'))
   zone.addEventListener('drop', (e) => { e.preventDefault(); zone.classList.remove('over'); void add([...(e.dataTransfer?.files ?? [])]) })
-  zone.append(icon('plus', 14), h('button', { class: 'link', type: 'button', onclick: () => input.click() }, t('attachments.add')), h('span', { class: 'hint' }, t('attachments.drop')), input)
+  const addBtn = h('button', { class: hasFiles ? 'secondary sm add' : 'link add', type: 'button', onclick: () => input.click() }, icon('paperclip', 14), t('attachments.add'))
   void drawMeter()
-  return h('div', { class: 'attpanel' }, zone, status, meter)
+  return h('div', { class: 'attpanel' }, addBtn, input, status, ...(hasFiles ? [meter] : []))
 }
