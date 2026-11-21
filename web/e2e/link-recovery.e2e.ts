@@ -1,0 +1,111 @@
+// pf-206/pf-207 proofs: device-link cancel returns to the start and leaves no half state; recovery and device link both leave a
+// sealed session (a reload asks to unlock, IndexedDB bb-pass/kv has `session`), not the plain sign-in form.
+import { expect, test, type Page } from '@playwright/test'
+import { inShell, lockNow, lockScreen, newUser, PASSWORD, rnd, signUpWithVault, unlockWithPassword } from './lib/app.ts'
+import { t, tx } from './lib/t.ts'
+
+const kvKeys = (page: Page) => page.evaluate(() => new Promise<string[]>((res, rej) => {
+  const r = indexedDB.open('bb-pass')
+  r.onerror = () => rej(r.error)
+  r.onsuccess = () => { const q = r.result.transaction('kv').objectStore('kv').getAllKeys(); q.onsuccess = () => res(q.result.map(String)) }
+}))
+
+async function startLink(page: Page, a: { email: string; password: string }): Promise<string> {
+  await page.goto('/')
+  await page.getByRole('button', { name: t('auth.welcome.signin') }).click()
+  await page.getByLabel(t('auth.field.email')).fill(a.email)
+  await page.getByLabel(tx('auth.field.password')).fill(a.password)
+  await page.getByRole('button', { name: t('auth.signin.device') }).click()
+  const code = (await page.getByLabel(t('link.code')).or(page.locator('[aria-label="' + t('link.code') + '"]')).first().innerText()).replace(/[^A-Z0-9]/gi, '')
+  expect(code).toHaveLength(8)
+  return code
+}
+
+async function approve(page: Page, code: string) {
+  await page.getByRole('button', { name: t('shell.account.menu') }).click()
+  await page.getByRole('menuitem', { name: t('shell.menu.approve') }).click()
+  await page.getByLabel(t('approve.codeLabel')).fill(code)
+  await page.getByRole('button', { name: t('approve.continue') }).click()
+  await page.getByRole('button', { name: t('approve.approve') }).click()
+  await expect(page.getByRole('heading', { name: t('approve.doneTitle') })).toBeVisible()
+}
+
+test('device link: cancel returns to the start, a new start gets a fresh code (206)', async ({ page, browser }) => {
+  const a = await signUpWithVault(page)
+  const b = await newUser(browser)
+  const first = await startLink(b.page, a)
+  await b.page.getByRole('button', { name: t('link.back') }).click()
+  // back lands on where the link started: this browser has no keys yet ("Set up this device")
+  await expect(b.page.getByRole('heading', { name: t('auth.phrase.title') })).toBeVisible()
+  await expect(b.page.getByLabel(t('link.code'))).toHaveCount(0)
+  // a second start is a new request, not the cancelled one
+  await b.page.getByRole('button', { name: t('auth.phrase.approve') }).click()
+  const second = (await b.page.getByLabel(t('link.code')).or(b.page.locator('[aria-label="' + t('link.code') + '"]')).first().innerText()).replace(/[^A-Z0-9]/gi, '')
+  expect(second).toHaveLength(8)
+  expect(second).not.toBe(first)
+  // "Use email and password instead" also leaves the link
+  await b.page.getByRole('button', { name: t('link.useEmail') }).click()
+  await expect(b.page.getByRole('heading', { name: t('auth.phrase.title') })).toBeVisible()
+  await expect(b.page.getByLabel(t('link.code'))).toHaveCount(0)
+  await b.ctx.close()
+})
+
+test('device link approved then reload: the approved keys are gone, lock and sign-out still work (206)', async ({ page, browser }) => {
+  const a = await signUpWithVault(page)
+  const b = await newUser(browser)
+  const code = await startLink(b.page, a)
+  await approve(page, code)
+  await expect(b.page.getByRole('heading', { name: t('link.approvedTitle') })).toBeVisible({ timeout: 60_000 })
+  // B reloads before sealing: the approved state was in memory only, so nothing opens without the sign-in
+  await b.page.reload()
+  await expect(b.page.getByRole('heading', { name: t('link.approvedTitle') })).toHaveCount(0)
+  await expect(b.page.getByLabel(t('auth.field.email')).or(b.page.getByRole('button', { name: t('auth.welcome.signin') })).first()).toBeVisible()
+  expect(await kvKeys(b.page)).not.toContain('sealed')
+  // A: lock then sign out, the link screen is not reachable from either
+  await lockNow(page)
+  await unlockWithPassword(page, a.password)
+  await page.getByRole('button', { name: t('shell.account.menu') }).click()
+  await page.getByRole('menuitem', { name: t('shell.menu.signOut') }).click()
+  await expect(page.getByLabel(t('auth.field.email')).or(page.getByRole('button', { name: t('auth.welcome.signin') })).first()).toBeVisible()
+  await b.ctx.close()
+})
+
+test('device link finish seals the session: reload asks to unlock (207)', async ({ page, browser }) => {
+  const a = await signUpWithVault(page)
+  const b = await newUser(browser)
+  const code = await startLink(b.page, a)
+  await approve(page, code)
+  await expect(b.page.getByRole('heading', { name: t('link.approvedTitle') })).toBeVisible({ timeout: 60_000 })
+  await b.page.getByLabel(tx('link.password')).fill(a.password)
+  await b.page.getByRole('button', { name: t('link.open') }).click()
+  await expect(inShell(b.page)).toBeVisible({ timeout: 60_000 })
+  await b.page.reload()
+  await expect(lockScreen(b.page)).toBeVisible({ timeout: 30_000 })
+  expect(await kvKeys(b.page)).toContain('session')
+  await b.ctx.close()
+})
+
+test('recovery by phrase on a fresh context: reload shows "Pass is locked" and the session is stored (207)', async ({ page, browser }) => {
+  const a = await signUpWithVault(page)
+  const b = await newUser(browser)
+  const p = b.page
+  await p.goto('/')
+  await p.getByRole('button', { name: t('auth.welcome.signin') }).click()
+  await p.getByRole('button', { name: t('auth.signin.forgot') }).click()
+  await p.getByRole('button', { name: t('recover.opt.phrase.go') }).click()
+  await p.getByLabel(t('recover.email')).fill(a.email)
+  for (const [i, w] of a.phrase.entries()) await p.getByLabel(t('recover.phrase') + ' ' + (i + 1), { exact: true }).fill(w)
+  await p.getByRole('button', { name: t('recover.phrase.go') }).click()
+  const next = PASSWORD + rnd()
+  await p.getByLabel(tx('recover.pw.label')).fill(next)
+  await p.getByLabel(t('recover.pw.confirm')).fill(next)
+  await p.getByRole('button', { name: t('recover.pw.go') }).click()
+  await expect(p.getByRole('heading', { name: t('recover.done.title') })).toBeVisible({ timeout: 60_000 })
+  await p.getByRole('button', { name: t('recover.done.open') }).click()
+  await expect(inShell(p)).toBeVisible({ timeout: 60_000 })
+  await p.reload()
+  await expect(lockScreen(p)).toBeVisible({ timeout: 30_000 })
+  expect(await kvKeys(p)).toContain('session')
+  await unlockWithPassword(p, next)
+  await b.ctx.close()
+})

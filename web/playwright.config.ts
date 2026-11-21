@@ -20,11 +20,11 @@ export default defineConfig({
   workers: Number(process.env.E2E_WORKERS ?? 1),
   retries: 0,
   reporter: [['list']],
-  use: { baseURL: 'http://localhost:5175', trace: 'retain-on-failure', screenshot: 'only-on-failure', acceptDownloads: true },
+  use: { baseURL: `http://localhost:${process.env.PASS_WEB_PORT ?? 5175}`, trace: 'retain-on-failure', screenshot: 'only-on-failure', acceptDownloads: true },
   webServer: {
     // Dummy store listing so the onboarding step is on (e2e/onboard.e2e.ts); the real build values come from the release env.
     command: `export BB_DEV=1 BB_API_URL=${API_URL} PASS_EXT_CHROME_URL=https://store.example/chrome PASS_EXT_CHROME_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; bun run build && bun run dev`,
-    url: 'http://localhost:5175',
+    url: `http://localhost:${process.env.PASS_WEB_PORT ?? 5175}`,
     reuseExistingServer: true,
     timeout: 180_000,
   },
