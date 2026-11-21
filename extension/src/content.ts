@@ -103,10 +103,14 @@ let openedAt = 0
 function safeClick(ev: Event): boolean {
   if (!ev.isTrusted || !host) return false
   const opacities: string[] = []
-  for (let n: Element | null = host; n; n = n.parentElement) opacities.push(getComputedStyle(n).opacity)
+  const effects: { filter: string; clipPath: string }[] = []
+  for (let n: Element | null = host; n; n = n.parentElement) {
+    const cs = getComputedStyle(n)
+    opacities.push(cs.opacity); effects.push({ filter: cs.filter, clipPath: cs.clipPath })
+  }
   const m = ev as MouseEvent
   const hit = typeof m.clientX === 'number' && (m.clientX || m.clientY) ? document.elementFromPoint(m.clientX, m.clientY) === host : true
-  return clickSafe(Date.now() - openedAt, opacities, hit)
+  return clickSafe(Date.now() - openedAt, opacities, hit, effects)
 }
 let root: ShadowRoot | undefined
 function ui(): ShadowRoot {
@@ -316,7 +320,7 @@ const onGesture = (e: Event) => {
 let menuFor: HTMLInputElement | undefined
 document.addEventListener('pointerdown', onGesture, true)
 document.addEventListener('keyup', onGesture, true)
-document.addEventListener('mousedown', (e) => { if (menuCard && e.target !== host) closeMenu() }, true)
+document.addEventListener('mousedown', (e) => { if (menuCard && e.target !== host && e.target !== menuFor) closeMenu() }, true)
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu() }, true)
 
 // ---- save / update prompt ----

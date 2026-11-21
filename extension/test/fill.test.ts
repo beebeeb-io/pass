@@ -144,4 +144,7 @@ test('inline menu gates', () => {
   expect(clickSafe(600, ['1', '0.5'], true)).toBe(false) // overlay with opacity
   expect(clickSafe(600, ['1'], false)).toBe(false) // covered
   expect(clickSafe(600, ['1', '1'], true)).toBe(true)
+  expect(clickSafe(600, ['1'], true, [{ filter: 'opacity(0)', clipPath: 'none' }])).toBe(false)
+  expect(clickSafe(600, ['1'], true, [{ filter: 'none', clipPath: 'inset(100%)' }])).toBe(false)
+  expect(clickSafe(600, ['1'], true, [{ filter: 'none', clipPath: 'none' }])).toBe(true)
 })

@@ -168,5 +168,6 @@ export function fillableBox(w: number, h: number, chain: { visibility: string; o
 }
 /** A click on the menu counts only if the menu has been open 500 ms, is fully opaque with all ancestors, and is what the pointer hit. */
 export const MENU_MIN_AGE_MS = 500
-export const clickSafe = (ageMs: number, opacities: string[], hitIsHost: boolean) =>
-  ageMs >= MENU_MIN_AGE_MS && hitIsHost && opacities.every((o) => parseFloat(o) === 1)
+export const clickSafe = (ageMs: number, opacities: string[], hitIsHost: boolean, effects: { filter: string; clipPath: string }[] = []) =>
+  ageMs >= MENU_MIN_AGE_MS && hitIsHost && opacities.every((o) => parseFloat(o) === 1) &&
+  effects.every((e) => !/opacity\(/.test(e.filter) && (e.clipPath === '' || e.clipPath === 'none'))
