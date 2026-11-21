@@ -2,12 +2,14 @@ import { errMessage } from '../../ui/src/pass.ts'
 import { groupCode, filterItems, groupByLetter, viewOf, GROUP_LABEL, pushRecent, recentRows, siteRows, subtitle, TYPE_LABEL } from '../../ui/src/list.ts'
 import { blankItem, CONFLICT_MSG } from '../../ui/src/edit.ts'
 import { remotePass } from './remote.ts'
+import { lockOnLeave } from './immediate-lock.ts'
 import { t } from '../../ui/src/i18n.ts'
 import { pickBlock } from '../../ui/src/app/pick.ts'
 import { DEFAULT_GEN } from '../../ui/src/pass.ts'
 import type { GenOptions, HealthReport, Item, ItemRow, ItemType, LockInfo, Vault } from '../../ui/src/pass.ts'
 
 const pass = remotePass()
+lockOnLeave(pass)
 const app = document.getElementById('app')!
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, any> = {}, ...kids: (Node | string)[]) {

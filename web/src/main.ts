@@ -1,4 +1,5 @@
 import { mountApp } from '../../ui/src/app/app.ts'
+import { THEME_MIRROR } from '../../ui/src/app/settings.ts'
 import { sendViewer } from '../../ui/src/app/send.ts'
 import { setLocale } from '../../ui/src/i18n.ts'
 import { Pass } from '../../ui/src/pass.ts'
@@ -12,7 +13,14 @@ const send = /^\/s\/([^/]+)\/?$/.exec(location.pathname)
 
 async function applySettings(pass: Pass): Promise<void> {
   try {
-    const theme = await pass.getSetting('theme')
+    let theme = await pass.getSetting('theme')
+    // the click wrote this synchronously; if the KV write was cut off by a reload, the mirror is the newer choice
+    let mirror: string | null = null
+    try { mirror = localStorage.getItem(THEME_MIRROR) } catch { /* no storage */ }
+    if ((mirror === 'light' || mirror === 'dark' || mirror === 'system') && mirror !== theme) {
+      theme = mirror
+      void pass.setSetting('theme', theme).catch(() => undefined)
+    }
     if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme
     else delete document.documentElement.dataset.theme
     setLocale((await pass.getSetting('lang')) || 'en')

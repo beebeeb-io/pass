@@ -20,10 +20,13 @@ const lockLabel = (m: number): string =>
     : m === 60 ? t('settings.autolock.hour') : t('settings.autolock.hours', { n: m / 60 })
 const clipLabel = (s: number): string => (s === 0 ? t('settings.clip.never') : t('settings.clip.secs', { n: s }))
 
+export const THEME_MIRROR = 'bb-pass-theme'
 /** Applies the theme to the page now (web main.ts applies it at start). */
 export function applyTheme(theme: Settings['theme']): void {
   if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme
   else delete document.documentElement.dataset.theme
+  // synchronous mirror: a reload right after the click can beat the async KV write; the host start-up reads this first
+  try { localStorage.setItem(THEME_MIRROR, theme) } catch { /* no storage here (private mode, service worker) */ }
 }
 
 /** A value + chevron row control: opens a menu with the options (replaces a native select). */

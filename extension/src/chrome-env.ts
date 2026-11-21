@@ -82,7 +82,7 @@ export function chromeEnv(): Env {
     makeSession: wasmSession,
     tools: chromeTools,
     scheduleLock: (m) => {
-      void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 1) })
+      void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 0.5) })
       void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 }) // only while unlocked: cancelLock clears it
     },
     cancelLock: () => {

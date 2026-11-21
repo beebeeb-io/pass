@@ -172,11 +172,13 @@ function deleteDialog(ctx: Ctx, vault: Vault) {
     ok.disabled = true
     try {
       await ctx.pass.deleteVault(vault.id, vault.revision)
-      counts.delete(vault.id)
+      const inIt = vault.id === ctx.vault.id // reloadVaults falls back to the first vault, so ask before it
+      counts.delete(vault.id); stale.delete(vault.id)
       m.close()
       await ctx.reloadVaults()
       const next = ctx.vaults.find((v) => v.id !== vault.id && ctx.vaults.length) ?? ctx.vaults[0]
-      if (!ctx.vaults.length) await ctx.render(); else if (vault.id === ctx.vault.id && next) await ctx.setVault(next); else ctx.drawAll()
+      // the rows still belong to the deleted vault: load the next one before drawing, or its count caches the wrong number
+      if (!ctx.vaults.length) await ctx.render(); else if (inIt && next) { counts.delete(next.id); await ctx.setVault(next) } else ctx.drawAll()
     } catch (x) {
       err.hidden = false
       err.replaceChildren(vaultConflict(x) ? t('vaults.conflict') : ctx.fail(x), ...(vaultConflict(x)
