@@ -59,7 +59,8 @@ export function attachSnapshot(core: PassCore, s: SessionLike | undefined = core
     'finishInvite', 'fingerprint', 'safety', 'peerRepin', 'setRole', 'removeMember', 'transferOwnership', 'leaveVault', 'shareItem',
     'myItemShares', 'revokeItemShare', 'memberItemShares', 'sharedItems', 'openSharedItem', 'itemHistory', 'saveItemMerged', 'moveItem',
     'purgeTrash', 'healthReport', 'breachCheck', 'emergencyList', 'emergencyInvite', 'emergencyFingerprint', 'emergencySafety',
-    'emergencyConfirm', 'emergencyAccept', 'emergencyRequest', 'emergencyDecide', 'emergencyOpen']) wrap(n)
+    'emergencyConfirm', 'emergencyAccept', 'emergencyRequest', 'emergencyDecide', 'emergencyOpen',
+    'sendCreate', 'sendList', 'sendRevoke', 'exportEncrypted', 'exportCsv']) wrap(n)
   wrap('createVault', undefined, guard)
   wrap('updateVaultMeta', undefined, guard)
   wrap('travelSet', () => dropSnapshot(core))

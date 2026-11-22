@@ -28,6 +28,12 @@ const get = (id: string) => seed.accounts.find((a) => a.id === id)!
 const [A, B, C] = [get('A'), get('B'), get('C')]
 
 const live = new Map<Session, Live>()
+// A and C share items in the share states; the API allows 20 shares per account per day, which earlier runs on the same stack
+// use up (the states then fail on "share limit reached for today"). Local stack only; without docker the states say so themselves.
+if (states.some((s) => /^shar/.test(s.screen))) {
+  const r = Bun.spawnSync(['bash', join(import.meta.dir, '..', 'scripts', 'pass-local.sh'), 'share-budget'], { stdout: 'ignore', stderr: 'pipe' })
+  if (r.exitCode !== 0) console.log(`share budget not refilled: ${r.stderr.toString().trim().split('\n').pop()}`)
+}
 let browser: Browser
 // The anonymous states hit the sign-in and API rate limits; a sign-in right after them can fail until the window passes: try again.
 const open = async (session: Session) => {
