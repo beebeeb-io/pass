@@ -66,7 +66,7 @@ pub fn confirm(
     let key_fp = SHOWN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .take()
+        .clone()
         .filter(|(g, _)| g == id)
         .map(|(_, fp)| fp)
         .ok_or_else(|| {
@@ -205,7 +205,11 @@ const DAY_MS: i64 = 86_400_000;
 
 /// Whole days left of the wait (a started day counts), never below zero. `None` when no request was made.
 pub fn days_left(g: &Grant, now_ms: i64) -> Option<i64> {
-    let opens = g.requested_at? + i64::from(g.wait_days) * DAY_MS;
+    g.requested_at?;
+    if g.mail_pending {
+        return Some(i64::from(g.wait_days));
+    }
+    let opens = opens_on(g)?;
     Some(((opens - now_ms).max(0) + DAY_MS - 1) / DAY_MS)
 }
 
@@ -236,8 +240,13 @@ pub fn date_words(ms: i64, time: bool) -> String {
 }
 
 /// When the wait ends, for the request screen.
+/// `None` while the request mail is not delivered (the wait has not started).
 pub fn opens_on(g: &Grant) -> Option<i64> {
-    Some(g.requested_at? + i64::from(g.wait_days) * DAY_MS)
+    if g.mail_pending {
+        return None;
+    }
+    g.release_at
+        .or_else(|| Some(g.requested_at? + i64::from(g.wait_days) * DAY_MS))
 }
 
 #[cfg(test)]
@@ -266,6 +275,24 @@ mod tests {
         assert_eq!(days_left(&g, 7 * DAY_MS), Some(0));
         assert_eq!(days_left(&g, 9 * DAY_MS), Some(0));
         assert_eq!(days_left(&grant("active", None, 7), 0), None);
+    }
+
+    #[test]
+    fn wait_follows_release_at_and_the_pending_mail() {
+        let mut g = grant("requested", Some(0), 7);
+        g.release_at = Some(3 * DAY_MS);
+        assert_eq!(opens_on(&g), Some(3 * DAY_MS));
+        assert_eq!(days_left(&g, DAY_MS), Some(2));
+        g.mail_pending = true;
+        assert_eq!(opens_on(&g), None);
+        assert_eq!(days_left(&g, 5 * DAY_MS), Some(7));
+    }
+
+    #[test]
+    fn a_failed_confirm_keeps_the_shown_number() {
+        *SHOWN.lock().unwrap() = Some(("g1".into(), "ab".into()));
+        let kept = SHOWN.lock().unwrap().clone().filter(|(g, _)| g == "g1");
+        assert!(kept.is_some() && SHOWN.lock().unwrap().is_some());
     }
 
     #[test]

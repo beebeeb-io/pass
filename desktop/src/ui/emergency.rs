@@ -342,12 +342,16 @@ fn request(s: &State, g: &Grant, t: &Theme) -> El {
     let asked = g.requested_at.map_or(String::new(), |ms| {
         format!("Asked {}", date_words(ms, true))
     });
-    let opens = opens_on(g).map_or(String::new(), |ms| {
-        format!(
-            "On {}, unless you deny it. You can allow it sooner, or deny it at any time.",
-            date_words(ms, false)
-        )
-    });
+    let opens = if g.mail_pending {
+        "The wait starts when the mail is delivered. You can allow it sooner, or deny it at any time.".to_string()
+    } else {
+        opens_on(g).map_or(String::new(), |ms| {
+            format!(
+                "On {}, unless you deny it. You can allow it sooner, or deny it at any time.",
+                date_words(ms, false)
+            )
+        })
+    };
     let ring = row()
         .w(44.0)
         .h(44.0)
