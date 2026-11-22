@@ -2,6 +2,7 @@
 import { applyFilter, daysLeft, expiryState, expiryEnd, listSections, purgeable, railLetters, subtitle, TRASH_DAYS, CHIP_TYPES, TYPE_PLURAL } from '../list.ts'
 import type { Item, ItemRow, ItemType, Vault } from '../pass.ts'
 import { t } from '../i18n.ts'
+import { safeHref } from './item.ts'
 import { copyText } from './clipboard.ts'
 import type { Ctx, ListFilter, Panel } from './ctx.ts'
 import { h, ICONS, icon, tile, toast } from './dom.ts'
@@ -66,14 +67,14 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
           await remove([r], t('itemlist.done.delete')) } }],
     ]
     const others = ctx.vaults.filter((v: Vault) => v.id !== vid && (v.role === 'owner' || v.role === 'manager' || v.role === 'editor'))
-    const site = i.urls[0]
+    const site = i.urls[0] ? safeHref(i.urls[0]) : undefined
     return [
       [{ label: t('itemlist.open'), hint: '\u21b5', run: () => ctx.select(r.id) },
         ...(usernameOf(i) ? [{ label: t('itemlist.copyUser'), hint: mod + 'U', run: copyField('itemlist.labelUser', usernameOf(i), 'itemlist.noUser') }] : []),
         ...(passwordOf(i) ? [{ label: t('itemlist.copyPass'), hint: shift + mod + 'C', run: copyField('itemlist.labelPass', passwordOf(i), 'itemlist.noPass') }] : []),
         ...(i.totp ? [{ label: t('itemlist.copyCode'), hint: alt + mod + 'C', run: async () => {
           try { await copyText(ctx.pass, (await ctx.pass.totp(i.totp!)).code, t('itemlist.labelCode')) } catch (e) { toast(ctx.fail(e)) } } }] : []),
-        ...(site ? [{ label: t('itemlist.openSite'), hint: shift + mod + 'O', run: () => { window.open(/^[a-z][a-z0-9+.-]*:/i.test(site) ? site : 'https://' + site, '_blank', 'noopener,noreferrer') } }] : [])],
+        ...(site ? [{ label: t('itemlist.openSite'), hint: shift + mod + 'O', run: () => { window.open(site, '_blank', 'noopener,noreferrer') } }] : [])],
       [{ label: t('itemlist.share'), hint: shift + mod + 'S', run: () => ctx.go({ k: 'share', vaultId: vid, itemId: r.id }) },
         { label: t('itemlist.edit'), hint: mod + 'E', run: () => ctx.go({ k: 'edit', row: r, type: i.type }) }],
       [{ label: t(i.favorite ? 'itemlist.favOff' : 'itemlist.favOn'), run: () => void save(r, { favorite: !i.favorite }, '') },

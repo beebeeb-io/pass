@@ -212,3 +212,18 @@ test('a failed share push does not fail the save', async () => {
   await setup(p)
   expect(typeof (await p.saveItem('v', 'a', item('Zed'), 1))).toBe('number')
 })
+
+test('totp() on a locked vault throws Locked and never counts as activity', async () => {
+  const { e } = env()
+  let touched = 0
+  const p = new Pass({ ...e, totpState: async () => ({ code: '1', remaining: 1, period: 30, digits: 6 }) as any })
+  await setup(p)
+  const core = (p as any).core
+  const t0 = core.touch.bind(core)
+  core.touch = () => { touched++; t0() }
+  await p.totp('X')
+  expect(touched).toBe(0)
+  await p.lock()
+  await expect(p.totp('X')).rejects.toBeInstanceOf(Locked)
+  expect(touched).toBe(0)
+})

@@ -109,7 +109,7 @@ export async function recoverFinish(core: PassCore, newPassword: string): Promis
   const session = await account(core).recoverFinish(newPassword)
   const { email, recoverPhrase } = f
   flows.delete(core)
-  // Recovery registers the device and seals the session like sign-up; a failure reaches the caller (plainError).
-  const failed = await adopt(core, session, email, recoverPhrase, newPassword)
-  if (failed) throw new Error(failed)
+  // The password is already changed: a device-registration failure must not read as a failed recovery. It stays in
+  // `core.deviceError` (the recovery done screen shows it as a notice).
+  await adopt(core, session, email, recoverPhrase, newPassword)
 }

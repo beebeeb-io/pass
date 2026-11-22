@@ -37,7 +37,7 @@ export function autoLock({ onLock }: { onLock: () => void }) {
   const check = () => {
     if (deadline !== 0 && Date.now() >= deadline) fire()
   }
-  // "Immediately" (the shortest preset) locks the moment the tab is hidden or the window loses focus.
+  // "Immediately" (the shortest preset) locks the moment the tab is hidden.
   const leave = () => {
     if (deadline !== 0 && minutes <= IMMEDIATE_LOCK_MIN) fire()
   }
@@ -47,13 +47,11 @@ export function autoLock({ onLock }: { onLock: () => void }) {
   }
   document.addEventListener('visibilitychange', onVisibility)
   window.addEventListener('focus', check)
-  window.addEventListener('blur', leave)
   const dispose = () => {
     cancel()
     document.removeEventListener('visibilitychange', onVisibility)
     window.removeEventListener('focus', check)
-    window.removeEventListener('blur', leave)
-  }
+    }
   return { schedule, cancel, activity, dispose }
 }
 

@@ -1,6 +1,6 @@
 // Tasks 9, 10, 12, 62: session survives reload and restart; lock screen; PIN; auto-lock; sign-out cleanup; stale key.
 import { expect, test } from '@playwright/test'
-import { gotoSettings, inShell, lockNow, lockScreen, newUser, signUpWithVault, typePin, unlockWithPassword, PASSWORD, rnd } from './lib/app.ts'
+import { gotoSettings, inShell, lockNow, lockScreen, newUser, signUpWithVault, typePin, unlockWithPassword, PASSWORD, rnd, createItem, openItem, saveButton } from './lib/app.ts'
 import { t, tx } from './lib/t.ts'
 
 async function setPin(page: import('@playwright/test').Page, pin: string) {
@@ -116,4 +116,25 @@ test('stale key: password changed elsewhere -> this browser asks to set up the d
   if (await lockScreen(page).isVisible()) await page.getByLabel(tx('lockscreen.password')).fill(next), await page.getByRole('button', { name: tx('lockscreen.unlock') }).click()
   await expect(page.getByRole('heading', { name: t('auth.phrase.title') })).toBeVisible({ timeout: 60_000 })
   await b.ctx.close()
+})
+
+test('auto-lock fires while a TOTP login is open (the code tick is not activity)', async ({ page }) => {
+  await page.clock.install()
+  await signUpWithVault(page)
+  const title = 'totp-' + rnd()
+  await createItem(page, 'shell.new.login', title, [[/username/i, 'ada']])
+  await page.getByRole('button', { name: t('item.edit'), exact: true }).click()
+  await page.getByLabel(t('editor.totp')).fill('JBSWY3DPEHPK3PXP')
+  await saveButton(page).click()
+  await openItem(page, title)
+  await expect(page.getByText(/^\d{3} ?\d{3}$/).first()).toBeVisible()
+  await gotoSettings(page, t('settings.nav.autolock'))
+  await page.getByLabel(tx('settings.autolock.after'), { exact: true }).click()
+  await page.getByRole('menuitem', { name: t('settings.autolock.one') }).click()
+  await page.getByRole('button', { name: t('settings.back') }).click()
+  await openItem(page, title)
+  await expect(page.getByText(/^\d{3} ?\d{3}$/).first()).toBeVisible()
+  await page.waitForTimeout(1500)
+  for (let i = 0; i < 7; i++) await page.clock.fastForward(10_000) // the 1 s code tick runs throughout
+  await expect(lockScreen(page)).toBeVisible()
 })

@@ -48,6 +48,8 @@ if (send) {
   // Tell the other tabs about what this tab does (the receivers call rawLock, so no echo).
   pass.lock = async () => { await rawLock(); env.tabs.lock() }
   // signOut broadcasts through env.broadcast (core's sign-out), so no wrapper here.
+  const rawTravel = pass.travelSet.bind(pass)
+  pass.travelSet = async (...a) => { await rawTravel(...a); if (a[0]) env.tabs.lock() } // travel on locks this tab (core); the others follow
   const rawForget = pass.forgetDevice.bind(pass)
   pass.forgetDevice = async () => { await rawForget(); env.tabs.signedOut() }
   for (const m of ['unlock', 'unlockWithPhrase', 'unlockWithPin', 'unlockWithPasskey', 'verifySecondFactor'] as const) {
