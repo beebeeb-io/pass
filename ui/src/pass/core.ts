@@ -77,9 +77,17 @@ export class PassCore {
   droppedUnlocked = false
   dropSession() {
     if (this.session?.isUnlocked()) this.droppedUnlocked = true
-    this.session?.signOut()
-    this.session?.free?.()
-    this.session = undefined
+    const s = this.session
+    this.session = undefined // first: every later call is Locked, even if the wasm object is busy
+    // A background request holds the wasm object (&mut self across an await): signOut/free then throw "recursive use of an
+    // object". Retry until the call ends, so Lock still locks the screen and the keys go as soon as they can.
+    const wipe = (n: number) => {
+      let busy = false
+      try { s?.signOut() } catch { busy = true }
+      try { s?.free?.() } catch { busy = true }
+      if (busy && n < 100) setTimeout(() => wipe(n + 1), 100)
+    }
+    wipe(0)
     this.pendingPassword = undefined
     this.notEnabled = false
     this.env.cancelLock()

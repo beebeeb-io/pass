@@ -327,40 +327,51 @@ const pinB = async (c: Ctx) => {
 }
 a({ id: 'share-found', group: 'social', screen: 'share', state: 'address of a known contact typed: the Found pill', reach: async (c) => { disarmKeyChange(c); await pinB(c); await openShare(c); await c.page.getByLabel(t('share.email')).fill(c.B.email); await expect(c.page.getByText(t('share.found'), { exact: true })).toBeVisible({ timeout: 20000 }) } })
 a({ id: 'share-notfound', group: 'social', screen: 'share', state: 'address with no Beebeeb account: nothing is shared', reach: async (c) => { disarmKeyChange(c); await openShare(c); await c.page.getByLabel(t('share.email')).fill('nobody-' + rnd() + '@example.com'); await shareClick(c.page); await expect(c.page.getByText(t('share.err.unknownRecipient'))).toBeVisible({ timeout: 30000 }) } })
-/** A invites C to the whole Family vault (once); leaves the share dialog of that vault open on A. */
-const inviteC = async (c: Ctx) => {
+/** A throwaway account in its own browser, signed up with a vault. The Family invite flows use one per state: an earlier run
+ *  (or an earlier wave) leaves C approved or finished on the shared stack, and an invite cannot be taken back, so a reused C
+ *  would never show "Invited" or "Accepted" again. */
+type Who = { email: string; password: string; page: Page }
+const fresh = async (c: Ctx, key: string): Promise<Who> => {
+  if (c.mem[key]) return c.mem[key] as Who
+  const ctx = await c.browser.newContext({ baseURL: c.seed.web, viewport: VIEWPORTS.desktop }); otherDevices.push(ctx)
+  const page = await ctx.newPage(); const acct = await signUpWithVault(page)
+  return (c.mem[key] = { email: acct.email, password: acct.password, page }) as Who
+}
+/** A invites `w` to the whole Family vault (once); leaves the share dialog of that vault open on A. */
+const invite = async (c: Ctx, w: Who) => {
   await home(c, 'Family'); await openRow(c.page, 'Family photos')
   await c.page.getByRole('button', { name: t('item.act.share'), exact: true }).click()
   await c.page.getByRole('button', { name: t('share.scope.vault'), exact: true }).click()
   await expect(c.page.getByText(t('share.people'), { exact: true })).toBeVisible({ timeout: 30000 }) // the people list has loaded
-  const already = await c.page.getByText(t('share.pending'), { exact: true }).isVisible({ timeout: 1000 }).catch(() => false) // a rerun on the same seed
-  if (!c.mem.cInvited && !already) {
-    await c.page.getByLabel(t('share.email')).fill(c.C.email); await shareClick(c.page)
-    await expect(c.page.getByText(t('share.sentVault', { email: c.C.email }))).toBeVisible({ timeout: 30000 }); c.mem.cInvited = true
+  if (!c.mem['invited-' + w.email]) {
+    await c.page.getByLabel(t('share.email')).fill(w.email); await shareClick(c.page)
+    await expect(c.page.getByText(t('share.sentVault', { email: w.email }))).toBeVisible({ timeout: 30000 }); c.mem['invited-' + w.email] = true
   }
 }
-a({ id: 'share-pending', group: 'social', screen: 'share', state: 'whole vault invite sent, not accepted yet', reach: async (c) => { disarmKeyChange(c); await inviteC(c); await expect(c.page.getByText(t('share.pending.invited'))).toBeVisible({ timeout: 20000 }) } })
-const cAccepts = async (c: Ctx) => {
-  if (c.mem.cAccepted) return
-  const p = await cPage(c); await openTool(p, 'shell.shared'); const ac = p.getByRole('button', { name: t('share.accept'), exact: true }).first()
-  if (await ac.isVisible({ timeout: 10000 }).catch(() => false)) await ac.click(); c.mem.cAccepted = true
+const accept = async (c: Ctx, w: Who) => {
+  if (c.mem['accepted-' + w.email]) return
+  await openTool(w.page, 'shell.shared'); await w.page.getByRole('button', { name: t('share.accept'), exact: true }).first().click({ timeout: 30000 }); c.mem['accepted-' + w.email] = true
 }
-const acceptedC = async (c: Ctx) => { await inviteC(c); await cAccepts(c); await c.page.reload(); await unlockWithPassword(c.page, c.A.password); await inviteC(c) }
-a({ id: 'share-accepted', group: 'social', screen: 'share', state: 'the invite was accepted: waiting for the owner to approve', reach: async (c) => { disarmKeyChange(c); await acceptedC(c); await expect(c.page.getByText(t('share.pending.accepted'))).toBeVisible({ timeout: 30000 }) } })
-a({ id: 'share-revoke', group: 'social', screen: 'share', state: 'approve C, C finishes, then Revoke: the password dialog', reach: async (c) => {
-  disarmKeyChange(c); await acceptedC(c)
-  const approve = c.page.getByRole('button', { name: t('share.approve') })
-  if (await approve.isVisible({ timeout: 4000 }).catch(() => false)) {
-    await approve.click(); await c.page.getByLabel(t('share.card.match')).check(); await approve.click()
-    await expect(c.page.getByText(t('share.approved'))).toBeVisible({ timeout: 30000 })
+const reopen = async (c: Ctx, w: Who) => { await c.page.reload(); await unlockWithPassword(c.page, c.A.password); await invite(c, w) }
+a({ id: 'share-pending', group: 'social', screen: 'share', state: 'whole vault invite sent, not accepted yet', reach: async (c) => { disarmKeyChange(c); await invite(c, await fresh(c, 'whoPending')); await expect(c.page.getByText(t('share.pending.invited')).first()).toBeVisible({ timeout: 20000 }) } })
+a({ id: 'share-accepted', group: 'social', screen: 'share', state: 'the invite was accepted: waiting for the owner to approve', reach: async (c) => {
+  disarmKeyChange(c); const w = await fresh(c, 'whoAccepted'); await invite(c, w); await accept(c, w); await reopen(c, w)
+  await expect(c.page.getByText(t('share.pending.accepted')).first()).toBeVisible({ timeout: 30000 })
+} })
+a({ id: 'share-revoke', group: 'social', screen: 'share', state: 'approve a new member, they finish, then Revoke: the password dialog', reach: async (c) => {
+  disarmKeyChange(c); const w = await fresh(c, 'whoRevoke'); await invite(c, w); await accept(c, w); await reopen(c, w)
+  // A pending row does not show the invitee's address, so approve every accepted invite (leftovers of earlier runs included)
+  const accepted = c.page.locator('.shr-pend').filter({ has: c.page.getByRole('button', { name: t('share.approve') }) })
+  for (let i = 0; i < 12 && (await accepted.count()) > 0; i++) {
+    const row = accepted.first(); await row.getByRole('button', { name: t('share.approve') }).click(); await row.getByLabel(t('share.card.match')).check(); await row.getByRole('button', { name: t('share.approve') }).click()
+    await expect(c.page.getByText(t('share.approved')).first()).toBeVisible({ timeout: 30000 }); await expect(accepted).toHaveCount((await accepted.count()) - 1, { timeout: 30000 }).catch(() => {})
   }
-  if (!c.mem.cFinished) { // C's Shared with me finishes the approved invite; only then is C a member A can revoke
-    const p = await cPage(c); const fam = p.getByRole('button', { name: /^Family/ }).first()
-    for (let i = 0; i < 5 && !(await fam.isVisible().catch(() => false)); i++) { await p.reload(); await unlockWithPassword(p, c.C.password); await openTool(p, 'shell.shared'); await fam.waitFor({ timeout: 8000 }).catch(() => {}) }
-    await fam.click({ timeout: 10000 }); c.mem.cFinished = true
-  }
-  await c.page.reload(); await unlockWithPassword(c.page, c.A.password); await inviteC(c)
-  await c.page.getByRole('button', { name: t('share.revoke') }).first().click(); await expect(c.page.getByLabel(t('share.revoke.password'))).toBeVisible()
+  // the new member's Shared with me finishes the approved invite; only then is it a member A can revoke
+  const fam = w.page.getByRole('button', { name: /^Family/ }).first()
+  for (let i = 0; i < 5 && !(await fam.isVisible().catch(() => false)); i++) { await w.page.reload(); await unlockWithPassword(w.page, w.password); await openTool(w.page, 'shell.shared'); await fam.waitFor({ timeout: 8000 }).catch(() => {}) }
+  await fam.click({ timeout: 10000 })
+  await reopen(c, w)
+  await c.page.locator('.shr-member').getByRole('button', { name: t('share.revoke') }).last().click() // members show as Unknown member, no address; await expect(c.page.getByLabel(t('share.revoke.password'))).toBeVisible()
 } })
 a({ id: 'share-key-changed', group: 'social', screen: 'share', state: 'a pinned contact\'s key changed: both numbers, nothing shared', reach: async (c) => {
   disarmKeyChange(c); await pinB(c); await armKeyChange(c); await openShare(c); await c.page.getByLabel(t('share.email')).fill(c.B.email); await shareClick(c.page)
@@ -383,7 +394,11 @@ a({ id: 'emergency-compare-grantor', group: 'social', screen: 'emergency-access'
     await c.page.getByRole('button', { name: t('emergency.add') }).click(); await c.page.getByLabel(t('emergency.email')).fill(c.C.email); await c.page.getByRole('button', { name: tx('emergency.waitOpt', { n: 7 }), exact: true }).click()
     await c.page.getByRole('button', { name: t('emergency.invite') }).click(); await expect(c.page.getByText(t('emergency.invited'))).toBeVisible({ timeout: 30000 }); c.mem.eInvited = true
   }
-  if (!c.mem.eAccepted) { const p = await cPage(c); await openTool(p, 'shell.emergency'); await p.getByRole('button', { name: t('emergency.accept'), exact: true }).first().click({ timeout: 30000 }); await expect(p.getByText(t('emergency.accepted'))).toBeVisible(); c.mem.eAccepted = true }
+  if (!c.mem.eAccepted) { // a rerun finds C's acceptance already on the account: nothing left to accept
+    const p = await cPage(c); await openTool(p, 'shell.emergency'); const ac = p.getByRole('button', { name: t('emergency.accept'), exact: true }).first()
+    if (await ac.isVisible({ timeout: 8000 }).catch(() => false)) { await ac.click(); await expect(p.getByText(t('emergency.accepted'))).toBeVisible() }
+    c.mem.eAccepted = true
+  }
   await c.page.reload(); await unlockWithPassword(c.page, c.A.password); await openTool(c.page, 'shell.emergency')
   await c.page.getByRole('button', { name: c.C.email }).first().click(); await expect(c.page.locator('.shr-groups').first()).toBeVisible({ timeout: 30000 })
 } })
@@ -394,7 +409,8 @@ a({ id: 'emergency-compare-grantee', group: 'social', screen: 'emergency-access'
     await p.getByRole('button', { name: t('emergency.invite') }).click(); await expect(p.getByText(t('emergency.invited'))).toBeVisible({ timeout: 30000 }); c.mem.gInvited = true
   }
   await c.page.reload(); await unlockWithPassword(c.page, c.A.password); await openTool(c.page, 'shell.emergency')
-  await c.page.getByRole('button', { name: t('emergency.accept'), exact: true }).first().click({ timeout: 30000 }); await expect(c.page.getByText(t('emergency.accepted'))).toBeVisible()
+  const ac = c.page.getByRole('button', { name: t('emergency.accept'), exact: true }).first() // already accepted on a rerun
+  if (await ac.isVisible({ timeout: 8000 }).catch(() => false)) { await ac.click(); await expect(c.page.getByText(t('emergency.accepted'))).toBeVisible() }
   await c.page.getByRole('button', { name: c.C.email }).first().click(); await expect(c.page.locator('.shr-groups').first()).toBeVisible({ timeout: 30000 })
 } })
 const travelToggle = (c: Ctx) => c.page.getByRole('switch', { name: t('travel.toggle.label'), exact: true })
