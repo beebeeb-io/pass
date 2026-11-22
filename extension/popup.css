@@ -55,3 +55,9 @@ button.health .badge { position: absolute; top: -4px; right: -4px; min-width: 16
 
 .title-row { display: flex; align-items: flex-start; gap: 8px; }
 .screen.bare { padding: 0; height: auto; overflow: visible; }
+
+/* Were inline style attributes; the manifest CSP is style-src 'self'. */
+.lockup .io { color: var(--amber-deep, #b8860b); }
+.lockup .product { font-family: var(--mono, monospace); font-size: 10px; letter-spacing: .08em; }
+button.alt.retry { min-height: 32px; margin-top: 12px; }
+button.primary.newbtn { min-height: 26px; height: 26px; padding: 0 10px; font-size: 12px; }

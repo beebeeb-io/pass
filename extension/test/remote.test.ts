@@ -52,3 +52,12 @@ test('lockInfo passes the worker passkeyAvailable through (extension unlock is n
   replies.lockInfo = { pin: false, passkey: true, passkeyAvailable: true, attempts: 0, waitUntilMs: 0, sessionEnded: false }
   expect((await remotePass(wa([])).lockInfo()).passkeyAvailable).toBe(true)
 })
+
+test('item-share ops cross the proxy; attemptsLeft survives a failed reply', async () => {
+  const api = remotePass()
+  await api.myItemShares!(); await api.revokeItemShare!('s1'); await api.markCompared!('u1', 'fp')
+  expect(calls.map((c) => c.op)).toEqual(['myItemShares', 'revokeItemShare', 'markCompared'])
+  ;(globalThis as any).chrome.runtime.sendMessage = async () => ({ ok: false, error: 'pin_wrong', attemptsLeft: 2 })
+  const e = await api.unlockWithPin('1').catch((x) => x)
+  expect(e.message).toBe('pin_wrong'); expect(e.attemptsLeft).toBe(2)
+})

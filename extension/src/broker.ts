@@ -1,5 +1,6 @@
 // The broker between the service worker's one Pass session and its two kinds of callers. Kept free of chrome.* globals
 // (everything comes in through `Host`) so the sender rules can be tested with plain objects.
+import { IMMEDIATE_LOCK_MIN } from '../../ui/src/pass/types.ts'
 import { DEFAULT_GEN, Locked, decideSave, loginCreds } from '../../ui/src/pass.ts'
 import type { Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
 import { createQueue } from '../../ui/src/pass/items.ts'
@@ -133,7 +134,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     if (d.kind === 'none') return { ok: true }
     const p: Pending = { at: Date.now(), url: new URL(url).origin, username: m.username, password: m.password }
     await setPending(store, tab, pkey(tab), p)
-    return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: m.username } : { kind: 'update', title: d.title, username: m.username } }
+    return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: m.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: m.username, host: hostOf(url) } }
   }
   if (m.t === 'pending') {
     const p = (await store.get([pkey(tab)]))[pkey(tab)] as Pending | undefined
@@ -144,7 +145,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     }
     const d = decideSave(await liveMatches(pass, url), p.username, p.password)
     if (d.kind === 'none') return { ok: true }
-    return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: p.username } : { kind: 'update', title: d.title, username: p.username } }
+    return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: p.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: p.username, host: hostOf(url) } }
   }
   if (m.t === 'dismiss') {
     await store.remove([pkey(tab), fkey(tab), ckey(tab)])
@@ -241,6 +242,11 @@ async function pickTarget(host: Host): Promise<{ tab: number; url: string } | un
 }
 
 async function handlePick(pass: Pass, host: Host, m: PopupMsg): Promise<PopupReply> {
+  // The popup closed or the vault tab was hidden: lock when the setting is "Immediately" and we are unlocked. Decided here, not in the page.
+  if (m.op === 'leave') {
+    if ((await pass.state()) === 'unlocked' && (await pass.autoLockMinutes()) === IMMEDIATE_LOCK_MIN) await pass.lock()
+    return { ok: true, value: null }
+  }
   const t = await pickTarget(host)
   if (m.op === 'pickTarget') return { ok: true, value: t ? ({ host: hostOf(t.url), url: t.url } satisfies PickTarget) : null }
   // fillPick(vaultId, itemId, host): `host` is what the user confirmed; the target must still be that site.
@@ -321,8 +327,14 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
       if (m && (m as PopupMsg).t === 'popup') {
         if (!isPopup(host, sender)) return false
         // Desktop-app ops wait on the native host (up to 60 s, or no timeout) and only read email/state: they stay out of the queue.
-        const run = (DESKTOP_OPS as readonly string[]).includes((m as PopupMsg).op) ? handlePopup(pass, host, m as PopupMsg, desktop, hc) : serial(() => handlePopup(pass, host, m as PopupMsg, desktop, hc))
-        run.then(send, (e) => send({ ok: false, error: (e as Error).message } satisfies PopupReply))
+        // Lock, sign-out and leave must not wait behind a slow call (a sync, an import); lock drops the session under it.
+        const op = (m as PopupMsg).op
+        const direct = (DESKTOP_OPS as readonly string[]).includes(op) || op === 'lock' || op === 'signOut' || op === 'leave'
+        const run = direct ? handlePopup(pass, host, m as PopupMsg, desktop, hc) : serial(() => handlePopup(pass, host, m as PopupMsg, desktop, hc))
+        run.then(send, (e) => {
+          const left = (e as { attemptsLeft?: unknown }).attemptsLeft
+          send({ ok: false, error: (e as Error).message, ...(typeof left === 'number' ? { attemptsLeft: left } : {}) } satisfies PopupReply)
+        })
         return true
       }
       const url = senderUrl(host, sender)

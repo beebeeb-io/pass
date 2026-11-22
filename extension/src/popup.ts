@@ -3,7 +3,7 @@ import { errMessage } from '../../ui/src/pass.ts'
 import { plainError } from '../../ui/src/pass/core.ts'
 import { groupCode, filterItems, groupByLetter, viewOf, GROUP_LABEL, pushRecent, recentRows, siteRows, subtitle, TYPE_LABEL } from '../../ui/src/list.ts'
 import { blankItem, CONFLICT_MSG } from '../../ui/src/edit.ts'
-import { remotePass } from './remote.ts'
+import { leaveSignal, remotePass } from './remote.ts'
 import { lockOnLeave } from './immediate-lock.ts'
 import { t } from '../../ui/src/i18n.ts'
 import { pickBlock } from '../../ui/src/app/pick.ts'
@@ -11,7 +11,7 @@ import { DEFAULT_GEN } from '../../ui/src/pass.ts'
 import type { GenOptions, HealthReport, Item, ItemRow, ItemType, LockInfo, Vault } from '../../ui/src/pass.ts'
 
 const pass = remotePass()
-lockOnLeave(pass)
+lockOnLeave(leaveSignal)
 const app = document.getElementById('app')!
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, any> = {}, ...kids: (Node | string)[]) {
@@ -26,7 +26,7 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, 
 }
 const lockup = () => {
   const mark = typeof document.createElementNS === 'function' ? logoMark(22) : h('span', { class: 'dot' })
-  return h('div', { class: 'lockup', 'aria-label': 'Beebeeb Pass' }, mark, h('span', { class: 'wm' }, 'beebeeb', h('span', { class: 'io', style: 'color:var(--amber-deep,#b8860b)' }, '.io')), h('span', { class: 'product', style: 'font-family:var(--mono,monospace);font-size:10px;letter-spacing:.08em' }, 'PASS'))
+  return h('div', { class: 'lockup', 'aria-label': 'Beebeeb Pass' }, mark, h('span', { class: 'wm' }, 'beebeeb', h('span', { class: 'io' }, '.io')), h('span', { class: 'product' }, 'PASS'))
 }
 const ICONS: Record<string, string> = {
   key: '<circle cx="8" cy="15" r="3.5"/><path d="m10.5 12.5 8-8M15 8l2.5 2.5"/>',
@@ -275,7 +275,7 @@ async function sessionEndedScreen() {
 /** Load failure: callout with title, body and one Try again. */
 const errorView = (msg: string) => h('div', { class: 'error-view' },
   h('div', { class: 'callout bad', role: 'alert' }, icon('shield', 18), h('div', {}, h('b', {}, 'Could not load your vault'), h('span', {}, errText({ message: msg } as Error)))),
-  h('button', { class: 'alt', style: 'min-height:32px;margin-top:12px', onclick: () => render() }, 'Try again'))
+  h('button', { class: 'alt retry', onclick: () => render() }, 'Try again'))
 const emptyState = (ic: string, title: string, body: string, ...act: Node[]) =>
   h('div', { class: 'empty-state' }, h('span', { class: 'tile' }, icon(ic, 22)), h('h2', {}, title), h('p', {}, body), ...act)
 const VAULT_KEY = 'popup:vault'
@@ -371,7 +371,7 @@ async function vaultScreen() {
   const top = () => h('div', { class: 'bar' }, lockup(),
     h('span', { class: 'bar-r' }, healthBadge, iconBtn('gen', 'Generator', () => generatorScreen(back)),
       iconBtn('open', 'Open the full vault in a tab', openVaultTab), lockBtn(),
-      ...(canWrite(vault) ? [h('button', { class: 'primary', style: 'min-height:26px;height:26px;padding:0 10px;font-size:12px', onclick: () => newScreen(vault.id, back) }, '+ New')] : [])))
+      ...(canWrite(vault) ? [h('button', { class: 'primary newbtn', onclick: () => newScreen(vault.id, back) }, '+ New')] : [])))
   vaultScreenDraw()
 }
 
