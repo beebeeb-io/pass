@@ -700,6 +700,91 @@ fn approve_with_unknown_address_always_asks_for_the_compare() {
 }
 
 #[test]
+fn share_item_with_an_empty_address_always_asks_for_the_compare() {
+    let server = Rc::new(RefCell::new(Server::default()));
+    let alice = user(&server, 1, "alice@x.eu");
+    let carol = user(&server, 3, "carol@x.eu");
+    let vault = Uuid::new_v4();
+    let a = Uuid::new_v4();
+    let mut cache = MemoryCache::new();
+    cache
+        .put_item(
+            &vault,
+            &a,
+            CachedItem {
+                revision: 1,
+                item: login_item("One"),
+            },
+        )
+        .unwrap();
+    let mut client = SyncClient::new(NoTransport, cache, MergePolicy::LastWriterWins);
+    client.set_item_key(vault, a, ItemKey::generate());
+    let mut store = PeerStore::new();
+    let sealed = |server: &Rc<RefCell<Server>>| {
+        server
+            .borrow()
+            .shares
+            .iter()
+            .filter(|s| s.wrapped.is_some())
+            .count()
+    };
+    block_on(async {
+        let shown = safety(&alice.auth, &carol.id.to_string()).await.unwrap();
+        // Compare once with the address known: Carol's id is pinned as compared.
+        share_item(
+            &alice.auth,
+            &mut client,
+            &mut store,
+            &vault,
+            &a,
+            "carol@x.eu",
+            Role::Viewer,
+            true,
+            &shown.key_fp,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sealed(&server), 1);
+        // A server that answers an empty address with that compared id.
+        server.borrow_mut().emails.push((String::new(), carol.id));
+        for addr in ["", "  "] {
+            let e = share_item(
+                &alice.auth,
+                &mut client,
+                &mut store,
+                &vault,
+                &a,
+                addr,
+                Role::Viewer,
+                false,
+                "",
+            )
+            .await
+            .unwrap_err();
+            let (c, j) = code(&e);
+            assert_eq!(c, "compare_required");
+            assert_eq!(j["digits"].as_str().unwrap(), shown.digits);
+            assert_eq!(sealed(&server), 1, "no key handed over");
+        }
+        // With the compare the seal goes through.
+        share_item(
+            &alice.auth,
+            &mut client,
+            &mut store,
+            &vault,
+            &a,
+            "",
+            Role::Viewer,
+            true,
+            &shown.key_fp,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sealed(&server), 2);
+    });
+}
+
+#[test]
 fn a_pinned_peer_seals_without_asking_and_a_changed_key_stops() {
     let server = Rc::new(RefCell::new(Server::default()));
     let alice = user(&server, 1, "alice@x.eu");
