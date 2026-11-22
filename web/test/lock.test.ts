@@ -93,3 +93,18 @@ describe('tabSync', () => {
     raw.close(); tx.close(); rx.close()
   })
 })
+
+describe('autoLock: Immediately', () => {
+  test('window blur does not lock; a hidden tab does', () => {
+    let n = 0
+    const a = autoLock({ onLock: () => n++ })
+    a.schedule(0.01)
+    fire(winL, 'blur')
+    expect(n).toBe(0)
+    ;(globalThis as any).document.visibilityState = 'hidden'
+    fire(docL, 'visibilitychange')
+    ;(globalThis as any).document.visibilityState = 'visible'
+    expect(n).toBe(1)
+    a.dispose()
+  })
+})

@@ -1,6 +1,6 @@
 // Items and the browser fill/save logic (used by the background worker for the content script).
 import type { PassCore } from './core.ts'
-import { DEFAULT_GEN } from './types.ts'
+import { DEFAULT_GEN, Locked } from './types.ts'
 import type { Field, FillData, GenOptions, Item, ItemRow, LoginMatch, SaveDecision, TotpState } from './types.ts'
 import { fillableUrl, hostOf, urlMatches } from '../detect.ts'
 import { endSession } from './lock.ts'
@@ -16,7 +16,7 @@ export function createQueue(): <T>(fn: () => Promise<T>) => Promise<T> {
   }
 }
 const queues = new WeakMap<PassCore, ReturnType<typeof createQueue>>()
-const sessionGone = (e: unknown): boolean => /\b401\b|session_ended/i.test(e instanceof Error ? e.message : String(e))
+const sessionGone = (e: unknown): boolean => /^\s*http 401\b|session_ended/i.test(e instanceof Error ? e.message : String(e))
 
 /** A mutating wasm call: serialised per core; a 401 marks the session ended (KV `ended`, no `session`) and drops it so the
  *  lock screen shows its ended view. The unsaved draft is not kept. */
@@ -44,7 +44,7 @@ export async function items(core: PassCore, vaultId: string): Promise<ItemRow[]>
 
 export async function totp(core: PassCore, secret: string): Promise<TotpState> {
   if (!core.env.totpState) throw new Error('totp unavailable')
-  core.s() // a locked vault shows no codes
+  if (!core.session?.isUnlocked()) throw new Locked() // a locked vault shows no codes; not core.s(): a code tick is not activity
   return core.env.totpState(secret, Math.floor(Date.now() / 1000))
 }
 
