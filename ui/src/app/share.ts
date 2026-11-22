@@ -191,7 +191,12 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
     } catch (x) {
       const pe = peerError(x)
       if (pe && pe.code !== 'invite_not_accepted') { cmp = { e: pe, email: addr, ok: false }; drawCard(); keepOff = true }
-      else shown(/unknown_recipient/.test((x as Error)?.message ?? '') ? t('share.err.unknownRecipient') : ctx.fail(x) || t('share.error'))
+      else {
+        const unknown = /unknown_recipient/.test((x as Error)?.message ?? '')
+        shown(unknown ? t('share.err.unknownRecipient') : ctx.fail(x) || t('share.error'))
+        // core took the parked share back: drop a row a poll may have drawn for it meanwhile
+        if (unknown) void drawPeople(true)
+      }
     }
     go.textContent = t('share.send')
     if (!keepOff) go.disabled = !!cmp && !cmp.ok

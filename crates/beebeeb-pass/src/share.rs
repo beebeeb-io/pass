@@ -791,7 +791,8 @@ fn seal_item_copy(
 /// answers `{share_id, recipient_id?}`; when the recipient is known the key goes over at once with
 /// `POST /v1/pass/shared-items/{share_id}/approve {wrapped_key}`, after [`gate`]: the FIRST share to an address needs
 /// `compared = true` with the `key_fp` of the number shown (`compare_required` otherwise); a refused seal leaves the
-/// share pending on the server (no key was handed over; the retry refreshes the same row).
+/// share pending on the server (no key was handed over; the retry refreshes the same row). An empty `email` always
+/// needs `compared = true`, else `compare_required`, even for an already-compared id.
 pub async fn share_item<D: HttpDriver, T: PassTransport, C: PassCache>(
     auth: &AuthSession<D>,
     client: &mut SyncClient<T, C>,
@@ -834,6 +835,14 @@ pub async fn share_item<D: HttpDriver, T: PassTransport, C: PassCache>(
         return Err(peers::coded(peers::UNKNOWN_RECIPIENT, json!({})));
     }
     if !share_id.is_empty() {
+        // No address to check the id against: never a silent path, always a compare (as in `approve_invite`).
+        if email.trim().is_empty() && !compared {
+            let pk = fetch_peer(auth, &recipient).await?;
+            return Err(peers::compare_required(
+                &digits_of(auth, &recipient, &pk.key).await?,
+                &hex(&pk.fp),
+            ));
+        }
         let pk = gate(auth, store, email, &recipient, compared, key_fp).await?;
         let wrapped = seal_for(auth, &share_id, item_id, &pk, ik.as_bytes())?;
         call(
