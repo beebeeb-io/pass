@@ -248,3 +248,27 @@ test('pf-311: a lock that bypasses the broker (auto-lock) clears the health cach
   expect((await ask()).ok).toBe(true)
   expect(reports).toBe(2) // fresh after the unlock
 })
+
+test('leave locks only when unlocked and set to Immediately; lock and leave bypass a stuck queue', async () => {
+  const { host } = setup()
+  let locks = 0, st = 'unlocked', mins = 5
+  let release!: () => void
+  const fake = { lock: async () => { locks++ }, signOut: async () => {}, state: async () => st, autoLockMinutes: async () => mins,
+    vaults: () => new Promise((r) => { release = () => r([]) }) } as unknown as Pass
+  const b = createBroker(fake, host)
+  await call(b, { t: 'popup', op: 'leave', args: [] }, popup); expect(locks).toBe(0)
+  mins = 0.05; st = 'locked'
+  await call(b, { t: 'popup', op: 'leave', args: [] }, popup); expect(locks).toBe(0)
+  st = 'unlocked'
+  const slow = call(b, { t: 'popup', op: 'vaults', args: [] }, popup) // holds the serial queue
+  await call(b, { t: 'popup', op: 'leave', args: [] }, popup); expect(locks).toBe(1)
+  expect((await call(b, { t: 'popup', op: 'lock', args: [] }, popup)).ok).toBe(true)
+  release(); await slow
+})
+
+test('a worker error carries attemptsLeft to the popup', async () => {
+  const { host } = setup()
+  const fake = { lock: async () => {}, signOut: async () => {}, state: async () => 'locked', unlockWithPin: async () => { throw Object.assign(new Error('pin_wrong'), { attemptsLeft: 2 }) } } as unknown as Pass
+  const b = createBroker(fake, host)
+  expect(await call(b, { t: 'popup', op: 'unlockWithPin', args: ['1'] }, popup)).toEqual({ ok: false, error: 'pin_wrong', attemptsLeft: 2 })
+})

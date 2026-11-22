@@ -231,7 +231,7 @@ async function openMenu(input: HTMLInputElement, role: Role) {
     const view = el('div', 'gen'); body.append(view)
     const make = async () => {
       const r = await send({ t: 'generate' })
-      if (!menuCard) return
+      if (menuCard !== card) return
       if (!r.ok || !r.password) { closeMenu(); return toast('Could not generate a password') }
       const pw = r.password
       view.replaceChildren(el('div', 'cap', 'Generated password'), el('div', 'pw', pw))
@@ -246,7 +246,7 @@ async function openMenu(input: HTMLInputElement, role: Role) {
     addFoot(); return
   }
   const r = await send({ t: 'list' })
-  if (!menuCard) return
+  if (menuCard !== card) return
   if (r.never) { neverHere = true; closeMenu(); return }
   if ((r as { off?: boolean }).off) { closeMenu(); return }
   if (!r.ok) { body.append(el('div', 'muted', 'Beebeeb Pass is unavailable.')); return }
@@ -294,7 +294,6 @@ async function openMenu(input: HTMLInputElement, role: Role) {
     body.append(search, el('div', 'lbl', label), list)
     draw()
     menuApi = { focus: () => search.focus(), fill: () => { if (shown[sel]) void fillFrom(shown[sel]) } }
-    search.focus()
   }
   showList(r.items ?? [], 'Logins for this site')
   card.append(hint)
@@ -318,7 +317,7 @@ async function openKindMenu(input: HTMLInputElement, kind: FillKind) {
   const body = el('div'); card.append(body)
   ui().append(card); place(card, input)
   const r = await sendKind({ t: 'listKind', kind })
-  if (!menuCard) return
+  if (menuCard !== card) return
   if (r.never) { neverHere = true; closeMenu(); return }
   if (r.off) { closeMenu(); return }
   if (!r.ok) { body.append(el('div', 'muted', 'Beebeeb Pass is unavailable.')); return }
@@ -399,9 +398,9 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (menuCard) closeMenu(e.target === host || document.activeElement === host)
     if (offerDismiss) offerDismiss()
-  } else if (menuApi && menuFor && e.target === menuFor && e.isTrusted && (e.key === 'ArrowDown' || e.key === 'Enter')) {
-    e.preventDefault(); e.stopPropagation()
-    if (e.key === 'ArrowDown') menuApi.focus(); else if (safeClick(e)) menuApi.fill()
+  } else if (menuApi && menuFor && e.target === menuFor && e.isTrusted && e.key === 'ArrowDown') {
+    // Only ArrowDown moves into the menu; Enter in the page field submits the page's own form.
+    e.preventDefault(); e.stopPropagation(); menuApi.focus()
   }
 }, true)
 

@@ -18,12 +18,15 @@ function fromB64(v: unknown): Uint8Array {
   return Uint8Array.from(atob(v), (c) => c.charCodeAt(0))
 }
 
+/** Fire-and-forget "the popup / vault tab was left": the worker locks when the auto-lock setting is Immediately. */
+export const leaveSignal = (): Promise<unknown> => chrome.runtime.sendMessage({ t: 'popup', op: 'leave', args: [] } satisfies PopupMsg)
+
 /** `wa` is injectable for tests; the real one is navigator.credentials, which only a page (the vault tab) has. */
 export function remotePass(wa: Webauthn = browserWebauthn): PassApi {
   const call = async (op: PopupMsg['op'], ...args: unknown[]) => {
     const r = (await chrome.runtime.sendMessage({ t: 'popup', op, args } satisfies PopupMsg)) as PopupReply | undefined
     if (!r) throw new Error('Beebeeb Pass is not responding')
-    if (!r.ok) throw new Error(r.error)
+    if (!r.ok) throw Object.assign(new Error(r.error), typeof r.attemptsLeft === 'number' ? { attemptsLeft: r.attemptsLeft } : {})
     return r.value as any
   }
   const api: PassApi = {
@@ -118,6 +121,9 @@ export function remotePass(wa: Webauthn = browserWebauthn): PassApi {
     leaveVault: (vaultId) => call('leaveVault', vaultId),
     shareItem: (vaultId, itemId, email, role, cmp) => call('shareItem', vaultId, itemId, email, role, cmp),
     sharedItems: () => call('sharedItems'),
+    myItemShares: () => call('myItemShares'),
+    revokeItemShare: (shareId) => call('revokeItemShare', shareId),
+    markCompared: (userId, keyFp) => call('markCompared', userId, keyFp),
     sendCreate: (vaultId, itemId, expiresSecs, maxViews, password) => call('sendCreate', vaultId, itemId, expiresSecs, maxViews, password),
     sendList: () => call('sendList'),
     sendRevoke: (id) => call('sendRevoke', id),

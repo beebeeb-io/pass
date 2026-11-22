@@ -1,7 +1,7 @@
 // Full-tab vault page entry. The only place that touches the host: it builds the PassApi proxy and mounts the app.
 // Opened as vault.html#verify=<nonce> (the worker's verify window) it shows only the master-password check.
 import { mountApp } from '../../ui/src/app/app.ts'
-import { remotePass } from './remote.ts'
+import { leaveSignal, remotePass } from './remote.ts'
 import { lockOnLeave } from './immediate-lock.ts'
 import { mountVerify, verifyNonce } from './verify-page.ts'
 
@@ -10,6 +10,6 @@ const nonce = verifyNonce(location.hash)
 if (nonce) mountVerify(root, nonce)
 else {
   const pass = remotePass()
-  lockOnLeave(pass)
+  lockOnLeave(leaveSignal)
   mountApp(root, pass, { host: 'extension', accountUrl: 'https://app.beebeeb.io' })
 }
