@@ -49,7 +49,7 @@ test('Check again opens Pass once the account has it', async ({ page }) => {
   // The local API lists pass for everyone (BB_PASS_FOR_ALL), so the account that lacks it is stubbed in /me.
   const me = '**/api/v1/auth/me'
   await page.route(me, async (r) => {
-    const res = await r.fetch()
+    const res = await r.fetch({ headers: { ...r.request().headers(), 'accept-encoding': 'identity' } }) // Firefox sends a compressed body res.json() cannot read
     const body = (await res.json()) as Record<string, unknown>
     await r.fulfill({ response: res, json: { ...body, products: ['drive'] } })
   })

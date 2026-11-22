@@ -68,11 +68,18 @@ export async function createFirstVault(page: Page, name = 'Personal') {
   await expect(page.getByRole('region', { name: t('itemlist.title') })).toBeVisible()
 }
 
+/** From the welcome screen, click Sign in; if the form is already open, do nothing. Waits for either (isVisible does not wait). */
+export async function openSignIn(page: Page) {
+  const welcome = page.getByRole('button', { name: t('auth.welcome.signin') })
+  const email = page.getByLabel(t('auth.field.email'))
+  await welcome.or(email).first().waitFor()
+  if (await welcome.isVisible().catch(() => false)) await welcome.click()
+}
+
 /** Email + password sign-in from the welcome screen. */
 export async function signIn(page: Page, a: Pick<Account, 'email' | 'password'> & Partial<Pick<Account, 'phrase'>>, opts: { restore?: boolean } = {}) {
   await page.goto('/')
-  const welcome = page.getByRole('button', { name: t('auth.welcome.signin') })
-  if (await welcome.isVisible().catch(() => false)) await welcome.click()
+  await openSignIn(page)
   await page.getByLabel(t('auth.field.email')).fill(a.email)
   await page.getByLabel(tx('auth.field.password')).fill(a.password)
   await page.getByRole('button', { name: tx('auth.signin.submit') }).click()

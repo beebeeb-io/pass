@@ -2,7 +2,7 @@
 // requests never hit wasm "recursive use of an object"; (3) opening the popup 10 times does not hammer the health endpoint (429).
 // Local stack only. Own web port: PASS_WEB_PORT=5181..5189.
 import { expect, test, type Page } from '@playwright/test'
-import { gotoSettings, inShell, lockScreen, typePin } from '../lib/app.ts'
+import { gotoSettings, inShell, lockScreen, typePin, openSignIn } from '../lib/app.ts'
 import { signUpWithVault } from './account.ts'
 import { t, tx } from '../lib/t.ts'
 import { launchExtension, type Launched } from './launch.ts'
@@ -12,8 +12,7 @@ test.skip(({ browserName }) => browserName !== 'chromium', 'extension is Chromiu
 async function signInVault(L: Launched, acct: Awaited<ReturnType<typeof signUpWithVault>>): Promise<Page> {
   const v = await L.ctx.newPage()
   await v.goto(L.vaultUrl)
-  const welcome = v.getByRole('button', { name: t('auth.welcome.signin') })
-  if (await welcome.isVisible().catch(() => false)) await welcome.click()
+  await openSignIn(v)
   await v.getByLabel(t('auth.field.email')).fill(acct.email)
   await v.getByLabel(tx('auth.field.password')).fill(acct.password)
   await v.getByRole('button', { name: tx('auth.signin.submit') }).click()

@@ -1,6 +1,6 @@
 // Tasks 11, 13, 61: sign-up -> first vault -> one item of every type; recovery by phrase; sign-in.
 import { expect, test } from '@playwright/test'
-import { createItem, inShell, rnd, signIn, signUp, signUpWithVault, PASSWORD } from './lib/app.ts'
+import { createItem, inShell, rnd, signIn, signUp, signUpWithVault, PASSWORD, openSignIn } from './lib/app.ts'
 import { t, tx } from './lib/t.ts'
 
 test('sign-up ends unlocked with an empty vault prompt (61)', async ({ page }) => {
@@ -36,8 +36,7 @@ test('wrong password on sign-in shows the error and unlocks nothing', async ({ p
   await page.getByRole('menuitem', { name: t('shell.menu.signOut') }).click()
   await expect(page.getByLabel(t('auth.field.email')).or(page.getByRole('button', { name: t('auth.welcome.signin') }))).toBeVisible() // the wipe finishes before we reload
   await page.goto('/')
-  const w = page.getByRole('button', { name: t('auth.welcome.signin') })
-  if (await w.isVisible().catch(() => false)) await w.click()
+  await openSignIn(page)
   await page.getByLabel(t('auth.field.email')).fill(a.email)
   await page.getByLabel(tx('auth.field.password')).fill('not the password at all 1!')
   await page.getByRole('button', { name: tx('auth.signin.submit') }).click()
