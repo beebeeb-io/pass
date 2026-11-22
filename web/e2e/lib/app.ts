@@ -23,8 +23,8 @@ export async function mailCode(email: string): Promise<string> {
 }
 
 /** Create a fresh account through the six sign-up steps; ends on the "You're in" screen. */
-export async function signUp(page: Page, opts: { password?: string } = {}): Promise<Account> {
-  const email = `e2e-${rnd()}@example.com`
+export async function signUp(page: Page, opts: { password?: string; email?: string } = {}): Promise<Account> {
+  const email = opts.email ?? `e2e-${rnd()}@example.com`
   const password = opts.password ?? PASSWORD
   await page.goto('/')
   await page.getByRole('button', { name: t('auth.welcome.create') }).click()
@@ -102,9 +102,6 @@ export const inShell = (p: Page) => p.getByRole('navigation', { name: t('shell.n
 
 /** Settings fill the window (no shell, no account menu): leave them first. */
 async function leaveSettings(page: Page) {
-  // A pending emergency-request banner (pf-171) sits over the Back button inside Settings: dismiss it first.
-  const dismiss = page.getByRole('button', { name: t('shell.emergencyDismiss') })
-  if (await dismiss.isVisible().catch(() => false)) await dismiss.click()
   const back = page.getByRole('button', { name: t('settings.back') })
   if (await back.isVisible().catch(() => false)) await back.click()
 }
