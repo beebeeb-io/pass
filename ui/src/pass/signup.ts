@@ -103,13 +103,13 @@ export async function recoverStart(core: PassCore, email: string, phrase: string
   await account(core).recoverStart(email.trim(), p, core.driver)
   Object.assign(f, { email: email.trim(), recoverPhrase: p })
 }
-export async function recoverFinish(core: PassCore, newPassword: string): Promise<void> {
+export async function recoverFinish(core: PassCore, newPassword: string): Promise<string | undefined> {
   const f = flow(core)
   if (!f.recoverPhrase) throw new Error('recovery not started')
   const session = await account(core).recoverFinish(newPassword)
   const { email, recoverPhrase } = f
   flows.delete(core)
   // The password is already changed: a device-registration failure must not read as a failed recovery. It stays in
-  // `core.deviceError` (the recovery done screen shows it as a notice).
-  await adopt(core, session, email, recoverPhrase, newPassword)
+  // `core.deviceError` and is returned (the done screen shows it as a notice).
+  return adopt(core, session, email, recoverPhrase, newPassword)
 }

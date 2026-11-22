@@ -24,7 +24,7 @@ export async function linkPoll(core: PassCore, linkId: string): ReturnType<PassA
 }
 
 /** Opens the approved link: wasm returns the master key sealed under the password; it is kept like the phrase-sealed key. */
-export async function linkFinish(core: PassCore, linkId: string, password: string): Promise<void> {
+export async function linkFinish(core: PassCore, linkId: string, password: string): Promise<string | undefined> {
   const s = await linkSession(core)
   const sealed = await need(s, 'linkFinish')(linkId, password)
   if (!s.isUnlocked()) s.unlockSealed(sealed, password)
@@ -32,7 +32,7 @@ export async function linkFinish(core: PassCore, linkId: string, password: strin
   await core.env.local.set({ sealed: { email: em, b64: btoa(String.fromCharCode(...sealed)) } })
   core.touch()
   // The link is already open: a registration failure stays in `core.deviceError` (a notice), it is not an error.
-  await registerDevice(core)
+  return registerDevice(core)
 }
 
 export async function linkPending(core: PassCore): ReturnType<PassApi['linkPending']> {

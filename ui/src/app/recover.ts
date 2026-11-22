@@ -110,7 +110,7 @@ export function recoverScreen(root: HTMLElement, pass: PassApi, opts: AppOptions
       pwField.setError(); pw2Field.setError()
       if (pw.value !== pw2.value) return pw2Field.setError(t('recover.pw.mismatch'))
       go.setAttribute('disabled', '')
-      try { await pass.recoverFinish(pw.value); stepDone() } catch (x) {
+      try { const warn = await pass.recoverFinish(pw.value); stepDone(warn) } catch (x) {
         const r = raw(x)
         pwField.setError(/breach/.test(r) ? t('recover.pw.breached') : /short|min_?len/.test(r) ? t('recover.pw.short') : errMessage((x as Error).message) || t('recover.error'))
         go.removeAttribute('disabled')
@@ -121,9 +121,10 @@ export function recoverScreen(root: HTMLElement, pass: PassApi, opts: AppOptions
     pw.focus()
   }
 
-  const stepDone = () => {
+  const stepDone = (warn?: string) => {
     const open = async () => { await done(); await offerAfterSignIn(pass) }
     draw([h('span', { class: 'locktile' }, icon('lock', 34)), h('h1', {}, t('recover.done.title')), h('p', { class: 'sub' }, t('recover.done.sub')),
+      ...(warn ? [callout({ tone: 'warn', icon: 'info', body: warn })] : []),
       h('button', { class: 'primary wide', type: 'button', onclick: () => void open() }, t('recover.done.open'))])
   }
 

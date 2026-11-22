@@ -2,7 +2,7 @@
 import type { LinkRequest, LinkStart, PassApi } from '../pass.ts'
 import { errMessage } from '../pass.ts'
 import type { AppOptions, Ctx, Panel } from './ctx.ts'
-import { h, icon } from './dom.ts'
+import { h, icon, toast } from './dom.ts'
 import { plainError } from './format.ts'
 import { authShell } from './authshell.ts'
 import { dialog, field, pill } from './ui.ts'
@@ -140,7 +140,7 @@ export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, d
       ev.preventDefault()
       go.setAttribute('disabled', '')
       go.textContent = t('link.opening')
-      try { await pass.linkFinish(s.linkId, pw.value); current = undefined; await done() } catch (e) {
+      try { const warn = await pass.linkFinish(s.linkId, pw.value); current = undefined; if (warn) toast(warn); await done() } catch (e) {
         err.textContent = `${t('link.finishFailed')} ${fail(e)}`
         err.removeAttribute('hidden')
         go.removeAttribute('disabled')

@@ -363,7 +363,7 @@ export interface PassApi {
   // new browser: link by QR + code, approve from a signed-in device
   linkStart(deviceName: string): Promise<LinkStart>
   linkPoll(linkId: string): Promise<LinkPoll>
-  linkFinish(linkId: string, password: string): Promise<void>
+  linkFinish(linkId: string, password: string): Promise<string | undefined>
   linkPending(): Promise<LinkRequest[]>
   linkApprove(linkId: string, code: string): Promise<void>
   linkDeny(linkId: string): Promise<void>
@@ -381,7 +381,7 @@ export interface PassApi {
   signUpConfirmWords(words: Record<number, string>): Promise<void>
   signUpFinish(deviceName: string): Promise<void>
   recoverStart(email: string, phrase: string): Promise<void>
-  recoverFinish(newPassword: string): Promise<void>
+  recoverFinish(newPassword: string): Promise<string | undefined>
   // account
   stepUp(password: string): Promise<string>
   deleteAccount(confirmToken: string): Promise<void>
