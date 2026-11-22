@@ -5,7 +5,7 @@ import type { WebAuthnCredential } from '@simplewebauthn/server'
 import { randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 
-export const RP_PORT = 5180
+export const RP_PORT = Number(process.env.PASS_RP_PORT ?? 5180)
 export const RP_ORIGIN = `http://localhost:${RP_PORT}`
 export const RP_ID = 'localhost'
 export const RP_NAME = 'Pass Fixture RP'

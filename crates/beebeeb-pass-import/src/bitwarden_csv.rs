@@ -6,24 +6,45 @@ use beebeeb_pass::model::{FieldKind, Item, ItemType};
 
 use crate::{Builder, Import, ImportError, add_field, add_url};
 
-pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Result<Import, ImportError> {
+pub(crate) fn import(
+    data: &[u8],
+    now_ms: i64,
+    _password: Option<&str>,
+) -> Result<Import, ImportError> {
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
     let mut rdr = csv::ReaderBuilder::new().flexible(true).from_reader(data);
     let err = |e: csv::Error| ImportError::Format("bitwarden csv", e.to_string());
-    let headers: Vec<String> = rdr.headers().map_err(err)?.iter().map(|h| h.trim().to_lowercase()).collect();
+    let headers: Vec<String> = rdr
+        .headers()
+        .map_err(err)?
+        .iter()
+        .map(|h| h.trim().to_lowercase())
+        .collect();
     let col = |n: &str| headers.iter().position(|h| h == n);
     let (Some(type_c), Some(name_c)) = (col("type"), col("name")) else {
-        return Err(ImportError::Format("bitwarden csv", "missing type/name columns".into()));
+        return Err(ImportError::Format(
+            "bitwarden csv",
+            "missing type/name columns".into(),
+        ));
     };
-    let (folder_c, fav_c, notes_c, fields_c) = (col("folder"), col("favorite"), col("notes"), col("fields"));
-    let (uri_c, user_c, pass_c, totp_c) =
-        (col("login_uri"), col("login_username"), col("login_password"), col("login_totp"));
+    let (folder_c, fav_c, notes_c, fields_c) =
+        (col("folder"), col("favorite"), col("notes"), col("fields"));
+    let (uri_c, user_c, pass_c, totp_c) = (
+        col("login_uri"),
+        col("login_username"),
+        col("login_password"),
+        col("login_totp"),
+    );
     let mut b = Builder::default();
     for (i, rec) in rdr.records().enumerate() {
         let rec = rec.map_err(err)?;
         let get = |c: Option<usize>| c.and_then(|c| rec.get(c)).unwrap_or("").trim();
         let title = get(Some(name_c));
-        let label = if title.is_empty() { format!("row {}", i + 2) } else { title.to_string() };
+        let label = if title.is_empty() {
+            format!("row {}", i + 2)
+        } else {
+            title.to_string()
+        };
         let ty = match get(Some(type_c)).to_lowercase().as_str() {
             "login" => ItemType::Login,
             "note" => ItemType::Note,
@@ -41,7 +62,12 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
         item.favorite = matches!(get(fav_c), "1" | "true" | "TRUE" | "True");
         if ty == ItemType::Login {
             add_field(&mut item, "Username", FieldKind::Text, get(user_c));
-            add_field(&mut item, "Password", FieldKind::Hidden, rec.get(pass_c.unwrap_or(usize::MAX)).unwrap_or(""));
+            add_field(
+                &mut item,
+                "Password",
+                FieldKind::Hidden,
+                rec.get(pass_c.unwrap_or(usize::MAX)).unwrap_or(""),
+            );
             let totp = get(totp_c);
             if !totp.is_empty() {
                 item.totp = Some(totp.to_string());

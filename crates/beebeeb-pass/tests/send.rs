@@ -27,12 +27,24 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 
 struct NoTransport;
 impl PassTransport for NoTransport {
-    async fn list_vaults(&self) -> Result<VaultList, TransportError> { unreachable!() }
-    async fn create_vault(&self, _: &CreateVault) -> Result<u64, TransportError> { unreachable!() }
-    async fn update_vault(&self, _: &Uuid, _: &UpdateVault) -> Result<u64, TransportError> { unreachable!() }
-    async fn list_items(&self, _: &Uuid, _: u64) -> Result<ItemsResponse, TransportError> { unreachable!() }
-    async fn put_item(&self, _: &Uuid, _: &Uuid, _: &PutItem) -> Result<u64, TransportError> { unreachable!() }
-    async fn delete_item(&self, _: &Uuid, _: &Uuid, _: u64) -> Result<u64, TransportError> { unreachable!() }
+    async fn list_vaults(&self) -> Result<VaultList, TransportError> {
+        unreachable!()
+    }
+    async fn create_vault(&self, _: &CreateVault) -> Result<u64, TransportError> {
+        unreachable!()
+    }
+    async fn update_vault(&self, _: &Uuid, _: &UpdateVault) -> Result<u64, TransportError> {
+        unreachable!()
+    }
+    async fn list_items(&self, _: &Uuid, _: u64) -> Result<ItemsResponse, TransportError> {
+        unreachable!()
+    }
+    async fn put_item(&self, _: &Uuid, _: &Uuid, _: &PutItem) -> Result<u64, TransportError> {
+        unreachable!()
+    }
+    async fn delete_item(&self, _: &Uuid, _: &Uuid, _: u64) -> Result<u64, TransportError> {
+        unreachable!()
+    }
 }
 
 #[derive(Default)]
@@ -47,10 +59,17 @@ struct Server {
 struct Fake(Rc<RefCell<Server>>);
 
 impl Fake {
-    fn handle(&self, method: &str, path: &str, body: Option<String>, public: bool) -> (u16, String) {
+    fn handle(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+        public: bool,
+    ) -> (u16, String) {
         let body = body.unwrap_or_default();
         let mut s = self.0.borrow_mut();
-        s.log.push((method.into(), path.into(), body.clone(), public));
+        s.log
+            .push((method.into(), path.into(), body.clone(), public));
         let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
         match (method, path) {
             ("POST", "/v1/pass/send") => {
@@ -81,8 +100,13 @@ impl Fake {
             (m, p) if p.starts_with("/v1/pass/send/") => {
                 assert!(public);
                 let rest = &p["/v1/pass/send/".len()..];
-                let (id, open) = rest.strip_suffix("/open").map(|i| (i, true)).unwrap_or((rest, false));
-                let Some(i) = s.sends.iter().position(|r| r.0 == id) else { return (410, "gone".into()) };
+                let (id, open) = rest
+                    .strip_suffix("/open")
+                    .map(|i| (i, true))
+                    .unwrap_or((rest, false));
+                let Some(i) = s.sends.iter().position(|r| r.0 == id) else {
+                    return (410, "gone".into());
+                };
                 let row = &mut s.sends[i];
                 if open != row.2.is_some() || (m == "POST") != open {
                     return (401, "password".into());
@@ -104,10 +128,20 @@ impl Fake {
 }
 
 impl HttpDriver for Fake {
-    async fn request(&self, m: &str, p: &str, b: Option<String>) -> Result<(u16, String), TransportError> {
+    async fn request(
+        &self,
+        m: &str,
+        p: &str,
+        b: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         Ok(self.handle(m, p, b, false))
     }
-    async fn request_public(&self, m: &str, p: &str, b: Option<String>) -> Result<(u16, String), TransportError> {
+    async fn request_public(
+        &self,
+        m: &str,
+        p: &str,
+        b: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         Ok(self.handle(m, p, b, true))
     }
 }
@@ -128,7 +162,8 @@ fn setup() -> Setup {
     let mut cache = MemoryCache::new();
     let (vault, item) = (Uuid::new_v4(), Uuid::new_v4());
     let mut it = Item::new(ItemType::Login, "Netflix", 1);
-    it.fields.push(Field::new("password", FieldKind::Hidden, "hunter2-secret"));
+    it.fields
+        .push(Field::new("password", FieldKind::Hidden, "hunter2-secret"));
     it.attachments.push(Attachment {
         id: "a1".into(),
         name: "scan.pdf".into(),
@@ -137,7 +172,16 @@ fn setup() -> Setup {
         chunks: 1,
         key: "QQ==".into(),
     });
-    cache.put_item(&vault, &item, CachedItem { revision: 1, item: it }).unwrap();
+    cache
+        .put_item(
+            &vault,
+            &item,
+            CachedItem {
+                revision: 1,
+                item: it,
+            },
+        )
+        .unwrap();
     Setup {
         fake,
         auth,
@@ -154,19 +198,40 @@ fn key_of(url: &str) -> &str {
 #[test]
 fn round_trip_wrong_key_and_key_never_sent() {
     let mut s = setup();
-    let c = block_on(send_create(&s.auth, &mut s.client, &s.vault, &s.item, 3600, None, None)).unwrap();
-    assert!(c.url.starts_with(&format!("https://pass.beebeeb.io/s/{}#", c.id)));
+    let c = block_on(send_create(
+        &s.auth,
+        &mut s.client,
+        &s.vault,
+        &s.item,
+        3600,
+        None,
+        None,
+    ))
+    .unwrap();
+    assert!(
+        c.url
+            .starts_with(&format!("https://pass.beebeeb.io/s/{}#", c.id))
+    );
     let key = key_of(&c.url).to_string();
 
     let item = block_on(send_open(&s.fake, &c.id, &key, None)).unwrap();
     assert_eq!(item.title, "Netflix");
     assert_eq!(item.fields[0].value, "hunter2-secret");
-    assert!(item.attachments.is_empty(), "attachments never travel in a Send");
+    assert!(
+        item.attachments.is_empty(),
+        "attachments never travel in a Send"
+    );
 
     // wrong key (same length) and malformed key
     let wrong = "A".repeat(key.len());
-    assert!(matches!(block_on(send_open(&s.fake, &c.id, &wrong, None)), Err(PassError::Decrypt)));
-    assert!(matches!(block_on(send_open(&s.fake, &c.id, "short", None)), Err(PassError::Format(_))));
+    assert!(matches!(
+        block_on(send_open(&s.fake, &c.id, &wrong, None)),
+        Err(PassError::Decrypt)
+    ));
+    assert!(matches!(
+        block_on(send_open(&s.fake, &c.id, "short", None)),
+        Err(PassError::Format(_))
+    ));
 
     // the server holds ciphertext only, and nothing sent contains the key or the plaintext
     block_on(send_list(&s.auth)).unwrap();
@@ -183,13 +248,25 @@ fn round_trip_wrong_key_and_key_never_sent() {
         let ct = srv.sends[0].1.clone();
         srv.sends.push((other.clone(), ct, None, None));
     }
-    assert!(matches!(block_on(send_open(&s.fake, &other, &key, None)), Err(PassError::Decrypt)));
+    assert!(matches!(
+        block_on(send_open(&s.fake, &other, &key, None)),
+        Err(PassError::Decrypt)
+    ));
 }
 
 #[test]
 fn password_410_list_and_revoke() {
     let mut s = setup();
-    let c = block_on(send_create(&s.auth, &mut s.client, &s.vault, &s.item, 7200, Some(1), Some("pw"))).unwrap();
+    let c = block_on(send_create(
+        &s.auth,
+        &mut s.client,
+        &s.vault,
+        &s.item,
+        7200,
+        Some(1),
+        Some("pw"),
+    ))
+    .unwrap();
     let key = key_of(&c.url).to_string();
 
     let list = block_on(send_list(&s.auth)).unwrap();
@@ -197,13 +274,27 @@ fn password_410_list_and_revoke() {
     assert!(list[0].has_password && list[0].max_views == Some(1));
 
     let err = block_on(send_open(&s.fake, &c.id, &key, None)).unwrap_err();
-    assert!(matches!(err, PassError::Transport(TransportError::Http { status: 401, .. })));
+    assert!(matches!(
+        err,
+        PassError::Transport(TransportError::Http { status: 401, .. })
+    ));
     let err = block_on(send_open(&s.fake, &c.id, &key, Some("nope"))).unwrap_err();
-    assert!(matches!(err, PassError::Transport(TransportError::Http { status: 403, .. })));
-    assert_eq!(block_on(send_open(&s.fake, &c.id, &key, Some("pw"))).unwrap().title, "Netflix");
+    assert!(matches!(
+        err,
+        PassError::Transport(TransportError::Http { status: 403, .. })
+    ));
+    assert_eq!(
+        block_on(send_open(&s.fake, &c.id, &key, Some("pw")))
+            .unwrap()
+            .title,
+        "Netflix"
+    );
     // one view only: used up
     let err = block_on(send_open(&s.fake, &c.id, &key, Some("pw"))).unwrap_err();
-    assert!(matches!(err, PassError::Transport(TransportError::Http { status: 410, .. })));
+    assert!(matches!(
+        err,
+        PassError::Transport(TransportError::Http { status: 410, .. })
+    ));
 
     block_on(send_revoke(&s.auth, &c.id)).unwrap();
     assert!(block_on(send_list(&s.auth)).unwrap().is_empty());
@@ -215,9 +306,73 @@ fn password_410_list_and_revoke() {
 #[test]
 fn bounds_and_locked() {
     let mut s = setup();
-    assert!(matches!(block_on(send_create(&s.auth, &mut s.client, &s.vault, &s.item, 10, None, None)), Err(PassError::Limit(_))));
-    assert!(matches!(block_on(send_create(&s.auth, &mut s.client, &s.vault, &s.item, 3600, Some(0), None)), Err(PassError::Limit(_))));
-    assert!(matches!(block_on(send_revoke(&s.auth, "../x")), Err(PassError::Format(_))));
+    assert!(matches!(
+        block_on(send_create(
+            &s.auth,
+            &mut s.client,
+            &s.vault,
+            &s.item,
+            10,
+            None,
+            None
+        )),
+        Err(PassError::Limit(_))
+    ));
+    assert!(matches!(
+        block_on(send_create(
+            &s.auth,
+            &mut s.client,
+            &s.vault,
+            &s.item,
+            3600,
+            Some(0),
+            None
+        )),
+        Err(PassError::Limit(_))
+    ));
+    assert!(matches!(
+        block_on(send_revoke(&s.auth, "../x")),
+        Err(PassError::Format(_))
+    ));
     s.auth.lock();
-    assert!(matches!(block_on(send_create(&s.auth, &mut s.client, &s.vault, &s.item, 3600, None, None)), Err(PassError::Locked)));
+    assert!(matches!(
+        block_on(send_create(
+            &s.auth,
+            &mut s.client,
+            &s.vault,
+            &s.item,
+            3600,
+            None,
+            None
+        )),
+        Err(PassError::Locked)
+    ));
+}
+
+#[test]
+fn requires_password_body_is_typed_error() {
+    struct Pw;
+    impl HttpDriver for Pw {
+        async fn request(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<String>,
+        ) -> Result<(u16, String), TransportError> {
+            unreachable!()
+        }
+        async fn request_public(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<String>,
+        ) -> Result<(u16, String), TransportError> {
+            Ok((200, r#"{"requires_password":true}"#.into()))
+        }
+    }
+    let key = "A".repeat(43);
+    match block_on(send_open(&Pw, "abc", &key, None)) {
+        Err(PassError::Auth(c)) => assert_eq!(c, "password_required"),
+        other => panic!("{other:?}"),
+    }
 }

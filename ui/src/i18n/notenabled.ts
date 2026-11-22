@@ -1,5 +1,5 @@
 export const en: Record<string, string> = {
-  'notenabled.beta': 'Beta',
+  'notenabled.callout': 'Pass is in a closed beta',
   'notenabled.title': "Pass isn't enabled for your account yet",
   'notenabled.sub': 'Pass is in beta and opens for accounts one at a time.',
   'notenabled.account': 'Signed in as {email}',

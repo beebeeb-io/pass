@@ -16,10 +16,16 @@ fn stamp(s: &str) -> Option<i64> {
     }
 }
 
-pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Result<Import, ImportError> {
+pub(crate) fn import(
+    data: &[u8],
+    now_ms: i64,
+    _password: Option<&str>,
+) -> Result<Import, ImportError> {
     let text = String::from_utf8_lossy(data);
     let text = text.trim_start_matches('\u{feff}');
-    let mut rdr = csv::ReaderBuilder::new().flexible(true).from_reader(text.as_bytes());
+    let mut rdr = csv::ReaderBuilder::new()
+        .flexible(true)
+        .from_reader(text.as_bytes());
     let headers: Vec<String> = rdr
         .headers()
         .map_err(|e| ImportError::Format(NAME, e.to_string()))?
@@ -27,7 +33,10 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
         .map(|h| h.trim().to_lowercase())
         .collect();
     if !(headers.iter().any(|h| h == "type") && headers.iter().any(|h| h == "name")) {
-        return Err(ImportError::Format(NAME, "missing type/name columns".into()));
+        return Err(ImportError::Format(
+            NAME,
+            "missing type/name columns".into(),
+        ));
     }
     let mut b = Builder::default();
     for (n, rec) in rdr.records().enumerate() {
@@ -39,16 +48,27 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
             }
         };
         let col = |name: &str| -> &str {
-            headers.iter().position(|h| h == name).and_then(|i| rec.get(i)).unwrap_or("")
+            headers
+                .iter()
+                .position(|h| h == name)
+                .and_then(|i| rec.get(i))
+                .unwrap_or("")
         };
         let title = col("name");
-        let label = if title.is_empty() { format!("row {}", n + 1) } else { title.to_string() };
+        let label = if title.is_empty() {
+            format!("row {}", n + 1)
+        } else {
+            title.to_string()
+        };
         let ty = match col("type").trim().to_lowercase().as_str() {
             "login" => ItemType::Login,
             "note" => ItemType::Note,
             "alias" => ItemType::Note,
             other => {
-                b.skip(label, format!("csv has no columns for type {other}; use the json export"));
+                b.skip(
+                    label,
+                    format!("csv has no columns for type {other}; use the json export"),
+                );
                 continue;
             }
         };
@@ -61,15 +81,31 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
             item.tags.push(vault.to_string());
         }
         if col("type").trim().eq_ignore_ascii_case("alias") {
-            let addr = if col("email").is_empty() { col("username") } else { col("email") };
+            let addr = if col("email").is_empty() {
+                col("username")
+            } else {
+                col("email")
+            };
             if !addr.is_empty() {
                 let line = format!("Proton alias: {addr}");
-                item.notes = if item.notes.is_empty() { line } else { format!("{line}\n{}", item.notes) };
+                item.notes = if item.notes.is_empty() {
+                    line
+                } else {
+                    format!("{line}\n{}", item.notes)
+                };
             }
-            b.skip(label, "email alias itself not imported (address kept in the note)");
+            b.skip(
+                label,
+                "email alias itself not imported (address kept in the note)",
+            );
         } else {
             let (user, mail) = (col("username"), col("email"));
-            add_field(&mut item, "Username", FieldKind::Text, if user.is_empty() { mail } else { user });
+            add_field(
+                &mut item,
+                "Username",
+                FieldKind::Text,
+                if user.is_empty() { mail } else { user },
+            );
             if !user.is_empty() && mail != user {
                 add_field(&mut item, "Email", FieldKind::Email, mail);
             }

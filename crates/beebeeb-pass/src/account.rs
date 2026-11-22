@@ -75,7 +75,13 @@ impl<D: HttpDriver> SignUp<D> {
         let resp = send(&driver, &req).await?;
         flow.on_code_sent(&resp).map_err(su_err)?;
         let email = flow.email().unwrap_or(email).to_string();
-        Ok(Self { driver, email, flow, terms: false, password_set: false })
+        Ok(Self {
+            driver,
+            email,
+            flow,
+            terms: false,
+            password_set: false,
+        })
     }
 
     /// Mails a new code (the UI paces it by the policy's resend delay).
@@ -136,12 +142,17 @@ impl<D: HttpDriver> SignUp<D> {
 
     /// The 1-based word positions `confirm_words` asks for.
     pub fn challenge_positions(&self) -> Vec<usize> {
-        self.flow.challenge_positions().map(|p| p.into_iter().map(|n| n as usize).collect()).unwrap_or_default()
+        self.flow
+            .challenge_positions()
+            .map(|p| p.into_iter().map(|n| n as usize).collect())
+            .unwrap_or_default()
     }
 
     /// The user re-typed the asked word positions (1-based); false = wrong words.
     pub fn confirm_words(&mut self, words: &[(usize, String)]) -> bool {
-        let Ok(positions) = self.flow.challenge_positions() else { return false };
+        let Ok(positions) = self.flow.challenge_positions() else {
+            return false;
+        };
         let mut answers = Vec::with_capacity(positions.len());
         for p in &positions {
             match words.iter().find(|(i, _)| *i == *p as usize) {
@@ -157,7 +168,13 @@ impl<D: HttpDriver> SignUp<D> {
 
     /// Finishes: creates the account and signs in (unlocked); returns the session.
     pub async fn finish(self, device_name: &str) -> Result<AuthSession<D>, PassError> {
-        let Self { driver, email: _, mut flow, terms, password_set: _ } = self;
+        let Self {
+            driver,
+            email: _,
+            mut flow,
+            terms,
+            password_set: _,
+        } = self;
         let device_name = device_name.trim();
         if device_name.is_empty() || device_name.chars().count() > 64 {
             return Err(code_err("invalid_device_name"));
@@ -168,9 +185,7 @@ impl<D: HttpDriver> SignUp<D> {
         let resp = send(&driver, &req).await?;
         let created = flow.on_register_finish(&resp).map_err(su_err)?;
         driver.set_session_token(Some(created.session_token.as_str()));
-        if terms
-            && let Some(req) = flow.terms_request()
-        {
+        if terms && let Some(req) = flow.terms_request() {
             // The account exists already: a failed terms record must not undo the sign-up.
             let _ = send(&driver, &req).await;
         }
@@ -188,7 +203,11 @@ thread_local! {
 }
 
 /// Forgot password, step 1: proves the phrase for `email`.
-pub async fn recover_start<D: HttpDriver>(driver: &D, email: &str, phrase: &str) -> Result<(), PassError> {
+pub async fn recover_start<D: HttpDriver>(
+    driver: &D,
+    email: &str,
+    phrase: &str,
+) -> Result<(), PassError> {
     RECOVERY.with(|r| r.borrow_mut().take());
     let policy = load_policy(driver).await?;
     let (mut flow, req) = PhraseRecovery::start(policy, email, phrase).map_err(su_err)?;
@@ -201,7 +220,10 @@ pub async fn recover_start<D: HttpDriver>(driver: &D, email: &str, phrase: &str)
 /// Forgot password, step 2: sets the new password; the vault key is re-wrapped from the phrase.
 /// Signed in on success (the driver holds the session); the caller unlocks with the phrase. A
 /// two-factor account answers `sign_in_required`: the password is changed, sign in normally.
-pub async fn recover_finish<D: HttpDriver>(driver: &D, new_password: &str) -> Result<(), PassError> {
+pub async fn recover_finish<D: HttpDriver>(
+    driver: &D,
+    new_password: &str,
+) -> Result<(), PassError> {
     let mut flow = RECOVERY
         .with(|r| r.borrow_mut().take())
         .ok_or_else(|| su_err(SignupError::WrongState))?;
@@ -248,8 +270,12 @@ pub async fn step_up_with<D: HttpDriver>(driver: &D, password: &str) -> Result<S
             StepUpStep::Confirmed(token) => {
                 // Core hides the string on purpose: it can only go onto a request. Put it on one and
                 // read it back, the host sends it as `X-Confirm-Token` on the gated call.
-                let gated = token.attach(HttpRequest::session_post(String::new(), serde_json::Value::Null));
-                let token = Zeroizing::new(gated.confirm_token_header().unwrap_or_default().to_string());
+                let gated = token.attach(HttpRequest::session_post(
+                    String::new(),
+                    serde_json::Value::Null,
+                ));
+                let token =
+                    Zeroizing::new(gated.confirm_token_header().unwrap_or_default().to_string());
                 return Ok(token.to_string());
             }
         }
@@ -258,13 +284,19 @@ pub async fn step_up_with<D: HttpDriver>(driver: &D, password: &str) -> Result<S
 
 /// Password step-up on the session's driver; returns the confirm token (delete account, export CSV,
 /// travel off). A wrong password is `invalid_credentials`.
-pub async fn step_up<D: HttpDriver>(auth: &AuthSession<D>, password: &str) -> Result<String, PassError> {
+pub async fn step_up<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    password: &str,
+) -> Result<String, PassError> {
     step_up_with(auth.driver(), password).await
 }
 
 /// The gated `POST /v1/auth/account/delete-request` through a driver, with `confirm_token` (from
 /// [`step_up_with`]) as `X-Confirm-Token`. The server starts the deletion grace period.
-pub async fn delete_account_with<D: HttpDriver>(driver: &D, confirm_token: &str) -> Result<(), PassError> {
+pub async fn delete_account_with<D: HttpDriver>(
+    driver: &D,
+    confirm_token: &str,
+) -> Result<(), PassError> {
     if confirm_token.trim().is_empty() {
         return Err(code_err("confirm_token_required"));
     }
@@ -284,6 +316,9 @@ pub async fn delete_account_with<D: HttpDriver>(driver: &D, confirm_token: &str)
 }
 
 /// Requests account deletion with the confirm token from [`step_up`].
-pub async fn delete_account<D: HttpDriver>(auth: &mut AuthSession<D>, confirm_token: &str) -> Result<(), PassError> {
+pub async fn delete_account<D: HttpDriver>(
+    auth: &mut AuthSession<D>,
+    confirm_token: &str,
+) -> Result<(), PassError> {
     delete_account_with(auth.driver(), confirm_token).await
 }

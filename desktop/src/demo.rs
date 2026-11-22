@@ -7,12 +7,18 @@ use uuid::Uuid;
 use crate::app::{Done, Screen, State};
 use crate::flow::{Fail, Opened};
 use crate::hello;
-use crate::keybag::{Keybag, KeyError};
-use beebeeb_core::kdf::MasterKey;
+use crate::keybag::{KeyError, Keybag};
 use crate::store::OpenVault;
+use beebeeb_core::kdf::MasterKey;
 
 fn field(name: &str, kind: FieldKind, value: &str) -> Field {
-    Field { id: Uuid::new_v4().to_string(), name: name.into(), kind, value: value.into(), requestable: false }
+    Field {
+        id: Uuid::new_v4().to_string(),
+        name: name.into(),
+        kind,
+        value: value.into(),
+        requestable: false,
+    }
 }
 
 fn sample() -> OpenVault {
@@ -25,12 +31,18 @@ fn sample() -> OpenVault {
     crm.totp = Some("otpauth://totp/Northwind?secret=JBSWY3DPEHPK3PXP".into());
     crm.notes = "Ask Mara for the staging seat. Rotate in March.".into();
     let mut billing = Item::new(ItemType::Login, "Billing portal", 1);
-    billing.fields = vec![field("Username", FieldKind::Text, "anna@northwind.studio"), field("Password", FieldKind::Hidden, "x9-yellow-bee")];
+    billing.fields = vec![
+        field("Username", FieldKind::Text, "anna@northwind.studio"),
+        field("Password", FieldKind::Hidden, "x9-yellow-bee"),
+    ];
     let mut card = Item::new(ItemType::Card, "Studio card", 1);
     card.fields = vec![field("Number", FieldKind::Hidden, "4242 4242 4242 4242")];
     let mut note = Item::new(ItemType::Note, "Office network", 1);
     note.notes = "SSID northwind-staff. Router in the closet.".into();
-    let items = [crm, billing, card, note].into_iter().map(|i| (Uuid::new_v4(), i)).collect();
+    let items = [crm, billing, card, note]
+        .into_iter()
+        .map(|i| (Uuid::new_v4(), i))
+        .collect();
     OpenVault::new("Personal".into(), Uuid::new_v4(), items, true)
 }
 
@@ -65,7 +77,8 @@ pub fn apply(s: &mut State, name: &str) {
             s.demo_hello = true;
             s.hello_ok = true;
             // Never touch the real data folder or the keybag already loaded from it.
-            let dir = std::env::temp_dir().join(format!("beebeeb-pass-demo-{}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("beebeeb-pass-demo-{}", std::process::id()));
             let _ = std::fs::create_dir_all(&dir);
             s.dir = dir.clone();
             s.keybag = None;
@@ -74,7 +87,8 @@ pub fn apply(s: &mut State, name: &str) {
         "vault" => vault(s),
         "vault-revealed" => {
             vault(s);
-            s.revealed.insert(s.open.as_ref().unwrap().items[0].1.fields[1].id.clone());
+            s.revealed
+                .insert(s.open.as_ref().unwrap().items[0].1.fields[1].id.clone());
         }
         "vault-empty" => {
             vault(s);
@@ -116,13 +130,27 @@ pub fn apply(s: &mut State, name: &str) {
         "emergency" | "emergency-request" => {
             vault(s);
             let ms = |d: i64| 1_793_609_400_000 + d * 86_400_000;
-            let g = |id: &str, email: &str, status: &str, req: Option<i64>| beebeeb_pass::emergency::Grant {
-                id: id.into(), email: email.into(), mine: true, wait_days: 7, status: status.into(), requested_at: req,
+            let g = |id: &str, email: &str, status: &str, req: Option<i64>| {
+                beebeeb_pass::emergency::Grant {
+                    id: id.into(),
+                    email: email.into(),
+                    mine: true,
+                    wait_days: 7,
+                    status: status.into(),
+                    requested_at: req,
+                    wait_started_at: None,
+                    release_at: None,
+                    mail_pending: false,
+                }
             };
-            s.emergency.grants = vec![g("g1", "mara.jansen@northwind.studio", "active", None), g("g2", "jonas.meier@northwind.studio", "invited", None)];
+            s.emergency.grants = vec![
+                g("g1", "mara.jansen@northwind.studio", "active", None),
+                g("g2", "jonas.meier@northwind.studio", "invited", None),
+            ];
             if name == "emergency-request" {
                 s.emergency.grants[0].status = "requested".into();
-                s.emergency.grants[0].requested_at = Some(crate::app::now_ms() - ms(0) % 86_400_000 - 2 * 86_400_000);
+                s.emergency.grants[0].requested_at =
+                    Some(crate::app::now_ms() - ms(0) % 86_400_000 - 2 * 86_400_000);
                 s.emergency.mode = crate::app::emergency::Mode::Request("g1".into());
             }
             s.emergency.loaded = true;
@@ -132,7 +160,10 @@ pub fn apply(s: &mut State, name: &str) {
             vault(s);
             let items = &s.open.as_ref().unwrap().items;
             let vid = s.open.as_ref().unwrap().vault_id;
-            let flag = |i: usize| beebeeb_pass::health::Flag { vault_id: vid, item_id: items[i].0 };
+            let flag = |i: usize| beebeeb_pass::health::Flag {
+                vault_id: vid,
+                item_id: items[i].0,
+            };
             s.health.report = Some(beebeeb_pass::health::HealthReport {
                 weak: vec![flag(1)],
                 reused: vec![vec![flag(0), flag(1)]],
@@ -148,7 +179,11 @@ pub fn apply(s: &mut State, name: &str) {
         "travel-on" => {
             vault(s);
             let v = s.open.as_ref().unwrap().vault_id;
-            s.travel.vaults = vec![(v, "Personal".into()), (Uuid::new_v4(), "Studio team".into()), (Uuid::new_v4(), "Northwind Studio".into())];
+            s.travel.vaults = vec![
+                (v, "Personal".into()),
+                (Uuid::new_v4(), "Studio team".into()),
+                (Uuid::new_v4(), "Northwind Studio".into()),
+            ];
             s.travel.safe.insert(v);
             s.travel.on = true;
             s.travel.loaded = true;
@@ -165,7 +200,11 @@ pub fn apply(s: &mut State, name: &str) {
 /// Debug trail next to the demo keybag, so a screenshot run can tell a refused prompt from a bug.
 fn note(dir: &std::path::Path, line: &str) {
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("hello-demo.log")) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("hello-demo.log"))
+    {
         let _ = writeln!(f, "{line}");
     }
 }
@@ -173,19 +212,52 @@ fn note(dir: &std::path::Path, line: &str) {
 const DEMO_MASTER: [u8; 32] = [42u8; 32];
 
 fn enroll_hello(dir: &std::path::Path) -> Result<Opened, Fail> {
-    let secret = hello::secret(true).inspect_err(|e| note(dir, &format!("enroll: {e:?} {}", hello::detail()))).map_err(Fail::Hello)?;
+    let secret = hello::secret(true)
+        .inspect_err(|e| note(dir, &format!("enroll: {e:?} {}", hello::detail())))
+        .map_err(Fail::Hello)?;
     note(dir, "enroll: Hello gave a secret");
-    let bag = Keybag::create("http://127.0.0.1:1/api", "demo@beebeeb.io", &MasterKey::from_bytes(DEMO_MASTER), "demo-token", "demo-password-for-the-hello-run", Some(&secret))
-        .inspect_err(|e| note(dir, &format!("keybag: {e:?}")))
-        .map_err(|_| Fail::Failed)?;
-    bag.save(dir).inspect_err(|e| note(dir, &format!("save: {e}"))).map_err(|_| Fail::Disk)?;
-    Ok(Opened { vault: sample(), keybag: Some(bag), note: Some(crate::flow::interned(format!("{} enrolled (demo).", crate::platform::unlock_name()))) })
+    let bag = Keybag::create(
+        "http://127.0.0.1:1/api",
+        "demo@beebeeb.io",
+        &MasterKey::from_bytes(DEMO_MASTER),
+        "demo-token",
+        "demo-password-for-the-hello-run",
+        Some(&secret),
+    )
+    .inspect_err(|e| note(dir, &format!("keybag: {e:?}")))
+    .map_err(|_| Fail::Failed)?;
+    bag.save(dir)
+        .inspect_err(|e| note(dir, &format!("save: {e}")))
+        .map_err(|_| Fail::Disk)?;
+    Ok(Opened {
+        vault: sample(),
+        keybag: Some(bag),
+        note: Some(crate::flow::interned(format!(
+            "{} enrolled (demo).",
+            crate::platform::unlock_name()
+        ))),
+    })
 }
 
 /// The Hello half of an unlock: the credential signs, the keybag opens. No network.
 pub fn unlock_hello(dir: &std::path::Path, bag: &Keybag) -> Result<Opened, Fail> {
-    let secret = hello::secret(false).inspect_err(|e| note(dir, &format!("unlock: {e:?} {}", hello::detail()))).map_err(Fail::Hello)?;
+    let secret = hello::secret(false)
+        .inspect_err(|e| note(dir, &format!("unlock: {e:?} {}", hello::detail())))
+        .map_err(Fail::Hello)?;
     note(dir, "unlock: Hello gave a secret");
-    bag.open_hello(&secret).map_err(|e| if e == KeyError::Wrong { Fail::WrongPassword } else { Fail::Failed })?;
-    Ok(Opened { vault: sample(), keybag: None, note: Some(crate::flow::interned(format!("Unlocked with {} (demo).", crate::platform::unlock_name()))) })
+    bag.open_hello(&secret).map_err(|e| {
+        if e == KeyError::Wrong {
+            Fail::WrongPassword
+        } else {
+            Fail::Failed
+        }
+    })?;
+    Ok(Opened {
+        vault: sample(),
+        keybag: None,
+        note: Some(crate::flow::interned(format!(
+            "Unlocked with {} (demo).",
+            crate::platform::unlock_name()
+        ))),
+    })
 }

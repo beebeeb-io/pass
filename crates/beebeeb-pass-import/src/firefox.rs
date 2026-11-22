@@ -5,22 +5,47 @@ use beebeeb_pass::model::{FieldKind, Item, ItemType};
 
 use crate::{Builder, Import, ImportError, add_field, add_url};
 
-pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Result<Import, ImportError> {
+pub(crate) fn import(
+    data: &[u8],
+    now_ms: i64,
+    _password: Option<&str>,
+) -> Result<Import, ImportError> {
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
     let mut rdr = csv::ReaderBuilder::new().flexible(true).from_reader(data);
     let err = |e: csv::Error| ImportError::Format("firefox csv", e.to_string());
-    let headers: Vec<String> = rdr.headers().map_err(err)?.iter().map(|h| h.trim().to_lowercase()).collect();
+    let headers: Vec<String> = rdr
+        .headers()
+        .map_err(err)?
+        .iter()
+        .map(|h| h.trim().to_lowercase())
+        .collect();
     let col = |n: &str| headers.iter().position(|h| h == n);
-    let (Some(url_c), Some(user_c), Some(pass_c)) = (col("url"), col("username"), col("password")) else {
-        return Err(ImportError::Format("firefox csv", "missing url/username/password columns".into()));
+    let (Some(url_c), Some(user_c), Some(pass_c)) = (col("url"), col("username"), col("password"))
+    else {
+        return Err(ImportError::Format(
+            "firefox csv",
+            "missing url/username/password columns".into(),
+        ));
     };
-    let (realm_c, created_c, changed_c) = (col("httprealm"), col("timecreated"), col("timepasswordchanged"));
+    let (realm_c, created_c, changed_c) = (
+        col("httprealm"),
+        col("timecreated"),
+        col("timepasswordchanged"),
+    );
     let mut b = Builder::default();
     for (i, rec) in rdr.records().enumerate() {
         let rec = rec.map_err(err)?;
         let get = |c: Option<usize>| c.and_then(|c| rec.get(c)).unwrap_or("").trim();
-        let (url, user, pass) = (get(Some(url_c)), get(Some(user_c)), rec.get(pass_c).unwrap_or(""));
-        let label = if url.is_empty() { format!("row {}", i + 2) } else { url.to_string() };
+        let (url, user, pass) = (
+            get(Some(url_c)),
+            get(Some(user_c)),
+            rec.get(pass_c).unwrap_or(""),
+        );
+        let label = if url.is_empty() {
+            format!("row {}", i + 2)
+        } else {
+            url.to_string()
+        };
         if url.is_empty() && user.is_empty() && pass.is_empty() {
             b.skip(label, "empty entry");
             continue;
@@ -28,7 +53,11 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
         // Title: the host of the url, falling back to the url itself.
         let host = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
         let host = host.split(['/', '?', '#']).next().unwrap_or(host);
-        let mut item = Item::new(ItemType::Login, if host.is_empty() { url } else { host }, now_ms);
+        let mut item = Item::new(
+            ItemType::Login,
+            if host.is_empty() { url } else { host },
+            now_ms,
+        );
         add_field(&mut item, "Username", FieldKind::Text, user);
         add_field(&mut item, "Password", FieldKind::Hidden, pass);
         add_url(&mut item, url);

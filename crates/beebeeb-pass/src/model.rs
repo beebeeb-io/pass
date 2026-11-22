@@ -255,7 +255,11 @@ pub fn template(t: ItemType) -> Vec<FieldSpec> {
             fs("Address", Multiline),
             fs("Company", Text),
         ],
-        ItemType::Wifi => vec![fs("SSID", Text), fs("Password", Hidden), fs("Security", Text)],
+        ItemType::Wifi => vec![
+            fs("SSID", Text),
+            fs("Password", Hidden),
+            fs("Security", Text),
+        ],
         ItemType::Ssh => vec![
             fs("Host", Text),
             fs("User", Text),
@@ -272,7 +276,11 @@ pub fn template(t: ItemType) -> Vec<FieldSpec> {
             fs("Expires", Date),
         ],
         ItemType::ApiCredential => {
-            vec![fs("Key ID", Text), fs("Secret", Hidden), fs("Endpoint", Url)]
+            vec![
+                fs("Key ID", Text),
+                fs("Secret", Hidden),
+                fs("Endpoint", Url),
+            ]
         }
         ItemType::Password => vec![fs("Password", Hidden)],
         ItemType::Document => vec![fs("Notes", Multiline)],

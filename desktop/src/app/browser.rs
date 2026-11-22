@@ -14,15 +14,24 @@ impl State {
     pub(crate) fn start_browsers(&mut self, dir: PathBuf) {
         let (inbox, wake) = (self.inbox.clone(), self.wake.clone());
         let notify = Box::new(move |e: BrowserEvent| {
-            inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Done::Browser(e));
+            inbox
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(Done::Browser(e));
             if let Some(w) = wake.get() {
                 w();
             }
         });
         let (session, email) = (self.session.clone(), self.acct_email.clone());
         let secrets = Box::new(move || {
-            let email = email.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()?;
-            session.lock().unwrap_or_else(std::sync::PoisonError::into_inner).handoff(&email)
+            let email = email
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()?;
+            session
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .handoff(&email)
         });
         self.browsers = Some(Browsers::start(dir, notify, secrets));
     }
@@ -35,7 +44,10 @@ impl State {
             .map(|k| k.email.clone())
             .unwrap_or_else(|| self.email.text.clone());
         let email = email.trim().to_lowercase();
-        *self.acct_email.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(email.clone());
+        *self
+            .acct_email
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(email.clone());
         if let Some(b) = &self.browsers {
             b.set_account(Some(email));
         }
@@ -50,7 +62,10 @@ impl State {
 
     /// Signed out: the service drops every pairing and tells the browsers.
     pub(super) fn browsers_signed_out(&mut self) {
-        *self.acct_email.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .acct_email
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         if let Some(b) = &self.browsers {
             b.set_account(None);
             b.set_state(AppState::SignedOut);
@@ -83,7 +98,10 @@ impl State {
         }
         raise_window();
         let u = &self.lock_ui;
-        let hello_on = self.hello_ok && self.keybag.as_ref().is_some_and(|k| k.has_hello()) && !u.hello_paused() && !u.ended;
+        let hello_on = self.hello_ok
+            && self.keybag.as_ref().is_some_and(|k| k.has_hello())
+            && !u.hello_paused()
+            && !u.ended;
         if hello_on && u.step.is_none() {
             self.unlock_hello();
         }

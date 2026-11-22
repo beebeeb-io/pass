@@ -1,26 +1,34 @@
-.link { max-width: 360px; margin: 8vh auto 0; display: flex; flex-direction: column; align-items: stretch; gap: 12px; padding: 0 16px; }
-.link .lockup { align-self: flex-start; }
-.link h1 { margin: 0; font-size: 22px; }
-.link .back { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; }
-.link-qr { align-self: center; background: #fff; border-radius: 16px; padding: 10px; line-height: 0; }
-.link-qr svg { width: 148px; height: 148px; shape-rendering: crispEdges; }
+.linkpage { display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
+.linkpage h1 { margin: 0; font-size: var(--fs-h1); }
+.link-qr { align-self: center; background: #fff; border-radius: 14px; padding: 10px; line-height: 0; }
+.link-qr svg { width: 156px; height: 156px; shape-rendering: crispEdges; }
 .link-qr path { fill: #000; }
 .link-qr.dim { opacity: 0.35; }
-.link-code { align-self: center; font-family: var(--mono); font-size: 22px; font-weight: 600; letter-spacing: 0.12em; }
-.link-meta { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--ink-3); font-size: 13px; }
-.link-pill { background: var(--paper-3); color: var(--ink-2); border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; }
-.link-as { display: flex; justify-content: space-between; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; font-size: 13px; }
-.link-as span:last-child { color: var(--ink-3); }
+.link-code { align-self: center; font-family: var(--mono); font-size: 20px; font-weight: 600; letter-spacing: 0.14em; }
+.link-meta { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--ink-3); font-size: var(--fs-sub); }
+.link-ring { width: 20px; height: 20px; transform: rotate(-90deg); fill: none; stroke-width: 2.5; }
+.link-ring .track { stroke: var(--hair); }
+.link-ring .arc { stroke: var(--amber-deep); stroke-linecap: round; }
+.link-as { display: flex; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: var(--card-r); padding: 10px var(--pad); font-size: var(--fs-body); }
+.link-as b { font-weight: 600; color: var(--ink); }
+.link-as span { margin-left: auto; color: var(--ink-3); }
+.link-as + button.link { align-self: center; margin-top: -4px; font-size: var(--fs-sub); }
 .link-note { display: flex; flex-direction: column; gap: 2px; background: var(--amber-bg); border-radius: 12px; padding: 10px 14px; font-size: 13px; }
 .link-note b { font-weight: 600; }
 .link-big { align-self: center; width: 72px; height: 72px; border-radius: 18px; background: var(--paper-3); display: grid; place-items: center; font-size: 30px; color: var(--ink-2); }
 .link-big.ok { background: var(--amber-bg); color: var(--amber-deep); }
 .link-center { text-align: center; }
 .link-center h1 { text-align: center; }
-.link form { display: flex; flex-direction: column; gap: 10px; text-align: left; }
+.linkpage form { display: flex; flex-direction: column; gap: 10px; text-align: left; }
 .approve-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .approve .code-in { font-family: var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
-.approve-card { max-width: 400px; display: flex; flex-direction: column; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; }
-.approve-card h2 { margin: 0; font-size: 20px; }
 .approve-code { font-family: var(--mono); background: var(--paper-3); border-radius: 10px; padding: 10px 12px; }
-.approve-actions { display: flex; flex-direction: column; gap: 8px; }
+.approve-form { display: flex; flex-direction: column; gap: 12px; }
+.approve-form .field .hint { margin-top: 6px; }
+.approve-go { display: flex; flex-direction: column; }
+.approve-group { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.approve-rows .approve-row { padding: 8px var(--pad); }
+.dlg-body .approve-code { font-family: var(--mono); background: var(--paper-3); border-radius: 10px; padding: 10px 12px; }
+.approve-pick { width: 100%; background: none; border: 0; border-bottom: 1px solid var(--line, currentColor); font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.approve-rows .approve-pick:last-child { border-bottom: 0; }
+.approve-pick:hover { background: var(--hover, rgba(127,127,127,.1)); }

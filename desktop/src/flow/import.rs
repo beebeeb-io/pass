@@ -44,7 +44,9 @@ fn put_with_backoff(
         };
         // Only a 429 is waited out here; offline and the rest surface to the caller as they always did.
         let outcome = match &e {
-            PassError::Transport(TransportError::Http { status: 429, .. }) => RetryOutcome::Status(429),
+            PassError::Transport(TransportError::Http { status: 429, .. }) => {
+                RetryOutcome::Status(429)
+            }
             _ => RetryOutcome::Fatal,
         };
         match policy.decide(attempts, outcome, None) {
@@ -57,10 +59,18 @@ fn put_with_backoff(
 /// Save many items. A 429 is retried with core's backoff; nothing is skipped silently: the result counts what
 /// went through and what did not. Ids are stable per item, so a second import adds no duplicates.
 pub fn import(s: &Shared, dir: &Path, vault: Uuid, items: Vec<Item>) -> Imported {
-    import_with(s, dir, vault, items, &|ms| std::thread::sleep(std::time::Duration::from_millis(ms)))
+    import_with(s, dir, vault, items, &|ms| {
+        std::thread::sleep(std::time::Duration::from_millis(ms))
+    })
 }
 
-fn import_with(s: &Shared, dir: &Path, vault: Uuid, items: Vec<Item>, wait: &dyn Fn(u64)) -> Imported {
+fn import_with(
+    s: &Shared,
+    dir: &Path,
+    vault: Uuid,
+    items: Vec<Item>,
+    wait: &dyn Fn(u64),
+) -> Imported {
     let mut sess = lock(s);
     let (mut added, mut failed) = (0, 0);
     let mut offline = false;
@@ -77,7 +87,11 @@ fn import_with(s: &Shared, dir: &Path, vault: Uuid, items: Vec<Item>, wait: &dyn
             }
         }
     }
-    Imported { added, failed, vault: persist(dir, sess.current(true)) }
+    Imported {
+        added,
+        failed,
+        vault: persist(dir, sess.current(true)),
+    }
 }
 
 #[cfg(test)]
@@ -92,8 +106,17 @@ mod tests {
     #[test]
     fn the_same_item_gets_the_same_id_on_a_second_import() {
         let v = Uuid::new_v4();
-        assert_eq!(import_id(&v, &item("Mail", 1)), import_id(&v, &item("Mail", 99)));
-        assert_ne!(import_id(&v, &item("Mail", 1)), import_id(&v, &item("Bank", 1)));
-        assert_ne!(import_id(&v, &item("Mail", 1)), import_id(&Uuid::new_v4(), &item("Mail", 1)));
+        assert_eq!(
+            import_id(&v, &item("Mail", 1)),
+            import_id(&v, &item("Mail", 99))
+        );
+        assert_ne!(
+            import_id(&v, &item("Mail", 1)),
+            import_id(&v, &item("Bank", 1))
+        );
+        assert_ne!(
+            import_id(&v, &item("Mail", 1)),
+            import_id(&Uuid::new_v4(), &item("Mail", 1))
+        );
     }
 }

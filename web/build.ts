@@ -10,20 +10,21 @@ if (!existsSync(wasmSrc)) {
   process.exit(1)
 }
 
+const out = process.env.PASS_WEB_DIST ?? 'dist'
 const hash = (b: string | Uint8Array) => Bun.hash(b).toString(16).padStart(16, '0').slice(0, 10)
 const sha = (() => {
   try { return Bun.spawnSync(['git', 'rev-parse', '--short', 'HEAD']).stdout.toString().trim() || 'dev' } catch { return 'dev' }
 })()
 
-await rm('dist', { recursive: true, force: true })
-await mkdir('dist/assets', { recursive: true })
-const tmp = '.build'
+await rm(out, { recursive: true, force: true })
+await mkdir(`${out}/assets`, { recursive: true })
+const tmp = `.build-${out.replace(/[^\w]/g, '_')}` // per out dir: two serves of one worktree can build at once
 await rm(tmp, { recursive: true, force: true })
 
 // wasm first: its hashed path is a build define.
 const wasmBytes = new Uint8Array(await Bun.file(wasmSrc).arrayBuffer())
 const wasmName = `beebeeb_pass_wasm_bg-${hash(wasmBytes)}.wasm`
-await Bun.write(`dist/assets/${wasmName}`, wasmBytes)
+await Bun.write(`${out}/assets/${wasmName}`, wasmBytes)
 
 const devId = process.env.BB_DEV ? 'jakpgmdokgefemkokciimljinncamiej' : ''
 // Release builds (no BB_DEV) detect 'installed' with the Chrome Web Store ID; dev/e2e builds keep the manifest-key ID.
@@ -53,7 +54,7 @@ if (!res.success) {
 }
 const js = await Bun.file(`${tmp}/main.js`).text()
 const jsName = `app-${hash(js)}.js`
-await Bun.write(`dist/assets/${jsName}`, js)
+await Bun.write(`${out}/assets/${jsName}`, js)
 await rm(tmp, { recursive: true, force: true })
 
 // CSS: base first, then the rest; font urls point at /fonts.
@@ -62,10 +63,10 @@ let css = ''
 for (const f of files) css += (await Bun.file(`../ui/styles/${f}`).text()) + '\n'
 css = css.replace(/url\((['"]?)fonts\//g, 'url($1/fonts/')
 const cssName = `app-${hash(css)}.css`
-await Bun.write(`dist/assets/${cssName}`, css)
+await Bun.write(`${out}/assets/${cssName}`, css)
 
 const html = (await Bun.file('index.html').text()).replace('/assets/app.js', `/assets/${jsName}`).replace('/assets/app.css', `/assets/${cssName}`)
-await Bun.write('dist/index.html', html)
-await cp('public', 'dist', { recursive: true })
-await cp('../ui/fonts', 'dist/fonts', { recursive: true })
-console.log(`built dist/ (${sha}): ${jsName} ${cssName} ${wasmName}`)
+await Bun.write(`${out}/index.html`, html)
+await cp('public', out, { recursive: true })
+await cp('../ui/fonts', `${out}/fonts`, { recursive: true })
+console.log(`built ${out}/ (${sha}): ${jsName} ${cssName} ${wasmName}`)

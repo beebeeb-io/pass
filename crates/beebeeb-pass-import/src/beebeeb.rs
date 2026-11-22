@@ -14,17 +14,28 @@ const NAME: &str = "beebeeb";
 /// Refuse an entry that inflates past this (zip bomb guard).
 const MAX_JSON: u64 = 512 * 1024 * 1024;
 
-pub(crate) fn import(data: &[u8], _now_ms: i64, password: Option<&str>) -> Result<Import, ImportError> {
+pub(crate) fn import(
+    data: &[u8],
+    _now_ms: i64,
+    password: Option<&str>,
+) -> Result<Import, ImportError> {
     let err = |m: &str| ImportError::Format(NAME, m.to_string());
-    let password = password.filter(|p| !p.is_empty()).ok_or_else(|| err("the file password is required"))?;
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|_| err("not a Beebeeb Pass file"))?;
+    let password = password
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| err("the file password is required"))?;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data))
+        .map_err(|_| err("not a Beebeeb Pass file"))?;
     let mut buf = Vec::new();
     {
-        let f = zip.by_name_decrypt("beebeeb-pass.json", password.as_bytes()).map_err(|e| match e {
-            zip::result::ZipError::FileNotFound => err("not a Beebeeb Pass file"),
-            _ => err("wrong password or damaged file"),
-        })?;
-        f.take(MAX_JSON).read_to_end(&mut buf).map_err(|_| err("wrong password or damaged file"))?;
+        let f = zip
+            .by_name_decrypt("beebeeb-pass.json", password.as_bytes())
+            .map_err(|e| match e {
+                zip::result::ZipError::FileNotFound => err("not a Beebeeb Pass file"),
+                _ => err("wrong password or damaged file"),
+            })?;
+        f.take(MAX_JSON)
+            .read_to_end(&mut buf)
+            .map_err(|_| err("wrong password or damaged file"))?;
     }
     let root: Value = serde_json::from_slice(&buf).map_err(|_| err("damaged file"))?;
     if root.get("format").and_then(Value::as_str) != Some("beebeeb-pass") {
@@ -32,14 +43,37 @@ pub(crate) fn import(data: &[u8], _now_ms: i64, password: Option<&str>) -> Resul
     }
     match root.get("version").and_then(Value::as_u64) {
         Some(1) => {}
-        v => return Err(ImportError::Format(NAME, format!("unsupported file version {v:?}"))),
+        v => {
+            return Err(ImportError::Format(
+                NAME,
+                format!("unsupported file version {v:?}"),
+            ));
+        }
     }
     let mut b = Builder::default();
-    for vault in root.get("vaults").and_then(Value::as_array).into_iter().flatten() {
-        let vname = vault.get("name").and_then(Value::as_str).unwrap_or("").trim();
-        for e in vault.get("items").and_then(Value::as_array).into_iter().flatten() {
+    for vault in root
+        .get("vaults")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let vname = vault
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        for e in vault
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             let raw = e.get("item").cloned().unwrap_or(Value::Null);
-            let title = raw.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+            let title = raw
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let mut item: Item = match serde_json::from_value(raw) {
                 Ok(i) => i,
                 Err(_) => {
@@ -54,7 +88,10 @@ pub(crate) fn import(data: &[u8], _now_ms: i64, password: Option<&str>) -> Resul
             if !item.attachments.is_empty() {
                 b.skip(
                     item.title.clone(),
-                    format!("{} attachment(s) not imported yet (add them again)", item.attachments.len()),
+                    format!(
+                        "{} attachment(s) not imported yet (add them again)",
+                        item.attachments.len()
+                    ),
                 );
                 item.attachments.clear();
             }

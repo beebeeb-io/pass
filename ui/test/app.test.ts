@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { genLengthOk, importLine, strengthLabel } from '../src/app/model.ts'
+import { genLengthOk, importCounts, importLine, strengthLabel } from '../src/app/model.ts'
 import { normAutoLock, normHost, Pass } from '../src/pass.ts'
 import type { Env, KV } from '../src/pass.ts'
 
@@ -8,12 +8,20 @@ test('import line shows counts and skips', () => {
   expect(importLine({ total: 3, counts: { login: 3 }, skipped: [{ label: 'x', reason: 'r' }] }, 'Personal')).toBe('Import 3 items into Personal (1 skipped)')
   expect(importLine({ total: 1, counts: { note: 1 }, skipped: [] }, 'V')).toBe('Import 1 item into V')
 })
+test('import preview counts every type and adds up to the total', () => {
+  const counts = { login: 3, wifi: 1, passport: 1, driver_licence: 2, ssh: 1, custom: 1, future_type: 2 }
+  const total = Object.values(counts).reduce((a, b) => a + b, 0)
+  const line = importCounts({ total, counts: counts as any, skipped: [] })
+  expect(line).toBe('3 logins, 1 custom items, 1 wi-fi networks, 1 ssh keys, 1 passports, 2 driver licences, 2 other')
+  expect(line.split(', ').reduce((a, x) => a + Number(x.split(' ')[0]), 0)).toBe(total)
+})
 test('generator helpers', () => {
   expect(genLengthOk(7)).toBe(false); expect(genLengthOk(20)).toBe(true); expect(genLengthOk(41)).toBe(false)
   expect(strengthLabel(40)).toBe('Weak · 40 bits'); expect(strengthLabel(120)).toBe('Very strong · 120 bits')
 })
 test('auto-lock and never-offer normalisation', () => {
-  expect(normAutoLock(5)).toBe(5); expect(normAutoLock(7)).toBe(15); expect(normAutoLock('abc')).toBe(15)
+  expect(normAutoLock(5)).toBe(5); expect(normAutoLock(7)).toBe(1); expect(normAutoLock('abc')).toBe(1)
+  expect(normAutoLock(0)).toBe(0); expect(normAutoLock(0.05)).toBe(0.05); expect(normAutoLock(15)).toBe(15); expect(normAutoLock(undefined)).toBe(1); expect(normAutoLock(null)).toBe(1)
   expect(normHost(' https://WWW.Example.com/login ')).toBe('example.com')
 })
 
@@ -25,9 +33,9 @@ test('auto-lock setting is stored, applied to the lock timer and survives a work
   const local = kv(); const sched: number[] = []
   const mk = () => new Pass({ local, fetch: (async () => new Response('{}')) as any, makeSession: async () => { throw new Error('x') }, scheduleLock: (m) => void sched.push(m), cancelLock() {}, writeClipboard: async () => {} } satisfies Env)
   const p = mk()
-  expect(await p.autoLockMinutes()).toBe(15)
+  expect(await p.autoLockMinutes()).toBe(1)
   expect(await p.setAutoLockMinutes(5)).toBe(5)
-  expect(await p.setAutoLockMinutes(999)).toBe(15)
+  expect(await p.setAutoLockMinutes(999)).toBe(1)
   await p.setAutoLockMinutes(30)
   const p2 = mk()
   await p2.state()
@@ -62,4 +70,11 @@ test('send viewer: a 410 that mentions used-up is "used up", a bare expiry is "e
   expect(goneIsExpired('http 410: views exhausted')).toBe(false)
   expect(goneIsExpired('http 410: gone')).toBe(false)
   expect(goneIsExpired('http 410: link expired')).toBe(true)
+  const { goneReason } = await import('../src/app/send.ts')
+  const b = (r: string) => `http 410: {"error":"gone","message":"send expired or used up","reason":"${r}"}`
+  expect(goneReason(b('used_up'))).toBe('used_up')
+  expect(goneReason(b('expired'))).toBe('expired')
+  expect(goneReason(b('revoked'))).toBe('revoked')
+  expect(goneReason('http 410: link expired')).toBe('expired')
+  expect(goneReason('http 410: gone')).toBe('used_up')
 })

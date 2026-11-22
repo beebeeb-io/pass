@@ -9,8 +9,8 @@ use crate::auth::AuthSession;
 use crate::http::HttpDriver;
 use crate::lock::{self, Proof};
 use crate::pair::{
-    AppState, Channel, ExtHandshake, Handoff, Inner, PairError, PairRecord, PendingPair, Reason, Side, Wire,
-    account_tag, new_nonce,
+    AppState, Channel, ExtHandshake, Handoff, Inner, PairError, PairRecord, PendingPair, Reason,
+    Side, Wire, account_tag, new_nonce,
 };
 
 /// A held handoff is dropped after this long untaken.
@@ -55,7 +55,10 @@ pub struct Step {
 
 impl Step {
     fn event(e: ExtEvent) -> Self {
-        Self { send: vec![], event: Some(e) }
+        Self {
+            send: vec![],
+            event: Some(e),
+        }
     }
 }
 
@@ -65,7 +68,10 @@ enum Stage {
     /// `pair_commit` sent, waiting for the offer.
     Committed(ExtHandshake),
     /// Code shown; `confirmed` once the user said yes and `pair_confirm` went out.
-    Pending { pair: PendingPair, confirmed: bool },
+    Pending {
+        pair: PendingPair,
+        confirmed: bool,
+    },
     /// A record, no session yet.
     Paired,
     /// `open` sent with this nonce.
@@ -114,7 +120,10 @@ impl ExtPeer {
         if let Some(rec) = &self.record {
             let nonce = new_nonce();
             self.stage = Stage::Opening(nonce);
-            return Wire::Open { pair_id: rec.pair_id, nonce };
+            return Wire::Open {
+                pair_id: rec.pair_id,
+                nonce,
+            };
         }
         let (hs, commit) = ExtHandshake::new(&self.email);
         self.stage = Stage::Committed(hs);
@@ -128,7 +137,9 @@ impl ExtPeer {
                 *confirmed = true;
                 Wire::PairConfirm { mac: pair.mac() }
             }
-            _ => Wire::Refused { reason: Reason::Declined },
+            _ => Wire::Refused {
+                reason: Reason::Declined,
+            },
         }
     }
 
@@ -167,7 +178,9 @@ impl ExtPeer {
             Stage::Open(ch) => ch.seal(&inner).ok(),
             _ => None,
         };
-        wire.unwrap_or(Wire::Refused { reason: Reason::Declined })
+        wire.unwrap_or(Wire::Refused {
+            reason: Reason::Declined,
+        })
     }
 
     /// [`Self::receive_at`] with the system clock (not on wasm: pass the time).
@@ -205,7 +218,9 @@ impl ExtPeer {
                 self.stage = Stage::Dead;
                 self.handoff = None;
                 Step {
-                    send: vec![Wire::Refused { reason: Reason::Mismatch }],
+                    send: vec![Wire::Refused {
+                        reason: Reason::Mismatch,
+                    }],
                     event: Some(ExtEvent::Refused(Reason::Mismatch)),
                 }
             }
@@ -221,7 +236,11 @@ impl ExtPeer {
         if r == Reason::UnknownPair {
             self.drop_record();
         }
-        self.stage = if self.record.is_some() { Stage::Paired } else { Stage::Idle };
+        self.stage = if self.record.is_some() {
+            Stage::Paired
+        } else {
+            Stage::Idle
+        };
         Step::event(ExtEvent::Refused(r))
     }
 
@@ -242,10 +261,19 @@ impl ExtPeer {
             Stage::Committed(hs) => {
                 let (pair, reveal) = hs.on_offer(wire)?;
                 let code = pair.code();
-                self.stage = Stage::Pending { pair, confirmed: false };
-                Ok(Step { send: vec![reveal], event: Some(ExtEvent::Code(code)) })
+                self.stage = Stage::Pending {
+                    pair,
+                    confirmed: false,
+                };
+                Ok(Step {
+                    send: vec![reveal],
+                    event: Some(ExtEvent::Code(code)),
+                })
             }
-            Stage::Pending { mut pair, confirmed } => {
+            Stage::Pending {
+                mut pair,
+                confirmed,
+            } => {
                 let Wire::PairDone { mac } = wire else {
                     return Err(PairError::Format("expected pair_done".into()));
                 };

@@ -18,6 +18,17 @@ export function importErrorKind(msg: string): 'encrypted' | 'wrongpw' | 'format'
   return 'format'
 }
 
+const COUNT_KEYS = ['login', 'card', 'identity', 'note', 'password', 'custom', 'wifi', 'ssh', 'passport', 'driver_licence', 'api_credential', 'document', 'passkey']
+
+/** "3 logins, 2 notes, 1 other": every created item is counted, so the parts add up to p.total. */
+export function importCounts(p: ImportPreview): string {
+  const c = p.counts as Record<string, number | undefined>
+  const parts = COUNT_KEYS.filter((k) => (c[k] ?? 0) > 0).map((k) => `${c[k]} ${t(`import.count.${k}`).toLowerCase()}`)
+  const other = Object.entries(c).filter(([k, n]) => !COUNT_KEYS.includes(k) && (n ?? 0) > 0).reduce((a, [, n]) => a + (n ?? 0), 0)
+  if (other) parts.push(`${other} ${t('import.count.other').toLowerCase()}`)
+  return parts.join(', ')
+}
+
 /** The commit button text: what will be added, and the skips that will not be. */
 export function importLine(p: ImportPreview, vaultName: string): string {
   if (p.total === 0) return t('import.nothing')

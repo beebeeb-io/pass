@@ -1,6 +1,6 @@
 //! The item editor's working copy: text boxes for every part of an item, checked before it is sealed.
 
-use beebeeb_pass::model::{template, Field, FieldKind, Item, ItemType, Section};
+use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, Section, template};
 use beebeeb_pass::totp::Totp;
 use rune::TextEdit;
 use uuid::Uuid;
@@ -44,7 +44,10 @@ pub const ADDABLE: [(FieldKind, &str); 8] = [
 
 /// Kinds that are masked by default.
 pub fn is_secret(kind: FieldKind) -> bool {
-    matches!(kind, FieldKind::Hidden | FieldKind::Pin | FieldKind::SshPrivate)
+    matches!(
+        kind,
+        FieldKind::Hidden | FieldKind::Pin | FieldKind::SshPrivate
+    )
 }
 
 pub struct Draft {
@@ -83,7 +86,13 @@ fn draft_field(f: &Field) -> DraftField {
 }
 
 fn seal(f: &DraftField) -> Field {
-    Field { id: f.id.clone(), name: f.name.text.trim().to_string(), kind: f.kind, value: f.value.text.clone(), requestable: f.requestable }
+    Field {
+        id: f.id.clone(),
+        name: f.name.text.trim().to_string(),
+        kind: f.kind,
+        value: f.value.text.clone(),
+        requestable: f.requestable,
+    }
 }
 
 fn kept(f: &&DraftField) -> bool {
@@ -92,7 +101,13 @@ fn kept(f: &&DraftField) -> bool {
 
 impl DraftField {
     pub fn new(name: &str, kind: FieldKind, value: &str) -> Self {
-        let mut f = DraftField { id: Uuid::new_v4().to_string(), name: edit(name), kind, value: edit(value), requestable: false };
+        let mut f = DraftField {
+            id: Uuid::new_v4().to_string(),
+            name: edit(name),
+            kind,
+            value: edit(value),
+            requestable: false,
+        };
         if is_secret(kind) {
             f.value = f.value.secure();
         }
@@ -107,7 +122,10 @@ impl Draft {
 
     /// A new item of a type, with the fields people expect for it.
     pub fn new_of(item_type: ItemType) -> Self {
-        let fields = template(item_type).into_iter().map(|f| DraftField::new(f.name, f.kind, "")).collect();
+        let fields = template(item_type)
+            .into_iter()
+            .map(|f| DraftField::new(f.name, f.kind, ""))
+            .collect();
         Draft {
             id: None,
             item_type,
@@ -169,7 +187,9 @@ impl Draft {
 
     /// Finish the "name it" step: the field is added only with a name.
     pub fn finish_add(&mut self) -> bool {
-        let AddStep::Name(kind) = self.adding else { return false };
+        let AddStep::Name(kind) = self.adding else {
+            return false;
+        };
         let name = self.new_name.text.trim().to_string();
         if name.is_empty() {
             return false;
@@ -186,7 +206,11 @@ impl Draft {
     }
 
     pub fn add_section(&mut self, name: &str) {
-        self.sections.push(DraftSection { id: Uuid::new_v4().to_string(), name: edit(name), fields: vec![] });
+        self.sections.push(DraftSection {
+            id: Uuid::new_v4().to_string(),
+            name: edit(name),
+            fields: vec![],
+        });
     }
 
     pub fn remove_section(&mut self, i: usize) {
@@ -194,7 +218,6 @@ impl Draft {
             self.sections.remove(i);
         }
     }
-
 
     fn list_mut(&mut self, section: Option<usize>) -> Option<&mut Vec<DraftField>> {
         match section {
@@ -218,7 +241,9 @@ impl Draft {
 
     /// Move a field up (-1) or down (+1) inside its list; false when it is at the edge.
     pub fn move_field(&mut self, (section, n): Slot, delta: isize) -> bool {
-        let Some(list) = self.list_mut(section) else { return false };
+        let Some(list) = self.list_mut(section) else {
+            return false;
+        };
         let to = n as isize + delta;
         if n >= list.len() || to < 0 || to as usize >= list.len() {
             return false;
@@ -251,7 +276,10 @@ impl Draft {
             ("Public key", FieldKind::SshPublic, pair.public),
             ("Fingerprint", FieldKind::Text, pair.fingerprint),
         ] {
-            let at = self.fields.iter().position(|f| f.kind == kind && (kind != FieldKind::Text || f.name.text == name));
+            let at = self
+                .fields
+                .iter()
+                .position(|f| f.kind == kind && (kind != FieldKind::Text || f.name.text == name));
             match at {
                 Some(i) => self.fields[i].value.replace_text(value),
                 None => self.fields.push(DraftField::new(name, kind, &value)),
@@ -270,7 +298,10 @@ impl Draft {
         if !totp.is_empty() && Totp::parse(totp).is_err() {
             return Err("The one-time password isn't a valid secret or otpauth link.");
         }
-        let mut item = self.base.clone().unwrap_or_else(|| Item::new(self.item_type, title, now_ms));
+        let mut item = self
+            .base
+            .clone()
+            .unwrap_or_else(|| Item::new(self.item_type, title, now_ms));
         item.title = title.to_string();
         item.fields = self.fields.iter().filter(kept).map(seal).collect();
         item.sections = self
@@ -285,7 +316,11 @@ impl Draft {
         let url = self.url.text.trim();
         // The editor shows the first website; further ones on an imported item stay.
         let rest = item.urls.split_off(item.urls.len().min(1));
-        item.urls = if url.is_empty() { vec![] } else { vec![url.to_string()] };
+        item.urls = if url.is_empty() {
+            vec![]
+        } else {
+            vec![url.to_string()]
+        };
         item.urls.extend(rest);
         item.totp = (!totp.is_empty()).then(|| totp.to_string());
         item.notes = self.notes.text.clone();
@@ -312,7 +347,13 @@ mod tests {
     #[test]
     fn editing_keeps_ids_created_time_and_custom_fields() {
         let mut item = Item::new(ItemType::Login, "Old", 5);
-        item.fields = vec![Field { id: "f1".into(), name: "PIN".into(), kind: FieldKind::Hidden, value: "1234".into(), requestable: false }];
+        item.fields = vec![Field {
+            id: "f1".into(),
+            name: "PIN".into(),
+            kind: FieldKind::Hidden,
+            value: "1234".into(),
+            requestable: false,
+        }];
         let mut d = Draft::from_item(Uuid::new_v4(), &item);
         d.title.text = "New".into();
         d.add_field(FieldKind::Text);
@@ -320,7 +361,10 @@ mod tests {
         d.fields[1].value.text = "x".into();
         d.add_field(FieldKind::Text); // left empty: dropped
         let out = d.to_item(9).unwrap();
-        assert_eq!((out.title.as_str(), out.created, out.updated), ("New", 5, 9));
+        assert_eq!(
+            (out.title.as_str(), out.created, out.updated),
+            ("New", 5, 9)
+        );
         assert_eq!(out.fields.len(), 2);
         assert_eq!(out.fields[0].id, "f1");
         assert_eq!(out.fields[0].value, "1234");
@@ -357,7 +401,14 @@ mod tests {
         d.title.text = "box".into();
         assert!(d.generate_ssh());
         let item = d.to_item(1).unwrap();
-        let get = |k| item.fields.iter().find(|f| f.kind == k).unwrap().value.clone();
+        let get = |k| {
+            item.fields
+                .iter()
+                .find(|f| f.kind == k)
+                .unwrap()
+                .value
+                .clone()
+        };
         assert!(get(FieldKind::SshPrivate).contains("OPENSSH PRIVATE KEY"));
         assert!(get(FieldKind::SshPublic).starts_with("ssh-ed25519 "));
         let n = item.fields.len();

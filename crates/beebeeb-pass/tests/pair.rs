@@ -22,7 +22,10 @@ fn pair() -> (PairRecord, PairRecord, String) {
 fn channels() -> (Channel, Channel) {
     let (e, a, _) = pair();
     let (en, an) = (new_nonce(), new_nonce());
-    (Channel::new(&e, Side::Ext, en, an), Channel::new(&a, Side::App, en, an))
+    (
+        Channel::new(&e, Side::Ext, en, an),
+        Channel::new(&a, Side::App, en, an),
+    )
 }
 
 fn refused(r: Result<impl Sized>) -> Reason {
@@ -51,15 +54,28 @@ fn reveal_not_matching_commit_is_refused() {
     let (ext, commit) = ExtHandshake::new(EMAIL);
     let (app, offer) = AppHandshake::new(EMAIL, &commit).unwrap();
     let (_, reveal) = ext.on_offer(&offer).unwrap();
-    let Wire::PairReveal { public, mut salt } = reveal else { panic!() };
+    let Wire::PairReveal { public, mut salt } = reveal else {
+        panic!()
+    };
     salt[0] ^= 1;
-    assert_eq!(refused(app.on_reveal(&Wire::PairReveal { public, salt })), Reason::Mismatch);
+    assert_eq!(
+        refused(app.on_reveal(&Wire::PairReveal { public, salt })),
+        Reason::Mismatch
+    );
     // a different key under the same salt is refused too
     let (ext, commit) = ExtHandshake::new(EMAIL);
     let (app, offer) = AppHandshake::new(EMAIL, &commit).unwrap();
-    let (_, Wire::PairReveal { salt, .. }) = ext.on_offer(&offer).unwrap() else { panic!() };
+    let (_, Wire::PairReveal { salt, .. }) = ext.on_offer(&offer).unwrap() else {
+        panic!()
+    };
     let other = derive_x25519_public(&[7u8; 32]);
-    assert_eq!(refused(app.on_reveal(&Wire::PairReveal { public: other, salt })), Reason::Mismatch);
+    assert_eq!(
+        refused(app.on_reveal(&Wire::PairReveal {
+            public: other,
+            salt
+        })),
+        Reason::Mismatch
+    );
 }
 
 #[test]
@@ -69,19 +85,38 @@ fn key_swapped_in_the_middle_gives_different_codes() {
     let mitm_pub = derive_x25519_public(&mitm_priv);
     let (ext, commit) = ExtHandshake::new(EMAIL);
     let (app, offer) = AppHandshake::new(EMAIL, &commit).unwrap();
-    let Wire::PairOffer { pair_id, .. } = offer else { panic!() };
-    let (ext_p, reveal) = ext.on_offer(&Wire::PairOffer { public: mitm_pub, pair_id }).unwrap();
+    let Wire::PairOffer { pair_id, .. } = offer else {
+        panic!()
+    };
+    let (ext_p, reveal) = ext
+        .on_offer(&Wire::PairOffer {
+            public: mitm_pub,
+            pair_id,
+        })
+        .unwrap();
     // the app receives the reveal with the attacker's key where the extension's should be: commit check fails
-    let Wire::PairReveal { salt, .. } = reveal else { panic!() };
+    let Wire::PairReveal { salt, .. } = reveal else {
+        panic!()
+    };
     assert_eq!(
-        refused(app.on_reveal(&Wire::PairReveal { public: mitm_pub, salt })),
+        refused(app.on_reveal(&Wire::PairReveal {
+            public: mitm_pub,
+            salt
+        })),
         Reason::Mismatch
     );
     // and a MITM who relays the real commit/reveal but swaps only the app key: codes differ
     let (ext, commit) = ExtHandshake::new(EMAIL);
     let (app, offer) = AppHandshake::new(EMAIL, &commit).unwrap();
-    let Wire::PairOffer { pair_id, .. } = offer else { panic!() };
-    let (mut ext2, reveal) = ext.on_offer(&Wire::PairOffer { public: mitm_pub, pair_id }).unwrap();
+    let Wire::PairOffer { pair_id, .. } = offer else {
+        panic!()
+    };
+    let (mut ext2, reveal) = ext
+        .on_offer(&Wire::PairOffer {
+            public: mitm_pub,
+            pair_id,
+        })
+        .unwrap();
     let mut app2 = app.on_reveal(&reveal).unwrap();
     assert_ne!(ext2.code(), app2.code());
     assert!(ext2.verify_peer(&app2.mac()).is_err());
@@ -92,7 +127,10 @@ fn key_swapped_in_the_middle_gives_different_codes() {
 #[test]
 fn another_account_is_refused_at_new() {
     let (_ext, commit) = ExtHandshake::new("eve@example.org");
-    assert_eq!(refused(AppHandshake::new(EMAIL, &commit)), Reason::OtherAccount);
+    assert_eq!(
+        refused(AppHandshake::new(EMAIL, &commit)),
+        Reason::OtherAccount
+    );
 }
 
 #[test]
@@ -107,7 +145,10 @@ fn wrong_mac_is_refused_and_no_record_without_it() {
     // a side's own MAC is not accepted as the peer's
     assert_eq!(refused(ext_p.verify_peer(&ext_p.mac())), Reason::Mismatch);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ext_p.finish()));
-    assert!(r.is_err(), "finish before a verified MAC must not yield a record");
+    assert!(
+        r.is_err(),
+        "finish before a verified MAC must not yield a record"
+    );
 }
 
 #[test]
@@ -116,7 +157,10 @@ fn channel_round_trips_both_ways() {
     let w = e.seal(&Inner::RequestUnlock).unwrap();
     assert!(matches!(a.open(&w).unwrap(), Inner::RequestUnlock));
     let w = a.seal(&Inner::State(AppState::Locked)).unwrap();
-    assert!(matches!(e.open(&w).unwrap(), Inner::State(AppState::Locked)));
+    assert!(matches!(
+        e.open(&w).unwrap(),
+        Inner::State(AppState::Locked)
+    ));
     let w = e.seal(&Inner::Lock).unwrap();
     assert!(matches!(a.open(&w).unwrap(), Inner::Lock));
 }
@@ -136,7 +180,9 @@ fn channel_refuses_replay_reorder_truncation_tamper() {
     // truncated and tampered ciphertext, and a seq rewritten to the expected number
     for mutate in [0, 1, 2] {
         let (mut e, mut a) = channels();
-        let Wire::Msg { seq, mut ct } = e.seal(&Inner::Lock).unwrap() else { panic!() };
+        let Wire::Msg { seq, mut ct } = e.seal(&Inner::Lock).unwrap() else {
+            panic!()
+        };
         match mutate {
             0 => ct.truncate(ct.len() - 1),
             1 => {
@@ -145,16 +191,26 @@ fn channel_refuses_replay_reorder_truncation_tamper() {
             }
             _ => ct.truncate(10),
         }
-        assert!(matches!(a.open(&Wire::Msg { seq, ct }), Err(PairError::Decrypt)));
+        assert!(matches!(
+            a.open(&Wire::Msg { seq, ct }),
+            Err(PairError::Decrypt)
+        ));
         // the channel is closed for good afterwards
         let ok = e.seal(&Inner::Lock).unwrap();
         assert!(matches!(a.open(&ok), Err(PairError::Closed)));
     }
     // frame whose seq is bumped while the aad says otherwise: same-number swap of two frames
     let (mut e, mut a) = channels();
-    let Wire::Msg { ct: ct1, .. } = e.seal(&Inner::Lock).unwrap() else { panic!() };
-    let Wire::Msg { ct: ct2, .. } = e.seal(&Inner::SignedOut).unwrap() else { panic!() };
-    assert!(matches!(a.open(&Wire::Msg { seq: 1, ct: ct2 }), Err(PairError::Decrypt)));
+    let Wire::Msg { ct: ct1, .. } = e.seal(&Inner::Lock).unwrap() else {
+        panic!()
+    };
+    let Wire::Msg { ct: ct2, .. } = e.seal(&Inner::SignedOut).unwrap() else {
+        panic!()
+    };
+    assert!(matches!(
+        a.open(&Wire::Msg { seq: 1, ct: ct2 }),
+        Err(PairError::Decrypt)
+    ));
     drop(ct1);
 }
 
@@ -191,7 +247,9 @@ fn unlock_round_trips_master_and_token() {
         account: account_tag(EMAIL),
     };
     let w = a.seal(&Inner::Unlock(handoff)).unwrap();
-    let Inner::Unlock(h) = e.open(&w).unwrap() else { panic!("not unlock") };
+    let Inner::Unlock(h) = e.open(&w).unwrap() else {
+        panic!("not unlock")
+    };
     assert_eq!(*h.master.to_bytes(), [42u8; 32]);
     assert_eq!(h.token.as_str(), "tok-123");
     assert_eq!(h.account, account_tag(EMAIL));
@@ -202,12 +260,18 @@ fn wire_json_shapes() {
     let (_, commit) = ExtHandshake::new(EMAIL);
     let v: serde_json::Value = serde_json::to_value(&commit).unwrap();
     assert_eq!(v["t"], "pair_commit");
-    let w = Wire::PairReveal { public: [1u8; 32], salt: [2u8; 16] };
+    let w = Wire::PairReveal {
+        public: [1u8; 32],
+        salt: [2u8; 16],
+    };
     let v = serde_json::to_value(&w).unwrap();
     assert!(v["pub"].is_string() && v["salt"].is_string());
     let back: Wire = serde_json::from_value(v).unwrap();
     assert_eq!(back, w);
-    let r = serde_json::to_value(Wire::Refused { reason: Reason::OtherAccount }).unwrap();
+    let r = serde_json::to_value(Wire::Refused {
+        reason: Reason::OtherAccount,
+    })
+    .unwrap();
     assert_eq!(r["reason"], "other_account");
     let bad = serde_json::json!({"t":"pair_done","mac":"AAAA"});
     assert!(serde_json::from_value::<Wire>(bad).is_err());

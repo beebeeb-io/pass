@@ -1,4 +1,4 @@
-// Serves dist/ on :5175 (run `bun run build` first) with the headers of nginx.conf; connect-src is the origin of
+// Serves dist/ (PASS_WEB_DIST) on :5175 (PASS_WEB_PORT) (run `bun run build` first) with the headers of nginx.conf; connect-src is the origin of
 // BB_API_URL. Any path that is not a file falls back to index.html (/s/<id> Send viewer).
 import { join, normalize } from 'node:path'
 const conf = await Bun.file(join(import.meta.dir, 'nginx.conf')).text()
@@ -7,10 +7,11 @@ for (const m of conf.matchAll(/^\s*add_header\s+(\S+)\s+"([^"]*)"\s+always;/gm))
 const api = process.env.BB_API_URL ?? 'https://api.beebeeb.io/api'
 headers['Content-Security-Policy'] = headers['Content-Security-Policy']!.replace(/connect-src [^;]*/, `connect-src 'self' ${new URL(api).origin}`)
 delete headers['Strict-Transport-Security'] // plain http on localhost
-const dist = join(import.meta.dir, 'dist')
+const dist = join(import.meta.dir, process.env.PASS_WEB_DIST ?? 'dist')
+const port = Number(process.env.PASS_WEB_PORT ?? 5175)
 
 Bun.serve({
-  port: 5175,
+  port,
   async fetch(req) {
     const p = decodeURIComponent(new URL(req.url).pathname)
     const rel = normalize(p).replace(/^(\.\.[/\\])+/, '')
@@ -26,4 +27,4 @@ Bun.serve({
     return new Response(file, { headers: h })
   },
 })
-console.log('http://localhost:5175')
+console.log(`http://localhost:${port}`)

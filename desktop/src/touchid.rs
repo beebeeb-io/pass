@@ -9,7 +9,8 @@
 use super::{Availability, HelloError};
 use objc2_local_authentication::{LAContext, LAPolicy};
 use security_framework::passwords::{
-    PasswordOptions, delete_generic_password_options, generic_password, set_generic_password_options,
+    PasswordOptions, delete_generic_password_options, generic_password,
+    set_generic_password_options,
 };
 use security_framework::passwords_options::AccessControlOptions;
 use security_framework::random::SecRandom;
@@ -74,7 +75,9 @@ fn options(service: &str) -> PasswordOptions {
 
 pub fn availability() -> Availability {
     let context = unsafe { LAContext::new() };
-    match unsafe { context.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthenticationWithBiometrics) } {
+    match unsafe {
+        context.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthenticationWithBiometrics)
+    } {
         Ok(()) => Availability::Available,
         Err(_) => Availability::Unavailable,
     }
@@ -84,12 +87,18 @@ pub fn secret(enroll: bool) -> Result<Zeroizing<[u8; 32]>, HelloError> {
     if availability() != Availability::Available {
         return Err(HelloError::Unavailable);
     }
-    if enroll { create(service()) } else { read(service()) }
+    if enroll {
+        create(service())
+    } else {
+        read(service())
+    }
 }
 
 fn create(service: &str) -> Result<Zeroizing<[u8; 32]>, HelloError> {
     let mut fresh = Zeroizing::new([0u8; 32]);
-    SecRandom::default().copy_bytes(&mut fresh[..]).map_err(|_| HelloError::Failed)?;
+    SecRandom::default()
+        .copy_bytes(&mut fresh[..])
+        .map_err(|_| HelloError::Failed)?;
     // A new enrolment replaces any old secret; a missing one is fine.
     if let Err(e) = delete_generic_password_options(options(service)) {
         if e.code() != ERR_ITEM_NOT_FOUND {
@@ -135,7 +144,8 @@ mod tests {
     #[test]
     #[ignore]
     fn enrol_then_unlock_with_touch_id() {
-        let made = create("io.beebeeb.pass.touchid.test").unwrap_or_else(|e| panic!("{e:?} {}", detail()));
+        let made =
+            create("io.beebeeb.pass.touchid.test").unwrap_or_else(|e| panic!("{e:?} {}", detail()));
         let again = read("io.beebeeb.pass.touchid.test").unwrap();
         assert_eq!(*made, *again);
         let _ = delete_generic_password_options(options("io.beebeeb.pass.touchid.test"));

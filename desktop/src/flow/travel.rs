@@ -19,7 +19,9 @@ pub struct TravelInfo {
 /// its last known mode and shows the problem), never "travel is off".
 pub fn load(s: &Shared) -> Result<TravelInfo, Fail> {
     let mut sess = lock(s);
-    let on = sess.with_parts(|auth, _| block_on(travel_state(auth))).map_err(|e| fail(&e))?;
+    let on = sess
+        .with_parts(|auth, _| block_on(travel_state(auth)))
+        .map_err(|e| fail(&e))?;
     let vaults = sess
         .with_parts(|_, client| {
             let list = block_on(client.transport().list_vaults()).map_err(PassError::Transport)?;
@@ -27,7 +29,9 @@ pub fn load(s: &Shared) -> Result<TravelInfo, Fail> {
                 list.vaults
                     .iter()
                     .map(|r| {
-                        let name = client.open_vault_meta(&r.id, &r.encrypted_meta).map_or_else(|_| "Vault".to_string(), |m| m.name);
+                        let name = client
+                            .open_vault_meta(&r.id, &r.encrypted_meta)
+                            .map_or_else(|_| "Vault".to_string(), |m| m.name);
                         (r.id, name, r.role)
                     })
                     .collect(),
@@ -42,7 +46,9 @@ pub fn set_mode(s: &Shared, on: bool, password: Option<Zeroizing<String>>) -> Re
     let mut sess = lock(s);
     sess.with_parts(|auth, _| {
         let token = match (&password, on) {
-            (Some(pw), false) => Some(block_on(step_up_with(auth.driver(), pw)).map_err(|e| step_fail(&e))?),
+            (Some(pw), false) => {
+                Some(block_on(step_up_with(auth.driver(), pw)).map_err(|e| step_fail(&e))?)
+            }
             (None, false) => return Err(Fail::WrongPassword),
             _ => None,
         };
@@ -81,12 +87,18 @@ fn step_fail(e: &PassError) -> Fail {
 }
 
 pub fn set_safe(s: &Shared, vault: Uuid, safe: bool) -> Result<(), Fail> {
-    lock(s).with_parts(|auth, _| block_on(vault_travel_safe(auth, &vault, safe))).map_err(|e| fail_write(&e))
+    lock(s)
+        .with_parts(|auth, _| block_on(vault_travel_safe(auth, &vault, safe)))
+        .map_err(|e| fail_write(&e))
 }
 
 /// The line under a vault in the safe list.
 pub fn safe_words(safe: bool) -> &'static str {
-    if safe { "Stays on this device" } else { "Removed while travelling" }
+    if safe {
+        "Stays on this device"
+    } else {
+        "Removed while travelling"
+    }
 }
 
 /// How many vaults travel mode takes off the device, given the ones marked safe.
@@ -96,9 +108,13 @@ pub fn hidden_count(vault_ids: &[Uuid], safe: &std::collections::HashSet<Uuid>) 
 
 pub fn banner_words(hidden: usize) -> String {
     match hidden {
-        0 => "No vault is removed from this device. Mark a vault as safe for travel to keep it.".to_string(),
-        1 => "1 vault is removed from this device until you turn it off. It isn't deleted.".to_string(),
-        n => format!("{n} vaults are removed from this device until you turn it off. They aren't deleted."),
+        0 => "No vault is removed from this device. Mark a vault as safe for travel to keep it."
+            .to_string(),
+        1 => "1 vault is removed from this device until you turn it off. It isn't deleted."
+            .to_string(),
+        n => format!(
+            "{n} vaults are removed from this device until you turn it off. They aren't deleted."
+        ),
     }
 }
 
@@ -118,12 +134,18 @@ mod tests {
     struct Travelling(Server, Arc<AtomicBool>);
 
     impl Backend for Travelling {
-        fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
+        fn call(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<String>,
+        ) -> Result<(u16, String), TransportError> {
             let on = self.1.load(Ordering::SeqCst);
             match (method, path) {
                 ("GET", "/v1/pass/settings") => Ok((200, format!("{{\"travel_mode\":{on}}}"))),
                 ("PUT", "/v1/pass/settings/travel") => {
-                    self.1.store(body.unwrap().contains("true"), Ordering::SeqCst);
+                    self.1
+                        .store(body.unwrap().contains("true"), Ordering::SeqCst);
                     Ok((200, "{}".into()))
                 }
                 ("GET", "/v1/pass/vaults") if on => Ok((200, "{\"vaults\":[]}".into())),
@@ -149,16 +171,30 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         snap.save(&dir).unwrap();
         let before = server.stored_text();
-        assert!(String::from_utf8_lossy(&std::fs::read(dir.join("cache.json")).unwrap()).contains(&vault.vault_id.to_string()));
+        assert!(
+            String::from_utf8_lossy(&std::fs::read(dir.join("cache.json")).unwrap())
+                .contains(&vault.vault_id.to_string())
+        );
 
         let shared: Shared = Arc::new(Mutex::new(sess));
         set_mode(&shared, true, None).unwrap();
         let shown = hide_after_on(&shared, &dir).unwrap();
 
-        assert!(shown.items.is_empty() && shown.vault_id.is_nil(), "an empty state, not the hidden vault");
-        let disk = String::from_utf8_lossy(&std::fs::read(dir.join("cache.json")).unwrap()).to_string();
-        assert!(!disk.contains(&vault.vault_id.to_string()), "the hidden vault left the copy on disk");
-        assert_eq!(server.stored_text(), before, "no vault was created while travel is on");
+        assert!(
+            shown.items.is_empty() && shown.vault_id.is_nil(),
+            "an empty state, not the hidden vault"
+        );
+        let disk =
+            String::from_utf8_lossy(&std::fs::read(dir.join("cache.json")).unwrap()).to_string();
+        assert!(
+            !disk.contains(&vault.vault_id.to_string()),
+            "the hidden vault left the copy on disk"
+        );
+        assert_eq!(
+            server.stored_text(),
+            before,
+            "no vault was created while travel is on"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -166,7 +202,12 @@ mod tests {
     struct OldServer(Server);
 
     impl Backend for OldServer {
-        fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
+        fn call(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<String>,
+        ) -> Result<(u16, String), TransportError> {
             match path {
                 "/v1/pass/settings" => Ok((404, "{}".into())),
                 _ => self.0.call(method, path, body),
@@ -184,7 +225,10 @@ mod tests {
         let (phrase, _) = generate_recovery_phrase().unwrap();
         sess.unlock(&recover_from_phrase(&phrase).unwrap()).unwrap();
         let shared: Shared = Arc::new(Mutex::new(sess));
-        assert!(matches!(load(&shared), Err(Fail::Failed | Fail::NoPassApi)), "404 must not read as travel off");
+        assert!(
+            matches!(load(&shared), Err(Fail::Failed | Fail::NoPassApi)),
+            "404 must not read as travel off"
+        );
     }
 
     #[test]

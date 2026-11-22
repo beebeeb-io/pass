@@ -13,8 +13,11 @@ impl PassSession {
     /// answer into it for the offline snapshot, and `syncVault` is the cached, incremental pull.
     #[wasm_bindgen(js_name = pullItems)]
     pub async fn pull_items(&self, vault_id: &str, since: f64) -> Result<JsValue, JsError> {
-        let (revision, items) =
-            self.client.fetch_since(&uuid(vault_id)?, since as u64).await.map_err(pe)?;
+        let (revision, items) = self
+            .client
+            .fetch_since(&uuid(vault_id)?, since as u64)
+            .await
+            .map_err(pe)?;
         to_js(&serde_json::json!({"revision": revision, "items": items}))
     }
 
@@ -23,22 +26,40 @@ impl PassSession {
     #[wasm_bindgen(js_name = cacheFetched)]
     pub fn cache_fetched(&mut self, vault_id: &str, answer_json: &str) -> Result<(), JsError> {
         #[derive(serde::Deserialize)]
-        struct Row { id: Uuid, revision: u64, deleted: bool, item: Option<beebeeb_pass::model::Item> }
+        struct Row {
+            id: Uuid,
+            revision: u64,
+            deleted: bool,
+            item: Option<beebeeb_pass::model::Item>,
+        }
         #[derive(serde::Deserialize)]
-        struct Answer { revision: u64, items: Vec<Row> }
-        let a: Answer = serde_json::from_str(answer_json).map_err(|e| JsError::new(&e.to_string()))?;
+        struct Answer {
+            revision: u64,
+            items: Vec<Row>,
+        }
+        let a: Answer =
+            serde_json::from_str(answer_json).map_err(|e| JsError::new(&e.to_string()))?;
         let rows: Vec<_> = a
             .items
             .into_iter()
-            .map(|r| beebeeb_pass::sync::RemoteItem { id: r.id, revision: r.revision, deleted: r.deleted, item: r.item })
+            .map(|r| beebeeb_pass::sync::RemoteItem {
+                id: r.id,
+                revision: r.revision,
+                deleted: r.deleted,
+                item: r.item,
+            })
             .collect();
-        self.client.record_full_fetch(&uuid(vault_id)?, a.revision, &rows).map_err(pe)
+        self.client
+            .record_full_fetch(&uuid(vault_id)?, a.revision, &rows)
+            .map_err(pe)
     }
 
     /// Drops one item from the session cache (after a stateless save/delete), so the next use pulls it fresh.
     #[wasm_bindgen(js_name = forgetCached)]
     pub fn forget_cached(&mut self, vault_id: &str, item_id: &str) -> Result<(), JsError> {
-        self.client.forget_cached(&uuid(vault_id)?, &uuid(item_id)?).map_err(pe)
+        self.client
+            .forget_cached(&uuid(vault_id)?, &uuid(item_id)?)
+            .map_err(pe)
     }
 
     /// Seals and PUTs an item (`item` is the item JSON). `base_revision` 0 creates. Returns the new revision.
@@ -54,7 +75,12 @@ impl PassSession {
         let item = item_from_js(&item)?;
         let rev = self
             .client
-            .put_at(&uuid(vault_id)?, &uuid(item_id)?, &item, base_revision as u64)
+            .put_at(
+                &uuid(vault_id)?,
+                &uuid(item_id)?,
+                &item,
+                base_revision as u64,
+            )
             .await
             .map_err(pe)?;
         Ok(rev as f64)
@@ -138,13 +164,25 @@ impl PassSession {
 
     /// Seals `item` (JSON) to envelope bytes under a vault key held by this session.
     #[wasm_bindgen(js_name = sealItem)]
-    pub fn seal_item(&self, vault_id: &str, item_id: &str, item: JsValue) -> Result<Vec<u8>, JsError> {
+    pub fn seal_item(
+        &self,
+        vault_id: &str,
+        item_id: &str,
+        item: JsValue,
+    ) -> Result<Vec<u8>, JsError> {
         let item = item_from_js(&item)?;
-        self.client.seal_item(&uuid(vault_id)?, &uuid(item_id)?, &item).map_err(pe)
+        self.client
+            .seal_item(&uuid(vault_id)?, &uuid(item_id)?, &item)
+            .map_err(pe)
     }
 
     #[wasm_bindgen(js_name = openItem)]
-    pub fn open_item(&self, vault_id: &str, item_id: &str, envelope_bytes: &[u8]) -> Result<JsValue, JsError> {
+    pub fn open_item(
+        &self,
+        vault_id: &str,
+        item_id: &str,
+        envelope_bytes: &[u8],
+    ) -> Result<JsValue, JsError> {
         let item = self
             .client
             .open_item(&uuid(vault_id)?, &uuid(item_id)?, envelope_bytes)
@@ -155,16 +193,33 @@ impl PassSession {
     /// Moves an item to another vault (item key re-wrapped under the target vault key, source deleted).
     /// Returns the revision in the target vault.
     #[wasm_bindgen(js_name = moveItem)]
-    pub async fn move_item(&mut self, from: &str, to: &str, item_id: &str) -> Result<JsValue, JsError> {
-        let rev = self.client.move_item(&uuid(from)?, &uuid(to)?, &uuid(item_id)?).await.map_err(pe)?;
+    pub async fn move_item(
+        &mut self,
+        from: &str,
+        to: &str,
+        item_id: &str,
+    ) -> Result<JsValue, JsError> {
+        let rev = self
+            .client
+            .move_item(&uuid(from)?, &uuid(to)?, &uuid(item_id)?)
+            .await
+            .map_err(pe)?;
         to_js(&serde_json::json!({"revision": rev}))
     }
 
     /// Deletes items trashed more than `older_than_ms` ago (30 days = 2592000000). Returns `{purged: [id]}`.
     #[wasm_bindgen(js_name = purgeTrash)]
-    pub async fn purge_trash(&mut self, vault_id: &str, older_than_ms: f64) -> Result<JsValue, JsError> {
+    pub async fn purge_trash(
+        &mut self,
+        vault_id: &str,
+        older_than_ms: f64,
+    ) -> Result<JsValue, JsError> {
         let cutoff = now_ms().saturating_sub(older_than_ms as i64);
-        let purged = self.client.purge_trash(&uuid(vault_id)?, cutoff).await.map_err(pe)?;
+        let purged = self
+            .client
+            .purge_trash(&uuid(vault_id)?, cutoff)
+            .await
+            .map_err(pe)?;
         to_js(&serde_json::json!({"purged": purged}))
     }
 }

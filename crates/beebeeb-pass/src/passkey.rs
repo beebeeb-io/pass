@@ -26,16 +26,25 @@ pub struct PasskeyRecord {
 }
 
 /// Seals `master` under the 32-byte PRF output for this credential.
-pub fn seal_master(master: &MasterKey, prf_output: &[u8], credential_id: &[u8]) -> Result<PasskeyRecord, PassError> {
+pub fn seal_master(
+    master: &MasterKey,
+    prf_output: &[u8],
+    credential_id: &[u8],
+) -> Result<PasskeyRecord, PassError> {
     let sealed = seal_master_key(master, prf_output, SEAL_ACCOUNT, credential_id)
         .map_err(|e| PassError::Encrypt(e.to_string()))?;
-    Ok(PasskeyRecord { credential_id: credential_id.to_vec(), sealed: sealed.to_bytes() })
+    Ok(PasskeyRecord {
+        credential_id: credential_id.to_vec(),
+        sealed: sealed.to_bytes(),
+    })
 }
 
 /// Opens a record with a PRF output. A different PRF output, credential or a changed blob: `PassError::Decrypt`.
 pub fn open_master(record: &PasskeyRecord, prf_output: &[u8]) -> Result<MasterKey, PassError> {
-    let sealed = PasskeySealedMasterKey::from_bytes(&record.sealed).map_err(|e| PassError::Format(e.to_string()))?;
-    open_master_key(&sealed, prf_output, SEAL_ACCOUNT, &record.credential_id).map_err(|_| PassError::Decrypt)
+    let sealed = PasskeySealedMasterKey::from_bytes(&record.sealed)
+        .map_err(|e| PassError::Format(e.to_string()))?;
+    open_master_key(&sealed, prf_output, SEAL_ACCOUNT, &record.credential_id)
+        .map_err(|_| PassError::Decrypt)
 }
 
 /// Decodes a base64url credential id (padding tolerated).

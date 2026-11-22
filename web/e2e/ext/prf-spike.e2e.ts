@@ -4,7 +4,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { addVirtualAuthenticator, listCredentials, removeVirtualAuthenticator } from '../lib/webauthn.ts'
 import { launchExtension, type Launched } from './launch.ts'
-import { signUpWithVault } from '../lib/app.ts'
+import { signUpWithVault, openSignIn } from '../lib/app.ts'
 import { t, tx } from '../lib/t.ts'
 
 test.skip(({ browserName }) => browserName !== 'chromium', 'CDP virtual authenticator is Chromium only')
@@ -109,8 +109,7 @@ test('harness: vault tab signs in against the local API', async ({ page }) => {
   try {
     const v = await L.ctx.newPage()
     await v.goto(L.vaultUrl)
-    const welcome = v.getByRole('button', { name: t('auth.welcome.signin') })
-    if (await welcome.isVisible().catch(() => false)) await welcome.click()
+    await openSignIn(v)
     await v.getByLabel(t('auth.field.email')).fill(acct.email)
     await v.getByLabel(tx('auth.field.password')).fill(acct.password)
     await v.getByRole('button', { name: tx('auth.signin.submit') }).click()

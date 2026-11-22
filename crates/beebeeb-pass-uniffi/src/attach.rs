@@ -43,16 +43,33 @@ impl PassSession {
         json(&entry)
     }
 
-    pub fn attach_download(&self, vault_id: String, item_id: String, attachment_id: String) -> R<Vec<u8>> {
+    pub fn attach_download(
+        &self,
+        vault_id: String,
+        item_id: String,
+        attachment_id: String,
+    ) -> R<Vec<u8>> {
         let mut g = self.g();
         let g = &mut *g;
-        Ok(block_on(attach::attach_download(&g.auth, &mut g.client, &uuid(&vault_id)?, &uuid(&item_id)?, &attachment_id))?)
+        Ok(block_on(attach::attach_download(
+            &g.auth,
+            &mut g.client,
+            &uuid(&vault_id)?,
+            &uuid(&item_id)?,
+            &attachment_id,
+        ))?)
     }
 
     pub fn attach_delete(&self, vault_id: String, item_id: String, attachment_id: String) -> R<()> {
         let mut g = self.g();
         let g = &mut *g;
-        Ok(block_on(attach::attach_delete(&g.auth, &mut g.client, &uuid(&vault_id)?, &uuid(&item_id)?, &attachment_id))?)
+        Ok(block_on(attach::attach_delete(
+            &g.auth,
+            &mut g.client,
+            &uuid(&vault_id)?,
+            &uuid(&item_id)?,
+            &attachment_id,
+        ))?)
     }
 
     /// JSON `{used, quota}` in bytes.

@@ -146,10 +146,28 @@ export const KIND_MSGS: readonly string[] = ['listKind', 'fillKind', 'submittedC
 
 /** Autofill settings (PM-15c analogue). Read from the shared settings; everything is on until the user turns it off. */
 export interface Autofill { logins: boolean; cards: boolean; identities: boolean; totp: boolean; savePrompt: boolean }
-export const AUTOFILL_DEFAULT: Autofill = { logins: true, cards: true, identities: true, totp: true, savePrompt: true }
+/** cards and identities are never filled inline (crypto-review X4); they stay copy-only in the popup / vault view. */
+export const AUTOFILL_DEFAULT: Autofill = { logins: true, cards: false, identities: false, totp: true, savePrompt: true }
 export function normAutofill(raw: unknown): Autofill {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   const o = { ...AUTOFILL_DEFAULT }
   for (const k of Object.keys(o) as (keyof Autofill)[]) if (typeof r[k] === 'boolean') o[k] = r[k] as boolean
+  o.cards = false; o.identities = false
   return o
 }
+
+// ---- inline menu gates (crypto-review X4/X5) ----
+/** Kinds the inline menu may list or fill. Cards and identities are refused by the broker whatever the settings say. */
+export const INLINE_KINDS: readonly FillKind[] = ['totp']
+/** The menu opens only on a real pointer press or key release on the field, never on focusin (a page can script focus()). */
+export const opensMenu = (type: string, isTrusted: boolean) => isTrusted && (type === 'pointerdown' || type === 'keyup')
+/** A field is fillable only if it has a real size and neither it nor an ancestor is hidden or (nearly) transparent. */
+export function fillableBox(w: number, h: number, chain: { visibility: string; opacity: string; display: string }[]): boolean {
+  if (!(w > 4 && h > 4)) return false
+  return chain.every((c) => c.visibility !== 'hidden' && c.display !== 'none' && !(parseFloat(c.opacity) < 0.1))
+}
+/** A click on the menu counts only if the menu has been open 500 ms, is fully opaque with all ancestors, and is what the pointer hit. */
+export const MENU_MIN_AGE_MS = 500
+export const clickSafe = (ageMs: number, opacities: string[], hitIsHost: boolean, effects: { filter: string; clipPath: string }[] = []) =>
+  ageMs >= MENU_MIN_AGE_MS && hitIsHost && opacities.every((o) => parseFloat(o) === 1) &&
+  effects.every((e) => !/opacity\(/.test(e.filter) && (e.clipPath === '' || e.clipPath === 'none'))

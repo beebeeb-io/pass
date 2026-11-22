@@ -422,3 +422,32 @@ fn link_cancel_drops_an_approved_key() {
     assert!(block_on(link_poll(&relay, &link.link_id)).is_err());
     link_cancel(&link.link_id); // idempotent
 }
+
+#[test]
+fn link_clear_all_drops_an_approved_key() {
+    let relay = Fake::default();
+    let link = block_on(link_start(&relay, "Firefox on Linux")).unwrap();
+    let payload = link_qr_payload(&link.link_id).unwrap();
+    approve_qr(&relay, &link, &payload, &link.code);
+    assert_eq!(
+        block_on(link_poll(&relay, &link.link_id)).unwrap(),
+        LinkStatus::Approved
+    );
+    link_clear_all(); // what lock and sign-out call
+    assert!(block_on(link_finish(&mut signed_in(&relay), &link.link_id, "pw")).is_err());
+    assert!(link_qr_payload(&link.link_id).is_none());
+}
+
+#[test]
+fn sealed_blob_from_before_the_dedupe_still_opens() {
+    // The old copies' format: salt(16) || blob(kek = derive_master_key(password, salt)).
+    let salt = [9u8; 16];
+    let kek = beebeeb_core::kdf::derive_master_key("old pw", &salt).unwrap();
+    let blob = beebeeb_core::blob::encrypt_blob(&kek.to_bytes(), &MASTER).unwrap();
+    let mut old = salt.to_vec();
+    old.extend_from_slice(&blob);
+    let m = beebeeb_pass::persist::open_master(&old, "old pw").unwrap();
+    assert_eq!(m.to_bytes()[..], MASTER[..]);
+    let fresh = beebeeb_pass::persist::seal_master("old pw", &m).unwrap();
+    assert_eq!(open_sealed(&fresh, "old pw"), Some(MASTER));
+}

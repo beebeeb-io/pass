@@ -4,5 +4,5 @@
     "strict": true, "noEmit": true, "skipLibCheck": true, "types": ["bun"],
     "allowImportingTsExtensions": true
   },
-  "include": ["e2e", "src", "test", "build.ts", "dev.ts"]
+  "include": ["e2e", "fidelity", "src", "test", "build.ts", "dev.ts"]
 }

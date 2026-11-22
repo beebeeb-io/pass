@@ -38,13 +38,17 @@ pub struct ImportPreview {
     pub notes: u64,
     pub cards: u64,
     pub identities: u64,
+    /// Everything created that is none of the four above (passwords, wifi, ssh, ...): the "Other" line, so the parts add up to `total`.
+    pub other: u64,
     pub skipped: Vec<SkippedItem>,
 }
 
 /// `otpauth://` URI or bare base32 secret -> the code at `unix_secs`.
 #[uniffi::export]
 pub fn totp_code(secret_or_uri: String, unix_secs: u64) -> Result<String, PassFfiError> {
-    Ok(Totp::parse(&secret_or_uri).map_err(PassFfiError::msg)?.code_at(unix_secs))
+    Ok(Totp::parse(&secret_or_uri)
+        .map_err(PassFfiError::msg)?
+        .code_at(unix_secs))
 }
 
 #[uniffi::export]
@@ -94,6 +98,11 @@ pub(crate) fn parse_import(format: &str, data: &[u8], now_ms: i64) -> Result<Imp
     r.map_err(PassFfiError::msg)
 }
 
+/// What is left of `total` after the four named types (the web's "other" line).
+fn other_count(total: u64, named: [u64; 4]) -> u64 {
+    total.saturating_sub(named.iter().sum())
+}
+
 pub(crate) fn preview_of(import: &Import) -> ImportPreview {
     let p = &import.preview;
     let counts = p.counts();
@@ -104,10 +113,17 @@ pub(crate) fn preview_of(import: &Import) -> ImportPreview {
         notes: n("note"),
         cards: n("card"),
         identities: n("identity"),
+        other: other_count(
+            p.total() as u64,
+            [n("login"), n("note"), n("card"), n("identity")],
+        ),
         skipped: p
             .skipped
             .iter()
-            .map(|s| SkippedItem { label: s.label.clone(), reason: s.reason.clone() })
+            .map(|s| SkippedItem {
+                label: s.label.clone(),
+                reason: s.reason.clone(),
+            })
             .collect(),
     }
 }
@@ -116,4 +132,16 @@ pub(crate) fn preview_of(import: &Import) -> ImportPreview {
 #[uniffi::export]
 pub fn import_preview(format: String, data: Vec<u8>) -> Result<ImportPreview, PassFfiError> {
     Ok(preview_of(&parse_import(&format, &data, now_ms())?))
+}
+
+#[cfg(test)]
+mod other_tests {
+    use super::*;
+
+    #[test]
+    fn other_is_what_the_four_types_leave_of_the_total() {
+        assert_eq!(other_count(7, [3, 2, 1, 0]), 1);
+        assert_eq!(other_count(3, [3, 0, 0, 0]), 0);
+        assert_eq!(other_count(0, [0; 4]), 0);
+    }
 }

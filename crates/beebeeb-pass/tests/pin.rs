@@ -36,27 +36,45 @@ struct Server {
 struct Fake(Rc<RefCell<Server>>);
 
 impl Fake {
-    fn handle(&self, method: &str, path: &str, public: bool, body: Option<String>) -> (u16, String) {
+    fn handle(
+        &self,
+        method: &str,
+        path: &str,
+        public: bool,
+        body: Option<String>,
+    ) -> (u16, String) {
         let mut s = self.0.borrow_mut();
         let body = body.unwrap_or_default();
-        s.log.push((method.into(), path.into(), public, body.clone()));
+        s.log
+            .push((method.into(), path.into(), public, body.clone()));
         let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
         let dev = v["device_id"].as_str().unwrap_or_default().to_string();
-        let ver = STANDARD.decode(v["verifier"].as_str().unwrap_or_default()).unwrap_or_default();
+        let ver = STANDARD
+            .decode(v["verifier"].as_str().unwrap_or_default())
+            .unwrap_or_default();
         match (method, path) {
             ("POST", "/v1/pass/pin") => {
                 s.next_share += 1;
                 let share = vec![s.next_share; 32];
                 s.rows.retain(|r| r.0 != dev);
-                s.rows.push((dev, Sha256::digest(&ver).to_vec(), share.clone(), 0));
-                (200, format!(r#"{{"server_share":"{}"}}"#, STANDARD.encode(share)))
+                s.rows
+                    .push((dev, Sha256::digest(&ver).to_vec(), share.clone(), 0));
+                (
+                    200,
+                    format!(r#"{{"server_share":"{}"}}"#, STANDARD.encode(share)),
+                )
             }
             ("POST", "/v1/pass/pin/unlock") => {
                 assert!(public, "unlock must be unauthenticated");
-                let Some(i) = s.rows.iter().position(|r| r.0 == dev) else { return (410, String::new()) };
+                let Some(i) = s.rows.iter().position(|r| r.0 == dev) else {
+                    return (410, String::new());
+                };
                 if s.rows[i].1 == Sha256::digest(&ver).to_vec() {
                     s.rows[i].3 = 0;
-                    return (200, format!(r#"{{"server_share":"{}"}}"#, STANDARD.encode(&s.rows[i].2)));
+                    return (
+                        200,
+                        format!(r#"{{"server_share":"{}"}}"#, STANDARD.encode(&s.rows[i].2)),
+                    );
                 }
                 s.rows[i].3 += 1;
                 if s.rows[i].3 >= 3 {
@@ -76,10 +94,20 @@ impl Fake {
 }
 
 impl HttpDriver for Fake {
-    async fn request(&self, m: &str, p: &str, b: Option<String>) -> Result<(u16, String), TransportError> {
+    async fn request(
+        &self,
+        m: &str,
+        p: &str,
+        b: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         Ok(self.handle(m, p, false, b))
     }
-    async fn request_public(&self, m: &str, p: &str, b: Option<String>) -> Result<(u16, String), TransportError> {
+    async fn request_public(
+        &self,
+        m: &str,
+        p: &str,
+        b: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         Ok(self.handle(m, p, true, b))
     }
 }
@@ -97,7 +125,15 @@ fn setup(pin: &str) -> (Fake, PinRecord) {
 #[test]
 fn validates_six_digits() {
     assert!(pin_valid("012345"));
-    for bad in ["", "12345", "1234567", "12345a", "１２３４５６", "12 456", "-12345"] {
+    for bad in [
+        "",
+        "12345",
+        "1234567",
+        "12345a",
+        "１２３４５６",
+        "12 456",
+        "-12345",
+    ] {
         assert!(!pin_valid(bad), "{bad}");
     }
     let f = Fake::default();
@@ -110,7 +146,9 @@ fn set_then_unlock_round_trip() {
     let (f, rec) = setup("123456");
     assert_eq!(rec.v, 1);
     assert_eq!(rec.salt.len(), 16);
-    let mk = block_on(pin_unlock(&f, &rec, "123456", DEV)).unwrap().unwrap();
+    let mk = block_on(pin_unlock(&f, &rec, "123456", DEV))
+        .unwrap()
+        .unwrap();
     assert_eq!(mk.to_bytes()[..], [7u8; 32]);
 }
 
@@ -152,21 +190,39 @@ fn blob_from_another_device_or_share_fails() {
     let (f, rec) = setup("123456");
     // Another device id: the server has no such row (410), and nothing opens.
     let other = "99999999-2222-4333-8444-555555555555";
-    assert_eq!(block_on(pin_unlock(&f, &rec, "123456", other)).unwrap().err(), Some(PinFailure::Exhausted));
+    assert_eq!(
+        block_on(pin_unlock(&f, &rec, "123456", other))
+            .unwrap()
+            .err(),
+        Some(PinFailure::Exhausted)
+    );
 
     // Another device with its own PIN and share: the first record's blob stays closed under its share.
     let f2 = Fake::default();
     f2.0.borrow_mut().next_share = 50;
     let rec2 = block_on(pin_set(&f2, &master(), "123456", DEV)).unwrap();
-    assert!(block_on(pin_unlock(&f2, &rec2, "123456", DEV)).unwrap().is_ok());
+    assert!(
+        block_on(pin_unlock(&f2, &rec2, "123456", DEV))
+            .unwrap()
+            .is_ok()
+    );
     // Same PIN, same salt, different server share (as after a re-set on the server): the blob fails.
-    let swapped = PinRecord { v: 1, salt: rec2.salt.clone(), blob: rec.blob.clone() };
-    assert!(matches!(block_on(pin_unlock(&f2, &swapped, "123456", DEV)), Err(beebeeb_pass::PassError::Decrypt)));
+    let swapped = PinRecord {
+        v: 1,
+        salt: rec2.salt.clone(),
+        blob: rec.blob.clone(),
+    };
+    assert!(matches!(
+        block_on(pin_unlock(&f2, &swapped, "123456", DEV)),
+        Err(beebeeb_pass::PassError::Decrypt)
+    ));
     // Another salt, same share: the verifier no longer matches (401), not a key.
     let mut rec3 = rec.clone();
     rec3.salt[0] ^= 1;
     assert_eq!(
-        block_on(pin_unlock(&f, &rec3, "123456", DEV)).unwrap().err(),
+        block_on(pin_unlock(&f, &rec3, "123456", DEV))
+            .unwrap()
+            .err(),
         Some(PinFailure::Wrong { attempts_left: 2 })
     );
 }
@@ -175,6 +231,9 @@ fn blob_from_another_device_or_share_fails() {
 fn remove_deletes_the_row() {
     let (f, rec) = setup("123456");
     block_on(pin_remove(&f, DEV)).unwrap();
-    assert_eq!(block_on(pin_unlock(&f, &rec, "123456", DEV)).unwrap().err(), Some(PinFailure::Exhausted));
+    assert_eq!(
+        block_on(pin_unlock(&f, &rec, "123456", DEV)).unwrap().err(),
+        Some(PinFailure::Exhausted)
+    );
     assert!(block_on(pin_remove(&f, "../x")).is_err());
 }

@@ -71,9 +71,18 @@ fn wrong_vault_key_or_swapped_ids_fail() {
     let vk = VaultKey::generate();
     let (v, i) = (Uuid::new_v4(), Uuid::new_v4());
     let env = encrypt_item(&vk, &v, &i, &sample()).unwrap();
-    assert!(matches!(decrypt_item(&VaultKey::generate(), &v, &i, &env), Err(PassError::Decrypt)));
-    assert!(matches!(decrypt_item(&vk, &v, &Uuid::new_v4(), &env), Err(PassError::Decrypt)));
-    assert!(matches!(decrypt_item(&vk, &Uuid::new_v4(), &i, &env), Err(PassError::Decrypt)));
+    assert!(matches!(
+        decrypt_item(&VaultKey::generate(), &v, &i, &env),
+        Err(PassError::Decrypt)
+    ));
+    assert!(matches!(
+        decrypt_item(&vk, &v, &Uuid::new_v4(), &env),
+        Err(PassError::Decrypt)
+    ));
+    assert!(matches!(
+        decrypt_item(&vk, &Uuid::new_v4(), &i, &env),
+        Err(PassError::Decrypt)
+    ));
     // A body copied under another item's wrapped key does not open either.
     let other = encrypt_item(&vk, &v, &Uuid::new_v4(), &sample()).unwrap();
     assert!(decrypt_item(&vk, &v, &i, &other).is_err());
@@ -112,8 +121,14 @@ fn every_template_type_serialises() {
         }
         let vk = VaultKey::generate();
         let (v, i) = (Uuid::new_v4(), Uuid::new_v4());
-        assert_eq!(decrypt_item(&vk, &v, &i, &encrypt_item(&vk, &v, &i, &it).unwrap()).unwrap(), it);
+        assert_eq!(
+            decrypt_item(&vk, &v, &i, &encrypt_item(&vk, &v, &i, &it).unwrap()).unwrap(),
+            it
+        );
     }
     assert_eq!(ItemType::DriverLicence.name(), "driver_licence");
-    assert_eq!(serde_json::to_value(FieldKind::SshPrivate).unwrap(), "ssh_private");
+    assert_eq!(
+        serde_json::to_value(FieldKind::SshPrivate).unwrap(),
+        "ssh_private"
+    );
 }

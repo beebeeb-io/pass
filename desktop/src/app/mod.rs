@@ -33,34 +33,33 @@ use crate::session::{Session, Snapshot};
 use crate::store::OpenVault;
 
 mod auth;
-mod lock;
 mod browser;
+mod lock;
 pub use lock::{LockUi, Step, auto_lock_words};
 mod list;
 pub use list::{View, actions_for, counts, groups, tags};
-mod item;
-mod editor;
-mod generator;
-mod import;
-mod export;
-pub mod settings;
 pub mod account;
-pub mod share;
-pub mod send;
+mod attachments;
+mod editor;
 pub mod emergency;
-pub mod travel;
+mod export;
+mod generator;
 pub mod health;
 mod history;
-mod attachments;
+mod import;
+mod item;
 pub mod link;
-pub mod quick;
 #[cfg(target_os = "macos")]
 #[path = "../macos/menu.rs"]
 pub mod menu;
+pub mod quick;
+pub mod send;
+pub mod settings;
+pub mod share;
+pub mod travel;
 #[cfg(target_os = "macos")]
 #[path = "../macos/window.rs"]
 pub mod window;
-
 
 pub use export::{ExportKind, GenMode};
 
@@ -76,7 +75,14 @@ pub static FONTS: &[&[u8]] = &[
 /// How long a copied secret stays on the clipboard.
 pub const CLIPBOARD_SECS: u64 = 30;
 /// The auto-lock choices the sidebar cycles through (`None`: never).
-pub const AUTO_LOCK: [Option<f64>; 6] = [Some(60.0), Some(300.0), Some(900.0), Some(1800.0), Some(3600.0), None];
+pub const AUTO_LOCK: [Option<f64>; 6] = [
+    Some(60.0),
+    Some(300.0),
+    Some(900.0),
+    Some(1800.0),
+    Some(3600.0),
+    None,
+];
 const QUICK_SIZE: (f32, f32) = (520.0, 440.0);
 const MAIN_SIZE: (f32, f32) = (960.0, 640.0);
 
@@ -136,7 +142,12 @@ pub enum Done {
     /// A sign-in or unlock finished: the vault opens.
     Opened(Result<Opened, Fail>),
     /// A save, delete, import or sync finished: the open vault is replaced.
-    Changed { result: Result<OpenVault, Fail>, note: Option<String>, select: Option<Uuid>, saved: bool },
+    Changed {
+        result: Result<OpenVault, Fail>,
+        note: Option<String>,
+        select: Option<Uuid>,
+        saved: bool,
+    },
     /// A link job moved on: redraw.
     Link,
     /// A share or Send job finished: what it hands back changes the window state.
@@ -239,7 +250,9 @@ thread_local! {
 }
 
 fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 pub fn now_ms() -> i64 {
@@ -252,7 +265,12 @@ impl State {
     pub fn new() -> Self {
         let api = net::api_base();
         #[allow(unused_mut)] // only the debug demo hook below mutates it
-        let mut s = Self::with(keybag::data_dir(), Net::live(&api), api, hello::availability() == hello::Availability::Available);
+        let mut s = Self::with(
+            keybag::data_dir(),
+            Net::live(&api),
+            api,
+            hello::availability() == hello::Availability::Available,
+        );
         #[cfg(debug_assertions)]
         if let Ok(name) = std::env::var("BEEBEEB_PASS_DEMO") {
             crate::demo::apply(&mut s, &name);
@@ -273,7 +291,11 @@ impl State {
         }
         let lock_ui = LockUi::load(&dir);
         State {
-            screen: if keybag.is_some() { Screen::Locked } else { Screen::Welcome },
+            screen: if keybag.is_some() {
+                Screen::Locked
+            } else {
+                Screen::Welcome
+            },
             email,
             password: TextEdit::default().secure(),
             code: TextEdit::default(),
@@ -355,7 +377,10 @@ impl State {
         let waker = self.waker.clone();
         let started = rune::task::spawn("pass-job", move || {
             let done = work();
-            inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(done);
+            inbox
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(done);
             if let Some(w) = waker {
                 w();
             }
@@ -368,7 +393,12 @@ impl State {
 
     /// Take what workers finished. True when state changed.
     pub fn drain(&mut self) -> bool {
-        let done: Vec<Done> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let done: Vec<Done> = std::mem::take(
+            &mut *self
+                .inbox
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         let changed = !done.is_empty();
         for d in done {
             if !matches!(d, Done::Browser(_)) {
@@ -392,7 +422,12 @@ impl State {
                 }
                 Done::Opened(Ok(o)) => self.opened(o),
                 Done::Opened(Err(f)) => self.unlock_failed(&f),
-                Done::Changed { result, note, select, saved } => self.changed(result, note, select, saved),
+                Done::Changed {
+                    result,
+                    note,
+                    select,
+                    saved,
+                } => self.changed(result, note, select, saved),
                 Done::Link => {}
                 Done::Share(apply) => apply(self),
                 Done::Tools(apply) => apply(self),
@@ -435,13 +470,20 @@ impl State {
     }
 
     /// A write or sync came back. Dropped when the vault locked meanwhile: nothing to show it in.
-    fn changed(&mut self, result: Result<OpenVault, Fail>, note: Option<String>, select: Option<Uuid>, saved: bool) {
+    fn changed(
+        &mut self,
+        result: Result<OpenVault, Fail>,
+        note: Option<String>,
+        select: Option<Uuid>,
+        saved: bool,
+    ) {
         if self.open.is_none() {
             return;
         }
         match result {
             Ok(vault) => {
-                self.selected = select.and_then(|id| vault.items.iter().position(|(i, _)| *i == id));
+                self.selected =
+                    select.and_then(|id| vault.items.iter().position(|(i, _)| *i == id));
                 self.open = Some(vault);
                 self.note = note;
                 self.problem = None;
@@ -466,7 +508,6 @@ impl State {
             }
         }
     }
-
 }
 
 pub fn copy_secret(tx: &mut Tx, value: String) {
@@ -539,7 +580,11 @@ pub fn run() {
         fonts: FONTS,
         families: FAMILIES,
         // Sidebar 200 + list 300 + a pane of 220 on Windows; macOS keeps its smaller floor.
-        min_size: Some(if cfg!(target_os = "macos") { (480.0, 400.0) } else { (720.0, 480.0) }),
+        min_size: Some(if cfg!(target_os = "macos") {
+            (480.0, 400.0)
+        } else {
+            (720.0, 480.0)
+        }),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -579,20 +624,37 @@ mod tests {
     }
 
     fn app(server: &Server, dir: &std::path::Path) -> State {
-        State::with(dir.to_path_buf(), Net::new(server.clone()), "http://test/api".into(), false)
+        State::with(
+            dir.to_path_buf(),
+            Net::new(server.clone()),
+            "http://test/api".into(),
+            false,
+        )
     }
 
     fn field(name: &str, kind: FieldKind, value: &str) -> Field {
-        Field { id: Uuid::new_v4().to_string(), name: name.into(), kind, value: value.into(), requestable: false }
+        Field {
+            id: Uuid::new_v4().to_string(),
+            name: name.into(),
+            kind,
+            value: value.into(),
+            requestable: false,
+        }
     }
 
     /// Five items, as the old sample vault had, saved through the server.
     fn seed(s: &mut State) {
         let mut github = Item::new(ItemType::Login, "GitHub", 1);
-        github.fields = vec![field("Username", FieldKind::Text, "guus@beebeeb.io"), field("Password", FieldKind::Hidden, "correct-horse")];
+        github.fields = vec![
+            field("Username", FieldKind::Text, "guus@beebeeb.io"),
+            field("Password", FieldKind::Hidden, "correct-horse"),
+        ];
         github.totp = Some("otpauth://totp/GitHub".into());
         let mut hetzner = Item::new(ItemType::Login, "Hetzner Cloud", 1);
-        hetzner.fields = vec![field("Username", FieldKind::Text, "ops"), field("Password", FieldKind::Hidden, "tr0ub4dor&3-xkcd-936")];
+        hetzner.fields = vec![
+            field("Username", FieldKind::Text, "ops"),
+            field("Password", FieldKind::Hidden, "tr0ub4dor&3-xkcd-936"),
+        ];
         let mut note = Item::new(ItemType::Note, "Server room door code", 1);
         note.notes = "Rack 4".into();
         let mut card = Item::new(ItemType::Card, "Company card", 1);
@@ -613,7 +675,10 @@ mod tests {
         s.screen = Screen::Recovery;
         s.phrase.text = phrase.into();
         s.submit_recovery();
-        assert!(s.busy, "the recovery step runs on a worker and returns at once");
+        assert!(
+            s.busy,
+            "the recovery step runs on a worker and returns at once"
+        );
         settle(&mut s);
         s
     }
@@ -641,10 +706,19 @@ mod tests {
     struct Gate(Server, Arc<std::sync::atomic::AtomicBool>);
 
     impl crate::net::Backend for Gate {
-        fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), beebeeb_pass::error::TransportError> {
+        fn call(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<String>,
+        ) -> Result<(u16, String), beebeeb_pass::error::TransportError> {
             let on = self.1.load(Ordering::SeqCst);
             if path.starts_with("/v1/auth/me") {
-                let products = if on { r#"["drive","pass"]"# } else { r#"["drive"]"# };
+                let products = if on {
+                    r#"["drive","pass"]"#
+                } else {
+                    r#"["drive"]"#
+                };
                 return Ok((200, format!(r#"{{"products":{products}}}"#)));
             }
             if !on && path.starts_with("/v1/pass") {
@@ -658,8 +732,16 @@ mod tests {
     }
 
     fn gated(dir: &std::path::Path, on: bool) -> (State, Gate) {
-        let gate = Gate(Server::default(), Arc::new(std::sync::atomic::AtomicBool::new(on)));
-        let s = State::with(dir.to_path_buf(), Net::new(gate.clone()), "http://test/api".into(), false);
+        let gate = Gate(
+            Server::default(),
+            Arc::new(std::sync::atomic::AtomicBool::new(on)),
+        );
+        let s = State::with(
+            dir.to_path_buf(),
+            Net::new(gate.clone()),
+            "http://test/api".into(),
+            false,
+        );
         (s, gate)
     }
 
@@ -698,13 +780,26 @@ mod tests {
         assert!(s.keybag.is_some());
         gate.1.store(false, Ordering::SeqCst);
         let vault = s.open.as_ref().unwrap().vault_id;
-        let r = flow::save(&s.session, &s.dir, vault, Uuid::new_v4(), Item::new(ItemType::Note, "n", 1));
+        let r = flow::save(
+            &s.session,
+            &s.dir,
+            vault,
+            Uuid::new_v4(),
+            Item::new(ItemType::Note, "n", 1),
+        );
         assert_eq!(r.err(), Some(Fail::NotEnabled));
-        s.spawn(move || Done::Changed { result: Err(Fail::NotEnabled), note: None, select: None, saved: false });
+        s.spawn(move || Done::Changed {
+            result: Err(Fail::NotEnabled),
+            note: None,
+            select: None,
+            saved: false,
+        });
         settle(&mut s);
         assert_eq!(s.screen, Screen::NotEnabled);
         assert!(s.open.is_none());
-        assert!(s.keybag.is_some() && Keybag::load(&dir).is_some() && Snapshot::load(&dir).is_some());
+        assert!(
+            s.keybag.is_some() && Keybag::load(&dir).is_some() && Snapshot::load(&dir).is_some()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -713,15 +808,28 @@ mod tests {
         let (s, server, dir, _) = signed_in();
         assert_eq!(s.open.as_ref().unwrap().name, "Personal");
         assert_eq!(s.visible().len(), 5);
-        assert!(s.password.text.is_empty() && s.signin_password.is_none() && s.phrase.text.is_empty());
+        assert!(
+            s.password.text.is_empty() && s.signin_password.is_none() && s.phrase.text.is_empty()
+        );
         assert!(s.keybag.is_some());
         let mut on_disk = String::new();
         for f in ["account.json", "cache.json"] {
             on_disk += &std::fs::read_to_string(dir.join(f)).unwrap();
         }
-        for secret in ["GitHub", "Hetzner", "tr0ub4dor", "4111", "Personal", "tok-1", "hunter2"] {
+        for secret in [
+            "GitHub",
+            "Hetzner",
+            "tr0ub4dor",
+            "4111",
+            "Personal",
+            "tok-1",
+            "hunter2",
+        ] {
             assert!(!on_disk.contains(secret), "{secret} reached the disk");
-            assert!(!server.stored_text().contains(secret), "{secret} reached the server");
+            assert!(
+                !server.stored_text().contains(secret),
+                "{secret} reached the server"
+            );
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -754,7 +862,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(!s.session.lock().unwrap().is_unlocked(), "the session still holds the keys");
+        assert!(
+            !s.session.lock().unwrap().is_unlocked(),
+            "the session still holds the keys"
+        );
         unlock_with(&mut s, "nope");
         assert_eq!(s.screen, Screen::Locked);
         assert_eq!(s.problem, Some(Fail::WrongPassword.words()));
@@ -787,7 +898,10 @@ mod tests {
         s.draft.title.text = "Offline edit".into();
         s.save_item();
         assert_eq!(s.problem, Some(Fail::NotSaved.words()));
-        assert!(!s.busy && server.calls() == calls, "an offline edit must not pretend to save");
+        assert!(
+            !s.busy && server.calls() == calls,
+            "an offline edit must not pretend to save"
+        );
 
         // Back online: "Sync now" brings the vault up to date.
         server.offline.store(false, Ordering::SeqCst);
@@ -816,12 +930,28 @@ mod tests {
         s.search.text = "bank".into();
         let before = s.fingerprint();
         s.search.text = "bankx".into();
-        assert_ne!(s.fingerprint(), before, "typing in search counts as activity");
+        assert_ne!(
+            s.fingerprint(),
+            before,
+            "typing in search counts as activity"
+        );
         s.sign_out();
-        assert!(s.search.text.is_empty(), "sign out must clear the search box");
+        assert!(
+            s.search.text.is_empty(),
+            "sign out must clear the search box"
+        );
         assert_eq!(s.screen, Screen::Welcome);
         assert!(s.keybag.is_none() && s.open.is_none());
         assert!(Keybag::load(&dir).is_none() && Snapshot::load(&dir).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sign_out_deletes_the_pin_store() {
+        let (mut s, _server, dir, _) = signed_in();
+        std::fs::write(dir.join("peers.json"), b"sealed").unwrap();
+        s.sign_out();
+        assert!(!dir.join("peers.json").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -868,18 +998,34 @@ mod tests {
         settle(&mut s);
         assert_eq!(s.pane, Pane::Detail);
         assert_eq!(s.shown_item().unwrap().title, "Router");
-        assert!(!server.stored_text().contains("Router") && !server.stored_text().contains("s3cret"));
+        assert!(
+            !server.stored_text().contains("Router") && !server.stored_text().contains("s3cret")
+        );
         s.edit_item();
         s.draft.title.text = "Router (office)".into();
         s.save_item();
         settle(&mut s);
         s.lock();
         unlock_with(&mut s, "hunter2");
-        let titles: Vec<_> = s.open.as_ref().unwrap().items.iter().map(|(_, i)| i.title.clone()).collect();
-        assert!(titles.contains(&"Router (office)".to_string()) && !titles.contains(&"Router".to_string()));
+        let titles: Vec<_> = s
+            .open
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .map(|(_, i)| i.title.clone())
+            .collect();
+        assert!(
+            titles.contains(&"Router (office)".to_string())
+                && !titles.contains(&"Router".to_string())
+        );
         s.selected = titles.iter().position(|t| t.starts_with("Router"));
         s.delete_item();
-        assert_eq!(s.open.as_ref().unwrap().items.len(), 6, "the first press only arms the delete");
+        assert_eq!(
+            s.open.as_ref().unwrap().items.len(),
+            6,
+            "the first press only arms the delete"
+        );
         s.delete_item();
         settle(&mut s);
         assert_eq!(s.open.as_ref().unwrap().items.len(), 5);
@@ -956,7 +1102,10 @@ mod tests {
         s.quick_query.text = "hetz".into();
         assert_eq!(s.quick_matches().len(), 1);
         let i = s.quick_matches()[0];
-        assert_eq!(s.copy_value(i, true).as_deref(), Some("tr0ub4dor&3-xkcd-936"));
+        assert_eq!(
+            s.copy_value(i, true).as_deref(),
+            Some("tr0ub4dor&3-xkcd-936")
+        );
         s.lock();
         s.quick_pending = true;
         unlock_with(&mut s, "hunter2");
@@ -973,7 +1122,12 @@ mod tests {
     }
 
     /// A first sign-in on a PC with `probe` deciding whether the extension offer applies.
-    fn first_open(server: &Server, dir: &std::path::Path, probe: fn() -> Option<crate::browsers::Browser>, phrase: &str) -> State {
+    fn first_open(
+        server: &Server,
+        dir: &std::path::Path,
+        probe: fn() -> Option<crate::browsers::Browser>,
+        phrase: &str,
+    ) -> State {
         let mut s = app(server, dir);
         s.ext_probe = probe;
         s.session.lock().unwrap().adopt_session("tok-1");
@@ -997,7 +1151,11 @@ mod tests {
         s.ext_not_now();
         assert_eq!(s.screen, Screen::Vault);
         assert!(s.acct.prefs.ext_offer_done);
-        assert!(std::fs::read_to_string(dir.join("prefs.json")).unwrap().contains("\"ext_offer_done\":true"));
+        assert!(
+            std::fs::read_to_string(dir.join("prefs.json"))
+                .unwrap()
+                .contains("\"ext_offer_done\":true")
+        );
         // A second first open on this PC (the keybag is gone, the prefs stay) does not ask again.
         Keybag::erase(&dir);
         let again = first_open(&server, &dir, chrome, &phrase);
@@ -1009,20 +1167,38 @@ mod tests {
     #[test]
     fn a_keybag_returned_over_a_held_one_is_not_a_first_open() {
         let dir = temp_dir();
-        let mut s = first_open(&Server::default(), &dir, chrome, &generate_recovery_phrase().unwrap().0);
+        let mut s = first_open(
+            &Server::default(),
+            &dir,
+            chrome,
+            &generate_recovery_phrase().unwrap().0,
+        );
         assert_eq!(s.screen, Screen::ExtOffer);
         // The offer is unanswered. A token refresh or turning on Hello hands back a fresh keybag over the held one.
         s.screen = Screen::Locked;
-        let o = Opened { vault: s.open.take().unwrap(), keybag: s.keybag.clone(), note: None };
+        let o = Opened {
+            vault: s.open.take().unwrap(),
+            keybag: s.keybag.clone(),
+            note: None,
+        };
         s.opened(o);
-        assert_eq!(s.screen, Screen::Vault, "a routine unlock must not raise the offer");
+        assert_eq!(
+            s.screen,
+            Screen::Vault,
+            "a routine unlock must not raise the offer"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn install_also_finishes_the_offer() {
         let dir = temp_dir();
-        let mut s = first_open(&Server::default(), &dir, chrome, &generate_recovery_phrase().unwrap().0);
+        let mut s = first_open(
+            &Server::default(),
+            &dir,
+            chrome,
+            &generate_recovery_phrase().unwrap().0,
+        );
         assert_eq!(s.screen, Screen::ExtOffer);
         s.ext_install();
         assert_eq!(s.screen, Screen::Vault);
@@ -1033,7 +1209,12 @@ mod tests {
     #[test]
     fn an_installed_extension_or_no_store_url_skips_the_offer() {
         let dir = temp_dir();
-        let s = first_open(&Server::default(), &dir, none, &generate_recovery_phrase().unwrap().0);
+        let s = first_open(
+            &Server::default(),
+            &dir,
+            none,
+            &generate_recovery_phrase().unwrap().0,
+        );
         assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
         assert!(!s.acct.prefs.ext_offer_done, "skipping is not answering");
         let _ = std::fs::remove_dir_all(dir);
@@ -1058,7 +1239,15 @@ mod tests {
     #[test]
     fn every_screen_lays_out() {
         let (s, _server, dir, _) = signed_in();
-        let mut rt = Runtime::new(s, crate::ui::view, MAIN_SIZE, Env { system_dark: false, scale: 1.0 });
+        let mut rt = Runtime::new(
+            s,
+            crate::ui::view,
+            MAIN_SIZE,
+            Env {
+                system_dark: false,
+                scale: 1.0,
+            },
+        );
         for (screen, pane, quick) in [
             (Screen::Welcome, Pane::Detail, false),
             (Screen::SignIn, Pane::Detail, false),

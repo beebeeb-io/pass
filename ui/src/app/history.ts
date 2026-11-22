@@ -3,9 +3,11 @@ import type { Item, ItemRow } from '../pass.ts'
 import { t } from '../i18n.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon, iconBtn, toast } from './dom.ts'
+import { callout, confirmDialog } from './ui.ts'
+import { fmtDate } from './format.ts'
 
 const MASK = '••••••••••••'
-const fmt = (ms: number) => new Date(ms).toLocaleString()
+const fmt = (ms: number) => fmtDate(ms)
 
 export interface Change { name: string; value: string }
 
@@ -65,7 +67,7 @@ export function historyPanel(ctx: Ctx, panel?: Panel): HTMLElement {
 
   const finish = async (msg: string) => { toast(msg); await ctx.load(); ctx.select(row.id); ctx.drawAll() }
 
-  const untrash = h('button', { type: 'button', onclick: async () => {
+  const untrash = h('button', { class: 'sm', type: 'button', onclick: async () => {
     try {
       const { trashed: _t, ...rest } = row.item
       await ctx.pass.saveItem(vaultId, row.id, { ...rest, updated: Date.now() }, row.revision)
@@ -73,20 +75,22 @@ export function historyPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     } catch (e) { toast(ctx.fail(e)) }
   } }, t('history.untrash'))
 
+  const fieldRows = (it: Item): HTMLElement => h('div', { class: 'group fields' },
+    ...[...flatten(it).values()].filter((c) => c.value).map((c) => valueRow(c.name, c.value)))
   root.append(
-    h('div', { class: 'hd' }, iconBtn('back', t('history.back'), back), h('h1', {}, `${t('history.title')} · ${row.item.title}`)),
+    h('div', { class: 'hd' }, iconBtn('back', t('history.back'), back), h('h1', {}, row.item.title)),
     h('p', { class: 'meta' },
       h('span', {}, t('history.created', { when: fmt(row.item.created) })),
       h('span', {}, t('history.changed', { when: fmt(row.item.updated) }))),
-    ...(trashed ? [h('div', { class: 'banner' }, h('span', {}, t('history.trashed')), ...(canWrite ? [untrash] : []))] : []),
+    ...(trashed ? [callout({ tone: 'warn', icon: 'trash', title: t('history.trashed'), body: canWrite ? untrash : '' }), fieldRows(row.item)] : []),
     list)
 
-  const revCard = (rev: { revision: number; createdAt: number; item: Item }, prev: Item | undefined, current: boolean): HTMLElement => {
+  const BOOL = new Set([t('history.f.favorite'), t('history.f.archived'), t('history.f.trashed')])
+  const revCard = (rev: { revision: number; seq?: number; createdAt: number; item: Item }, prev: Item | undefined, current: boolean): HTMLElement => {
     const changes = diffItems(prev, rev.item)
     const detail = h('div', { class: 'chg' })
-    const slot = h('div', { class: 'slot' })
     let open = false
-    const viewBtn = h('button', { class: 'link', type: 'button', onclick: () => {
+    const viewBtn = h('button', { class: 'ghost sm', type: 'button', onclick: () => {
       open = !open
       viewBtn.textContent = t(open ? 'history.hide' : 'history.view')
       if (open) {
@@ -94,31 +98,35 @@ export function historyPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         detail.replaceChildren(...[...m.values()].filter((c) => c.value).map((c) => valueRow(c.name, c.value)))
       } else detail.replaceChildren()
     } }, t('history.view'))
-    const restore = () => slot.replaceChildren(h('div', { class: 'inline', role: 'alertdialog' },
-      h('div', { class: 't' }, t('history.restore.confirm', { title: row.item.title })),
-      h('button', { type: 'button', onclick: async () => {
-        try { await ctx.pass.restoreRevision(vaultId, row.id, rev.revision); await finish(t('history.restore.done')) } catch (e) { toast(ctx.fail(e)) }
-      } }, t('history.restore.ok')),
-      h('button', { class: 'link', type: 'button', onclick: () => slot.replaceChildren() }, t('history.cancel'))))
+    const restore = async () => {
+      const ok = await confirmDialog({ title: t('history.restore.title'), body: t('history.restore.body'), confirm: t('history.restore') })
+      if (!ok) return
+      try { await ctx.pass.restoreRevision(vaultId, row.id, rev.revision); await finish(t('history.restore.done')) } catch (e) { toast(ctx.fail(e)) }
+    }
+    const summary = !prev ? t('history.first')
+      : changes.length ? t('history.diff', { names: changes.map((c) => c.name).join(', ') }) : t('history.nochange')
     return h('div', { class: 'rev' + (current ? ' cur' : '') },
       h('div', { class: 'row1' },
-        h('b', {}, current ? t('history.current') : t('history.version', { n: rev.revision })),
-        h('span', { class: 'when' }, fmt(rev.createdAt)),
+        h('div', { class: 'txt' },
+          h('b', {}, current ? t('history.current') : t('history.version', { n: rev.seq ?? rev.revision })),
+          ' ',
+          h('span', { class: 'when' }, fmt(rev.createdAt)),
+          ' ',
+          h('span', { class: 'names' }, summary)),
         viewBtn,
-        ...(!current && canWrite ? [h('button', { class: 'link', type: 'button', onclick: restore }, t('history.restore'))] : [])),
-      ...(prev ? [changes.length
-        ? h('p', { class: 'names' }, t('history.diff', { names: changes.map((c) => c.name).join(', ') }))
-        : h('p', { class: 'names' }, t('history.nochange'))] : [h('p', { class: 'names' }, t('history.first'))]),
-      ...(changes.length ? [h('div', { class: 'chg' }, ...changes.map((c) => valueRow(c.name, c.value)))] : []),
-      detail, slot)
+        ...(!current && canWrite ? [h('button', { class: 'ghost sm', type: 'button', onclick: restore }, t('history.restore'))] : [])),
+      ...(changes.length ? [h('div', { class: 'chg' }, ...changes.map((c) => BOOL.has(c.name)
+        ? h('div', { class: 'c' }, h('span', { class: 'n' }, c.name), h('span', { class: 'v' }, c.value ? t('history.on') : t('history.off')))
+        : valueRow(c.name, c.value)))] : []),
+      detail)
   }
 
   ctx.pass.itemHistory(vaultId, row.id).then((revs) => {
     // Newest first. The row's own revision is the current version; the rest are older saves.
     const older = revs.filter((r) => r.revision < row.revision)
-    const cards: HTMLElement[] = [revCard({ revision: row.revision, createdAt: row.item.updated, item: row.item }, older[0]?.item, true)]
+    const cards: HTMLElement[] = [revCard({ revision: row.revision, seq: (older[0]?.seq ?? 0) + 1, createdAt: row.item.updated, item: row.item }, older[0]?.item, true)]
     older.forEach((r, i) => cards.push(revCard(r, older[i + 1]?.item, false)))
-    list.replaceChildren(...(older.length ? cards : [cards[0]!, h('p', { class: 'state' }, t('history.empty'))]))
+    list.replaceChildren(h('div', { class: 'group' }, ...cards), ...(older.length ? [] : [h('p', { class: 'state' }, t('history.empty'))]))
   }).catch((e) => list.replaceChildren(h('p', { class: 'state' }, ctx.fail(e))))
   return root
 }

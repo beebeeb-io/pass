@@ -64,7 +64,11 @@ pub(super) fn tidy(edit: &mut TextEdit) -> &mut TextEdit {
     edit
 }
 
-pub(super) fn code_boxes(edit: &TextEdit, t: &Theme, submit: impl Fn(&mut State, &mut rune::Tx) + 'static) -> El {
+pub(super) fn code_boxes(
+    edit: &TextEdit,
+    t: &Theme,
+    submit: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
     let digits: Vec<char> = normalize(&edit.text).chars().collect();
     let active = digits.len().min(LEN - 1);
     let mut boxes = row().gap(GAP);
@@ -77,9 +81,17 @@ pub(super) fn code_boxes(edit: &TextEdit, t: &Theme, submit: impl Fn(&mut State,
             .center()
             .radius(8.0)
             .fill(if i == active { t.paper } else { t.field })
-            .border(if i == active { 2.0 } else { 1.0 }, if i == active { t.accent } else { t.card_border });
+            .border(
+                if i == active { 2.0 } else { 1.0 },
+                if i == active { t.accent } else { t.card_border },
+            );
         if !shown.is_empty() {
-            b = b.child(label(&format!("code-digit-{i}"), &shown, type_::LIST_ITEM, t.text));
+            b = b.child(label(
+                &format!("code-digit-{i}"),
+                &shown,
+                type_::LIST_ITEM,
+                t.text,
+            ));
         }
         boxes = boxes.child(b);
     }

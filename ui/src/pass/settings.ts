@@ -1,14 +1,18 @@
 // Per-device settings in KV: auto-lock, never-offer list; get/set for the rest are task work.
 import type { PassCore } from './core.ts'
 import { armAutoLock } from './lock.ts'
-import { DEFAULT_AUTOLOCK_MIN, normHost } from './types.ts'
+import { DEFAULT_AUTOLOCK_MIN, IMMEDIATE_LOCK_MIN, normHost } from './types.ts'
 import type { Autofill, SettingKey, Settings } from './types.ts'
 
 /** Presets in minutes; 0 = never while this tab is open (no idle timer). types.ts' AUTOLOCK_CHOICES may lack 0, so it is allowed here. */
-const LOCK_OK = [1, 5, 15, 30, 60, 240, 0]
+const LOCK_OK = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240, 0]
 const lockMin = (m: unknown): number => (LOCK_OK.includes(Number(m)) && m !== null && m !== '' ? Number(m) : DEFAULT_AUTOLOCK_MIN)
 export const CLIP_OK = [15, 30, 90, 0]
 export const DEFAULT_CLIP_SECS = 90
+
+/** KV key (pf-117, in the store's key list): epoch ms until which the "Unlock faster" offer stays hidden ("Not now" = now + 30 days). Not part of `Settings`: read it with a cast. */
+export const OFFER_SNOOZE = 'offer_snooze'
+export const OFFER_SNOOZE_MS = 30 * 24 * 3600 * 1000
 
 export async function autoLockMinutes(core: PassCore): Promise<number> {
   const raw = (await core.env.local.get(['autoLockMin'])).autoLockMin
@@ -54,6 +58,7 @@ export async function getSetting<K extends SettingKey>(core: PassCore, key: K): 
     case 'askReveal': return (raw === true) as Settings[K]
     case 'autofill': return normAutofill(raw) as Settings[K]
     case 'extOffer': case 'extLinkedShown': return (raw === 'done' ? 'done' : '') as Settings[K]
+    case OFFER_SNOOZE as K: return (typeof raw === 'number' && raw > 0 ? raw : 0) as Settings[K]
     default: throw new Error(`unknown setting ${String(key)}`)
   }
 }
@@ -66,6 +71,7 @@ export async function setSetting<K extends SettingKey>(core: PassCore, key: K, v
   else if (key === 'askReveal') v = value === true
   else if (key === 'autofill') v = normAutofill(value)
   else if (key === 'extOffer' || key === 'extLinkedShown') v = value === 'done' ? 'done' : ''
+  else if (key === (OFFER_SNOOZE as K)) v = Number(value) > 0 ? Number(value) : 0
   else throw new Error(`unknown setting ${String(key)}`)
   await core.env.local.set({ [key]: v })
 }

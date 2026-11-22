@@ -73,10 +73,21 @@ export class PassCore {
     this.autoLockLoaded = true
   }
 
+  /** True once this page held an unlocked session and dropped it: a locked screen after that is not a reload. */
+  droppedUnlocked = false
   dropSession() {
-    this.session?.signOut()
-    this.session?.free?.()
-    this.session = undefined
+    if (this.session?.isUnlocked()) this.droppedUnlocked = true
+    const s = this.session
+    this.session = undefined // first: every later call is Locked, even if the wasm object is busy
+    // A background request holds the wasm object (&mut self across an await): signOut/free then throw "recursive use of an
+    // object". Retry until the call ends, so Lock still locks the screen and the keys go as soon as they can.
+    const wipe = (n: number) => {
+      let busy = false
+      try { s?.signOut() } catch { busy = true }
+      try { s?.free?.() } catch { busy = true }
+      if (busy && n < 100) setTimeout(() => wipe(n + 1), 100)
+    }
+    wipe(0)
     this.pendingPassword = undefined
     this.notEnabled = false
     this.env.cancelLock()
@@ -103,4 +114,14 @@ export function errMessage(text: string): string {
 /** The 403 body the server sends when Pass is off for the account. Match on the code, never the message. */
 export function isNotEnabled(text: string): boolean {
   try { return JSON.parse(text)?.error === 'pass_not_enabled' } catch { return false }
+}
+
+/** A user-facing sentence for a failed call: no `auth:` prefix, no internal code. `unlock` picks the unlock wording. */
+export function plainError(raw: string, unlock = false): string {
+  const text = (errMessage(raw) || raw).replace(/^auth:\s*/i, '').trim()
+  if (/invalid[_ ]credentials|wrong[_ ]credentials|wrong[_ ]password|unauthori[sz]ed/i.test(text))
+    return unlock ? 'That password is not right. Nothing was unlocked.' : 'That email and password do not match an account. Nothing was unlocked.'
+  if (/invalid recovery phrase|wrong[_ ]phrase/i.test(text)) return 'That recovery phrase is not right.'
+  if (/pin_wrong/i.test(text)) return 'Wrong PIN'
+  return text.replace(/_/g, ' ')
 }

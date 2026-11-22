@@ -63,7 +63,12 @@ impl DataState {
 }
 
 /// One generated secret for `mode` and its entropy in bits.
-pub fn make(mode: GenMode, pw: &GeneratorOptions, phrase: &PassphraseOptions, pin_len: usize) -> (Result<String, GeneratorError>, Result<f64, GeneratorError>) {
+pub fn make(
+    mode: GenMode,
+    pw: &GeneratorOptions,
+    phrase: &PassphraseOptions,
+    pin_len: usize,
+) -> (Result<String, GeneratorError>, Result<f64, GeneratorError>) {
     match mode {
         GenMode::Password => (pw.generate(), pw.entropy_bits()),
         GenMode::Passphrase => (phrase.generate(), phrase.entropy_bits()),
@@ -88,7 +93,11 @@ impl State {
 
     pub fn browse_export(&mut self) {
         self.touch();
-        let name = if self.data.export_kind == ExportKind::Csv { "beebeeb-pass.csv" } else { "beebeeb-pass.bbpass" };
+        let name = if self.data.export_kind == ExportKind::Csv {
+            "beebeeb-pass.csv"
+        } else {
+            "beebeeb-pass.bbpass"
+        };
         if let Some(p) = importer::pick_file(true, name) {
             self.data.export_path.replace_text(p);
         }
@@ -100,7 +109,13 @@ impl State {
         if self.busy {
             return;
         }
-        let path = self.data.export_path.text.trim().trim_matches('"').to_string();
+        let path = self
+            .data
+            .export_path
+            .text
+            .trim()
+            .trim_matches('"')
+            .to_string();
         let kind = self.data.export_kind;
         let secret = match kind {
             ExportKind::Encrypted => self.data.file_password.text.clone(),
@@ -120,12 +135,26 @@ impl State {
             );
             return;
         }
-        let Some(vault) = self.open.as_ref().map(|o| o.vault_id) else { return };
+        let Some(vault) = self.open.as_ref().map(|o| o.vault_id) else {
+            return;
+        };
         let (session, dir) = (self.session.clone(), self.dir.clone());
         self.data.export_note = Some("Exporting…".into());
         self.spawn(move || {
-            let done = flow::export(&session, &dir, vault, kind, &secret, std::path::Path::new(&path));
-            Done::Changed { result: done.vault, note: Some(done.note), select: None, saved: false }
+            let done = flow::export(
+                &session,
+                &dir,
+                vault,
+                kind,
+                &secret,
+                std::path::Path::new(&path),
+            );
+            Done::Changed {
+                result: done.vault,
+                note: Some(done.note),
+                select: None,
+                saved: false,
+            }
         });
     }
 }

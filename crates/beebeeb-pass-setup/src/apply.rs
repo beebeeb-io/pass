@@ -21,7 +21,10 @@ pub struct Failure {
 }
 
 fn fail(code: u8, m: impl Into<String>) -> Failure {
-    Failure { code, message: m.into() }
+    Failure {
+        code,
+        message: m.into(),
+    }
 }
 
 type R<T> = Result<T, Failure>;
@@ -34,7 +37,8 @@ pub fn message_box(text: &str) {
 
 fn known_folder(id: &GUID) -> R<String> {
     unsafe {
-        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(|e| fail(1, format!("known folder: {e}")))?;
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)
+            .map_err(|e| fail(1, format!("known folder: {e}")))?;
         let s = p.to_string().map_err(|e| fail(1, e.to_string()));
         CoTaskMemFree(Some(p.0 as *const _));
         s
@@ -50,17 +54,31 @@ fn data_dir() -> R<String> {
 
 fn resolve_paths(prefix: Option<&str>) -> R<Paths> {
     let prefix = match prefix {
-        Some(p) => std::path::absolute(p).map_err(|e| fail(1, e.to_string()))?.to_string_lossy().into_owned(),
-        None => join(&join(&known_folder(&FOLDERID_LocalAppData)?, "Programs"), APP_NAME),
+        Some(p) => std::path::absolute(p)
+            .map_err(|e| fail(1, e.to_string()))?
+            .to_string_lossy()
+            .into_owned(),
+        None => join(
+            &join(&known_folder(&FOLDERID_LocalAppData)?, "Programs"),
+            APP_NAME,
+        ),
     };
-    Ok(Paths { prefix, start_programs: known_folder(&FOLDERID_Programs)?, data_dir: data_dir()? })
+    Ok(Paths {
+        prefix,
+        start_programs: known_folder(&FOLDERID_Programs)?,
+        data_dir: data_dir()?,
+    })
 }
 
 pub fn run(args: &[String], _quiet: bool) -> R<String> {
     let val = |flag: &str| -> R<Option<String>> {
         match args.iter().position(|a| a == flag) {
             None => Ok(None),
-            Some(i) => args.get(i + 1).cloned().map(Some).ok_or_else(|| fail(64, format!("{flag} needs a value"))),
+            Some(i) => args
+                .get(i + 1)
+                .cloned()
+                .map(Some)
+                .ok_or_else(|| fail(64, format!("{flag} needs a value"))),
         }
     };
     let has = |flag: &str| args.iter().any(|a| a == flag);
@@ -81,7 +99,10 @@ pub fn run(args: &[String], _quiet: bool) -> R<String> {
         let mut paths = resolve_paths(prefix.as_deref())?;
         if prefix.is_none() {
             // Started from an installed copy: that copy's folder is the prefix.
-            if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+            if let Some(dir) = std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(Path::to_path_buf))
+            {
                 if dir.join(MANIFEST_FILE).is_file() {
                     paths.prefix = dir.to_string_lossy().into_owned();
                 }
@@ -92,11 +113,15 @@ pub fn run(args: &[String], _quiet: bool) -> R<String> {
         return Ok("Beebeeb Pass was removed (your sealed vault key stays on this PC).".into());
     }
     if crate::PAYLOAD.is_empty() {
-        return Err(fail(1, "this setup has no payload (built without BB_PASS_PAYLOAD_DIR); only --register-only works"));
+        return Err(fail(
+            1,
+            "this setup has no payload (built without BB_PASS_PAYLOAD_DIR); only --register-only works",
+        ));
     }
     let paths = resolve_paths(prefix.as_deref())?;
     refuse_if_running(&paths.prefix)?;
-    fs::create_dir_all(&paths.prefix).map_err(|e| fail(1, format!("create {}: {e}", paths.prefix)))?;
+    fs::create_dir_all(&paths.prefix)
+        .map_err(|e| fail(1, format!("create {}: {e}", paths.prefix)))?;
     apply(&install_plan(&paths))?;
     Ok(format!("Beebeeb Pass is installed in {}", paths.prefix))
 }
@@ -105,7 +130,10 @@ pub fn run(args: &[String], _quiet: bool) -> R<String> {
 fn refuse_if_running(prefix: &str) -> R<()> {
     let app = PathBuf::from(join(prefix, APP_FILE));
     if app.is_file() && OpenOptions::new().write(true).open(&app).is_err() {
-        return Err(fail(2, "Beebeeb Pass is running: close it and run setup again"));
+        return Err(fail(
+            2,
+            "Beebeeb Pass is running: close it and run setup again",
+        ));
     }
     Ok(())
 }
@@ -151,16 +179,28 @@ fn step(a: &Action) -> R<()> {
                 }
                 Content::SelfExe => {
                     let me = std::env::current_exe().map_err(io)?;
-                    if me == Path::new(path) { Ok(()) } else { fs::copy(me, path).map(|_| ()).map_err(io) }
+                    if me == Path::new(path) {
+                        Ok(())
+                    } else {
+                        fs::copy(me, path).map(|_| ()).map_err(io)
+                    }
                 }
             }
         }
         Action::RegSet { key, name, data } => reg_set(key, name, data),
-        Action::Shortcut { path, target, description } => shortcut(path, target, description),
+        Action::Shortcut {
+            path,
+            target,
+            description,
+        } => shortcut(path, target, description),
         Action::RemoveFile { path } => remove_file(path),
         Action::RemoveRegKey { key } => unsafe {
             let r = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(wide(key).as_ptr()));
-            if r == ERROR_SUCCESS || r == ERROR_FILE_NOT_FOUND { Ok(()) } else { Err(fail(1, format!("registry {r:?}"))) }
+            if r == ERROR_SUCCESS || r == ERROR_FILE_NOT_FOUND {
+                Ok(())
+            } else {
+                Err(fail(1, format!("registry {r:?}")))
+            }
         },
         Action::RemoveDirIfEmpty { path } => {
             let _ = fs::remove_dir(path); // non-empty (user files) or already gone: leave it
@@ -187,7 +227,10 @@ fn reg_set(key: &str, name: &str, data: &RegData) -> R<()> {
             return Err(fail(1, format!("create key {key}: {r:?}")));
         }
         let (kind, bytes): (REG_VALUE_TYPE, Vec<u8>) = match data {
-            RegData::Str(s) => (REG_SZ, wide(s).iter().flat_map(|c| c.to_le_bytes()).collect()),
+            RegData::Str(s) => (
+                REG_SZ,
+                wide(s).iter().flat_map(|c| c.to_le_bytes()).collect(),
+            ),
             RegData::Dword(d) => (REG_DWORD, d.to_le_bytes().to_vec()),
         };
         let r = RegSetValueExW(h, PCWSTR(wide(name).as_ptr()), None, kind, Some(&bytes));
@@ -205,11 +248,14 @@ fn shortcut(path: &str, target: &str, description: &str) -> R<()> {
         fs::create_dir_all(parent).map_err(|e| fail(1, e.to_string()))?;
     }
     unsafe {
-        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(e)?;
+        let link: IShellLinkW =
+            CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(e)?;
         link.SetPath(&HSTRING::from(target)).map_err(e)?;
-        link.SetDescription(&HSTRING::from(description)).map_err(e)?;
+        link.SetDescription(&HSTRING::from(description))
+            .map_err(e)?;
         if let Some(dir) = Path::new(target).parent() {
-            link.SetWorkingDirectory(&HSTRING::from(dir.as_os_str())).map_err(e)?;
+            link.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()))
+                .map_err(e)?;
         }
         let file: IPersistFile = link.cast().map_err(e)?;
         file.Save(&HSTRING::from(path), true).map_err(e)

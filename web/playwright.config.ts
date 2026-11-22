@@ -11,6 +11,8 @@ if (/beebeeb\.io/.test(API_URL) && !/localhost|127\.0\.0\.1/.test(API_URL)) thro
 const cache = process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(homedir(), '.cache', 'ms-playwright')
 const has = (p: string) => existsSync(cache) && readdirSync(cache).some((d) => d.startsWith(p))
 
+const BASE = process.env.E2E_BASE_URL ?? `http://localhost:${process.env.PASS_WEB_PORT ?? 5175}`
+
 export default defineConfig({
   testDir: './e2e',
   testMatch: '**/*.e2e.ts', // not *.spec.ts: `bun test` would pick those up
@@ -20,11 +22,11 @@ export default defineConfig({
   workers: Number(process.env.E2E_WORKERS ?? 1),
   retries: 0,
   reporter: [['list']],
-  use: { baseURL: 'http://localhost:5175', trace: 'retain-on-failure', screenshot: 'only-on-failure', acceptDownloads: true },
+  use: { baseURL: BASE, trace: 'retain-on-failure', screenshot: 'only-on-failure', acceptDownloads: true },
   webServer: {
     // Dummy store listing so the onboarding step is on (e2e/onboard.e2e.ts); the real build values come from the release env.
     command: `export BB_DEV=1 BB_API_URL=${API_URL} PASS_EXT_CHROME_URL=https://store.example/chrome PASS_EXT_CHROME_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; bun run build && bun run dev`,
-    url: 'http://localhost:5175',
+    url: BASE,
     reuseExistingServer: true,
     timeout: 180_000,
   },

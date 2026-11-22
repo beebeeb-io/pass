@@ -1,19 +1,5 @@
-.ex-seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 3px; background: var(--paper-3); border-radius: 12px; }
-.ex-seg button { border: 0; background: none; color: var(--ink-2); padding: 7px 10px; border-radius: 9px; font-size: 13px; }
-.ex-seg button[aria-pressed="true"] { background: var(--card); color: var(--ink); font-weight: 600; }
-.ex-vaults { display: flex; flex-direction: column; }
-.ex-vaults label { flex-direction: row; align-items: center; gap: 10px; padding: 9px 14px; font-size: 13px; color: var(--ink); }
-.ex-vaults label + label { border-top: 1px solid var(--line); }
-.ex-note { display: flex; flex-direction: column; gap: 2px; border-radius: 12px; padding: 12px 14px; font-size: 13px; background: var(--amber-bg); color: var(--amber-deep); }
-.ex-note.warn { background: var(--red-bg); color: var(--red); }
-.ex-note b { font-weight: 600; }
-.ex-meterrow { display: flex; align-items: center; gap: 10px; }
-.ex-meter { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-.ex-meter .seg { height: 4px; border-radius: 4px; background: var(--line); }
-.ex-meter.s1 .seg:nth-child(-n+1) { background: var(--red); }
-.ex-meter.s2 .seg:nth-child(-n+2) { background: var(--amber); }
-.ex-meter.s3 .seg:nth-child(-n+3), .ex-meter.s4 .seg { background: oklch(0.65 0.16 155); }
-.ex-strength { font-size: 12px; color: var(--ink-3); min-width: 56px; text-align: right; }
-.ex-hint { font-size: 12px; color: var(--ink-3); margin: 0; }
-.ex-pw { display: flex; gap: 6px; align-items: center; }
-.ex-pw input { flex: 1; }
+.ex > .seg { display: flex; width: 100%; }
+.ex h1 { font-size: var(--fs-h1); }
+.ex-genrow { display: flex; gap: 8px; flex-wrap: wrap; }
+.ex-hint { font-size: var(--fs-sub); color: var(--ink-3); margin: 0; }
+.ex > button.primary { align-self: flex-start; width: auto; }

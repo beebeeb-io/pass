@@ -6,6 +6,7 @@ import type { Item, PasskeyRecord } from '../../ui/src/pass/types.ts'
 import { live } from './detect.ts'
 import { PasskeyDecline, b64u, createPasskey, getPasskey, precheckCreate, uvPlan } from './passkeys.ts'
 import type { CreateRequest, CredentialJSON, GetRequest, PasskeyMatch, PasskeyProvider, PasskeyStore } from './passkeys.ts'
+import { workerQueue } from './broker.ts'
 
 export const PASSKEY_PORT = 'bb-passkey'
 
@@ -46,23 +47,24 @@ export function wasmPasskeyProvider(w: () => Promise<WasmPasskey>): PasskeyProvi
 
 /** Passkeys are items of type `passkey` carrying their records; trashed and archived ones are not offered. */
 export function passStore(pass: Pass): PasskeyStore {
+  const q = workerQueue(pass) // the same wasm session the broker serialises
   return {
     async find(rpId) {
       const out: PasskeyMatch[] = []
-      for (const v of await pass.vaults()) for (const r of await pass.items(v.id)) {
+      for (const v of await q(() => pass.vaults())) for (const r of await q(() => pass.items(v.id))) {
         if (r.item.type === 'passkey' && live(r.item)) out.push(...(r.item.passkeys ?? []).filter((p) => p.rp_id === rpId).map((rec) => ({ rec, title: r.item.title })))
       }
       return out
     },
     async writable() {
-      const v = (await pass.vaults()).find((x) => x.role === 'owner' || x.role === 'editor')
+      const v = (await q(() => pass.vaults())).find((x) => x.role === 'owner' || x.role === 'editor')
       return v && { id: v.id, name: v.name }
     },
     async save(vaultId, rec, title) {
       const now = Date.now()
       const item: Item = { v: 2, type: 'passkey', title, urls: [`https://${rec.rp_id}`], notes: '', created: now, updated: now, tags: [], favorite: false,
         sections: [], fields: [{ id: 'user', name: 'Username', kind: 'text', value: rec.user_name }], passkeys: [rec] }
-      await pass.createItem(vaultId, item)
+      await q(() => pass.createItem(vaultId, item))
     },
   }
 }

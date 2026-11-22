@@ -44,7 +44,12 @@ pub struct Totp {
 }
 
 impl Totp {
-    pub fn new(secret: Vec<u8>, algorithm: Algorithm, digits: u32, period: u64) -> Result<Self, TotpError> {
+    pub fn new(
+        secret: Vec<u8>,
+        algorithm: Algorithm,
+        digits: u32,
+        period: u64,
+    ) -> Result<Self, TotpError> {
         if secret.is_empty() {
             return Err(TotpError::InvalidSecret);
         }
@@ -54,7 +59,14 @@ impl Totp {
         if period == 0 {
             return Err(TotpError::InvalidParam("period"));
         }
-        Ok(Self { secret, algorithm, digits, period, issuer: None, account: None })
+        Ok(Self {
+            secret,
+            algorithm,
+            digits,
+            period,
+            issuer: None,
+            account: None,
+        })
     }
 
     /// Parse `otpauth://totp/Label?secret=...&issuer=...&algorithm=SHA1&digits=6&period=30`.
@@ -64,7 +76,9 @@ impl Totp {
         let Some(rest) = input.strip_prefix("otpauth://") else {
             return Self::new(decode_base32(input)?, Algorithm::Sha1, 6, 30);
         };
-        let (kind, rest) = rest.split_once('/').ok_or_else(|| TotpError::InvalidUri("no label".into()))?;
+        let (kind, rest) = rest
+            .split_once('/')
+            .ok_or_else(|| TotpError::InvalidUri("no label".into()))?;
         if !kind.eq_ignore_ascii_case("totp") {
             return Err(TotpError::InvalidUri(format!("unsupported type {kind}")));
         }
@@ -74,7 +88,8 @@ impl Totp {
             Some((i, a)) => (Some(i.trim().to_string()), a.trim().to_string()),
             None => (None, label.trim().to_string()),
         };
-        let (mut secret, mut algorithm, mut digits, mut period) = (None, Algorithm::Sha1, 6u32, 30u64);
+        let (mut secret, mut algorithm, mut digits, mut period) =
+            (None, Algorithm::Sha1, 6u32, 30u64);
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
             let v = percent_decode(v);
@@ -94,15 +109,29 @@ impl Totp {
                 _ => {}
             }
         }
-        let mut t = Self::new(secret.ok_or(TotpError::InvalidSecret)?, algorithm, digits, period)?;
+        let mut t = Self::new(
+            secret.ok_or(TotpError::InvalidSecret)?,
+            algorithm,
+            digits,
+            period,
+        )?;
         t.issuer = issuer;
-        t.account = if account.is_empty() { None } else { Some(account) };
+        t.account = if account.is_empty() {
+            None
+        } else {
+            Some(account)
+        };
         Ok(t)
     }
 
     /// Code for a unix timestamp in seconds.
     pub fn code_at(&self, unix_secs: u64) -> String {
-        hotp(&self.secret, self.algorithm, unix_secs / self.period, self.digits)
+        hotp(
+            &self.secret,
+            self.algorithm,
+            unix_secs / self.period,
+            self.digits,
+        )
     }
 
     /// Seconds until the current code rolls over.
@@ -121,7 +150,10 @@ pub fn hotp(secret: &[u8], alg: Algorithm, counter: u64, digits: u32) -> String 
 
 pub fn decode_base32(s: &str) -> Result<Vec<u8>, TotpError> {
     let (mut buf, mut bits, mut out) = (0u32, 0u32, Vec::new());
-    for c in s.chars().filter(|c| !c.is_whitespace() && *c != '-' && *c != '=') {
+    for c in s
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-' && *c != '=')
+    {
         let v = match c.to_ascii_uppercase() {
             c @ 'A'..='Z' => c as u32 - 'A' as u32,
             c @ '2'..='7' => c as u32 - '2' as u32 + 26,
@@ -135,7 +167,11 @@ pub fn decode_base32(s: &str) -> Result<Vec<u8>, TotpError> {
             buf &= (1 << bits) - 1;
         }
     }
-    if out.is_empty() { Err(TotpError::InvalidSecret) } else { Ok(out) }
+    if out.is_empty() {
+        Err(TotpError::InvalidSecret)
+    } else {
+        Ok(out)
+    }
 }
 
 fn percent_decode(s: &str) -> String {
@@ -145,7 +181,9 @@ fn percent_decode(s: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'%' if i + 2 < b.len() => {
-                let h = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
+                let h = std::str::from_utf8(&b[i + 1..i + 3])
+                    .ok()
+                    .and_then(|h| u8::from_str_radix(h, 16).ok());
                 match h {
                     Some(v) => {
                         out.push(v);
@@ -204,9 +242,24 @@ mod tests {
             (20000000000, "65353130", "77737706", "47863826"),
         ];
         for (t, a, b, c) in cases {
-            assert_eq!(Totp::new(k1.clone(), Algorithm::Sha1, 8, 30).unwrap().code_at(t), a);
-            assert_eq!(Totp::new(k256.clone(), Algorithm::Sha256, 8, 30).unwrap().code_at(t), b);
-            assert_eq!(Totp::new(k512.clone(), Algorithm::Sha512, 8, 30).unwrap().code_at(t), c);
+            assert_eq!(
+                Totp::new(k1.clone(), Algorithm::Sha1, 8, 30)
+                    .unwrap()
+                    .code_at(t),
+                a
+            );
+            assert_eq!(
+                Totp::new(k256.clone(), Algorithm::Sha256, 8, 30)
+                    .unwrap()
+                    .code_at(t),
+                b
+            );
+            assert_eq!(
+                Totp::new(k512.clone(), Algorithm::Sha512, 8, 30)
+                    .unwrap()
+                    .code_at(t),
+                c
+            );
         }
     }
 
@@ -226,7 +279,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(t.secret, b"12345678901234567890");
-        assert_eq!((t.algorithm, t.digits, t.period), (Algorithm::Sha256, 8, 60));
+        assert_eq!(
+            (t.algorithm, t.digits, t.period),
+            (Algorithm::Sha256, 8, 60)
+        );
         assert_eq!(t.issuer.as_deref(), Some("Acme Co"));
         assert_eq!(t.account.as_deref(), Some("alice@example.com"));
         assert_eq!(t.remaining(61), 59);

@@ -73,7 +73,12 @@ impl PassSignUp {
 
     /// The 1-based word positions `confirm_words` asks for.
     pub fn challenge_positions(&self) -> R<Vec<u32>> {
-        self.with(|s| Ok(s.challenge_positions().into_iter().map(|p| p as u32).collect()))
+        self.with(|s| {
+            Ok(s.challenge_positions()
+                .into_iter()
+                .map(|p| p as u32)
+                .collect())
+        })
     }
 
     /// `words` are the answers in the order of `challenge_positions()`. Fails `wrong_words`.
@@ -84,13 +89,22 @@ impl PassSignUp {
                 return Err(PassFfiError::msg("wrong_words"));
             }
             let answers: Vec<(usize, String)> = positions.into_iter().zip(words).collect();
-            if s.confirm_words(&answers) { Ok(()) } else { Err(PassFfiError::msg("wrong_words")) }
+            if s.confirm_words(&answers) {
+                Ok(())
+            } else {
+                Err(PassFfiError::msg("wrong_words"))
+            }
         })
     }
 
     /// Creates the account; returns the signed-in, unlocked session. The sign-up is spent after this.
     pub fn finish(&self, device_name: String) -> R<Arc<PassSession>> {
-        let su = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or_else(wrong_state)?;
+        let su = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .ok_or_else(wrong_state)?;
         let auth = block_on(su.finish(&device_name))?;
         Ok(PassSession::from_auth(auth, self.driver.clone()))
     }
@@ -100,7 +114,10 @@ impl PassSignUp {
 pub fn sign_up_start(fetch: Arc<dyn HttpFetch>, email: String) -> R<Arc<PassSignUp>> {
     let driver = NativeDriver::new(fetch);
     let su = block_on(SignUp::start(driver.clone(), &email))?;
-    Ok(Arc::new(PassSignUp { inner: Mutex::new(Some(su)), driver }))
+    Ok(Arc::new(PassSignUp {
+        inner: Mutex::new(Some(su)),
+        driver,
+    }))
 }
 
 /// The recovery in progress: its driver and the phrase the user typed (to unlock afterwards).
@@ -111,7 +128,8 @@ pub fn recover_start(fetch: Arc<dyn HttpFetch>, email: String, phrase: String) -
     RECOVERING.lock().unwrap_or_else(|e| e.into_inner()).take();
     let driver = NativeDriver::new(fetch);
     block_on(account::recover_start(&driver, &email, &phrase))?;
-    *RECOVERING.lock().unwrap_or_else(|e| e.into_inner()) = Some((driver, zeroize::Zeroizing::new(phrase)));
+    *RECOVERING.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some((driver, zeroize::Zeroizing::new(phrase)));
     Ok(())
 }
 

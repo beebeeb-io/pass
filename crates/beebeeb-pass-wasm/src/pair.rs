@@ -25,11 +25,18 @@ fn wire_json(w: &Wire) -> Result<String, JsError> {
 }
 
 fn reason_str(r: Reason) -> String {
-    serde_json::to_value(r).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
+    serde_json::to_value(r)
+        .ok()
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default()
 }
 
 fn step_json(step: &Step) -> Result<String, JsError> {
-    let send = step.send.iter().map(wire_json).collect::<Result<Vec<_>, _>>()?;
+    let send = step
+        .send
+        .iter()
+        .map(wire_json)
+        .collect::<Result<Vec<_>, _>>()?;
     let mut out = serde_json::json!({ "send": send });
     if let Some(ev) = &step.event {
         let (name, extra): (&str, Option<(&str, String)>) = match ev {
@@ -68,7 +75,9 @@ impl DesktopPair {
     /// A peer with no record: `begin()` starts pairing.
     #[wasm_bindgen(js_name = new)]
     pub fn create(email: &str) -> DesktopPair {
-        DesktopPair { peer: RefCell::new(ExtPeer::new(email)) }
+        DesktopPair {
+            peer: RefCell::new(ExtPeer::new(email)),
+        }
     }
 
     /// A peer with a stored record; `begin()` opens a session. Rejects `other_account` for another account's record.
@@ -79,7 +88,9 @@ impl DesktopPair {
             // A record that does not parse: the one other error the JS side may treat as "drop the pairing".
             _ => err("bad_record"),
         })?;
-        Ok(DesktopPair { peer: RefCell::new(peer) })
+        Ok(DesktopPair {
+            peer: RefCell::new(peer),
+        })
     }
 
     /// First frame to send, as JSON.
@@ -131,8 +142,19 @@ impl PassSession {
         email: &str,
     ) -> Result<(), JsError> {
         // Taken synchronously: the RefCell borrow ends before the await below.
-        let handoff = pair.peer.borrow_mut().take_handoff_at(now_ms()).ok_or_else(|| err("no_handoff"))?;
-        let r = resume_from_handoff(&mut self.auth, &handoff, sealed_session.as_deref(), device_id, email).await;
+        let handoff = pair
+            .peer
+            .borrow_mut()
+            .take_handoff_at(now_ms())
+            .ok_or_else(|| err("no_handoff"))?;
+        let r = resume_from_handoff(
+            &mut self.auth,
+            &handoff,
+            sealed_session.as_deref(),
+            device_id,
+            email,
+        )
+        .await;
         let ended = lock::lock_state(&self.auth) == LockState::VaultClosed;
         if ended {
             self.client = crate::session::new_client_for(&self.driver);

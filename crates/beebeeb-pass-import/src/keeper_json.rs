@@ -14,10 +14,14 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 
 fn item_type(t: &str) -> ItemType {
     match t {
-        "" | "login" | "general" | "serverCredentials" | "databaseCredentials" | "membership" => ItemType::Login,
+        "" | "login" | "general" | "serverCredentials" | "databaseCredentials" | "membership" => {
+            ItemType::Login
+        }
         "bankCard" => ItemType::Card,
         "encryptedNotes" => ItemType::Note,
-        "address" | "contact" | "birthCertificate" | "healthInsurance" | "ssnCard" => ItemType::Identity,
+        "address" | "contact" | "birthCertificate" | "healthInsurance" | "ssnCard" => {
+            ItemType::Identity
+        }
         "passport" => ItemType::Passport,
         "driverLicense" => ItemType::DriverLicence,
         "sshKeys" => ItemType::Ssh,
@@ -34,8 +38,8 @@ fn kind_of(ty: &str, sub: &str) -> FieldKind {
         "date" | "birthDate" | "expirationDate" => FieldKind::Date,
         "multiline" => FieldKind::Multiline,
         _ => match sub.to_lowercase().as_str() {
-            "cardnumber" | "cardsecuritycode" | "pin" | "pincode" | "password" | "secret" | "accountnumber"
-            | "routingnumber" | "ssn" => FieldKind::Hidden,
+            "cardnumber" | "cardsecuritycode" | "pin" | "pincode" | "password" | "secret"
+            | "accountnumber" | "routingnumber" | "ssn" => FieldKind::Hidden,
             _ => FieldKind::Text,
         },
     }
@@ -54,7 +58,11 @@ fn custom(item: &mut Item, ty: &str, name: &str, sub: &str, v: &Value) {
     match v {
         Value::Object(m) => {
             for (k, v) in m {
-                let n = if name.is_empty() { k.clone() } else { format!("{name} {k}") };
+                let n = if name.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{name} {k}")
+                };
                 custom(item, ty, &n, k, v);
             }
         }
@@ -73,9 +81,14 @@ fn custom(item: &mut Item, ty: &str, name: &str, sub: &str, v: &Value) {
     }
 }
 
-pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Result<Import, ImportError> {
+pub(crate) fn import(
+    data: &[u8],
+    now_ms: i64,
+    _password: Option<&str>,
+) -> Result<Import, ImportError> {
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-    let root: Value = serde_json::from_slice(data).map_err(|e| ImportError::Format("keeper json", e.to_string()))?;
+    let root: Value = serde_json::from_slice(data)
+        .map_err(|e| ImportError::Format("keeper json", e.to_string()))?;
     let records = root
         .get("records")
         .and_then(Value::as_array)
@@ -83,11 +96,24 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
     let mut b = Builder::default();
     for (i, r) in records.iter().enumerate() {
         let title = s(r, "title").trim();
-        let label = if title.is_empty() { format!("record {}", i + 1) } else { title.to_string() };
+        let label = if title.is_empty() {
+            format!("record {}", i + 1)
+        } else {
+            title.to_string()
+        };
         let ty = s(r, "$type");
-        let (login, pass, url, notes) = (s(r, "login"), s(r, "password"), s(r, "login_url"), s(r, "notes"));
+        let (login, pass, url, notes) = (
+            s(r, "login"),
+            s(r, "password"),
+            s(r, "login_url"),
+            s(r, "notes"),
+        );
         let cf = r.get("custom_fields").and_then(Value::as_object);
-        if title.is_empty() && login.is_empty() && pass.is_empty() && url.is_empty() && notes.is_empty()
+        if title.is_empty()
+            && login.is_empty()
+            && pass.is_empty()
+            && url.is_empty()
+            && notes.is_empty()
             && cf.is_none_or(|m| m.is_empty())
         {
             b.skip(label, "empty entry");
@@ -95,7 +121,11 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
         }
         let t = if title.is_empty() { url } else { title };
         let mut item = Item::new(item_type(ty), t, now_ms);
-        if let Some(lm) = r.get("last_modified").and_then(Value::as_i64).filter(|n| *n > 0) {
+        if let Some(lm) = r
+            .get("last_modified")
+            .and_then(Value::as_i64)
+            .filter(|n| *n > 0)
+        {
             let ms = if lm < 100_000_000_000 { lm * 1000 } else { lm };
             item.created = ms;
             item.updated = ms;
@@ -104,7 +134,12 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
         add_field(&mut item, "Password", FieldKind::Hidden, pass);
         add_url(&mut item, url);
         item.notes = notes.to_string();
-        for f in r.get("folders").and_then(Value::as_array).into_iter().flatten() {
+        for f in r
+            .get("folders")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             add_tag(&mut item, folder_tag(s(f, "folder")));
             add_tag(&mut item, folder_tag(s(f, "shared_folder")));
         }
@@ -123,7 +158,10 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
             }
         }
         if passkey {
-            b.skip(label, "passkey is not exportable from Keeper; the rest of the record was imported");
+            b.skip(
+                label,
+                "passkey is not exportable from Keeper; the rest of the record was imported",
+            );
         }
         b.push(item);
     }

@@ -12,7 +12,11 @@ pub(super) fn human_size(bytes: u64) -> String {
     for (name, size) in UNITS {
         if bytes as f64 >= size {
             let v = bytes as f64 / size;
-            return if v >= 100.0 || name == "KB" { format!("{v:.0} {name}") } else { format!("{v:.1} {name}") };
+            return if v >= 100.0 || name == "KB" {
+                format!("{v:.0} {name}")
+            } else {
+                format!("{v:.1} {name}")
+            };
         }
     }
     format!("{bytes} B")
@@ -24,23 +28,35 @@ pub(super) fn meter_words(used: u64, quota: u64) -> String {
     let (num, unit) = q.split_once(' ').unwrap_or((&q, ""));
     let u = human_size(used);
     let (un, uu) = u.split_once(' ').unwrap_or((&u, ""));
-    if uu == unit { format!("{un} of {num} {unit} used") } else { format!("{un} {uu} of {num} {unit} used") }
+    if uu == unit {
+        format!("{un} of {num} {unit} used")
+    } else {
+        format!("{un} {uu} of {num} {unit} used")
+    }
 }
 
 /// The entry point on an item: a line of buttons under the item's details.
 pub(super) fn strip(s: &State, t: &Theme) -> El {
     let n = s.shown_item().map_or(0, |i| i.attachments.len());
-    let words = if n == 0 { "Attachments".to_string() } else { format!("Attachments ({n})") };
+    let words = if n == 0 {
+        "Attachments".to_string()
+    } else {
+        format!("Attachments ({n})")
+    };
     row()
         .gap(8.0)
-        .child(outline("item-attachments", &words, t).on_press(|s: &mut State| s.open_attachments()))
+        .child(
+            outline("item-attachments", &words, t).on_press(|s: &mut State| s.open_attachments()),
+        )
         .child(outline("item-history", "History", t).on_press(|s: &mut State| s.open_history()))
 }
 
 pub(super) fn view(s: &State, t: &Theme) -> El {
     let pane = pane_frame(t);
     let Some(item) = s.shown_item() else {
-        return pane.child(outline("files-back", "Back", t).on_press(|s: &mut State| s.close_attachments()));
+        return pane.child(
+            outline("files-back", "Back", t).on_press(|s: &mut State| s.close_attachments()),
+        );
     };
     let online = s.open.as_ref().is_some_and(|o| o.online);
     let total: u64 = item.attachments.iter().map(|a| a.size).sum();
@@ -53,7 +69,10 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
             row()
                 .gap(12.0)
                 .items_center()
-                .child(outline("files-back", "Back", t).on_press(|s: &mut State| s.close_attachments()))
+                .child(
+                    outline("files-back", "Back", t)
+                        .on_press(|s: &mut State| s.close_attachments()),
+                )
                 .child(label("files-title", &item.title, type_::TITLE, t.text))
                 .child(spacer()),
         )
@@ -62,10 +81,20 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                 .items_center()
                 .child(label("files-heading", "Attachments", type_::HEAD, t.text))
                 .child(spacer())
-                .child(label("files-count", &count, type_::META_MONO, t.text_secondary)),
+                .child(label(
+                    "files-count",
+                    &count,
+                    type_::META_MONO,
+                    t.text_secondary,
+                )),
         );
     if item.attachments.is_empty() {
-        pane = pane.child(label("files-empty", "No files yet. Add one below.", type_::BODY, t.text_secondary));
+        pane = pane.child(label(
+            "files-empty",
+            "No files yet. Add one below.",
+            type_::BODY,
+            t.text_secondary,
+        ));
     }
     let mut list = col().radius(8.0).fill(t.paper).border(1.0, t.card_border);
     for (n, a) in item.attachments.iter().enumerate() {
@@ -81,13 +110,35 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                 .child(
                     col()
                         .grow(1.0)
-                        .child(label(&format!("file-{n}-name"), &a.name, type_::LIST_ITEM, t.text))
-                        .child(label(&format!("file-{n}-size"), &human_size(a.size), type_::META_MONO, t.text_secondary)),
+                        .child(label(
+                            &format!("file-{n}-name"),
+                            &a.name,
+                            type_::LIST_ITEM,
+                            t.text,
+                        ))
+                        .child(label(
+                            &format!("file-{n}-size"),
+                            &human_size(a.size),
+                            type_::META_MONO,
+                            t.text_secondary,
+                        )),
                 )
-                .child(outline(&format!("file-{n}-download"), "Download", t).on_press(move |s: &mut State| s.download_attachment(id.clone(), name.clone())))
                 .child(
-                    outline(&format!("file-{n}-remove"), if sure { "Press again to remove" } else { "Remove" }, t)
-                        .on_press(move |s: &mut State| s.remove_attachment(id2.clone())),
+                    outline(&format!("file-{n}-download"), "Download", t).on_press(
+                        move |s: &mut State| s.download_attachment(id.clone(), name.clone()),
+                    ),
+                )
+                .child(
+                    outline(
+                        &format!("file-{n}-remove"),
+                        if sure {
+                            "Press again to remove"
+                        } else {
+                            "Remove"
+                        },
+                        t,
+                    )
+                    .on_press(move |s: &mut State| s.remove_attachment(id2.clone())),
                 ),
         );
     }
@@ -99,22 +150,69 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     } else if s.files.uploading {
         let w = (BAR_W * s.files.fraction()).max(6.0);
         pane = pane
-            .child(label("files-uploading", "Encrypting and uploading…", type_::BODY, t.text))
-            .child(row().key("files-progress".to_string()).w(BAR_W).h(6.0).radius(3.0).fill(t.field).child(el().w(w).h(6.0).radius(3.0).fill(t.accent)));
+            .child(label(
+                "files-uploading",
+                "Encrypting and uploading…",
+                type_::BODY,
+                t.text,
+            ))
+            .child(
+                row()
+                    .key("files-progress".to_string())
+                    .w(BAR_W)
+                    .h(6.0)
+                    .radius(3.0)
+                    .fill(t.field)
+                    .child(el().w(w).h(6.0).radius(3.0).fill(t.accent)),
+            );
     } else {
         pane = pane
-            .child(input("files-path", "Add a file", "C:\\Users\\you\\Documents\\lease.pdf", &s.files.path, t, |s: &mut State| &mut s.files.path))
-            .child(primary("files-add", "Add attachment", t).on_press(|s: &mut State| s.add_attachment()));
+            .child(input(
+                "files-path",
+                "Add a file",
+                "C:\\Users\\you\\Documents\\lease.pdf",
+                &s.files.path,
+                t,
+                |s: &mut State| &mut s.files.path,
+            ))
+            .child(
+                primary("files-add", "Add attachment", t)
+                    .on_press(|s: &mut State| s.add_attachment()),
+            );
     }
     if let Some(words) = &s.files.status {
-        let color = if s.files.failed { crate::tokens::red_text(t.dark) } else { t.text_secondary };
+        let color = if s.files.failed {
+            crate::tokens::red_text(t.dark)
+        } else {
+            t.text_secondary
+        };
         pane = pane.child(label("files-status", words, type_::STATUS, color).wrap());
     }
-    pane = pane.child(label("files-note", &format!("Files are encrypted on {} before they upload. Beebeeb can't read them.", crate::platform::device_name()), type_::CAPTION, t.text_secondary).wrap());
+    pane = pane.child(
+        label(
+            "files-note",
+            &format!(
+                "Files are encrypted on {} before they upload. Beebeeb can't read them.",
+                crate::platform::device_name()
+            ),
+            type_::CAPTION,
+            t.text_secondary,
+        )
+        .wrap(),
+    );
     if let Some((used, quota)) = s.files.usage {
-        let frac = if quota == 0 { 0.0 } else { (used as f32 / quota as f32).clamp(0.0, 1.0) };
+        let frac = if quota == 0 {
+            0.0
+        } else {
+            (used as f32 / quota as f32).clamp(0.0, 1.0)
+        };
         pane = pane
-            .child(label("files-meter", &meter_words(used, quota), type_::CAPTION, t.text_secondary))
+            .child(label(
+                "files-meter",
+                &meter_words(used, quota),
+                type_::CAPTION,
+                t.text_secondary,
+            ))
             .child(
                 row()
                     .key("files-meter-bar".to_string())
@@ -122,7 +220,12 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                     .h(6.0)
                     .radius(3.0)
                     .fill(t.field)
-                    .child(el().w((BAR_W * frac).max(if used > 0 { 3.0 } else { 0.0 })).h(6.0).radius(3.0).fill(t.accent)),
+                    .child(
+                        el().w((BAR_W * frac).max(if used > 0 { 3.0 } else { 0.0 }))
+                            .h(6.0)
+                            .radius(3.0)
+                            .fill(t.accent),
+                    ),
             );
     }
     pane
@@ -143,7 +246,13 @@ mod tests {
 
     #[test]
     fn meter_matches_the_board() {
-        assert_eq!(meter_words(1_200_000_000, 5_000_000_000), "1.2 of 5.0 GB used");
-        assert_eq!(meter_words(800_000_000, 5_000_000_000), "800 MB of 5.0 GB used");
+        assert_eq!(
+            meter_words(1_200_000_000, 5_000_000_000),
+            "1.2 of 5.0 GB used"
+        );
+        assert_eq!(
+            meter_words(800_000_000, 5_000_000_000),
+            "800 MB of 5.0 GB used"
+        );
     }
 }

@@ -55,11 +55,24 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
                 })),
         );
     if s.import_format.needs_password() {
-        body = body.child(
-            input_submit("imp-password", "File password", "The password of this file", &s.data.import_password, t, |s: &mut State| &mut s.data.import_password, |s: &mut State, _| s.preview_import()),
-        );
+        body = body.child(input_submit(
+            "imp-password",
+            "File password",
+            "The password of this file",
+            &s.data.import_password,
+            t,
+            |s: &mut State| &mut s.data.import_password,
+            |s: &mut State, _| s.preview_import(),
+        ));
     }
-    body = body.child(primary("imp-preview", if s.busy { "Working…" } else { "Preview" }, t).on_press(|s: &mut State| s.preview_import()));
+    body = body.child(
+        primary(
+            "imp-preview",
+            if s.busy { "Working…" } else { "Preview" },
+            t,
+        )
+        .on_press(|s: &mut State| s.preview_import()),
+    );
     if let Some(note) = &s.import_note {
         body = body.child(label("imp-note", note, type_::STATUS, t.text_secondary).wrap());
     }
@@ -79,20 +92,40 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
                 type_::LIST_ITEM,
                 t.text,
             ))
-            .child(label("imp-skipped", &format!("{} skipped", pv.skipped.len()), type_::CAPTION, t.text_secondary));
+            .child(label(
+                "imp-skipped",
+                &format!("{} skipped", pv.skipped.len()),
+                type_::CAPTION,
+                t.text_secondary,
+            ));
         body = body.child(
-            col().gap(2.0).children(pv.skipped.iter().take(20).enumerate().map(|(n, k)| {
-                label(&format!("imp-skip-{n}"), &format!("{}: {}", k.label, k.reason), type_::BODY, t.text_secondary)
-            })),
+            col()
+                .gap(2.0)
+                .children(pv.skipped.iter().take(20).enumerate().map(|(n, k)| {
+                    label(
+                        &format!("imp-skip-{n}"),
+                        &format!("{}: {}", k.label, k.reason),
+                        type_::BODY,
+                        t.text_secondary,
+                    )
+                })),
         );
         if pv.skipped.len() > 20 {
-            body = body.child(label("imp-more", &format!("and {} more", pv.skipped.len() - 20), type_::CAPTION, t.text_secondary));
+            body = body.child(label(
+                "imp-more",
+                &format!("and {} more", pv.skipped.len() - 20),
+                type_::CAPTION,
+                t.text_secondary,
+            ));
         }
         if pv.total() > 0 {
             body = body.child(
-                primary("imp-confirm", &format!("Import {} items", pv.total()), t).on_press(|s: &mut State| s.confirm_import()),
+                primary("imp-confirm", &format!("Import {} items", pv.total()), t)
+                    .on_press(|s: &mut State| s.confirm_import()),
             );
         }
     }
-    body.scroll(rune::ScrollSpec { stick_bottom: false })
+    body.scroll(rune::ScrollSpec {
+        stick_bottom: false,
+    })
 }

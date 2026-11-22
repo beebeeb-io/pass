@@ -29,7 +29,10 @@ pub enum Section {
 
 impl Section {
     pub fn on_account_screen(self) -> bool {
-        !matches!(self, Section::General | Section::AutoLock | Section::Data | Section::Browsers)
+        !matches!(
+            self,
+            Section::General | Section::AutoLock | Section::Data | Section::Browsers
+        )
     }
 }
 
@@ -115,7 +118,10 @@ pub fn ago(now_ms: i64, then_ms: i64) -> String {
 /// Two letters for the avatar, from the part of the address before the `@`.
 pub fn initials(email: &str) -> String {
     let local = email.split('@').next().unwrap_or("");
-    let parts: Vec<&str> = local.split(['.', '_', '-', '+']).filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&str> = local
+        .split(['.', '_', '-', '+'])
+        .filter(|p| !p.is_empty())
+        .collect();
     let mut out = String::new();
     match parts.as_slice() {
         [] => out.push('?'),
@@ -143,7 +149,11 @@ impl State {
         self.acct.confirm = None;
         self.acct.problem = None;
         self.acct.section = section;
-        self.screen = if section.on_account_screen() { Screen::Account } else { Screen::Settings };
+        self.screen = if section.on_account_screen() {
+            Screen::Account
+        } else {
+            Screen::Settings
+        };
         if section == Section::Devices {
             self.load_sessions();
         }
@@ -157,7 +167,11 @@ impl State {
     pub fn leave_settings(&mut self) {
         self.touch();
         self.acct.reset();
-        self.screen = if self.open.is_some() { Screen::Vault } else { Screen::Locked };
+        self.screen = if self.open.is_some() {
+            Screen::Vault
+        } else {
+            Screen::Locked
+        };
     }
 
     pub fn data_go(&mut self, to: Screen) {
@@ -190,7 +204,9 @@ impl State {
     /// The person said yes to the pending sign-out.
     pub fn accept_confirm(&mut self) {
         self.touch();
-        let Some(c) = self.acct.confirm.take() else { return };
+        let Some(c) = self.acct.confirm.take() else {
+            return;
+        };
         if self.busy {
             self.acct.confirm = Some(c);
             return;
@@ -198,8 +214,13 @@ impl State {
         let session = self.session.clone();
         match c {
             Confirm::ThisApp => self.sign_out(),
-            Confirm::Device { id, .. } => self.spawn(move || Done::Account(AcctDone::Sessions(flow::revoke_one(&session, &id)))),
-            Confirm::AllApps => self.spawn(move || Done::Account(AcctDone::SignedOutEverywhere(flow::revoke_everywhere(&session)))),
+            Confirm::Device { id, .. } => self
+                .spawn(move || Done::Account(AcctDone::Sessions(flow::revoke_one(&session, &id)))),
+            Confirm::AllApps => self.spawn(move || {
+                Done::Account(AcctDone::SignedOutEverywhere(flow::revoke_everywhere(
+                    &session,
+                )))
+            }),
         }
     }
 
@@ -229,14 +250,19 @@ impl State {
 
     pub fn submit_step_up(&mut self) {
         self.touch();
-        if self.busy || !delete_ready(&self.acct.typed.text, self.acct.ack) || self.acct.step_pw.text.is_empty() {
+        if self.busy
+            || !delete_ready(&self.acct.typed.text, self.acct.ack)
+            || self.acct.step_pw.text.is_empty()
+        {
             return;
         }
         let password = Zeroizing::new(std::mem::take(&mut self.acct.step_pw.text));
         self.acct.step_pw.clear();
         self.acct.problem = None;
         let session = self.session.clone();
-        self.spawn(move || Done::Account(AcctDone::Delete(flow::confirm_delete(&session, password))));
+        self.spawn(move || {
+            Done::Account(AcctDone::Delete(flow::confirm_delete(&session, password)))
+        });
     }
 
     pub(super) fn account_done(&mut self, d: AcctDone) {
@@ -247,7 +273,9 @@ impl State {
             }
             AcctDone::Sessions(Err(f)) => self.acct.problem = Some(f.words()),
             AcctDone::SignedOutEverywhere(Ok(())) => self.sign_out(),
-            AcctDone::SignedOutEverywhere(Err(f)) | AcctDone::Delete(Err(f)) => self.acct.problem = Some(f.words()),
+            AcctDone::SignedOutEverywhere(Err(f)) | AcctDone::Delete(Err(f)) => {
+                self.acct.problem = Some(f.words())
+            }
             // Not reachable until the crate can send the delete call; see `flow::confirm_delete`.
             AcctDone::Delete(Ok(())) => self.sign_out(),
         }
@@ -294,7 +322,11 @@ pub fn demo(s: &mut State, page: &str, vault: crate::store::OpenVault) {
         _ => (Section::Account, ""),
     };
     s.acct.section = section;
-    s.screen = if section.on_account_screen() { Screen::Account } else { Screen::Settings };
+    s.screen = if section.on_account_screen() {
+        Screen::Account
+    } else {
+        Screen::Settings
+    };
     s.acct.typed.text = typed.into();
     s.acct.ack = !typed.is_empty();
     match page {
@@ -304,7 +336,12 @@ pub fn demo(s: &mut State, page: &str, vault: crate::store::OpenVault) {
         }
         "signout" => s.acct.confirm = Some(Confirm::ThisApp),
         "signout-all" => s.acct.confirm = Some(Confirm::AllApps),
-        "signout-device" | "devices-confirm" => s.acct.confirm = Some(Confirm::Device { id: "a2".into(), name: "Anna's iPhone".into() }),
+        "signout-device" | "devices-confirm" => {
+            s.acct.confirm = Some(Confirm::Device {
+                id: "a2".into(),
+                name: "Anna's iPhone".into(),
+            })
+        }
         _ => {}
     }
     if page == "delete-wrong" {
@@ -337,7 +374,11 @@ mod tests {
         assert_eq!(ago(now, now - 3_600_000), "1 hour ago");
         assert_eq!(ago(now, now - 3 * 86_400_000), "3 days ago");
         assert_eq!(ago(now, now - 40 * 86_400_000), "1 month ago");
-        assert_eq!(ago(now, now + 9_000), "now", "a clock a little ahead is still now");
+        assert_eq!(
+            ago(now, now + 9_000),
+            "now",
+            "a clock a little ahead is still now"
+        );
         assert_eq!(ago(now, 0), "");
     }
 

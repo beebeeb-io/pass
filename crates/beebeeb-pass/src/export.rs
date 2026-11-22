@@ -45,8 +45,9 @@ use crate::sync::SyncClient;
 /// Name of the JSON entry in the encrypted file.
 pub const JSON_ENTRY: &str = "beebeeb-pass.json";
 /// The CSV header.
-pub const CSV_HEADER: [&str; 9] =
-    ["title", "type", "username", "password", "url", "totp", "notes", "tags", "vault"];
+pub const CSV_HEADER: [&str; 9] = [
+    "title", "type", "username", "password", "url", "totp", "notes", "tags", "vault",
+];
 
 struct ExVault {
     id: Uuid,
@@ -68,12 +69,24 @@ async fn collect<D: HttpDriver, T: PassTransport, C: PassCache>(
     let infos = client.list_vaults(auth.pass_root()?).await?;
     let mut out = Vec::with_capacity(vault_ids.len());
     for id in vault_ids {
-        let info = infos.iter().find(|v| v.id == *id).ok_or(PassError::UnknownVault(*id))?;
+        let info = infos
+            .iter()
+            .find(|v| v.id == *id)
+            .ok_or(PassError::UnknownVault(*id))?;
         client.pull(id).await?;
-        let mut items: Vec<(Uuid, Item)> =
-            client.cache().list_items(id)?.into_iter().map(|(i, c)| (i, c.item)).collect();
+        let mut items: Vec<(Uuid, Item)> = client
+            .cache()
+            .list_items(id)?
+            .into_iter()
+            .map(|(i, c)| (i, c.item))
+            .collect();
         items.sort_by_key(|(id, item)| (item.created, *id));
-        out.push(ExVault { id: *id, name: info.name.clone(), icon: info.icon.clone(), items });
+        out.push(ExVault {
+            id: *id,
+            name: info.name.clone(),
+            icon: info.icon.clone(),
+            items,
+        });
     }
     Ok(out)
 }
@@ -103,14 +116,23 @@ impl ArchiveWriter {
             return Err(PassError::Format("empty file password".into()));
         }
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-        zip.start_file(JSON_ENTRY, entry_opts(file_password)).map_err(zip_err)?;
+        zip.start_file(JSON_ENTRY, entry_opts(file_password))
+            .map_err(zip_err)?;
         zip.write_all(json).map_err(zip_err)?;
-        Ok(Self { zip, password: file_password.to_string() })
+        Ok(Self {
+            zip,
+            password: file_password.to_string(),
+        })
     }
 
     /// Adds `attachments/<item id>/<n>`.
     pub fn attachment(&mut self, item_id: &Uuid, n: usize, bytes: &[u8]) -> Result<(), PassError> {
-        self.zip.start_file(format!("attachments/{item_id}/{n}"), entry_opts(&self.password)).map_err(zip_err)?;
+        self.zip
+            .start_file(
+                format!("attachments/{item_id}/{n}"),
+                entry_opts(&self.password),
+            )
+            .map_err(zip_err)?;
         self.zip.write_all(bytes).map_err(zip_err)
     }
 
@@ -163,8 +185,10 @@ pub async fn export_encrypted<D: HttpDriver, T: PassTransport, C: PassCache>(
 ) -> Result<Vec<u8>, PassError> {
     check_file_password(file_password)?;
     let vaults = collect(auth, client, vault_ids).await?;
-    let doc: Vec<VaultDoc<'_>> =
-        vaults.iter().map(|v| (v.id, v.name.as_str(), v.icon.as_str(), v.items.as_slice())).collect();
+    let doc: Vec<VaultDoc<'_>> = vaults
+        .iter()
+        .map(|v| (v.id, v.name.as_str(), v.icon.as_str(), v.items.as_slice()))
+        .collect();
     let mut out = ArchiveWriter::new(file_password, &document(&doc)?)?;
     for v in &vaults {
         for (item_id, item) in &v.items {
@@ -189,7 +213,11 @@ fn defuse(s: &str) -> String {
 fn field<'a>(item: &'a Item, names: &[&str]) -> &'a str {
     names
         .iter()
-        .find_map(|n| item.fields.iter().find(|f| f.name.eq_ignore_ascii_case(n) && !f.value.is_empty()))
+        .find_map(|n| {
+            item.fields
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case(n) && !f.value.is_empty())
+        })
         .map(|f| f.value.as_str())
         .unwrap_or("")
 }
@@ -198,7 +226,9 @@ fn field<'a>(item: &'a Item, names: &[&str]) -> &'a str {
 ///
 /// The token is the result of the password step-up (`account::step_up_with`). It is not checked against the
 /// server here (the export reads only data this device already holds); an empty one is refused so the UI
-/// cannot skip the step.
+/// cannot skip the step. This is a speed bump for the person at the keyboard, not a barrier: the same unlocked
+/// session already returns every item in plaintext to the page, and `exportEncrypted` takes a file password with
+/// no step-up at all.
 pub async fn export_csv<D: HttpDriver, T: PassTransport, C: PassCache>(
     auth: &AuthSession<D>,
     client: &mut SyncClient<T, C>,
@@ -225,7 +255,8 @@ pub async fn export_csv<D: HttpDriver, T: PassTransport, C: PassCache>(
                 item.tags.join(";"),
                 v.name.clone(),
             ];
-            w.write_record(row.iter().map(|c| defuse(c))).map_err(fail)?;
+            w.write_record(row.iter().map(|c| defuse(c)))
+                .map_err(fail)?;
         }
     }
     w.into_inner().map_err(|e| PassError::Format(e.to_string()))

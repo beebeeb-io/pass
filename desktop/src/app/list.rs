@@ -12,13 +12,20 @@ impl State {
         self.touch();
         let (session, dir) = (self.session.clone(), self.dir.clone());
         let select = self.selected_id();
-        self.spawn(move || {
-            Done::Changed { result: flow::resync(&session, &dir), note: None, select, saved: false }
+        self.spawn(move || Done::Changed {
+            result: flow::resync(&session, &dir),
+            note: None,
+            select,
+            saved: false,
         });
     }
 
     pub(super) fn selected_id(&self) -> Option<Uuid> {
-        self.open.as_ref()?.items.get(self.selected?).map(|(id, _)| *id)
+        self.open
+            .as_ref()?
+            .items
+            .get(self.selected?)
+            .map(|(id, _)| *id)
     }
 
     /// Writes need the server: an offline copy is read-only.
@@ -35,7 +42,9 @@ impl State {
 
     /// Indices into the open vault's items that pass the view, the type filter and the search.
     pub fn visible(&self) -> Vec<usize> {
-        let Some(open) = &self.open else { return vec![] };
+        let Some(open) = &self.open else {
+            return vec![];
+        };
         let q = self.search.text.trim().to_lowercase();
         open.items
             .iter()
@@ -74,7 +83,9 @@ impl State {
         if self.busy {
             return;
         }
-        let Some((id, item)) = self.open.as_ref().and_then(|o| o.items.get(index)).cloned() else { return };
+        let Some((id, item)) = self.open.as_ref().and_then(|o| o.items.get(index)).cloned() else {
+            return;
+        };
         let Some(vault) = self.writable() else { return };
         let changed = apply(&item, action, now_ms());
         let (session, dir) = (self.session.clone(), self.dir.clone());
@@ -90,7 +101,11 @@ impl State {
 
     /// Ctrl+K opens quick search. True when the key was taken.
     pub fn list_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.screen == Screen::Vault && "mod+k".parse::<rune::Chord>().is_ok_and(|c| c.matches_tx(ev, tx)) {
+        if self.screen == Screen::Vault
+            && "mod+k"
+                .parse::<rune::Chord>()
+                .is_ok_and(|c| c.matches_tx(ev, tx))
+        {
             self.open_quick(tx);
             return true;
         }
@@ -116,7 +131,6 @@ impl State {
         self.pane = Pane::Detail;
         self.revealed.clear();
     }
-
 }
 
 /// What the sidebar shows in the list: the vault's items by state.
@@ -178,8 +192,16 @@ pub fn actions_for(item: &Item) -> Vec<RowAction> {
         return vec![RowAction::Restore];
     }
     vec![
-        if item.favorite { RowAction::Unfavorite } else { RowAction::Favorite },
-        if item.archived.is_some() { RowAction::Unarchive } else { RowAction::Archive },
+        if item.favorite {
+            RowAction::Unfavorite
+        } else {
+            RowAction::Favorite
+        },
+        if item.archived.is_some() {
+            RowAction::Unarchive
+        } else {
+            RowAction::Archive
+        },
         RowAction::Trash,
     ]
 }
@@ -220,7 +242,10 @@ pub fn matches_query(item: &Item, q: &str) -> bool {
     q.is_empty()
         || item.title.to_lowercase().contains(q)
         || item.tags.iter().any(|t| t.to_lowercase().contains(q))
-        || item.fields.iter().any(|f| f.kind != FieldKind::Hidden && f.value.to_lowercase().contains(q))
+        || item
+            .fields
+            .iter()
+            .any(|f| f.kind != FieldKind::Hidden && f.value.to_lowercase().contains(q))
 }
 
 /// The group letter of a title: its first letter upper-cased, `#` for anything else.
@@ -248,7 +273,10 @@ pub fn groups(items: &[(Uuid, Item)], visible: &[usize]) -> Vec<(char, Vec<usize
 /// Every tag in use on live items, sorted, with how many items carry it.
 pub fn tags(items: &[(Uuid, Item)]) -> Vec<(String, usize)> {
     let mut out: Vec<(String, usize)> = Vec::new();
-    for (_, item) in items.iter().filter(|(_, i)| i.trashed.is_none() && i.archived.is_none()) {
+    for (_, item) in items
+        .iter()
+        .filter(|(_, i)| i.trashed.is_none() && i.archived.is_none())
+    {
         for t in &item.tags {
             match out.iter_mut().find(|(n, _)| n == t) {
                 Some((_, n)) => *n += 1,
@@ -263,7 +291,12 @@ pub fn tags(items: &[(Uuid, Item)]) -> Vec<(String, usize)> {
 /// How many items each sidebar view holds: (all, favourites, archive, trash).
 pub fn counts(items: &[(Uuid, Item)]) -> (usize, usize, usize, usize) {
     let n = |v: &View| items.iter().filter(|(_, i)| in_view(i, v)).count();
-    (n(&View::All), n(&View::Favorites), n(&View::Archive), n(&View::Trash))
+    (
+        n(&View::All),
+        n(&View::Favorites),
+        n(&View::Archive),
+        n(&View::Trash),
+    )
 }
 
 #[cfg(test)]
@@ -280,10 +313,15 @@ mod tests {
         assert_eq!(letter_of("  éclair"), 'É');
         assert_eq!(letter_of("1Password"), '#');
         assert_eq!(letter_of(""), '#');
-        let items: Vec<(Uuid, Item)> =
-            ["1x", "apple", "Avast", "bank"].iter().map(|t| (Uuid::new_v4(), it(t))).collect();
+        let items: Vec<(Uuid, Item)> = ["1x", "apple", "Avast", "bank"]
+            .iter()
+            .map(|t| (Uuid::new_v4(), it(t)))
+            .collect();
         let g = groups(&items, &[0, 1, 2, 3]);
-        assert_eq!(g.iter().map(|(c, v)| (*c, v.len())).collect::<Vec<_>>(), vec![('A', 2), ('B', 1), ('#', 1)]);
+        assert_eq!(
+            g.iter().map(|(c, v)| (*c, v.len())).collect::<Vec<_>>(),
+            vec![('A', 2), ('B', 1), ('#', 1)]
+        );
     }
 
     #[test]
@@ -296,7 +334,11 @@ mod tests {
         let trashed = apply(&tagged, RowAction::Trash, 5);
         assert!(in_view(&fav, &View::All) && in_view(&fav, &View::Favorites));
         assert!(in_view(&tagged, &View::Tag("work".into())) && !in_view(&tagged, &View::Favorites));
-        assert!(!in_view(&archived, &View::All) && !in_view(&archived, &View::Favorites) && in_view(&archived, &View::Archive));
+        assert!(
+            !in_view(&archived, &View::All)
+                && !in_view(&archived, &View::Favorites)
+                && in_view(&archived, &View::Archive)
+        );
         assert!(!in_view(&trashed, &View::Tag("work".into())) && in_view(&trashed, &View::Trash));
         let back = apply(&trashed, RowAction::Restore, 9);
         assert!(in_view(&back, &View::All) && back.updated == 9);
@@ -305,7 +347,10 @@ mod tests {
     #[test]
     fn menu_offers_by_state() {
         let mut i = it("a");
-        assert_eq!(actions_for(&i), vec![RowAction::Favorite, RowAction::Archive, RowAction::Trash]);
+        assert_eq!(
+            actions_for(&i),
+            vec![RowAction::Favorite, RowAction::Archive, RowAction::Trash]
+        );
         i.trashed = Some(1);
         assert_eq!(actions_for(&i), vec![RowAction::Restore]);
     }
@@ -318,6 +363,9 @@ mod tests {
         b.tags = vec!["x".into()];
         b.trashed = Some(1);
         let items = vec![(Uuid::new_v4(), a), (Uuid::new_v4(), b)];
-        assert_eq!(tags(&items), vec![("x".to_string(), 1), ("y".to_string(), 1)]);
+        assert_eq!(
+            tags(&items),
+            vec![("x".to_string(), 1), ("y".to_string(), 1)]
+        );
     }
 }

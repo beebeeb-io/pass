@@ -7,7 +7,9 @@ import { accountPanel } from './account.ts'
 import { clearClipboardNow } from './clipboard.ts'
 import { openCmdk } from './cmdk.ts'
 import type { AppOptions, Ctx, ListFilter, Panel } from './ctx.ts'
-import { h, ICONS, icon, lockup, navBtn } from './dom.ts'
+import { h, icon, lockup, navBtn } from './dom.ts'
+import { fmtDay, plainError } from './format.ts'
+import { avatar, menu as openMenu } from './ui.ts'
 import { editPanel } from './editor.ts'
 import { emergencyPanel } from './emergency.ts'
 import { exportPanel } from './export.ts'
@@ -22,11 +24,13 @@ import { sendPanel } from './send.ts'
 import { settingsPanel } from './settings.ts'
 import { sharePanel, sharedPanel } from './share.ts'
 import { travelPanel } from './travel.ts'
-import { noVaults, vaultNav } from './vaults.ts'
+import { invalidateCounts, noVaults, vaultNav } from './vaults.ts'
 
 const MAIN: ItemType[] = ['login', 'note', 'ssh', 'card', 'identity', 'passkey']
 const MORE: ItemType[] = ['password', 'wifi', 'api_credential', 'passport', 'driver_licence', 'document', 'custom']
-const NEW_TYPES: ItemType[] = ['login', 'note', 'card', 'identity', 'password', 'ssh', 'wifi', 'api_credential', 'passport', 'driver_licence', 'document', 'custom']
+const NEW_FIRST: ItemType[] = ['login', 'note', 'ssh', 'card', 'identity']
+const NEW_REST: ItemType[] = ['password', 'wifi', 'api_credential', 'passport', 'driver_licence', 'document', 'custom']
+const READ_ONLY = (role: string | undefined) => role === 'viewer' || role === 'reader' || role === 'read'
 const TYPE_ICON: Record<string, string> = {
   login: 'lock', note: 'note', ssh: 'sh-terminal', card: 'card', identity: 'identity', passkey: 'key', password: 'key',
   wifi: 'sh-wifi', api_credential: 'key', passport: 'identity', driver_licence: 'card', document: 'note', custom: 'edit',
@@ -40,7 +44,7 @@ const live = (r: ItemRow) => !r.item.trashed && !r.item.archived
 
 /** Draws the signed-in app into `root`. Resolves to a stop function (clears the lock watch and listeners). */
 export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOptions, render: () => Promise<void>): Promise<() => void> {
-  const fail = (e: unknown) => errMessage((e as Error).message) || (e as Error).message
+  const fail = (e: unknown) => plainError(new Error(errMessage((e as Error).message) || (e as Error).message))
   const show = (...n: Node[]) => root.replaceChildren(...n)
   let vaults: Vault[]
   try { vaults = await pass.vaults() } catch (e) {
@@ -62,8 +66,13 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   let loadErr = ''
   let online = true
   let synced = 0
+  // Emergency request banner (M2): grants where I am the grantor and someone asked; dismissed for this session only.
+  let asked: { id: string; email: string; opens: number }[] = []
+  let askedDismissed = false
+  let askedFetched = false // fetched once per unlock: a timed refetch would count as activity and stop auto-lock
   let email = ''
   let menu: 'none' | 'new' | 'account' = 'none'
+  let newMenu: { close(): void } | undefined
   const filt = (): ListFilter => ctx.filter ?? {}
 
   // While locked (auto-lock, popup Lock, sign-out, a lock in another tab) drop every decrypted row and show the lock or
@@ -76,7 +85,8 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     try {
       let s: string
       try { s = await pass.state() } catch { return }
-      if (s === 'unlocked') return void status()
+      if (s === 'unlocked') { void emergencyAsk(); return void status() }
+      askedFetched = false; asked = []
       stop?.(); ctx.rows = []; ctx.sel = undefined; revealed.clear(); ctx.filter = {}
       await clearClipboardNow()
       await render()
@@ -91,21 +101,37 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     drawBanners(); drawTop()
   }
 
+  async function emergencyAsk() {
+    if (askedFetched) return
+    askedFetched = true
+    let list: Awaited<ReturnType<PassApi['emergencyList']>>
+    try { list = await pass.emergencyList() } catch { return }
+    const DAY = 86_400_000
+    const next = list.filter((g) => g.direction === 'grantor' && g.state === 'requested')
+      .map((g) => ({ id: g.id, email: g.email, opens: g.releaseAt ?? (g.waitStartedAt ?? g.requestedAt ?? Date.now()) + g.waitDays * DAY }))
+    if (JSON.stringify(next) === JSON.stringify(asked)) return
+    asked = next; drawBanners()
+  }
+
   async function load() {
     try { ctx.rows = await pass.items(ctx.vault.id); loadErr = '' } catch (e) {
       if (/locked/i.test((e as Error).message) || (await notEnabled(pass))) return void render()
       loadErr = fail(e)
     }
     if (ctx.sel && !ctx.rows.some((r) => r.id === ctx.sel)) ctx.sel = undefined
+    // every item mutation reloads through here: other vaults' counts are stale (a move changes two), and the sidebar redraws
+    invalidateCounts()
+    if (sideReady) drawSide()
   }
   async function reloadVaults() {
     ctx.vaults = await pass.vaults()
     ctx.vault = ctx.vaults.find((v) => v.id === ctx.vault.id) ?? ctx.vaults[0] ?? ctx.vault
   }
   async function setVault(v: Vault) {
-    ctx.vault = v; ctx.sel = undefined; ctx.filter = {}; search.value = ''; panel = { k: 'item' }; view = 'list'; navOpen = false
+    ctx.vault = v; ctx.sel = undefined; ctx.filter = {}; search.value = ''; panel = { k: 'item' }; view = 'list'; setNav(false)
     await load(); drawAll()
   }
+  let sideReady = false
   await load()
   try { email = await pass.email() } catch { /* footer shows no address */ }
   try { online = await pass.online(); synced = await pass.lastSynced() } catch { /* assume online */ }
@@ -113,14 +139,33 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   const side = h('nav', { class: 'side', 'aria-label': t('shell.nav.label') })
   const banners = h('div', { class: 'banners' })
   const listHost = h('div', { class: 'listhost' })
-  const listCol = h('section', { class: 'listcol', 'aria-label': t('shell.items.label') }, banners, listHost)
+  const listCol = h('section', { class: 'listcol', 'aria-label': t('shell.items.label') }, listHost)
   const detail = h('main', { class: 'detail' })
   const search = h('input', { type: 'search', placeholder: t('shell.search'), 'aria-label': t('shell.search.aria') })
   search.addEventListener('input', () => setFilter({ ...filt(), q: search.value || undefined }))
+  search.addEventListener('click', (e) => { const k = search.parentElement?.querySelector('.kbd')?.getBoundingClientRect(); if (k && e.clientX >= k.left && e.clientX <= k.right) openCmdk(ctx) }) // the kbd chip opens the palette
   const top = h('header', { class: 'topbar' })
-  const app = h('div', { class: 'app', 'data-view': view }, side,
-    h('div', { class: 'mainwrap' }, top, h('div', { class: 'cols' }, listCol, h('div', { class: 'detailcol' }, detail))))
+  // Mobile list header (PI-03): title naming the view like the sidebar does, a "<vault> · N items" line, a plural-aware search placeholder.
+  const mTitle = h('h1', { class: 'mtitle-h' })
+  const mSub = h('div', { class: 'mtitle-s' })
+  const mHead = h('div', { class: 'mtitle' }, mTitle, mSub)
+  const mobile = window.matchMedia?.('(max-width: 719px)')
+  function drawHead() {
+    const f = filt()
+    const vname = ctx.vault.name || t('vaults.default')
+    const n = visible({ ...f, q: undefined }).length
+    const items = (k: number) => `${k} ${k === 1 ? 'item' : 'items'}`
+    mTitle.textContent = f.trash ? t('shell.trash') : f.archived ? t('shell.archive') : f.favorites ? t('shell.favorites')
+      : f.type ? t(`shell.type.${f.type}`) : ctx.vaults.length > 1 && ctx.vault.id !== ctx.vaults[0]?.id ? vname : t('shell.all')
+    mSub.textContent = `${vname} \u00b7 ${items(n)}`
+    search.placeholder = mobile?.matches ? (n === 1 ? t('itemlist.search', { n }).replace(/items$/, 'item') : t('itemlist.search', { n })) : t('shell.search')
+  }
+  mobile?.addEventListener?.('change', () => drawHead())
+  const scrim = h('div', { class: 'scrim', onclick: () => setNav(false) })
+  const app = h('div', { class: 'app', 'data-view': view }, side, scrim,
+    h('div', { class: 'mainwrap' }, top, banners, h('div', { class: 'cols' }, listCol, h('div', { class: 'detailcol' }, detail))))
   show(app)
+  sideReady = true
   root.addEventListener('pointerdown', idle)
   root.addEventListener('keydown', idle)
   const poll = setInterval(() => void watch(), 1000)
@@ -144,16 +189,22 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   }
   const stopNow = () => stop?.()
 
+  /** One place for the drawer: `navOpen`, `.app[data-nav]` and the toggle's aria-expanded stay in step. */
+  function setNav(open: boolean) {
+    navOpen = open
+    app.setAttribute('data-nav', open ? 'open' : 'closed')
+    top.querySelector('.navtoggle')?.setAttribute('aria-expanded', String(open))
+  }
   function setView(v: 'list' | 'detail') { view = v; app.setAttribute('data-view', v) }
   function setFilter(f: ListFilter) {
     ctx.filter = f
     if (search.value !== (f.q ?? '')) search.value = f.q ?? ''
-    panel = { k: 'item' }; navOpen = false; setView('list')
+    panel = { k: 'item' }; setNav(false); setView('list')
     drawList(); drawDetail(); drawSide()
   }
   function go(p: Panel) {
     if (p.k === 'list') return setFilter(p.filter)
-    panel = p; navOpen = false; setView('detail'); drawDetail(); drawSide()
+    panel = p; setNav(false); setView('detail'); drawDetail(); drawSide()
   }
   function select(id: string) {
     ctx.sel = id; revealed.clear(); panel = { k: 'item' }; setView('detail'); drawList(); drawDetail(); drawSide()
@@ -161,8 +212,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   const current = () => ctx.rows.find((r) => r.id === ctx.sel)
 
   /** The rows the list shows for the active filter (same order as the list). */
-  function visible(): ItemRow[] {
-    const f = filt()
+  function visible(f: ListFilter = filt()): ItemRow[] {
     let rs = ctx.rows.filter(f.trash ? (r) => !!r.item.trashed : f.archived ? (r) => !r.item.trashed && !!r.item.archived : live)
     if (f.favorites) rs = rs.filter((r) => r.item.favorite)
     if (f.tag) rs = rs.filter((r) => r.item.tags?.includes(f.tag!))
@@ -179,60 +229,98 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     const f = filt()
     const typed = (ty: ItemType) => nav(TYPE_ICON[ty]!, t(`shell.type.${ty}`), { type: ty }, count((r) => live(r) && r.item.type === ty))
     const moreActive = MORE.some((ty) => f.type === ty)
-    side.replaceChildren(
-      lockup(),
+    const more = moreOpen || moreActive
+    const nav2 = h('div', { class: 'navscroll' },
       nav('all', t('shell.all'), {}, count(live)),
       ...MAIN.map(typed),
-      h('button', { class: 'nav more', type: 'button', 'aria-expanded': String(moreOpen || moreActive),
-        onclick: () => { moreOpen = !(moreOpen || moreActive); drawSide() } },
+      h('button', { class: 'nav more', type: 'button', 'aria-expanded': String(more),
+        onclick: () => { moreOpen = !more; drawSide() } },
       icon('sh-chev', 17), h('span', { class: 'nl' }, t('shell.more'))),
-      ...(moreOpen || moreActive ? [h('div', { class: 'sub' }, ...MORE.map(typed))] : []),
-      nav('sh-star', t('shell.favorites'), { favorites: true }, count((r) => live(r) && !!r.item.favorite)),
-      nav('sh-archive', t('shell.archive'), { archived: true }, count((r) => !r.item.trashed && !!r.item.archived)),
-      nav('trash', t('shell.trash'), { trash: true }, count((r) => !!r.item.trashed)),
-      ...vaultNav(ctx),
+      ...(more ? [h('div', { class: 'sub' }, ...MORE.map(typed),
+        nav('sh-star', t('shell.favorites'), { favorites: true }, count((r) => live(r) && !!r.item.favorite)),
+        nav('sh-archive', t('shell.archive'), { archived: true }, count((r) => !r.item.trashed && !!r.item.archived)),
+        nav('trash', t('shell.trash'), { trash: true }, count((r) => !!r.item.trashed)))] : []),
+      ...vaultRows(),
       h('div', { class: 'sec' }, t('shell.tools')),
       tool('sh-heart', t('shell.health'), { k: 'health' }),
       tool('sh-send', t('shell.send'), { k: 'send' }),
       tool('sh-users', t('shell.shared'), { k: 'shared' }),
       tool('lock', t('shell.emergency'), { k: 'emergency' }),
       tool('sh-plane', t('shell.travel'), { k: 'travel' }),
-      navBtn('import', t('shell.importExport'), panel.k === 'import' || panel.k === 'export', () => go({ k: 'import' })),
-      h('div', { class: 'grow' }),
-      h('p', { class: 'note' }, t('shell.note')),
-      accountFooter(),
+      navBtn('import', t('shell.importExport'), panel.k === 'import' || panel.k === 'export', () => go({ k: READ_ONLY(ctx.vault.role) ? 'export' : 'import' })),
     )
+    side.replaceChildren(lockup({ size: 26 }), nav2, accountFooter())
+  }
+
+  /** The VAULTS section: vaultNav's rows without its "Vaults and types" row, icon by kind (personal lock, shared users). */
+  function vaultRows(): Node[] {
+    const rows = vaultNav(ctx).filter((n) => !(n instanceof HTMLElement && n.classList.contains('vmenu-btn')))
+    let i = 0
+    for (const n of rows) {
+      if (!(n instanceof HTMLElement) || !n.classList.contains('vrow')) continue
+      const v = ctx.vaults[i++]
+      const ic = n.querySelector('.nav > span:first-child')
+      if (v && ic) ic.replaceChildren(icon(v.role !== 'owner' ? 'users' : 'lock', 16))
+    }
+    return rows
   }
 
   function accountFooter() {
     const who = h('button', { class: 'who', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': String(menu === 'account'), 'aria-label': t('shell.account.menu'),
       onclick: () => { menu = menu === 'account' ? 'none' : 'account'; drawSide() } },
-    h('span', { class: 'avatar' }, (email.trim()[0] ?? '?').toUpperCase()), h('span', { class: 'em' }, email))
-    const gear = h('button', { class: 'ib', type: 'button', title: t('shell.settings'), 'aria-label': t('shell.settings'), onclick: () => go({ k: 'settings' }) }, icon('gear'))
+    h('span', { class: 'avatar' }, (email.trim()[0] ?? '?').toUpperCase()), h('span', { class: 'acct-em' }, email))
+    const gear = h('button', { class: 'ghost ib', type: 'button', title: t('shell.settings'), 'aria-label': t('shell.settings'), onclick: () => go({ k: 'settings' }) }, icon('gear'))
     const item = (ic: string, label: string, fn: () => void) =>
       h('button', { type: 'button', role: 'menuitem', onclick: () => { menu = 'none'; fn(); drawSide() } }, icon(ic, 16), label)
     return h('div', { class: 'acct' }, who, gear,
       ...(menu === 'account' ? [h('div', { class: 'pop up', role: 'menu' },
         item('lock', t('shell.menu.lock'), () => void lockNow()),
-        item('identity', t('shell.menu.account'), () => go({ k: 'account', tab: 'account' })),
-        item('key', t('shell.menu.approve'), () => go({ k: 'approve' })),
-        item('back', t('shell.menu.signOut'), () => void signOutNow()))] : []))
+        item('user', t('shell.menu.account'), () => go({ k: 'account', tab: 'account' })),
+        item('smartphone', t('shell.menu.approve'), () => go({ k: 'approve' })),
+        item('log-out', t('shell.menu.signOut'), () => void signOutNow()))] : []))
   }
   async function lockNow() { await clearClipboardNow(); await pass.lock(); await render() }
   async function signOutNow() { await clearClipboardNow(); await pass.signOut(); await render() }
 
+  function closeNew() { newMenu?.close(); newMenu = undefined; if (menu === 'new') menu = 'none' }
+  function openNew(anchor: HTMLElement) {
+    const run = (ty: ItemType) => () => { menu = 'none'; newMenu = undefined; go({ k: 'edit', type: ty }); drawTop() }
+    const item = (ty: ItemType) => ({ label: t(`shell.new.${ty}`), icon: TYPE_ICON[ty]!, run: run(ty) })
+    menu = 'new'
+    const m = openMenu(anchor, [NEW_FIRST.map(item), NEW_REST.map(item)], t('shell.newItem.menu'))
+    m.el.classList.add('newmenu')
+    const r = anchor.getBoundingClientRect()
+    const place = () => {
+      const live = anchor.isConnected ? anchor : top.querySelector<HTMLElement>('.newwrap .primary')
+      const a = live ? live.getBoundingClientRect() : r
+      m.el.style.left = Math.max(4, a.right - m.el.offsetWidth) + 'px'
+      m.el.style.top = a.bottom + 8 + 'px'
+    }
+    place()
+    window.addEventListener('resize', place)
+    const close = m.close
+    newMenu = { close }
+    // The menu closes itself (Escape, outside click, a pick): keep our flag in step.
+    new MutationObserver((_, o) => { if (!m.el.isConnected) { o.disconnect(); window.removeEventListener('resize', place); if (newMenu?.close === close) { newMenu = undefined; menu = 'none'; drawTop() } } }).observe(document.body, { childList: true })
+  }
+
   function drawTop() {
-    const nt = h('button', { class: 'edit', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': String(menu === 'new'), disabled: !online || undefined,
-      onclick: () => { menu = menu === 'new' ? 'none' : 'new'; drawTop() } }, icon('plus', 14), t('shell.newItem'))
-    const types = NEW_TYPES.map((ty) => h('button', { type: 'button', role: 'menuitem',
-      onclick: () => { menu = 'none'; go({ k: 'edit', type: ty }); drawTop() } }, icon(TYPE_ICON[ty]!, 16), t(`shell.new.${ty}`)))
+    const canNew = !READ_ONLY(ctx.vault.role)
+    const nt = h('button', { class: 'primary sm', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': String(menu === 'new'), disabled: !online || undefined,
+      onclick: (e: Event) => { if (menu === 'new') closeNew(); else openNew(e.currentTarget as HTMLElement); drawTop() } }, icon('plus', 14), h('span', {}, t('shell.newItem')))
     top.replaceChildren(
       h('button', { class: 'ib navtoggle', type: 'button', title: t('shell.nav.open'), 'aria-label': t('shell.nav.open'), 'aria-expanded': String(navOpen),
-        onclick: () => { navOpen = !navOpen; app.setAttribute('data-nav', navOpen ? 'open' : 'closed') } }, icon('sh-menu')),
-      h('div', { class: 'searchbox' }, icon('search', 16), search, h('span', { class: 'kbd', 'aria-hidden': 'true' }, /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K')),
+        onclick: () => setNav(!navOpen) }, icon('sh-menu')),
+      h('div', { class: 'spacer msp' }),
+      ...(canNew ? [h('button', { class: 'newround', type: 'button', 'aria-label': t('shell.newItem'), 'aria-haspopup': 'menu', disabled: !online || undefined,
+        onclick: (e: Event) => { if (menu === 'new') closeNew(); else openNew(e.currentTarget as HTMLElement); drawTop() } }, icon('plus', 18))] : []),
+      mHead,
+      h('div', { class: 'searchbox' }, icon('search', 16), search, h('span', { class: 'kbd', 'aria-hidden': 'true' }, /Mac|iPhone|iPad/.test(navigator.platform) ? '\u2318K' : 'Ctrl K')),
       h('div', { class: 'spacer' }),
-      h('div', { class: 'newwrap' }, nt, ...(menu === 'new' ? [h('div', { class: 'pop down', role: 'menu', 'aria-label': t('shell.newItem.menu') }, ...types)] : [])),
+      ...(canNew ? [h('div', { class: 'newwrap' }, nt)] : []),
+      avatar(email || '?', 28),
     )
+    drawHead()
   }
 
   function drawBanners() {
@@ -245,16 +333,25 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       kids.push(h('div', { class: 'banner err', role: 'alert' }, h('span', {}, loadErr || t('shell.syncError')),
         h('button', { type: 'button', onclick: () => void load().then(() => { drawBanners(); drawList(); drawSide() }) }, t('shell.retry'))))
     }
+    const ask = askedDismissed ? undefined : asked[0]
+    if (ask) {
+      kids.push(h('div', { class: 'banner warn', role: 'status' },
+        h('span', {}, t('shell.emergencyAsked', { contact: ask.email || t('shell.emergencyContact'), date: fmtDay(ask.opens) })),
+        h('button', { type: 'button', class: 'sm', onclick: () => go({ k: 'emergency' } as Panel) }, t('shell.emergencyReview')),
+        h('button', { type: 'button', class: 'ghost sm', 'aria-label': t('shell.emergencyDismiss'), onclick: () => { askedDismissed = true; drawBanners() } }, icon('x', 14))))
+    }
     banners.replaceChildren(...kids)
+    banners.hidden = !kids.length
+    app.style.setProperty('--banner-h', kids.length ? '36px' : '0px')
   }
 
   function drawList() {
-    drawBanners()
+    drawBanners(); drawHead()
     listHost.replaceChildren(itemlistPanel(ctx, { k: 'list', filter: filt() }))
   }
 
   const PANEL: { [K in Panel['k']]: (p: Extract<Panel, { k: K }>) => HTMLElement } = {
-    item: () => { const r = current(); return r ? itemPanel(ctx, r) : h('div', { class: 'empty big' }, icon('vault', 40), h('p', {}, t('shell.empty'))) },
+    item: () => { const r = current(); return r ? itemPanel(ctx, r) : filt().q && !visible().length ? h('div', { class: 'empty big' }) : h('div', { class: 'empty big' }, h('p', {}, t('shell.empty'))) },
     edit: (p) => editPanel(ctx, p.row, p.type, p.draft as Item | undefined),
     generator: () => generatorPanel(ctx),
     import: () => importPanel(ctx),
@@ -271,10 +368,14 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     account: (p) => accountPanel(ctx, p),
     approve: (p) => approvePanel(ctx, p),
   }
+  const TOOLS = ['health', 'send', 'shared', 'import', 'export', 'emergency', 'travel', 'generator']
+  /** Layout mode from the panel kind: list (sidebar + list + detail), tool (one content column), settings (whole window). */
+  const modeOf = (k: string) => k === 'settings' || k === 'account' ? 'settings' : TOOLS.includes(k) ? 'tool' : 'list'
   function drawDetail() {
+    app.setAttribute('data-mode', modeOf(panel.k))
     const body = (PANEL[panel.k] as (p: Panel) => HTMLElement)(panel)
     detail.replaceChildren(
-      h('button', { class: 'backbtn', type: 'button', onclick: () => { setView('list') } }, icon('back', 16), t('shell.back')), body)
+      h('button', { class: 'backbtn', type: 'button', onclick: () => { if (modeOf(panel.k) === 'list') setView('list'); else setFilter(filt()) } }, icon('back', 16), t('shell.back')), body)
   }
   function drawAll() { drawSide(); drawTop(); drawList(); drawDetail() }
 
@@ -284,8 +385,8 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     if (mod && e.shiftKey && e.key.toLowerCase() === 'l') { e.preventDefault(); return void lockNow() }
     if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); return openCmdk(ctx) }
     if (e.key === 'Escape') {
-      if (menu !== 'none') { menu = 'none'; drawTop(); drawSide(); return }
-      if (navOpen) { navOpen = false; app.setAttribute('data-nav', 'closed'); return }
+      if (menu === 'account') { menu = 'none'; drawTop(); drawSide(); return }
+      if (navOpen) { setNav(false); return }
       if (typing(e) && search.value) { setFilter({ ...filt(), q: undefined }); return }
       if (typing(e)) return (e.target as HTMLElement).blur()
       if (view === 'detail') setView('list')
@@ -313,10 +414,12 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   }
   function onOutside(e: PointerEvent) {
     const el = e.target as HTMLElement | null
-    if (menu !== 'none' && !el?.closest('.pop, .newwrap, .acct')) { menu = 'none'; drawTop(); drawSide() }
+    if (menu === 'account' && !el?.closest('.pop, .acct')) { menu = 'none'; drawTop(); drawSide() }
   }
 
   drawAll()
+  listCol.tabIndex = -1
+  listCol.focus({ preventScroll: true })
   void status()
   return stopNow
 }

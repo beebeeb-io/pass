@@ -3,6 +3,7 @@
 use beebeeb_pass::emergency as core;
 
 use crate::session::{PassSession, json};
+use crate::share::{peers_copy, peers_put};
 use crate::{PassFfiError, block_on};
 
 type R<T> = Result<T, PassFfiError>;
@@ -15,15 +16,38 @@ impl PassSession {
     }
 
     pub fn emergency_invite(&self, email: String, wait_days: u32) -> R<()> {
-        Ok(block_on(core::emergency_invite(&self.g().auth, &email, wait_days))?)
+        Ok(block_on(core::emergency_invite(
+            &self.g().auth,
+            &email,
+            wait_days,
+        ))?)
     }
 
-    pub fn emergency_confirm(&self, id: String) -> R<()> {
-        Ok(block_on(core::emergency_confirm(&self.g().auth, &id))?)
+    /// JSON `{digits, key_fp}` for grant `id` (either party; the same digits on both sides).
+    pub fn emergency_safety(&self, id: String) -> R<String> {
+        json(&block_on(core::emergency_safety_number(
+            &self.g().auth,
+            &id,
+        ))?)
+    }
+
+    /// Grantor: seals `pass_root` to the grantee through core with `Compared(key_fp)`; first contact needs `compared`.
+    pub fn emergency_confirm(&self, id: String, compared: bool, key_fp: String) -> R<()> {
+        let g = self.g();
+        let mut store = peers_copy();
+        let r = block_on(core::emergency_confirm(
+            &g.auth, &mut store, &id, compared, &key_fp,
+        ));
+        peers_put(store);
+        Ok(r?)
     }
 
     pub fn emergency_accept(&self, id: String) -> R<()> {
-        Ok(block_on(core::emergency_accept(&self.g().auth, &id))?)
+        let g = self.g();
+        let mut store = peers_copy();
+        let r = block_on(core::emergency_accept(&g.auth, &mut store, &id));
+        peers_put(store);
+        Ok(r?)
     }
 
     pub fn emergency_request(&self, id: String) -> R<()> {
@@ -31,13 +55,22 @@ impl PassSession {
     }
 
     pub fn emergency_decide(&self, id: String, approve: bool) -> R<()> {
-        Ok(block_on(core::emergency_decide(&self.g().auth, &id, approve))?)
+        Ok(block_on(core::emergency_decide(
+            &self.g().auth,
+            &id,
+            approve,
+        ))?)
     }
 
     /// Grantee, after release: JSON `[{vault_id, name, items: [[item_id, item]]}]`, read-only.
     pub fn emergency_open(&self, id: String) -> R<String> {
         let mut g = self.g();
         let g = &mut *g;
-        json(&block_on(core::emergency_open(&g.auth, &mut g.client, &id))?)
+        json(&block_on(core::emergency_open(
+            &g.auth,
+            &mut g.client,
+            &peers_copy(),
+            &id,
+        ))?)
     }
 }

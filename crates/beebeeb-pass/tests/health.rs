@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use beebeeb_pass::TransportError;
 use beebeeb_pass::api::*;
 use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::cache::{CachedItem, MemoryCache, PassCache};
@@ -11,7 +12,6 @@ use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType};
 use beebeeb_pass::sync::SyncClient;
-use beebeeb_pass::TransportError;
 use sha1::{Digest, Sha1};
 use uuid::Uuid;
 
@@ -28,16 +28,31 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 /// Health reads the cache only: the transport is never called.
 struct NoNet;
 impl PassTransport for NoNet {
-    async fn list_vaults(&self) -> Result<VaultList, TransportError> { unreachable!() }
-    async fn create_vault(&self, _: &CreateVault) -> Result<u64, TransportError> { unreachable!() }
-    async fn update_vault(&self, _: &Uuid, _: &UpdateVault) -> Result<u64, TransportError> { unreachable!() }
-    async fn list_items(&self, _: &Uuid, _: u64) -> Result<ItemsResponse, TransportError> { unreachable!() }
-    async fn put_item(&self, _: &Uuid, _: &Uuid, _: &PutItem) -> Result<u64, TransportError> { unreachable!() }
-    async fn delete_item(&self, _: &Uuid, _: &Uuid, _: u64) -> Result<u64, TransportError> { unreachable!() }
+    async fn list_vaults(&self) -> Result<VaultList, TransportError> {
+        unreachable!()
+    }
+    async fn create_vault(&self, _: &CreateVault) -> Result<u64, TransportError> {
+        unreachable!()
+    }
+    async fn update_vault(&self, _: &Uuid, _: &UpdateVault) -> Result<u64, TransportError> {
+        unreachable!()
+    }
+    async fn list_items(&self, _: &Uuid, _: u64) -> Result<ItemsResponse, TransportError> {
+        unreachable!()
+    }
+    async fn put_item(&self, _: &Uuid, _: &Uuid, _: &PutItem) -> Result<u64, TransportError> {
+        unreachable!()
+    }
+    async fn delete_item(&self, _: &Uuid, _: &Uuid, _: u64) -> Result<u64, TransportError> {
+        unreachable!()
+    }
 }
 
 fn sha1_hex(s: &str) -> String {
-    Sha1::digest(s.as_bytes()).iter().map(|b| format!("{b:02X}")).collect()
+    Sha1::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect()
 }
 
 #[derive(Clone)]
@@ -47,7 +62,12 @@ struct Fake {
     known: Rc<Vec<String>>,
 }
 impl HttpDriver for Fake {
-    async fn request(&self, m: &str, p: &str, b: Option<String>) -> Result<(u16, String), TransportError> {
+    async fn request(
+        &self,
+        m: &str,
+        p: &str,
+        b: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         assert_eq!(m, "GET");
         assert!(b.is_none());
         self.paths.borrow_mut().push(p.to_string());
@@ -76,7 +96,10 @@ fn login(title: &str, url: &str, pw: &str, updated: i64) -> Item {
 }
 
 fn flag(v: Uuid, i: Uuid) -> Flag {
-    Flag { vault_id: v, item_id: i }
+    Flag {
+        vault_id: v,
+        item_id: i,
+    }
 }
 
 #[test]
@@ -91,23 +114,28 @@ fn every_category_on_a_fixture_vault_and_only_the_prefix_leaves() {
     let mut trashed = login("gone", "http://old.example", "password", NOW);
     trashed.trashed = Some(NOW);
     let items = vec![
-        login("weak", "https://example.org", "password1", NOW),                      // 0 weak
-        login("reuse-a", "https://a.example", "shared-Pass-9283-zq", NOW),           // 1 reused
-        login("reuse-b", "https://b.example", "shared-Pass-9283-zq", NOW),           // 2 reused
-        login("plain", "http://insecure.example/login", &strong(2), NOW),                // 3 http
-        login("no2fa", "https://www.github.com/login", &strong(3), NOW),                 // 4 missing 2fa
-        with_totp,                                                                   // 5 has totp
-        login("old", "https://old.example", &strong(4), NOW - YEAR - 1000),              // 6 old
-        login("leaked", "https://leak.example", leaked, NOW),                        // 7 breached
-        trashed,                                                                     // 8 ignored
+        login("weak", "https://example.org", "password1", NOW), // 0 weak
+        login("reuse-a", "https://a.example", "shared-Pass-9283-zq", NOW), // 1 reused
+        login("reuse-b", "https://b.example", "shared-Pass-9283-zq", NOW), // 2 reused
+        login("plain", "http://insecure.example/login", &strong(2), NOW), // 3 http
+        login("no2fa", "https://www.github.com/login", &strong(3), NOW), // 4 missing 2fa
+        with_totp,                                              // 5 has totp
+        login("old", "https://old.example", &strong(4), NOW - YEAR - 1000), // 6 old
+        login("leaked", "https://leak.example", leaked, NOW),   // 7 breached
+        trashed,                                                // 8 ignored
     ];
     let mut cache = MemoryCache::new();
     for (id, item) in ids.iter().zip(items) {
-        cache.put_item(&v, id, CachedItem { revision: 1, item }).unwrap();
+        cache
+            .put_item(&v, id, CachedItem { revision: 1, item })
+            .unwrap();
     }
     let mut client = SyncClient::new(NoNet, cache, MergePolicy::LastWriterWins);
 
-    let drv = Fake { paths: Default::default(), known: Rc::new(vec![sha1_hex(leaked)]) };
+    let drv = Fake {
+        paths: Default::default(),
+        known: Rc::new(vec![sha1_hex(leaked)]),
+    };
     let mut auth = AuthSession::new(drv.clone());
     auth.assume_signed_in();
 
@@ -142,11 +170,17 @@ fn every_category_on_a_fixture_vault_and_only_the_prefix_leaves() {
 
 #[test]
 fn breach_check_compares_the_suffix_locally() {
-    let drv = Fake { paths: Default::default(), known: Rc::new(vec![sha1_hex("hunter2")]) };
+    let drv = Fake {
+        paths: Default::default(),
+        known: Rc::new(vec![sha1_hex("hunter2")]),
+    };
     let mut auth = AuthSession::new(drv.clone());
     auth.assume_signed_in();
     assert_eq!(block_on(health::breach_check(&auth, "hunter2")).unwrap(), 7);
-    assert_eq!(block_on(health::breach_check(&auth, "an-unlisted-Passphrase-77")).unwrap(), 0);
+    assert_eq!(
+        block_on(health::breach_check(&auth, "an-unlisted-Passphrase-77")).unwrap(),
+        0
+    );
     assert!(!drv.paths.borrow().iter().any(|p| p.contains("hunter2")));
 }
 
@@ -155,4 +189,28 @@ fn strength_scores() {
     assert!(health::strength("password").score < 3);
     assert!(health::strength("k9#Vq!2mZr$Lw8@xPt5&Nb").score >= 3);
     assert!(health::strength("k9#Vq!2mZr$Lw8@xPt5&Nb").bits > health::strength("abc").bits);
+}
+
+/// A node without a loaded corpus answers 503: the report stays fail-open (not breached), like the old 404.
+#[derive(Clone)]
+struct Down(u16, &'static str);
+impl HttpDriver for Down {
+    async fn request(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
+        Ok((self.0, self.1.into()))
+    }
+}
+
+#[test]
+fn breach_check_is_fail_open_on_503_but_not_on_other_errors() {
+    let mut auth = AuthSession::new(Down(503, r#"{"error":"no_corpus"}"#));
+    auth.assume_signed_in();
+    assert_eq!(block_on(health::breach_check(&auth, "hunter2")).unwrap(), 0);
+    let mut auth = AuthSession::new(Down(500, "boom"));
+    auth.assume_signed_in();
+    assert!(block_on(health::breach_check(&auth, "hunter2")).is_err());
 }

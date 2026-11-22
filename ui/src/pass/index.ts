@@ -33,7 +33,10 @@ export class Pass implements PassApi {
   private core: PassCore
   constructor(env: ConstructorParameters<typeof PassCore>[0]) { this.core = new PassCore(env) }
   // Web only (optional on PassApi): instance fields, not prototype methods, because the extension proxy has no op for them.
-  vaultInvites = (vaultId: string) => share.vaultInvites(this.core, vaultId)
+  vaultInvites = (vaultId: string, quiet?: boolean) => share.vaultInvites(this.core, vaultId, quiet)
+  myItemShares = (quiet?: boolean) => share.myItemShares(this.core, quiet)
+  revokeItemShare = (shareId: string) => share.revokeItemShare(this.core, shareId)
+  markCompared = (userId: string, keyFp: string) => share.markCompared(this.core, userId, keyFp)
   /** Unlock with the handoff the paired desktop app sent (held in the pair object). Worker-side, so no proxy op (instance field). */
   resumeFromDesktop = (pair: DesktopPairLike) => desktop.resumeFromDesktop(this.core, pair)
   emergencyAccept = (id: string) => emergency.emergencyAccept(this.core, id)
@@ -107,10 +110,12 @@ export class Pass implements PassApi {
   linkPending(...a: Parameters<PassApi['linkPending']>): ReturnType<PassApi['linkPending']> { return link.linkPending(this.core, ...a) }
   linkApprove(...a: Parameters<PassApi['linkApprove']>): ReturnType<PassApi['linkApprove']> { return link.linkApprove(this.core, ...a) }
   linkDeny(...a: Parameters<PassApi['linkDeny']>): ReturnType<PassApi['linkDeny']> { return link.linkDeny(this.core, ...a) }
+  linkCancel(linkId: string): void { link.linkCancel(this.core, linkId) }
   signUpStart(...a: Parameters<PassApi['signUpStart']>): ReturnType<PassApi['signUpStart']> { return signup.signUpStart(this.core, ...a) }
   signUpVerifyEmail(...a: Parameters<PassApi['signUpVerifyEmail']>): ReturnType<PassApi['signUpVerifyEmail']> { return signup.signUpVerifyEmail(this.core, ...a) }
   signUpAcceptTerms(...a: Parameters<PassApi['signUpAcceptTerms']>): ReturnType<PassApi['signUpAcceptTerms']> { return signup.signUpAcceptTerms(this.core, ...a) }
   signUpSetPassword(...a: Parameters<PassApi['signUpSetPassword']>): ReturnType<PassApi['signUpSetPassword']> { return signup.signUpSetPassword(this.core, ...a) }
+  signUpMinLength(): number { return signup.signUpMinLength(this.core) }
   signUpPhrase(...a: Parameters<PassApi['signUpPhrase']>): ReturnType<PassApi['signUpPhrase']> { return signup.signUpPhrase(this.core, ...a) }
   signUpConfirmWords(...a: Parameters<PassApi['signUpConfirmWords']>): ReturnType<PassApi['signUpConfirmWords']> { return signup.signUpConfirmWords(this.core, ...a) }
   signUpFinish(...a: Parameters<PassApi['signUpFinish']>): ReturnType<PassApi['signUpFinish']> { return signup.signUpFinish(this.core, ...a) }
@@ -136,6 +141,8 @@ export class Pass implements PassApi {
   invite(...a: Parameters<PassApi['invite']>): ReturnType<PassApi['invite']> { return share.invite(this.core, ...a) }
   invites(...a: Parameters<PassApi['invites']>): ReturnType<PassApi['invites']> { return share.invites(this.core, ...a) }
   acceptInvite(...a: Parameters<PassApi['acceptInvite']>): ReturnType<PassApi['acceptInvite']> { return share.acceptInvite(this.core, ...a) }
+  declineInvite(id: string): Promise<void> { return share.declineInvite(this.core, id) }
+  knowsEmail(email: string): Promise<boolean> { return share.knowsEmail(this.core, email) }
   approveInvite(...a: Parameters<PassApi['approveInvite']>): ReturnType<PassApi['approveInvite']> { return share.approveInvite(this.core, ...a) }
   fingerprint(...a: Parameters<PassApi['fingerprint']>): ReturnType<PassApi['fingerprint']> { return share.fingerprint(this.core, ...a) }
   setRole(...a: Parameters<PassApi['setRole']>): ReturnType<PassApi['setRole']> { return share.setRole(this.core, ...a) }
@@ -154,6 +161,7 @@ export class Pass implements PassApi {
   emergencyList(...a: Parameters<PassApi['emergencyList']>): ReturnType<PassApi['emergencyList']> { return emergency.emergencyList(this.core, ...a) }
   emergencyInvite(...a: Parameters<PassApi['emergencyInvite']>): ReturnType<PassApi['emergencyInvite']> { return emergency.emergencyInvite(this.core, ...a) }
   emergencyFingerprint(...a: Parameters<PassApi['emergencyFingerprint']>): ReturnType<PassApi['emergencyFingerprint']> { return emergency.emergencyFingerprint(this.core, ...a) }
+  emergencySafety(...a: Parameters<PassApi['emergencySafety']>): ReturnType<PassApi['emergencySafety']> { return emergency.emergencySafety(this.core, ...a) }
   emergencyConfirm(...a: Parameters<PassApi['emergencyConfirm']>): ReturnType<PassApi['emergencyConfirm']> { return emergency.emergencyConfirm(this.core, ...a) }
   emergencyRequest(...a: Parameters<PassApi['emergencyRequest']>): ReturnType<PassApi['emergencyRequest']> { return emergency.emergencyRequest(this.core, ...a) }
   emergencyDecide(...a: Parameters<PassApi['emergencyDecide']>): ReturnType<PassApi['emergencyDecide']> { return emergency.emergencyDecide(this.core, ...a) }

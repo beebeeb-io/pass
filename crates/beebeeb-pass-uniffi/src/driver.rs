@@ -75,7 +75,10 @@ pub(crate) struct NativeDriver {
 
 impl NativeDriver {
     pub(crate) fn new(fetch: Arc<dyn HttpFetch>) -> Self {
-        Self { fetch, token: Arc::new(Mutex::new(None)) }
+        Self {
+            fetch,
+            token: Arc::new(Mutex::new(None)),
+        }
     }
 }
 
@@ -86,7 +89,12 @@ impl HttpDriver for NativeDriver {
         path: &str,
         body: Option<String>,
     ) -> Result<(u16, String), TransportError> {
-        let token = self.token.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|t| t.to_string());
+        let token = self
+            .token
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|t| t.to_string());
         let r = self
             .fetch
             .request(method.into(), path.into(), body, token)
@@ -104,8 +112,16 @@ impl HttpDriver for NativeDriver {
         if headers.is_empty() {
             return self.request(method, path, body).await;
         }
-        let token = self.token.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|t| t.to_string());
-        let h = headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let token = self
+            .token
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|t| t.to_string());
+        let h = headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         let r = self
             .fetch
             .request_with_headers(method.into(), path.into(), body, token, h)
@@ -120,10 +136,21 @@ impl HttpDriver for NativeDriver {
         body: Option<Vec<u8>>,
         content_type: Option<&str>,
     ) -> Result<(u16, Vec<u8>), TransportError> {
-        let token = self.token.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|t| t.to_string());
+        let token = self
+            .token
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|t| t.to_string());
         let r = self
             .fetch
-            .request_bytes(method.into(), path.into(), body, content_type.map(String::from), token)
+            .request_bytes(
+                method.into(),
+                path.into(),
+                body,
+                content_type.map(String::from),
+                token,
+            )
             .map_err(|FetchError::Network { message }| TransportError::Network(message))?;
         Ok((r.status, r.body))
     }
@@ -143,6 +170,7 @@ impl HttpDriver for NativeDriver {
     }
 
     fn set_session_token(&self, token: Option<&str>) {
-        *self.token.lock().unwrap_or_else(|e| e.into_inner()) = token.map(|t| Zeroizing::new(t.to_string()));
+        *self.token.lock().unwrap_or_else(|e| e.into_inner()) =
+            token.map(|t| Zeroizing::new(t.to_string()));
     }
 }

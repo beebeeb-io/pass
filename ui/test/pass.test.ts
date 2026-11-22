@@ -141,6 +141,10 @@ test('card and identity subtitles use the real importer field names', () => {
   const id = { ...item('Me', 'identity'), fields: [f('Name', 'Ada L'), f('Email', 'a@b.c', 'email'), f('Address', 'Main 1, Town')] }
   expect(subtitle(id)).toBe('Ada L · a@b.c')
 })
+test('subtitle falls back to the translated type name, never the raw key', () => {
+  expect(subtitle({ ...item('DL', 'driver_licence'), urls: [], fields: [] })).toBe('Driver licence')
+  expect(subtitle({ ...item('K', 'api_credential'), urls: [], fields: [] })).toBe('API credential')
+})
 test('recent and per-site rows', () => {
   const rows = [{ id: 'a', revision: 1, item: item('A') }, { id: 'b', revision: 1, item: { ...item('B'), urls: ['https://y.io'] } }]
   expect(siteRows(rows, 'https://x.io/login').map((r) => r.id)).toEqual(['a'])
@@ -157,7 +161,7 @@ test('sign-out sweeps recent:* keys', async () => {
 
 test('every PassApi method on Pass has a proxy op, and the driver is credential-less', async () => {
   const { POPUP_OPS } = await import('../../extension/src/messages.ts')
-  const worker = ['constructor', 'matches', 'allLogins', 'findLogin', 'addSiteTo', 'fillData', 'saveDecision', 'saveLogin', 'updatePassword', 'copy']
+  const worker = ['constructor', 'matches', 'allLogins', 'findLogin', 'addSiteTo', 'fillData', 'saveDecision', 'saveLogin', 'updatePassword', 'copy', 'linkCancel', 'declineInvite', 'knowsEmail', 'signUpMinLength']
   const methods = Object.getOwnPropertyNames(Pass.prototype).filter((m) => !worker.includes(m))
   expect(methods.filter((m) => !(POPUP_OPS as readonly string[]).includes(m))).toEqual([])
   expect(methods.length).toBeGreaterThan(80)
@@ -207,4 +211,19 @@ test('a failed share push does not fail the save', async () => {
   const p = new Pass(e)
   await setup(p)
   expect(typeof (await p.saveItem('v', 'a', item('Zed'), 1))).toBe('number')
+})
+
+test('totp() on a locked vault throws Locked and never counts as activity', async () => {
+  const { e } = env()
+  let touched = 0
+  const p = new Pass({ ...e, totpState: async () => ({ code: '1', remaining: 1, period: 30, digits: 6 }) as any })
+  await setup(p)
+  const core = (p as any).core
+  const t0 = core.touch.bind(core)
+  core.touch = () => { touched++; t0() }
+  await p.totp('X')
+  expect(touched).toBe(0)
+  await p.lock()
+  await expect(p.totp('X')).rejects.toBeInstanceOf(Locked)
+  expect(touched).toBe(0)
 })

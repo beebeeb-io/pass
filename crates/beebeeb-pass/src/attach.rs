@@ -35,7 +35,11 @@ fn check(status: u16, body: &[u8]) -> Result<(), PassError> {
     if (200..300).contains(&status) {
         Ok(())
     } else {
-        Err(TransportError::Http { status, body: String::from_utf8_lossy(body).into_owned() }.into())
+        Err(TransportError::Http {
+            status,
+            body: String::from_utf8_lossy(body).into_owned(),
+        }
+        .into())
     }
 }
 
@@ -71,8 +75,9 @@ async fn load_item<T: PassTransport, C: PassCache>(
 fn seal_all(id: &str, bytes: &[u8]) -> Result<(FileKey, Vec<Vec<u8>>), PassError> {
     let key = FileKey::generate().map_err(crypto)?;
     let key_copy = FileKey::from_bytes(*key.as_bytes());
-    let mut enc = ChunkEncryptor::for_push_with_file_key(key_copy, id, bytes.len() as u64, CHUNK_SIZE as u64)
-        .map_err(crypto)?;
+    let mut enc =
+        ChunkEncryptor::for_push_with_file_key(key_copy, id, bytes.len() as u64, CHUNK_SIZE as u64)
+            .map_err(crypto)?;
     let n = enc.chunk_plan().chunk_count as usize;
     let mut frames = Vec::with_capacity(n);
     for i in 0..n {
@@ -86,7 +91,9 @@ fn seal_all(id: &str, bytes: &[u8]) -> Result<(FileKey, Vec<Vec<u8>>), PassError
 
 /// Opens every frame (in order) of attachment `att` and returns the plaintext. `frame(i)` yields chunk `i`.
 fn open_all(att: &Attachment, frames: &[Vec<u8>]) -> Result<Vec<u8>, PassError> {
-    let kb: [u8; 32] = unb64(&att.key)?.try_into().map_err(|_| PassError::Decrypt)?;
+    let kb: [u8; 32] = unb64(&att.key)?
+        .try_into()
+        .map_err(|_| PassError::Decrypt)?;
     let key = FileKey::from_bytes(kb);
     let n = att.chunks as usize;
     if n == 0 || frames.len() != n {
@@ -99,8 +106,16 @@ fn open_all(att: &Attachment, frames: &[Vec<u8>]) -> Result<Vec<u8>, PassError> 
         .ok_or(PassError::Decrypt)?;
     let mut out = Vec::with_capacity(att.size as usize);
     for (i, f) in frames.iter().enumerate() {
-        let plain = open_chunk(&key, &att.id, &vid, i as u32, i + 1 == n, ChunkFormat::V2, f)
-            .map_err(|_| PassError::Decrypt)?;
+        let plain = open_chunk(
+            &key,
+            &att.id,
+            &vid,
+            i as u32,
+            i + 1 == n,
+            ChunkFormat::V2,
+            f,
+        )
+        .map_err(|_| PassError::Decrypt)?;
         out.extend_from_slice(&plain);
         if out.len() as u64 > att.size {
             return Err(PassError::Decrypt);
@@ -152,7 +167,12 @@ pub async fn attach_upload<D: HttpDriver, T: PassTransport, C: PassCache>(
         for (i, f) in frames.iter().enumerate() {
             let (st, body) = auth
                 .driver()
-                .request_bytes("PUT", &format!("{root}/{id}/chunks/{i}"), Some(f.clone()), None)
+                .request_bytes(
+                    "PUT",
+                    &format!("{root}/{id}/chunks/{i}"),
+                    Some(f.clone()),
+                    None,
+                )
                 .await?;
             check(st, &body)?;
             on_progress(i as u32 + 1, total);
@@ -192,7 +212,12 @@ pub async fn attach_download<D: HttpDriver, T: PassTransport, C: PassCache>(
     for i in 0..att.chunks {
         let (st, body) = auth
             .driver()
-            .request_bytes("GET", &format!("{root}/{attachment_id}/chunks/{i}"), None, None)
+            .request_bytes(
+                "GET",
+                &format!("{root}/{attachment_id}/chunks/{i}"),
+                None,
+                None,
+            )
             .await?;
         check(st, &body)?;
         if body.len() > CHUNK_SIZE + FRAME_OVERHEAD {
@@ -228,9 +253,13 @@ pub async fn attach_delete<D: HttpDriver, T: PassTransport, C: PassCache>(
 /// `GET /v1/pass/usage`: `(used_bytes, quota_bytes)`.
 pub async fn usage<D: HttpDriver>(auth: &AuthSession<D>) -> Result<(u64, u64), PassError> {
     let text = send_json(auth, "GET", "/v1/pass/usage", None).await?;
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| PassError::Format(e.to_string()))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| PassError::Format(e.to_string()))?;
     let pick = |ks: &[&str]| ks.iter().find_map(|k| v.get(*k).and_then(|x| x.as_u64()));
-    match (pick(&["used_bytes", "used"]), pick(&["quota_bytes", "quota", "limit"])) {
+    match (
+        pick(&["used_bytes", "used"]),
+        pick(&["quota_bytes", "quota", "limit"]),
+    ) {
         (Some(u), Some(q)) => Ok((u, q)),
         _ => Err(PassError::Format("bad usage response".into())),
     }

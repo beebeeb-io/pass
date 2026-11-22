@@ -19,8 +19,14 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
 
 fn end_words(e: Ended) -> (&'static str, &'static str) {
     match e {
-        Ended::Denied => ("Sign-in denied", "The other device said no. Nothing was shared."),
-        Ended::Expired => ("Code expired", "That request ran out of time. Start again to get a new code."),
+        Ended::Denied => (
+            "Sign-in denied",
+            "The other device said no. Nothing was shared.",
+        ),
+        Ended::Expired => (
+            "Code expired",
+            "That request ran out of time. Start again to get a new code.",
+        ),
         Ended::Failed(f) => ("That didn't work", f.words()),
     }
 }
@@ -28,15 +34,24 @@ fn end_words(e: Ended) -> (&'static str, &'static str) {
 /// The QR from the crate's runs: a white square (the quiet zone is in the rows) of dark blocks.
 fn qr(q: &Qr) -> El {
     let side = q.size as f32 * CELL;
-    col().key("link-qr").w(side).h(side).fill(rune::Color::WHITE).children(q.rows.iter().map(|runs| {
-        row().h(CELL).children(runs.iter().flat_map(|&(gap, len)| {
-            [el().w(gap as f32 * CELL).h(CELL), el().w(len as f32 * CELL).h(CELL).fill(rune::Color::BLACK)]
+    col()
+        .key("link-qr")
+        .w(side)
+        .h(side)
+        .fill(rune::Color::WHITE)
+        .children(q.rows.iter().map(|runs| {
+            row().h(CELL).children(runs.iter().flat_map(|&(gap, len)| {
+                [
+                    el().w(gap as f32 * CELL).h(CELL),
+                    el().w(len as f32 * CELL).h(CELL).fill(rune::Color::BLACK),
+                ]
+            }))
         }))
-    }))
 }
 
 fn new_device(s: &State, phase: &NewPhase, t: &Theme) -> El {
-    let back = outline("link-back", "Use my recovery phrase instead", t).on_press(|s: &mut State| s.close_link());
+    let back = outline("link-back", "Use my recovery phrase instead", t)
+        .on_press(|s: &mut State| s.close_link());
     match phase {
         NewPhase::Starting => col()
             .gap(12.0)
@@ -70,7 +85,12 @@ fn new_device(s: &State, phase: &NewPhase, t: &Theme) -> El {
 
 fn problem_link(s: &State, t: &Theme) -> El {
     match s.link.problem {
-        Some(words) => label("link-problem", words, type_::STATUS, crate::tokens::red_text(t.dark)),
+        Some(words) => label(
+            "link-problem",
+            words,
+            type_::STATUS,
+            crate::tokens::red_text(t.dark),
+        ),
         None => el().h(0.0),
     }
 }
@@ -87,15 +107,29 @@ fn approve(s: &State, phase: &ApprPhase, t: &Theme) -> El {
                 .child(label("title", "Approve a sign-in", H1, t.text))
                 .child(label("lede", "Someone is signing in to your account on a new device. Only approve a sign-in you started.", type_::BODY, t.text_secondary).wrap());
             c = match rows {
-                None => c.child(label("link-wait", "Looking for sign-ins…", type_::BODY, t.text_secondary)),
-                Some(r) if r.is_empty() => c.child(label("link-none", "No sign-in is waiting.", type_::BODY, t.text_secondary)),
+                None => c.child(label(
+                    "link-wait",
+                    "Looking for sign-ins…",
+                    type_::BODY,
+                    t.text_secondary,
+                )),
+                Some(r) if r.is_empty() => c.child(label(
+                    "link-none",
+                    "No sign-in is waiting.",
+                    type_::BODY,
+                    t.text_secondary,
+                )),
                 Some(r) => c.children(r.iter().enumerate().map(|(i, (id, device))| {
                     let (id, name) = (id.clone(), device.clone());
-                    outline(&format!("link-req-{i}"), device, t).on_press(move |s: &mut State| s.link_review(id.clone(), name.clone()))
+                    outline(&format!("link-req-{i}"), device, t)
+                        .on_press(move |s: &mut State| s.link_review(id.clone(), name.clone()))
                 })),
             };
-            c.child(outline("link-refresh", "Check again", t).on_press(|s: &mut State| s.link_refresh()))
-                .child(outline("link-back", "Back", t).on_press(|s: &mut State| s.close_link()))
+            c.child(
+                outline("link-refresh", "Check again", t)
+                    .on_press(|s: &mut State| s.link_refresh()),
+            )
+            .child(outline("link-back", "Back", t).on_press(|s: &mut State| s.close_link()))
         }
         ApprPhase::Review { device, .. } => {
             let mut c = col()
@@ -105,20 +139,49 @@ fn approve(s: &State, phase: &ApprPhase, t: &Theme) -> El {
                 .child(label("lede", "Type the code shown on that device. If you didn't start this sign-in, deny it.", type_::BODY, t.text_secondary).wrap())
                 .child(input("link-code-input", "Code", "Code on the new device", &s.link.code, t, |s: &mut State| &mut s.link.code));
             if !(s.hello_ok && s.keybag.as_ref().is_some_and(|k| k.has_hello())) {
-                c = c.child(input("link-password", "Password", "Your Beebeeb password", &s.link.password, t, |s: &mut State| &mut s.link.password));
+                c = c.child(input(
+                    "link-password",
+                    "Password",
+                    "Your Beebeeb password",
+                    &s.link.password,
+                    t,
+                    |s: &mut State| &mut s.link.password,
+                ));
             }
             c.child(problem_link(s, t))
-                .child(primary("link-approve", "Approve", t).on_press(|s: &mut State| s.link_approve()))
+                .child(
+                    primary("link-approve", "Approve", t)
+                        .on_press(|s: &mut State| s.link_approve()),
+                )
                 .child(outline("link-deny", "Deny", t).on_press(|s: &mut State| s.link_deny()))
         }
         ApprPhase::Working { device } => col()
             .gap(12.0)
             .child(label("title", "Approving…", H1, t.text))
-            .child(label("link-working", &format!("Confirming it's you, then sending the key to {device}. {} may ask.", crate::platform::unlock_name()), type_::BODY, t.text_secondary).wrap()),
+            .child(
+                label(
+                    "link-working",
+                    &format!(
+                        "Confirming it's you, then sending the key to {device}. {} may ask.",
+                        crate::platform::unlock_name()
+                    ),
+                    type_::BODY,
+                    t.text_secondary,
+                )
+                .wrap(),
+            ),
         ApprPhase::Done { device } => col()
             .gap(12.0)
             .child(label("title", "Approved", H1, t.text))
-            .child(label("link-ended", &format!("{device} is now signed in."), type_::BODY, t.text_secondary).wrap())
+            .child(
+                label(
+                    "link-ended",
+                    &format!("{device} is now signed in."),
+                    type_::BODY,
+                    t.text_secondary,
+                )
+                .wrap(),
+            )
             .child(done_button(t)),
         ApprPhase::Ended(e) => {
             let (title, words) = end_words(*e);
@@ -126,7 +189,10 @@ fn approve(s: &State, phase: &ApprPhase, t: &Theme) -> El {
                 .gap(12.0)
                 .child(label("title", title, H1, t.text))
                 .child(label("link-ended", words, type_::BODY, t.text_secondary).wrap())
-                .child(outline("link-list-again", "Back to sign-ins", t).on_press(|s: &mut State| s.link_again()))
+                .child(
+                    outline("link-list-again", "Back to sign-ins", t)
+                        .on_press(|s: &mut State| s.link_again()),
+                )
                 .child(done_button(t))
         }
     }

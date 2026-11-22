@@ -31,7 +31,15 @@ impl PassSession {
         sealed_session: &[u8],
         device_id: &str,
     ) -> Result<(), JsError> {
-        let r = lock::unlock_password(&mut self.auth, sealed, password, sealed_session, device_id, now_ms() as u64).await;
+        let r = lock::unlock_password(
+            &mut self.auth,
+            sealed,
+            password,
+            sealed_session,
+            device_id,
+            now_ms() as u64,
+        )
+        .await;
         if lock::lock_state(&self.auth) == LockState::VaultClosed {
             self.client = crate::session::new_client_for(&self.driver);
         }

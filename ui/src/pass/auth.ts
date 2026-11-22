@@ -12,7 +12,7 @@ type EnvX = Env & {
   revokeWithSecret?(deviceId: string, secretB64: string): Promise<void>
   broadcast?(msg: { t: 'signed-out' }): void
 }
-const KEY_LIST = ['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke']
+const KEY_LIST = ['ended', 'email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'inviteEmails', 'emergencyEmails']
 const SETTING_LIST = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer']
 const stale = new WeakMap<PassCore, boolean>()
 const registered = new WeakSet<object>() // sessions (one token each) already bound to this device
@@ -22,10 +22,18 @@ export async function state(core: PassCore, recheck = false): Promise<PassState>
   await core.loadAutoLock()
   if (!core.session || !core.session.isSignedIn()) {
     // A reload or a lock drops the wasm session; `sealed` + `session` + email in KV still mean a locked device, not a signed-out one.
-    const kv = await core.env.local.get(['sealed', 'session', 'email'])
-    return kv.sealed && kv.session && kv.email ? 'locked' : 'signed-out'
+    // A failed refresh may have wiped the wasm session while the 403 flag stands: still not enabled, never "locked".
+    if (core.session && core.notEnabled) return 'not-enabled'
+    const kv = await core.env.local.get(['sealed', 'session', 'email', 'ended'])
+    // `ended` (a write got a 401) keeps the locked screen, in its ended view, also after a reload.
+    return kv.sealed && (kv.session || kv.ended) && kv.email ? 'locked' : 'signed-out'
   }
-  if (core.notEnabled && recheck) await checkProducts(core, true)
+  if (core.notEnabled && recheck) {
+    await checkProducts(core, true)
+    // /auth/me may list pass while the Pass routes still answer 403: probe one read-only route that needs the token only
+    // (listVaults needs the key, which not-enabled dropped; emergencyList is a plain GET /v1/pass/emergency); the 403 watcher sets the flag again.
+    if (!core.notEnabled) { try { await core.session.emergencyList?.() } catch { /* the watcher decides */ } }
+  }
   if (core.notEnabled) { dropKeys(core); return 'not-enabled' }
   return core.session.isUnlocked() ? 'unlocked' : 'locked'
 }
@@ -99,6 +107,7 @@ export async function registerDevice(core: PassCore): Promise<string | undefined
   const s = core.session
   core.deviceError = undefined
   if (!s) return undefined
+  try { await core.env.local.remove(['ended']) } catch { /* best effort */ }
   const errs: string[] = []
   let id: string | undefined
   try {
@@ -122,13 +131,22 @@ export async function needsPhrase(core: PassCore): Promise<boolean> {
   return !(await core.sealedBytes())
 }
 
+/** Does this 2FA failure leave the partial sign-in alive, so the next code can still open the vault? Only the partial
+ *  session being gone (401 / expired / not signed in) ends it. */
+export function keepsPendingPassword(err: unknown): boolean {
+  if (err instanceof NotSignedIn) return false
+  const m = String((err as Error)?.message ?? err ?? '')
+  if (/code|invalid|wrong|otp/i.test(m) && !/expired/i.test(m)) return true // a wrong code, even as a 401
+  return !/\b401\b|unauthori[sz]ed|expired|not[_ -]?signed[_ -]?in|session[_ -]?(ended|gone|invalid)/i.test(m)
+}
+
 export async function verifySecondFactor(core: PassCore, code: string): Promise<void> {
   if (!core.session) throw new NotSignedIn()
   try {
     await core.session.verifySecondFactor(code)
   } catch (e) {
-    // A wrong code may be retried; any other failure ends the flow and the password goes with it.
-    if (!/code|invalid|wrong|otp/i.test((e as Error).message)) core.pendingPassword = undefined
+    // Only a definite end of the flow drops the password; a wrong code, 429, offline, 5xx or a timeout may be retried.
+    if (!keepsPendingPassword(e)) core.pendingPassword = undefined
     throw e
   }
   const pw = core.pendingPassword
@@ -142,10 +160,13 @@ export async function unlockWithPhrase(core: PassCore, phrase: string, password:
   if (!core.session || !core.session.isSignedIn()) throw new NotSignedIn()
   if (!core.env.sealMasterKey) throw new Error('sealing unavailable')
   const sealed = await core.env.sealMasterKey(phrase, password) // rejects an invalid phrase
+  await checkProducts(core)
+  if (core.notEnabled) return dropKeys(core) // closed beta: the screen shows it, the phrase was never judged
   core.session.unlockWithRecoveryPhrase(phrase)
   try {
     await core.session.listVaults() // a wrong phrase derives another key: the vault keys fail to unwrap
   } catch {
+    if (core.notEnabled) return dropKeys(core) // a 403 from the Pass API is not a wrong phrase
     core.session.lock()
     throw new Error('That recovery phrase does not open this account.')
   }
@@ -173,6 +194,13 @@ export async function signOut(core: PassCore): Promise<void> {
   const env = core.env as EnvX
   const s = core.session
   try {
+    // N3: the server keeps this device's PIN share and verifier until told; drop them like Settings > Remove PIN (needs the unlocked session).
+    if (s?.isUnlocked() && s.pinRemove) {
+      try {
+        const id = (await env.local.get(['device_id'])).device_id
+        if (id) await s.pinRemove(id)
+      } catch { /* best effort */ }
+    }
     if (s && s.isSignedIn()) await s.signOutRemote()
     else {
       const kv = await env.local.get(['device_id', 'revoke'])

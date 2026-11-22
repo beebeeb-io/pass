@@ -29,7 +29,12 @@ struct Fake {
 }
 
 impl HttpDriver for Fake {
-    async fn request(&self, _m: &str, _p: &str, _b: Option<String>) -> Result<(u16, String), TransportError> {
+    async fn request(
+        &self,
+        _m: &str,
+        _p: &str,
+        _b: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         Ok((*self.status.borrow(), "{}".into()))
     }
     fn set_session_token(&self, t: Option<&str>) {
@@ -67,7 +72,14 @@ fn lock_table() {
 
     // wrong password: back-off counts, state stays locked
     for n in 1..=5u32 {
-        let r = block_on(unlock_password(&mut auth, &sealed, "wrong", &sealed_session, "dev-1", 1_000 + n as u64));
+        let r = block_on(unlock_password(
+            &mut auth,
+            &sealed,
+            "wrong",
+            &sealed_session,
+            "dev-1",
+            1_000 + n as u64,
+        ));
         assert!(r.is_err());
         assert_eq!(attempts().failures, n);
         assert_eq!(lock_state(&auth), LockState::ScreenLocked);
@@ -76,12 +88,27 @@ fn lock_table() {
     // 5 failures: 30 s wait, even the right password is refused before it is checked
     let a = attempts();
     assert_eq!(a.wait_until_ms, 1_005 + 30_000);
-    let r = block_on(unlock_password(&mut auth, &sealed, "right-pw", &sealed_session, "dev-1", 2_000));
+    let r = block_on(unlock_password(
+        &mut auth,
+        &sealed,
+        "right-pw",
+        &sealed_session,
+        "dev-1",
+        2_000,
+    ));
     assert!(format!("{}", r.unwrap_err()).contains("rate_limited"));
     assert!(!auth.is_unlocked());
 
     // after the wait the right password opens, back-off resets
-    block_on(unlock_password(&mut auth, &sealed, "right-pw", &sealed_session, "dev-1", 40_000)).unwrap();
+    block_on(unlock_password(
+        &mut auth,
+        &sealed,
+        "right-pw",
+        &sealed_session,
+        "dev-1",
+        40_000,
+    ))
+    .unwrap();
     assert_eq!(lock_state(&auth), LockState::Open);
     assert!(auth.is_unlocked());
     assert_eq!(attempts().failures, 0);
@@ -89,15 +116,35 @@ fn lock_table() {
 
     // a sealed session for another device does not resume
     lock(&mut auth);
-    let r = block_on(unlock_password(&mut auth, &sealed, "right-pw", &sealed_session, "dev-2", 50_000));
+    let r = block_on(unlock_password(
+        &mut auth,
+        &sealed,
+        "right-pw",
+        &sealed_session,
+        "dev-2",
+        50_000,
+    ));
     assert!(r.is_err());
     assert!(!auth.is_unlocked());
     assert_eq!(lock_state(&auth), LockState::ScreenLocked);
 
     // 401 on the probe: session ended -> vault_closed, nothing held, sealed key stays usable for sign-in
     *fake.status.borrow_mut() = 401;
-    let r = block_on(unlock_password(&mut auth, &sealed, "right-pw", &sealed_session, "dev-1", 60_000));
-    assert!(matches!(r, Err(beebeeb_pass::PassError::Transport(TransportError::Http { status: 401, .. }))));
+    let r = block_on(unlock_password(
+        &mut auth,
+        &sealed,
+        "right-pw",
+        &sealed_session,
+        "dev-1",
+        60_000,
+    ));
+    assert!(matches!(
+        r,
+        Err(beebeeb_pass::PassError::Transport(TransportError::Http {
+            status: 401,
+            ..
+        }))
+    ));
     assert_eq!(lock_state(&auth), LockState::VaultClosed);
     assert!(!auth.is_unlocked() && !auth.is_signed_in());
     assert!(auth.pass_root().is_err() && auth.master_key().is_none());
@@ -108,7 +155,8 @@ fn lock_table() {
     auth.adopt_session("tok-2");
     auth.unlock(&master).unwrap();
     assert_eq!(lock_state(&auth), LockState::Open);
-    auth.end_flag().store(true, std::sync::atomic::Ordering::SeqCst);
+    auth.end_flag()
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(lock_state(&auth), LockState::VaultClosed);
     assert!(!auth.is_unlocked() && auth.pass_root().is_err());
     auth.apply_ended();

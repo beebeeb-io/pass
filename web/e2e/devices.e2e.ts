@@ -1,6 +1,6 @@
 // Tasks 63, 67: web-to-web device link (typed code), revoke another session, delete account.
 import { expect, test } from '@playwright/test'
-import { gotoSettings, inShell, newUser, signUpWithVault, signIn } from './lib/app.ts'
+import { gotoSettings, inShell, newUser, signUpWithVault, signIn, openSignIn } from './lib/app.ts'
 import { t, tx } from './lib/t.ts'
 
 test('device link: B shows a code, A approves it, B unlocks without the phrase (63)', async ({ page, browser }) => {
@@ -19,7 +19,7 @@ test('device link: B shows a code, A approves it, B unlocks without the phrase (
   await page.getByLabel(t('approve.codeLabel')).fill(code)
   await page.getByRole('button', { name: t('approve.continue') }).click()
   await page.getByRole('button', { name: t('approve.approve') }).click()
-  await expect(page.getByRole('heading', { name: t('approve.doneTitle') })).toBeVisible()
+  await expect(page.getByRole('dialog').getByText(t('approve.doneTitle'))).toBeVisible() // the card is a dialog now, its title is not a heading
   await expect(b.page.getByRole('heading', { name: t('link.approvedTitle') })).toBeVisible({ timeout: 60_000 })
   await b.page.getByLabel(tx('link.password')).fill(a.password)
   await b.page.getByRole('button', { name: t('link.open') }).click()
@@ -38,7 +38,9 @@ test('revoking another session signs that browser context out (67)', async ({ pa
   await expect(async () => {
     await b.page.reload()
     const pw = b.page.getByLabel(t('lockscreen.password'), { exact: true })
-    if (await pw.isVisible({ timeout: 10_000 }).catch(() => false)) {
+    const ended = b.page.getByLabel(t('auth.field.email')).or(b.page.getByText(t('lockscreen.endedTitle')))
+    await pw.or(ended).first().waitFor({ timeout: 15_000 }) // isVisible() does not wait: on Firefox the lock screen renders after the reload settles
+    if (await pw.isVisible()) {
       await pw.fill(a.password)
       await b.page.getByRole('button', { name: t('lockscreen.unlock'), exact: true }).click()
     }
@@ -51,7 +53,8 @@ test('delete account on a throwaway account (67)', async ({ page }) => {
   const a = await signUpWithVault(page)
   await page.getByRole('button', { name: t('shell.account.menu') }).click()
   await page.getByRole('menuitem', { name: t('shell.menu.account') }).click()
-  await page.getByRole('tab', { name: t('account.tab.delete') }).click()
+  await gotoSettings(page, t('settings.nav.security'))
+  await page.getByRole('button', { name: t('account.delete.title') }).click()
   await page.getByRole('button', { name: t('account.delete.continue') }).click()
   await page.getByLabel(t('account.delete.typeLabel'), { exact: true }).fill(t('account.delete.word'))
   await page.getByLabel(t('account.delete.understand')).check()
@@ -65,8 +68,7 @@ test('delete account on a throwaway account (67)', async ({ page }) => {
 // again still works. What the app must have done is wipe this browser: no sealed key, so it asks to set the device up.
 async function signInAfterDeleteRequest(page: import('@playwright/test').Page, a: { email: string; password: string }) {
   await page.goto('/')
-  const w = page.getByRole('button', { name: t('auth.welcome.signin') })
-  if (await w.isVisible().catch(() => false)) await w.click()
+  await openSignIn(page)
   await page.getByLabel(t('auth.field.email')).fill(a.email)
   await page.getByLabel(tx('auth.field.password')).fill(a.password)
   await page.getByRole('button', { name: tx('auth.signin.submit') }).click()

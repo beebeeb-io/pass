@@ -84,7 +84,10 @@ impl Fail2 {
             Fail2::NoNetwork => "Beebeeb can't be reached. Check your connection.",
             Fail2::SessionEnded => "Your session ended. Sign out and sign in again.",
             Fail2::WrongPassword => "That password isn't right.",
-            Fail2::Hello => super::interned(format!("{} couldn't confirm it's you. Use your password instead.", crate::platform::unlock_name())),
+            Fail2::Hello => super::interned(format!(
+                "{} couldn't confirm it's you. Use your password instead.",
+                crate::platform::unlock_name()
+            )),
             Fail2::Other => "That didn't work. Start again.",
         }
     }
@@ -135,7 +138,14 @@ pub enum Proof {
 
 /// Approver: after the proof, the approval runs until the new device answered, the link ended or time ran out.
 /// `cancel` is set when the person leaves the screen.
-pub fn approve(net: &Net, bag: &Keybag, proof: &Proof, link_id: &str, code: &str, cancel: &AtomicBool) -> Result<(), Ended> {
+pub fn approve(
+    net: &Net,
+    bag: &Keybag,
+    proof: &Proof,
+    link_id: &str,
+    code: &str,
+    cancel: &AtomicBool,
+) -> Result<(), Ended> {
     let opened = match proof {
         Proof::Password(pw) => bag.open_password(pw),
         Proof::Hello => match hello::secret(false) {
@@ -151,7 +161,12 @@ pub fn approve(net: &Net, bag: &Keybag, proof: &Proof, link_id: &str, code: &str
     block_on(crate_link::prove_key(net, &master)).map_err(|e| approve_end(&e))?;
     let started = Instant::now();
     loop {
-        match block_on(crate_link::link_approve_typed_with_master(net, &master, link_id, code.trim())) {
+        match block_on(crate_link::link_approve_typed_with_master(
+            net,
+            &master,
+            link_id,
+            code.trim(),
+        )) {
             Ok(()) => return Ok(()),
             Err(PassError::Auth(c)) if c == LINK_WAITING => {
                 if cancel.load(Ordering::Relaxed) {
@@ -173,7 +188,14 @@ pub fn approve(net: &Net, bag: &Keybag, proof: &Proof, link_id: &str, code: &str
 pub fn start(net: &Net, device_name: &str) -> Result<(String, Qr), Ended> {
     let st = block_on(crate_link::link_start(net, device_name)).map_err(|e| new_end(&e))?;
     let rows = qr_rows(&st.qr_svg_path, st.size).ok_or(Ended::Failed(Fail2::Other))?;
-    Ok((st.link_id, Qr { size: st.size, rows, code: st.code }))
+    Ok((
+        st.link_id,
+        Qr {
+            size: st.size,
+            rows,
+            code: st.code,
+        },
+    ))
 }
 
 /// New device, step 2: wait for the approval. Ok when the key arrived.
@@ -210,18 +232,29 @@ pub fn finish(
     if let Some(t) = net.token() {
         auth.adopt_session(&t);
     }
-    let sealed = block_on(crate_link::link_finish(&mut auth, link_id, password)).map_err(|e| fail(&e))?;
+    let sealed =
+        block_on(crate_link::link_finish(&mut auth, link_id, password)).map_err(|e| fail(&e))?;
     let master = open_master(&sealed, password).map_err(|_| Fail::Failed)?;
     let mut sess = lock(s);
     sess.unlock(&master).map_err(|_| Fail::Failed)?;
     let r = (|| {
         let (vault, snap) = sess.load_online().map_err(|e| fail(&e))?;
         let token = sess.token().ok_or(Fail::Failed)?;
-        let hello = if want_hello { hello::secret(true).ok() } else { None };
-        let bag = Keybag::create(api, email, &master, &token, password, hello.as_deref()).map_err(|_| Fail::Failed)?;
+        let hello = if want_hello {
+            hello::secret(true).ok()
+        } else {
+            None
+        };
+        crate::pins::erase_unless_account(dir, email);
+        let bag = Keybag::create(api, email, &master, &token, password, hello.as_deref())
+            .map_err(|_| Fail::Failed)?;
         bag.save(dir).map_err(|_| Fail::Disk)?;
         snap.save(dir).map_err(|_| Fail::Disk)?;
-        Ok(Opened { vault, keybag: Some(bag), note: None })
+        Ok(Opened {
+            vault,
+            keybag: Some(bag),
+            note: None,
+        })
     })();
     if r.is_err() {
         sess.lock();
@@ -262,9 +295,18 @@ mod tests {
 
     #[test]
     fn approve_errors_map_to_how_the_link_ended() {
-        assert_eq!(approve_end(&PassError::Auth("confirmation_failed".into())), Ended::Denied);
-        assert_eq!(approve_end(&PassError::Format("link: link is no longer pending".into())), Ended::Expired);
-        assert_eq!(approve_end(&PassError::Auth("other".into())), Ended::Failed(Fail2::Other));
+        assert_eq!(
+            approve_end(&PassError::Auth("confirmation_failed".into())),
+            Ended::Denied
+        );
+        assert_eq!(
+            approve_end(&PassError::Format("link: link is no longer pending".into())),
+            Ended::Expired
+        );
+        assert_eq!(
+            approve_end(&PassError::Auth("other".into())),
+            Ended::Failed(Fail2::Other)
+        );
     }
 
     // -- finish: a full typed-code handshake over a fake relay (the `/v1/devices/link/*` shapes) -----------
@@ -295,22 +337,45 @@ mod tests {
     }
 
     impl Backend for Relay {
-        fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
-            let Some(rest) = path.strip_prefix("/v1/devices/link") else { return self.rest.call(method, path, body) };
-            let body: Value = body.map(|b| serde_json::from_str(&b).unwrap()).unwrap_or(Value::Null);
+        fn call(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<String>,
+        ) -> Result<(u16, String), TransportError> {
+            let Some(rest) = path.strip_prefix("/v1/devices/link") else {
+                return self.rest.call(method, path, body);
+            };
+            let body: Value = body
+                .map(|b| serde_json::from_str(&b).unwrap())
+                .unwrap_or(Value::Null);
             let ok = |v: Value| Ok((200, v.to_string()));
             let mut rows = self.rows.lock().unwrap();
             if (method, rest) == ("POST", "/start") {
-                rows.insert("lnk-1".into(), Row { start: body, status: "pending".into(), ..Default::default() });
+                rows.insert(
+                    "lnk-1".into(),
+                    Row {
+                        start: body,
+                        status: "pending".into(),
+                        ..Default::default()
+                    },
+                );
                 return ok(json!({"id": "lnk-1", "expires_at": "2026-11-18T10:05:00Z"}));
             }
             let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
-            let (id, action) = rest.trim_start_matches('/').split_once('/').map_or((rest.trim_start_matches('/'), None), |(a, b)| (a, Some(b)));
-            let Some(row) = rows.get_mut(id) else { return Ok((404, "{}".into())) };
+            let (id, action) = rest
+                .trim_start_matches('/')
+                .split_once('/')
+                .map_or((rest.trim_start_matches('/'), None), |(a, b)| (a, Some(b)));
+            let Some(row) = rows.get_mut(id) else {
+                return Ok((404, "{}".into()));
+            };
             match (method, action) {
-                ("GET", None) => ok(json!({"id": id, "session_id": row.start["session_id"], "public_key": row.start["public_key"],
+                ("GET", None) => ok(
+                    json!({"id": id, "session_id": row.start["session_id"], "public_key": row.start["public_key"],
                     "device_name": row.start["device_name"], "reported_by_device": true, "status": row.status,
-                    "expires_at": "2026-11-18T10:05:00Z"})),
+                    "expires_at": "2026-11-18T10:05:00Z"}),
+                ),
                 ("GET", Some("result")) => {
                     let mut v = json!({"status": row.status});
                     if row.status == "approved" {
@@ -335,11 +400,19 @@ mod tests {
                 }
                 ("POST", Some("pake")) => {
                     let m = body["message"].as_str().unwrap().to_string();
-                    if body["role"] == "approver" { row.approver_pake = Some(m) } else { row.new_pake = Some(m) }
+                    if body["role"] == "approver" {
+                        row.approver_pake = Some(m)
+                    } else {
+                        row.new_pake = Some(m)
+                    }
                     ok(json!({"ok": true}))
                 }
                 ("GET", Some("pake")) => {
-                    let m = if query.contains("role=new_device") { &row.approver_pake } else { &row.new_pake };
+                    let m = if query.contains("role=new_device") {
+                        &row.approver_pake
+                    } else {
+                        &row.new_pake
+                    };
                     match m {
                         Some(m) => ok(json!({"status": "ready", "message": m})),
                         None => ok(json!({"status": "pending"})),
@@ -364,21 +437,48 @@ mod tests {
 
         // The new device starts; the approver and the new device take turns, all on this one thread.
         let st = block_on(crate_link::link_start(&net, "Beebeeb Pass on Windows")).unwrap();
-        let waiting = |r: Result<(), PassError>| matches!(r, Err(PassError::Auth(c)) if c == LINK_WAITING);
-        assert!(waiting(block_on(crate_link::link_approve_typed_with_master(&net, &master, &st.link_id, &st.code))));
-        assert_eq!(block_on(crate_link::link_poll(&net, &st.link_id)).unwrap(), LinkStatus::Waiting);
-        block_on(crate_link::link_approve_typed_with_master(&net, &master, &st.link_id, &st.code)).unwrap();
-        assert_eq!(block_on(crate_link::link_poll(&net, &st.link_id)).unwrap(), LinkStatus::Approved);
+        let waiting =
+            |r: Result<(), PassError>| matches!(r, Err(PassError::Auth(c)) if c == LINK_WAITING);
+        assert!(waiting(block_on(
+            crate_link::link_approve_typed_with_master(&net, &master, &st.link_id, &st.code)
+        )));
+        assert_eq!(
+            block_on(crate_link::link_poll(&net, &st.link_id)).unwrap(),
+            LinkStatus::Waiting
+        );
+        block_on(crate_link::link_approve_typed_with_master(
+            &net,
+            &master,
+            &st.link_id,
+            &st.code,
+        ))
+        .unwrap();
+        assert_eq!(
+            block_on(crate_link::link_poll(&net, &st.link_id)).unwrap(),
+            LinkStatus::Approved
+        );
 
         let shared: Shared = Arc::new(Mutex::new(crate::session::Session::new(net.clone())));
         // The password sign-in that came before the link.
         lock(&shared).adopt_session("tok-link");
-        let opened = finish(&shared, &net, &dir, "http://t/api", "a@b.c", "correct horse", &st.link_id, false)
-            .unwrap_or_else(|f| panic!("link finish failed: {f:?}"));
+        let opened = finish(
+            &shared,
+            &net,
+            &dir,
+            "http://t/api",
+            "a@b.c",
+            "correct horse",
+            &st.link_id,
+            false,
+        )
+        .unwrap_or_else(|f| panic!("link finish failed: {f:?}"));
         assert!(opened.keybag.is_some(), "the keybag is written");
         assert!(crate::keybag::Keybag::load(&dir).is_some());
         assert_eq!(relay.rows.lock().unwrap()["lnk-1"].status, "acked");
-        assert!(lock(&shared).token().is_some(), "the session is signed in and keeps its token");
+        assert!(
+            lock(&shared).token().is_some(),
+            "the session is signed in and keeps its token"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

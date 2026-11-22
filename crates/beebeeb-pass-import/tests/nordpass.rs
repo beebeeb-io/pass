@@ -7,7 +7,11 @@ fn fx(n: &str) -> Vec<u8> {
 }
 
 fn field<'a>(it: &'a beebeeb_pass::model::Item, n: &str) -> &'a str {
-    it.fields.iter().find(|f| f.name == n).map(|f| f.value.as_str()).unwrap_or("")
+    it.fields
+        .iter()
+        .find(|f| f.name == n)
+        .map(|f| f.value.as_str())
+        .unwrap_or("")
 }
 
 #[test]
@@ -18,7 +22,10 @@ fn nordpass() {
     assert_eq!(p.skipped.len(), 1);
     assert_eq!(p.skipped[0].reason, "unsupported type passkey_thing");
     let l = &r.items[0];
-    assert_eq!(l.urls, vec!["https://example.test", "https://alt.example.test"]);
+    assert_eq!(
+        l.urls,
+        vec!["https://example.test", "https://alt.example.test"]
+    );
     assert_eq!(l.notes, "line one\nline two");
     assert_eq!(l.tags, vec!["Work"]);
     assert_eq!(field(l, "Recovery"), "rc-123");
@@ -27,6 +34,9 @@ fn nordpass() {
     assert_eq!(field(c, "Expiry"), "2030-03");
     assert_eq!(field(c, "PIN"), "4321");
     let id = &r.items[3];
-    assert_eq!(field(id, "Address"), "Teststraat 1\nFlat 2\n1234 AB Utrecht\nUT\nNL");
+    assert_eq!(
+        field(id, "Address"),
+        "Teststraat 1\nFlat 2\n1234 AB Utrecht\nUT\nNL"
+    );
     assert_eq!(r.items[4].notes, "secret body");
 }

@@ -4,7 +4,9 @@
 use super::*;
 
 pub fn sign_in(s: &Shared, email: &str, password: &str) -> Result<SignInOutcome, Fail> {
-    lock(s).sign_in(email.trim(), password).map_err(|e| sign_in_fail(&e))
+    lock(s)
+        .sign_in(email.trim(), password)
+        .map_err(|e| sign_in_fail(&e))
 }
 
 /// Core's stable sign-in code (`AuthFlowError::code()`, first word of the crate's `Auth` text) as the person
@@ -30,11 +32,13 @@ pub fn check_pass(s: &Shared) -> Result<bool, Fail> {
 }
 
 pub fn second_factor(s: &Shared, code: &str) -> Result<(), Fail> {
-    lock(s).second_factor(code.trim()).map_err(|e| match sign_in_fail(&e) {
-        Fail::NoNetwork => Fail::NoNetwork,
-        Fail::RateLimited => Fail::RateLimited,
-        _ => Fail::WrongCode,
-    })
+    lock(s)
+        .second_factor(code.trim())
+        .map_err(|e| match sign_in_fail(&e) {
+            Fail::NoNetwork => Fail::NoNetwork,
+            Fail::RateLimited => Fail::RateLimited,
+            _ => Fail::WrongCode,
+        })
 }
 
 /// First sign-in, last step: the recovery phrase opens the master key, the vault loads, and the keybag is
@@ -77,11 +81,21 @@ fn recover_finish(
     // anything is stored below; the keybag is written only after that.
     let (vault, snap) = sess.load_online().map_err(|e| fail(&e))?;
     let token = sess.token().ok_or(Fail::Failed)?;
-    let hello = if want_hello { hello::secret(true).ok() } else { None };
-    let bag = Keybag::create(api, email, master, &token, password, hello.as_deref()).map_err(|_| Fail::Failed)?;
+    let hello = if want_hello {
+        hello::secret(true).ok()
+    } else {
+        None
+    };
+    crate::pins::erase_unless_account(dir, email);
+    let bag = Keybag::create(api, email, master, &token, password, hello.as_deref())
+        .map_err(|_| Fail::Failed)?;
     bag.save(dir).map_err(|_| Fail::Disk)?;
     snap.save(dir).map_err(|_| Fail::Disk)?;
-    Ok(Opened { vault, keybag: Some(bag), note: None })
+    Ok(Opened {
+        vault,
+        keybag: Some(bag),
+        note: None,
+    })
 }
 
 /// The recovery-phrase step's state. After a failed attempt (bad phrase, disk, network) the entered words stay
@@ -111,16 +125,18 @@ impl PhraseStep {
 
     /// Run one attempt with the retained words. On failure the words and the error are kept; on success
     /// the words are wiped.
-    pub fn submit<T>(&mut self, words: &str, attempt: impl FnOnce(&str) -> Result<T, Fail>) -> Result<T, &Fail> {
+    pub fn submit<T>(
+        &mut self,
+        words: &str,
+        attempt: impl FnOnce(&str) -> Result<T, Fail>,
+    ) -> Result<T, &Fail> {
         self.words = zeroize::Zeroizing::new(words.to_owned());
         match attempt(&self.words) {
             Ok(v) => {
                 self.leave();
                 Ok(v)
             }
-            Err(e) => {
-                Err(&*self.error.insert(e))
-            }
+            Err(e) => Err(&*self.error.insert(e)),
         }
     }
 
@@ -149,7 +165,13 @@ mod tests {
         assert_eq!(st.error(), Some(&Fail::Disk));
         // Retry sees the retained words.
         let kept = st.words().to_owned();
-        let r = st.submit(&kept, |w| if w == "one two three" { Ok(()) } else { Err(Fail::BadPhrase) });
+        let r = st.submit(&kept, |w| {
+            if w == "one two three" {
+                Ok(())
+            } else {
+                Err(Fail::BadPhrase)
+            }
+        });
         assert!(r.is_ok());
         assert_eq!(st.words(), "");
         assert!(st.error().is_none());

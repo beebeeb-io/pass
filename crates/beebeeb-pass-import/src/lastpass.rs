@@ -7,17 +7,33 @@ use crate::{Builder, Import, ImportError, add_field, add_url};
 
 const FMT: &str = "lastpass csv";
 
-pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Result<Import, ImportError> {
+pub(crate) fn import(
+    data: &[u8],
+    now_ms: i64,
+    _password: Option<&str>,
+) -> Result<Import, ImportError> {
     let mut rdr = csv::ReaderBuilder::new().flexible(true).from_reader(data);
     let err = |e: csv::Error| ImportError::Format(FMT, e.to_string());
-    let headers: Vec<String> =
-        rdr.headers().map_err(err)?.iter().map(|h| h.trim().trim_start_matches('\u{feff}').to_lowercase()).collect();
+    let headers: Vec<String> = rdr
+        .headers()
+        .map_err(err)?
+        .iter()
+        .map(|h| h.trim().trim_start_matches('\u{feff}').to_lowercase())
+        .collect();
     let col = |n: &str| headers.iter().position(|h| h == n);
     let (Some(url_c), Some(name_c), Some(extra_c)) = (col("url"), col("name"), col("extra")) else {
-        return Err(ImportError::Format(FMT, "missing url/name/extra columns".into()));
+        return Err(ImportError::Format(
+            FMT,
+            "missing url/name/extra columns".into(),
+        ));
     };
-    let (user_c, pass_c, totp_c, group_c, fav_c) =
-        (col("username"), col("password"), col("totp"), col("grouping"), col("fav"));
+    let (user_c, pass_c, totp_c, group_c, fav_c) = (
+        col("username"),
+        col("password"),
+        col("totp"),
+        col("grouping"),
+        col("fav"),
+    );
 
     let mut b = Builder::default();
     for (i, rec) in rdr.records().enumerate() {
@@ -26,7 +42,11 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
         let url = get(Some(url_c)).trim();
         let name = get(Some(name_c)).trim();
         let extra = get(Some(extra_c)).replace("\r\n", "\n");
-        let label = if name.is_empty() { format!("row {}", i + 2) } else { name.to_string() };
+        let label = if name.is_empty() {
+            format!("row {}", i + 2)
+        } else {
+            name.to_string()
+        };
         let (user, pass, totp) = (get(user_c).trim(), get(pass_c), get(totp_c).trim());
         let group = get(group_c).trim();
         let fav = matches!(get(fav_c).trim(), "1" | "true");
@@ -34,11 +54,20 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
         let mut item = if url == "http://sn" {
             secure_note_item(name, &extra, now_ms)
         } else {
-            if url.is_empty() && user.is_empty() && pass.is_empty() && name.is_empty() && extra.trim().is_empty() {
+            if url.is_empty()
+                && user.is_empty()
+                && pass.is_empty()
+                && name.is_empty()
+                && extra.trim().is_empty()
+            {
                 b.skip(label, "empty entry");
                 continue;
             }
-            let mut it = Item::new(ItemType::Login, if name.is_empty() { url } else { name }, now_ms);
+            let mut it = Item::new(
+                ItemType::Login,
+                if name.is_empty() { url } else { name },
+                now_ms,
+            );
             add_field(&mut it, "Username", FieldKind::Text, user);
             add_field(&mut it, "Password", FieldKind::Hidden, pass);
             add_url(&mut it, url);
@@ -67,7 +96,8 @@ fn parse_extra(extra: &str) -> Vec<(String, String)> {
             && let Some((k, v)) = line.split_once(':')
             && !k.is_empty()
             && k.len() <= 40
-            && k.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '/' | '-' | '_'))
+            && k.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '/' | '-' | '_'))
         {
             out.push((k.to_string(), v.to_string()));
         } else if let Some((_, v)) = out.last_mut() {
@@ -81,15 +111,30 @@ fn parse_extra(extra: &str) -> Vec<(String, String)> {
 }
 
 fn join(parts: &[&str], sep: &str) -> String {
-    parts.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(sep)
+    parts
+        .iter()
+        .filter(|s| !s.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(sep)
 }
 
 fn secure_note_item(name: &str, extra: &str, now: i64) -> Item {
     let pairs = parse_extra(extra);
-    let get = |k: &str| pairs.iter().find(|(pk, _)| pk == k).map(|(_, v)| v.trim()).unwrap_or("");
+    let get = |k: &str| {
+        pairs
+            .iter()
+            .find(|(pk, _)| pk == k)
+            .map(|(_, v)| v.trim())
+            .unwrap_or("")
+    };
     let title = if name.is_empty() { "Secure note" } else { name };
     let note_type = get("NoteType");
-    let notes = pairs.iter().find(|(k, _)| k == "Notes").map(|(_, v)| v.trim_end().to_string()).unwrap_or_default();
+    let notes = pairs
+        .iter()
+        .find(|(k, _)| k == "Notes")
+        .map(|(_, v)| v.trim_end().to_string())
+        .unwrap_or_default();
 
     match note_type {
         "" => {
@@ -101,23 +146,49 @@ fn secure_note_item(name: &str, extra: &str, now: i64) -> Item {
             let mut it = Item::new(ItemType::Card, title, now);
             add_field(&mut it, "Cardholder", FieldKind::Text, get("Name on Card"));
             add_field(&mut it, "Number", FieldKind::Hidden, get("Number"));
-            add_field(&mut it, "Expiry", FieldKind::Month, &month_year(get("Expiration Date")));
+            add_field(
+                &mut it,
+                "Expiry",
+                FieldKind::Month,
+                &month_year(get("Expiration Date")),
+            );
             add_field(&mut it, "CVC", FieldKind::Hidden, get("Security Code"));
             add_field(&mut it, "Type", FieldKind::Text, get("Type"));
-            add_field(&mut it, "Start date", FieldKind::Month, &month_year(get("Start Date")));
+            add_field(
+                &mut it,
+                "Start date",
+                FieldKind::Month,
+                &month_year(get("Start Date")),
+            );
             it.notes = notes;
             it
         }
         "Address" => {
             let mut it = Item::new(ItemType::Identity, title, now);
-            let full = join(&[get("First Name"), get("Middle Name"), get("Last Name")], " ");
+            let full = join(
+                &[get("First Name"), get("Middle Name"), get("Last Name")],
+                " ",
+            );
             add_field(&mut it, "Full name", FieldKind::Text, &full);
             add_field(&mut it, "Email", FieldKind::Email, get("Email Address"));
             add_field(&mut it, "Phone", FieldKind::Phone, get("Phone"));
-            add_field(&mut it, "Birth date", FieldKind::Date, &birthday(get("Birthday")));
+            add_field(
+                &mut it,
+                "Birth date",
+                FieldKind::Date,
+                &birthday(get("Birthday")),
+            );
             let city = join(&[get("Zip / Postal Code"), get("City / Town")], " ");
             let addr = join(
-                &[get("Address 1"), get("Address 2"), get("Address 3"), &city, get("County"), get("State"), get("Country")],
+                &[
+                    get("Address 1"),
+                    get("Address 2"),
+                    get("Address 3"),
+                    &city,
+                    get("County"),
+                    get("State"),
+                    get("Country"),
+                ],
                 "\n",
             );
             add_field(&mut it, "Address", FieldKind::Multiline, &addr);
@@ -145,8 +216,10 @@ fn secure_note_item(name: &str, extra: &str, now: i64) -> Item {
                 }
                 let kind = if v.contains('\n') {
                     FieldKind::Multiline
-                } else if matches!(k.as_str(), "Pin" | "PIN" | "Account Number" | "Routing Number" | "Private Key")
-                    || k.to_lowercase().contains("password")
+                } else if matches!(
+                    k.as_str(),
+                    "Pin" | "PIN" | "Account Number" | "Routing Number" | "Private Key"
+                ) || k.to_lowercase().contains("password")
                 {
                     FieldKind::Hidden
                 } else {
@@ -162,13 +235,27 @@ fn secure_note_item(name: &str, extra: &str, now: i64) -> Item {
 }
 
 const MONTHS: [&str; 12] = [
-    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
     "december",
 ];
 
 fn month_num(s: &str) -> Option<usize> {
     let s = s.trim().to_lowercase();
-    MONTHS.iter().position(|m| *m == s).map(|i| i + 1).or_else(|| s.parse().ok().filter(|n| (1..=12).contains(n)))
+    MONTHS
+        .iter()
+        .position(|m| *m == s)
+        .map(|i| i + 1)
+        .or_else(|| s.parse().ok().filter(|n| (1..=12).contains(n)))
 }
 
 /// `March,2030` -> `2030-03`; unparseable input is kept as written.
@@ -186,7 +273,11 @@ fn month_year(s: &str) -> String {
 fn birthday(s: &str) -> String {
     let parts: Vec<&str> = s.trim().split(',').collect();
     if let [m, d, y] = parts[..]
-        && let (Some(m), Ok(d), Ok(y)) = (month_num(m), d.trim().parse::<u32>(), y.trim().parse::<u32>())
+        && let (Some(m), Ok(d), Ok(y)) = (
+            month_num(m),
+            d.trim().parse::<u32>(),
+            y.trim().parse::<u32>(),
+        )
     {
         return format!("{y:04}-{m:02}-{d:02}");
     }

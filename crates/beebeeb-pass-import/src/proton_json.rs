@@ -23,7 +23,10 @@ fn arr<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> {
 }
 
 fn secs_ms(v: &Value, k: &str) -> Option<i64> {
-    v.get(k).and_then(Value::as_i64).filter(|n| *n > 0).map(|n| n.saturating_mul(1000))
+    v.get(k)
+        .and_then(Value::as_i64)
+        .filter(|n| *n > 0)
+        .map(|n| n.saturating_mul(1000))
 }
 
 /// One extra field / section field: `{"fieldName","type":"text|hidden|totp|timestamp","data":{…}}`.
@@ -31,7 +34,14 @@ fn extra(f: &Value) -> Option<Field> {
     let data = f.get("data").unwrap_or(&Value::Null);
     let (kind, value) = match s(f, "type") {
         "hidden" => (FieldKind::Hidden, s(data, "content")),
-        "totp" => (FieldKind::Otp, if s(data, "totpUri").is_empty() { s(data, "content") } else { s(data, "totpUri") }),
+        "totp" => (
+            FieldKind::Otp,
+            if s(data, "totpUri").is_empty() {
+                s(data, "content")
+            } else {
+                s(data, "totpUri")
+            },
+        ),
         "timestamp" => (FieldKind::Date, s(data, "timestamp")),
         _ => (FieldKind::Text, s(data, "content")),
     };
@@ -39,7 +49,11 @@ fn extra(f: &Value) -> Option<Field> {
         return None;
     }
     let name = s(f, "fieldName");
-    Some(Field::new(if name.is_empty() { "Field" } else { name }, kind, value))
+    Some(Field::new(
+        if name.is_empty() { "Field" } else { name },
+        kind,
+        value,
+    ))
 }
 
 fn sections(item: &mut Item, list: &Value) {
@@ -56,16 +70,30 @@ fn sections(item: &mut Item, list: &Value) {
 }
 
 fn join(parts: &[&str], sep: &str) -> String {
-    parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(sep)
+    parts
+        .iter()
+        .filter(|p| !p.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(sep)
 }
 
 /// Proton Pass `.json` export, or the `.zip` holding it. `password` is not used.
-pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Result<Import, ImportError> {
+pub(crate) fn import(
+    data: &[u8],
+    now_ms: i64,
+    _password: Option<&str>,
+) -> Result<Import, ImportError> {
     let err = |m: String| ImportError::Format(NAME, m);
     let json: Vec<u8> = if data.starts_with(b"PK") {
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|e| err(e.to_string()))?;
+        let mut zip =
+            zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|e| err(e.to_string()))?;
         let name = (0..zip.len())
-            .filter_map(|i| zip.name_for_index(i).and_then(|r| r.ok()).map(|c| c.into_owned()))
+            .filter_map(|i| {
+                zip.name_for_index(i)
+                    .and_then(|r| r.ok())
+                    .map(|c| c.into_owned())
+            })
             .find(|n| n.to_lowercase().ends_with("data.json"))
             .ok_or_else(|| err("no Data.json in the zip".into()))?;
         let mut f = zip.by_name(&name).map_err(|e| err(e.to_string()))?;
@@ -79,7 +107,10 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
     if root.get("encrypted").and_then(Value::as_bool) == Some(true) {
         return Err(ImportError::Encrypted);
     }
-    let vaults = root.get("vaults").and_then(Value::as_object).ok_or_else(|| err("no vaults object".into()))?;
+    let vaults = root
+        .get("vaults")
+        .and_then(Value::as_object)
+        .ok_or_else(|| err("no vaults object".into()))?;
     let mut b = Builder::default();
     for vault in vaults.values() {
         let vault_name = s(vault, "name").trim();
@@ -114,11 +145,21 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
             match kind {
                 "login" => {
                     let (user, mail) = (s(content, "itemUsername"), s(content, "itemEmail"));
-                    add_field(&mut item, "Username", FieldKind::Text, if user.is_empty() { mail } else { user });
+                    add_field(
+                        &mut item,
+                        "Username",
+                        FieldKind::Text,
+                        if user.is_empty() { mail } else { user },
+                    );
                     if !user.is_empty() && mail != user {
                         add_field(&mut item, "Email", FieldKind::Email, mail);
                     }
-                    add_field(&mut item, "Password", FieldKind::Hidden, s(content, "password"));
+                    add_field(
+                        &mut item,
+                        "Password",
+                        FieldKind::Hidden,
+                        s(content, "password"),
+                    );
                     let totp = s(content, "totpUri");
                     if !totp.is_empty() {
                         item.totp = Some(totp.to_string());
@@ -132,7 +173,13 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
                             b.skip(title, "passkey without key material");
                             continue;
                         }
-                        let first = |a: &str, c: &str| if s(p, a).is_empty() { s(p, c).to_string() } else { s(p, a).to_string() };
+                        let first = |a: &str, c: &str| {
+                            if s(p, a).is_empty() {
+                                s(p, c).to_string()
+                            } else {
+                                s(p, a).to_string()
+                            }
+                        };
                         item.passkeys.push(Passkey {
                             id: uuid::Uuid::new_v4().to_string(),
                             rp_id: first("rpId", "domain"),
@@ -150,31 +197,65 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
                     let alias = s(e, "aliasEmail");
                     if !alias.is_empty() {
                         let line = format!("Proton alias: {alias}");
-                        item.notes = if item.notes.is_empty() { line } else { format!("{line}\n{}", item.notes) };
+                        item.notes = if item.notes.is_empty() {
+                            line
+                        } else {
+                            format!("{line}\n{}", item.notes)
+                        };
                     }
-                    b.skip(title, "email alias itself not imported (address kept in the note)");
+                    b.skip(
+                        title,
+                        "email alias itself not imported (address kept in the note)",
+                    );
                 }
                 "creditCard" => {
-                    add_field(&mut item, "Cardholder", FieldKind::Text, s(content, "cardholderName"));
+                    add_field(
+                        &mut item,
+                        "Cardholder",
+                        FieldKind::Text,
+                        s(content, "cardholderName"),
+                    );
                     add_field(&mut item, "Number", FieldKind::Hidden, s(content, "number"));
                     let exp = s(content, "expirationDate");
                     add_field(&mut item, "Expiry", FieldKind::Month, exp);
                     if !exp.is_empty() {
                         item.expires = Some(exp.to_string());
                     }
-                    add_field(&mut item, "CVC", FieldKind::Hidden, s(content, "verificationNumber"));
+                    add_field(
+                        &mut item,
+                        "CVC",
+                        FieldKind::Hidden,
+                        s(content, "verificationNumber"),
+                    );
                     add_field(&mut item, "PIN", FieldKind::Pin, s(content, "pin"));
                 }
                 "identity" => {
                     let name = if s(content, "fullName").is_empty() {
-                        join(&[s(content, "firstName"), s(content, "middleName"), s(content, "lastName")], " ")
+                        join(
+                            &[
+                                s(content, "firstName"),
+                                s(content, "middleName"),
+                                s(content, "lastName"),
+                            ],
+                            " ",
+                        )
                     } else {
                         s(content, "fullName").to_string()
                     };
                     add_field(&mut item, "Full name", FieldKind::Text, &name);
                     add_field(&mut item, "Email", FieldKind::Email, s(content, "email"));
-                    add_field(&mut item, "Phone", FieldKind::Phone, s(content, "phoneNumber"));
-                    add_field(&mut item, "Birth date", FieldKind::Date, s(content, "birthdate"));
+                    add_field(
+                        &mut item,
+                        "Phone",
+                        FieldKind::Phone,
+                        s(content, "phoneNumber"),
+                    );
+                    add_field(
+                        &mut item,
+                        "Birth date",
+                        FieldKind::Date,
+                        s(content, "birthdate"),
+                    );
                     let addr = join(
                         &[
                             s(content, "streetAddress"),
@@ -188,26 +269,59 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
                         ", ",
                     );
                     add_field(&mut item, "Address", FieldKind::Multiline, &addr);
-                    add_field(&mut item, "Company", FieldKind::Text, s(content, "organization"));
+                    add_field(
+                        &mut item,
+                        "Company",
+                        FieldKind::Text,
+                        s(content, "organization"),
+                    );
                     add_field(&mut item, "Gender", FieldKind::Text, s(content, "gender"));
-                    add_field(&mut item, "SSN", FieldKind::Hidden, s(content, "socialSecurityNumber"));
-                    add_field(&mut item, "Passport", FieldKind::Hidden, s(content, "passportNumber"));
-                    add_field(&mut item, "License", FieldKind::Hidden, s(content, "licenseNumber"));
+                    add_field(
+                        &mut item,
+                        "SSN",
+                        FieldKind::Hidden,
+                        s(content, "socialSecurityNumber"),
+                    );
+                    add_field(
+                        &mut item,
+                        "Passport",
+                        FieldKind::Hidden,
+                        s(content, "passportNumber"),
+                    );
+                    add_field(
+                        &mut item,
+                        "License",
+                        FieldKind::Hidden,
+                        s(content, "licenseNumber"),
+                    );
                     add_field(&mut item, "Website", FieldKind::Url, s(content, "website"));
-                    sections(&mut item, content.get("extraSections").unwrap_or(&Value::Null));
+                    sections(
+                        &mut item,
+                        content.get("extraSections").unwrap_or(&Value::Null),
+                    );
                 }
                 "custom" => sections(&mut item, content.get("sections").unwrap_or(&Value::Null)),
                 _ => {}
             }
             item.fields.extend(arr(d, "extraFields").filter_map(extra));
-            if e.get("files").and_then(Value::as_array).is_some_and(|f| !f.is_empty()) {
-                b.skip(title, "attachments not imported (add them again after the import)");
+            if e.get("files")
+                .and_then(Value::as_array)
+                .is_some_and(|f| !f.is_empty())
+            {
+                b.skip(
+                    title,
+                    "attachments not imported (add them again after the import)",
+                );
             }
             if kind == "login" {
                 let alias = s(e, "aliasEmail");
                 if !alias.is_empty() {
                     let line = format!("Proton alias: {alias}");
-                    item.notes = if item.notes.is_empty() { line } else { format!("{}\n{line}", item.notes) };
+                    item.notes = if item.notes.is_empty() {
+                        line
+                    } else {
+                        format!("{}\n{line}", item.notes)
+                    };
                 }
             }
             b.push(item);

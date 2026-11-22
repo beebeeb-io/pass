@@ -69,7 +69,8 @@ pub fn unlock(s: &Shared, dir: &Path, bag: &Keybag, how: How) -> Result<Opened, 
     let turned_on = match &how {
         How::PasswordTurnOnHello(pw) => {
             let secret = hello::secret(true).map_err(Fail::Hello)?;
-            let fresh = Keybag::create(&bag.api, &bag.email, &master, &token, pw, Some(&secret)).map_err(|_| Fail::Failed)?;
+            let fresh = Keybag::create(&bag.api, &bag.email, &master, &token, pw, Some(&secret))
+                .map_err(|_| Fail::Failed)?;
             fresh.save(dir).map_err(|_| Fail::Disk)?;
             Some(fresh)
         }
@@ -83,21 +84,39 @@ pub fn unlock(s: &Shared, dir: &Path, bag: &Keybag, how: How) -> Result<Opened, 
     Ok(opened)
 }
 
-fn open_with(s: &Shared, dir: &Path, bag: &Keybag, how: How, master: beebeeb_core::kdf::MasterKey, token: String) -> Result<Opened, Fail> {
+fn open_with(
+    s: &Shared,
+    dir: &Path,
+    bag: &Keybag,
+    how: How,
+    master: beebeeb_core::kdf::MasterKey,
+    token: String,
+) -> Result<Opened, Fail> {
     let mut sess = lock(s);
     sess.adopt_session(&token);
     sess.unlock(&master).map_err(|_| Fail::Failed)?;
     let offline = |sess: &mut Session, note: &'static str| -> Result<Opened, Fail> {
         let snap = Snapshot::load(dir).ok_or(Fail::NoNetwork)?;
         let (vault, _) = sess.load_offline(&snap).map_err(|_| Fail::Failed)?;
-        Ok(Opened { vault, keybag: None, note: Some(note) })
+        Ok(Opened {
+            vault,
+            keybag: None,
+            note: Some(note),
+        })
     };
     match sess.load_online() {
         Ok((vault, snap)) => {
             let _ = snap.save(dir);
-            Ok(Opened { vault, keybag: None, note: None })
+            Ok(Opened {
+                vault,
+                keybag: None,
+                note: None,
+            })
         }
-        Err(e) if is_offline(&e) => offline(&mut sess, "You're offline. This is your last synced copy; changes can't be saved."),
+        Err(e) if is_offline(&e) => offline(
+            &mut sess,
+            "You're offline. This is your last synced copy; changes can't be saved.",
+        ),
         Err(e) if is_unauthorized(&e) => {
             // The password is at hand: sign in again and keep going. `sign_in` starts by signing out, so on
             // any failure the old session and the unlock are put back before the offline copy opens.
@@ -109,9 +128,15 @@ fn open_with(s: &Shared, dir: &Path, bag: &Keybag, how: How, master: beebeeb_cor
                 let _ = snap.save(dir);
                 let mut fresh = bag.clone();
                 let token = sess.token().ok_or(Fail::Failed)?;
-                fresh.replace_token(&master, &token).map_err(|_| Fail::Failed)?;
+                fresh
+                    .replace_token(&master, &token)
+                    .map_err(|_| Fail::Failed)?;
                 fresh.save(dir).map_err(|_| Fail::Disk)?;
-                return Ok(Opened { vault, keybag: Some(fresh), note: None });
+                return Ok(Opened {
+                    vault,
+                    keybag: Some(fresh),
+                    note: None,
+                });
             }
             if !matches!(how, How::Password(_) | How::PasswordTurnOnHello(_)) {
                 // Hello and PIN cannot sign in again: the lock screen asks for the password.
@@ -120,7 +145,10 @@ fn open_with(s: &Shared, dir: &Path, bag: &Keybag, how: How, master: beebeeb_cor
             }
             sess.adopt_session(&token);
             sess.unlock(&master).map_err(|_| Fail::Failed)?;
-            offline(&mut sess, "Your session ended. This is your last synced copy; sign out and sign in to sync.")
+            offline(
+                &mut sess,
+                "Your session ended. This is your last synced copy; sign out and sign in to sync.",
+            )
         }
         Err(e) => Err(fail(&e)),
     }

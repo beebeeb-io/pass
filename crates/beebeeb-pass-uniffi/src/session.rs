@@ -20,7 +20,11 @@ pub(crate) type Client = SyncClient<HttpTransport<NativeDriver>, MemoryCache>;
 type R<T> = Result<T, PassFfiError>;
 
 pub(crate) fn new_client(driver: &NativeDriver) -> Client {
-    SyncClient::new(HttpTransport(driver.clone()), MemoryCache::new(), MergePolicy::LastWriterWins)
+    SyncClient::new(
+        HttpTransport(driver.clone()),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    )
 }
 pub(crate) fn uuid(s: &str) -> R<Uuid> {
     Uuid::parse_str(s).map_err(PassFfiError::msg)
@@ -67,6 +71,7 @@ pub(crate) struct Inner {
 
 impl Inner {
     pub(crate) fn lock(&mut self) {
+        crate::share::peers_reset();
         beebeeb_pass::lock::lock(&mut self.auth);
         self.client.lock();
         self.client = new_client(&self.driver);
@@ -81,7 +86,13 @@ pub struct PassSession {
 impl PassSession {
     /// Wraps a session that sign-up or recovery just produced.
     pub(crate) fn from_auth(auth: AuthSession<NativeDriver>, driver: NativeDriver) -> Arc<Self> {
-        Arc::new(Self { inner: Mutex::new(Inner { auth, client: new_client(&driver), driver }) })
+        Arc::new(Self {
+            inner: Mutex::new(Inner {
+                auth,
+                client: new_client(&driver),
+                driver,
+            }),
+        })
     }
 
     pub(crate) fn g(&self) -> MutexGuard<'_, Inner> {
@@ -177,34 +188,82 @@ impl PassSession {
         let mut g = self.g();
         let g = &mut *g;
         let root = g.auth.pass_root()?;
-        let (id, revision) = block_on(g.client.create_new_vault(root, &VaultMeta { name, icon, color: String::new() }))?;
-        Ok(VaultCreated { id: id.to_string(), revision })
+        let (id, revision) = block_on(g.client.create_new_vault(
+            root,
+            &VaultMeta {
+                name,
+                icon,
+                color: String::new(),
+            },
+        ))?;
+        Ok(VaultCreated {
+            id: id.to_string(),
+            revision,
+        })
     }
 
     /// Like `create_vault`, with a colour (wasm `createVault(name, icon, color)`).
-    pub fn create_vault_with_color(&self, name: String, icon: String, color: String) -> R<VaultCreated> {
+    pub fn create_vault_with_color(
+        &self,
+        name: String,
+        icon: String,
+        color: String,
+    ) -> R<VaultCreated> {
         let mut g = self.g();
         let g = &mut *g;
         let root = g.auth.pass_root()?;
-        let (id, revision) = block_on(g.client.create_new_vault(root, &VaultMeta { name, icon, color }))?;
-        Ok(VaultCreated { id: id.to_string(), revision })
+        let (id, revision) = block_on(
+            g.client
+                .create_new_vault(root, &VaultMeta { name, icon, color }),
+        )?;
+        Ok(VaultCreated {
+            id: id.to_string(),
+            revision,
+        })
     }
 
     /// Like `update_vault_meta`, with a colour (wasm `updateVaultMeta(.., color)`).
-    pub fn update_vault_meta_with_color(&self, vault_id: String, name: String, icon: String, color: String, base_revision: u64) -> R<u64> {
+    pub fn update_vault_meta_with_color(
+        &self,
+        vault_id: String,
+        name: String,
+        icon: String,
+        color: String,
+        base_revision: u64,
+    ) -> R<u64> {
         let g = self.g();
-        Ok(block_on(g.client.update_vault_meta(&uuid(&vault_id)?, &VaultMeta { name, icon, color }, base_revision))?)
+        Ok(block_on(g.client.update_vault_meta(
+            &uuid(&vault_id)?,
+            &VaultMeta { name, icon, color },
+            base_revision,
+        ))?)
     }
 
     /// Deletes a vault (owner only).
     pub fn delete_vault(&self, vault_id: String, base_revision: u64) -> R<()> {
         let mut g = self.g();
-        Ok(block_on(g.client.delete_vault(&uuid(&vault_id)?, base_revision))?)
+        Ok(block_on(
+            g.client.delete_vault(&uuid(&vault_id)?, base_revision),
+        )?)
     }
 
-    pub fn update_vault_meta(&self, vault_id: String, name: String, icon: String, base_revision: u64) -> R<u64> {
+    pub fn update_vault_meta(
+        &self,
+        vault_id: String,
+        name: String,
+        icon: String,
+        base_revision: u64,
+    ) -> R<u64> {
         let g = self.g();
-        Ok(block_on(g.client.update_vault_meta(&uuid(&vault_id)?, &VaultMeta { name, icon, color: String::new() }, base_revision))?)
+        Ok(block_on(g.client.update_vault_meta(
+            &uuid(&vault_id)?,
+            &VaultMeta {
+                name,
+                icon,
+                color: String::new(),
+            },
+            base_revision,
+        ))?)
     }
 
     /// Stateless pull since `since`. JSON `{revision, items: [{id, revision, deleted, item?}]}`.
@@ -216,15 +275,30 @@ impl PassSession {
 
     /// Seals and PUTs an item (JSON). `base_revision` 0 creates. A stale revision fails with
     /// `PassFfiError::Conflict` (no merge; see `save_item_merged`).
-    pub fn save_item(&self, vault_id: String, item_id: String, item_json: String, base_revision: u64) -> R<u64> {
+    pub fn save_item(
+        &self,
+        vault_id: String,
+        item_id: String,
+        item_json: String,
+        base_revision: u64,
+    ) -> R<u64> {
         let item = item_from(&item_json)?;
         let g = self.g();
-        Ok(block_on(g.client.put_at(&uuid(&vault_id)?, &uuid(&item_id)?, &item, base_revision))?)
+        Ok(block_on(g.client.put_at(
+            &uuid(&vault_id)?,
+            &uuid(&item_id)?,
+            &item,
+            base_revision,
+        ))?)
     }
 
     pub fn delete_item(&self, vault_id: String, item_id: String, base_revision: u64) -> R<u64> {
         let g = self.g();
-        Ok(block_on(g.client.delete_at(&uuid(&vault_id)?, &uuid(&item_id)?, base_revision))?)
+        Ok(block_on(g.client.delete_at(
+            &uuid(&vault_id)?,
+            &uuid(&item_id)?,
+            base_revision,
+        ))?)
     }
 
     /// Cached incremental pull.
@@ -239,16 +313,33 @@ impl PassSession {
     }
 
     /// Saves through the shared merge: on a stale revision it pulls, merges field by field and retries.
-    pub fn save_item_merged(&self, vault_id: String, item_id: String, item_json: String) -> R<SavedItem> {
+    pub fn save_item_merged(
+        &self,
+        vault_id: String,
+        item_id: String,
+        item_json: String,
+    ) -> R<SavedItem> {
         let item = item_from(&item_json)?;
         let mut g = self.g();
-        let saved = block_on(g.client.save_item(&uuid(&vault_id)?, &uuid(&item_id)?, item))?;
-        Ok(SavedItem { item_json: json(&saved.item)?, revision: saved.revision, merged: saved.merged })
+        let saved = block_on(
+            g.client
+                .save_item(&uuid(&vault_id)?, &uuid(&item_id)?, item),
+        )?;
+        Ok(SavedItem {
+            item_json: json(&saved.item)?,
+            revision: saved.revision,
+            merged: saved.merged,
+        })
     }
 
     /// Writes an import into `vault_id` as new items. One failing item does not stop the rest; failures
     /// are in `failed` as `label: reason`.
-    pub fn import_commit(&self, vault_id: String, format: String, data: Vec<u8>) -> R<ImportOutcome> {
+    pub fn import_commit(
+        &self,
+        vault_id: String,
+        format: String,
+        data: Vec<u8>,
+    ) -> R<ImportOutcome> {
         let vid = uuid(&vault_id)?;
         let stamp = now_ms();
         let import = parse_import(&format, &data, stamp)?;
@@ -261,21 +352,36 @@ impl PassSession {
             let label = item.title.clone();
             match block_on(g.client.save_item(&vid, &Uuid::new_v4(), item)) {
                 Ok(_) => imported += 1,
-                Err(e) => failed.push(crate::tools::SkippedItem { label, reason: e.to_string() }),
+                Err(e) => failed.push(crate::tools::SkippedItem {
+                    label,
+                    reason: e.to_string(),
+                }),
             }
         }
-        Ok(ImportOutcome { imported, failed, preview: preview_of(&import) })
+        Ok(ImportOutcome {
+            imported,
+            failed,
+            preview: preview_of(&import),
+        })
     }
 
     // ---- Pure envelope helpers (no network) ----
 
     pub fn seal_item(&self, vault_id: String, item_id: String, item_json: String) -> R<Vec<u8>> {
         let item = item_from(&item_json)?;
-        Ok(self.g().client.seal_item(&uuid(&vault_id)?, &uuid(&item_id)?, &item)?)
+        Ok(self
+            .g()
+            .client
+            .seal_item(&uuid(&vault_id)?, &uuid(&item_id)?, &item)?)
     }
 
     pub fn open_item(&self, vault_id: String, item_id: String, envelope: Vec<u8>) -> R<String> {
-        json(&self.g().client.open_item(&uuid(&vault_id)?, &uuid(&item_id)?, &envelope)?)
+        json(
+            &self
+                .g()
+                .client
+                .open_item(&uuid(&vault_id)?, &uuid(&item_id)?, &envelope)?,
+        )
     }
 
     /// Creates a vault key locally (no network) and registers it; returns the wrapped key bytes.

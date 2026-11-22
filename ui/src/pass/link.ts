@@ -1,4 +1,5 @@
 // Device link: a new browser asks (QR + code), a signed-in device approves. Every key step runs in wasm.
+import { registerDevice } from './auth.ts'
 import type { PassCore } from './core.ts'
 import type { PassApi, SessionLike } from './types.ts'
 
@@ -23,13 +24,15 @@ export async function linkPoll(core: PassCore, linkId: string): ReturnType<PassA
 }
 
 /** Opens the approved link: wasm returns the master key sealed under the password; it is kept like the phrase-sealed key. */
-export async function linkFinish(core: PassCore, linkId: string, password: string): Promise<void> {
+export async function linkFinish(core: PassCore, linkId: string, password: string): Promise<string | undefined> {
   const s = await linkSession(core)
   const sealed = await need(s, 'linkFinish')(linkId, password)
   if (!s.isUnlocked()) s.unlockSealed(sealed, password)
   const em = (await core.email()).toLowerCase()
   await core.env.local.set({ sealed: { email: em, b64: btoa(String.fromCharCode(...sealed)) } })
   core.touch()
+  // The link is already open: a registration failure stays in `core.deviceError` (a notice), it is not an error.
+  return registerDevice(core)
 }
 
 export async function linkPending(core: PassCore): ReturnType<PassApi['linkPending']> {
@@ -45,6 +48,11 @@ export async function linkApprove(core: PassCore, linkId: string, code: string):
       await new Promise((r) => setTimeout(r, 1500))
     }
   }
+}
+
+/** Drops a link's state in wasm. Sync and best effort: nothing to drop without a session. */
+export function linkCancel(core: PassCore, linkId: string): void {
+  try { core.session?.linkCancel?.(linkId) } catch { /* nothing to drop */ }
 }
 
 export async function linkDeny(core: PassCore, linkId: string): Promise<void> {

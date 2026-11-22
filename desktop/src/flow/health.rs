@@ -19,7 +19,13 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const TO_FIX: [Kind; 5] = [Kind::Weak, Kind::Reused, Kind::Old, Kind::Missing2fa, Kind::Http];
+    pub const TO_FIX: [Kind; 5] = [
+        Kind::Weak,
+        Kind::Reused,
+        Kind::Old,
+        Kind::Missing2fa,
+        Kind::Http,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -34,23 +40,44 @@ impl Kind {
 
     pub fn explain(self, n: usize) -> String {
         match self {
-            Kind::Weak => "These passwords are easy to guess. Change them to something long and random.".to_string(),
-            Kind::Reused if n == 2 => "These two items use the same password. If one site leaks it, both are open.".to_string(),
-            Kind::Reused => format!("These {n} items use the same password. If one site leaks it, all of them are open."),
+            Kind::Weak => {
+                "These passwords are easy to guess. Change them to something long and random."
+                    .to_string()
+            }
+            Kind::Reused if n == 2 => {
+                "These two items use the same password. If one site leaks it, both are open."
+                    .to_string()
+            }
+            Kind::Reused => format!(
+                "These {n} items use the same password. If one site leaks it, all of them are open."
+            ),
             Kind::Old => "These passwords haven't changed in over a year.".to_string(),
-            Kind::Missing2fa => "These sites offer a second step, but no one-time code is saved here.".to_string(),
-            Kind::Http => "These sites load without https. Anyone on the network can read what you send.".to_string(),
-            Kind::Breached => "These passwords appear in a public breach list. Change them now.".to_string(),
+            Kind::Missing2fa => {
+                "These sites offer a second step, but no one-time code is saved here.".to_string()
+            }
+            Kind::Http => {
+                "These sites load without https. Anyone on the network can read what you send."
+                    .to_string()
+            }
+            Kind::Breached => {
+                "These passwords appear in a public breach list. Change them now.".to_string()
+            }
         }
     }
 }
 
 /// The items a finding points at: (vault, item). Reused groups are flattened.
 pub fn flagged(r: &HealthReport, kind: Kind) -> Vec<(Uuid, Uuid)> {
-    let flat = |v: &[beebeeb_pass::health::Flag]| v.iter().map(|f| (f.vault_id, f.item_id)).collect();
+    let flat =
+        |v: &[beebeeb_pass::health::Flag]| v.iter().map(|f| (f.vault_id, f.item_id)).collect();
     match kind {
         Kind::Weak => flat(&r.weak),
-        Kind::Reused => r.reused.iter().flatten().map(|f| (f.vault_id, f.item_id)).collect(),
+        Kind::Reused => r
+            .reused
+            .iter()
+            .flatten()
+            .map(|f| (f.vault_id, f.item_id))
+            .collect(),
         Kind::Old => flat(&r.old),
         Kind::Missing2fa => flat(&r.missing_2fa),
         Kind::Http => flat(&r.http),
@@ -82,7 +109,9 @@ pub fn verdict(score: u8) -> &'static str {
 
 /// Run the report over the vaults in the session's cache.
 pub fn run(s: &Shared, vaults: Vec<Uuid>, now_ms: i64) -> Result<HealthReport, Fail> {
-    lock(s).with_parts(|auth, client| block_on(health_report(auth, client, &vaults, now_ms))).map_err(|e| fail(&e))
+    lock(s)
+        .with_parts(|auth, client| block_on(health_report(auth, client, &vaults, now_ms)))
+        .map_err(|e| fail(&e))
 }
 
 #[cfg(test)]
@@ -91,12 +120,19 @@ mod tests {
     use beebeeb_pass::health::Flag;
 
     fn flag(n: u128) -> Flag {
-        Flag { vault_id: Uuid::from_u128(1), item_id: Uuid::from_u128(n) }
+        Flag {
+            vault_id: Uuid::from_u128(1),
+            item_id: Uuid::from_u128(n),
+        }
     }
 
     #[test]
     fn score_counts_each_item_once() {
-        let r = HealthReport { weak: vec![flag(1), flag(2)], reused: vec![vec![flag(2), flag(3)]], ..Default::default() };
+        let r = HealthReport {
+            weak: vec![flag(1), flag(2)],
+            reused: vec![vec![flag(2), flag(3)]],
+            ..Default::default()
+        };
         // Items 1, 2 and 3 are flagged out of 10.
         assert_eq!(score(&r, 10), 70);
         assert_eq!(score(&HealthReport::default(), 10), 100);
@@ -107,7 +143,10 @@ mod tests {
 
     #[test]
     fn reused_groups_are_flattened() {
-        let r = HealthReport { reused: vec![vec![flag(1), flag(2)], vec![flag(3), flag(4)]], ..Default::default() };
+        let r = HealthReport {
+            reused: vec![vec![flag(1), flag(2)], vec![flag(3), flag(4)]],
+            ..Default::default()
+        };
         assert_eq!(flagged(&r, Kind::Reused).len(), 4);
         assert!(flagged(&r, Kind::Weak).is_empty());
     }

@@ -18,7 +18,13 @@ pub struct OpenVault {
 impl OpenVault {
     pub fn new(name: String, vault_id: Uuid, mut items: Vec<(Uuid, Item)>, online: bool) -> Self {
         items.sort_by_key(|(_, item)| item.title.to_lowercase());
-        Self { name, vault_id, items, online, last_synced: 0 }
+        Self {
+            name,
+            vault_id,
+            items,
+            online,
+            last_synced: 0,
+        }
     }
 
     pub fn synced(mut self, unix_ms: u64) -> Self {
