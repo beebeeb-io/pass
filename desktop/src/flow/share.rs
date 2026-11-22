@@ -382,7 +382,7 @@ mod tests {
             body: String::new(),
         });
         assert_eq!(share_fail(&e), ShareFail::NotFound);
-        let unknown = peers::coded(peers::UNKNOWN_RECIPIENT, serde_json::json!({}));
+        let unknown = PassError::Format(format!("{}:{{}}", peers::UNKNOWN_RECIPIENT));
         assert_eq!(share_fail(&unknown), ShareFail::NotFound);
         let off = PassError::Transport(TransportError::Network("x".into()));
         assert_eq!(share_fail(&off), ShareFail::Other(Fail::NotSaved));
