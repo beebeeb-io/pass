@@ -257,7 +257,7 @@ test('leave locks only when unlocked and set to Immediately; lock and leave bypa
     vaults: () => new Promise((r) => { release = () => r([]) }) } as unknown as Pass
   const b = createBroker(fake, host)
   await call(b, { t: 'popup', op: 'leave', args: [] }, popup); expect(locks).toBe(0)
-  mins = 0; st = 'locked'
+  mins = 0.05; st = 'locked'
   await call(b, { t: 'popup', op: 'leave', args: [] }, popup); expect(locks).toBe(0)
   st = 'unlocked'
   const slow = call(b, { t: 'popup', op: 'vaults', args: [] }, popup) // holds the serial queue
