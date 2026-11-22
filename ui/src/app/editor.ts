@@ -303,6 +303,10 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       let item: Item
       try { item = prepareItem(draft) } catch (e) { showErr((e as Error).message); return }
       saving = true; save.setAttribute('disabled', ''); save.textContent = t('editor.saving')
+      // The rest of the shell is inert until the save lands: a list click during the write would open the old
+      // revision, and the select() below would then redraw it under the user and mask what they just revealed.
+      const around = [...(wrap.closest('.app')?.querySelectorAll('.side, .topbar, .listcol') ?? [])]
+      for (const el of around) el.setAttribute('inert', '')
       try {
         const id = row ? row.id : await pass.createItem(target.id, item)
         if (row) await pass.saveItem(ctx.vault.id, row.id, item, row.revision)
@@ -310,6 +314,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
         toast(t('editor.saved'))
         await ctx.load(); ctx.select(id)
       } catch (e) { saving = false; save.removeAttribute('disabled'); save.textContent = draft.type === 'note' ? t('editor.done') : t('editor.save'); showErr((e as Error).message) }
+      finally { for (const el of around) el.removeAttribute('inert') }
     })
     wrap.replaceChildren(form, live)
     if (focusId) { const el = wrap.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`); focusId = ''; el?.focus() }
