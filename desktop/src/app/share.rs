@@ -286,13 +286,16 @@ impl State {
             user_id: c.user_id,
             repin: c.old_digits.is_some(),
         });
+        let known = self.share.waiting_for.clone();
         self.share_job(move |s| {
             let done =
                 fs::approve(s, vault, &inv.id, cmp.as_ref()).and_then(|()| fs::members(s, vault));
-            let who = format!(
-                "Member {}",
-                inv.invitee_id.chars().take(8).collect::<String>()
-            );
+            let who = known.unwrap_or_else(|| {
+                format!(
+                    "Member {}",
+                    inv.invitee_id.chars().take(8).collect::<String>()
+                )
+            });
             let for_ = CompareFor::Approve {
                 invite_id: inv.id.clone(),
             };

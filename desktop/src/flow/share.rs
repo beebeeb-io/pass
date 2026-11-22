@@ -92,6 +92,9 @@ fn text(v: &serde_json::Value, k: &str) -> String {
 fn share_fail(e: &PassError) -> ShareFail {
     match e {
         PassError::Transport(TransportError::Http { status: 404, .. }) => ShareFail::NotFound,
+        e if peers::code_of(e).is_some_and(|(c, _)| c == peers::UNKNOWN_RECIPIENT) => {
+            ShareFail::NotFound
+        }
         e if peers::code_of(e).is_some_and(|(c, _)| c == peers::COMPARE_REQUIRED) => {
             let b = body_of(e, peers::COMPARE_REQUIRED);
             ShareFail::CompareRequired(Safety {
@@ -252,10 +255,24 @@ pub fn safety(s: &Shared, user_id: &str) -> Result<Safety, ShareFail> {
 }
 
 /// The receiving side ticked "the numbers match": pins that exact key as compared. False when no such pin exists.
+/// An item-share sender has no pin yet (item shares open without one): then the compared key is pinned now.
 pub fn mark_compared(s: &Shared, user_id: &str, key_fp: &str) -> Result<bool, ShareFail> {
     let mut store = peers_copy(s);
     let r = store
         .mark_compared(user_id, key_fp)
+        .map_err(|e| share_fail(&e));
+    peers_put(s, store);
+    if !matches!(r, Ok(false)) {
+        return r;
+    }
+    let mut store = peers_copy(s);
+    let r = lock(s)
+        .with_parts(|auth, _| {
+            block_on(crate_share::repin(
+                auth, &mut store, "", user_id, true, key_fp,
+            ))
+        })
+        .map(|()| true)
         .map_err(|e| share_fail(&e));
     peers_put(s, store);
     r
@@ -365,6 +382,8 @@ mod tests {
             body: String::new(),
         });
         assert_eq!(share_fail(&e), ShareFail::NotFound);
+        let unknown = PassError::Format(format!("{}:{{}}", peers::UNKNOWN_RECIPIENT));
+        assert_eq!(share_fail(&unknown), ShareFail::NotFound);
         let off = PassError::Transport(TransportError::Network("x".into()));
         assert_eq!(share_fail(&off), ShareFail::Other(Fail::NotSaved));
     }
