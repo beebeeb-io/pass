@@ -5,7 +5,7 @@ const DB = 'bb-pass'
 const STORE = 'kv'
 
 export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'autofill', 'extOffer'] as const
-const KEYS = new Set<string>(['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'peers', 'ended', 'offer_snooze', 'send_items', ...SETTINGS])
+const KEYS = new Set<string>(['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'peers', 'ended', 'offer_snooze', 'send_items', 'inviteEmails', 'emergencyEmails', ...SETTINGS])
 
 /** Only the epic's keys (plus `recent:*`) may touch IndexedDB, so a bare token or key cannot be stored by mistake. */
 export function allowed(k: string): boolean {
