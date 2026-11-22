@@ -11,7 +11,7 @@ Everything runs on localhost. Never point it at production. No secret goes in a 
 1. **Build the wasm package** (once, and after any crate change; `~/.cargo/bin` first on `PATH`):
    `wasm-pack build crates/beebeeb-pass-wasm --target web` from the repo root. It writes the gitignored
    `crates/beebeeb-pass-wasm/pkg/`, which `web/src/wasm.ts` imports.
-2. **Local API.** Run the Beebeeb server from its `pass-web/integ` branch (the root [README](../README.md#local-e2e)
+2. **Local API.** Run the Beebeeb server from its `main` branch (the root [README](../README.md#local-e2e)
    covers building it and the throwaway OPAQUE setup). Besides the variables listed there, a web-vault run needs:
    - `PASS_ORIGINS=http://localhost:5175`: the pass origin gets CORS and passes CSRF on the Pass, sign-in and device
      paths only.
@@ -63,7 +63,7 @@ From `web/` (the repo-wide wave check also runs `ui/` and `extension/`):
 - `bunx tsc --noEmit` and `bun test`: typecheck and unit tests.
 - `bun run build`: bundle into `dist/` (`index.html` with no inline script or style, hashed `assets/`, fonts).
 - `bun run csp-check`: builds, then checks the page and bundle against the CSP in `nginx.conf` (no inline script or
-  style, no unsafe-eval, Trusted Types only through the `bb-pass-icons` policy).
+  style, no unsafe-eval, Trusted Types required, policy list `'none'`).
 - Repo root, no browser storage or chrome APIs in app code:
   `! (grep -rnE 'crypto\.subtle|localStorage|sessionStorage|document\.cookie|chrome\.' ui/src web/src | grep -vE ':[0-9]+:\s*(//|/?\*)')`
 

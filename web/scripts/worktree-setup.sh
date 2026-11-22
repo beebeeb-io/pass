@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Makes a fresh Pass worktree runnable: links the git-ignored wasm pkg and installs node_modules. Idempotent.
 #   bash web/scripts/worktree-setup.sh
-# Env: PASS_WASM_PKG (wasm pkg to link, default ~/code/bb-worktrees/pf-integ/crates/beebeeb-pass-wasm/pkg).
+# Env: PASS_WASM_PKG (wasm pkg to link, default ~/code/beebeeb.io/repos/pass/crates/beebeeb-pass-wasm/pkg).
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export PATH="$HOME/.bun/bin:$PATH"
-PKG_SRC="${PASS_WASM_PKG:-$HOME/code/bb-worktrees/pf-integ/crates/beebeeb-pass-wasm/pkg}"
+PKG_SRC="${PASS_WASM_PKG:-$HOME/code/beebeeb.io/repos/pass/crates/beebeeb-pass-wasm/pkg}"
 PKG="$REPO/crates/beebeeb-pass-wasm/pkg"
 if [ -e "$PKG/beebeeb_pass_wasm_bg.wasm" ]; then
   echo "wasm pkg: present"

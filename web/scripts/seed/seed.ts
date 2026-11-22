@@ -8,7 +8,7 @@
 import { chromium, expect, type Browser, type Page } from '@playwright/test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { createItem, createFirstVault, openItem, openTool, unlockWithPassword, PASSWORD } from '../../e2e/lib/app.ts'
+import { signUp as signUpApp, type Account, createItem, createFirstVault, openItem, openTool, unlockWithPassword } from '../../e2e/lib/app.ts'
 import { t, tx } from '../../e2e/lib/t.ts'
 import { FILE_PASSWORD, VAULTS, writeBeebeebFile } from './data.ts'
 
@@ -19,52 +19,10 @@ const SUFFIX = process.env.PASS_SEED_SUFFIX ?? ''
 const mail = (id: string) => `pf-${id}${SUFFIX}@example.com`
 const tmp = join(dirname(OUT), 'seed-files')
 mkdirSync(tmp, { recursive: true })
-const MAILPIT = process.env.E2E_MAILPIT_URL ?? 'http://localhost:8026'
-/** The sign-up code mailed to `email` (Mailpit REST). Invite mails to the same address are skipped by subject. */
-async function mailCode(email: string): Promise<string> {
-  for (let i = 0; i < 60; i++) {
-    const { messages } = (await (await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent('to:' + email)}`)).json()) as { messages: { ID: string; Subject: string }[] }
-    const m = messages.find((x) => /verify/i.test(x.Subject))
-    if (m) {
-      const text = ((await (await fetch(`${MAILPIT}/api/v1/message/${m.ID}`)).json()) as { Text: string }).Text
-      const code = /\b(\d{6,8})\b/.exec(text.replaceAll(email, ''))?.[1]
-      if (code) return code
-    }
-    await new Promise((r) => setTimeout(r, 500))
-  }
-  throw new Error(`no verification mail for ${email}`)
-}
 const log = (m: string) => console.log(`  seed: ${m}`)
 
-type Acct = { email: string; password: string; phrase: string[] }
-
-async function signUp(page: Page, email: string): Promise<Acct> {
-  await page.goto('/')
-  await page.getByRole('button', { name: t('auth.welcome.create') }).click()
-  await page.getByLabel(t('signup.email.label')).fill(email)
-  await page.getByRole('button', { name: t('signup.continue') }).click()
-  await page.getByLabel(t('signup.verify.label')).fill(await mailCode(email))
-  const cont = page.getByRole('button', { name: t('signup.continue') })
-  if (await cont.isVisible().catch(() => false)) await cont.click()
-  await page.getByLabel(t('signup.terms.agree')).check()
-  await page.getByRole('button', { name: t('signup.terms.accept') }).click()
-  await page.getByLabel(tx('signup.pw.label')).fill(PASSWORD)
-  await page.getByLabel(t('signup.pw.confirm')).fill(PASSWORD)
-  await page.getByRole('button', { name: t('signup.continue') }).click()
-  await expect(page.getByRole('heading', { name: t('signup.phrase.title') })).toBeVisible()
-  const phrase = await page.locator('.su-words .w').allTextContents()
-  expect(phrase).toHaveLength(12)
-  await page.getByLabel(t('signup.phrase.wrote')).check()
-  await page.getByRole('button', { name: t('signup.phrase.wrote') }).click()
-  for (const l of await page.getByLabel(/^Word \d+$/).all()) {
-    const n = Number(/Word (\d+)/.exec((await l.evaluate((e) => (e as HTMLInputElement).labels?.[0]?.textContent ?? '')) ?? '')?.[1])
-    await l.fill(phrase[n - 1]!)
-  }
-  await page.getByRole('button', { name: t('signup.continue') }).click()
-  await page.getByRole('button', { name: t('signup.device.create') }).click()
-  await expect(page.getByRole('heading', { name: t('signup.done.title') })).toBeVisible({ timeout: 60_000 })
-  return { email, password: PASSWORD, phrase }
-}
+type Acct = Account
+const signUp = (page: Page, email: string) => signUpApp(page, { email })
 
 async function openPass(page: Page, firstVault: string) {
   await page.getByRole('button', { name: t('signup.done.open') }).click()
@@ -157,7 +115,7 @@ async function seedA(browser: Browser, b: Acct, bPage: Page) {
   await openTool(page, 'shell.emergency')
   await page.getByRole('button', { name: t('emergency.add') }).click()
   await page.getByLabel(t('emergency.email')).fill(b.email)
-  await page.getByLabel(t('emergency.wait')).fill('7')
+  await page.getByRole('button', { name: tx('emergency.waitOpt', { n: 7 }), exact: true }).click()
   await page.getByRole('button', { name: t('emergency.invite') }).click()
   await expect(page.getByText(/Waiting for them to accept/).first()).toBeVisible() // a pending row shows "Invited contact", not the address
   await openTool(bPage, 'shell.emergency')
@@ -215,7 +173,7 @@ async function seedExtras(browser: Browser, a: Acct, page: Page): Promise<Acct> 
   await openTool(page, 'shell.emergency')
   await page.getByRole('button', { name: t('emergency.add') }).click()
   await page.getByLabel(t('emergency.email')).fill(pending)
-  await page.getByLabel(t('emergency.wait')).fill('3')
+  await page.getByRole('button', { name: tx('emergency.waitOpt', { n: 3 }), exact: true }).click()
   await page.getByRole('button', { name: t('emergency.invite') }).click()
   await expect(page.getByText(/Waiting for them to accept/).first()).toBeVisible() // a pending row shows "Invited contact", not the address
   log('pending emergency invite')
@@ -227,7 +185,7 @@ async function seedExtras(browser: Browser, a: Acct, page: Page): Promise<Acct> 
   await openTool(page, 'shell.emergency')
   await page.getByRole('button', { name: t('emergency.add') }).click()
   await page.getByLabel(t('emergency.email')).fill(e.email)
-  await page.getByLabel(t('emergency.wait')).fill('14')
+  await page.getByRole('button', { name: tx('emergency.waitOpt', { n: 14 }), exact: true }).click()
   await page.getByRole('button', { name: t('emergency.invite') }).click()
   await expect(page.getByText(/Waiting for them to accept/).first()).toBeVisible() // a pending row shows "Invited contact", not the address
   await openTool(ep, 'shell.emergency')
@@ -263,7 +221,6 @@ async function seedExtras(browser: Browser, a: Acct, page: Page): Promise<Acct> 
   await rp.goto(new URL(u.pathname + u.hash, WEB).toString())
   await expect(rp.getByRole('heading', { name: 'Home Wi-Fi' })).toBeVisible({ timeout: 60_000 })
   await rctx.close()
-  await page.getByRole('button', { name: t('send.ready.done') }).click()
   log('used-up Send link')
   return e
 }
