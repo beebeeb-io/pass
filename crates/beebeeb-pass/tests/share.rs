@@ -635,6 +635,71 @@ fn first_contact_needs_a_compare_for_invite_and_item_share() {
 }
 
 #[test]
+fn approve_with_unknown_address_always_asks_for_the_compare() {
+    let (server, mut alice, bob, vault, iid, _) = invited();
+    let mut astore = PeerStore::new();
+    block_on(async {
+        let shown = safety(&alice.auth, &bob.id.to_string()).await.unwrap();
+        // Compare once with the address known: the id is now pinned as compared.
+        let kf = shown.key_fp.as_str();
+        // Empty address, never compared: compare_required.
+        let e = approve_invite(
+            &alice.auth,
+            &mut alice.client,
+            &mut astore,
+            &vault,
+            &iid,
+            "",
+            false,
+            "",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(&e).0, "compare_required");
+        // Compare with the address known: the id is now pinned as compared (and sealed once).
+        approve_invite(
+            &alice.auth,
+            &mut alice.client,
+            &mut astore,
+            &vault,
+            &iid,
+            "bob@x.eu",
+            true,
+            kf,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sealed_invites(&server), 1);
+        let e = approve_invite(
+            &alice.auth,
+            &mut alice.client,
+            &mut astore,
+            &vault,
+            &iid,
+            "",
+            false,
+            "",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(code(&e).0, "compare_required");
+        approve_invite(
+            &alice.auth,
+            &mut alice.client,
+            &mut astore,
+            &vault,
+            &iid,
+            "",
+            true,
+            kf,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sealed_invites(&server), 1);
+    });
+}
+
+#[test]
 fn a_pinned_peer_seals_without_asking_and_a_changed_key_stops() {
     let server = Rc::new(RefCell::new(Server::default()));
     let alice = user(&server, 1, "alice@x.eu");

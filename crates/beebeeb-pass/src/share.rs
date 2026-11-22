@@ -609,7 +609,7 @@ fn open_from<D: HttpDriver>(
 
 /// Owner/manager: wraps the vault key for the invitee's public key and posts it. First contact needs
 /// `compared = true` with the `key_fp` of the number shown ([`safety`] of the invite's `invitee_id`); `email` is the
-/// address the invite was typed for (may be empty: the pin is then by id).
+/// address the invite was typed for. Empty (typed on another device): `compared = true` is required, else `compare_required`, even for an already-compared id.
 pub async fn approve_invite<D: HttpDriver, T: PassTransport, C: PassCache>(
     auth: &AuthSession<D>,
     client: &mut SyncClient<T, C>,
@@ -638,6 +638,14 @@ pub async fn approve_invite<D: HttpDriver, T: PassTransport, C: PassCache>(
     let vk = client
         .vault_key(vault_id)
         .ok_or(PassError::UnknownVault(*vault_id))?;
+    // No address to check the id against (invite typed on another device): never a silent path, always a compare.
+    if email.trim().is_empty() && !compared {
+        let pk = fetch_peer(auth, &invitee).await?;
+        return Err(peers::compare_required(
+            &digits_of(auth, &invitee, &pk.key).await?,
+            &hex(&pk.fp),
+        ));
+    }
     let pk = gate(auth, store, email, &invitee, compared, key_fp).await?;
     let wrapped = seal_for(auth, invite_id, vault_id, &pk, vk.as_bytes())?;
     call(
