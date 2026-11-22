@@ -148,6 +148,11 @@ impl PeerStore {
         self.dirty
     }
 
+    /// Marks the store persisted: the host calls this once the sealed blob is stored.
+    pub fn mark_saved(&mut self) {
+        self.dirty = false;
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
     }

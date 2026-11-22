@@ -23,6 +23,11 @@ pub(crate) fn peers_copy() -> PeerStore {
     p
 }
 
+/// Drops the pin store of this page (lock, sign-out): the next user must not inherit it.
+pub(crate) fn peers_reset() {
+    PEERS.with(|p| p.borrow_mut().clear());
+}
+
 pub(crate) fn peers_put(p: PeerStore) {
     PEERS.with(|s| *s.borrow_mut() = p);
 }
@@ -211,10 +216,17 @@ impl PassSession {
             .auth
             .master_key()
             .ok_or_else(|| pe(PassError::Locked))?;
-        PEERS.with(|p| p.borrow_mut().seal(master)).map_err(pe)
+        // Seals a copy: the store stays dirty until the host confirms with `peersSaved`.
+        PEERS.with(|p| p.borrow().clone().seal(master)).map_err(pe)
     }
 
-    /// True when the pin store changed since `peersLoad` / the last `peersBlob`: persist it.
+    /// Call after the `peersBlob` result is stored: clears the dirty mark.
+    #[wasm_bindgen(js_name = peersSaved)]
+    pub fn peers_saved(&self) {
+        PEERS.with(|p| p.borrow_mut().mark_saved());
+    }
+
+    /// True when the pin store changed since `peersLoad` / the last `peersSaved`: persist it.
     #[wasm_bindgen(js_name = peersDirty)]
     pub fn peers_dirty(&self) -> bool {
         PEERS.with(|p| p.borrow().is_dirty())

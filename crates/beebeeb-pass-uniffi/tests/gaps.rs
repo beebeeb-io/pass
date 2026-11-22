@@ -619,3 +619,33 @@ fn attach_usage_upload_download_delete() {
         .is_err()
     );
 }
+
+// ---- pin store lifetime ----
+
+#[test]
+fn peers_blob_keeps_dirty_until_saved_and_lock_drops_the_store() {
+    let (s, host, _) = setup();
+    let id = new_id();
+    host.route(
+        "GET /v1/pass/emergency",
+        200,
+        &format!(
+            r#"{{"granted":[],"received":[{{"id":"{id}","email":"a@beebeeb.io","wait_days":7,"status":"pending","grantor_id":"{}"}}]}}"#,
+            new_id()
+        ),
+    );
+    host.route(
+        "GET /v1/auth/public-key/",
+        200,
+        r#"{"public_key":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk="}"#,
+    );
+    s.emergency_accept(id).unwrap();
+    assert!(s.peers_dirty(), "accept pinned the grantor");
+    s.peers_blob().unwrap();
+    assert!(s.peers_dirty(), "sealing does not clear the mark");
+    s.peers_saved();
+    assert!(!s.peers_dirty());
+    assert_ne!(json(&s.peers_list().unwrap()), serde_json::json!([]));
+    s.lock();
+    assert_eq!(json(&s.peers_list().unwrap()), serde_json::json!([]));
+}

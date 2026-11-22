@@ -71,6 +71,7 @@ pub(crate) struct Inner {
 
 impl Inner {
     pub(crate) fn lock(&mut self) {
+        crate::share::peers_reset();
         beebeeb_pass::lock::lock(&mut self.auth);
         self.client.lock();
         self.client = new_client(&self.driver);

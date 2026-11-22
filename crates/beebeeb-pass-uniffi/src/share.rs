@@ -31,6 +31,11 @@ pub(crate) fn peers_copy() -> PeerStore {
     p
 }
 
+/// Drops the pin store of this process (lock, sign-out).
+pub(crate) fn peers_reset() {
+    *PEERS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 pub(crate) fn peers_put(p: PeerStore) {
     *PEERS.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
 }
@@ -72,8 +77,9 @@ impl PassSession {
     }
 
     pub fn accept_invite(&self, id: String) -> R<()> {
+        let g = self.g();
         let mut store = peers_copy();
-        let r = block_on(share::accept_invite(&self.g().auth, &mut store, &id));
+        let r = block_on(share::accept_invite(&g.auth, &mut store, &id));
         peers_put(store);
         Ok(r?)
     }
@@ -88,9 +94,9 @@ impl PassSession {
         compared: bool,
         key_fp: String,
     ) -> R<()> {
-        let mut store = peers_copy();
         let mut g = self.g();
         let g = &mut *g;
+        let mut store = peers_copy();
         let r = block_on(share::approve_invite(
             &g.auth,
             &mut g.client,
@@ -106,9 +112,9 @@ impl PassSession {
     }
 
     pub fn finish_invite(&self, invite_id: String) -> R<()> {
-        let mut store = peers_copy();
         let mut g = self.g();
         let g = &mut *g;
+        let mut store = peers_copy();
         let r = block_on(share::finish_invite(
             &g.auth,
             &mut g.client,
@@ -132,14 +138,10 @@ impl PassSession {
         compared: bool,
         key_fp: String,
     ) -> R<()> {
+        let g = self.g();
         let mut store = peers_copy();
         let r = block_on(share::repin(
-            &self.g().auth,
-            &mut store,
-            &email,
-            &user_id,
-            compared,
-            &key_fp,
+            &g.auth, &mut store, &email, &user_id, compared, &key_fp,
         ));
         peers_put(store);
         Ok(r?)
@@ -157,10 +159,16 @@ impl PassSession {
     pub fn peers_blob(&self) -> R<String> {
         let g = self.g();
         let master = g.auth.master_key().ok_or(PassFfiError::msg("locked"))?;
-        let mut store = peers_copy();
-        let blob = store.seal(master)?;
-        peers_put(store);
+        // Seals a copy: the store stays dirty until the host confirms with `peers_saved`.
+        let blob = peers_copy().seal(master)?;
         Ok(blob)
+    }
+
+    /// Call after the `peers_blob` result is stored: clears the dirty mark.
+    pub fn peers_saved(&self) {
+        if let Some(p) = PEERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            p.mark_saved();
+        }
     }
 
     pub fn peers_dirty(&self) -> bool {
@@ -177,7 +185,7 @@ impl PassSession {
     }
 
     pub fn peers_clear(&self) {
-        *PEERS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        peers_reset();
     }
 
     pub fn peer_mark_compared(&self, user_id: String, key_fp: String) -> R<bool> {

@@ -48,6 +48,8 @@ struct State {
     /// The server serves another key for the grantee.
     swap_grantee: bool,
     swap_grantor: bool,
+    /// The address the grantor typed for the grantee; the row has none when unset.
+    grantee_email: Option<&'static str>,
 }
 
 /// The shared state and the user id this session is signed in as.
@@ -79,7 +81,10 @@ impl HttpDriver for Server {
         let ok = |t: String| Ok((200, t));
         match (m, p) {
             ("GET", "/v1/pass/emergency") => ok(format!(
-                r#"{{"granted":[{{"id":"{GRANT}","wait_days":7,"status":"accepted","created_at":0,"requested_at":1,"release_at":604801,"released":false,"grantee_id":"{GRANTEE}"}}],"received":[{{"id":"{GRANT2}","wait_days":3,"status":"approved","created_at":0,"requested_at":null,"release_at":null,"released":true,"grantor_id":"{GRANTOR}"}}]}}"#
+                r#"{{"granted":[{{"id":"{GRANT}",{}"wait_days":7,"status":"accepted","created_at":0,"requested_at":1,"release_at":604801,"released":false,"grantee_id":"{GRANTEE}"}}],"received":[{{"id":"{GRANT2}","wait_days":3,"status":"approved","created_at":0,"requested_at":null,"release_at":null,"released":true,"grantor_id":"{GRANTOR}"}}]}}"#,
+                s.grantee_email
+                    .map(|e| format!(r#""email":"{e}","#))
+                    .unwrap_or_default()
             )),
             ("GET", "/v1/auth/me") => ok(format!(r#"{{"user_id":"{}"}}"#, self.1)),
             ("GET", p) if p == format!("/v1/auth/public-key/{GRANTOR}") => {
@@ -452,6 +457,7 @@ fn a_key_swapped_between_the_number_and_the_confirm_is_refused() {
 #[test]
 fn a_compared_grantee_is_confirmed_silently_and_a_changed_key_stops() {
     let srv = Server::new();
+    srv.0.borrow_mut().grantee_email = Some("g@beebeeb.io");
     let grantor = session(&srv, &grantor_master());
     let mut store = PeerStore::new();
     let shown = block_on(emergency::emergency_safety_number(&grantor, GRANT)).unwrap();
@@ -548,4 +554,27 @@ fn a_changed_grantor_key_reports_old_digits_and_the_fingerprint_it_judged() {
     // Accept against a pin that no longer matches reports the same.
     let e = block_on(emergency::emergency_accept(&grantee, &mut gstore, GRANT2)).unwrap_err();
     assert!(!code(&e).1["old_digits"].as_str().unwrap().is_empty());
+}
+
+#[test]
+fn a_row_without_an_address_needs_compared_on_every_confirm() {
+    let srv = Server::new();
+    let grantor = session(&srv, &grantor_master());
+    let mut store = PeerStore::new();
+    let shown = block_on(emergency::emergency_safety_number(&grantor, GRANT)).unwrap();
+    block_on(emergency::emergency_confirm(
+        &grantor,
+        &mut store,
+        GRANT,
+        true,
+        &shown.key_fp,
+    ))
+    .unwrap();
+    srv.0.borrow_mut().wrapped_root = None;
+    let e = block_on(emergency::emergency_confirm(
+        &grantor, &mut store, GRANT, false, "",
+    ))
+    .unwrap_err();
+    assert_eq!(code(&e).0, "compare_required");
+    assert!(srv.0.borrow().wrapped_root.is_none());
 }

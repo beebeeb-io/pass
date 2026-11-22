@@ -33,21 +33,19 @@ impl PassSession {
 
     /// Grantor: seals `pass_root` to the grantee through core with `Compared(key_fp)`; first contact needs `compared`.
     pub fn emergency_confirm(&self, id: String, compared: bool, key_fp: String) -> R<()> {
+        let g = self.g();
         let mut store = peers_copy();
         let r = block_on(core::emergency_confirm(
-            &self.g().auth,
-            &mut store,
-            &id,
-            compared,
-            &key_fp,
+            &g.auth, &mut store, &id, compared, &key_fp,
         ));
         peers_put(store);
         Ok(r?)
     }
 
     pub fn emergency_accept(&self, id: String) -> R<()> {
+        let g = self.g();
         let mut store = peers_copy();
-        let r = block_on(core::emergency_accept(&self.g().auth, &mut store, &id));
+        let r = block_on(core::emergency_accept(&g.auth, &mut store, &id));
         peers_put(store);
         Ok(r?)
     }

@@ -227,6 +227,12 @@ pub async fn emergency_confirm<D: HttpDriver>(
     if !row.grant.mine {
         return Err(PassError::Format("only the grantor confirms".into()));
     }
+    if row.grant.email.trim().is_empty() && !compared {
+        // No address to pin under: never trust a pin from an earlier call, always ask for the compare.
+        let mut none = PeerStore::new();
+        gate(auth, &mut none, "", &grantee, false, key_fp).await?;
+        return Err(PassError::Format("compare required".into()));
+    }
     let pk = gate(auth, store, &row.grant.email, &grantee, compared, key_fp).await?;
     let root = auth.pass_root()?;
     let gid = Uuid::parse_str(id).map_err(|_| PassError::Format("bad grant id".into()))?;

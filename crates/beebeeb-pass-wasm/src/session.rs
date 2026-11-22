@@ -168,6 +168,7 @@ impl PassSession {
     /// (core lock state `screen_locked`). The sealed copies in the host's KV resume it.
     pub fn lock(&mut self) {
         beebeeb_pass::link::link_clear_all();
+        crate::share::peers_reset();
         beebeeb_pass::lock::lock(&mut self.auth);
         self.client.lock();
         self.client = new_client(&self.driver);
