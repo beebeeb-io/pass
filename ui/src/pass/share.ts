@@ -203,7 +203,7 @@ export async function removeMember(core: PassCore, vaultId: string, userId: stri
   return ((await (await peersReady(core)).removeMember(vaultId, userId)) ?? []).map(outgoing)
 }
 /** The item shares I made, with the recipient's address from the pin store. */
-export async function myItemShares(core: PassCore): Promise<OutgoingShare[]> { return ((await (await peersReady(core)).myItemShares()) ?? []).map(outgoing) }
+export async function myItemShares(core: PassCore, quiet = false): Promise<OutgoingShare[]> { return ((await (await peersReady(core, quiet)).myItemShares()) ?? []).map(outgoing) }
 export async function revokeItemShare(core: PassCore, shareId: string): Promise<void> { await w(core).revokeItemShare(shareId) }
 /** "The numbers match" for `userId`'s number (the one of `keyFp`): marks the pin compared and saves the pin store. */
 export async function markCompared(core: PassCore, userId: string, keyFp: string): Promise<boolean> {

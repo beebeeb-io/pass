@@ -119,9 +119,9 @@ export interface SessionLike {
   attachDelete?(vaultId: string, itemId: string, attachmentId: string): Promise<void>
   usage?(): Promise<{ used: number; limit: number }>
   // share
-  members?(vaultId: string): Promise<Member[]>
+  members?(vaultId: string, quiet?: boolean): Promise<Member[]>
   invite?(vaultId: string, email: string, role: Role): Promise<void>
-  invites?(): Promise<Invite[]>
+  invites?(quiet?: boolean): Promise<Invite[]>
   acceptInvite?(id: string): Promise<void>
   declineInvite?(id: string): Promise<void>
   ownUserId?(): Promise<string>
@@ -404,13 +404,14 @@ export interface PassApi {
   attachDelete(vaultId: string, itemId: string, attachmentId: string): Promise<void>
   usage(): Promise<{ used: number; limit: number }>
   // sharing
-  members(vaultId: string): Promise<Member[]>
+  /** `quiet`: a poll; does not count as activity for the auto-lock. */
+  members(vaultId: string, quiet?: boolean): Promise<Member[]>
   invite(vaultId: string, email: string, role: Role): Promise<void>
-  invites(): Promise<Invite[]>
+  invites(quiet?: boolean): Promise<Invite[]>
   /** The open invites of one vault (owner / manager). Optional: the extension proxy has no op for it. */
-  vaultInvites?(vaultId: string): Promise<Invite[]>
+  vaultInvites?(vaultId: string, quiet?: boolean): Promise<Invite[]>
   /** The item shares I made (all vaults). Optional: the extension proxy has no op for it. */
-  myItemShares?(): Promise<OutgoingShare[]>
+  myItemShares?(quiet?: boolean): Promise<OutgoingShare[]>
   revokeItemShare?(shareId: string): Promise<void>
   /** The person compared the number of `keyFp` with `userId`: marks that pin compared (false when no such pin). */
   markCompared?(userId: string, keyFp: string): Promise<boolean>

@@ -135,3 +135,13 @@ test('emergencyConfirm repins the id the changed-key error carried', async () =>
   await emergencyConfirm(c, 'g-chg', true, 'k', 'g@x.eu')
   expect(calls).toEqual(['NEW'])
 })
+
+test('quiet myItemShares and the Pass wrappers do not touch the idle timer', async () => {
+  const { myItemShares } = await import('../src/pass/share.ts')
+  let touched = 0
+  const c = kvCore({ ownUserId: async () => 'u-q2', myItemShares: async () => [] }, {}, { touch: () => { touched++ } })
+  await myItemShares(c, true)
+  expect(touched).toBe(0)
+  await myItemShares(c)
+  expect(touched).toBe(1)
+})

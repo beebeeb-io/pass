@@ -205,12 +205,12 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   async function drawPeople(force = false) {
     let members: Member[] = []
     let pend: Invite[] = []
-    try { members = await ctx.pass.members(vault.id) } catch { /* not shared yet */ }
+    try { members = await ctx.pass.members(vault.id, true) } catch { /* not shared yet */ }
     // the invites this vault sent (pass.invites() is the other direction: invites sent to me)
-    if (canShare) try { pend = (await ctx.pass.vaultInvites?.(vault.id)) ?? [] } catch { /* no invites */ }
+    if (canShare) try { pend = (await ctx.pass.vaultInvites?.(vault.id, true)) ?? [] } catch { /* no invites */ }
     // the item shares I made here (this item's only, when the dialog is for one item)
     let outs: OutgoingShare[] = []
-    if (canShare) try { outs = ((await ctx.pass.myItemShares?.()) ?? []).filter((x) => x.vaultId === vault.id && (!p.itemId || x.itemId === p.itemId)) } catch { /* none */ }
+    if (canShare) try { outs = ((await ctx.pass.myItemShares?.(true)) ?? []).filter((x) => x.vaultId === vault.id && (!p.itemId || x.itemId === p.itemId)) } catch { /* none */ }
     const key = JSON.stringify([members, pend, outs])
     if (!force && (key === lastKey || openFp.size || approving.size)) return
     lastKey = key
@@ -380,7 +380,7 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     let inv: Invite[] = []
     let items: SharedItem[] = []
     let listed = false
-    try { inv = await ctx.pass.invites(); listed = true } catch { /* sharing not available */ }
+    try { inv = await ctx.pass.invites(true); listed = true } catch { /* sharing not available */ }
     // invites() finishes an approved invite (the vault key is stored): the vault is new in the list then
     const finished = first || (listed && [...waiting].some((id) => !inv.some((i) => i.id === id)))
     first = false
