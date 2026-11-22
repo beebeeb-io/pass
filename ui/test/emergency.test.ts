@@ -18,9 +18,10 @@ test('UI confirm is refused until the number was shown, matched, and its key fin
 /** A core whose wasm session logs every call, with a KV that holds the sealed pin blob. */
 function fake(opts: { rows?: unknown[]; email?: string } = {}) {
   const log: string[] = []
-  const kv: Record<string, unknown> = { peers: 'blob' }
+  const kv: Record<string, unknown> = { peers: { me: 'blob' } }
   let dirty = false
   const s = {
+    ownUserId: async () => 'me', peersSaved: () => { dirty = false },
     peersClear: () => { log.push('clear') }, peersLoad: (b: string) => { log.push('load:' + b) }, peersDirty: () => dirty, peersBlob: () => 'new',
     peersList: () => [{ email: 'bob@x.nl', user_id: 'u2' }],
     peerRepin: async (e: string, u: string, c: boolean, f: string) => { log.push(`repin:${e}:${u}:${c}:${f}`) },

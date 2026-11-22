@@ -1,7 +1,7 @@
 // Emergency access. The grant, the seal and the open all happen in wasm (`emergency.rs`); this file maps the shapes.
 import type { PassCore } from './core.ts'
 import type { EmergencyGrant, Item, Safety, Vault } from './types.ts'
-import { withPeers } from './share.ts'
+import { changedId, noteChanged, withPeers } from './share.ts'
 
 /** The wasm session methods the SessionLike type does not list. */
 type Wasm = {
@@ -69,11 +69,12 @@ export const emergencyConfirm = async (core: PassCore, id: string, compared: boo
   await withPeers(core, async (s0) => {
     const s = s0 as unknown as Wasm
     if (repinEmail) {
-      const pin = s.peersList().find((p) => p.email.toLowerCase() === repinEmail.toLowerCase())
-      if (!pin) throw new Error('No pinned key for this address.')
-      await s.peerRepin(repinEmail.toLowerCase(), pin.user_id, true, keyFp)
+      // The id the changed-key error carried, not the old pinned one.
+      const uid = changedId(`grant:${id}`) ?? s.peersList().find((p) => p.email.toLowerCase() === repinEmail.toLowerCase())?.user_id
+      if (!uid) throw new Error('No pinned key for this address.')
+      await s.peerRepin(repinEmail.toLowerCase(), uid, true, keyFp)
     }
-    await s.emergencyConfirm(id, true, keyFp)
+    try { await s.emergencyConfirm(id, true, keyFp) } catch (e) { noteChanged(`grant:${id}`, e); throw e }
   })
 }
 export const emergencyRequest = async (core: PassCore, id: string): Promise<void> => w(core).emergencyRequest(id)

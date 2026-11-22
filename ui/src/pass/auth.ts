@@ -12,7 +12,7 @@ type EnvX = Env & {
   revokeWithSecret?(deviceId: string, secretB64: string): Promise<void>
   broadcast?(msg: { t: 'signed-out' }): void
 }
-const KEY_LIST = ['ended', 'email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke']
+const KEY_LIST = ['ended', 'email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'inviteEmails', 'emergencyEmails']
 const SETTING_LIST = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer']
 const stale = new WeakMap<PassCore, boolean>()
 const registered = new WeakSet<object>() // sessions (one token each) already bound to this device
