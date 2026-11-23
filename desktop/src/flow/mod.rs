@@ -35,7 +35,7 @@ mod lock;
 mod backup;
 mod downgrade;
 pub mod local;
-mod upgrade;
+pub mod upgrade;
 mod quick;
 pub mod send;
 mod settings;

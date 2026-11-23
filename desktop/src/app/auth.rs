@@ -174,6 +174,9 @@ impl State {
     /// Pass is off for this account: lock whatever is open and show the not-enabled screen. The keybag and the
     /// local snapshot stay, so enabling Pass later needs no new sign-in.
     pub(crate) fn not_enabled(&mut self) {
+        if self.upgrade.active && self.is_local() {
+            return self.upgrade_not_enabled();
+        }
         if self.open.is_some() {
             self.lock();
         }
@@ -183,6 +186,9 @@ impl State {
 
     /// Pass is on: continue where the sign-in left off (the recovery step, or the lock screen on a known PC).
     pub(crate) fn pass_on(&mut self) {
+        if self.upgrade.active && self.is_local() {
+            return self.upgrade_signed_in();
+        }
         self.problem = None;
         self.screen = if self.signin_password.is_some() || self.keybag.is_none() {
             Screen::Recovery

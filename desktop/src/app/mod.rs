@@ -55,7 +55,7 @@ mod downgrade;
 mod local;
 #[cfg(test)]
 mod local_tests;
-mod upgrade;
+pub mod upgrade;
 #[cfg(target_os = "macos")]
 #[path = "../macos/menu.rs"]
 pub mod menu;
