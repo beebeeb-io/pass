@@ -1,6 +1,6 @@
 import { DEFAULT_GEN } from '../pass.ts'
 import type { Field, FieldKind, Item, ItemRow, ItemType } from '../pass.ts'
-import { asTrashed, blankItem, CONFLICT_MSG, CUSTOM_KINDS, defaultFieldName, isDirty, moveInList, newField, newSection, normalizeUrl, NEW_TYPES, prepareItem, TEMPLATES } from '../edit.ts'
+import { asTrashed, blankItem, CONFLICT_MSG, CUSTOM_KINDS, defaultFieldName, isDirty, moveInList, newField, newSection, normalizeUrl, NEW_TYPES, prepareItem, TEMPLATES, type Marked } from '../edit.ts'
 import { t } from '../i18n.ts'
 import { TYPE_LABEL } from '../list.ts'
 import type { Ctx } from './ctx.ts'
@@ -8,6 +8,7 @@ import { h, icon, iconBtn, toast } from './dom.ts'
 import { callout, confirmDialog, dialog as uiDialog, field, menu, segmented, strengthMeter, toggleSwitch } from './ui.ts'
 import * as generator from './generator.ts'
 import { strengthOf } from './generator.ts'
+import { fmtSize, MAX_BYTES } from './attachments.ts'
 import { copyText } from './clipboard.ts'
 
 type FieldList = { fields: Field[] }
@@ -67,12 +68,14 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
   const wifiDefault = () => { if (!row && draft.type === 'wifi') { const sec = draft.fields.find((f) => f.name === 'Security'); if (sec && !sec.value) sec.value = 'WPA2' } }
   wifiDefault()
   let base = JSON.stringify(draft)
-  const dirty = () => isDirty(JSON.parse(base) as Item, draft)
+  const dirty = () => pending.length > 0 || isDirty(JSON.parse(base) as Item, draft)
   const shown = new Set<string>()
   const bad = new Set<string>()
   let saving = false, confirm: '' | 'leave' | 'trash' | string = '', popFor = '', ssh = '', sshOwn = false, sshErr = '', sshSeq = 0
   let focusId = 'title', titleErr = '', urlErr = -1, urlMsg = ''
   let target = ctx.vault
+  // Files picked in this editor; uploaded right after the item is saved (a new item has no id before that).
+  const pending: File[] = []
   const wrap = h('div', { class: 'editor' })
   const err = h('div', { class: 'error', hidden: true, role: 'alert' })
   const live = h('div', { class: 'sr', 'aria-live': 'polite' })
@@ -309,6 +312,12 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
         : h('div', { class: 'ed-line' }, text(s.name, (v) => { s.name = v }, { placeholder: t('editor.section.name'), 'aria-label': t('editor.section.name') }), iconBtn('trash', t('editor.section.remove'), () => { confirm = 's:' + s.id; draw() })),
       ...rows(s, s.fields),
       h('button', { class: 'sm', type: 'button', onclick: () => addDialog(s) }, '+ ' + t('editor.field.add'))))
+    const picker = h('input', { type: 'file', multiple: true, hidden: true }) as HTMLInputElement
+    picker.addEventListener('change', () => { pending.push(...(picker.files ?? [])); picker.value = ''; draw() })
+    const attach = h('div', { class: 'ed-sec ed-att' }, h('div', { class: 't-label' }, t('attachments.title')),
+      ...pending.map((f, n) => h('div', { class: 'ed-line' }, h('span', { class: 'v' }, `${f.name} · ${fmtSize(f.size)}`),
+        iconBtn('trash', t('attachments.deleteFile', { name: f.name }), () => { pending.splice(n, 1); draw() }))),
+      h('button', { class: 'secondary sm add', type: 'button', onclick: () => picker.click() }, icon('paperclip', 14), t('attachments.add')), picker)
     const vaultRow = h('button', { class: 'ed-vault', type: 'button', disabled: !!row || ctx.vaults.length < 2 || undefined, onclick: (ev: Event) => menu(ev.currentTarget as HTMLElement, [ctx.vaults.map((v) => ({ label: v.name, icon: 'lock', run: () => { target = v; draw() } }))], t('editor.vault')) },
       icon('lock', 14), h('span', { class: 'k' }, t('editor.vault')), h('span', { class: 'v' }, (row ? ctx.vault : target).name), icon('chevron-right', 14))
     const form = h('form', { class: 'ed', novalidate: true }, ...typeRow,
@@ -322,6 +331,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
         ...stdFields.filter((f) => MASKED.includes(f.kind)).map(askRow), ...rows(listOf, custom),
         h('div', { class: 'ed-line' }, h('button', { class: 'sm', type: 'button', onclick: () => addDialog(listOf) }, icon('plus', 12), t('editor.field.add')), h('span', { class: 'hint' }, t('editor.fields.kinds'))),
         ...sections),
+      attach,
       vaultRow,
       err,
       ...(row ? [h('div', { class: 'ed-actions' },
@@ -345,6 +355,8 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       }
       let item: Item
       try { item = prepareItem(draft) } catch (e) { showErr((e as Error).message); return }
+      const made = draft.type === 'ssh' && !sshOwn && (!!row ? (row.item as Marked).keyOrigin === 'generated' : ssh === 'done')
+      if (made) (item as Marked).keyOrigin = 'generated'; else delete (item as Marked).keyOrigin
       saving = true; save.setAttribute('disabled', ''); save.textContent = t('editor.saving')
       // The rest of the shell is inert until the save lands: a list click during the write would open the old
       // revision, and the select() below would then redraw it under the user and mask what they just revealed.
@@ -355,12 +367,24 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
         if (row) await pass.saveItem(ctx.vault.id, row.id, item, row.revision)
         window.removeEventListener('beforeunload', onUnload)
         toast(t('editor.saved'))
+        const failed = await uploadPending(id, row ? ctx.vault.id : target.id)
         await ctx.load(); ctx.select(id)
+        if (failed.length) toast(failed.join(' '))
       } catch (e) { saving = false; save.removeAttribute('disabled'); save.textContent = draft.type === 'note' ? t('editor.done') : t('editor.save'); showErr((e as Error).message) }
       finally { for (const el of around) el.removeAttribute('inert') }
     })
     wrap.replaceChildren(form, live)
     if (focusId) { const el = wrap.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`); focusId = ''; el?.focus() }
+  }
+  /** Uploads the picked files; returns one message per file that did not go (the item itself is already saved). */
+  const uploadPending = async (id: string, vaultId: string): Promise<string[]> => {
+    const failed: string[] = []
+    for (const f of pending) {
+      if (f.size > MAX_BYTES) { failed.push(t('attachments.tooBig', { name: f.name, max: MAX_BYTES / 1024 / 1024 })); continue }
+      try { await pass.attachUpload(vaultId, id, f.name, f.type || 'application/octet-stream', new Uint8Array(await f.arrayBuffer())) } catch (e) { failed.push(t('attachments.failed', { name: f.name, why: ctx.fail(e) })) }
+    }
+    pending.length = 0
+    return failed
   }
   const cancel = async () => { if (!dirty() || await confirmDialog({ title: t('editor.leave.title'), body: t('editor.leave.body'), confirm: t('editor.leave.ok'), cancel: t('editor.leave.stay'), danger: true })) leave() }
   wrap.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !ev.defaultPrevented && !document.querySelector('.menu')) { ev.preventDefault(); ev.stopPropagation(); void cancel() } })

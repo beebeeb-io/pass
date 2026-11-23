@@ -2,6 +2,7 @@ import { groupCode, TYPE_LABEL } from '../list.ts'
 import { t } from '../i18n.ts'
 import type { Field, Item, ItemRow, PassApi, PasskeyRecord } from '../pass.ts'
 import { attachmentsList } from './attachments.ts'
+import type { Marked } from '../edit.ts'
 import { copyText } from './clipboard.ts'
 import type { Ctx } from './ctx.ts'
 import { h, icon, iconBtn, tile, toast } from './dom.ts'
@@ -201,7 +202,7 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
           h('button', { class: 'secondary sm', type: 'button', onclick: edit }, icon('edit', 14), t('item.edit')),
           sqBtn('trash', t('item.act.trash'), acts.trash)] : []),
         moreBtn())),
-    ...(isSsh && ownsPrivate && sshAlg(it) === 'ed25519' && Date.now() - it.created < 10 * 60_000
+    ...(isSsh && ownsPrivate && sshAlg(it) === 'ed25519' && Date.now() - it.created < 10 * 60_000 && (it as Marked).keyOrigin === 'generated'
       ? [callout({ tone: 'warn', icon: 'key', title: t('item.sshMade.title'), body: t('item.sshMade.body') })] : []),
     askBox,
     ...main.map(fieldOrCard),
