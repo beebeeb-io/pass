@@ -2,7 +2,7 @@ import { webkit, chromium, devices } from '@playwright/test'
 import { loadSeed } from './lib.ts'
 import { signIn } from '../e2e/lib/app.ts'
 const seed = loadSeed('http://localhost:5175'); const A = seed.accounts.find((x) => x.id === 'A')!
-const out = '/home/example/code/beebeeb.io/board/evidence/pass-mobile/finish'
+const out = '/home/example/code/beebeeb.io/board/evidence/pass-mobile/w4'
 const say = (k: string, v: unknown) => console.log(k, JSON.stringify(v))
 const wk = await webkit.connect('ws://127.0.0.1:3055/')
 const ch = await chromium.launch()
@@ -39,11 +39,10 @@ for (const [name, b, dev] of [['wk390', wk, devices['iPhone 13']], ['ch1440', ch
   if (m) { await p.goBack(); await p.waitForTimeout(600); say(name + ' 3 settingsBack', { urlIsIndex: p.url() === idxUrl, autolockSameAsIndex: (await p.getByText('Auto-lock', { exact: true }).count()) === idxAuto, pinBtnsSameAsIndex: (await pinCount()) === idxPin }); await shot('3-settings-back') }
   // items 4 and 5: own SSH key paste, attachments on every type (editor opened, nothing saved)
   const ATT = { name: 'pm-finish.txt', mimeType: 'text/plain', buffer: Buffer.from('attachment proof') }
-  const leave = async () => { await p.keyboard.press('Escape').catch(() => {}); await p.waitForTimeout(300)
-    const d = p.getByRole('alertdialog'); if (await d.count()) await d.locator('button.danger, button').first().click().catch(() => {}); await p.waitForTimeout(300) }
+  const leave = async () => { await p.goBack().catch(() => {}); await p.waitForTimeout(500); const lv = p.getByRole('button', { name: 'Leave', exact: true }); if (await lv.count()) await tap(lv); await p.waitForTimeout(500) }
   const openNew = async (label: string) => { if (m && !(await p.locator('.newround').isVisible().catch(() => false))) { await tap(p.locator('.navtoggle')); await p.waitForTimeout(300) }
     await tap(p.locator('.newround').or(p.getByRole('button', { name: 'New item' })).first()); await tap(p.getByRole('menuitem', { name: label })); await p.waitForTimeout(500) }
-  if (m) { await tap(p.locator('.navtoggle')); await p.waitForTimeout(300); await tap(p.getByText('Personal', { exact: true }).first()).catch(() => {}); await p.waitForTimeout(500) }
+  if (m) { if (!(await p.locator('.navtoggle').isVisible().catch(() => false))) { await p.goBack(); await p.waitForTimeout(600) } if (await p.locator('.navtoggle').isVisible().catch(() => false)) await tap(p.locator('.navtoggle')); await p.waitForTimeout(300); await tap(p.getByText('Personal', { exact: true }).first()).catch(() => {}); await p.waitForTimeout(500) }
   const attRes: Record<string, unknown> = {}
   for (const [type, label] of [['login', 'Login'], ['note', 'Secure note'], ['card', 'Card'], ['identity', 'Identity'], ['password', 'Password'], ['ssh', 'Server or SSH key'], ['wifi', 'Wi-Fi'], ['api_credential', 'API credential'], ['passport', 'Passport'], ['driver_licence', 'Driver licence'], ['document', 'Document'], ['custom', 'Custom item']] as const) {
     try { await openNew(label)
