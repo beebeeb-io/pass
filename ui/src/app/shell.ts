@@ -43,6 +43,10 @@ const same = (a: ListFilter, b: ListFilter) => JSON.stringify(a) === JSON.string
 const live = (r: ItemRow) => !r.item.trashed && !r.item.archived
 
 /** Draws the signed-in app into `root`. Resolves to a stop function (clears the lock watch and listeners). */
+/** Wraps a navigation so it runs at once, or only after `may()` agrees while `editing()` (an editor with a leave check is open). */
+export function leaveGuard<A extends unknown[]>(fn: (...a: A) => void, editing: () => boolean, may: () => Promise<boolean>): (...a: A) => void {
+  return (...a) => { if (!editing()) return fn(...a); void may().then((ok) => { if (ok) fn(...a) }) }
+}
 export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOptions, render: () => Promise<void>): Promise<() => void> {
   const fail = (e: unknown) => plainError(new Error(errMessage((e as Error).message) || (e as Error).message))
   const show = (...n: Node[]) => root.replaceChildren(...n)
@@ -143,7 +147,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   const detail = h('main', { class: 'detail' })
   const search = h('input', { type: 'search', placeholder: t('shell.search'), 'aria-label': t('shell.search.aria') })
   search.addEventListener('input', () => setFilter({ ...filt(), q: search.value || undefined }))
-  search.addEventListener('click', (e) => { const k = search.parentElement?.querySelector('.kbd')?.getBoundingClientRect(); if (k && e.clientX >= k.left && e.clientX <= k.right) openCmdk(ctx) }) // the kbd chip opens the palette
+  search.addEventListener('click', (e) => { const k = search.parentElement?.querySelector('.kbd')?.getBoundingClientRect(); if (k && e.clientX >= k.left && e.clientX <= k.right) openCmdk(cmdkCtx()) }) // the kbd chip opens the palette
   const top = h('header', { class: 'topbar' })
   // Mobile list header (PI-03): title naming the view like the sidebar does, a "<vault> · N items" line, a plural-aware search placeholder.
   const mTitle = h('h1', { class: 'mtitle-h' })
@@ -227,6 +231,11 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   }
   /** The open editor's "can I leave?" check (unsaved draft -> confirm dialog). True when nothing blocks. */
   async function mayLeave() { return panel.k !== 'edit' || !ctx.canLeave || await ctx.canLeave() }
+  /** Navigation the user starts (sidebar, palette): runs `fn` at once, or after the editor's leave check when one is open. */
+  const guarded = <A extends unknown[]>(fn: (...a: A) => void) => leaveGuard(fn, () => panel.k === 'edit', mayLeave)
+  const lgo = guarded(go), lfilter = guarded(setFilter), lselect = guarded(select)
+  /** The ctx the palette sees: its go/select/setFilter ask before dropping an unsaved editor; writes reach the real ctx. */
+  const cmdkCtx = (): Ctx => new Proxy(ctx, { get: (t, k, r) => k === 'go' ? lgo : k === 'select' ? lselect : k === 'setFilter' ? lfilter : Reflect.get(t, k, r) })
   let popping = false
   async function onPop() {
     if (popping || restoring) return
@@ -292,9 +301,9 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   const count = (f: (r: ItemRow) => boolean) => ctx.rows.filter(f).length
 
   function nav(ic: string, label: string, f: ListFilter, n: number) {
-    return navBtn(ic, label, panel.k === 'item' && same(filt(), f) || panel.k === 'edit' && same(filt(), f), () => setFilter(f), n)
+    return navBtn(ic, label, panel.k === 'item' && same(filt(), f) || panel.k === 'edit' && same(filt(), f), () => lfilter(f), n)
   }
-  const tool = (ic: string, label: string, p: Panel) => navBtn(ic, label, panel.k === p.k, () => go(p))
+  const tool = (ic: string, label: string, p: Panel) => navBtn(ic, label, panel.k === p.k, () => lgo(p))
 
   function drawSide() {
     const f = filt()
@@ -318,7 +327,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       tool('sh-users', t('shell.shared'), { k: 'shared' }),
       tool('lock', t('shell.emergency'), { k: 'emergency' }),
       tool('sh-plane', t('shell.travel'), { k: 'travel' }),
-      navBtn('import', t('shell.importExport'), panel.k === 'import' || panel.k === 'export', () => go({ k: READ_ONLY(ctx.vault.role) ? 'export' : 'import' })),
+      navBtn('import', t('shell.importExport'), panel.k === 'import' || panel.k === 'export', () => lgo({ k: READ_ONLY(ctx.vault.role) ? 'export' : 'import' })),
     )
     side.replaceChildren(lockup({ size: 26 }), nav2, accountFooter())
   }
@@ -340,14 +349,14 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     const who = h('button', { class: 'who', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': String(menu === 'account'), 'aria-label': t('shell.account.menu'),
       onclick: () => { menu = menu === 'account' ? 'none' : 'account'; drawSide() } },
     h('span', { class: 'avatar' }, (email.trim()[0] ?? '?').toUpperCase()), h('span', { class: 'acct-em' }, email))
-    const gear = h('button', { class: 'ghost ib', type: 'button', title: t('shell.settings'), 'aria-label': t('shell.settings'), onclick: () => go({ k: 'settings' }) }, icon('gear'))
+    const gear = h('button', { class: 'ghost ib', type: 'button', title: t('shell.settings'), 'aria-label': t('shell.settings'), onclick: () => lgo({ k: 'settings' }) }, icon('gear'))
     const item = (ic: string, label: string, fn: () => void) =>
       h('button', { type: 'button', role: 'menuitem', onclick: () => { menu = 'none'; fn(); drawSide() } }, icon(ic, 16), label)
     return h('div', { class: 'acct' }, who, gear,
       ...(menu === 'account' ? [h('div', { class: 'pop up', role: 'menu' },
         item('lock', t('shell.menu.lock'), () => void lockNow()),
-        item('user', t('shell.menu.account'), () => go({ k: 'account', tab: 'account' })),
-        item('smartphone', t('shell.menu.approve'), () => go({ k: 'approve' })),
+        item('user', t('shell.menu.account'), () => lgo({ k: 'account', tab: 'account' })),
+        item('smartphone', t('shell.menu.approve'), () => lgo({ k: 'approve' })),
         item('log-out', t('shell.menu.signOut'), () => void signOutNow()))] : []))
   }
   async function lockNow() { await clearClipboardNow(); await pass.lock(); await render() }
@@ -355,7 +364,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
 
   function closeNew() { newMenu?.close(); newMenu = undefined; if (menu === 'new') menu = 'none' }
   function openNew(anchor: HTMLElement) {
-    const run = (ty: ItemType) => () => { menu = 'none'; newMenu = undefined; go({ k: 'edit', type: ty }); drawTop() }
+    const run = (ty: ItemType) => () => { menu = 'none'; newMenu = undefined; lgo({ k: 'edit', type: ty }); drawTop() }
     const item = (ty: ItemType) => ({ label: t(`shell.new.${ty}`), icon: TYPE_ICON[ty]!, run: run(ty) })
     menu = 'new'
     const m = openMenu(anchor, [NEW_FIRST.map(item), NEW_REST.map(item)], t('shell.newItem.menu'))
@@ -408,7 +417,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     if (ask) {
       kids.push(h('div', { class: 'banner warn', role: 'status' },
         h('span', {}, t('shell.emergencyAsked', { contact: ask.email || t('shell.emergencyContact'), date: fmtDay(ask.opens) })),
-        h('button', { type: 'button', class: 'sm', onclick: () => go({ k: 'emergency' } as Panel) }, t('shell.emergencyReview')),
+        h('button', { type: 'button', class: 'sm', onclick: () => lgo({ k: 'emergency' } as Panel) }, t('shell.emergencyReview')),
         h('button', { type: 'button', class: 'ghost sm', 'aria-label': t('shell.emergencyDismiss'), onclick: () => { askedDismissed = true; drawBanners() } }, icon('x', 14))))
     }
     banners.replaceChildren(...kids)
@@ -455,7 +464,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   function onKey(e: KeyboardEvent) {
     const mod = e.metaKey || e.ctrlKey
     if (mod && e.shiftKey && e.key.toLowerCase() === 'l') { e.preventDefault(); return void lockNow() }
-    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); return openCmdk(ctx) }
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); return openCmdk(cmdkCtx()) }
     if (e.key === 'Escape') {
       if (menu === 'account') { menu = 'none'; drawTop(); drawSide(); return }
       if (navOpen) { setNav(false); return }
