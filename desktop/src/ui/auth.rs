@@ -90,6 +90,10 @@ pub(super) fn welcome(t: &Theme) -> El {
                 outline("welcome-link", "Sign in with another device", t)
                     .on_press(|s: &mut State| s.go_link_sign_in()),
             )
+            .child(
+                outline("welcome-backup", "Open a backup", t)
+                    .on_press(|s: &mut State| s.start_restore()),
+            )
             .child(get_beebeeb_link(t)),
     )
 }

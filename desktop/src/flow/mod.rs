@@ -32,7 +32,7 @@ mod item;
 pub mod link;
 mod list;
 mod lock;
-mod backup;
+pub mod backup;
 mod downgrade;
 pub mod local;
 mod upgrade;
