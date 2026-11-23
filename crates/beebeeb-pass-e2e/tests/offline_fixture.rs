@@ -122,7 +122,7 @@ fn passkey_for(n: usize) -> beebeeb_pass::model::Passkey {
         "user": {"id": b64u(format!("user-{n}").as_bytes()), "name": format!("pk{n}@example.com")},
         "pubKeyCredParams": [{"type": "public-key", "alg": -7}],
     });
-    passkey_provider::create(&req.to_string(), &format!("https://{rp}"), NOW, true)
+    passkey_provider::create(&req.to_string(), &format!("https://{rp}"), NOW, true, true)
         .expect("passkey create")
         .record
 }
