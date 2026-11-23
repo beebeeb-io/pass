@@ -128,7 +128,7 @@ fn read_entry<R: Read + std::io::Seek>(
     i: usize,
 ) -> Result<(String, Vec<u8>), PassError> {
     let f = z.by_index(i).map_err(zip_err)?;
-    let name = f.name().to_string();
+    let name = f.name().map_err(zip_err)?.to_string();
     if f.size() > MAX_ENTRY {
         return Err(bad("entry too large"));
     }
