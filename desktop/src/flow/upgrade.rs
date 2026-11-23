@@ -3,7 +3,7 @@ use std::path::Path;
 
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_core::product_keys::{derive_product_key, Product};
-use beebeeb_pass::error::TransportError;
+use beebeeb_pass::api::PassTransport;
 use beebeeb_pass::store::LocalBackend;
 use beebeeb_pass::upgrade::{
     self as up, DuplicateRule, Journal, Progress, Target, UpgradePlan, VerifyReport,
@@ -166,7 +166,6 @@ pub fn finalize(
 
 #[cfg(test)]
 mod tests {
-    use beebeeb_pass::api::PassTransport;
     use beebeeb_pass::local::LocalRoot;
     use beebeeb_pass::model::{Item, ItemType};
     use beebeeb_pass::store::LocalTransport;
@@ -287,7 +286,7 @@ mod tests {
         let target = if merge {
             let mut sess = lock(&r.shared);
             let mut remote = sess.account_client();
-            let into = sess.with_parts(|auth, _| {
+            let (into, _) = sess.with_parts(|auth, _| {
                 block_on(remote.create_new_vault(
                     auth.pass_root().unwrap(),
                     &beebeeb_pass::model::VaultMeta {
@@ -347,8 +346,21 @@ mod tests {
         let v = lock(&r.shared).account_client();
         let rows = block_on(v.transport().list_vaults()).unwrap().vaults;
         assert_eq!(account_vault_empty(&r.shared, rows[0].id), Ok(false));
-        let id = Uuid::new_v4();
-        assert_eq!(account_vault_empty(&r.shared, id).is_err(), true);
+        let mut sess = lock(&r.shared);
+        let mut remote = sess.account_client();
+        let (empty, _) = sess.with_parts(|auth, _| {
+            block_on(remote.create_new_vault(
+                auth.pass_root().unwrap(),
+                &beebeeb_pass::model::VaultMeta {
+                    name: "Empty".into(),
+                    icon: String::new(),
+                    color: String::new(),
+                },
+            ))
+            .unwrap()
+        });
+        drop(sess);
+        assert_eq!(account_vault_empty(&r.shared, empty), Ok(true));
     }
 
     #[test]

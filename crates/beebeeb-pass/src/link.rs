@@ -639,7 +639,8 @@ mod prove_tests {
     fn run(start: u16, finish: u16) -> Result<(), PassError> {
         let master = MasterKey::from_bytes([7; 32]);
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        let mut f = std::pin::pin!(prove_key(&Stub { start, finish }, &master));
+        let stub = Stub { start, finish };
+        let mut f = std::pin::pin!(prove_key(&stub, &master));
         loop {
             if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
                 return v;
