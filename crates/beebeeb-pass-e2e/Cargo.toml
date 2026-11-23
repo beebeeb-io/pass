@@ -11,3 +11,4 @@ beebeeb-pass = { path = "../beebeeb-pass", features = ["native-http"] }
 beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "2814c1482e9b45081efc9b64b07e71c99bd4e60f", default-features = false }
 serde_json.workspace = true
 uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
