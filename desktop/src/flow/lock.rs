@@ -25,7 +25,7 @@ impl PinFile {
         serde_json::from_slice(&std::fs::read(dir.join(PIN_FILE)).ok()?).ok()
     }
     pub fn erase(dir: &Path) {
-        let _ = std::fs::remove_file(dir.join(PIN_FILE));
+        let _ = crate::keybag::wipe_remove(&dir.join(PIN_FILE));
     }
 }
 

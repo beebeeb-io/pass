@@ -52,7 +52,7 @@ impl Snapshot {
     }
 
     pub fn erase(dir: &Path) {
-        let _ = std::fs::remove_file(dir.join(SNAPSHOT));
+        let _ = crate::keybag::wipe_remove(&dir.join(SNAPSHOT));
     }
 }
 
