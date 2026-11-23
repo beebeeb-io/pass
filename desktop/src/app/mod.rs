@@ -676,16 +676,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "LocalRootFile load/save are po-01 stubs until po-03 merges; drop this then"]
     fn a_local_vault_starts_locked() {
-        use beebeeb_pass::local::LocalRootFile;
+        use beebeeb_pass::local::LocalRoot;
         let dir = temp_dir();
-        let file = LocalRootFile {
-            v: 1,
-            store_id: Uuid::new_v4(),
-            created_ms: 0,
-            phrase_saved: false,
-        };
+        let (_root, file) = LocalRoot::create("correct horse battery staple 42!", 0).unwrap();
         let b = crate::local::FsBackend::new(&dir);
         crate::net::block_on(file.save(&b)).unwrap();
         assert!(crate::local::has_local(&dir));
