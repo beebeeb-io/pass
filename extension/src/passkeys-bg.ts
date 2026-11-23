@@ -25,8 +25,8 @@ export type PkIn = { t: 'ok' } | { t: 'pick'; id: string } | { t: 'cancel' }
 
 /** The crate's provider exports (wasm). Names fixed by the epic. */
 export interface WasmPasskey {
-  passkeyProviderCreate?: (requestJson: string, origin: string, nowMs: number, userVerified: boolean) => { record: PasskeyRecord; credential: CredentialJSON }
-  passkeyProviderGet?: (record: PasskeyRecord, requestJson: string, origin: string, userVerified: boolean) => CredentialJSON
+  passkeyProviderCreate?: (requestJson: string, origin: string, nowMs: number, userVerified: boolean, backedUp: boolean) => { record: PasskeyRecord; credential: CredentialJSON }
+  passkeyProviderGet?: (record: PasskeyRecord, requestJson: string, origin: string, userVerified: boolean, backedUp: boolean) => CredentialJSON
   passkeyRpIdAllowed?: (rpId: string, origin: string) => boolean
 }
 /** Adapter wasm → PasskeyProvider. A missing export declines (the page falls back to the platform) instead of crashing. */
@@ -39,8 +39,8 @@ export function wasmPasskeyProvider(w: () => Promise<WasmPasskey>): PasskeyProvi
   return {
     // Detected at runtime: all three exports must exist, else the provider stays silent.
     ready: async () => { try { const m = await w(); return !!(m.passkeyProviderCreate && m.passkeyProviderGet && m.passkeyRpIdAllowed) } catch { return false } },
-    create: async (r, o, n, uv) => (await need('passkeyProviderCreate'))(r, o, n, uv),
-    get: async (rec, r, o, uv) => (await need('passkeyProviderGet'))(rec, r, o, uv),
+    create: async (r, o, n, uv) => (await need('passkeyProviderCreate'))(r, o, n, uv, true),
+    get: async (rec, r, o, uv) => (await need('passkeyProviderGet'))(rec, r, o, uv, true),
     rpIdAllowed: async (rp, o) => (await need('passkeyRpIdAllowed'))(rp, o),
   }
 }
