@@ -123,6 +123,15 @@ button.nav.more[aria-expanded="true"] .chev { transform: rotate(90deg); }
   .app[data-view="detail"] .listcol { display: none; }
   .detail { padding: 16px; max-width: none; }
   .detail .backbtn { display: inline-flex; }
+  /* pm-1b: the shell is locked to the viewport; the list, detail and settings columns scroll inside it. */
+  html, body, body.tab, #app { height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; }
+  .app { height: 100vh; height: 100dvh; min-height: 0; grid-template-rows: minmax(0, 1fr); overflow: hidden; }
+  .mainwrap { min-height: 0; height: 100%; overflow: hidden; }
+  .topbar { flex: none; }
+  .cols { min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  .listcol, .detailcol { height: 100%; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  .detailcol { padding-bottom: env(safe-area-inset-bottom, 0px); box-sizing: border-box; }
+  .detail .empty.big { min-height: 0; }
 }
 
 .side .vrow ~ button.nav { color: var(--ink-3); }
