@@ -35,6 +35,7 @@ use crate::store::OpenVault;
 mod auth;
 mod browser;
 mod lock;
+pub use local::{LocalStep, LocalUi};
 pub use lock::{LockUi, Step, auto_lock_words};
 mod list;
 pub use list::{View, actions_for, counts, groups, tags};
@@ -386,7 +387,10 @@ impl State {
             clear_clip: false,
             print: 0,
             lock_ui,
-            local: local::LocalUi { file: local_file },
+            local: local::LocalUi {
+                file: local_file,
+                ..Default::default()
+            },
             upgrade: upgrade::UpgradeUi::default(),
             downgrade: downgrade::DowngradeUi::default(),
             backup: backup::BackupUi::default(),
