@@ -1,9 +1,13 @@
-//! Account to local downgrade (po-12). Interfaces only.
+//! Account to local downgrade (po-12): owned vaults are copied into a new local root. The vault key stays
+//! the same and is only re-wrapped under the new root, so every item envelope and attachment frame is copied
+//! byte for byte. Nothing is ever written to the remote.
 use beebeeb_core::product_keys::ProductKey;
 use uuid::Uuid;
 
-use crate::api::PassTransport;
+use crate::api::{b64, unb64, CreateVault, PassTransport, PutItem, Role};
+use crate::attach::copy_frames;
 use crate::cache::PassCache;
+use crate::envelope::wrap_vault_key;
 use crate::error::PassError;
 use crate::local::LocalRoot;
 use crate::store::{LocalBackend, LocalTransport};
@@ -16,19 +20,171 @@ pub struct DowngradePlan {
 }
 
 pub async fn plan<R: PassTransport, RC: PassCache>(
-    _remote: &mut SyncClient<R, RC>,
-    _account_root: &ProductKey,
+    remote: &mut SyncClient<R, RC>,
+    account_root: &ProductKey,
 ) -> Result<DowngradePlan, PassError> {
-    Err(PassError::Format("not built yet".into()))
+    let infos = remote.list_vaults(account_root).await?;
+    let mut out = DowngradePlan {
+        vaults: vec![],
+        skipped_shared: vec![],
+    };
+    for info in infos {
+        if info.role != Role::Owner {
+            out.skipped_shared.push((info.id, info.name));
+            continue;
+        }
+        let (_, rows) = remote.fetch_since(&info.id, 0).await?;
+        let mut pv = PlanVault {
+            id: info.id,
+            name: info.name,
+            items: 0,
+            passkeys: 0,
+            totp: 0,
+            attachments: 0,
+            attachment_bytes: 0,
+            history_dropped: 0,
+        };
+        for row in rows {
+            let Some(item) = row.item.filter(|_| !row.deleted) else {
+                continue;
+            };
+            pv.items += 1;
+            pv.passkeys += item.passkeys.len();
+            if item.totp.is_some() {
+                pv.totp += 1;
+            }
+            pv.attachments += item.attachments.len();
+            pv.attachment_bytes += item.attachments.iter().map(|a| a.size).sum::<u64>();
+            if let Ok(h) = remote.transport().item_history(&info.id, &row.id).await {
+                pv.history_dropped += h.revisions.len();
+            }
+        }
+        out.vaults.push(pv);
+    }
+    Ok(out)
 }
 
 pub async fn run<R: PassTransport, RC: PassCache, B: LocalBackend>(
-    _remote: &mut SyncClient<R, RC>,
-    _account_root: &ProductKey,
-    _local: &LocalTransport<B>,
-    _new_root: &LocalRoot,
-    _vaults: &[Uuid],
-    _progress: &mut dyn FnMut(Progress),
+    remote: &mut SyncClient<R, RC>,
+    account_root: &ProductKey,
+    local: &LocalTransport<B>,
+    new_root: &LocalRoot,
+    vaults: &[Uuid],
+    progress: &mut dyn FnMut(Progress),
 ) -> Result<VerifyReport, PassError> {
-    Err(PassError::Format("not built yet".into()))
+    let list = remote.list_vaults(account_root).await?;
+    // Validate the whole choice before writing anything locally.
+    for id in vaults {
+        match list.iter().find(|v| v.id == *id) {
+            None => return Err(PassError::UnknownVault(*id)),
+            Some(v) if v.role != Role::Owner => {
+                return Err(PassError::Format(
+                    "only vaults you own can be copied".into(),
+                ))
+            }
+            _ => {}
+        }
+    }
+    let rows = remote.vault_rows().to_vec();
+    // (vault, item, ciphertext b64, attachments)
+    let mut work = Vec::new();
+    for id in vaults {
+        let row = rows
+            .iter()
+            .find(|r| r.id == *id)
+            .ok_or(PassError::UnknownVault(*id))?
+            .clone();
+        let key = remote.vault_key(id).ok_or(PassError::UnknownVault(*id))?;
+        let wrapped = wrap_vault_key(new_root.pass_root(), id, key)?;
+        let resp = remote.transport().list_items(id, 0).await?;
+        let mut items = Vec::new();
+        for r in resp.items {
+            let (false, Some(ct)) = (r.deleted, r.ciphertext) else {
+                continue;
+            };
+            let item = remote.open_item(id, &r.id, &unb64(&ct)?)?;
+            items.push((r.id, ct, item.attachments));
+        }
+        work.push((*id, row, wrapped, items));
+    }
+    let total: u64 = work
+        .iter()
+        .map(|(_, _, _, it)| it.len() as u64 + it.iter().map(|i| i.2.len() as u64).sum::<u64>())
+        .sum();
+    let mut done = 0u64;
+    progress(Progress { done, total });
+
+    for (id, row, wrapped, items) in &work {
+        local
+            .create_vault(&CreateVault {
+                id: *id,
+                wrapped_key: b64(wrapped),
+                encrypted_meta: row.encrypted_meta.clone(),
+            })
+            .await?;
+        for (item_id, ct, atts) in items {
+            local
+                .put_item(
+                    id,
+                    item_id,
+                    &PutItem {
+                        ciphertext: ct.clone(),
+                        base_revision: 0,
+                    },
+                )
+                .await?;
+            done += 1;
+            progress(Progress { done, total });
+            for att in atts {
+                copy_frames(remote.transport(), (id, item_id), local, (id, item_id), att).await?;
+                done += 1;
+                progress(Progress { done, total });
+            }
+        }
+    }
+
+    // Verify: byte equality of every envelope and frame, read back from the local store.
+    let mut rep = VerifyReport {
+        items_ok: 0,
+        items_total: 0,
+        attachments_ok: 0,
+        attachments_total: 0,
+        mismatches: vec![],
+    };
+    for (id, _, _, items) in &work {
+        let back = local.list_items(id, 0).await?;
+        for (item_id, ct, atts) in items {
+            rep.items_total += 1;
+            let ok = back
+                .items
+                .iter()
+                .any(|r| r.id == *item_id && !r.deleted && r.ciphertext.as_deref() == Some(ct));
+            if ok {
+                rep.items_ok += 1;
+            } else {
+                rep.mismatches.push(*item_id);
+            }
+            for att in atts {
+                rep.attachments_total += 1;
+                let mut same = true;
+                for i in 0..att.chunks {
+                    let a = remote
+                        .transport()
+                        .attachment_get_chunk(id, item_id, &att.id, i)
+                        .await?;
+                    let b = local.attachment_get_chunk(id, item_id, &att.id, i).await;
+                    if b.ok().as_deref() != Some(a.as_slice()) {
+                        same = false;
+                        break;
+                    }
+                }
+                if same {
+                    rep.attachments_ok += 1;
+                } else {
+                    rep.mismatches.push(*item_id);
+                }
+            }
+        }
+    }
+    Ok(rep)
 }
