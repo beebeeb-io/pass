@@ -212,11 +212,13 @@ export interface Tools {
   generatePassphrase(words: number, separator: string, capitalize: boolean, number: boolean): Promise<string>
   generatePin(len: number): Promise<string>
   sshKeygen(comment: string): Promise<SshKeypair>
+  sshInspect(publicKey: string, privateKey: string): Promise<SshInspect>
   importFormats(): Promise<ImportFormatInfo[]>
   guessImportFormat(fileName: string, firstBytes: Uint8Array): Promise<ImportFormat | null>
   pinValid(pin: string): Promise<boolean>
   strength(password: string): Promise<{ score: number; bits: number }>
 }
+export interface SshInspect { algorithm: 'ed25519' | 'rsa' | 'ecdsa'; fingerprint: string; public: string }
 export interface SshKeypair { private: string; public: string; fingerprint: string }
 export interface ImportFormatInfo { id: ImportFormat; label: string; extensions: string[] }
 export interface GenOptions { length: number; lower: boolean; upper: boolean; digits: boolean; symbols: boolean }
@@ -465,6 +467,7 @@ export interface PassApi {
   generatePassphrase(words: number, separator: string, capitalize: boolean, number: boolean): Promise<string>
   generatePin(len: number): Promise<string>
   sshKeygen(comment: string): Promise<SshKeypair>
+  sshInspect(publicKey: string, privateKey: string): Promise<SshInspect>
   importFormats(): Promise<ImportFormatInfo[]>
   guessImportFormat(fileName: string, firstBytes: Uint8Array | string): Promise<ImportFormat | null>
   pinValid(pin: string): Promise<boolean>

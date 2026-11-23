@@ -112,6 +112,13 @@ pub fn ssh_keygen(comment: &str) -> Result<JsValue, JsError> {
     to_js(&beebeeb_pass::ssh::ssh_keygen(comment).map_err(err)?)
 }
 
+/// Describe a pasted key: `{algorithm, fingerprint, public}`. `public` may be blank when `private` is an
+/// unencrypted OpenSSH private key (the public key is derived). Throws on anything invalid.
+#[wasm_bindgen(js_name = sshInspect)]
+pub fn ssh_inspect(public: &str, private: &str) -> Result<JsValue, JsError> {
+    to_js(&beebeeb_pass::ssh::ssh_inspect(public, private).map_err(err)?)
+}
+
 /// Parse an export through the registry. `format` is a `Format::id()` (see `importFormats`). `password`
 /// opens the encrypted containers (`needsPassword`); it is passed on as typed.
 pub(crate) fn parse_import(
