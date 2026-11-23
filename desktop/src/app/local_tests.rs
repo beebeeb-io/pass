@@ -172,7 +172,6 @@ mod tests {
         s.data
             .export_path
             .replace_text(csv.to_string_lossy().into_owned());
-        s.data.account_password.text = PASSWORD.into();
         s.run_export();
         settle(&mut s);
         assert!(
@@ -182,6 +181,8 @@ mod tests {
             s.problem,
             server.calls()
         );
+        let text = std::fs::read_to_string(&csv).unwrap();
+        assert!(text.contains("Zqx-title-07-kwv"));
         s.close_export();
 
         // Lock, unlock with the password.

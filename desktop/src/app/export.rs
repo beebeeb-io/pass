@@ -2,7 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
-use beebeeb_pass::generator::{GeneratorError, PassphraseOptions, generate_pin, pin_entropy_bits};
+use beebeeb_pass::generator::{generate_pin, pin_entropy_bits, GeneratorError, PassphraseOptions};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenMode {
@@ -125,7 +125,7 @@ impl State {
             self.data.export_note = Some("Choose where to save the file.".into());
             return;
         }
-        if secret.is_empty() {
+        if secret.is_empty() && !(self.is_local() && kind == ExportKind::Csv) {
             self.data.export_note = Some(
                 match kind {
                     ExportKind::Encrypted => "Choose a password for the file.",
