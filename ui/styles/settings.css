@@ -37,7 +37,7 @@ button.set-mback { display: none; align-items: center; gap: 4px; align-self: fle
 /* Desktop pairing code: a tile inside the card, mono digits sized to fit, easy to read aloud and to compare with the PC. */
 .set-pin .dk-code { align-self: center; box-sizing: border-box; max-width: 100%; padding: 12px 12px 12px calc(12px + .25em); margin: 4px 0; background: var(--paper-3); border-radius: 12px;
   font-size: 22px; letter-spacing: .25em; line-height: 1.2; white-space: nowrap; user-select: all; }
-@media (max-width: 720px) {
+@media (max-width: 719px) {
   .app[data-mode=settings] .detail .backbtn:has(+ .set) { display: none; }
   .panel.set { grid-template-columns: 1fr; gap: 12px; }
   .set-nav { position: static; }
@@ -45,6 +45,15 @@ button.set-mback { display: none; align-items: center; gap: 4px; align-self: fle
   .set[data-view=list] .set-main { display: none; }
   .set[data-view=section] .set-nav { display: none; }
   .set[data-view=section] button.set-mback { display: inline-flex; }
+  /* Sub-pages: the same 16px gutter as the index (rail 8px + link 8px); captions sit on the card edge. */
+  .set-main { padding: 24px 16px; box-sizing: border-box; }
+  .set-main .gl { margin-left: 0; } .set-main p.note { margin: 0; }
+  /* A row with buttons: the group wraps under the label, full width, buttons side by side. */
+  .set-row:has(.ctl button:not(.set-val)) { flex-wrap: wrap; row-gap: 8px; padding-top: 8px; padding-bottom: 10px; }
+  .set-row:has(.ctl button:not(.set-val)) .txt { flex: 1 1 calc(100% - 30px); }
+  .set-row > .ctl:has(button:not(.set-val)) { flex: 1 1 100%; margin-left: 0; }
+  .set-row .ctl .ctl { flex: 1 1 0; margin-left: 0; min-width: 0; }
+  .set-row .ctl button:not(.set-val) { flex: 1 1 0; min-width: 0; }
 }
 .set-add { display: flex; align-items: center; gap: 8px; padding: 6px 14px; }
 .set-add button { height: 28px; }
