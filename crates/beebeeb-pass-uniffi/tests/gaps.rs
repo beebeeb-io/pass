@@ -322,6 +322,112 @@ fn share_item_after_an_edit_in_the_same_session_seals_the_edit() {
     assert_req(&host, "POST", "/shares");
 }
 
+/// Standard base64 with padding (the wire form of keys and ciphertexts).
+fn b64(bytes: &[u8]) -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn public_of(master: u8) -> String {
+    let m = beebeeb_core::kdf::MasterKey::from_bytes([master; 32]);
+    let private = beebeeb_core::opaque::derive_x25519_private(&m);
+    b64(&beebeeb_core::opaque::derive_x25519_public(&private))
+}
+
+/// The receiving account really opens the shared copy and finds the edit made in the sharer's session (a second
+/// session with its own master key; the only fake is the server, which relays what the sharer posted).
+#[test]
+fn shared_copy_carries_the_edit_made_in_the_same_session() {
+    let (s, host, v, _g) = setup();
+    let item = stored_item(&s, &host, &v);
+    // The sharer synced the vault earlier, so its cache holds revision 1 ("Example").
+    s.sync_vault(v.clone()).unwrap();
+    let edited = ITEM.replace("Example", "Edited");
+    host.route("PUT ", 200, r#"{"revision":2}"#);
+    s.save_item(v.clone(), item.clone(), edited, 1).unwrap();
+    let put: serde_json::Value =
+        serde_json::from_str(assert_req(&host, "PUT", &item).body.as_deref().unwrap()).unwrap();
+    let ct = put["ciphertext"].as_str().unwrap().to_string();
+    // The server now holds revision 2.
+    host.routes.lock().unwrap().insert(
+        0,
+        (
+            "/items?since".into(),
+            200,
+            format!(r#"{{"revision":2,"items":[{{"id":"{item}","revision":2,"deleted":false,"ciphertext":"{ct}"}}]}}"#),
+        ),
+    );
+    let (sender, receiver, share) = (new_id(), new_id(), new_id());
+    host.route("/auth/me", 200, &format!(r#"{{"user_id":"{sender}"}}"#));
+    host.route(
+        "/auth/public-key/",
+        200,
+        &format!(r#"{{"public_key":"{}"}}"#, public_of(8)),
+    );
+    host.route(
+        "POST /v1/pass/vaults",
+        200,
+        &format!(r#"{{"share_id":"{share}","recipient_id":"{receiver}"}}"#),
+    );
+    host.route("/approve", 200, "{}");
+    let fp = json(&s.safety(receiver.clone()).unwrap())["key_fp"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    host.clear();
+    s.share_item(
+        v.clone(),
+        item.clone(),
+        "b@beebeeb.io".into(),
+        "viewer".into(),
+        true,
+        fp,
+    )
+    .unwrap();
+    let posted = |m: &str, p: &str| -> serde_json::Value {
+        json(assert_req(&host, m, p).body.as_deref().unwrap())
+    };
+    let copy = posted("POST", "/shares")["ciphertext"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let wrapped = posted("POST", "/approve")["wrapped_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // The receiver: another account (other master key), served what the sharer posted.
+    let rhost = Host::default();
+    rhost.route(
+        "/auth/public-key/",
+        200,
+        &format!(r#"{{"public_key":"{}"}}"#, public_of(7)),
+    );
+    rhost.route(
+        "GET /v1/pass/shared-items/",
+        200,
+        &format!(
+            r#"{{"vault_id":"{v}","item_id":"{item}","from_id":"{sender}","wrapped_key":"{wrapped}","ciphertext":"{copy}"}}"#
+        ),
+    );
+    let r = PassSession::with_master_key(Arc::new(rhost.clone()), vec![8u8; 32]).unwrap();
+    let opened = json(&r.open_shared_item(share).unwrap());
+    assert_eq!(opened["item"]["title"], "Edited", "{opened}");
+}
+
 #[test]
 fn shared_items_list_and_open() {
     let (s, host, _, _g) = setup();
