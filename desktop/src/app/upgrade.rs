@@ -440,11 +440,14 @@ mod tests {
     }
 
     fn vault(name: &str) -> VaultInfo {
-        serde_json::from_value(serde_json::json!({
-            "id": Uuid::new_v4(), "role": "owner", "revision": 1,
-            "name": name, "icon": "", "color": ""
-        }))
-        .expect("VaultInfo")
+        VaultInfo {
+            id: Uuid::new_v4(),
+            role: beebeeb_pass::api::Role::Owner,
+            revision: 1,
+            name: name.into(),
+            icon: String::new(),
+            color: String::new(),
+        }
     }
 
     fn plan(account: Vec<VaultInfo>) -> UpgradePlan {
