@@ -198,7 +198,9 @@ fn persist(
     result: Result<(OpenVault, Snapshot), PassError>,
 ) -> Result<OpenVault, Fail> {
     let (vault, snap) = result.map_err(|e| fail_write(&e))?;
-    let _ = snap.save(dir);
+    if !snap.is_empty() {
+        let _ = snap.save(dir);
+    }
     Ok(vault)
 }
 
