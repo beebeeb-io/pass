@@ -392,6 +392,11 @@ impl State {
             self.print = print;
             self.touch();
         }
+        // A running worker job (import, export, upgrade, backup) counts as activity; the idle clock restarts
+        // when it ends (the clock runs every second meanwhile, see `next_due`).
+        if self.busy {
+            self.touch();
+        }
         if self.open.is_some()
             && self
                 .auto_lock_secs()
@@ -411,7 +416,7 @@ impl State {
         let lock = self
             .auto_lock_secs()
             .map(|l| (l - (self.now - self.last_activity)).max(0.1));
-        let code = self.totp_shown().then_some(1.0);
+        let code = (self.totp_shown() || (self.busy && lock.is_some())).then_some(1.0);
         [lock, code].into_iter().flatten().reduce(f64::min)
     }
 
@@ -505,8 +510,51 @@ mod tests {
     }
 
     #[test]
+    fn a_running_job_holds_off_the_auto_lock() {
+        use crate::net::{fake::Server, Net};
+        let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", uuid::Uuid::new_v4()));
+        let mut s = State::with(
+            dir,
+            Net::new(Server::default()),
+            "http://t/api".into(),
+            false,
+        );
+        s.open = Some(crate::store::OpenVault::new(
+            "T".into(),
+            uuid::Uuid::new_v4(),
+            vec![],
+            true,
+        ));
+        s.auto_lock = 0;
+        let limit = loop {
+            if let Some(l) = s.auto_lock_secs() {
+                break l;
+            }
+            s.cycle_auto_lock();
+        };
+        s.busy = true;
+        let mut t = 0.0;
+        while t < limit * 3.0 {
+            t += 1.0;
+            s.tick(t, t as u64);
+        }
+        assert!(
+            s.open.is_some(),
+            "a job past the auto-lock time keeps the vault open"
+        );
+        s.busy = false;
+        s.tick(t + 1.0, 0);
+        assert!(s.open.is_some());
+        s.tick(t + 1.0 + limit + 1.0, 0);
+        assert!(
+            s.open.is_none(),
+            "locks after the job ends plus the auto-lock time"
+        );
+    }
+
+    #[test]
     fn lock_empties_what_other_screens_hold() {
-        use crate::net::{Net, fake::Server};
+        use crate::net::{fake::Server, Net};
         let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", uuid::Uuid::new_v4()));
         let mut s = State::with(
             dir,
