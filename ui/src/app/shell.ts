@@ -258,12 +258,14 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   }
   function go(p: Panel) {
     if (p.k === 'list') return setFilter(p.filter)
+    const leavingEdit = panel.k === 'edit' && p.k === 'item' // a cancelled editor leaves no entry behind
     panel = p; setNav(false); setView('detail'); drawDetail(); drawSide()
-    record('push')
+    record(leavingEdit ? 'replace' : 'push')
   }
   function select(id: string) {
+    const leavingEdit = panel.k === 'edit' // a saved editor is replaced by the item it made
     ctx.sel = id; revealed.clear(); panel = { k: 'item' }; setView('detail'); drawList(); drawDetail(); drawSide()
-    record(quiet ? 'replace' : 'push')
+    record(quiet || leavingEdit ? 'replace' : 'push')
   }
   const current = () => ctx.rows.find((r) => r.id === ctx.sel)
 
@@ -411,7 +413,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     edit: (p) => editPanel(ctx, p.row, p.type, p.draft as Item | undefined),
     generator: () => generatorPanel(ctx),
     import: () => importPanel(ctx),
-    settings: () => settingsPanel(ctx),
+    settings: (p) => settingsPanel(ctx, p),
     list: (p) => itemlistPanel(ctx, p),
     history: (p) => historyPanel(ctx, p),
     share: (p) => sharePanel(ctx, p),
