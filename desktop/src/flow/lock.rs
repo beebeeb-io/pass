@@ -41,6 +41,40 @@ pub fn pin_failure(dir: &Path, f: beebeeb_pass::pin::PinFailure) -> Fail {
     }
 }
 
+/// Unlock the offline vault from `root.json`: the password, the platform unlock, or the password that also
+/// turns the platform unlock on. No server is asked; a PIN has no meaning here.
+pub fn unlock_local(s: &Shared, dir: &Path, how: How) -> Result<Opened, Fail> {
+    use crate::local::FsBackend;
+    use crate::net::block_on;
+    use beebeeb_pass::local::LocalRoot;
+    use beebeeb_pass::store::LocalTransport;
+    let mut file = flow::local::load_file(dir).ok_or(Fail::Failed)?;
+    let wrong = |_| Fail::WrongPassword;
+    let root = match &how {
+        How::Pin(_) => return Err(Fail::Failed),
+        How::Password(pw) => LocalRoot::open_password(&file, pw).map_err(wrong)?,
+        How::PasswordTurnOnHello(pw) => {
+            let root = LocalRoot::open_password(&file, pw).map_err(wrong)?;
+            let secret = hello::secret(true).map_err(Fail::Hello)?;
+            root.add_secret(&mut file, flow::local::LOCAL_PLATFORM, &secret)
+                .map_err(|_| Fail::Failed)?;
+            block_on(file.save(&FsBackend::new(dir))).map_err(|_| Fail::Disk)?;
+            root
+        }
+        How::Hello => {
+            let secret = hello::secret(false).map_err(Fail::Hello)?;
+            LocalRoot::open_secret(&file, flow::local::LOCAL_PLATFORM, &secret).map_err(wrong)?
+        }
+    };
+    let store = block_on(LocalTransport::open(FsBackend::new(dir))).map_err(|_| Fail::Disk)?;
+    let vault = lock(s).open_local(root, store).map_err(|_| Fail::Failed)?;
+    Ok(Opened {
+        vault,
+        keybag: None,
+        note: None,
+    })
+}
+
 /// Unlock from the keybag. Offline (or with the session gone) the last synced copy opens read-only.
 pub fn unlock(s: &Shared, dir: &Path, bag: &Keybag, how: How) -> Result<Opened, Fail> {
     let key_fail = |e: KeyError| match e {

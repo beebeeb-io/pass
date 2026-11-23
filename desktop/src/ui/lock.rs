@@ -46,6 +46,9 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
         Some(Step::Unavailable) => return hello_unavailable(t),
         None => {}
     }
+    if s.is_local() {
+        return local_locked(s, t);
+    }
     let hello_on = s.hello_ok
         && s.keybag.as_ref().is_some_and(|k| k.has_hello())
         && !u.hello_paused()
@@ -161,6 +164,108 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
         }
     }
     c = c.child(outline("unlock-sign-out", "Sign out", t).on_press(|s: &mut State| s.sign_out()));
+    lock_card(t, c)
+}
+
+/// The offline vault's lock screen: no account, no email, no PIN.
+fn local_locked(s: &State, t: &Theme) -> El {
+    let u = &s.lock_ui;
+    let name = crate::platform::unlock_name();
+    if let Some(Step::Offer) = u.step {
+        return hello_offer(s, t);
+    }
+    let mut c = col()
+        .gap(12.0)
+        .child(
+            row()
+                .gap(8.0)
+                .items_center()
+                .child(label("title", "Beebeeb Pass", H1, t.text))
+                .child(super::share::pill("local-pill", "Offline", t)),
+        )
+        .child(label(
+            "lede",
+            "On this computer only",
+            type_::BODY,
+            t.text_secondary,
+        ));
+    if u.forgot {
+        c = c
+            .child(input_submit(
+                "recover-phrase",
+                "Recovery phrase",
+                "12 words",
+                &u.phrase,
+                t,
+                |s: &mut State| &mut s.lock_ui.phrase,
+                |s: &mut State, _| s.submit_recover(),
+            ))
+            .child(input_submit(
+                "recover-password",
+                "New password",
+                "A new password",
+                &u.new_password,
+                t,
+                |s: &mut State| &mut s.lock_ui.new_password,
+                |s: &mut State, _| s.submit_recover(),
+            ))
+            .child(problem(s, t))
+            .child(
+                primary(
+                    "recover-submit",
+                    if s.busy {
+                        "Unlocking…"
+                    } else {
+                        "Set password and unlock"
+                    },
+                    t,
+                )
+                .on_press(|s: &mut State| s.submit_recover()),
+            )
+            .child(
+                outline("recover-back", "Back to password", t)
+                    .on_press(|s: &mut State| s.toggle_forgot()),
+            );
+        return lock_card(t, c);
+    }
+    c = c
+        .child(input_submit(
+            "unlock-password",
+            "Password",
+            "Your vault password",
+            &s.password,
+            t,
+            |s: &mut State| &mut s.password,
+            |s: &mut State, _| s.submit_unlock(),
+        ))
+        .child(problem(s, t))
+        .child(
+            primary(
+                "unlock-submit",
+                if s.busy { "Unlocking…" } else { "Unlock" },
+                t,
+            )
+            .on_press(|s: &mut State| s.submit_unlock()),
+        );
+    if s.local_hello_on() {
+        c = c.child(
+            outline("unlock-hello", &format!("Unlock with {name}"), t)
+                .on_press(|s: &mut State| s.unlock_hello()),
+        );
+    } else if s.hello_ok {
+        c = c.child(
+            outline("unlock-hello-offer", &format!("Turn on {name}"), t)
+                .on_press(|s: &mut State| s.show_hello_step(true)),
+        );
+    }
+    c = c.child(
+        outline(
+            "unlock-forgot",
+            "Forgot your password? Use your recovery phrase",
+            t,
+        )
+        .on_press(|s: &mut State| s.toggle_forgot()),
+    );
     lock_card(t, c)
 }
 
