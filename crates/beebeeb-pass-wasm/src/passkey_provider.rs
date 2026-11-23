@@ -13,8 +13,16 @@ pub fn passkey_provider_create(
     origin: &str,
     now_ms: f64,
     user_verified: bool,
+    backed_up: bool,
 ) -> Result<JsValue, JsError> {
-    let c = pk::create(request_json, origin, now_ms as i64, user_verified).map_err(pe)?;
+    let c = pk::create(
+        request_json,
+        origin,
+        now_ms as i64,
+        user_verified,
+        backed_up,
+    )
+    .map_err(pe)?;
     to_js(&serde_json::json!({ "record": c.record, "credential": c.credential }))
 }
 
@@ -25,12 +33,13 @@ pub fn passkey_provider_get(
     request_json: &str,
     origin: &str,
     user_verified: bool,
+    backed_up: bool,
 ) -> Result<JsValue, JsError> {
     let json = js_sys::JSON::stringify(&record).map_err(|e| JsError::new(&format!("{e:?}")))?;
     let json: String = json.into();
     let rec: Passkey =
         serde_json::from_str(&json).map_err(|_| JsError::new("auth: passkey_malformed"))?;
-    to_js(&pk::get(&rec, request_json, origin, user_verified).map_err(pe)?)
+    to_js(&pk::get(&rec, request_json, origin, user_verified, backed_up).map_err(pe)?)
 }
 
 /// Whether a page at `origin` may use `rpId` (https or localhost, own host or parent, never a public suffix).

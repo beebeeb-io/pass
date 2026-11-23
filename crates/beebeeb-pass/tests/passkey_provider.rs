@@ -1,11 +1,11 @@
 //! Passkey provider: create -> get against core's verifier, the fixed vector, refusals.
-use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine;
 use beebeeb_core::webauthn_cred::{self, CredentialKey};
-use beebeeb_pass::PassError;
 use beebeeb_pass::model::Passkey;
-use beebeeb_pass::passkey_provider::{AAGUID, create, get, rp_id_allowed};
-use serde_json::{Value, json};
+use beebeeb_pass::passkey_provider::{create, get, rp_id_allowed, AAGUID};
+use beebeeb_pass::PassError;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 const ORIGIN: &str = "https://login.example.com";
@@ -40,6 +40,7 @@ fn create_then_get_verifies() {
         &create_req(Some("example.com"), &[-7, -257]),
         ORIGIN,
         1_700_000_000_000,
+        true,
         true,
     )
     .unwrap();
@@ -96,17 +97,15 @@ fn create_then_get_verifies() {
     let get_req = json!({"challenge": CHALLENGE, "rpId": "example.com",
         "allowCredentials": [{"id": c.record.credential_id}]})
     .to_string();
-    let a = get(&c.record, &get_req, ORIGIN, true).unwrap();
+    let a = get(&c.record, &get_req, ORIGIN, true, true).unwrap();
     let ad = u(s(&a, &["response", "authenticatorData"]));
     assert_eq!(ad.len(), 37);
     assert_eq!(ad[32], 0x01 | 0x04 | 0x08 | 0x10);
     assert_eq!(ad[33..], [0, 0, 0, 0]);
     let cd = u(s(&a, &["response", "clientDataJSON"]));
-    assert!(
-        String::from_utf8(cd.clone())
-            .unwrap()
-            .starts_with("{\"type\":\"webauthn.get\",\"challenge\":")
-    );
+    assert!(String::from_utf8(cd.clone())
+        .unwrap()
+        .starts_with("{\"type\":\"webauthn.get\",\"challenge\":"));
     let hash: [u8; 32] = Sha256::digest(&cd).into();
     let sig = u(s(&a, &["response", "signature"]));
     assert!(webauthn_cred::verify(cose, &ad, &hash, &sig).unwrap());
@@ -143,7 +142,7 @@ fn hex(s: &str) -> Vec<u8> {
 fn fixed_key_vector() {
     let rec = fixed_record();
     let req = json!({"challenge": CHALLENGE, "rpId": "example.com"}).to_string();
-    let a = get(&rec, &req, ORIGIN, true).unwrap();
+    let a = get(&rec, &req, ORIGIN, true, true).unwrap();
     let ad = u(s(&a, &["response", "authenticatorData"]));
     assert_eq!(
         ad,
@@ -156,7 +155,7 @@ fn fixed_key_vector() {
     );
     let sig = u(s(&a, &["response", "signature"]));
     // RFC 6979: same key and message, same bytes, every time.
-    assert_eq!(a, get(&rec, &req, ORIGIN, true).unwrap());
+    assert_eq!(a, get(&rec, &req, ORIGIN, true, true).unwrap());
     let scalar: [u8; 32] = std::array::from_fn(|i| i as u8 + 1);
     let key = CredentialKey::from_secret_bytes(&scalar).unwrap();
     let cd = u(s(&a, &["response", "clientDataJSON"]));
@@ -200,6 +199,7 @@ fn refusals() {
             &create_req(Some("co.uk"), &[-7]),
             "https://example.co.uk",
             0,
+            true,
             true
         )),
         "passkey_rp_mismatch"
@@ -209,6 +209,7 @@ fn refusals() {
             &create_req(Some("github.io"), &[-7]),
             "https://ann.github.io",
             0,
+            true,
             true
         )),
         "passkey_rp_mismatch"
@@ -218,6 +219,7 @@ fn refusals() {
             &create_req(Some("other.com"), &[-7]),
             ORIGIN,
             0,
+            true,
             true
         )),
         "passkey_rp_mismatch"
@@ -227,6 +229,7 @@ fn refusals() {
             &create_req(None, &[-7]),
             "http://example.com",
             0,
+            true,
             true
         )),
         "passkey_rp_mismatch"
@@ -236,23 +239,33 @@ fn refusals() {
             &create_req(Some("example.com"), &[-257]),
             ORIGIN,
             0,
+            true,
             true
         )),
         "passkey_alg_unsupported"
     );
-    assert_eq!(code(create("{nope", ORIGIN, 0, true)), "passkey_malformed");
+    assert_eq!(
+        code(create("{nope", ORIGIN, 0, true, true)),
+        "passkey_malformed"
+    );
     // rp.id absent -> the page's host
-    let c = create(&create_req(None, &[-7]), ORIGIN, 0, true).unwrap();
+    let c = create(&create_req(None, &[-7]), ORIGIN, 0, true, true).unwrap();
     assert_eq!(c.record.rp_id, "login.example.com");
     // a record for another rp cannot sign here
     let mut rec = fixed_record();
     rec.rp_id = "other.com".into();
     let req = json!({"challenge": CHALLENGE, "rpId": "example.com"}).to_string();
-    assert_eq!(code(get(&rec, &req, ORIGIN, true)), "passkey_rp_mismatch");
+    assert_eq!(
+        code(get(&rec, &req, ORIGIN, true, true)),
+        "passkey_rp_mismatch"
+    );
     // a damaged key is malformed, not a panic
     let mut rec = fixed_record();
     rec.key = "AAAA".into();
-    assert_eq!(code(get(&rec, &req, ORIGIN, true)), "passkey_malformed");
+    assert_eq!(
+        code(get(&rec, &req, ORIGIN, true, true)),
+        "passkey_malformed"
+    );
 }
 
 #[test]
@@ -260,15 +273,31 @@ fn uv_flag_follows_the_caller() {
     let rec = fixed_record();
     let req = json!({"challenge": CHALLENGE, "rpId": "example.com"}).to_string();
     let flags = |v: &Value| u(s(v, &["response", "authenticatorData"]))[32];
-    assert_eq!(flags(&get(&rec, &req, ORIGIN, true).unwrap()), 0x1d);
-    assert_eq!(flags(&get(&rec, &req, ORIGIN, false).unwrap()), 0x19);
-    let create_flags = |uv| {
+    assert_eq!(flags(&get(&rec, &req, ORIGIN, true, true).unwrap()), 0x1d);
+    assert_eq!(flags(&get(&rec, &req, ORIGIN, false, true).unwrap()), 0x19);
+    let create_flags = |uv, bs| {
         flags(
-            &create(&create_req(None, &[-7]), ORIGIN, 0, uv)
+            &create(&create_req(None, &[-7]), ORIGIN, 0, uv, bs)
                 .unwrap()
                 .credential,
         )
     };
-    assert_eq!(create_flags(true), 0x5d);
-    assert_eq!(create_flags(false), 0x59);
+    assert_eq!(create_flags(true, true), 0x5d);
+    assert_eq!(create_flags(false, true), 0x59);
+}
+
+#[test]
+fn bs_flag_follows_backed_up_be_always() {
+    let rec = fixed_record();
+    let req = json!({"challenge": CHALLENGE, "rpId": "example.com"}).to_string();
+    let flags = |v: &Value| u(s(v, &["response", "authenticatorData"]))[32];
+    for bs in [false, true] {
+        let f = flags(&get(&rec, &req, ORIGIN, true, bs).unwrap());
+        assert_eq!(f & 0x08, 0x08);
+        assert_eq!(f & 0x10, if bs { 0x10 } else { 0 });
+        let c = create(&create_req(None, &[-7]), ORIGIN, 0, true, bs).unwrap();
+        let f = flags(&c.credential);
+        assert_eq!(f & 0x08, 0x08);
+        assert_eq!(f & 0x10, if bs { 0x10 } else { 0 });
+    }
 }
