@@ -153,4 +153,59 @@ pub trait PassTransport {
             "vault delete is not supported by this transport".into(),
         ))
     }
+
+    // Attachments. Defaults are 501 (never `Network`: that would trigger the snapshot fallbacks in sync).
+    async fn attachment_create(
+        &self,
+        _vault_id: &Uuid,
+        _item_id: &Uuid,
+        _attachment_id: &str,
+        _stored_size: u64,
+        _chunks: u32,
+    ) -> Result<(), TransportError> {
+        Err(unsupported())
+    }
+    async fn attachment_put_chunk(
+        &self,
+        _vault_id: &Uuid,
+        _item_id: &Uuid,
+        _attachment_id: &str,
+        _index: u32,
+        _frame: &[u8],
+    ) -> Result<(), TransportError> {
+        Err(unsupported())
+    }
+    async fn attachment_complete(
+        &self,
+        _vault_id: &Uuid,
+        _item_id: &Uuid,
+        _attachment_id: &str,
+    ) -> Result<(), TransportError> {
+        Err(unsupported())
+    }
+    async fn attachment_get_chunk(
+        &self,
+        _vault_id: &Uuid,
+        _item_id: &Uuid,
+        _attachment_id: &str,
+        _index: u32,
+    ) -> Result<Vec<u8>, TransportError> {
+        Err(unsupported())
+    }
+    /// An absent attachment is `Ok`.
+    async fn attachment_delete(
+        &self,
+        _vault_id: &Uuid,
+        _item_id: &Uuid,
+        _attachment_id: &str,
+    ) -> Result<(), TransportError> {
+        Err(unsupported())
+    }
+}
+
+fn unsupported() -> TransportError {
+    TransportError::Http {
+        status: 501,
+        body: "unsupported".into(),
+    }
 }
