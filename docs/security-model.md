@@ -53,9 +53,11 @@ Keys and the token live in wasm memory only while unlocked. Reload, a new tab or
 - **Key wraps and hashes (N10):** the server stores wrapped keys as opaque bytes, so a manager can approve an invite
   with a useless wrap (denial of service). Invite and emergency e-mail hashes are unsalted, so a database leak
   allows confirming a guessed address.
-- **Local files (N11):** the desktop keybag is written with default permissions and removed without wiping, and a
-  process that controls the app's environment can point it at another API or directory (sign-in still needs the
-  account record).
+- **Local files (N11):** the desktop keybag, snapshot and PIN file are written through a unique temp file, synced,
+  mode 0600 in a 0700 folder on unix, and erased by overwriting with zeros before removal. On Windows they stay
+  in the per-user %APPDATA% folder and rely on its access rules. Not fixed: wiping is best effort on SSDs and
+  copy-on-write file systems, which may keep old blocks, and a process that controls the app's environment
+  variables can still point it at another folder or API (sign-in still needs the account record).
 - **Native host (N12, N13):** the app and the host verify each other by path and, on release Windows, signature;
   same-user malware can replace both. Nothing forces the person to read the pairing code before clicking confirm,
   and one pairing at a time means a local process can hold the prompt open.
