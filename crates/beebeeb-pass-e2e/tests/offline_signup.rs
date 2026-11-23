@@ -44,7 +44,7 @@ fn mail_code(mailpit: &str, len: usize) -> String {
                 "-s",
                 "-m",
                 "3",
-                &format!("{mailpit}/api/v1/search?query=subject:code&limit=1"),
+                &format!("{mailpit}/api/v1/messages?limit=1"),
             ])
             .output()
             .unwrap();
