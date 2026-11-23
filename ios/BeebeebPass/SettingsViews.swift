@@ -112,7 +112,7 @@ struct SettingsView: View {
                         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                 }.accessibilityIdentifier("sign-out").padding(.top, 8)
                 Text("Signing out removes your vault and keys from this iPhone.").font(.system(size: 13)).foregroundStyle(t.textTertiary)
-            }.padding(.horizontal, 16).padding(.bottom, 200)
+            }.padding(.horizontal, 16).padding(.bottom, 30)
         }
         .background(t.surface)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
@@ -162,7 +162,7 @@ struct SettingsView: View {
     private func row(_ icon: String, _ title: String, _ value: String?, chevron: Bool = false,
                      @ViewBuilder trailing: () -> some View = { EmptyView() }) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).frame(width: 22).foregroundStyle(t.textSecondary).accessibilityHidden(true)
+            Image(systemName: icon).frame(width: 22).foregroundStyle(t.textSecondary).accessibilityHidden(true).accessibilityIdentifier("row-icon-\(title)")
             Text(title).font(.system(size: 17))
             Spacer()
             trailing()
