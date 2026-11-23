@@ -324,7 +324,10 @@ mod tests {
                 return Ok((200, "{}".into()));
             }
             if method == "GET"
-                && path.ends_with("/items")
+                && path
+                    .split('?')
+                    .next()
+                    .is_some_and(|p| p.ends_with("/items"))
                 && self.break_items.load(Ordering::SeqCst)
             {
                 return Ok((500, "{}".into()));
@@ -374,7 +377,7 @@ mod tests {
         settle(&mut s);
         assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
         let personal = s.open.as_ref().unwrap().vault_id;
-        let mut make = |name: &str| {
+        let make = |name: &str| {
             let mut g = s.session.lock().unwrap();
             g.with_parts(|auth, c| {
                 crate::net::block_on(c.create_new_vault(

@@ -173,7 +173,7 @@ fn confirm_card(s: &State, t: &Theme) -> El {
                         .on_press(|s: &mut State| s.cancel_confirm()),
                 )
                 .child(
-                    destructive("confirm-yes", yes, true, t).on_press(|s: &mut State| {
+                    destructive("confirm-yes", yes, true, t).on_press(move |s: &mut State| {
                         if keep_copy {
                             s.sign_out_keeping_a_copy()
                         } else {
