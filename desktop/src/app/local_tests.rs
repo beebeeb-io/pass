@@ -216,8 +216,20 @@ mod tests {
                 assert!(!has(&bytes, n.as_bytes()), "{name} holds plaintext");
             }
             assert!(!has(&bytes, &blob[..64]), "{name} holds the attachment");
-            for w in &words {
-                assert!(!has_word(&bytes, w), "{name} holds a phrase word");
+            // Ciphertext (attachment chunks, item blobs) holds any 3-8 letter word by chance, so a lone word counts
+            // only in text files (JSON); in every file, three words in a row (any separator) would be the phrase.
+            if std::str::from_utf8(&bytes).is_ok() {
+                for w in &words {
+                    assert!(!has_word(&bytes, w), "{name} holds a phrase word");
+                }
+            }
+            for run in words.windows(3) {
+                for sep in [" ", "-", ",", "", "\n", "\",\""] {
+                    assert!(
+                        !has(&bytes, run.join(sep).as_bytes()),
+                        "{name} holds the phrase"
+                    );
+                }
             }
         }
         let _ = std::fs::remove_dir_all(&root);
