@@ -27,6 +27,11 @@ mod item;
 mod link;
 mod list;
 mod lock;
+mod backup;
+mod downgrade;
+mod gate;
+mod local;
+mod upgrade;
 mod onboard;
 mod quick;
 mod send;
@@ -48,6 +53,9 @@ use syncbar::*;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = theme(s.dark(cx.system_dark()));
+    if s.is_local() && gate::needs_account(s.screen) {
+        return gate::view(s, &t);
+    }
     let body = match s.screen {
         Screen::Welcome => welcome(&t),
         Screen::SignIn => sign_in(s, &t),
@@ -69,6 +77,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::History => history::view(s, &t),
         Screen::Attachments => attachments::view(s, &t),
         Screen::Link => link::view(s, &t),
+        Screen::Local => local::view(s, &t),
+        Screen::Upgrade => upgrade::view(s, &t),
+        Screen::Downgrade => downgrade::view(s, &t),
+        Screen::Backups => backup::view(s, &t),
     };
     let mut page = col().w_full().h_full().fill(t.bg);
     if let Some(card) = browser::pair_card(s, &t) {

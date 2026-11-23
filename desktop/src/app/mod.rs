@@ -49,6 +49,12 @@ mod history;
 mod import;
 mod item;
 pub mod link;
+mod backup;
+mod downgrade;
+mod local;
+#[cfg(test)]
+mod local_tests;
+mod upgrade;
 #[cfg(target_os = "macos")]
 #[path = "../macos/menu.rs"]
 pub mod menu;
@@ -62,6 +68,9 @@ pub mod travel;
 pub mod window;
 
 pub use export::{ExportKind, GenMode};
+
+/// "Get Beebeeb": the pricing page, opened in the browser.
+pub const GET_BEEBEEB_URL: &str = "https://beebeeb.io/pricing";
 
 pub const FAMILIES: (&str, &str) = ("Inter", "JetBrains Mono");
 
@@ -123,6 +132,14 @@ pub enum Screen {
     Attachments,
     /// Link area (wave 2 fills it in).
     Link,
+    /// Set up or show the offline vault.
+    Local,
+    /// Move the offline vault into an account.
+    Upgrade,
+    /// Move an account vault offline.
+    Downgrade,
+    /// Backups of the offline vault.
+    Backups,
 }
 
 /// What the right-hand pane of the vault shows.
@@ -240,6 +257,11 @@ pub struct State {
     print: u64,
     /// The lock screen's own state: notice, Hello tries, PIN.
     pub lock_ui: LockUi,
+    /// The offline vault on this PC, if any.
+    pub local: local::LocalUi,
+    pub upgrade: upgrade::UpgradeUi,
+    pub downgrade: downgrade::DowngradeUi,
+    pub backup: backup::BackupUi,
     /// Debug demo `hello`: the Hello keybag is made and opened against a sample vault, with no server.
     #[cfg(debug_assertions)]
     pub demo_hello: bool,
@@ -290,8 +312,17 @@ impl State {
             email.text = k.email.clone();
         }
         let lock_ui = LockUi::load(&dir);
+        let local_file = if crate::local::has_local(&dir) {
+            crate::net::block_on(beebeeb_pass::local::LocalRootFile::load(
+                &crate::local::FsBackend::new(&dir),
+            ))
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
         State {
-            screen: if keybag.is_some() {
+            screen: if keybag.is_some() || local_file.is_some() {
                 Screen::Locked
             } else {
                 Screen::Welcome
@@ -355,6 +386,10 @@ impl State {
             clear_clip: false,
             print: 0,
             lock_ui,
+            local: local::LocalUi { file: local_file },
+            upgrade: upgrade::UpgradeUi::default(),
+            downgrade: downgrade::DowngradeUi::default(),
+            backup: backup::BackupUi::default(),
             #[cfg(debug_assertions)]
             demo_hello: false,
         }
@@ -630,6 +665,33 @@ mod tests {
             "http://test/api".into(),
             false,
         )
+    }
+
+    #[test]
+    fn starts_at_welcome_on_an_empty_dir() {
+        let dir = temp_dir();
+        let s = app(&Server::default(), &dir);
+        assert_eq!(s.screen, Screen::Welcome);
+        assert!(!s.is_local());
+    }
+
+    #[test]
+    #[ignore = "LocalRootFile load/save are po-01 stubs until po-03 merges; drop this then"]
+    fn a_local_vault_starts_locked() {
+        use beebeeb_pass::local::LocalRootFile;
+        let dir = temp_dir();
+        let file = LocalRootFile {
+            v: 1,
+            store_id: Uuid::new_v4(),
+            created_ms: 0,
+            phrase_saved: false,
+        };
+        let b = crate::local::FsBackend::new(&dir);
+        crate::net::block_on(file.save(&b)).unwrap();
+        assert!(crate::local::has_local(&dir));
+        let s = app(&Server::default(), &dir);
+        assert_eq!(s.screen, Screen::Locked);
+        assert!(s.is_local());
     }
 
     fn field(name: &str, kind: FieldKind, value: &str) -> Field {
