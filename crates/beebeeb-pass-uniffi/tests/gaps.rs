@@ -128,12 +128,19 @@ impl HttpFetch for Host {
     }
 }
 
-fn setup() -> (Arc<PassSession>, Host, String) {
+/// The pin store (`PEERS`) is process-global, as in production (one session per process), so tests that
+/// share a process must not interleave: every test holds this guard for its whole body.
+static PROCESS_STATE: Mutex<()> = Mutex::new(());
+
+type Guard = std::sync::MutexGuard<'static, ()>;
+
+fn setup() -> (Arc<PassSession>, Host, String, Guard) {
+    let guard = PROCESS_STATE.lock().unwrap_or_else(|e| e.into_inner());
     let host = Host::default();
     let s = PassSession::with_master_key(Arc::new(host.clone()), vec![7u8; 32]).unwrap();
     let vault = new_id();
     s.new_local_vault(vault.clone()).unwrap();
-    (s, host, vault)
+    (s, host, vault, guard)
 }
 
 const ITEM: &str = r#"{"type":"login","title":"Example","fields":[],"urls":[],"notes":"n","created":1,"updated":1}"#;
@@ -178,7 +185,7 @@ fn json(s: &str) -> serde_json::Value {
 
 #[test]
 fn vault_color_and_delete() {
-    let (s, host, vault) = setup();
+    let (s, host, vault, _g) = setup();
     host.route("POST /v1/pass/vaults", 201, r#"{"id":"x","revision":1}"#);
     s.create_vault_with_color("Work".into(), "key".into(), "#fff".into())
         .unwrap();
@@ -208,7 +215,7 @@ fn vault_color_and_delete() {
 
 #[test]
 fn share_vault_calls() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     host.route("/members", 200, "[]");
     host.route("/pass/invites", 200, "[]");
     assert_eq!(json(&s.members(v.clone()).unwrap()), serde_json::json!([]));
@@ -258,7 +265,7 @@ fn share_vault_calls() {
 
 #[test]
 fn share_item_learns_the_key_by_pulling_then_shares() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     let item = stored_item(&s, &host, &v);
     let _ = s.share_item(
         v.clone(),
@@ -284,7 +291,7 @@ fn share_item_learns_the_key_by_pulling_then_shares() {
 
 #[test]
 fn shared_items_list_and_open() {
-    let (s, host, _) = setup();
+    let (s, host, _, _g) = setup();
     host.route("/shared-items", 200, "[]");
     assert_eq!(json(&s.shared_items().unwrap()), serde_json::json!([]));
     assert_req(&host, "GET", "/v1/pass/shared-items");
@@ -295,7 +302,7 @@ fn shared_items_list_and_open() {
 
 #[test]
 fn send_create_list_revoke_open() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     let item = stored_item(&s, &host, &v);
     host.route("POST /v1/pass/send", 201, r#"{"id":"abc"}"#);
     let created = json(
@@ -328,7 +335,7 @@ fn send_create_list_revoke_open() {
 
 #[test]
 fn emergency_calls() {
-    let (s, host, _) = setup();
+    let (s, host, _, _g) = setup();
     host.route(
         "GET /v1/pass/emergency",
         200,
@@ -379,7 +386,7 @@ fn emergency_calls() {
 
 #[test]
 fn travel_calls() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     host.route("GET /v1/pass/settings", 200, r#"{"travel_mode":true}"#);
     assert!(s.travel_state().unwrap());
     s.travel_set(true, None).unwrap();
@@ -395,7 +402,7 @@ fn travel_calls() {
 
 #[test]
 fn history_and_restore() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     let item = stored_item(&s, &host, &v);
     let rows = json(&s.item_history(v.clone(), item.clone()).unwrap());
     assert_eq!(rows[0]["revision"], 1);
@@ -412,7 +419,7 @@ fn history_and_restore() {
 
 #[test]
 fn health_report_and_strength() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     stored_item(&s, &host, &v);
     host.route("/pass/breach/", 200, "");
     let r = json(&s.health_report(vec![v]).unwrap());
@@ -437,7 +444,7 @@ fn health_report_and_strength() {
 
 #[test]
 fn export_encrypted_and_csv() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     stored_item(&s, &host, &v);
     host.route("GET /v1/pass/vaults ", 200, "{}");
     // Vault list comes from the server; with no vaults listed the export has nothing to read, but the
@@ -461,7 +468,7 @@ fn export_encrypted_and_csv() {
 
 #[test]
 fn step_up_and_delete_account_send_the_confirm_header() {
-    let (s, host, _) = setup();
+    let (s, host, _, _g) = setup();
     assert!(
         s.step_up("pw".into()).is_err(),
         "no OPAQUE server behind the fake"
@@ -500,7 +507,7 @@ fn sign_up_and_recovery_start_over_the_host() {
 
 #[test]
 fn sessions_devices_activity() {
-    let (s, host, _) = setup();
+    let (s, host, _, _g) = setup();
     let row = r#"{"id":"s1","device_name":"iPhone","client":"ios","created_at":1,"last_seen_at":2,"current":true}"#;
     host.route(
         "GET /v1/account/sessions",
@@ -551,7 +558,7 @@ impl AttachProgress for Count {
 
 #[test]
 fn attach_usage_upload_download_delete() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     host.route(
         "/v1/pass/usage",
         200,
@@ -624,7 +631,7 @@ fn attach_usage_upload_download_delete() {
 
 #[test]
 fn peers_blob_keeps_dirty_until_saved_and_lock_drops_the_store() {
-    let (s, host, _) = setup();
+    let (s, host, _, _g) = setup();
     let id = new_id();
     host.route(
         "GET /v1/pass/emergency",
