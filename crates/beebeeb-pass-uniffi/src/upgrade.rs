@@ -492,7 +492,7 @@ mod tests {
                 })),
                 ("POST", ["v1", "auth", "key-proof", "finish"]) => {
                     if self.refuse_finish {
-                        (403, r#"{"error":"bad_proof"}"#.into())
+                        (401, r#"{"error":"bad_proof"}"#.into())
                     } else {
                         json(serde_json::json!({}))
                     }
