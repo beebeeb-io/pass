@@ -34,15 +34,26 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                 })),
         );
     body = if csv {
-        body.child(label(
+        let warned = body.child(label(
             "exp-warn",
             "A CSV file is not encrypted: anyone who gets it can read your passwords. It leaves out custom fields, passkeys and attachments.",
             type_::BODY,
             crate::tokens::red_text(t.dark),
-        ).wrap())
-        .child(
-            input_submit("exp-account", "Your Beebeeb password", "Confirm it is you", &d.account_password, t, |s: &mut State| &mut s.data.account_password, |s: &mut State, _| s.run_export()),
-        )
+        ).wrap());
+        // No account in local mode: the unlocked vault is the proof, so nothing to confirm.
+        if s.is_local() {
+            warned
+        } else {
+            warned.child(input_submit(
+                "exp-account",
+                "Your Beebeeb password",
+                "Confirm it is you",
+                &d.account_password,
+                t,
+                |s: &mut State| &mut s.data.account_password,
+                |s: &mut State, _| s.run_export(),
+            ))
+        }
     } else {
         body.child(label(
             "exp-hint",
@@ -96,4 +107,57 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     body.scroll(rune::ScrollSpec {
         stick_bottom: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::{ExportKind, Screen, State, MAIN_SIZE};
+    use crate::net::Net;
+    use rune::{Env, Runtime};
+    use std::time::Duration;
+    use uuid::Uuid;
+
+    fn state() -> State {
+        State::with(
+            std::env::temp_dir().join(format!("bbpass-po36-{}", Uuid::new_v4())),
+            Net::new(crate::net::fake::Server::default()),
+            "http://127.0.0.1:9".into(),
+            false,
+        )
+    }
+
+    fn has_account_field(s: State) -> bool {
+        let mut rt = Runtime::new(
+            s,
+            crate::ui::view,
+            MAIN_SIZE,
+            Env {
+                system_dark: false,
+                scale: 1.0,
+            },
+        );
+        rt.state.screen = Screen::Export;
+        rt.state.data.export_kind = ExportKind::Csv;
+        rt.frame(0.0);
+        rt.find("exp-account").is_some()
+    }
+
+    #[test]
+    fn local_mode_asks_no_account_password_account_mode_does() {
+        assert!(has_account_field(state()), "account mode keeps the field");
+        let mut s = state();
+        s.start_local();
+        s.local.password.text = "a long local test password 42".into();
+        s.local.confirm.text = "a long local test password 42".into();
+        s.local_password_next();
+        for _ in 0..1200 {
+            s.drain();
+            if !s.busy {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(s.is_local(), "{:?}", s.problem);
+        assert!(!has_account_field(s), "local mode has no account field");
+    }
 }
