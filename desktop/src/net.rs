@@ -48,6 +48,18 @@ pub trait Backend: Send + Sync {
         path: &str,
         body: Option<String>,
     ) -> Result<(u16, String), TransportError>;
+    /// A binary request (attachment chunks). Backends that only speak JSON refuse.
+    fn call_bytes(
+        &self,
+        _method: &str,
+        _path: &str,
+        _body: Option<Vec<u8>>,
+        _content_type: Option<&str>,
+    ) -> Result<(u16, Vec<u8>), TransportError> {
+        Err(TransportError::Network(
+            "binary requests are not supported by this backend".into(),
+        ))
+    }
     fn set_token(&self, token: Option<&str>);
 }
 
@@ -98,6 +110,16 @@ impl HttpDriver for Net {
         self.backend.call(method, path, body)
     }
 
+    async fn request_bytes(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        content_type: Option<&str>,
+    ) -> Result<(u16, Vec<u8>), TransportError> {
+        self.backend.call_bytes(method, path, body, content_type)
+    }
+
     fn set_session_token(&self, token: Option<&str>) {
         self.set_token(token);
     }
@@ -113,6 +135,16 @@ impl Backend for Live {
         body: Option<String>,
     ) -> Result<(u16, String), TransportError> {
         block_on(self.0.request(method, path, body))
+    }
+
+    fn call_bytes(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        content_type: Option<&str>,
+    ) -> Result<(u16, Vec<u8>), TransportError> {
+        block_on(self.0.request_bytes(method, path, body, content_type))
     }
 
     fn set_token(&self, token: Option<&str>) {

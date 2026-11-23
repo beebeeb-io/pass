@@ -24,6 +24,10 @@ pub(super) fn human_size(bytes: u64) -> String {
 
 /// "1.2 of 5 GB used", from `(used, quota)`.
 pub(super) fn meter_words(used: u64, quota: u64) -> String {
+    if quota == 0 {
+        // Local mode: no account, no quota.
+        return format!("{} on this computer", human_size(used));
+    }
     let q = human_size(quota);
     let (num, unit) = q.split_once(' ').unwrap_or((&q, ""));
     let u = human_size(used);
@@ -177,6 +181,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
             ))
             .child(
                 primary("files-add", "Add attachment", t)
+                    .w(180.0)
                     .on_press(|s: &mut State| s.add_attachment()),
             );
     }

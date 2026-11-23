@@ -383,6 +383,52 @@ pub mod native {
             Ok((status, text))
         }
 
+        async fn request_bytes(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<Vec<u8>>,
+            content_type: Option<&str>,
+        ) -> Result<(u16, Vec<u8>), TransportError> {
+            let net = |e: ureq::Error| TransportError::Network(e.to_string());
+            let url = format!("{}{path}", self.base_url.trim_end_matches('/'));
+            let token = self.token.lock().map(|t| t.clone()).unwrap_or_default();
+            let auth = if token.is_empty() {
+                String::new()
+            } else {
+                format!("Bearer {token}")
+            };
+            let ct = content_type.unwrap_or("application/octet-stream");
+            let mut resp = match (method, body) {
+                ("GET", _) => self.agent.get(&url).header("Authorization", &auth).call(),
+                ("DELETE", _) => self
+                    .agent
+                    .delete(&url)
+                    .header("Authorization", &auth)
+                    .call(),
+                (m, b) => {
+                    let b = b.unwrap_or_default();
+                    let req = if m == "POST" {
+                        self.agent.post(&url)
+                    } else {
+                        self.agent.put(&url)
+                    };
+                    req.header("Authorization", &auth)
+                        .header("Content-Type", ct)
+                        .send(&b[..])
+                }
+            }
+            .map_err(net)?;
+            let status = resp.status().as_u16();
+            let bytes = resp
+                .body_mut()
+                .with_config()
+                .limit(16 * 1024 * 1024)
+                .read_to_vec()
+                .map_err(net)?;
+            Ok((status, bytes))
+        }
+
         fn set_session_token(&self, token: Option<&str>) {
             if let Ok(mut t) = self.token.lock() {
                 *t = token.unwrap_or_default().to_string();
