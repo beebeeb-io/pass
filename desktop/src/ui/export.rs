@@ -111,7 +111,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
 
 #[cfg(test)]
 mod tests {
-    use crate::app::{ExportKind, Screen, State, MAIN_SIZE};
+    use crate::app::{ExportKind, Screen, State};
     use crate::net::Net;
     use rune::{Env, Runtime};
     use std::time::Duration;
@@ -130,7 +130,7 @@ mod tests {
         let mut rt = Runtime::new(
             s,
             crate::ui::view,
-            MAIN_SIZE,
+            (960.0, 640.0),
             Env {
                 system_dark: false,
                 scale: 1.0,
