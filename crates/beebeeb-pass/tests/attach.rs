@@ -14,7 +14,9 @@ use beebeeb_pass::envelope::VaultKey;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, ItemType};
+use beebeeb_pass::store::{LocalTransport, MemoryBackend};
 use beebeeb_pass::sync::SyncClient;
+use beebeeb_pass::transport::AnyTransport;
 use uuid::Uuid;
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
@@ -35,6 +37,8 @@ struct Inner {
     /// attachment id -> chunks
     blobs: BTreeMap<String, BTreeMap<u32, Vec<u8>>>,
     completed: Vec<String>,
+    created: Vec<(String, u64, u32)>,
+    fail_chunk: Option<u32>,
 }
 
 impl PassTransport for Server {
@@ -63,6 +67,62 @@ impl PassTransport for Server {
     }
     async fn delete_item(&self, _: &Uuid, _: &Uuid, _: u64) -> Result<u64, TransportError> {
         unimplemented!()
+    }
+    async fn attachment_create(
+        &self,
+        _: &Uuid,
+        _: &Uuid,
+        a: &str,
+        size: u64,
+        chunks: u32,
+    ) -> Result<(), TransportError> {
+        let mut s = self.0.borrow_mut();
+        s.created.push((a.into(), size, chunks));
+        s.blobs.insert(a.into(), BTreeMap::new());
+        Ok(())
+    }
+    async fn attachment_put_chunk(
+        &self,
+        _: &Uuid,
+        _: &Uuid,
+        a: &str,
+        i: u32,
+        f: &[u8],
+    ) -> Result<(), TransportError> {
+        let mut s = self.0.borrow_mut();
+        if s.fail_chunk == Some(i) {
+            return Err(TransportError::Http {
+                status: 500,
+                body: "boom".into(),
+            });
+        }
+        s.blobs.get_mut(a).unwrap().insert(i, f.to_vec());
+        Ok(())
+    }
+    async fn attachment_complete(&self, _: &Uuid, _: &Uuid, a: &str) -> Result<(), TransportError> {
+        self.0.borrow_mut().completed.push(a.into());
+        Ok(())
+    }
+    async fn attachment_get_chunk(
+        &self,
+        _: &Uuid,
+        _: &Uuid,
+        a: &str,
+        i: u32,
+    ) -> Result<Vec<u8>, TransportError> {
+        let s = self.0.borrow();
+        s.blobs
+            .get(a)
+            .and_then(|b| b.get(&i))
+            .cloned()
+            .ok_or(TransportError::Http {
+                status: 404,
+                body: "{}".into(),
+            })
+    }
+    async fn attachment_delete(&self, _: &Uuid, _: &Uuid, a: &str) -> Result<(), TransportError> {
+        self.0.borrow_mut().blobs.remove(a);
+        Ok(())
     }
 }
 
@@ -320,4 +380,100 @@ fn over_100_mib_is_refused_and_usage_reads() {
     }
     assert!(e.server.0.borrow().blobs.is_empty());
     assert_eq!(block_on(attach::usage(&e.auth)).unwrap(), (5, 10));
+}
+
+fn fake_client() -> (Server, SyncClient<Server, MemoryCache>, Uuid, Uuid) {
+    let e = env();
+    (e.server, e.client, e.vault, e.item)
+}
+
+#[test]
+fn transport_generic_round_trip_remove_and_failed_upload() {
+    for n in [1usize, CHUNK_SIZE, 9 * 1024 * 1024] {
+        let (server, mut c, v, i) = fake_client();
+        let bytes = data(n);
+        let att = block_on(attach::upload(
+            &mut c,
+            &v,
+            &i,
+            "a",
+            "x/y",
+            &bytes,
+            &mut |_, _| {},
+        ))
+        .unwrap();
+        assert_eq!(
+            block_on(attach::download(&mut c, &v, &i, &att.id)).unwrap(),
+            bytes
+        );
+        let stored: u64 = server.0.borrow().blobs[&att.id]
+            .values()
+            .map(|f| f.len() as u64)
+            .sum();
+        assert_eq!(
+            server.0.borrow().created[0],
+            (att.id.clone(), stored, att.chunks)
+        );
+        block_on(attach::remove(&mut c, &v, &i, &att.id)).unwrap();
+        assert!(server.0.borrow().blobs.is_empty());
+        let item = c.cache().get_item(&v, &i).unwrap().unwrap().item;
+        assert!(item.attachments.is_empty());
+    }
+}
+
+#[test]
+fn failed_chunk_leaves_no_blob() {
+    let (server, mut c, v, i) = fake_client();
+    server.0.borrow_mut().fail_chunk = Some(1);
+    let r = block_on(attach::upload(
+        &mut c,
+        &v,
+        &i,
+        "a",
+        "x",
+        &data(9 * 1024 * 1024),
+        &mut |_, _| {},
+    ));
+    assert!(r.is_err());
+    assert!(server.0.borrow().blobs.is_empty());
+    let item = c.cache().get_item(&v, &i).unwrap().unwrap().item;
+    assert!(item.attachments.is_empty());
+}
+
+#[test]
+fn copy_frames_is_byte_identical() {
+    let (a, mut ca, v, i) = fake_client();
+    let b = Server::default();
+    let bytes = data(9 * 1024 * 1024);
+    let att = block_on(attach::upload(
+        &mut ca,
+        &v,
+        &i,
+        "a",
+        "x",
+        &bytes,
+        &mut |_, _| {},
+    ))
+    .unwrap();
+    let (v2, i2) = (Uuid::new_v4(), Uuid::new_v4());
+    block_on(attach::copy_frames(&a, (&v, &i), &b, (&v2, &i2), &att)).unwrap();
+    assert_eq!(a.0.borrow().blobs[&att.id], b.0.borrow().blobs[&att.id]);
+    assert!(b.0.borrow().completed.contains(&att.id));
+}
+
+#[test]
+fn any_transport_routes_to_the_chosen_side() {
+    let local = Server::default();
+    let remote = Server::default();
+    let any: AnyTransport<Server, Server> = AnyTransport::Local(local.clone());
+    assert!(any.is_local() && any.local().is_some() && any.remote().is_none());
+    let (v, i) = (Uuid::new_v4(), Uuid::new_v4());
+    block_on(any.attachment_create(&v, &i, "x", 1, 1)).unwrap();
+    assert!(local.0.borrow().blobs.contains_key("x"));
+    assert!(remote.0.borrow().blobs.is_empty());
+    // The stub local store answers 501 (not Network) for attachments.
+    let stub: AnyTransport<Server, LocalTransport<MemoryBackend>> =
+        AnyTransport::Remote(remote.clone());
+    block_on(stub.attachment_create(&v, &i, "y", 1, 1)).unwrap();
+    assert!(remote.0.borrow().blobs.contains_key("y"));
 }

@@ -11,18 +11,22 @@
 
 mod account;
 mod attach;
+mod autofill;
 mod devices;
 mod driver;
 mod emergency;
 mod export;
 mod health;
 mod history;
+mod local;
 mod lock;
+mod passkey_provider;
 mod send;
 mod session;
 mod share;
 mod tools;
 mod travel;
+mod upgrade;
 
 pub use account::{PassSignUp, recover_finish, recover_start, sign_up_start};
 pub use attach::AttachProgress;
