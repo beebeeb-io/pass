@@ -386,7 +386,9 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     pending.length = 0
     return failed
   }
-  const cancel = async () => { if (!dirty() || await confirmDialog({ title: t('editor.leave.title'), body: t('editor.leave.body'), confirm: t('editor.leave.ok'), cancel: t('editor.leave.stay'), danger: true })) leave() }
+  const okLeave = async () => !dirty() || await confirmDialog({ title: t('editor.leave.title'), body: t('editor.leave.body'), confirm: t('editor.leave.ok'), cancel: t('editor.leave.stay'), danger: true })
+  ctx.canLeave = () => wrap.isConnected ? okLeave() : true
+  const cancel = async () => { if (await okLeave()) leave() }
   wrap.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !ev.defaultPrevented && !document.querySelector('.menu')) { ev.preventDefault(); ev.stopPropagation(); void cancel() } })
   const askDelete = async () => { if (await confirmDialog({ title: t('editor.delete.title', { name: draft.title.trim() || t('editor.delete.this') }), body: t('editor.delete.body'), confirm: t('editor.delete.ok'), cancel: t('editor.delete.keep'), danger: true })) await del() }
   const del = async () => {
