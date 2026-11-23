@@ -46,4 +46,6 @@ export interface Ctx {
   select(id: string): void
   fail(e: unknown): string
   render(): Promise<void>
+  /** Browser Back inside the app; `fallback` runs when there is no earlier in-app entry. */
+  back?(fallback?: () => void): void
 }
