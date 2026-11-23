@@ -46,7 +46,7 @@ pub(super) fn lock_icon(t: &Theme) -> El {
     col()
         .items_center()
         .child(el().w(7.0).h(6.0).radius(3.0).border(1.5, t.text_tertiary))
-        .child(el().w(12.0).h(8.0).radius(2.0).fill(t.text_tertiary))
+        .child(el().w(12.0).h(8.0).radius(2.0).border(1.5, t.text_tertiary))
 }
 
 /// An eye drawn from boxes; `off` strikes it through.
