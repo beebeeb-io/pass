@@ -99,7 +99,7 @@ extension AppModel {
 
     /// Seals and saves through the session, then reloads the list. True on success.
     func save(_ d: Draft) async -> Bool {
-        guard let v = selected else { return false }
+        guard let v = selected else { error = "No vault is selected. Pull to refresh, then try again."; return false }
         var raw = d.raw
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         raw["v"] = raw["v"] ?? 2
