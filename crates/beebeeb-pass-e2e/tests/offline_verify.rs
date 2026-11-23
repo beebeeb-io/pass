@@ -152,7 +152,7 @@ fn verify_offline_account() {
     let mut client = SyncClient::new(
         HttpTransport(UreqDriver::new(format!("{api}/api"), token)),
         MemoryCache::new(),
-        MergePolicy::default(),
+        MergePolicy::LastWriterWins,
     );
 
     let vaults = block_on(client.list_vaults(auth.pass_root().unwrap())).expect("list vaults");
