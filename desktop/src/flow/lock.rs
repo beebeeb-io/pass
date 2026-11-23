@@ -48,7 +48,7 @@ pub fn unlock_local(s: &Shared, dir: &Path, how: How) -> Result<Opened, Fail> {
     use crate::net::block_on;
     use beebeeb_pass::local::LocalRoot;
     use beebeeb_pass::store::LocalTransport;
-    let mut file = flow::local::load_file(dir).ok_or(Fail::Failed)?;
+    let mut file = crate::flow::local::load_file(dir).ok_or(Fail::Failed)?;
     let wrong = |_| Fail::WrongPassword;
     let root = match &how {
         How::Pin(_) => return Err(Fail::Failed),
@@ -56,14 +56,14 @@ pub fn unlock_local(s: &Shared, dir: &Path, how: How) -> Result<Opened, Fail> {
         How::PasswordTurnOnHello(pw) => {
             let root = LocalRoot::open_password(&file, pw).map_err(wrong)?;
             let secret = hello::secret(true).map_err(Fail::Hello)?;
-            root.add_secret(&mut file, flow::local::LOCAL_PLATFORM, &secret)
+            root.add_secret(&mut file, crate::flow::local::LOCAL_PLATFORM, &secret)
                 .map_err(|_| Fail::Failed)?;
             block_on(file.save(&FsBackend::new(dir))).map_err(|_| Fail::Disk)?;
             root
         }
         How::Hello => {
             let secret = hello::secret(false).map_err(Fail::Hello)?;
-            LocalRoot::open_secret(&file, flow::local::LOCAL_PLATFORM, &secret).map_err(wrong)?
+            LocalRoot::open_secret(&file, crate::flow::local::LOCAL_PLATFORM, &secret).map_err(wrong)?
         }
     };
     let store = block_on(LocalTransport::open(FsBackend::new(dir))).map_err(|_| Fail::Disk)?;
