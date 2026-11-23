@@ -25,7 +25,7 @@ pub fn prove(s: &Shared, account_phrase: Option<&str>) -> Result<bool, Fail> {
         None => MasterKey::from_bytes(*local),
         Some(p) => beebeeb_pass::auth::master_from_phrase(p).map_err(|_| Fail::BadPhrase)?,
     };
-    if let Err(e) = block_on(link::prove_key(sess.auth().driver(), &master)) {
+    if let Err(e) = block_on(beebeeb_pass::link::prove_key(sess.auth().driver(), &master)) {
         return Err(match e {
             PassError::Transport(TransportError::Http { status, .. })
                 if status != 401 && status != 429 && status < 500 =>
