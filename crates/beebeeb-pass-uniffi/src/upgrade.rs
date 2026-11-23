@@ -204,6 +204,13 @@ fn save_journal(b: &StorageBackend, j: &Journal) -> Result<(), PassError> {
 }
 
 impl PassSession {
+    /// The storage of a session in local mode, without holding the session lock.
+    fn local_backend(&self) -> R<StorageBackend> {
+        let st = self.g().storage.clone();
+        st.map(StorageBackend)
+            .ok_or_else(|| PassFfiError::msg("not_local"))
+    }
+
     /// The guard of a session in local mode (storage present), with its storage.
     fn gl(&self) -> R<(MutexGuard<'_, Inner>, StorageBackend)> {
         let g = self.g();
@@ -303,7 +310,9 @@ impl PassSession {
 
     /// An upgrade was started and not finalized (a journal is in the storage).
     pub fn upgrade_pending(&self) -> bool {
-        let Ok((_, b)) = self.gl() else { return false };
+        let Ok(b) = self.local_backend() else {
+            return false;
+        };
         matches!(block_on(b.read(up::JOURNAL_FILE)), Ok(Some(_)))
     }
 
@@ -399,7 +408,7 @@ impl PassSession {
 
     /// The backup file (ZIP, ciphertext only, device seals stripped) of this local vault set.
     pub fn backup_write(&self) -> R<Vec<u8>> {
-        let (_, b) = self.gl()?;
+        let b = self.local_backend()?;
         Ok(block_on(backup::backup_write(&b, now_ms()))?)
     }
 }
