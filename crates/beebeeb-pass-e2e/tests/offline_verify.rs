@@ -1,14 +1,16 @@
 //! Reads an account and compares it with the fixture manifest (offline epic, real check). Ignored; localhost API only.
 //!
 //! Env: BB_E2E_API, BB_VERIFY_EMAIL, BB_VERIFY_PASSWORD, BB_VERIFY_PHRASE, BB_VERIFY_VAULT (name or `*`),
-//! BB_VERIFY_EXPECT (item count), BB_OFFLINE_OUT (holds manifest.json).
+//! BB_VERIFY_EXPECT (item count), BB_OFFLINE_OUT (holds manifest.json), BB_VERIFY_ATT_FILES (comma list of the manifest's
+//! attachment files the account must hold; default `att-9m.bin` = the pilot, `att-1k.bin,att-300k.bin,att-9m.bin` later).
 //! Run: `cargo test -p beebeeb-pass-e2e --locked --test offline_verify -- --ignored --nocapture`.
 //! Prints one line, `items N/M totp N/40 passkeys N/3 attachments N/K`, and fails on any mismatch. It never prints
 //! a secret, a title or a field value.
 //!
 //! items N/M: N found items whose canonical hash equals the manifest entry of their title, M = BB_VERIFY_EXPECT.
 //! totp / passkeys: N matched items with TOTP / passkeys, over the manifest total. attachments N/K: K attachments
-//! on the found items, N of them whose downloaded bytes equal one of the manifest's attachment files.
+//! K = the number of files in BB_VERIFY_ATT_FILES (from the manifest, not from the account), N = those files found
+//! on the account items with identical downloaded bytes (each file counted once). Missing attachments fail the run.
 //! `canon` and `item_hash` are the ones of offline_fixture.rs: keep the two in step.
 
 use std::collections::{BTreeMap, HashSet};
@@ -127,12 +129,31 @@ fn verify_offline_account() {
     )
     .expect("manifest json");
     let items = manifest["items"].as_object().expect("manifest items");
-    let att_hashes: HashSet<String> = manifest["attachment_files"]
+    let att_files = manifest["attachment_files"]
         .as_object()
-        .expect("attachment_files")
-        .values()
-        .map(|v| v["sha256"].as_str().unwrap().to_string())
+        .expect("attachment_files");
+    let want_att: Vec<String> = std::env::var("BB_VERIFY_ATT_FILES")
+        .unwrap_or_else(|_| "att-9m.bin".into())
+        .split(',')
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
         .collect();
+    let att_hashes: HashSet<String> = want_att
+        .iter()
+        .map(|n| {
+            att_files
+                .get(n)
+                .unwrap_or_else(|| panic!("{n} is not in the manifest"))["sha256"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        att_hashes.len(),
+        want_att.len(),
+        "duplicate files in BB_VERIFY_ATT_FILES"
+    );
     let want_totp = items.values().filter(|v| v["has_totp"] == true).count();
     let want_pk: u64 = items
         .values()
@@ -157,7 +178,7 @@ fn verify_offline_account() {
 
     let vaults = block_on(client.list_vaults(auth.pass_root().unwrap())).expect("list vaults");
     let (mut found, mut matched, mut totp, mut pk) = (0usize, 0usize, 0usize, 0u64);
-    let (mut att_total, mut att_ok) = (0usize, 0usize);
+    let (mut att_total, mut att_found) = (0usize, HashSet::new());
     let mut bad = 0usize;
     for v in vaults
         .iter()
@@ -182,14 +203,17 @@ fn verify_offline_account() {
             for a in &it.attachments {
                 att_total += 1;
                 match block_on(attach_download(&auth, &mut client, &v.id, &item_id, &a.id)) {
-                    Ok(bytes) if att_hashes.contains(&sha(&bytes)) => att_ok += 1,
+                    Ok(bytes) if att_hashes.contains(&sha(&bytes)) => {
+                        att_found.insert(sha(&bytes));
+                    }
                     _ => {}
                 }
             }
         }
     }
+    let (att_ok, att_want) = (att_found.len(), att_hashes.len());
     println!(
-        "items {matched}/{expect} totp {totp}/{want_totp} passkeys {pk}/{want_pk} attachments {att_ok}/{att_total}"
+        "items {matched}/{expect} totp {totp}/{want_totp} passkeys {pk}/{want_pk} attachments {att_ok}/{att_want}"
     );
     assert_eq!(found, expect, "item count differs from BB_VERIFY_EXPECT");
     assert_eq!(
@@ -199,5 +223,12 @@ fn verify_offline_account() {
     assert_eq!(matched, expect);
     assert_eq!(totp, want_totp, "totp count");
     assert_eq!(pk, want_pk, "passkey count");
-    assert_eq!(att_ok, att_total, "attachment bytes differ");
+    assert_eq!(
+        att_ok, att_want,
+        "expected attachments missing or their bytes differ"
+    );
+    assert_eq!(
+        att_total, att_want,
+        "the account holds other attachments than expected"
+    );
 }
