@@ -65,7 +65,7 @@ fn meter(password: &str, t: &Theme) -> El {
     let level = if password.is_empty() {
         0
     } else {
-        usize::from(LocalRoot::password_check(password).level)
+        usize::from(LocalRoot::password_check(password).strength.level())
     };
     let mut bar = row().key("local-meter").gap(4.0).h(4.0);
     for i in 0..4 {
@@ -127,6 +127,11 @@ fn password(s: &State, t: &Theme) -> El {
 
 fn platform(s: &State, t: &Theme) -> El {
     let name = crate::platform::unlock_name();
+    let use_words = if s.busy {
+        "Creating…".to_string()
+    } else {
+        format!("Use {name}")
+    };
     col()
         .gap(12.0)
         .child(title("title", &format!("Unlock with {name}?"), t))
@@ -140,16 +145,7 @@ fn platform(s: &State, t: &Theme) -> El {
         ))
         .child(problem(s, t))
         .child(
-            primary(
-                "local-hello-on",
-                if s.busy {
-                    "Creating…"
-                } else {
-                    &format!("Use {name}")
-                },
-                t,
-            )
-            .on_press(|s: &mut State| s.local_create(true)),
+            primary("local-hello-on", &use_words, t).on_press(|s: &mut State| s.local_create(true)),
         )
         .child(
             outline("local-hello-off", "Not now", t)

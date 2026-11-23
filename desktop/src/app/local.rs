@@ -29,7 +29,7 @@ pub struct LocalUi {
     pub password: TextEdit,
     pub confirm: TextEdit,
     /// The password waits here while the platform unlock step is shown.
-    pending: Option<Zeroizing<String>>,
+    pub(super) pending: Option<Zeroizing<String>>,
     /// The 12 words; zeroised when a step is left.
     pub words: Zeroizing<Vec<String>>,
     /// The three word positions (0-based) the confirm asks for.
