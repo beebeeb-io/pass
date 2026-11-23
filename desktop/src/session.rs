@@ -304,7 +304,11 @@ impl Session {
             if travelling {
                 return self.travel_empty(list.vaults);
             }
-            let root = self.root()?;
+            // Field-wise, so `self.sync` stays free to borrow mutably.
+            let root = match &self.local {
+                Some(l) => l.pass_root(),
+                None => self.auth.pass_root()?,
+            };
             block_on(self.sync.create_new_vault(
                 root,
                 &VaultMeta {
