@@ -117,7 +117,7 @@ pub fn usage(s: &Shared) -> Result<(u64, u64), String> {
 /// Keep the offline copy current. Local mode has none (`cache.json` is account-only).
 fn save_copy(snap: &Snapshot, dir: &Path) {
     if !snap.is_empty() {
-        save_copy(&snap, dir);
+        let _ = snap.save(dir);
     }
 }
 
@@ -254,6 +254,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn signed_in_attach_saves_its_copy_once() {
+        // The copy used to call itself and overflow the stack after an upload.
+        let src = std::env::temp_dir().join(format!("bbpass-att-{}", Uuid::new_v4()));
+        let dst = std::env::temp_dir().join(format!("bbpass-att-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let body = br#"{"v":1,"last_synced":0,"vaults":[]}"#;
+        std::fs::write(src.join("cache.json"), body).unwrap();
+        let snap = Snapshot::load(&src).unwrap();
+        save_copy(&snap, &dst);
+        assert_eq!(std::fs::read(dst.join("cache.json")).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&dst);
+    }
+
     fn local_shared(dir: &Path, server: &crate::net::fake::Server) -> (Shared, Uuid) {
         use beebeeb_pass::local::LocalRoot;
         use beebeeb_pass::store::LocalTransport;
@@ -296,15 +312,14 @@ mod tests {
         let p = download(&shared, vault, item, &att.id, "nine.bin", &out).unwrap();
         assert_eq!(std::fs::read(p).unwrap(), data);
         let v = delete_attachment(&shared, &dir, vault, item, &att.id).unwrap();
-        assert!(
-            v.items
-                .iter()
-                .find(|(i, _)| *i == item)
-                .unwrap()
-                .1
-                .attachments
-                .is_empty()
-        );
+        assert!(v
+            .items
+            .iter()
+            .find(|(i, _)| *i == item)
+            .unwrap()
+            .1
+            .attachments
+            .is_empty());
         assert_eq!(usage(&shared).unwrap(), (0, 0));
         assert!(!dir.join("cache.json").exists());
         assert_eq!(server.calls(), 0);
