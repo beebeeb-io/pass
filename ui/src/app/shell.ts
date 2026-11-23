@@ -232,7 +232,9 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   /** The open editor's "can I leave?" check (unsaved draft -> confirm dialog). True when nothing blocks. */
   async function mayLeave() { return panel.k !== 'edit' || !ctx.canLeave || await ctx.canLeave() }
   /** Navigation the user starts (sidebar, palette): runs `fn` at once, or after the editor's leave check when one is open. */
-  const guarded = <A extends unknown[]>(fn: (...a: A) => void) => leaveGuard(fn, () => panel.k === 'edit', mayLeave)
+  let asking: Promise<boolean> | undefined // the palette calls setFilter then select: one dialog, one answer for both
+  const mayLeaveOnce = () => (asking ??= mayLeave().finally(() => { asking = undefined }))
+  const guarded = <A extends unknown[]>(fn: (...a: A) => void) => leaveGuard(fn, () => panel.k === 'edit', mayLeaveOnce)
   const lgo = guarded(go), lfilter = guarded(setFilter), lselect = guarded(select)
   /** The ctx the palette sees: its go/select/setFilter ask before dropping an unsaved editor; writes reach the real ctx. */
   const cmdkCtx = (): Ctx => new Proxy(ctx, { get: (t, k, r) => k === 'go' ? lgo : k === 'select' ? lselect : k === 'setFilter' ? lfilter : Reflect.get(t, k, r) })
