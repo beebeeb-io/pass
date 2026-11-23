@@ -222,8 +222,8 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
 const rank = (f: Field) => (f.kind === 'ssh_public' ? 0 : SSH_FINGERPRINT.test(f.name) ? 1 : 2)
 function sshAlg(it: Item): string | undefined {
   const pub = it.fields.find((f) => f.kind === 'ssh_public')?.value.trim() ?? ''
-  const a = /^ssh-(ed25519|rsa)\b/.exec(pub)
-  return a ? (a[1] === 'ed25519' ? 'ed25519' : 'RSA') : undefined
+  const a = /^(ssh-(ed25519|rsa)|ecdsa-sha2-nistp\d+)\b/.exec(pub)
+  return a ? (a[2] === 'rsa' ? 'RSA' : a[2] ? 'ed25519' : 'ecdsa') : undefined
 }
 
 function linkNode(href: string, text: string): HTMLElement {

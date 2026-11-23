@@ -149,6 +149,7 @@ export function remotePass(wa: Webauthn = browserWebauthn): PassApi {
     generatePassphrase: (words, separator, capitalize, number) => call('generatePassphrase', words, separator, capitalize, number),
     generatePin: (len) => call('generatePin', len),
     sshKeygen: (comment) => call('sshKeygen', comment),
+    sshInspect: (pub, priv) => call('sshInspect', pub, priv),
     importFormats: () => call('importFormats'),
     guessImportFormat: (fileName, firstBytes) => call('guessImportFormat', fileName, toB64(firstBytes)),
     pinValid: (pin) => call('pinValid', pin),

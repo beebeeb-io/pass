@@ -70,7 +70,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
   const dirty = () => isDirty(JSON.parse(base) as Item, draft)
   const shown = new Set<string>()
   const bad = new Set<string>()
-  let saving = false, confirm: '' | 'leave' | 'trash' | string = '', popFor = '', ssh = ''
+  let saving = false, confirm: '' | 'leave' | 'trash' | string = '', popFor = '', ssh = '', sshOwn = false, sshErr = '', sshSeq = 0
   let focusId = 'title', titleErr = '', urlErr = -1, urlMsg = ''
   let target = ctx.vault
   const wrap = h('div', { class: 'editor' })
@@ -90,11 +90,11 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     i.addEventListener('input', () => on(i.value))
     return i
   }
-  const swap = (kind: ItemType) => { const d = blankItem(kind); d.title = draft.title; draft.type = kind; draft.fields = d.fields; wifiDefault(); markStandard(); ssh = ''; void sshOnOpen(); draw() }
+  const swap = (kind: ItemType) => { const d = blankItem(kind); d.title = draft.title; draft.type = kind; draft.fields = d.fields; wifiDefault(); markStandard(); ssh = ''; sshOwn = false; sshErr = ''; void sshOnOpen(); draw() }
 
   // SSH item: the key is made on this device when the form opens (PM-07k).
   const sshOnOpen = async () => {
-    if (draft.type !== 'ssh' || row) return
+    if (draft.type !== 'ssh' || row || sshOwn) return
     const priv = draft.fields.find((f) => f.kind === 'ssh_private'), pub = draft.fields.find((f) => f.kind === 'ssh_public'), fp = draft.fields.find((f) => f.name === 'Fingerprint')
     if (!priv || priv.value) return
     ssh = 'making'; draw()
@@ -104,6 +104,43 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       ssh = 'done'
     } catch (e) { ssh = ''; showErr(ctx.fail(e)) }
     draw()
+  }
+
+  // "Use my own key": the pasted pair is parsed in core (algorithm, fingerprint, public key from a private-only paste).
+  const sshF = () => ({ priv: draft.fields.find((f) => f.kind === 'ssh_private'), pub: draft.fields.find((f) => f.kind === 'ssh_public'), fp: draft.fields.find((f) => f.name === 'Fingerprint') })
+  const sshBlocked = () => sshOwn && (!!sshErr || !(sshF().pub?.value.trim() || sshF().priv?.value.trim()))
+  const sshSync = () => {
+    const { pub, fp } = sshF()
+    wrap.querySelector('.ed-ssh-err')?.replaceChildren(sshErr)
+    const fi = fp && wrap.querySelector<HTMLInputElement>(`[data-fid="${CSS.escape(fp.id)}"]`); if (fi) fi.value = fp!.value
+    const pi = pub && wrap.querySelector<HTMLTextAreaElement>(`[data-fid="${CSS.escape(pub.id)}"]`); if (pi && pi.value !== pub!.value && document.activeElement !== pi) pi.value = pub!.value
+    const sb = wrap.querySelector<HTMLButtonElement>('button[type="submit"]'); if (sb && !saving) sb.disabled = sshBlocked()
+  }
+  const sshInspect = async () => {
+    const { priv, pub, fp } = sshF(), me = ++sshSeq
+    if (!priv || !pub || !fp) return
+    if (!pub.value.trim() && !priv.value.trim()) { fp.value = ''; sshErr = ''; sshSync(); return }
+    try {
+      const r = await pass.sshInspect(pub.value, priv.value)
+      if (me !== sshSeq) return
+      fp.value = r.fingerprint; if (!pub.value.trim()) pub.value = r.public; sshErr = ''
+    } catch { if (me !== sshSeq) return; fp.value = ''; sshErr = t(pub.value.trim() ? 'editor.ssh.badPublic' : 'editor.ssh.badPrivate') }
+    sshSync()
+  }
+  const sshUseOwn = (own: boolean) => {
+    sshOwn = own; sshErr = ''; ssh = ''; sshSeq++
+    for (const f of draft.fields) if (f.kind === 'ssh_private' || f.kind === 'ssh_public' || f.name === 'Fingerprint') f.value = ''
+    if (!own && row) { for (const f of draft.fields) { const o = row.item.fields.find((x) => x.id === f.id); if (o && (f.kind === 'ssh_private' || f.kind === 'ssh_public' || f.name === 'Fingerprint')) f.value = o.value } }
+    else if (!own) void sshOnOpen()
+    draw()
+  }
+  const sshOwnArea = (f: Field, label: string) => {
+    const priv = f.kind === 'ssh_private'
+    const a = h('textarea', { rows: priv ? '4' : '3', class: 'mono' + (priv && !shown.has(f.id) ? ' ed-ssh-mask' : ''), 'aria-label': label, 'data-fid': f.id, spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off', placeholder: priv ? '-----BEGIN OPENSSH PRIVATE KEY-----' : 'ssh-ed25519 AAAA…' })
+    if (priv) a.style.setProperty('-webkit-text-security', shown.has(f.id) ? 'none' : 'disc')
+    a.value = f.value
+    a.addEventListener('input', () => { f.value = a.value; void sshInspect() })
+    return a
   }
 
   // ---- one field row ----
@@ -120,6 +157,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     if (f.kind === 'month') return maskedParsed(f, expShow, expParse, 'MM/YY')
     if (f.kind === 'date' && draft.type === 'identity') return maskedParsed(f, dobShow, dobParse, '17 Aug 1990')
     if (f.kind === 'multiline') { const a = h('textarea', { rows: '3', 'aria-label': label }); a.value = f.value; a.addEventListener('input', () => set(a.value)); return a }
+    if (sshOwn && (f.kind === 'ssh_private' || f.kind === 'ssh_public')) return sshOwnArea(f, label)
     if (f.kind === 'ssh_private' || f.kind === 'ssh_public') { const a = h('textarea', { rows: '3', readonly: true, class: 'mono', 'aria-label': label }); a.value = f.value; return a }
     const masked = MASKED.includes(f.kind) && !shown.has(f.id)
     const type = masked ? 'password' : f.kind === 'date' ? 'date' : f.kind === 'email' ? 'email' : f.kind === 'phone' ? 'tel' : 'text'
@@ -168,10 +206,10 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
           iconBtn('up', t('editor.field.up', { name: label }), () => move(n - 1)), iconBtn('down', t('editor.field.down', { name: label }), () => move(n + 1)),
           iconBtn('trash', t('editor.field.remove'), () => { confirm = 'f:' + f.id; draw() }))
       : h('div', { class: 'ed-label' }, labelOf(f))
-    const masked = MASKED.includes(f.kind)
+    const masked = MASKED.includes(f.kind) || (sshOwn && f.kind === 'ssh_private')
     const ask = custom && masked ? [askRow(f)] : []
     const newSsh = draft.type === 'ssh' && !row
-    if (newSsh && f.kind === 'ssh_private') return h('div', { class: 'ed-field', 'data-id': f.id }, head, h('div', { class: 'ed-hidden' }, icon('lock', 14), t('editor.ssh.hidden')))
+    if (newSsh && !sshOwn && f.kind === 'ssh_private') return h('div', { class: 'ed-field', 'data-id': f.id }, head, h('div', { class: 'ed-hidden' }, icon('lock', 14), t('editor.ssh.hidden')))
     const eye = masked ? [iconBtn(shown.has(f.id) ? 'eye-off' : 'eye', shown.has(f.id) ? t('editor.hide') : t('editor.reveal'), () => { shown.has(f.id) ? shown.delete(f.id) : shown.add(f.id); draw() })] : []
     eye.forEach((b) => b.classList.add('act'))
     const gen: HTMLElement[] = canGenerate(f) ? [h('button', { class: 'sm gen', type: 'button', 'aria-expanded': String(popFor === f.id), onclick: () => { popFor = popFor === f.id ? '' : f.id; draw() } }, icon('gen', 13), t('editor.generate'))] : []
@@ -180,10 +218,11 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       return h('div', { class: 'ed-field', 'data-id': f.id }, head, sg)
     }
     const vi = valueInput(f)
-    const copyable = newSsh && (f.kind === 'ssh_public' || f.name === 'Fingerprint')
+    const copyable = newSsh && !sshOwn && (f.kind === 'ssh_public' || f.name === 'Fingerprint')
     const copyBtn = () => iconBtn('copy', t('editor.copy', { name: label }), () => { if (f.value) void copyText(pass, f.value, label) })
     if (copyable && vi instanceof HTMLTextAreaElement) { const i = text(f.value, () => {}, { readonly: true, class: 'mono', 'aria-label': label }); return h('div', { class: 'ed-field', 'data-id': f.id }, head, field({ icon: 'lock', input: i, actions: [copyBtn()] }).el) }
     if (copyable && vi instanceof HTMLInputElement) { vi.readOnly = true; vi.classList.add('mono'); gen.push(copyBtn()) }
+    if (sshOwn && f.name === 'Fingerprint' && vi instanceof HTMLInputElement) vi.readOnly = true
     const row2 = vi instanceof HTMLInputElement ? field({ icon: fieldIcon(f), input: vi, actions: [...eye, ...gen] }).el : h('div', { class: 'ed-line' }, vi, ...eye, ...gen)
     const el = h('div', { class: 'ed-field', 'data-id': f.id }, head, row2, ...(canGenerate(f) ? [meterFor(f, vi)] : []), ...(popFor === f.id ? [popover(f)] : []), ...ask)
     el.addEventListener('dragover', (ev) => { if (custom) ev.preventDefault() })
@@ -222,9 +261,12 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
   const draw = () => {
     const stdFields = draft.fields.filter((f) => standard.has(f.id)), custom = draft.fields.filter((f) => !standard.has(f.id))
     const listOf: FieldList = draft
-    const sshNote = draft.type === 'ssh' && !row ? [ssh === 'done'
-      ? h('div', { class: 'ed-ssh' }, callout({ tone: 'warn', icon: 'key', title: t('editor.ssh.title'), body: t('editor.ssh.body') }), h('button', { class: 'link', type: 'button', onclick: () => { for (const f of draft.fields) if (f.kind === 'ssh_private') f.value = ''; void sshOnOpen() } }, t('editor.ssh.regen')))
-      : h('p', { class: 'sub ed-ssh', 'aria-live': 'polite' }, ssh === 'making' ? t('editor.ssh.making') : '')] : []
+    const ownBox = () => h('div', { class: 'ed-ssh' }, h('p', { class: 'hint' }, t('editor.ssh.ownHint')), h('div', { class: 'error ed-ssh-err', role: 'alert' }, sshErr),
+      h('button', { class: 'link', type: 'button', onclick: () => sshUseOwn(false) }, row ? t('editor.ssh.keep') : t('editor.ssh.gen')))
+    const sshNote = draft.type === 'ssh' && sshOwn ? [ownBox()]
+      : draft.type === 'ssh' && row ? [h('div', { class: 'ed-ssh' }, h('button', { class: 'link', type: 'button', onclick: () => sshUseOwn(true) }, t('editor.ssh.replace')))]
+      : draft.type === 'ssh' && !row ? [h('div', { class: 'ed-ssh' }, segmented<string>({ label: t('editor.ssh.choice'), value: 'gen', onChange: (v) => { if (v === 'own') sshUseOwn(true) }, options: [{ value: 'gen', label: t('editor.ssh.gen') }, { value: 'own', label: t('editor.ssh.own') }] })), ...(ssh === 'done'
+      ? [h('div', { class: 'ed-ssh' }, callout({ tone: 'warn', icon: 'key', title: t('editor.ssh.title'), body: t('editor.ssh.body') }), h('button', { class: 'link', type: 'button', onclick: () => { for (const f of draft.fields) if (f.kind === 'ssh_private') f.value = ''; void sshOnOpen() } }, t('editor.ssh.regen')))] : [h('p', { class: 'sub ed-ssh', 'aria-live': 'polite' }, ssh === 'making' ? t('editor.ssh.making') : '')])] : []
     const layout = (all: Field[]): HTMLElement[] => {
       const by = (n: string) => all.find((f) => f.name === n), R = (f?: Field) => (f ? [fieldRow(f, listOf, listOf.fields.indexOf(f))] : [])
       const pair = (a?: Field, b?: Field) => (a && b ? [h('div', { class: 'ed-pair' }, ...R(a), ...R(b))] : [...R(a), ...R(b)])
@@ -247,7 +289,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     const noteBox = h('div', { class: 'ed-note' }, notes, h('div', { class: 'ed-count mono' }, t('editor.note.count', { n: draft.notes.length })))
     notes.addEventListener('input', () => { (noteBox.lastElementChild as HTMLElement).textContent = t('editor.note.count', { n: draft.notes.length }) })
     if (draft.type === 'note') { notes.rows = 10; notes.placeholder = t('editor.note.ph') }
-    const save = h('button', { class: 'primary sm', type: 'submit', disabled: saving || undefined }, saving ? t('editor.saving') : draft.type === 'note' ? t('editor.done') : t('editor.save'))
+    const save = h('button', { class: 'primary sm', type: 'submit', disabled: saving || sshBlocked() || undefined }, saving ? t('editor.saving') : draft.type === 'note' ? t('editor.done') : t('editor.save'))
     const label = TYPE_LABEL[draft.type]
     const main = MAIN_TYPES.includes(draft.type)
     const seg = segmented<string>({ label: t('editor.type.menu'), value: main ? draft.type : 'more', onChange: (v) => {
@@ -292,6 +334,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       err.setAttribute('hidden', '')
       if (draft.type === 'card') { const e = draft.fields.find((f) => f.kind === 'month'); if (e?.value) draft.expires = e.value; else delete draft.expires }
       if (draft.type === 'passport' || draft.type === 'driver_licence') { const e = draft.fields.find((f) => f.name === 'Expires'); if (e?.value) draft.expires = e.value; else delete draft.expires }
+      if (sshBlocked()) { showErr(sshErr || t('editor.ssh.badPublic')); return }
       const badF = draft.fields.find((f) => bad.has(f.id))
       if (badF) { showErr(t(badF.kind === 'month' ? 'editor.err.expiry' : 'editor.err.dob', { name: labelOf(badF) })); wrap.querySelector<HTMLElement>(`[data-fid="${CSS.escape(badF.id)}"]`)?.focus(); return }
       if (!draft.title.trim()) { titleErr = t('editor.err.title.field'); draw(); const ti = wrap.querySelector<HTMLElement>('[data-fid="title"]'); ti?.focus(); ti?.scrollIntoView?.({ block: 'center' }); return }
