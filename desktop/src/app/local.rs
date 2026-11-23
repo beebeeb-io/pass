@@ -285,6 +285,7 @@ impl State {
     pub fn start_downgrade(&mut self) {
         self.problem = None;
         self.screen = Screen::Downgrade;
+        self.begin_downgrade();
     }
 
     pub fn open_backups(&mut self) {

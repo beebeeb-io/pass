@@ -33,7 +33,7 @@ pub mod link;
 mod list;
 mod lock;
 mod backup;
-mod downgrade;
+pub mod downgrade;
 pub mod local;
 pub mod upgrade;
 mod quick;
