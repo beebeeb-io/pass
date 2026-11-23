@@ -143,7 +143,7 @@ struct VaultListView: View {
             .navigationDestination(isPresented: $sharedOpen) { SharedWithMeView().environmentObject(shares) }
             .background(t.surface)
             .navigationDestination(item: $openItem) { ItemView(row: $0).environmentObject(shares) }
-            .sheet(isPresented: $adding) { NewItemFlow() }
+            .fullScreenCover(isPresented: $adding) { NewItemFlow().background(t.surface.ignoresSafeArea()) }
             .overlay { if tab == 1 { ActivityView().transition(.opacity) } }
             .overlay { if tab == 2 { SettingsView().transition(.opacity) } }
             .environmentObject(shares)
@@ -297,7 +297,7 @@ struct ItemView: View {
             }
         }
         .sheet(isPresented: $sharing) { ShareSheet(row: row).environmentObject(app).environmentObject(shares) }
-        .sheet(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) } }
+        .fullScreenCover(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) }.background(t.surface.ignoresSafeArea()) }
         .confirmationDialog("Delete \"\(item.title)\"?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { Task { if await app.delete(row) { dismiss() } } }.accessibilityIdentifier("confirm-delete")
             Button("Cancel", role: .cancel) {}
