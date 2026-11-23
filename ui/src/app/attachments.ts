@@ -138,7 +138,7 @@ export function attachmentsPanel(ctx: Ctx, row: ItemRow, dropTarget: HTMLElement
   zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over') })
   zone.addEventListener('dragleave', () => zone.classList.remove('over'))
   zone.addEventListener('drop', (e) => { e.preventDefault(); zone.classList.remove('over'); void add([...(e.dataTransfer?.files ?? [])]) })
-  const addBtn = h('button', { class: hasFiles ? 'secondary sm add' : 'link add', type: 'button', onclick: () => input.click() }, icon('paperclip', 14), t('attachments.add'))
+  const addBtn = h('button', { class: 'secondary sm add', type: 'button', onclick: () => input.click() }, icon('paperclip', 14), t('attachments.add'))
   void drawMeter()
   return h('div', { class: 'attpanel' }, addBtn, input, status, ...(hasFiles ? [meter] : []))
 }
