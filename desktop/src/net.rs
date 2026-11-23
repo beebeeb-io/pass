@@ -215,6 +215,15 @@ pub mod fake {
         offline_after_puts: Option<u32>,
         /// The account master the key-proof route accepts (`None`: any proof is refused).
         proof_master: Option<[u8; 32]>,
+        /// Attachments by (vault, item, attachment id).
+        atts: HashMap<(Uuid, Uuid, String), Att>,
+    }
+
+    #[derive(Default)]
+    struct Att {
+        chunks: u32,
+        frames: HashMap<u32, Vec<u8>>,
+        complete: bool,
     }
 
     const PROOF_NONCE: [u8; 32] = [3; 32];
@@ -248,6 +257,15 @@ pub mod fake {
         /// Set `offline` once `n` item PUTs have landed.
         pub fn offline_after_puts(&self, n: u32) {
             self.inner.lock().unwrap().offline_after_puts = Some(n);
+        }
+
+        /// Every attachment frame the server holds.
+        pub fn attachment_frames(&self) -> Vec<Vec<u8>> {
+            let g = self.inner.lock().unwrap();
+            g.atts
+                .values()
+                .flat_map(|a| a.frames.values().cloned())
+                .collect()
         }
 
         /// Live item rows across every vault.
@@ -331,7 +349,7 @@ pub mod fake {
                         answer_challenge, KeyProofBinding, KeyProofChallenge,
                     };
                     let Some(m) = g.proof_master else {
-                        return Ok((403, "{}".into()));
+                        return Ok((401, "{}".into()));
                     };
                     let master = beebeeb_core::kdf::MasterKey::from_bytes(m);
                     let want = answer_challenge(
@@ -351,8 +369,53 @@ pub mod fake {
                     if beebeeb_pass::api::unb64(&r).is_ok_and(|b| b == want.as_bytes()) {
                         json(200, &serde_json::json!({}))
                     } else {
-                        Ok((403, "{}".into()))
+                        Ok((401, "{}".into()))
                     }
+                }
+                ("POST", ["v1", "pass", "vaults", v, "items", i, "attachments"]) => {
+                    let key = |a: &str| (v.parse().unwrap(), i.parse().unwrap(), a.to_string());
+                    let b: serde_json::Value = serde_json::from_str(&body.unwrap()).unwrap();
+                    let aid = b["attachment_id"].as_str().unwrap_or("").to_string();
+                    let chunks = b["chunks"].as_u64().unwrap_or(0) as u32;
+                    let size = b["size"].as_u64().unwrap_or(0);
+                    if chunks < 1 || size < 1 || g.atts.contains_key(&key(&aid)) {
+                        return Ok((400, "{}".into()));
+                    }
+                    g.atts.insert(
+                        key(&aid),
+                        Att {
+                            chunks,
+                            ..Att::default()
+                        },
+                    );
+                    json(
+                        201,
+                        &serde_json::json!({"attachment_id": aid, "size": size, "chunks": chunks, "status": "pending"}),
+                    )
+                }
+                (
+                    "POST",
+                    ["v1", "pass", "vaults", v, "items", i, "attachments", aid, "complete"],
+                ) => {
+                    let k = (v.parse().unwrap(), i.parse().unwrap(), aid.to_string());
+                    let Some(a) = g.atts.get_mut(&k) else {
+                        return Ok((404, "{}".into()));
+                    };
+                    if (0..a.chunks).any(|n| !a.frames.contains_key(&n)) {
+                        return Ok((400, "{}".into()));
+                    }
+                    a.complete = true;
+                    json(
+                        200,
+                        &serde_json::json!({"attachment_id": aid, "status": "complete"}),
+                    )
+                }
+                ("DELETE", ["v1", "pass", "vaults", v, "items", i, "attachments", aid]) => {
+                    let k = (v.parse().unwrap(), i.parse().unwrap(), aid.to_string());
+                    if g.atts.remove(&k).is_none() {
+                        return Ok((404, "{}".into()));
+                    }
+                    Ok((204, String::new()))
                 }
                 ("GET", ["v1", "pass", "vaults"]) => {
                     let vaults = g
@@ -444,6 +507,54 @@ pub mod fake {
                     json(200, &serde_json::json!({ "revision": v.revision }))
                 }
                 _ => Ok((404, "{}".into())),
+            }
+        }
+
+        fn call_bytes(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<Vec<u8>>,
+            _content_type: Option<&str>,
+        ) -> Result<(u16, Vec<u8>), TransportError> {
+            if self.offline.load(Ordering::SeqCst) {
+                return Err(TransportError::Network("connection refused".into()));
+            }
+            if self.session_gone.load(Ordering::SeqCst) {
+                return Ok((401, b"{}".to_vec()));
+            }
+            let mut g = self.inner.lock().unwrap();
+            g.calls += 1;
+            let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+            match (method, parts.as_slice()) {
+                (
+                    "PUT",
+                    ["v1", "pass", "vaults", v, "items", i, "attachments", aid, "chunks", n],
+                ) => {
+                    let k = (v.parse().unwrap(), i.parse().unwrap(), aid.to_string());
+                    let n: u32 = n.parse().unwrap();
+                    let body = body.unwrap_or_default();
+                    let Some(a) = g.atts.get_mut(&k) else {
+                        return Ok((404, b"{}".to_vec()));
+                    };
+                    if a.complete || n >= a.chunks || body.is_empty() {
+                        return Ok((400, b"{}".to_vec()));
+                    }
+                    a.frames.insert(n, body);
+                    Ok((204, Vec::new()))
+                }
+                (
+                    "GET",
+                    ["v1", "pass", "vaults", v, "items", i, "attachments", aid, "chunks", n],
+                ) => {
+                    let k = (v.parse().unwrap(), i.parse().unwrap(), aid.to_string());
+                    let n: u32 = n.parse().unwrap();
+                    match g.atts.get(&k).and_then(|a| a.frames.get(&n)) {
+                        Some(f) => Ok((200, f.clone())),
+                        None => Ok((404, b"{}".to_vec())),
+                    }
+                }
+                _ => Ok((404, b"{}".to_vec())),
             }
         }
 

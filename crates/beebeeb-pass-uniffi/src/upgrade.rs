@@ -9,7 +9,7 @@ use beebeeb_core::kdf::MasterKey;
 use beebeeb_pass::local::{LocalRoot, ROOT_FILE};
 use beebeeb_pass::store::{LocalBackend, LocalTransport};
 use beebeeb_pass::upgrade::{self as up, DuplicateRule, Journal, Target};
-use beebeeb_pass::{backup, downgrade, link, PassError, TransportError};
+use beebeeb_pass::{backup, downgrade, link, PassError};
 use uuid::Uuid;
 
 use crate::local::{LocalStorage, StorageBackend};
@@ -243,9 +243,9 @@ impl PassSession {
         };
         match block_on(link::prove_key(&g.driver, master)) {
             Ok(()) => {}
-            Err(PassError::Transport(TransportError::Http { .. })) | Err(PassError::Auth(_)) => {
-                return Ok(false)
-            }
+            // Only the server's "that proof is not the account's" is a wrong phrase; a 401 on the start, a 5xx
+            // or a lost connection is an error the caller must show as such.
+            Err(PassError::Auth(c)) if c == "wrong_key" => return Ok(false),
             Err(e) => return Err(e.into()),
         }
         g.auth.assume_signed_in();

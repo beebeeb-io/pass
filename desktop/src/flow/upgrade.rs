@@ -26,18 +26,22 @@ pub fn prove(s: &Shared, account_phrase: Option<&str>) -> Result<bool, Fail> {
         Some(p) => beebeeb_pass::auth::master_from_phrase(p).map_err(|_| Fail::BadPhrase)?,
     };
     if let Err(e) = block_on(beebeeb_pass::link::prove_key(sess.auth().driver(), &master)) {
+        // `prove_key` answers a refused proof as `Auth("wrong_key")`; a 401 on the start is the session.
         return Err(match e {
-            PassError::Transport(TransportError::Http { status, .. })
-                if status != 401 && status != 429 && status < 500 =>
-            {
-                Fail::WrongKey
-            }
-            PassError::Auth(_) => Fail::WrongKey,
+            PassError::Auth(c) if c == "wrong_key" => Fail::WrongKey,
             e => fail(&e),
         });
     }
     sess.unlock(&master).map_err(|_| Fail::Failed)?;
     Ok(*master.to_bytes() == *local)
+}
+
+/// True when the account vault has no live item (a deleted row does not count).
+pub fn account_vault_empty(s: &Shared, vault: Uuid) -> Result<bool, Fail> {
+    let sess = lock(s);
+    let remote = sess.account_client();
+    let rows = block_on(remote.transport().list_items(&vault, 0)).map_err(|e| fail(&e.into()))?;
+    Ok(!rows.items.iter().any(|r| !r.deleted))
 }
 
 fn local_pass_root(sess: &Session) -> Result<beebeeb_core::product_keys::ProductKey, Fail> {
@@ -162,6 +166,7 @@ pub fn finalize(
 
 #[cfg(test)]
 mod tests {
+    use beebeeb_pass::api::PassTransport;
     use beebeeb_pass::local::LocalRoot;
     use beebeeb_pass::model::{Item, ItemType};
     use beebeeb_pass::store::LocalTransport;
@@ -226,6 +231,124 @@ mod tests {
         assert_eq!(r.server.puts(), 0);
         assert_eq!(r.server.item_rows(), 0);
         assert!(pending(&r.dir).is_none());
+    }
+
+    #[test]
+    fn a_session_that_ended_is_not_a_wrong_phrase() {
+        let r = rig(1, true);
+        r.server
+            .session_gone
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(prove(&r.shared, None), Err(Fail::Expired));
+    }
+
+    fn blob(n: usize, salt: u8) -> Vec<u8> {
+        (0..n)
+            .map(|i| (i as u8).wrapping_mul(31).wrapping_add(salt))
+            .collect()
+    }
+
+    fn upgrade_with_attachments(merge: bool) {
+        let r = rig(0, true);
+        let vault = {
+            let sess = lock(&r.shared);
+            sess.vaults()[0].0
+        };
+        let item = Uuid::new_v4();
+        let mut frames: Vec<Vec<u8>> = Vec::new();
+        {
+            let mut sess = lock(&r.shared);
+            sess.put(&vault, item, Item::new(ItemType::Note, "with files", 1))
+                .unwrap();
+            for (n, salt) in [(1024usize, 1u8), (300 * 1024, 2)] {
+                let a = block_on(beebeeb_pass::attach::upload(
+                    &mut sess.sync,
+                    &vault,
+                    &item,
+                    "f.bin",
+                    "application/octet-stream",
+                    &blob(n, salt),
+                    &mut |_, _| {},
+                ))
+                .unwrap();
+                for i in 0..a.chunks {
+                    frames.push(
+                        block_on(
+                            sess.sync
+                                .transport()
+                                .attachment_get_chunk(&vault, &item, &a.id, i),
+                        )
+                        .unwrap(),
+                    );
+                }
+            }
+        }
+        assert_eq!(prove(&r.shared, None), Ok(true));
+        let target = if merge {
+            let mut sess = lock(&r.shared);
+            let mut remote = sess.account_client();
+            let into = sess.with_parts(|auth, _| {
+                block_on(remote.create_new_vault(
+                    auth.pass_root().unwrap(),
+                    &beebeeb_pass::model::VaultMeta {
+                        name: "Account".into(),
+                        icon: String::new(),
+                        color: String::new(),
+                    },
+                ))
+                .unwrap()
+            });
+            Target::Merge { into }
+        } else {
+            Target::Separate
+        };
+        let p = plan(&r.shared, Some(&target)).unwrap();
+        assert_eq!(p.vaults[0].attachments, 2);
+        let rep = run(
+            &r.shared,
+            &r.dir,
+            target,
+            DuplicateRule::KeepBoth,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!((rep.attachments_ok, rep.attachments_total), (2, 2));
+        assert_eq!((rep.items_ok, rep.items_total), (1, 1));
+        let mut want = frames;
+        let mut got = r.server.attachment_frames();
+        want.sort();
+        got.sort();
+        assert_eq!(got, want, "the frames are copied byte for byte");
+    }
+
+    #[test]
+    fn two_attachments_upgrade_separate_with_frames_intact() {
+        upgrade_with_attachments(false);
+    }
+
+    #[test]
+    fn two_attachments_upgrade_merge_with_frames_intact() {
+        upgrade_with_attachments(true);
+    }
+
+    #[test]
+    fn account_vault_empty_counts_live_items_only() {
+        let r = rig(2, true);
+        prove(&r.shared, None).unwrap();
+        let target = Target::Separate;
+        run(
+            &r.shared,
+            &r.dir,
+            target,
+            DuplicateRule::KeepBoth,
+            &mut |_| {},
+        )
+        .unwrap();
+        let v = lock(&r.shared).account_client();
+        let rows = block_on(v.transport().list_vaults()).unwrap().vaults;
+        assert_eq!(account_vault_empty(&r.shared, rows[0].id), Ok(false));
+        let id = Uuid::new_v4();
+        assert_eq!(account_vault_empty(&r.shared, id).is_err(), true);
     }
 
     #[test]
