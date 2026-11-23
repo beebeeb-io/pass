@@ -1,19 +1,45 @@
-//! Local-store root: password, device secrets and recovery phrase seals (po-03). Interfaces only.
-use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::product_keys::ProductKey;
-use serde::{Deserialize, Serialize};
+//! Local-store root (po-03): a recovery-phrase master sealed under the password, device secrets and
+//! the phrase itself. Every primitive is core's; nothing here touches hkdf, aes or sha directly.
+use std::collections::BTreeMap;
+use std::fmt;
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use beebeeb_core::encrypt::{open_raw_with_aad, seal_raw_with_aad};
+use beebeeb_core::kdf::{derive_file_subkey, derive_master_key, FileKey, MasterKey};
+use beebeeb_core::passkey_seal::{open_master_key, seal_master_key, PasskeySealedMasterKey};
+use beebeeb_core::product_keys::{derive_product_key, Product, ProductKey};
+use beebeeb_core::recovery::generate_recovery_phrase;
+use rand::RngCore;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::auth::master_from_phrase;
 use crate::error::PassError;
 use crate::store::LocalBackend;
 
 pub const ROOT_FILE: &str = "root.json";
 pub const PASSWORD_CREDENTIAL: &str = "password";
 
-fn nyb<T>() -> Result<T, PassError> {
-    Err(PassError::Format("not built yet".into()))
+const FILE_V: u32 = 1;
+const SALT_LEN: usize = 16;
+const ACCOUNT_PREFIX: &[u8] = b"beebeeb-pass-local:";
+const PHRASE_INFO: &[u8] = b"beebeeb/pass/local-phrase/v1";
+
+mod b64 {
+    use super::*;
+    pub fn serialize<S: Serializer>(v: &Vec<u8>, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&STANDARD.encode(v))
+    }
+    pub fn deserialize<'a, D: Deserializer<'a>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let s = String::deserialize(d)?;
+        STANDARD.decode(s).map_err(serde::de::Error::custom)
+    }
 }
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Blob(#[serde(with = "b64")] Vec<u8>);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LocalRootFile {
@@ -21,25 +47,125 @@ pub struct LocalRootFile {
     pub store_id: Uuid,
     pub created_ms: i64,
     pub phrase_saved: bool,
+    password_salt: Blob,
+    /// Seals by credential name; `PASSWORD_CREDENTIAL` is the password one.
+    seals: BTreeMap<String, Blob>,
+    phrase_seal: Blob,
+}
+
+impl fmt::Debug for LocalRootFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LocalRootFile")
+            .field("v", &self.v)
+            .field("store_id", &self.store_id)
+            .field("seals", &self.seals.len())
+            .finish_non_exhaustive()
+    }
+}
+
+fn account_id(store_id: &Uuid) -> Vec<u8> {
+    let mut v = ACCOUNT_PREFIX.to_vec();
+    v.extend_from_slice(store_id.as_bytes());
+    v
+}
+
+fn core_err(e: beebeeb_core::CoreError) -> PassError {
+    PassError::Auth(e.to_string())
+}
+
+fn random_salt() -> [u8; SALT_LEN] {
+    let mut s = [0u8; SALT_LEN];
+    rand::rngs::OsRng.fill_bytes(&mut s);
+    s
+}
+
+fn check_password(password: &str) -> Result<(), PassError> {
+    let e = LocalRoot::password_check(password);
+    if e.meets_minimum {
+        Ok(())
+    } else {
+        Err(PassError::Limit(e.hint.as_str().to_string()))
+    }
+}
+
+fn seal(
+    master: &MasterKey,
+    secret: &[u8],
+    store_id: &Uuid,
+    credential: &str,
+) -> Result<Blob, PassError> {
+    seal_master_key(master, secret, &account_id(store_id), credential.as_bytes())
+        .map(|s| Blob(s.to_bytes()))
+        .map_err(|e| PassError::Encrypt(e.to_string()))
+}
+
+fn unseal(
+    blob: &Blob,
+    secret: &[u8],
+    store_id: &Uuid,
+    credential: &str,
+    wrong: &str,
+) -> Result<MasterKey, PassError> {
+    let sealed = PasskeySealedMasterKey::from_bytes(&blob.0)
+        .map_err(|e| PassError::Format(e.to_string()))?;
+    open_master_key(
+        &sealed,
+        secret,
+        &account_id(store_id),
+        credential.as_bytes(),
+    )
+    .map_err(|_| PassError::Auth(wrong.to_string()))
+}
+
+fn password_secret(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, PassError> {
+    Ok(derive_master_key(password, salt)
+        .map_err(core_err)?
+        .to_bytes())
+}
+
+fn phrase_key(master: &MasterKey) -> FileKey {
+    let root = FileKey::from_bytes(*master.to_bytes());
+    derive_file_subkey(&root, PHRASE_INFO)
 }
 
 impl LocalRootFile {
-    pub async fn load<B: LocalBackend>(_b: &B) -> Result<Option<Self>, PassError> {
-        nyb()
+    pub async fn load<B: LocalBackend>(b: &B) -> Result<Option<Self>, PassError> {
+        let Some(bytes) = b.read(ROOT_FILE).await? else {
+            return Ok(None);
+        };
+        let f: Self =
+            serde_json::from_slice(&bytes).map_err(|e| PassError::Format(e.to_string()))?;
+        if f.v != FILE_V {
+            return Err(PassError::Format(format!(
+                "unsupported local root version {}",
+                f.v
+            )));
+        }
+        Ok(Some(f))
     }
-    pub async fn save<B: LocalBackend>(&self, _b: &B) -> Result<(), PassError> {
-        nyb()
+    pub async fn save<B: LocalBackend>(&self, b: &B) -> Result<(), PassError> {
+        let bytes = serde_json::to_vec(self).map_err(|e| PassError::Format(e.to_string()))?;
+        b.write(ROOT_FILE, &bytes).await
     }
-    pub fn has_secret(&self, _credential: &str) -> bool {
-        false
+    pub fn has_secret(&self, credential: &str) -> bool {
+        credential != PASSWORD_CREDENTIAL && self.seals.contains_key(credential)
     }
-    pub fn remove_secret(&mut self, _credential: &str) {}
+    pub fn remove_secret(&mut self, credential: &str) {
+        if credential != PASSWORD_CREDENTIAL {
+            self.seals.remove(credential);
+        }
+    }
+    /// A copy for a backup: the password and phrase seals only.
     pub fn without_device_secrets(&self) -> Self {
-        self.clone()
+        let mut f = self.clone();
+        f.seals.retain(|k, _| k == PASSWORD_CREDENTIAL);
+        f
     }
 }
 
 pub struct LocalRoot {
+    master: MasterKey,
+    pass_root: ProductKey,
     store_id: Uuid,
 }
 
@@ -50,41 +176,128 @@ impl LocalRoot {
             &beebeeb_core::onboarding::PasswordPolicy::from_server(0),
         )
     }
-    pub fn create(_password: &str, _now_ms: i64) -> Result<(LocalRoot, LocalRootFile), PassError> {
-        nyb()
+
+    fn from_master(master: MasterKey, store_id: Uuid) -> Result<Self, PassError> {
+        let pass_root = derive_product_key(&master, Product::Pass).map_err(core_err)?;
+        Ok(Self {
+            master,
+            pass_root,
+            store_id,
+        })
     }
-    pub fn open_password(_f: &LocalRootFile, _password: &str) -> Result<LocalRoot, PassError> {
-        nyb()
+
+    pub fn create(password: &str, now_ms: i64) -> Result<(LocalRoot, LocalRootFile), PassError> {
+        check_password(password)?;
+        let (phrase, master) = generate_recovery_phrase().map_err(core_err)?;
+        let phrase = Zeroizing::new(phrase);
+        let store_id = Uuid::new_v4();
+        let salt = random_salt();
+        let secret = password_secret(password, &salt)?;
+        let mut seals = BTreeMap::new();
+        seals.insert(
+            PASSWORD_CREDENTIAL.to_string(),
+            seal(&master, &*secret, &store_id, PASSWORD_CREDENTIAL)?,
+        );
+        let phrase_seal =
+            seal_raw_with_aad(&phrase_key(&master), phrase.as_bytes(), store_id.as_bytes())
+                .map_err(|e| PassError::Encrypt(e.to_string()))?;
+        let file = LocalRootFile {
+            v: FILE_V,
+            store_id,
+            created_ms: now_ms,
+            phrase_saved: false,
+            password_salt: Blob(salt.to_vec()),
+            seals,
+            phrase_seal: Blob(phrase_seal),
+        };
+        Ok((Self::from_master(master, store_id)?, file))
     }
+
+    pub fn open_password(f: &LocalRootFile, password: &str) -> Result<LocalRoot, PassError> {
+        let blob = f
+            .seals
+            .get(PASSWORD_CREDENTIAL)
+            .ok_or_else(|| PassError::Format("no password seal".into()))?;
+        let secret = password_secret(password, &f.password_salt.0)?;
+        let m = unseal(
+            blob,
+            &*secret,
+            &f.store_id,
+            PASSWORD_CREDENTIAL,
+            "wrong_password",
+        )?;
+        Self::from_master(m, f.store_id)
+    }
+
     pub fn open_secret(
-        _f: &LocalRootFile,
-        _credential: &str,
-        _secret: &[u8; 32],
+        f: &LocalRootFile,
+        credential: &str,
+        secret: &[u8; 32],
     ) -> Result<LocalRoot, PassError> {
-        nyb()
+        let blob = f
+            .seals
+            .get(credential)
+            .filter(|_| credential != PASSWORD_CREDENTIAL)
+            .ok_or_else(|| PassError::Auth("wrong_password".into()))?;
+        let m = unseal(blob, secret, &f.store_id, credential, "wrong_password")?;
+        Self::from_master(m, f.store_id)
     }
-    pub fn open_phrase(_f: &LocalRootFile, _phrase: &str) -> Result<LocalRoot, PassError> {
-        nyb()
+
+    pub fn open_phrase(f: &LocalRootFile, phrase: &str) -> Result<LocalRoot, PassError> {
+        let wrong = || PassError::Auth("wrong_phrase".into());
+        let master = master_from_phrase(phrase).map_err(|_| wrong())?;
+        open_raw_with_aad(
+            &phrase_key(&master),
+            &f.phrase_seal.0,
+            f.store_id.as_bytes(),
+        )
+        .map_err(|_| wrong())?;
+        Self::from_master(master, f.store_id)
     }
-    pub fn set_password(&self, _f: &mut LocalRootFile, _password: &str) -> Result<(), PassError> {
-        nyb()
+
+    pub fn set_password(&self, f: &mut LocalRootFile, password: &str) -> Result<(), PassError> {
+        check_password(password)?;
+        let salt = random_salt();
+        let secret = password_secret(password, &salt)?;
+        let blob = seal(&self.master, &*secret, &f.store_id, PASSWORD_CREDENTIAL)?;
+        f.password_salt = Blob(salt.to_vec());
+        f.seals.insert(PASSWORD_CREDENTIAL.to_string(), blob);
+        Ok(())
     }
+
     pub fn add_secret(
         &self,
-        _f: &mut LocalRootFile,
-        _credential: &str,
-        _secret: &[u8; 32],
+        f: &mut LocalRootFile,
+        credential: &str,
+        secret: &[u8; 32],
     ) -> Result<(), PassError> {
-        nyb()
+        if credential == PASSWORD_CREDENTIAL {
+            return Err(PassError::Format("reserved credential name".into()));
+        }
+        let blob = seal(&self.master, secret, &f.store_id, credential)?;
+        f.seals.insert(credential.to_string(), blob);
+        Ok(())
     }
-    pub fn phrase(&self, _f: &LocalRootFile) -> Result<Zeroizing<String>, PassError> {
-        nyb()
+
+    pub fn phrase(&self, f: &LocalRootFile) -> Result<Zeroizing<String>, PassError> {
+        let bytes = Zeroizing::new(
+            open_raw_with_aad(
+                &phrase_key(&self.master),
+                &f.phrase_seal.0,
+                f.store_id.as_bytes(),
+            )
+            .map_err(|_| PassError::Decrypt)?,
+        );
+        String::from_utf8(bytes.to_vec())
+            .map(Zeroizing::new)
+            .map_err(|_| PassError::Format("phrase is not text".into()))
     }
+
     pub fn pass_root(&self) -> &ProductKey {
-        unimplemented!("not built yet")
+        &self.pass_root
     }
     pub fn master(&self) -> &MasterKey {
-        unimplemented!("not built yet")
+        &self.master
     }
     pub fn store_id(&self) -> Uuid {
         self.store_id
