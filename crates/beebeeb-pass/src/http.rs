@@ -320,6 +320,15 @@ pub mod native {
         }
     }
 
+    /// Adds `Authorization` only when there is a token: an empty header makes the server answer 401.
+    fn with_auth<B>(r: ureq::RequestBuilder<B>, auth: &str) -> ureq::RequestBuilder<B> {
+        if auth.is_empty() {
+            r
+        } else {
+            r.header("Authorization", auth)
+        }
+    }
+
     impl HttpDriver for UreqDriver {
         async fn request(
             &self,
@@ -348,14 +357,20 @@ pub mod native {
             };
             let mut resp = match (method, body) {
                 ("GET", _) => {
-                    let mut r = self.agent.get(&url).header("Authorization", &auth);
+                    let mut r = self.agent.get(&url);
+                    if !auth.is_empty() {
+                        r = r.header("Authorization", &auth);
+                    }
                     for (k, v) in headers {
                         r = r.header(*k, *v);
                     }
                     r.call()
                 }
                 ("DELETE", _) => {
-                    let mut r = self.agent.delete(&url).header("Authorization", &auth);
+                    let mut r = self.agent.delete(&url);
+                    if !auth.is_empty() {
+                        r = r.header("Authorization", &auth);
+                    }
                     for (k, v) in headers {
                         r = r.header(*k, *v);
                     }
@@ -368,9 +383,10 @@ pub mod native {
                     } else {
                         self.agent.put(&url)
                     };
-                    let mut r = req
-                        .header("Authorization", &auth)
-                        .header("Content-Type", "application/json");
+                    let mut r = req.header("Content-Type", "application/json");
+                    if !auth.is_empty() {
+                        r = r.header("Authorization", &auth);
+                    }
                     for (k, v) in headers {
                         r = r.header(*k, *v);
                     }
@@ -400,12 +416,8 @@ pub mod native {
             };
             let ct = content_type.unwrap_or("application/octet-stream");
             let mut resp = match (method, body) {
-                ("GET", _) => self.agent.get(&url).header("Authorization", &auth).call(),
-                ("DELETE", _) => self
-                    .agent
-                    .delete(&url)
-                    .header("Authorization", &auth)
-                    .call(),
+                ("GET", _) => with_auth(self.agent.get(&url), &auth).call(),
+                ("DELETE", _) => with_auth(self.agent.delete(&url), &auth).call(),
                 (m, b) => {
                     let b = b.unwrap_or_default();
                     let req = if m == "POST" {
@@ -413,7 +425,7 @@ pub mod native {
                     } else {
                         self.agent.put(&url)
                     };
-                    req.header("Authorization", &auth)
+                    with_auth(req, &auth)
                         .header("Content-Type", ct)
                         .send(&b[..])
                 }
