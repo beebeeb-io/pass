@@ -33,12 +33,17 @@ pub use attach::AttachProgress;
 pub use devices::revoke_with_secret;
 pub use driver::{FetchError, HttpBytesReply, HttpFetch, HttpReply};
 pub use health::strength;
+pub use local::{LocalStorage, PasswordCheckFfi, local_exists, local_password_check};
 pub use lock::{AttemptState, pin_valid};
 pub use send::send_open;
 pub use session::{
     ImportOutcome, PassSession, SavedItem, SignInResult, SyncResult, VaultCreated, new_id,
 };
 pub use tools::*;
+pub use upgrade::{
+    AccountVaultFfi, DowngradePlanFfi, DuplicateFfi, DuplicateRuleFfi, PlanVaultFfi, ProgressSink,
+    SkippedVaultFfi, UpgradePlanFfi, UpgradeTargetFfi, VerifyReportFfi,
+};
 
 uniffi::setup_scaffolding!();
 
