@@ -198,8 +198,8 @@ body { overflow-wrap: anywhere; }
 }
 
 /* Shared components (pf-110): dialog, menu, segmented, switch, callout, pill, kbd, meter, empty state, avatar. */
-.dlg-scrim { position: fixed; inset: 0; background: var(--scrim); display: grid; place-items: center; z-index: 50; padding: 16px; }
-.dlg { background: var(--card); border-radius: 12px; width: min(420px, 100%); max-height: calc(100vh - 32px); overflow: auto;
+.dlg-scrim { position: fixed; inset: 0; background: var(--scrim); display: grid; place-items: center; z-index: 50; padding: calc(16px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px)); }
+.dlg { background: var(--card); border-radius: 12px; width: min(420px, 100%); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); overflow: auto;
   box-shadow: 0 12px 40px color-mix(in oklch, black 18%, transparent), 0 0 0 .5px var(--hair); }
 .dlg-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 12px 16px; border-bottom: 1px solid var(--hair); }
 .dlg-title { font-size: var(--fs-body); font-weight: 600; flex: 1; }
@@ -210,6 +210,7 @@ body { overflow-wrap: anywhere; }
 @media (max-width: 719px) {
   .dlg-scrim { align-items: end; padding: 0; }
   .dlg { width: 100%; border-radius: 16px 16px 0 0; }
+  .dlg-foot { padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
   .dlg-foot > button { flex: 1; }
 }
 .menu { position: fixed; z-index: 60; background: var(--card); border-radius: 10px; padding: 4px; min-width: 240px;

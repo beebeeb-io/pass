@@ -25,7 +25,7 @@
 .sd-exp small { display: block; color: var(--ink-3); font-size: var(--fs-cap); }
 .sd-more { padding: 0 6px; }
 /* The recipient's page: no shell around it. */
-.sv { min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding: 32px 16px; gap: 24px; background: var(--paper); color: var(--ink); }
+.sv { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; align-items: center; padding: 32px 16px; gap: 24px; background: var(--paper); color: var(--ink); }
 .sv-card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 24px; width: min(520px, 100%); display: flex; flex-direction: column; gap: 14px; }
 .sv-card h1 { margin: 0; font-size: 20px; overflow-wrap: anywhere; }
 .sv-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
