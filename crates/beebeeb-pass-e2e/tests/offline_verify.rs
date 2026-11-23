@@ -7,6 +7,8 @@
 //! Prints one line, `items N/M totp N/40 passkeys N/3 attachments N/K`, and fails on any mismatch. It never prints
 //! a secret, a title or a field value.
 //!
+//! Of several vaults with the name BB_VERIFY_VAULT the verifier reads the ones that hold BB_VERIFY_EXPECT items. Items titled `web-seed-*`
+//! (offline-web.mjs seed) count toward BB_VERIFY_EXPECT but not toward N/M (they are not in the manifest); a second line prints their number.
 //! items N/M: N found items whose canonical hash equals the manifest entry of their title, M = BB_VERIFY_EXPECT.
 //! totp / passkeys: N matched items with TOTP / passkeys, over the manifest total. attachments N/K: K attachments
 //! K = the number of files in BB_VERIFY_ATT_FILES (from the manifest, not from the account), N = those files found
@@ -180,14 +182,33 @@ fn verify_offline_account() {
     let (mut found, mut matched, mut totp, mut pk) = (0usize, 0usize, 0usize, 0u64);
     let (mut att_total, mut att_found) = (0usize, HashSet::new());
     let mut bad = 0usize;
-    for v in vaults
+    let mut extra = 0usize;
+    // Several vaults of one name can share an account (the separate vault of a "Keep separate" and the web's Personal): of the
+    // vaults with the wanted name, read the ones holding exactly BB_VERIFY_EXPECT items; none of those -> all of that name (the count assert then fails).
+    let named: Vec<_> = vaults
         .iter()
         .filter(|v| want_vault == "*" || v.name == want_vault)
-    {
+        .collect();
+    let mut counts = Vec::new();
+    for v in &named {
         block_on(client.pull(&v.id)).expect("pull");
+        counts.push(client.cache().list_items(&v.id).expect("list items").len());
+    }
+    let picked: Vec<_> = named
+        .iter()
+        .zip(&counts)
+        .filter(|(_, n)| **n == expect)
+        .map(|(v, _)| *v)
+        .collect();
+    let picked = if picked.is_empty() { named } else { picked };
+    for v in picked {
         for (item_id, c) in client.cache().list_items(&v.id).expect("list items") {
             found += 1;
             let it = &c.item;
+            if it.title.starts_with("web-seed-") {
+                extra += 1; // items the web seed (offline-web.mjs seed) adds to Personal: not in the manifest, counted apart
+                continue;
+            }
             match items.get(&it.title) {
                 Some(m)
                     if m["sha256"] == item_hash(it).as_str()
@@ -213,14 +234,16 @@ fn verify_offline_account() {
     }
     let (att_ok, att_want) = (att_found.len(), att_hashes.len());
     println!(
-        "items {matched}/{expect} totp {totp}/{want_totp} passkeys {pk}/{want_pk} attachments {att_ok}/{att_want}"
+        "items {matched}/{} totp {totp}/{want_totp} passkeys {pk}/{want_pk} attachments {att_ok}/{att_want}",
+        expect - extra
     );
+    println!("extra {extra} web-seed items (not in the manifest)");
     assert_eq!(found, expect, "item count differs from BB_VERIFY_EXPECT");
     assert_eq!(
         bad, 0,
         "{bad} items differ from the manifest or are not in it"
     );
-    assert_eq!(matched, expect);
+    assert_eq!(matched + extra, expect);
     assert_eq!(totp, want_totp, "totp count");
     assert_eq!(pk, want_pk, "passkey count");
     assert_eq!(
