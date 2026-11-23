@@ -118,3 +118,20 @@ fn make_offline_account() {
         writeln!(f, "export BB_VERIFY_EMAIL='{email}'\nexport BB_VERIFY_PASSWORD='{password}'\nexport BB_VERIFY_PHRASE='{}'", words.join(" ")).unwrap();
     });
 }
+
+/// Without a token the driver sends no `Authorization` header: the public onboarding document answers 200.
+#[test]
+#[ignore]
+fn no_token_no_authorization_header() {
+    use beebeeb_pass::http::HttpDriver;
+    let api = env("BB_E2E_API");
+    local(&api);
+    let d = UreqDriver::new(format!("{api}/api"), "");
+    let (status, body) = block_on(d.request("GET", "/v1/onboarding", None)).expect("request");
+    assert_eq!(status, 200, "onboarding without a token: {status}");
+    let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert!(
+        v["policy"]["terms"]["version"].is_string(),
+        "server names a terms version"
+    );
+}
