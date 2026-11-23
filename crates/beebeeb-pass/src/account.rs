@@ -63,6 +63,8 @@ pub struct SignUp<D: HttpDriver> {
     email: String,
     flow: SignupFlow,
     terms: bool,
+    /// The terms version the server has in force (`policy.terms.version`); register-finish must carry it.
+    terms_version: Option<String>,
     password_set: bool,
 }
 
@@ -70,6 +72,7 @@ impl<D: HttpDriver> SignUp<D> {
     /// Step 1: starts sign-up for `email` (sends the verification mail).
     pub async fn start(driver: D, email: &str) -> Result<Self, PassError> {
         let policy = load_policy(&driver).await?;
+        let terms_version = policy.terms_version.clone();
         let mut flow = SignupFlow::new(policy);
         let req = flow.send_code(email).map_err(su_err)?;
         let resp = send(&driver, &req).await?;
@@ -80,6 +83,7 @@ impl<D: HttpDriver> SignUp<D> {
             email,
             flow,
             terms: false,
+            terms_version,
             password_set: false,
         })
     }
@@ -173,6 +177,7 @@ impl<D: HttpDriver> SignUp<D> {
             email: _,
             mut flow,
             terms,
+            terms_version,
             password_set: _,
         } = self;
         let device_name = device_name.trim();
@@ -181,7 +186,11 @@ impl<D: HttpDriver> SignUp<D> {
         }
         let req = flow.register_start().map_err(su_err)?;
         let resp = send(&driver, &req).await?;
-        let req = flow.on_register_start(&resp).map_err(su_err)?;
+        let mut req = flow.on_register_start(&resp).map_err(su_err)?;
+        // The pinned core's register-finish body has no `terms_version`; the server answers 400 without it.
+        if let (Some(v), Some(serde_json::Value::Object(o))) = (terms_version, req.body.as_mut()) {
+            o.insert("terms_version".into(), serde_json::Value::String(v));
+        }
         let resp = send(&driver, &req).await?;
         let created = flow.on_register_finish(&resp).map_err(su_err)?;
         driver.set_session_token(Some(created.session_token.as_str()));
