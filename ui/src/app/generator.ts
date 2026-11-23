@@ -5,6 +5,7 @@ import { t } from '../i18n.ts'
 import { copyText } from './clipboard.ts'
 import type { Ctx } from './ctx.ts'
 import { h, icon, iconBtn } from './dom.ts'
+import { segmented, strengthMeter, toggleSwitch } from './ui.ts'
 
 type Mode = 'random' | 'passphrase' | 'pin'
 const MODES: Mode[] = ['random', 'passphrase', 'pin']
@@ -20,7 +21,7 @@ export function strengthOf(bits: number): { word: string; level: number } {
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Number.isFinite(n) ? Math.round(n) : lo))
 
 /** The generator body. `extra` builds the bottom action (Use / New login) from a getter of the current value. */
-function build(ctx: Ctx, extra: (get: () => string) => HTMLElement): { root: HTMLElement; wipe(): void } {
+function build(ctx: Ctx, extra: ((get: () => string) => HTMLElement) | null, primaryCopy: boolean): { root: HTMLElement; wipe(): void } {
   const { pass } = ctx
   let mode: Mode = 'random'
   const o: GenOptions = { ...DEFAULT_GEN }
@@ -28,12 +29,12 @@ function build(ctx: Ctx, extra: (get: () => string) => HTMLElement): { root: HTM
   let value = ''
   let seq = 0
 
-  const out = h('div', { class: 'v big gen-out gen-value', 'aria-live': 'polite' })
-  const meter = h('div', { class: 'gen-meter s0' }, h('span', { class: 'seg' }), h('span', { class: 'seg' }), h('span', { class: 'seg' }), h('span', { class: 'seg' }))
-  const meterText = h('p', { class: 'sub gen-strength' })
+  const out = h('div', { class: 'gen-out gen-value', 'aria-live': 'polite' })
+  const meter = h('div', { class: 'gen-meter' }, strengthMeter(0, ''))
   const err = h('div', { class: 'error', hidden: true })
-  const tabs = h('div', { class: 'gen-tabs', role: 'tablist' })
+  const tabs = h('div', { class: 'gen-tabs' })
   const opts = h('div', { class: 'gen-opts' })
+  const setMeter = (score: 0 | 1 | 2 | 3 | 4, label: string) => meter.replaceChildren(strengthMeter(score, label))
 
   const make = async () => {
     const my = ++seq
@@ -49,10 +50,9 @@ function build(ctx: Ctx, extra: (get: () => string) => HTMLElement): { root: HTM
       let bits: number
       try { bits = mode === 'random' ? await pass.entropy(o) : (await pass.strength(v)).bits } catch { bits = NaN }
       if (my !== seq) return
-      if (!Number.isFinite(bits)) { meter.className = 'gen-meter s0'; meterText.textContent = ''; return }
+      if (!Number.isFinite(bits)) { setMeter(0, ''); return }
       const s = strengthOf(bits)
-      meter.className = `gen-meter s${s.level}`
-      meterText.textContent = t('generator.bits', { word: s.word, bits: Math.round(bits) })
+      setMeter(s.level as 1 | 2 | 3 | 4, t('generator.bits', { word: s.word, bits: Math.round(bits) }))
     } catch (e) {
       if (my !== seq) return
       value = ''; out.textContent = ''
@@ -62,14 +62,18 @@ function build(ctx: Ctx, extra: (get: () => string) => HTMLElement): { root: HTM
 
   const slider = (label: string, min: number, max: number, get: () => number, set: (n: number) => void, key: string) => {
     const val = h('span', { class: 'gen-val' }, String(get()))
-    const r = h('input', { type: 'range', min: String(min), max: String(max), value: String(get()), 'aria-label': label, class: `gen-${key}` })
-    r.addEventListener('input', () => { const n = clamp(Number(r.value), min, max); set(n); val.textContent = String(n); void make() })
-    return h('label', { class: 'gen-row range' }, h('span', {}, label, ' ', val), r)
+    const r = h('input', { type: 'range', min: String(min), max: String(max), value: String(get()), 'aria-label': label, class: `gen-range gen-${key}` })
+    const fill = () => r.style.setProperty('--fill', `${((Number(r.value) - min) / (max - min)) * 100}%`)
+    fill()
+    r.addEventListener('input', () => { const n = clamp(Number(r.value), min, max); set(n); val.textContent = String(n); fill(); void make() })
+    return h('div', { class: 'gen-slider' },
+      h('div', { class: 'gen-slider-top' }, h('span', {}, label), val), r,
+      h('div', { class: 'gen-ends' }, h('span', {}, String(min)), h('span', {}, String(max))))
   }
-  const check = (label: string, get: () => boolean, set: (b: boolean) => void, key: string, guard?: () => boolean) => {
-    const c = h('input', { type: 'checkbox', class: `gen-${key}` }); c.checked = get()
-    c.addEventListener('change', () => { set(c.checked); if (guard && !guard()) { set(true); c.checked = true } void make() })
-    return h('label', { class: 'ed-hide gen-check' }, c, label)
+  const toggle = (label: string, get: () => boolean, set: (b: boolean) => void, key: string, guard?: () => boolean) => {
+    const sw = toggleSwitch({ label, checked: get(), onChange: (v) => { set(v); if (guard && !guard()) { set(true); sw.checked = true } void make() } })
+    sw.classList.add('switch', `gen-${key}`)
+    return h('label', { class: 'gen-opt' }, h('span', {}, label), sw)
   }
   const classes = (): boolean => o.lower || o.upper || o.digits || o.symbols
 
@@ -77,62 +81,77 @@ function build(ctx: Ctx, extra: (get: () => string) => HTMLElement): { root: HTM
     opts.replaceChildren()
     if (mode === 'random') {
       opts.append(slider(t('generator.length'), 8, 40, () => o.length, (n) => { o.length = n }, 'length'),
-        h('div', { class: 'opts' },
-          check(t('generator.upper'), () => o.upper, (b) => { o.upper = b }, 'upper', classes),
-          check(t('generator.lower'), () => o.lower, (b) => { o.lower = b }, 'lower', classes),
-          check(t('generator.digits'), () => o.digits, (b) => { o.digits = b }, 'digits', classes),
-          check(t('generator.symbols'), () => o.symbols, (b) => { o.symbols = b }, 'symbols', classes)))
+        h('div', { class: 'gen-group' },
+          toggle(t('generator.upper'), () => o.upper, (b) => { o.upper = b }, 'upper', classes),
+          toggle(t('generator.lower'), () => o.lower, (b) => { o.lower = b }, 'lower', classes),
+          toggle(t('generator.digits'), () => o.digits, (b) => { o.digits = b }, 'digits', classes),
+          toggle(t('generator.symbols'), () => o.symbols, (b) => { o.symbols = b }, 'symbols', classes)))
     } else if (mode === 'passphrase') {
-      const s = h('input', { type: 'text', maxlength: '1', value: sep, 'aria-label': t('generator.separator'), class: 'gen-sep' })
-      s.addEventListener('input', () => { sep = s.value.slice(0, 1); void make() })
-      opts.append(slider(t('generator.words'), 3, 12, () => words, (n) => { words = n }, 'words'),
-        h('label', { class: 'gen-row' }, h('span', {}, t('generator.separator')), s),
-        h('div', { class: 'opts' },
-          check(t('generator.capitalize'), () => cap, (b) => { cap = b }, 'cap'),
-          check(t('generator.number'), () => num, (b) => { num = b }, 'num')))
+      opts.append(slider(t('generator.words'), 3, 10, () => words, (n) => { words = n }, 'words'),
+        h('div', { class: 'gen-group' },
+          toggle(t('generator.capitalize'), () => cap, (b) => { cap = b }, 'cap'),
+          toggle(t('generator.number'), () => num, (b) => { num = b }, 'num'),
+          h('div', { class: 'gen-opt' }, h('span', {}, t('generator.separator')),
+            segmented<string>({ label: t('generator.separator'), value: sep, options: [
+              { value: '-', label: '-' }, { value: '.', label: '.' }, { value: ' ', label: t('generator.space') }, { value: '_', label: '_' }],
+            onChange: (v) => { sep = v; void make() } }))))
     } else {
       opts.append(slider(t('generator.length'), 4, 12, () => pinLen, (n) => { pinLen = n }, 'pin'))
     }
   }
   const drawTabs = () => {
-    tabs.replaceChildren(...MODES.map((m) => h('button', {
-      class: 'chip gen-tab' + (m === mode ? ' on' : ''), type: 'button', role: 'tab', 'aria-selected': m === mode ? 'true' : 'false', 'data-mode': m,
-      onclick: () => { mode = m; value = ''; out.textContent = ''; drawTabs(); drawOpts(); void make() },
-    }, t(`generator.tab.${m}`))))
+    tabs.replaceChildren(segmented<Mode>({ label: t('generator.mode'), value: mode, options: MODES.map((m) => ({ value: m, label: t(`generator.tab.${m}`) })),
+      onChange: (m) => { mode = m; value = ''; out.textContent = ''; drawOpts(); void make() } }))
   }
   drawTabs(); drawOpts(); void make()
 
   const get = () => value
+  const doCopy = () => { if (value) void copyText(pass, value, t('generator.copyLabel')) }
+  const regen = h('button', { class: 'sm gen-regen', type: 'button', onclick: () => void make() }, icon('gen', 14), t('generator.regen'))
   const root = h('div', { class: 'gen-body' },
-    h('div', { class: 'box gen' }, out,
-      h('div', { class: 'actions' }, iconBtn('copy', t('generator.copy'), () => { if (value) void copyText(pass, value, t('generator.copyLabel')) }))),
-    meter, meterText, err, tabs, opts,
-    h('div', { class: 'gen-actions' },
-      h('button', { class: 'ghost gen-regen', type: 'button', onclick: () => void make() }, icon('gen', 14), t('generator.regen')),
-      h('button', { class: 'ghost gen-copy', type: 'button', onclick: () => { if (value) void copyText(pass, value, t('generator.copyLabel')) } }, icon('copy', 14), t('generator.copy'))),
-    extra(get))
+    h('div', { class: 'gen-label' }, t('generator.out')),
+    h('div', { class: 'gen-valrow' }, out,
+      iconBtn('copy', t('generator.copy'), doCopy),
+      h('button', { class: 'sm gen-new', type: 'button', onclick: () => void make() }, t('generator.new'))),
+    meter, err, tabs, opts,
+    h('div', { class: 'gen-actions' }, regen,
+      h('button', { class: 'sm gen-copy' + (primaryCopy ? ' primary' : ''), type: 'button', onclick: doCopy }, icon('copy', 14), t('generator.copy'))),
+    ...(extra ? [extra(get)] : []))
   const wipe = () => { value = ''; seq++; out.textContent = '' }
   return { root, wipe }
 }
 
 export function generatorPanel(ctx: Ctx): HTMLElement {
-  const g = build(ctx, (get) => h('button', { class: 'edit gen-newlogin', type: 'button', onclick: () => {
-    const draft = blankItem('login')
-    const f = draft.fields.find((x) => x.name === 'Password')
-    if (f) f.value = get()
-    g.wipe()
-    ctx.go({ k: 'edit', type: 'login', draft })
-  } }, t('generator.newLogin')))
-  return h('div', { class: 'panel' }, h('h1', {}, t('generator.title')), h('p', { class: 'sub' }, t('generator.sub')), g.root)
+  const g = build(ctx, null, true)
+  return h('div', { class: 'panel' }, h('h1', {}, t('generator.title')), h('p', { class: 'sub' }, t('generator.sub')), h('div', { class: 'gen-card' }, g.root))
 }
 
 /** Popover for the editor: "Use this password" hands the value to `onUse`; nothing is kept afterwards. */
 export function generatorPopover(ctx: Ctx, onUse: (pw: string) => void): HTMLElement {
-  const g = build(ctx, (get) => h('button', { class: 'edit gen-use', type: 'button', onclick: () => {
+  const g = build(ctx, (get) => h('button', { class: 'primary gen-use', type: 'button', onclick: () => {
     const v = get()
     if (!v) return
     g.wipe()
     onUse(v)
-  } }, t('generator.use')))
-  return h('div', { class: 'gen-pop', role: 'dialog', 'aria-label': t('generator.popTitle') }, h('h2', {}, t('generator.popTitle')), g.root)
+  } }, t('generator.use')), false)
+  const pop = h('div', { class: 'gen-pop gen-card', role: 'dialog', 'aria-label': t('generator.popTitle'), tabindex: '-1' }, h('h2', {}, t('generator.popTitle')), g.root)
+  // The editor owns open/close (its Generate button toggles it). Escape clicks that button, then puts focus back on the fresh one.
+  pop.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape') return
+    ev.preventDefault(); ev.stopPropagation()
+    const field = pop.closest('.ed-field')
+    const btn = field?.querySelector<HTMLButtonElement>('button.gen[aria-expanded="true"]')
+    const id = field?.getAttribute('data-id')
+    btn?.click()
+    queueMicrotask(() => {
+      const sel = id ? `.ed-field[data-id="${CSS.escape(id)}"] button.gen` : null
+      ;(sel ? document.querySelector<HTMLButtonElement>(sel) : null)?.focus()
+    })
+  })
+  queueMicrotask(() => requestAnimationFrame(() => {
+    if (!pop.isConnected) return
+    pop.focus()
+    pop.scrollIntoView({ block: 'nearest' })
+  }))
+  return pop
 }

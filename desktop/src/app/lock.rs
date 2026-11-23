@@ -32,13 +32,23 @@ pub struct LockUi {
 
 impl Default for LockUi {
     fn default() -> Self {
-        Self { hello_fails: 0, ended: false, step: None, has_pin: false, pin_mode: false, pin: TextEdit::default().secure() }
+        Self {
+            hello_fails: 0,
+            ended: false,
+            step: None,
+            has_pin: false,
+            pin_mode: false,
+            pin: TextEdit::default().secure(),
+        }
     }
 }
 
 impl LockUi {
     pub fn load(dir: &Path) -> Self {
-        Self { has_pin: flow::PinFile::load(dir).is_some(), ..Self::default() }
+        Self {
+            has_pin: flow::PinFile::load(dir).is_some(),
+            ..Self::default()
+        }
     }
 
     pub fn hello_paused(&self) -> bool {
@@ -50,7 +60,9 @@ impl LockUi {
         match f {
             Fail::Hello(HelloError::Cancelled) => {}
             Fail::Hello(HelloError::Unavailable) => self.step = Some(Step::Unavailable),
-            Fail::Hello(HelloError::Failed) => self.hello_fails = self.hello_fails.saturating_add(1),
+            Fail::Hello(HelloError::Failed) => {
+                self.hello_fails = self.hello_fails.saturating_add(1)
+            }
             Fail::Expired => self.ended = true,
             Fail::PinGone => {
                 self.has_pin = false;
@@ -64,7 +76,10 @@ impl LockUi {
     /// A vault opened: every counter starts again.
     pub fn opened(&mut self) {
         let has_pin = self.has_pin;
-        *self = Self { has_pin, ..Self::default() };
+        *self = Self {
+            has_pin,
+            ..Self::default()
+        };
     }
 }
 
@@ -97,7 +112,9 @@ impl State {
 
     /// Unlock with the PIN typed in the PIN field; wiped at once.
     pub fn submit_pin(&mut self) {
-        let Some(bag) = self.keybag.clone() else { return };
+        let Some(bag) = self.keybag.clone() else {
+            return;
+        };
         if self.busy || !pin_ok(&self.lock_ui.pin.text) {
             return;
         }
@@ -117,14 +134,20 @@ impl State {
 
     /// The Hello step: show it, or leave it for the password screen.
     pub fn show_hello_step(&mut self, on: bool) {
-        self.lock_ui.step = on.then_some(if self.hello_ok { Step::Offer } else { Step::Unavailable });
+        self.lock_ui.step = on.then_some(if self.hello_ok {
+            Step::Offer
+        } else {
+            Step::Unavailable
+        });
         self.password.clear();
         self.problem = None;
     }
 
     /// Turn Hello on: the password opens the vault and binds the key to this device.
     pub fn turn_on_hello(&mut self) {
-        let Some(bag) = self.keybag.clone() else { return };
+        let Some(bag) = self.keybag.clone() else {
+            return;
+        };
         if self.busy {
             return;
         }
@@ -132,7 +155,14 @@ impl State {
         self.password.clear();
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::PasswordTurnOnHello(pw))));
+        self.spawn(move || {
+            Done::Opened(flow::unlock(
+                &session,
+                &dir,
+                &bag,
+                How::PasswordTurnOnHello(pw),
+            ))
+        });
     }
 
     pub fn set_auto_lock(&mut self, i: usize) {
@@ -144,7 +174,9 @@ impl State {
 
     /// Unlock: the typed password opens the keybag and is wiped at once.
     pub fn submit_unlock(&mut self) {
-        let Some(bag) = self.keybag.clone() else { return };
+        let Some(bag) = self.keybag.clone() else {
+            return;
+        };
         if self.busy {
             return;
         }
@@ -157,7 +189,9 @@ impl State {
 
     /// Unlock with the platform unlock: the prompt runs on the worker, the key is bound to the credential.
     pub fn unlock_hello(&mut self) {
-        let Some(bag) = self.keybag.clone() else { return };
+        let Some(bag) = self.keybag.clone() else {
+            return;
+        };
         if self.busy {
             return;
         }
@@ -182,7 +216,9 @@ impl State {
         let session = self.session.clone();
         let started = rune::task::spawn("pass-lock", move || flow::lock_session(&session)).is_ok();
         if !started && !flow::try_lock_session(&self.session) {
-            self.problem = Some("Beebeeb couldn't lock the vault. It is still open; close the app to be safe.");
+            self.problem = Some(
+                "Beebeeb couldn't lock the vault. It is still open; close the app to be safe.",
+            );
             return;
         }
         self.open = None;
@@ -224,7 +260,9 @@ impl State {
         self.share = share::ShareState::new();
         self.emergency.released = None;
         self.travel.password.clear();
-        self.link.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.link
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.link.code.clear();
         self.link.password.clear();
         self.link.problem = None;
@@ -243,9 +281,23 @@ impl State {
 
     /// Everything the person can edit, folded to a number: a change means they are still here.
     pub(super) fn fingerprint(&self) -> u64 {
-        let mut n = self.selected.map_or(0, |i| i as u64 + 1) + (self.pane as u64) * 7 + u64::from(self.quick) * 11;
-        let mut add = |e: &TextEdit| n = n.wrapping_mul(31).wrapping_add(e.text.len() as u64 * 17 + e.focus as u64);
-        for e in [&self.search, &self.quick_query, &self.import_path, &self.draft.title, &self.draft.url, &self.draft.totp, &self.draft.notes] {
+        let mut n = self.selected.map_or(0, |i| i as u64 + 1)
+            + (self.pane as u64) * 7
+            + u64::from(self.quick) * 11;
+        let mut add = |e: &TextEdit| {
+            n = n
+                .wrapping_mul(31)
+                .wrapping_add(e.text.len() as u64 * 17 + e.focus as u64)
+        };
+        for e in [
+            &self.search,
+            &self.quick_query,
+            &self.import_path,
+            &self.draft.title,
+            &self.draft.url,
+            &self.draft.totp,
+            &self.draft.notes,
+        ] {
             add(e);
         }
         for f in &self.draft.fields {
@@ -264,7 +316,11 @@ impl State {
             self.print = print;
             self.touch();
         }
-        if self.open.is_some() && self.auto_lock_secs().is_some_and(|limit| now - self.last_activity >= limit) {
+        if self.open.is_some()
+            && self
+                .auto_lock_secs()
+                .is_some_and(|limit| now - self.last_activity >= limit)
+        {
             self.lock();
             return true;
         }
@@ -276,7 +332,9 @@ impl State {
     /// Seconds until the clock must run again, or `None` when nothing is due.
     pub fn next_due(&self) -> Option<f64> {
         self.open.as_ref()?;
-        let lock = self.auto_lock_secs().map(|l| (l - (self.now - self.last_activity)).max(0.1));
+        let lock = self
+            .auto_lock_secs()
+            .map(|l| (l - (self.now - self.last_activity)).max(0.1));
         let code = self.totp_shown().then_some(1.0);
         [lock, code].into_iter().flatten().reduce(f64::min)
     }
@@ -286,7 +344,11 @@ impl State {
     }
 
     pub fn shown_item(&self) -> Option<&Item> {
-        self.open.as_ref()?.items.get(self.selected?).map(|(_, i)| i)
+        self.open
+            .as_ref()?
+            .items
+            .get(self.selected?)
+            .map(|(_, i)| i)
     }
 
     /// The current one-time code and the seconds it has left, for the shown item.
@@ -294,7 +356,6 @@ impl State {
         let t = Totp::parse(self.shown_item()?.totp.as_deref()?).ok()?;
         Some((t.code_at(self.unix), t.remaining(self.unix)))
     }
-
 }
 
 /// Six ASCII digits, the same rule the crate enforces.
@@ -325,7 +386,11 @@ mod tests {
 
     #[test]
     fn expired_session_and_spent_pin_show_the_sign_in_notice() {
-        let mut u = LockUi { has_pin: true, pin_mode: true, ..LockUi::default() };
+        let mut u = LockUi {
+            has_pin: true,
+            pin_mode: true,
+            ..LockUi::default()
+        };
         u.failed(&Fail::PinGone);
         assert!(u.ended && !u.has_pin && !u.pin_mode);
         let mut u = LockUi::default();
@@ -345,7 +410,17 @@ mod tests {
     #[test]
     fn every_preset_has_words() {
         let all: Vec<String> = (0..AUTO_LOCK.len()).map(auto_lock_words).collect();
-        assert_eq!(all, ["After 1 minute", "After 5 minutes", "After 15 minutes", "After 30 minutes", "After 1 hour", "Never"]);
+        assert_eq!(
+            all,
+            [
+                "After 1 minute",
+                "After 5 minutes",
+                "After 15 minutes",
+                "After 30 minutes",
+                "After 1 hour",
+                "Never"
+            ]
+        );
     }
 
     #[test]
@@ -357,10 +432,18 @@ mod tests {
     fn lock_empties_what_other_screens_hold() {
         use crate::net::{Net, fake::Server};
         let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", uuid::Uuid::new_v4()));
-        let mut s = State::with(dir, Net::new(Server::default()), "http://t/api".into(), false);
+        let mut s = State::with(
+            dir,
+            Net::new(Server::default()),
+            "http://t/api".into(),
+            false,
+        );
         s.hist.revisions = Some(Vec::new());
         s.hist.confirm = Some(3);
-        s.send.created = Some(beebeeb_pass::send::SendCreated { id: "i".into(), url: "https://x/#key".into() });
+        s.send.created = Some(beebeeb_pass::send::SendCreated {
+            id: "i".into(),
+            url: "https://x/#key".into(),
+        });
         s.send.created_words = "Link created".into();
         s.send.password.text = "pw-send".into();
         s.quick_gen = "generated".into();
@@ -375,12 +458,19 @@ mod tests {
         let cancel = s.link.cancel.clone();
         s.lock();
         assert!(s.hist.revisions.is_none() && s.hist.confirm.is_none());
-        assert!(s.send.created.is_none() && s.send.created_words.is_empty() && s.send.password.text.is_empty());
+        assert!(
+            s.send.created.is_none()
+                && s.send.created_words.is_empty()
+                && s.send.password.text.is_empty()
+        );
         assert!(s.quick_gen.is_empty() && s.health.report.is_none());
         assert!(s.share.password.text.is_empty() && s.share.waiting_for.is_none());
         assert!(s.emergency.released.is_none() && s.travel.password.text.is_empty());
         assert!(s.link.code.text.is_empty() && s.link.password.text.is_empty());
-        assert!(cancel.load(std::sync::atomic::Ordering::Relaxed), "an open link's worker is told to stop");
+        assert!(
+            cancel.load(std::sync::atomic::Ordering::Relaxed),
+            "an open link's worker is told to stop"
+        );
         assert_eq!(s.screen, Screen::Locked);
     }
 }

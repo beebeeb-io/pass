@@ -1,6 +1,7 @@
 // Send links. Every key and crypto step is wasm (session sendCreate/List/Revoke, free sendOpen); this file maps shapes only.
 // The link key lives in the returned URL fragment and nowhere else.
 import type { PassCore } from './core.ts'
+import { serialise } from './items.ts'
 import type { PassApi, SendInfo, SendLink, SessionLike } from './types.ts'
 
 type SendSession = Omit<SessionLike, 'sendCreate' | 'sendList'> & {
@@ -20,13 +21,14 @@ const when = (v: unknown): number => {
 
 export const sendCreate = async (core: PassCore, ...[vaultId, itemId, expiresSecs, maxViews, password]: Parameters<PassApi['sendCreate']>): Promise<SendLink> => {
   const s = core.s() as unknown as SendSession
-  const r = await need(s.sendCreate?.bind(s))(vaultId, itemId, expiresSecs, maxViews > 0 ? maxViews : null, password || null)
+  // The session is one wasm object: a call made while another is awaiting (the list still loading) throws "recursive use of an object".
+  const r = await serialise(core, () => need(s.sendCreate?.bind(s))(vaultId, itemId, expiresSecs, maxViews > 0 ? maxViews : null, password || null))
   return { id: r.id, url: r.url, expiresAt: Date.now() + expiresSecs * 1000 }
 }
 
 export const sendList = async (core: PassCore): Promise<SendInfo[]> => {
   const s = core.s() as unknown as SendSession
-  const rows = await need(s.sendList?.bind(s))()
+  const rows = await serialise(core, () => need(s.sendList?.bind(s))())
   return rows.map((r) => {
     const id = String(r.id)
     const status = String(r.status ?? 'active')
@@ -45,7 +47,7 @@ export const sendList = async (core: PassCore): Promise<SendInfo[]> => {
 
 export const sendRevoke = async (core: PassCore, ...[id]: Parameters<PassApi['sendRevoke']>): Promise<void> => {
   const s = core.s() as unknown as SendSession
-  await need(s.sendRevoke?.bind(s))(id)
+  await serialise(core, () => need(s.sendRevoke?.bind(s))(id))
 }
 
 /** The recipient side: no session, no sign-in. */

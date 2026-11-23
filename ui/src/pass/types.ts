@@ -3,7 +3,9 @@
 /** Production API root (includes `/api`). A dev build overrides it at build time: `BB_API_URL=http://localhost:3001/api bun run build`. */
 declare const BB_API_URL: string | undefined
 export const API_URL: string = typeof BB_API_URL === 'string' && BB_API_URL ? BB_API_URL : 'https://api.beebeeb.io/api'
-export const DEFAULT_AUTOLOCK_MIN = 15
+/** "Immediately": locks after 3 s without use (the extension alarm floors this to 1 minute). */
+export const IMMEDIATE_LOCK_MIN = 0.05
+export const DEFAULT_AUTOLOCK_MIN = 1
 
 export type ItemType = 'login' | 'note' | 'card' | 'identity' | 'password' | 'custom' | 'wifi' | 'ssh' | 'passport'
   | 'driver_licence' | 'api_credential' | 'document' | 'passkey'
@@ -93,6 +95,7 @@ export interface SessionLike {
   linkPending?(): Promise<LinkRequest[]>
   linkApproveTyped?(linkId: string, code: string): Promise<void>
   linkDeny?(linkId: string): Promise<void>
+  linkCancel?(linkId: string): void
   // account
   stepUp?(password: string): Promise<string>
   deleteAccount?(confirmToken: string): Promise<void>
@@ -116,17 +119,20 @@ export interface SessionLike {
   attachDelete?(vaultId: string, itemId: string, attachmentId: string): Promise<void>
   usage?(): Promise<{ used: number; limit: number }>
   // share
-  members?(vaultId: string): Promise<Member[]>
+  members?(vaultId: string, quiet?: boolean): Promise<Member[]>
   invite?(vaultId: string, email: string, role: Role): Promise<void>
-  invites?(): Promise<Invite[]>
+  invites?(quiet?: boolean): Promise<Invite[]>
   acceptInvite?(id: string): Promise<void>
-  approveInvite?(vaultId: string, inviteId: string): Promise<void>
-  fingerprint?(userId: string): Promise<string>
+  declineInvite?(id: string): Promise<void>
+  ownUserId?(): Promise<string>
+  lookupEmail?(email: string): string | null | undefined
+  approveInvite?(vaultId: string, inviteId: string, email?: string, cmp?: Compare): Promise<void>
+  fingerprint?(userId: string): Promise<Safety>
   setRole?(vaultId: string, userId: string, role: Role): Promise<void>
-  removeMember?(vaultId: string, userId: string): Promise<void>
+  removeMember?(vaultId: string, userId: string): Promise<OutgoingShare[]>
   transferOwnership?(vaultId: string, userId: string): Promise<void>
   leaveVault?(vaultId: string): Promise<void>
-  shareItem?(vaultId: string, itemId: string, email: string, role: Role): Promise<void>
+  shareItem?(vaultId: string, itemId: string, email: string, role: Role, cmp?: Compare): Promise<void>
   sharedItems?(): Promise<SharedItem[]>
   // send
   sendCreate?(vaultId: string, itemId: string, expiresSecs: number, maxViews: number, password?: string): Promise<SendLink>
@@ -141,8 +147,9 @@ export interface SessionLike {
   // emergency / travel
   emergencyList?(): Promise<EmergencyGrant[]>
   emergencyInvite?(email: string, waitDays: number): Promise<void>
-  emergencyConfirm?(id: string, safetyMatches: boolean): Promise<void>
+  emergencyConfirm?(id: string, compared: boolean, keyFp: string, repinEmail?: string): Promise<void>
   emergencyFingerprint?(id: string): Promise<string>
+  emergencySafety?(id: string): Promise<Safety>
   emergencyRequest?(id: string): Promise<void>
   emergencyDecide?(id: string, approve: boolean): Promise<void>
   emergencyOpen?(id: string): Promise<Vault[]>
@@ -205,11 +212,13 @@ export interface Tools {
   generatePassphrase(words: number, separator: string, capitalize: boolean, number: boolean): Promise<string>
   generatePin(len: number): Promise<string>
   sshKeygen(comment: string): Promise<SshKeypair>
+  sshInspect(publicKey: string, privateKey: string): Promise<SshInspect>
   importFormats(): Promise<ImportFormatInfo[]>
   guessImportFormat(fileName: string, firstBytes: Uint8Array): Promise<ImportFormat | null>
   pinValid(pin: string): Promise<boolean>
   strength(password: string): Promise<{ score: number; bits: number }>
 }
+export interface SshInspect { algorithm: 'ed25519' | 'rsa' | 'ecdsa'; fingerprint: string; public: string }
 export interface SshKeypair { private: string; public: string; fingerprint: string }
 export interface ImportFormatInfo { id: ImportFormat; label: string; extensions: string[] }
 export interface GenOptions { length: number; lower: boolean; upper: boolean; digits: boolean; symbols: boolean }
@@ -220,8 +229,8 @@ export type ImportFormat = '1pux' | '1password-csv' | 'bitwarden-json' | 'chrome
   | 'dashlane-json' | 'keepass-csv' | 'proton-csv' | 'beebeeb' | (string & {})
 export interface TotpState { code: string; remaining: number; period: number; digits: number }
 
-export const AUTOLOCK_CHOICES = [1, 5, 15, 30, 60, 240] as const
-export const normAutoLock = (m: unknown): number => (AUTOLOCK_CHOICES as readonly number[]).includes(Number(m)) ? Number(m) : DEFAULT_AUTOLOCK_MIN
+export const AUTOLOCK_CHOICES = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240] as const
+export const normAutoLock = (m: unknown): number => [...AUTOLOCK_CHOICES, 0].includes(Number(m)) && m !== '' && m !== null ? Number(m) : DEFAULT_AUTOLOCK_MIN
 export const normHost = (h: string) => h.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '')
 export const bytesOf = (d: Uint8Array | string): Uint8Array => typeof d === 'string' ? Uint8Array.from(atob(d), (c) => c.charCodeAt(0)) : d
 export const DEFAULT_GEN: GenOptions = { length: 20, lower: true, upper: true, digits: true, symbols: true }
@@ -231,7 +240,7 @@ export class Locked extends Error { constructor() { super('locked') } }
 
 /** 'not-enabled': signed in, but the account has no Pass (closed beta). */
 export type PassState = 'signed-out' | 'locked' | 'unlocked' | 'not-enabled'
-export interface LockInfo { pin: boolean; passkey: boolean; /** The wasm build can unlock with a passkey (probed at runtime). Offers need it. */ passkeyAvailable?: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean }
+export interface LockInfo { pin: boolean; passkey: boolean; /** The wasm build can unlock with a passkey (probed at runtime). Offers need it. */ passkeyAvailable?: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean; /** Why the screen is locked, when known: the page started locked, or travel mode was just turned on. */ lockReason?: 'travel' | 'reload' }
 export type Role = 'owner' | 'manager' | 'editor' | 'viewer'
 
 export interface LinkStart { linkId: string; qrSvgPath: string; size: number; code: string }
@@ -241,14 +250,32 @@ export interface SessionInfo { id: string; deviceName: string; createdAt: number
 export interface DeviceInfo { id: string; name: string; createdAt: number; lastSeen: number; current: boolean }
 export interface ActivityEntry { id: string; kind: string; at: number; detail?: string; ip?: string }
 export interface ActivityPage { entries: ActivityEntry[]; next?: string }
-export interface ItemRevision { revision: number; createdAt: number; item: Item }
-export interface Member { userId: string; email: string; role: Role }
-export interface Invite { id: string; vaultId: string; vaultName?: string; email: string; role: Role; state: string }
-export interface SharedItem { vaultId: string; itemId: string; role: Role; from?: string; item?: Item }
+export interface ItemRevision { revision: number; createdAt: number; item: Item; seq?: number }
+/** `self`: this is my own row. `email` comes from the pin store when the server gave none. */
+export interface Member { userId: string; email: string; role: Role; self?: boolean }
+/** The 60-digit number of a person and the fingerprint of the key it covers (what a seal call takes back). */
+export interface Safety { digits: string; key_fp: string }
+/** "The numbers match" for the number of `keyFp`; `repinUserId` pins that key first (after a `peer_key_changed` compare); `true` = the person the pin store holds for the address. */
+export interface Compare { keyFp: string; repinUserId?: string | true }
+/** Errors the key hand-over throws as `<code>:<json>`, parsed by `peerError`. */
+export type PeerError =
+  | { code: 'compare_required'; digits: string; keyFp: string; userId?: string }
+  | { code: 'peer_key_changed'; oldDigits: string; newDigits: string; newKeyFp: string; userId?: string }
+  | { code: 'invite_not_accepted' }
+/** `email`: the sender's address from the pin store (the typed one on the owner's side), empty when unknown. `inviterId`/`compared`/`acceptedHere`: receiving side. */
+export interface Invite { id: string; vaultId: string; vaultName?: string; email: string; role: Role; state: string; inviteeId?: string; inviterId?: string; compared?: boolean; acceptedHere?: boolean; since?: number }
+/** `from`: the sender's address from the pin store (undefined when unknown); `fromId`/`compared`: for the Unverified mark and Compare numbers. */
+export interface SharedItem { vaultId: string; itemId: string; role: Role; from?: string; fromId?: string; compared?: boolean; shareId?: string; item?: Item
+  /** When the share was made (ms); undefined when the server sent none. */
+  since?: number }
+/** An item share I made (for the owner's list and Revoke). `recipientEmail` is from the pin store, empty when unknown. */
+export interface OutgoingShare { shareId: string; vaultId: string; itemId: string; role: Role; status: string; recipientId: string; recipientEmail: string; recipientCompared: boolean }
 export interface SendLink { id: string; url: string; expiresAt: number }
 export interface SendInfo { id: string; itemTitle: string; expiresAt: number; maxViews: number; views: number; hasPassword: boolean }
 export interface HealthReport { weak: string[]; reused: string[][]; http: string[]; missing2fa: string[]; old: string[]; breached: string[] }
-export interface EmergencyGrant { id: string; email: string; waitDays: number; state: string; direction: 'grantor' | 'grantee'; requestedAt?: number }
+export interface EmergencyGrant { id: string; email: string; waitDays: number; state: string; direction: 'grantor' | 'grantee'; requestedAt?: number
+  /** From the server (ms): when the request mail went out, when access opens, and whether the mail is still being delivered. */
+  waitStartedAt?: number; releaseAt?: number; mailPending?: boolean }
 
 /** Settings in KV (per device). */
 /** KV key `autofill`; fixed shape, read by the extension (pass-clients-parity-23). `never` = hosts never offered a save/fill. */
@@ -338,21 +365,25 @@ export interface PassApi {
   // new browser: link by QR + code, approve from a signed-in device
   linkStart(deviceName: string): Promise<LinkStart>
   linkPoll(linkId: string): Promise<LinkPoll>
-  linkFinish(linkId: string, password: string): Promise<void>
+  linkFinish(linkId: string, password: string): Promise<string | undefined>
   linkPending(): Promise<LinkRequest[]>
   linkApprove(linkId: string, code: string): Promise<void>
   linkDeny(linkId: string): Promise<void>
+  /** The new device abandons a link: drops its state in wasm (an approved master key included). Optional: the extension proxy has no op for it. */
+  linkCancel?(linkId: string): void
   // sign-up and recovery
   /** Resolves the digits in the e-mail code (core's sign-up policy). */
   signUpStart(email: string): Promise<number>
   signUpVerifyEmail(code: string): Promise<void>
   signUpAcceptTerms(): Promise<void>
   signUpSetPassword(password: string): Promise<void>
+  /** Server password policy minimum (core's `minLength()`); needs a started sign-up. Optional: the extension proxy has no op for it. */
+  signUpMinLength?(): number
   signUpPhrase(): Promise<string[]>
   signUpConfirmWords(words: Record<number, string>): Promise<void>
   signUpFinish(deviceName: string): Promise<void>
   recoverStart(email: string, phrase: string): Promise<void>
-  recoverFinish(newPassword: string): Promise<void>
+  recoverFinish(newPassword: string): Promise<string | undefined>
   // account
   stepUp(password: string): Promise<string>
   deleteAccount(confirmToken: string): Promise<void>
@@ -375,19 +406,33 @@ export interface PassApi {
   attachDelete(vaultId: string, itemId: string, attachmentId: string): Promise<void>
   usage(): Promise<{ used: number; limit: number }>
   // sharing
-  members(vaultId: string): Promise<Member[]>
+  /** `quiet`: a poll; does not count as activity for the auto-lock. */
+  members(vaultId: string, quiet?: boolean): Promise<Member[]>
   invite(vaultId: string, email: string, role: Role): Promise<void>
-  invites(): Promise<Invite[]>
+  invites(quiet?: boolean): Promise<Invite[]>
   /** The open invites of one vault (owner / manager). Optional: the extension proxy has no op for it. */
-  vaultInvites?(vaultId: string): Promise<Invite[]>
+  vaultInvites?(vaultId: string, quiet?: boolean): Promise<Invite[]>
+  /** The item shares I made (all vaults). Optional: the extension proxy has no op for it. */
+  myItemShares?(quiet?: boolean): Promise<OutgoingShare[]>
+  revokeItemShare?(shareId: string): Promise<void>
+  /** The person compared the number of `keyFp` with `userId`: marks that pin compared (false when no such pin). */
+  markCompared?(userId: string, keyFp: string): Promise<boolean>
   acceptInvite(id: string): Promise<void>
-  approveInvite(vaultId: string, inviteId: string): Promise<void>
-  fingerprint(userId: string): Promise<string>
+  /** The invitee says no: the invite is removed. Optional: the extension proxy has no op for it. */
+  declineInvite?(id: string): Promise<void>
+  /** True when this page already knows the address (a pinned contact); the server has no address lookup. Optional like `declineInvite`. */
+  knowsEmail?(email: string): Promise<boolean>
+  /** `email`: the address the invite was typed for. `cmp`: the person compared the number of `keyFp` (first contact); `repinUserId`: first pin the new key after `peer_key_changed`. */
+  approveInvite(vaultId: string, inviteId: string, email?: string, cmp?: Compare): Promise<void>
+  /** The number to compare (12 groups of 5 digits, 60) and the key fingerprint it covers. */
+  fingerprint(userId: string): Promise<Safety>
   setRole(vaultId: string, userId: string, role: Role): Promise<void>
-  removeMember(vaultId: string, userId: string): Promise<void>
+  /** Removes the member; returns the item shares I made to them in this vault (revoke them with `revokeItemShare`). */
+  removeMember(vaultId: string, userId: string): Promise<OutgoingShare[]>
   transferOwnership(vaultId: string, userId: string): Promise<void>
   leaveVault(vaultId: string): Promise<void>
-  shareItem(vaultId: string, itemId: string, email: string, role: Role): Promise<void>
+  /** First contact needs `cmp` (throws `compare_required`, see `peerError`); a changed key throws `peer_key_changed`. */
+  shareItem(vaultId: string, itemId: string, email: string, role: Role, cmp?: Compare): Promise<void>
   sharedItems(): Promise<SharedItem[]>
   // send
   sendCreate(vaultId: string, itemId: string, expiresSecs: number, maxViews: number, password?: string): Promise<SendLink>
@@ -406,8 +451,9 @@ export interface PassApi {
   emergencyInvite(email: string, waitDays: number): Promise<void>
   /** The invited contact says yes. Optional: the extension proxy has no op for it. */
   emergencyAccept?(id: string): Promise<void>
-  emergencyConfirm(id: string, safetyMatches: boolean): Promise<void>
+  emergencyConfirm(id: string, compared: boolean, keyFp: string, repinEmail?: string): Promise<void>
   emergencyFingerprint(id: string): Promise<string>
+  emergencySafety(id: string): Promise<Safety>
   emergencyRequest(id: string): Promise<void>
   emergencyDecide(id: string, approve: boolean): Promise<void>
   emergencyOpen(id: string): Promise<Vault[]>
@@ -421,6 +467,7 @@ export interface PassApi {
   generatePassphrase(words: number, separator: string, capitalize: boolean, number: boolean): Promise<string>
   generatePin(len: number): Promise<string>
   sshKeygen(comment: string): Promise<SshKeypair>
+  sshInspect(publicKey: string, privateKey: string): Promise<SshInspect>
   importFormats(): Promise<ImportFormatInfo[]>
   guessImportFormat(fileName: string, firstBytes: Uint8Array | string): Promise<ImportFormat | null>
   pinValid(pin: string): Promise<boolean>

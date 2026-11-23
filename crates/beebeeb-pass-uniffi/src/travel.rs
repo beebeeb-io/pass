@@ -15,10 +15,18 @@ impl PassSession {
 
     /// Turning it off needs `confirm_token` from `step_up`.
     pub fn travel_set(&self, on: bool, confirm_token: Option<String>) -> R<()> {
-        Ok(block_on(core::travel_set(&self.g().auth, on, confirm_token.as_deref()))?)
+        Ok(block_on(core::travel_set(
+            &self.g().auth,
+            on,
+            confirm_token.as_deref(),
+        ))?)
     }
 
     pub fn vault_travel_safe(&self, vault_id: String, safe: bool) -> R<()> {
-        Ok(block_on(core::vault_travel_safe(&self.g().auth, &uuid(&vault_id)?, safe))?)
+        Ok(block_on(core::vault_travel_safe(
+            &self.g().auth,
+            &uuid(&vault_id)?,
+            safe,
+        ))?)
     }
 }

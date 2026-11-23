@@ -1,5 +1,3 @@
-.item .head .edit { margin-left: auto; }
-.ring-n { font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; } .ring-n.low { color: var(--red); }
 .field .box .live { gap: 14px; display: flex; align-items: center; flex: 1; justify-content: space-between; }
 .pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 2px; }
 .pick:empty { display: none; }
@@ -28,10 +26,53 @@
 .item .pk { display: flex; flex-direction: column; gap: 4px; background: var(--paper-3); border-radius: 12px; padding: 10px 12px; }
 .item .pk .row1 { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .item .pk .s { color: var(--ink-3); font-size: 12px; }
-.item .acts { display: flex; flex-wrap: wrap; gap: 8px; }
-.item .acts button { padding: 6px 12px; font-size: 13px; border-radius: 999px; }
-.item .acts button.warn { color: var(--red); }
-.item .inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--paper-2); border-radius: 12px; padding: 10px 12px; font-size: 13px; }
-.item .inline .t { flex: 1 1 100%; }
 .item .who { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .item .who .s { color: var(--ink-3); }
+.detail:has(> .item) { padding: var(--pad); }
+.item { max-width: 552px; }
+.item .head { align-items: flex-start; gap: 12px; }
+.item .head h1 { font-size: var(--fs-h1); line-height: 1.2; overflow-wrap: anywhere; }
+.item .head .grow { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+.item .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.item .hact { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: none; }
+.item .hact button { display: inline-flex; align-items: center; gap: 6px; }
+.item button.sq { width: var(--btn-sm); min-width: var(--btn-sm); height: var(--btn-sm); padding: 0; justify-content: center; }
+.item .hact button { height: var(--btn-md); }
+.item .hact button.sq { width: var(--btn-md); min-width: var(--btn-md); height: var(--btn-md); }
+.item .navrow { display: none; }
+@media (max-width: 719px) {
+  .detail .backbtn:has(+ .item) { display: none; }
+  .item .navrow { display: flex; align-items: center; gap: 6px; height: 44px; margin-bottom: 8px; }
+  .item .navrow .navspace { flex: 1; }
+  .item .navback { display: inline-flex; align-items: center; gap: 2px; background: none; border: 0; padding: 0; color: var(--ink); font: inherit; }
+  .item .navback .ic { transform: rotate(180deg); }
+  .item .navedit { background: none; border: 0; padding: 0 4px; color: var(--ink); font: inherit; font-weight: 600; }
+  .item .hact { display: none; }
+}
+.item .meta { font-size: 12px; }
+.item .enc .ic { color: var(--amber-deep); }
+/* pf-135 field rows (PM-04): label above a value box, leading icon, actions inside at the right */
+.item .field { gap: 4px; }
+.item .field .k { font-size: var(--fs-cap); color: var(--ink-2); }
+.item .field .box { height: var(--field); min-height: var(--field); padding: 0 4px 0 12px; gap: 8px; max-width: 552px; box-sizing: border-box;
+  background: var(--field-bg); border: 1px solid var(--hair); border-radius: var(--field-r); }
+.item .field .box .lead { display: inline-flex; flex: none; color: var(--ink-3); }
+.item .field .v { flex: 1; min-width: 0; font-family: inherit; font-size: var(--fs-body); word-break: break-word; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .field .v.mono, .item .field .v.masked, .item .field .v.code { font-family: var(--mono); }
+.item .field .v.multi { white-space: pre-wrap; overflow: visible; }
+.item .field .box:has(.v.multi) { height: auto; min-height: var(--field); padding-top: 6px; padding-bottom: 6px; align-items: flex-start; }
+.item .field .actions { flex: none; gap: 0; }
+.item .field .actions button, .item .field .live button { width: calc(var(--field) - 6px); height: calc(var(--field) - 6px); padding: 0; border: 0; background: none; color: var(--ink-3); display: inline-grid; place-items: center; }
+.item .field .live { gap: 4px; flex: 1; justify-content: flex-start; min-width: 0; }
+.item .field .live .v { flex: 1; }
+.item .field .live .ringwrap { margin: 0 8px 0 4px; }
+.ring { width: 22px; height: 22px; }
+.ring .track { stroke: var(--hair); stroke-width: 2; }
+.ring .arc { stroke: var(--ink); stroke-width: 2; stroke-linecap: butt; }
+.ring.low .arc { stroke: var(--ink); }
+.ringwrap { width: 22px; height: 22px; }
+.ringwrap .ring-n, .ringwrap .ring-n.low { font-size: 10px; color: var(--ink); }
+.ring-n { font-variant-numeric: tabular-nums; }
+/* pf-143 note body (PM-06) */
+.item .notebox { background: var(--card); border: 1px solid var(--hair); border-radius: var(--card-r); padding: 14px; max-width: 552px; box-sizing: border-box; font-size: var(--fs-body); white-space: pre-wrap; overflow-wrap: anywhere; }
+.item .meta.edited { font-size: 11px; }

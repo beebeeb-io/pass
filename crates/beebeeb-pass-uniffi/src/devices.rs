@@ -36,7 +36,10 @@ impl PassSession {
 
     /// JSON `{entries: [...], next}`.
     pub fn activity(&self, cursor: Option<String>) -> R<String> {
-        json(&block_on(core::activity(&self.g().auth, cursor.as_deref()))?)
+        json(&block_on(core::activity(
+            &self.g().auth,
+            cursor.as_deref(),
+        ))?)
     }
 
     /// Registers this device; returns the 32-byte revoke secret (store it in the keychain).
@@ -48,5 +51,9 @@ impl PassSession {
 /// Revokes a device with its stored secret, no session (the host gets `token: None`).
 #[uniffi::export]
 pub fn revoke_with_secret(fetch: Arc<dyn HttpFetch>, device_id: String, secret: Vec<u8>) -> R<()> {
-    Ok(block_on(core::revoke_with_secret(&NativeDriver::new(fetch), &device_id, &secret))?)
+    Ok(block_on(core::revoke_with_secret(
+        &NativeDriver::new(fetch),
+        &device_id,
+        &secret,
+    ))?)
 }

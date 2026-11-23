@@ -1,8 +1,22 @@
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon } from './dom.ts'
+import { callout, field, segmented, strengthMeter } from './ui.ts'
 import { t } from '../i18n.ts'
 
 type Format = 'enc' | 'csv'
+
+/** field() keeps a hidden role=alert node; give it the role only while it shows a message. */
+function quietField(o: Parameters<typeof field>[0]): ReturnType<typeof field> {
+  const f = field(o)
+  const e = f.el.querySelector<HTMLElement>('.error')
+  const sync = () => { if (e?.textContent) e.setAttribute('role', 'alert'); else e?.removeAttribute('role') }
+  sync()
+  return { el: f.el, setError: (m) => { f.setError(m); sync() } }
+}
+
+class ExErr extends Error {
+  constructor(readonly where: 'file' | 'acct', text: string) { super(text) }
+}
 
 /** Hands the bytes to the browser through a blob URL, then revokes it and zeroes the bytes. */
 function download(bytes: Uint8Array, name: string, mime: string): void {
@@ -18,27 +32,37 @@ function download(bytes: Uint8Array, name: string, mime: string): void {
 export function exportPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   const { pass } = ctx
   let format: Format = 'enc'
-  let chosen = new Set<string>([ctx.vault.id])
+  let which = 'all' // 'all' or one vault id
   let filePw = ''
   let own = false // false: the generated passphrase is the file password
   let copied = false
   let acctPw = ''
-  let msg = ''
-  let isErr = false
+  let okMsg = ''
+  let err: { where: 'file' | 'acct'; text: string } | undefined
   let busy = false
   let seq = 0
-  const wrap = h('div', { class: 'panel' })
+  const counts = new Map<string, number>()
+  const wrap = h('div', { class: 'panel ex' })
 
-  const pwField = (label: string, value: string, auto: string, on: (v: string) => void, extra?: (inp: HTMLInputElement) => void) => {
-    const inp = h('input', { type: 'password', autocomplete: auto, value, 'aria-label': label })
-    inp.addEventListener('input', () => { on(inp.value); extra?.(inp) })
-    const eye = h('button', { class: 'ib', type: 'button', title: t('export.show'), 'aria-label': t('export.show'), onclick: () => {
+  const loadCounts = () => {
+    for (const v of ctx.vaults) {
+      void pass.items(v.id).then((rows) => { counts.set(v.id, rows.length); draw() }).catch(() => {})
+    }
+  }
+  const chosenIds = () => (which === 'all' ? ctx.vaults.map((v) => v.id) : ctx.vaults.filter((v) => v.id === which).map((v) => v.id))
+  const total = () => {
+    const ids = chosenIds()
+    return ids.every((id) => counts.has(id)) ? ids.reduce((n, id) => n + counts.get(id)!, 0) : undefined
+  }
+
+  const eyeBtn = (inp: HTMLInputElement) => {
+    const eye = h('button', { class: 'act', type: 'button', title: t('export.show'), 'aria-label': t('export.show'), onclick: () => {
       const shown = inp.getAttribute('type') === 'text'
       inp.setAttribute('type', shown ? 'password' : 'text')
       eye.setAttribute('aria-label', t(shown ? 'export.show' : 'export.hide'))
       eye.replaceChildren(icon(shown ? 'eye' : 'eye-off'))
     } }, icon('eye'))
-    return { inp, row: h('label', {}, label, h('div', { class: 'ex-pw' }, inp, eye)) }
+    return eye
   }
 
   const regen = async () => {
@@ -47,86 +71,93 @@ export function exportPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       const pw = await pass.generatePassphrase(5, '-', false, false)
       if (mine !== seq || own) return
       filePw = pw; copied = false; draw()
-    } catch { own = true; msg = t('export.err.generic'); isErr = true; draw() }
+    } catch { own = true; err = { where: 'file', text: t('export.err.generic') }; draw() }
   }
 
   const draw = () => {
-    const seg = h('div', { class: 'ex-seg', role: 'group', 'aria-label': t('export.format') },
-      ...(['enc', 'csv'] as Format[]).map((f) => h('button', { type: 'button', 'aria-pressed': String(format === f),
-        onclick: () => { format = f; msg = ''; draw() } }, t('export.format.' + f))))
-    const vaultList = h('div', { class: 'group ex-vaults', role: 'group', 'aria-label': t('export.vaults') },
-      ...ctx.vaults.map((v) => {
-        const cb = h('input', { type: 'checkbox', checked: chosen.has(v.id) })
-        cb.addEventListener('change', () => { if (cb.checked) chosen.add(v.id); else chosen.delete(v.id) })
-        return h('label', {}, cb, v.name)
-      }))
+    const vaultSeg = segmented<string>({ label: t('export.vaults'), value: which,
+      options: [{ value: 'all', label: t('export.vaults.all') }, ...ctx.vaults.map((v) => ({ value: v.id, label: v.name }))],
+      onChange: (v) => { which = v; draw() } })
+    const formatSeg = segmented<Format>({ label: t('export.format'), value: format,
+      options: [{ value: 'enc', label: t('export.format.enc') }, { value: 'csv', label: t('export.format.csv') }],
+      onChange: (f) => { format = f; err = undefined; okMsg = ''; draw() } })
     const note = format === 'enc'
-      ? h('div', { class: 'ex-note' }, icon('lock'), h('b', {}, t('export.enc.title')), h('span', {}, t('export.enc.body')))
-      : h('div', { class: 'ex-note warn', role: 'alert' }, icon('lock'), h('b', {}, t('export.csv.title')), h('span', {}, t('export.csv.body')))
-    const kids: (Node | string)[] = [h('h1', {}, t('export.title')), h('p', { class: 'sub' }, t('export.sub')), vaultList, seg, note]
-    if (format === 'enc' && !own) {
-      if (!filePw) void regen()
-      const code = h('code', { class: 'ex-gen', 'aria-label': t('export.gen.title') }, filePw)
-      const copy = h('button', { class: 'ib', type: 'button', disabled: !filePw, onclick: () => {
-        void navigator.clipboard.writeText(filePw).then(() => { copied = true; draw() }).catch(() => {})
-      } }, icon('copy'), ' ', t(copied ? 'export.gen.copied' : 'export.gen.copy'))
-      const again = h('button', { class: 'ib', type: 'button', onclick: () => void regen() }, t('export.gen.new'))
-      const other = h('button', { class: 'link', type: 'button', onclick: () => { own = true; filePw = ''; seq++; draw() } }, t('export.gen.own'))
-      kids.push(h('div', { class: 'group ex-genbox' }, h('b', {}, t('export.gen.title')), code, h('div', { class: 'ex-genrow' }, copy, again),
-        h('p', { class: 'ex-hint', role: 'note' }, t('export.gen.note')), other))
-    }
-    if (format === 'enc' && own) {
-      const meter = h('div', { class: 'ex-meter', 'aria-hidden': 'true' }, ...[1, 2, 3, 4].map(() => h('span', { class: 'seg' })))
-      const label = h('span', { class: 'ex-strength', role: 'status' })
-      const f = pwField(t('export.filepw'), filePw, 'new-password', (v) => { filePw = v }, async (inp) => {
+      ? callout({ tone: 'info', icon: 'shield', title: t('export.enc.title'), body: t('export.enc.body') })
+      : callout({ tone: 'bad', icon: 'shield', title: t('export.csv.title'), body: t('export.csv.body') })
+    note.setAttribute('role', 'note')
+    const kids: (Node | string)[] = [h('h1', {}, t('export.title')), h('p', { class: 'sub' }, t('export.sub')), vaultSeg, formatSeg, note]
+    if (format === 'enc') {
+      if (!own && !filePw) void regen()
+      const inp = h('input', { type: 'password', autocomplete: 'new-password', value: filePw, 'aria-label': t('export.filepw') })
+      const f = quietField({ label: t('export.filepw'), icon: 'lock', input: inp, actions: [eyeBtn(inp)], error: err?.where === 'file' ? err.text : undefined })
+      let meter = strengthMeter(0, '')
+      meter.hidden = true
+      const rate = async () => {
         const mine = ++seq
-        if (!inp.value) { meter.className = 'ex-meter'; label.textContent = ''; return }
+        if (!inp.value) { meter.hidden = true; return }
         const s = await pass.strength(inp.value).catch(() => undefined)
         if (!s || mine !== seq) return
-        const score = Math.max(0, Math.min(4, Math.round(s.score)))
-        meter.className = 'ex-meter s' + score
-        label.textContent = t('export.strength.' + score)
-      })
-      const back = h('button', { class: 'link', type: 'button', onclick: () => { own = false; filePw = ''; seq++; draw() } }, t('export.gen.use'))
-      kids.push(f.row, h('div', { class: 'ex-meterrow' }, meter, label), h('p', { class: 'ex-hint' }, t('export.own.hint')), back)
+        const score = Math.max(0, Math.min(4, Math.round(s.score))) as 0 | 1 | 2 | 3 | 4
+        const next = strengthMeter(score, t('export.strength.' + score))
+        meter.replaceWith(next); meter = next
+      }
+      inp.addEventListener('input', () => { filePw = inp.value; err = undefined; f.setError(); void rate() })
+      kids.push(f.el, meter)
+      if (filePw) void rate()
+      if (!own) {
+        const copy = h('button', { class: 'sm', type: 'button', disabled: !filePw, onclick: () => {
+          void navigator.clipboard.writeText(filePw).then(() => { copied = true; draw() }).catch(() => {})
+        } }, icon('copy'), ' ', t(copied ? 'export.gen.copied' : 'export.gen.copy'))
+        const again = h('button', { class: 'sm', type: 'button', onclick: () => void regen() }, t('export.gen.new'))
+        const other = h('button', { class: 'link', type: 'button', onclick: () => { own = true; filePw = ''; seq++; draw() } }, t('export.gen.own'))
+        kids.push(h('div', { class: 'ex-genrow' }, copy, again), h('p', { class: 'ex-hint', role: 'note' }, t('export.gen.note')), other)
+      } else {
+        const back = h('button', { class: 'link', type: 'button', onclick: () => { own = false; filePw = ''; seq++; draw() } }, t('export.gen.use'))
+        kids.push(h('p', { class: 'ex-hint' }, t('export.own.hint')), back)
+      }
     }
-    const a = pwField(t('export.account'), acctPw, 'current-password', (v) => { acctPw = v })
-    kids.push(a.row, h('p', { class: 'ex-hint' }, t('export.account.note')))
-    if (msg) kids.push(h('div', { class: isErr ? 'error' : 'okmsg', role: isErr ? 'alert' : 'status' }, msg))
-    kids.push(h('button', { class: format === 'csv' ? 'danger' : 'primary', type: 'button', disabled: busy, onclick: () => void run() },
-      icon('import'), ' ', busy ? t('export.working') : t('export.go')))
+    const ainp = h('input', { type: 'password', autocomplete: 'current-password', value: acctPw, 'aria-label': t('export.account') })
+    ainp.addEventListener('input', () => { acctPw = ainp.value; if (err?.where === 'acct') { err = undefined; a.setError() } })
+    const a = quietField({ label: t('export.account'), icon: 'lock', input: ainp, actions: [eyeBtn(ainp)], hint: t('export.account.note'),
+      error: err?.where === 'acct' ? err.text : undefined })
+    kids.push(a.el)
+    if (okMsg) kids.push(h('div', { class: 'okmsg', role: 'status' }, okMsg))
+    const n = total()
+    kids.push(h('button', { class: 'primary', type: 'button', disabled: busy, onclick: () => void run() },
+      icon('download'), ' ', busy ? t('export.working') : n === undefined ? t('export.go') : t('export.go.n', { n })))
     wrap.replaceChildren(...kids)
   }
 
   const run = async () => {
-    const ids = ctx.vaults.filter((v) => chosen.has(v.id)).map((v) => v.id)
-    if (!ids.length) { msg = t('export.err.vaults'); isErr = true; return draw() }
-    if (format === 'enc' && !filePw) { msg = t('export.err.filepw'); isErr = true; return draw() }
-    if (!acctPw) { msg = t('export.err.account'); isErr = true; return draw() }
-    busy = true; msg = ''; draw()
+    const ids = chosenIds()
+    if (!ids.length) { err = { where: 'acct', text: t('export.err.vaults') }; return draw() }
+    if (format === 'enc' && !filePw) { err = { where: 'file', text: t('export.err.filepw') }; return draw() }
+    if (!acctPw) { err = { where: 'acct', text: t('export.err.account') }; return draw() }
+    busy = true; err = undefined; okMsg = ''; draw()
     let bytes: Uint8Array | undefined
     try {
       let token: string
-      try { token = await pass.stepUp(acctPw) } catch { throw new Error(t('export.err.stepup')) }
+      try { token = await pass.stepUp(acctPw) } catch { throw new ExErr('acct', t('export.err.stepup')) }
       if (format === 'enc') {
         try { bytes = await pass.exportEncrypted(ids, filePw) } catch (e) {
-          throw new Error(/weak/i.test((e as Error).message) ? t('export.err.weak') : t('export.err.generic'))
+          throw /weak/i.test((e as Error).message) ? new ExErr('file', t('export.err.weak')) : new ExErr('acct', t('export.err.generic'))
         }
         download(bytes, t('export.file.enc'), 'application/zip')
       } else {
-        try { bytes = await pass.exportCsv(ids, token) } catch { throw new Error(t('export.err.generic')) }
+        try { bytes = await pass.exportCsv(ids, token) } catch { throw new ExErr('acct', t('export.err.generic')) }
         download(bytes, t('export.file.csv'), 'text/csv')
       }
       bytes = undefined
       filePw = ''; acctPw = ''; copied = false
-      msg = t('export.done', { n: ids.length }); isErr = false
+      okMsg = t('export.done', { n: ids.length })
     } catch (e) {
-      msg = (e as Error).message; isErr = true
+      err = e instanceof ExErr ? { where: e.where, text: e.message } : { where: 'acct', text: t('export.err.generic') }
       acctPw = ''
     }
     bytes?.fill(0)
     busy = false; draw()
   }
+  loadCounts()
   draw()
   return wrap
 }

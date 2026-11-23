@@ -5,8 +5,8 @@
 //! `otp` becomes the totp secret. Nothing here logs or prints item content.
 
 use beebeeb_pass::model::{FieldKind, Item, ItemType};
-use quick_xml::events::Event;
 use quick_xml::Reader;
+use quick_xml::events::Event;
 
 use crate::time::parse_rfc3339_ms;
 use crate::{Builder, Import, ImportError, add_field, add_url};
@@ -32,11 +32,18 @@ const STANDARD: [&str; 6] = ["Title", "UserName", "Password", "URL", "Notes", "o
 
 fn is_secret_name(name: &str) -> bool {
     let n = name.to_lowercase();
-    ["pass", "secret", "pin", "key", "token", "seed", "private", "cvv", "cvc"].iter().any(|k| n.contains(k))
+    [
+        "pass", "secret", "pin", "key", "token", "seed", "private", "cvv", "cvc",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
 }
 
 fn otp_uri(secret: &str, period: &str, digits: &str, algo: &str) -> String {
-    let mut u = format!("otpauth://totp/?secret={}", secret.replace(' ', "").to_uppercase());
+    let mut u = format!(
+        "otpauth://totp/?secret={}",
+        secret.replace(' ', "").to_uppercase()
+    );
     if !period.is_empty() {
         u.push_str(&format!("&period={period}"));
     }
@@ -51,17 +58,36 @@ fn otp_uri(secret: &str, period: &str, digits: &str, algo: &str) -> String {
 
 /// Turn one record into an item (or a skip with a reason).
 pub(crate) fn emit(b: &mut Builder, rec: Rec, now: i64, fallback_label: &str) {
-    let get = |k: &str| rec.strings.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str()).unwrap_or("");
+    let get = |k: &str| {
+        rec.strings
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("")
+    };
     let title = get("Title").to_string();
-    let (user, pass, url, notes, otp) = (get("UserName"), get("Password"), get("URL"), get("Notes"), get("otp"));
+    let (user, pass, url, notes, otp) = (
+        get("UserName"),
+        get("Password"),
+        get("URL"),
+        get("Notes"),
+        get("otp"),
+    );
     let mut totp = otp.trim().to_string();
     if totp.is_empty() {
         // KeePass 2 native time-based OTP strings, and the common TOTP plugin keys.
         let secret = get("TimeOtp-Secret-Base32");
-        let secret = if secret.is_empty() { get("TOTP Seed") } else { secret };
+        let secret = if secret.is_empty() {
+            get("TOTP Seed")
+        } else {
+            secret
+        };
         if !secret.is_empty() {
             let settings = get("TOTP Settings");
-            let (mut period, mut digits) = (get("TimeOtp-Period").to_string(), get("TimeOtp-Length").to_string());
+            let (mut period, mut digits) = (
+                get("TimeOtp-Period").to_string(),
+                get("TimeOtp-Length").to_string(),
+            );
             if let Some((p, d)) = settings.split_once(';') {
                 period = p.trim().to_string();
                 digits = d.trim().to_string();
@@ -73,17 +99,48 @@ pub(crate) fn emit(b: &mut Builder, rec: Rec, now: i64, fallback_label: &str) {
         totp = otp_uri(&totp, "", "", "");
     }
     let consumed = |k: &str| {
-        STANDARD.contains(&k) || ["TimeOtp-Secret-Base32", "TimeOtp-Period", "TimeOtp-Length", "TimeOtp-Algorithm", "TOTP Seed", "TOTP Settings"].contains(&k)
+        STANDARD.contains(&k)
+            || [
+                "TimeOtp-Secret-Base32",
+                "TimeOtp-Period",
+                "TimeOtp-Length",
+                "TimeOtp-Algorithm",
+                "TOTP Seed",
+                "TOTP Settings",
+            ]
+            .contains(&k)
     };
-    let label = if title.is_empty() { fallback_label.to_string() } else { title.clone() };
-    let custom: Vec<&(String, String)> =
-        rec.strings.iter().filter(|(k, v)| !consumed(k) && !v.is_empty()).collect();
-    if title.is_empty() && user.is_empty() && pass.is_empty() && url.is_empty() && notes.is_empty() && totp.is_empty() && custom.is_empty() {
+    let label = if title.is_empty() {
+        fallback_label.to_string()
+    } else {
+        title.clone()
+    };
+    let custom: Vec<&(String, String)> = rec
+        .strings
+        .iter()
+        .filter(|(k, v)| !consumed(k) && !v.is_empty())
+        .collect();
+    if title.is_empty()
+        && user.is_empty()
+        && pass.is_empty()
+        && url.is_empty()
+        && notes.is_empty()
+        && totp.is_empty()
+        && custom.is_empty()
+    {
         b.skip(label, "empty entry");
         return;
     }
     let is_login = !(user.is_empty() && pass.is_empty() && url.is_empty() && totp.is_empty());
-    let mut item = Item::new(if is_login { ItemType::Login } else { ItemType::Note }, title, now);
+    let mut item = Item::new(
+        if is_login {
+            ItemType::Login
+        } else {
+            ItemType::Note
+        },
+        title,
+        now,
+    );
     item.notes = notes.to_string();
     item.created = rec.created.unwrap_or(now);
     item.updated = rec.updated.unwrap_or(item.created);
@@ -96,13 +153,24 @@ pub(crate) fn emit(b: &mut Builder, rec: Rec, now: i64, fallback_label: &str) {
         }
     }
     for (k, v) in custom {
-        let kind = if is_secret_name(k) { FieldKind::Hidden } else if v.contains('\n') { FieldKind::Multiline } else { FieldKind::Text };
+        let kind = if is_secret_name(k) {
+            FieldKind::Hidden
+        } else if v.contains('\n') {
+            FieldKind::Multiline
+        } else {
+            FieldKind::Text
+        };
         add_field(&mut item, k, kind, v);
     }
     if let Some(e) = &rec.expires {
         item.expires = Some(e.clone());
     }
-    let group: Vec<&str> = rec.group.iter().map(String::as_str).filter(|g| !g.is_empty()).collect();
+    let group: Vec<&str> = rec
+        .group
+        .iter()
+        .map(String::as_str)
+        .filter(|g| !g.is_empty())
+        .collect();
     if !group.is_empty() {
         item.tags.push(group.join("/"));
     }
@@ -111,7 +179,10 @@ pub(crate) fn emit(b: &mut Builder, rec: Rec, now: i64, fallback_label: &str) {
         if t.is_empty() {
             continue;
         }
-        if matches!(t.to_lowercase().as_str(), "favorite" | "favourite" | "favorites" | "favourites") {
+        if matches!(
+            t.to_lowercase().as_str(),
+            "favorite" | "favourite" | "favorites" | "favourites"
+        ) {
             item.favorite = true;
         } else if !item.tags.iter().any(|x| x == t) {
             item.tags.push(t.to_string());
@@ -127,7 +198,10 @@ pub(crate) fn emit(b: &mut Builder, rec: Rec, now: i64, fallback_label: &str) {
 }
 
 pub(crate) fn split_tags(s: &str) -> Vec<String> {
-    s.split([';', ',']).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect()
+    s.split([';', ','])
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect()
 }
 
 struct Frame {
@@ -151,7 +225,11 @@ fn entity(name: &str) -> Option<char> {
     })
 }
 
-pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Result<Import, ImportError> {
+pub(crate) fn import(
+    data: &[u8],
+    now_ms: i64,
+    _password: Option<&str>,
+) -> Result<Import, ImportError> {
     let mut rd = Reader::from_reader(data);
     let mut buf = Vec::new();
     let mut path: Vec<String> = Vec::new();
@@ -178,7 +256,11 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
                     seen_root = true;
                 }
                 if name == "Group" && !in_history {
-                    groups.push(Frame { name: String::new(), uuid: String::new(), in_bin: false });
+                    groups.push(Frame {
+                        name: String::new(),
+                        uuid: String::new(),
+                        in_bin: false,
+                    });
                 } else if name == "Entry" && !in_history {
                     rec = Some(Rec::default());
                     entry_uuid.clear();
@@ -190,7 +272,8 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
                     sprotected = false;
                 } else if name == "Value" && rec.is_some() && !in_history {
                     sprotected = e.attributes().flatten().any(|a| {
-                        a.key.as_ref() == b"Protected" && a.value.as_ref().eq_ignore_ascii_case(b"True")
+                        a.key.as_ref() == b"Protected"
+                            && a.value.as_ref().eq_ignore_ascii_case(b"True")
                     });
                 }
                 path.push(name);
@@ -227,13 +310,16 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
                     ("Key", "String") if !in_history => skey = t,
                     ("Value", "String") if !in_history => {
                         if sprotected && !t.is_empty() {
-                            return Err(err("values are encrypted inside this file; export as KeePass XML (2.x) or open the .kdbx instead"));
+                            return Err(err(
+                                "values are encrypted inside this file; export as KeePass XML (2.x) or open the .kdbx instead",
+                            ));
                         }
                         sval = t;
                     }
                     ("String", "Entry") if !in_history => {
                         if let Some(r) = rec.as_mut() {
-                            r.strings.push((std::mem::take(&mut skey), std::mem::take(&mut sval)));
+                            r.strings
+                                .push((std::mem::take(&mut skey), std::mem::take(&mut sval)));
                         }
                     }
                     ("Key", "Binary") if !in_history => bkey = t,
@@ -257,7 +343,9 @@ pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Resul
                             r.updated = parse_rfc3339_ms(&t);
                         }
                     }
-                    ("Expires", "Times") if !in_history => expires_flag = t.trim().eq_ignore_ascii_case("true"),
+                    ("Expires", "Times") if !in_history => {
+                        expires_flag = t.trim().eq_ignore_ascii_case("true")
+                    }
                     ("ExpiryTime", "Times") if !in_history => expiry = t,
                     ("Entry", _) if !in_history => {
                         if let Some(mut r) = rec.take() {

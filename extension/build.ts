@@ -25,6 +25,8 @@ if (!res.success || !main.success) {
 // A dev API origin gets its host permission in the built manifest only; the committed manifest stays production-only.
 const manifest = JSON.parse(await Bun.file('manifest.json').text())
 if (process.env.BB_API_URL) {
+  // Dev only: the page policy may also reach the dev API.
+  manifest.content_security_policy.extension_pages = manifest.content_security_policy.extension_pages.replace("connect-src 'self'", `connect-src 'self' ${new URL(process.env.BB_API_URL).origin}`)
   manifest.host_permissions.push(`${new URL(process.env.BB_API_URL).origin}/*`)
   // Dev only: the local web app may say hello too.
   manifest.externally_connectable.matches.push('http://localhost/*', 'http://127.0.0.1/*')
@@ -36,9 +38,13 @@ if (!process.env.BB_API_URL && !process.env.BB_E2E) {
   for (const w of manifest.web_accessible_resources) w.matches = w.matches.filter((m: string) => !local(m))
 }
 await Bun.write('dist/manifest.json', JSON.stringify(manifest, null, 2))
-for (const f of ['popup.html', 'popup.css', 'vault.html']) await cp(f, `dist/${f}`)
+for (const f of ['popup.html', 'popup.css']) await cp(f, `dist/${f}`)
 // Shared styles and fonts come from ui/ (flat, so base.css finds fonts/).
 for (const f of new Bun.Glob('*.css').scanSync('../ui/styles')) await cp(`../ui/styles/${f}`, `dist/${f}`)
+// vault.html links every shared sheet, as the web shell does (base first, the rest sorted).
+const sheets = [...new Bun.Glob('*.css').scanSync('../ui/styles')].sort((a, b) => (a === 'base.css' ? -1 : b === 'base.css' ? 1 : a.localeCompare(b)))
+const vaultHtml = (await Bun.file('vault.html').text()).replace('<!--STYLES-->', sheets.map((f) => `<link rel="stylesheet" href="${f}">`).join(''))
+await Bun.write('dist/vault.html', vaultHtml)
 await cp('icons', 'dist/icons', { recursive: true })
 await cp('../ui/fonts', 'dist/fonts', { recursive: true })
 await cp(`${pkg}/beebeeb_pass_wasm_bg.wasm`, 'dist/beebeeb_pass_wasm_bg.wasm')

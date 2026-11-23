@@ -16,7 +16,9 @@ impl State {
     /// The file dialog; a recognised file also picks its format.
     pub fn browse_import(&mut self) {
         self.touch();
-        let Some(path) = importer::pick_file(false, "") else { return };
+        let Some(path) = importer::pick_file(false, "") else {
+            return;
+        };
         self.import_path.replace_text(path);
         self.detect_import();
     }
@@ -31,7 +33,11 @@ impl State {
 
     pub fn preview_import(&mut self) {
         self.touch();
-        match importer::read_and_parse(self.import_format, &self.import_path.text, Some(&self.data.import_password.text)) {
+        match importer::read_and_parse(
+            self.import_format,
+            &self.import_path.text,
+            Some(&self.data.import_password.text),
+        ) {
             Ok(i) => {
                 self.import_note = None;
                 self.import_preview = Some(i);
@@ -49,7 +55,9 @@ impl State {
             return;
         }
         let Some(vault) = self.writable() else { return };
-        let Some(import) = self.import_preview.take() else { return };
+        let Some(import) = self.import_preview.take() else {
+            return;
+        };
         let total = import.items.len();
         let (session, dir) = (self.session.clone(), self.dir.clone());
         self.import_note = Some(format!("Importing {total} items…"));
@@ -64,5 +72,4 @@ impl State {
             Done::Changed { result: done.vault, note: Some(note), select: None, saved: false }
         });
     }
-
 }

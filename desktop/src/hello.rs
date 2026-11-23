@@ -34,7 +34,8 @@ pub const CREDENTIAL_ID: &[u8] = b"windows-hello:beebeeb-pass-unlock";
 
 /// Debug demo only: use a separate Hello credential name so the demo never replaces the real one.
 #[cfg(debug_assertions)]
-pub static DEMO_CREDENTIAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static DEMO_CREDENTIAL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// The secret to wrap the master key under: made fresh when `enroll` (a new Hello credential replaces any old
 /// one), re-derived from the existing credential otherwise.
@@ -93,7 +94,9 @@ mod imp {
         match s {
             KeyCredentialStatus::Success => Ok(()),
             KeyCredentialStatus::UserCanceled => Err(HelloError::Cancelled),
-            KeyCredentialStatus::NotFound | KeyCredentialStatus::UserPrefersPassword => Err(HelloError::Unavailable),
+            KeyCredentialStatus::NotFound | KeyCredentialStatus::UserPrefersPassword => {
+                Err(HelloError::Unavailable)
+            }
             other => {
                 say(format!("KeyCredentialStatus {}", other.0));
                 Err(HelloError::Failed)
@@ -106,9 +109,16 @@ mod imp {
         let demo = super::DEMO_CREDENTIAL.load(std::sync::atomic::Ordering::Relaxed);
         #[cfg(not(debug_assertions))]
         let demo = false;
-        let name = HSTRING::from(if demo { "beebeeb-pass-demo-unlock" } else { CREDENTIAL });
+        let name = HSTRING::from(if demo {
+            "beebeeb-pass-demo-unlock"
+        } else {
+            CREDENTIAL
+        });
         let found = if enroll {
-            KeyCredentialManager::RequestCreateAsync(&name, KeyCredentialCreationOption::ReplaceExisting)
+            KeyCredentialManager::RequestCreateAsync(
+                &name,
+                KeyCredentialCreationOption::ReplaceExisting,
+            )
         } else {
             KeyCredentialManager::OpenAsync(&name)
         }
@@ -124,7 +134,10 @@ mod imp {
         }
         let key = credential(enroll)?;
         let challenge = CryptographicBuffer::CreateFromByteArray(CHALLENGE).map_err(failed)?;
-        let signed = key.RequestSignAsync(&challenge).and_then(|op| op.join()).map_err(failed)?;
+        let signed = key
+            .RequestSignAsync(&challenge)
+            .and_then(|op| op.join())
+            .map_err(failed)?;
         status(signed.Status().map_err(failed)?)?;
         let buffer = signed.Result().map_err(failed)?;
         let mut signature = Array::<u8>::new();
@@ -186,7 +199,13 @@ mod tests {
     #[test]
     fn without_windows_there_is_no_hello_and_no_secret() {
         assert_eq!(super::availability(), super::Availability::Unavailable);
-        assert_eq!(super::secret(false).err(), Some(super::HelloError::Unavailable));
-        assert_eq!(super::secret(true).err(), Some(super::HelloError::Unavailable));
+        assert_eq!(
+            super::secret(false).err(),
+            Some(super::HelloError::Unavailable)
+        );
+        assert_eq!(
+            super::secret(true).err(),
+            Some(super::HelloError::Unavailable)
+        );
     }
 }

@@ -187,3 +187,19 @@ test('parsePhrase takes plain and numbered lists', () => {
   expect(parsePhrase('1. harbor\n2) Maple\n3 quiet\n4:lantern')).toEqual(['harbor', 'maple', 'quiet', 'lantern'])
   expect(parsePhrase('  ')).toEqual([])
 })
+
+test('linkFinish and recoverFinish return a device-registration failure instead of throwing', async () => {
+  const { e } = env()
+  let unlocked = false
+  const sess = (): any => ({
+    linkFinish: async () => new TextEncoder().encode('sealed:pw'), unlockSealed: () => { unlocked = true },
+    registerDevice: async () => { throw new Error('boom') }, sealSession: () => new Uint8Array([1]),
+    isSignedIn: () => true, isUnlocked: () => unlocked, lock() {}, signOut() {}, listVaults: async () => [],
+  })
+  const p = new Pass({ ...e, makeSession: async () => sess(), account: { signUpStart: async () => ({}), recoverStart: async () => {}, recoverFinish: async () => { unlocked = true; return sess() } } } as any)
+  await e.local.set({ email: 'a@b.c' })
+  expect(await p.linkFinish('l', 'pw')).toContain('boom')
+  const q = new Pass({ ...e, makeSession: async () => sess(), account: { recoverStart: async () => {}, recoverFinish: async () => sess() } } as any)
+  await q.recoverStart('a@b.c', 'one two three')
+  expect(await q.recoverFinish('newpw')).toContain('boom')
+})

@@ -66,7 +66,7 @@ class N {
   text(): string { return this.textContent + this.children.map((c) => (typeof c === 'string' ? c : (c as N).text())).join(' ') }
 }
 function screen(state: string, o: { asked?: boolean; host?: 'web' | 'extension' } = {}) {
-  ;(globalThis as any).document = { createElement: () => new N() }
+  ;(globalThis as any).document = { createElement: () => new N(), createElementNS: () => new N() }
   const reads: string[] = []
   const pass = {
     state: async () => state, email: async () => 'a@b.c', needsPhrase: async () => false,

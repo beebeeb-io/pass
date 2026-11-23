@@ -41,18 +41,40 @@ impl PassSession {
 
     /// Downloads, verifies (position-bound AEAD, exact size) and decrypts one attachment.
     #[wasm_bindgen(js_name = attachDownload)]
-    pub async fn attach_download(&mut self, vault_id: &str, item_id: &str, attachment_id: &str) -> Result<Vec<u8>, JsError> {
-        attach::attach_download(&self.auth, &mut self.client, &uuid(vault_id)?, &uuid(item_id)?, attachment_id)
-            .await
-            .map_err(pe)
+    pub async fn attach_download(
+        &mut self,
+        vault_id: &str,
+        item_id: &str,
+        attachment_id: &str,
+    ) -> Result<Vec<u8>, JsError> {
+        attach::attach_download(
+            &self.auth,
+            &mut self.client,
+            &uuid(vault_id)?,
+            &uuid(item_id)?,
+            attachment_id,
+        )
+        .await
+        .map_err(pe)
     }
 
     /// Removes the entry from the item and the blob from the server.
     #[wasm_bindgen(js_name = attachDelete)]
-    pub async fn attach_delete(&mut self, vault_id: &str, item_id: &str, attachment_id: &str) -> Result<(), JsError> {
-        attach::attach_delete(&self.auth, &mut self.client, &uuid(vault_id)?, &uuid(item_id)?, attachment_id)
-            .await
-            .map_err(pe)
+    pub async fn attach_delete(
+        &mut self,
+        vault_id: &str,
+        item_id: &str,
+        attachment_id: &str,
+    ) -> Result<(), JsError> {
+        attach::attach_delete(
+            &self.auth,
+            &mut self.client,
+            &uuid(vault_id)?,
+            &uuid(item_id)?,
+            attachment_id,
+        )
+        .await
+        .map_err(pe)
     }
 
     /// `{used, quota}` in bytes.

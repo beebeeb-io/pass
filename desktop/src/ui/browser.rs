@@ -9,7 +9,11 @@ use super::settings::{group, item_row, page_title};
 /// The prompt a browser's pairing raises: its name, the 6-digit code to compare, Confirm or Not me.
 pub(super) fn pair_card(s: &State, t: &Theme) -> Option<El> {
     let p = s.pair_prompt()?;
-    let spaced = format!("{} {}", &p.code[..p.code.len().min(3)], p.code.get(3..).unwrap_or(""));
+    let spaced = format!(
+        "{} {}",
+        &p.code[..p.code.len().min(3)],
+        p.code.get(3..).unwrap_or("")
+    );
     Some(
         col()
             .w_full()
@@ -37,7 +41,12 @@ pub(super) fn pair_card(s: &State, t: &Theme) -> Option<El> {
 pub(super) fn view(s: &State, t: &Theme) -> El {
     let list = s.browsers.as_ref().map(|b| b.paired()).unwrap_or_default();
     let body = if list.is_empty() {
-        label("browsers-empty", "No browser extension is paired with this app.", type_::BODY, t.text_secondary)
+        label(
+            "browsers-empty",
+            "No browser extension is paired with this app.",
+            type_::BODY,
+            t.text_secondary,
+        )
     } else {
         group(
             list.iter()
@@ -52,7 +61,8 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                         &format!("browser-{id}"),
                         name,
                         Some("Browser extension"),
-                        outline(&format!("browser-{id}-remove"), "Remove", t).on_press(move |s: &mut State| s.browser_remove(id)),
+                        outline(&format!("browser-{id}-remove"), "Remove", t)
+                            .on_press(move |s: &mut State| s.browser_remove(id)),
                         false,
                         t,
                     )

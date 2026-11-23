@@ -67,10 +67,16 @@ pub(crate) fn now_ms() -> i64 {
 
 pub(crate) type Client = SyncClient<HttpTransport<FetchDriver>, MemoryCache>;
 
-pub(crate) fn new_client_for(driver: &FetchDriver) -> Client { new_client(driver) }
+pub(crate) fn new_client_for(driver: &FetchDriver) -> Client {
+    new_client(driver)
+}
 
 fn new_client(driver: &FetchDriver) -> Client {
-    SyncClient::new(HttpTransport(driver.clone()), MemoryCache::new(), MergePolicy::LastWriterWins)
+    SyncClient::new(
+        HttpTransport(driver.clone()),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    )
 }
 
 #[wasm_bindgen]
@@ -98,7 +104,11 @@ impl PassSession {
         let driver = FetchDriver::new(fetch);
         let auth = AuthSession::new(driver.clone());
         END_FLAG.with(|f| *f.borrow_mut() = Some(auth.end_flag()));
-        PassSession { auth, client: new_client(&driver), driver }
+        PassSession {
+            auth,
+            client: new_client(&driver),
+            driver,
+        }
     }
 
     /// OPAQUE password sign-in (core's flow). Resolves `"signed_in"` or `"second_factor"`; rejects with
@@ -122,7 +132,9 @@ impl PassSession {
 
     /// Unlocks with the 32-byte account master key (from the device key store). Needs a sign-in.
     pub fn unlock(&mut self, master_key: &[u8]) -> Result<(), JsError> {
-        let mk: [u8; 32] = master_key.try_into().map_err(|_| err("master key must be 32 bytes"))?;
+        let mk: [u8; 32] = master_key
+            .try_into()
+            .map_err(|_| err("master key must be 32 bytes"))?;
         self.auth.unlock(&MasterKey::from_bytes(mk)).map_err(pe)
     }
 
@@ -138,22 +150,25 @@ impl PassSession {
     #[wasm_bindgen(js_name = sealMasterKey)]
     pub fn seal_master_key(phrase: &str, password: &str) -> Result<Vec<u8>, JsError> {
         let master = beebeeb_pass::auth::master_from_phrase(phrase).map_err(pe)?;
-        let mut salt = [0u8; SALT_LEN];
-        getrandom::getrandom(&mut salt).map_err(err)?;
-        seal_master(&master, password, &salt).map_err(err)
+        beebeeb_pass::persist::seal_master(password, &master).map_err(pe)
     }
 
     /// Unlocks from a blob made by `sealMasterKey`, with the account password. Needs a sign-in.
     /// A wrong password rejects with `wrong_password`.
     #[wasm_bindgen(js_name = unlockSealed)]
     pub fn unlock_sealed(&mut self, sealed: &[u8], password: &str) -> Result<(), JsError> {
-        let master = open_sealed(sealed, password).map_err(err)?;
+        let master = beebeeb_pass::persist::open_master(sealed, password).map_err(|e| match e {
+            PassError::Auth(m) => err(m),
+            e => err(e),
+        })?;
         self.auth.unlock(&master).map_err(pe)
     }
 
     /// Pass "Lock": drops the master key, `pass_root`, every vault key, the token and the decrypted cache
     /// (core lock state `screen_locked`). The sealed copies in the host's KV resume it.
     pub fn lock(&mut self) {
+        beebeeb_pass::link::link_clear_all();
+        crate::share::peers_reset();
         beebeeb_pass::lock::lock(&mut self.auth);
         self.client.lock();
         self.client = new_client(&self.driver);
@@ -198,9 +213,14 @@ impl PassSession {
     /// `sealSession` (device-bound). Rejects when the master key or `deviceId` differ from the sealing ones.
     /// A locked session resumes with `unlockPassword` / `pinUnlock` / `passkeyUnlock` instead.
     #[wasm_bindgen(js_name = resumeSealed)]
-    pub async fn resume_sealed(&mut self, sealed_session: &[u8], device_id: &str) -> Result<(), JsError> {
+    pub async fn resume_sealed(
+        &mut self,
+        sealed_session: &[u8],
+        device_id: &str,
+    ) -> Result<(), JsError> {
         let master = self.auth.master_key().ok_or_else(|| err("locked"))?;
-        let token = beebeeb_pass::persist::open_session(master, device_id, sealed_session).map_err(pe)?;
+        let token =
+            beebeeb_pass::persist::open_session(master, device_id, sealed_session).map_err(pe)?;
         self.auth.adopt_token_only(&token);
         Ok(())
     }
@@ -210,18 +230,25 @@ impl PassSession {
     #[wasm_bindgen(js_name = sealSession)]
     pub fn seal_session(&self, device_id: &str) -> Result<Vec<u8>, JsError> {
         let master = self.auth.master_key().ok_or_else(|| err("locked"))?;
-        let token = self.auth.session_token().ok_or_else(|| err("no_session_token"))?;
+        let token = self
+            .auth
+            .session_token()
+            .ok_or_else(|| err("no_session_token"))?;
         beebeeb_pass::persist::seal_session(master, device_id, token).map_err(pe)
     }
 
     /// `navigator.onLine`; true when the host has no `navigator`.
     #[wasm_bindgen(js_name = isOnline)]
     pub fn is_online(&self) -> Result<bool, JsError> {
-        let nav = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("navigator")).unwrap_or(JsValue::UNDEFINED);
+        let nav = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("navigator"))
+            .unwrap_or(JsValue::UNDEFINED);
         if nav.is_undefined() || nav.is_null() {
             return Ok(true);
         }
-        Ok(js_sys::Reflect::get(&nav, &JsValue::from_str("onLine")).ok().and_then(|v| v.as_bool()).unwrap_or(true))
+        Ok(js_sys::Reflect::get(&nav, &JsValue::from_str("onLine"))
+            .ok()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true))
     }
 
     /// A fresh UUIDv4 for vaults and items.
@@ -229,25 +256,4 @@ impl PassSession {
     pub fn new_id() -> String {
         Uuid::new_v4().to_string()
     }
-}
-
-const SALT_LEN: usize = 16;
-
-fn seal_master(master: &MasterKey, password: &str, salt: &[u8; SALT_LEN]) -> Result<Vec<u8>, String> {
-    let kek = beebeeb_core::kdf::derive_master_key(password, salt).map_err(|e| e.to_string())?;
-    let blob = beebeeb_core::blob::encrypt_blob(&kek.to_bytes(), &master.to_bytes()[..]).map_err(|e| e.to_string())?;
-    let mut out = salt.to_vec();
-    out.extend_from_slice(&blob);
-    Ok(out)
-}
-
-fn open_sealed(sealed: &[u8], password: &str) -> Result<MasterKey, String> {
-    if sealed.len() <= SALT_LEN {
-        return Err("wrong_password".into());
-    }
-    let (salt, blob) = sealed.split_at(SALT_LEN);
-    let kek = beebeeb_core::kdf::derive_master_key(password, salt).map_err(|e| e.to_string())?;
-    let plain = beebeeb_core::blob::decrypt_blob(&kek.to_bytes(), blob).map_err(|_| "wrong_password".to_string())?;
-    let bytes: [u8; 32] = plain.as_slice().try_into().map_err(|_| "wrong_password".to_string())?;
-    Ok(MasterKey::from_bytes(bytes))
 }

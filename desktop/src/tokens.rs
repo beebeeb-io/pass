@@ -88,7 +88,10 @@ pub mod type_ {
     use rune::tok::Family;
 
     /// 9px/500 mono, tracked 0.18em: the product name under the wordmark ("DRIVE")
-    pub const CAPTION_MONO_SM: TextStyle = TextStyle::new(9.0, 500.0).family(Family::Mono).lh(12.0).tracking(1.62);
+    pub const CAPTION_MONO_SM: TextStyle = TextStyle::new(9.0, 500.0)
+        .family(Family::Mono)
+        .lh(12.0)
+        .tracking(1.62);
     /// 10px/600, tracked 0.07em: sidebar section heading ("THIS PC")
     pub const SECTION_LABEL: TextStyle = TextStyle::new(10.0, 600.0).lh(13.0).tracking(0.7);
     /// 10px/650: avatar initials in the account row (`avatar_initials(size)` for other sizes)
@@ -237,7 +240,11 @@ impl Theme {
 
     /// Initials on an avatar: ink in light, paper in dark (`.kit-screen.dark .kit-avatar`).
     pub fn avatar_ink(&self) -> Color {
-        if self.dark { oklch(0.16, 0.01, 70.0) } else { self.text }
+        if self.dark {
+            oklch(0.16, 0.01, 70.0)
+        } else {
+            self.text
+        }
     }
 }
 

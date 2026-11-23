@@ -18,12 +18,15 @@ function fromB64(v: unknown): Uint8Array {
   return Uint8Array.from(atob(v), (c) => c.charCodeAt(0))
 }
 
+/** Fire-and-forget "the popup / vault tab was left": the worker locks when the auto-lock setting is Immediately. */
+export const leaveSignal = (): Promise<unknown> => chrome.runtime.sendMessage({ t: 'popup', op: 'leave', args: [] } satisfies PopupMsg)
+
 /** `wa` is injectable for tests; the real one is navigator.credentials, which only a page (the vault tab) has. */
 export function remotePass(wa: Webauthn = browserWebauthn): PassApi {
   const call = async (op: PopupMsg['op'], ...args: unknown[]) => {
     const r = (await chrome.runtime.sendMessage({ t: 'popup', op, args } satisfies PopupMsg)) as PopupReply | undefined
     if (!r) throw new Error('Beebeeb Pass is not responding')
-    if (!r.ok) throw new Error(r.error)
+    if (!r.ok) throw Object.assign(new Error(r.error), typeof r.attemptsLeft === 'number' ? { attemptsLeft: r.attemptsLeft } : {})
     return r.value as any
   }
   const api: PassApi = {
@@ -77,6 +80,7 @@ export function remotePass(wa: Webauthn = browserWebauthn): PassApi {
     linkPending: () => call('linkPending'),
     linkApprove: (linkId, code) => call('linkApprove', linkId, code),
     linkDeny: (linkId) => call('linkDeny', linkId),
+    linkCancel: (linkId) => { void call('linkCancel', linkId).catch(() => undefined) },
     signUpStart: (email) => call('signUpStart', email),
     signUpVerifyEmail: (code) => call('signUpVerifyEmail', code),
     signUpAcceptTerms: () => call('signUpAcceptTerms'),
@@ -103,18 +107,23 @@ export function remotePass(wa: Webauthn = browserWebauthn): PassApi {
     attachDownload: (vaultId, itemId, attachmentId) => call('attachDownload', vaultId, itemId, attachmentId).then(fromB64),
     attachDelete: (vaultId, itemId, attachmentId) => call('attachDelete', vaultId, itemId, attachmentId),
     usage: () => call('usage'),
-    members: (vaultId) => call('members', vaultId),
+    members: (vaultId, quiet) => call('members', vaultId, quiet),
     invite: (vaultId, email, role) => call('invite', vaultId, email, role),
-    invites: () => call('invites'),
+    invites: (quiet) => call('invites', quiet),
     acceptInvite: (id) => call('acceptInvite', id),
-    approveInvite: (vaultId, inviteId) => call('approveInvite', vaultId, inviteId),
+    declineInvite: (id) => call('declineInvite', id),
+    knowsEmail: (email) => call('knowsEmail', email),
+    approveInvite: (vaultId, inviteId, email, cmp) => call('approveInvite', vaultId, inviteId, email, cmp),
     fingerprint: (userId) => call('fingerprint', userId),
     setRole: (vaultId, userId, role) => call('setRole', vaultId, userId, role),
     removeMember: (vaultId, userId) => call('removeMember', vaultId, userId),
     transferOwnership: (vaultId, userId) => call('transferOwnership', vaultId, userId),
     leaveVault: (vaultId) => call('leaveVault', vaultId),
-    shareItem: (vaultId, itemId, email, role) => call('shareItem', vaultId, itemId, email, role),
+    shareItem: (vaultId, itemId, email, role, cmp) => call('shareItem', vaultId, itemId, email, role, cmp),
     sharedItems: () => call('sharedItems'),
+    myItemShares: (quiet) => call('myItemShares', quiet),
+    revokeItemShare: (shareId) => call('revokeItemShare', shareId),
+    markCompared: (userId, keyFp) => call('markCompared', userId, keyFp),
     sendCreate: (vaultId, itemId, expiresSecs, maxViews, password) => call('sendCreate', vaultId, itemId, expiresSecs, maxViews, password),
     sendList: () => call('sendList'),
     sendRevoke: (id) => call('sendRevoke', id),
@@ -126,7 +135,8 @@ export function remotePass(wa: Webauthn = browserWebauthn): PassApi {
     exportCsv: (vaultIds, confirmToken) => call('exportCsv', vaultIds, confirmToken).then(fromB64),
     emergencyList: () => call('emergencyList'),
     emergencyInvite: (email, waitDays) => call('emergencyInvite', email, waitDays),
-    emergencyConfirm: (id, safetyMatches) => call('emergencyConfirm', id, safetyMatches),
+    emergencyConfirm: (id, compared, keyFp, repinEmail) => call('emergencyConfirm', id, compared, keyFp, repinEmail),
+    emergencySafety: (id) => call('emergencySafety', id),
     emergencyFingerprint: (id) => call('emergencyFingerprint', id),
     emergencyRequest: (id) => call('emergencyRequest', id),
     emergencyDecide: (id, approve) => call('emergencyDecide', id, approve),
@@ -139,6 +149,7 @@ export function remotePass(wa: Webauthn = browserWebauthn): PassApi {
     generatePassphrase: (words, separator, capitalize, number) => call('generatePassphrase', words, separator, capitalize, number),
     generatePin: (len) => call('generatePin', len),
     sshKeygen: (comment) => call('sshKeygen', comment),
+    sshInspect: (pub, priv) => call('sshInspect', pub, priv),
     importFormats: () => call('importFormats'),
     guessImportFormat: (fileName, firstBytes) => call('guessImportFormat', fileName, toB64(firstBytes)),
     pinValid: (pin) => call('pinValid', pin),

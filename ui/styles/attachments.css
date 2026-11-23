@@ -1,20 +1,28 @@
 .attachments { display: flex; flex-direction: column; gap: 8px; }
-.attachments .empty { margin: 0; color: var(--ink-3); font-size: 13px; }
-.att { display: flex; flex-direction: column; gap: 8px; background: var(--paper-2); border-radius: 12px; padding: 10px 12px; }
+.attachments.over { outline: 1px dashed var(--amber-deep); outline-offset: 4px; border-radius: var(--card-r); }
+.attachments .empty { margin: 0; color: var(--ink-3); font-size: var(--fs-cap); }
+.att-head { display: flex; align-items: baseline; justify-content: space-between; }
+.att-head .ttl { font-size: var(--fs-cap); font-weight: 600; }
+.att-head .cnt { font-family: var(--mono); font-size: var(--fs-cap); color: var(--ink-3); }
+.att { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px; }
+.att + .att { border-top: 1px solid var(--hair); }
 .att .line { display: flex; align-items: center; gap: 10px; }
-.att .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
-.att .size { font-family: var(--mono); font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.att .tile { width: 24px; height: 24px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; background: var(--paper-2); color: var(--ink-2); }
+.att .nm { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.att .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-body); }
+.att .size { font-family: var(--mono); font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.att .round { width: 28px; height: 28px; min-height: 0; padding: 0; border-radius: 50%; }
 .att .thumb img { display: block; max-width: 100%; max-height: 220px; border-radius: 8px; }
-.att .err, .attpanel .err { color: var(--red); font-size: 12px; }
+.att .err, .attpanel .err { color: var(--red); font-size: var(--fs-cap); }
 .att .err:empty { display: none; }
-.attpanel { display: flex; flex-direction: column; gap: 8px; }
-.attpanel .drop { display: flex; align-items: center; gap: 8px; border: 1px dashed var(--line); border-radius: 12px; padding: 12px; color: var(--ink-2); font-size: 13px; }
-.attpanel .drop.over { border-color: var(--amber-deep); background: var(--amber-bg); }
-.attpanel .drop.busy { opacity: 0.6; pointer-events: none; }
-.attpanel .drop .link { background: none; border: 0; padding: 0; color: var(--ink); font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
-.attpanel .hint { color: var(--ink-3); }
-.attpanel .status { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.attpanel { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.attpanel .add.secondary { align-self: stretch; gap: 6px; }
+.attpanel .add.link { gap: 6px; }
+.attpanel .status { display: flex; align-items: center; gap: 10px; font-size: var(--fs-cap); }
 .attpanel .status:empty { display: none; }
-.attpanel .meter { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--ink-3); }
+.attpanel .meter { align-self: stretch; display: flex; flex-direction: column; gap: 6px; }
 .attpanel .meter:empty { display: none; }
+.attpanel .meter .cap { font-size: var(--fs-cap); color: var(--ink-3); }
+.attpanel .meter .bar { height: 6px; border-radius: 3px; background: var(--hair); overflow: hidden; }
+.attpanel .meter .bar i { display: block; height: 100%; background: var(--ink); }
 .attpanel progress { width: 120px; height: 6px; accent-color: var(--amber-deep); }

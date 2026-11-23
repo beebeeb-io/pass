@@ -1,9 +1,9 @@
 //! The health area of the screens: the summary with breach check (PM-25) and a kind's items (PM-25b).
 //! No logic here: every answer comes from `app::health` and `flow::health`.
 
+use super::travel::{callout, card, page, section, toggle};
 #[allow(unused_imports)]
 use super::*;
-use super::travel::{callout, card, page, section, toggle};
 use crate::flow::emergency::date_words;
 use crate::flow::health::{Kind, flagged, score, verdict};
 
@@ -29,9 +29,19 @@ fn count_row(key: &str, kind: Kind, n: usize, t: &Theme) -> El {
         .py(9.0)
         .hover(t.hover)
         .focusable(true)
-        .child(label(&format!("{key}-name"), kind.title(), type_::LIST_ITEM, t.text))
+        .child(label(
+            &format!("{key}-name"),
+            kind.title(),
+            type_::LIST_ITEM,
+            t.text,
+        ))
         .child(spacer())
-        .child(label(&format!("{key}-count"), &n.to_string(), type_::BODY, t.text_secondary))
+        .child(label(
+            &format!("{key}-count"),
+            &n.to_string(),
+            type_::BODY,
+            t.text_secondary,
+        ))
         .on_press(move |s: &mut State| s.health_show(Some(kind)))
 }
 
@@ -41,43 +51,84 @@ fn summary(s: &State, t: &Theme) -> El {
     match &h.report {
         Some(r) => {
             let pct = score(r, h.total);
-            let ring = row().w(64.0).h(64.0).center().radius(32.0).border(6.0, t.accent).child(label("health-score", &format!("{pct}%"), type_::BADGE, t.text));
+            let ring = row()
+                .w(64.0)
+                .h(64.0)
+                .center()
+                .radius(32.0)
+                .border(6.0, t.accent)
+                .child(label(
+                    "health-score",
+                    &format!("{pct}%"),
+                    type_::BADGE,
+                    t.text,
+                ));
             body = body.child(
-                row()
-                    .items_center()
-                    .gap(14.0)
-                    .child(ring)
-                    .child(
-                        col()
-                            .child(label("health-verdict", verdict(pct), type_::HEAD, t.text))
-                            .child(label("health-when", &format!("Checked on this device on {}", date_words(h.at_ms, true)), type_::BODY, t.text_secondary)),
-                    ),
+                row().items_center().gap(14.0).child(ring).child(
+                    col()
+                        .child(label("health-verdict", verdict(pct), type_::HEAD, t.text))
+                        .child(label(
+                            "health-when",
+                            &format!("Checked on this device on {}", date_words(h.at_ms, true)),
+                            type_::BODY,
+                            t.text_secondary,
+                        )),
+                ),
             );
             let mut fix = card(t);
             for (i, kind) in Kind::TO_FIX.into_iter().enumerate() {
-                let n = if kind == Kind::Reused { r.reused.len() } else { flagged(r, kind).len() };
+                let n = if kind == Kind::Reused {
+                    r.reused.len()
+                } else {
+                    flagged(r, kind).len()
+                };
                 if i > 0 {
                     fix = fix.child(el().h(1.0).fill(t.separator));
                 }
                 fix = fix.child(count_row(&format!("health-{i}"), kind, n, t));
             }
-            body = body.child(section("health-fix-head", "To fix", t)).child(fix);
+            body = body
+                .child(section("health-fix-head", "To fix", t))
+                .child(fix);
             if h.breach_on {
                 let n = r.breached.len();
                 let (title, sub) = if n == 0 {
-                    ("No passwords found in breaches".to_string(), format!("Last checked {}", date_words(h.at_ms, true)))
+                    (
+                        "No passwords found in breaches".to_string(),
+                        format!("Last checked {}", date_words(h.at_ms, true)),
+                    )
                 } else {
-                    (format!("{n} {} found in breaches", if n == 1 { "password" } else { "passwords" }), "Change them now".to_string())
+                    (
+                        format!(
+                            "{n} {} found in breaches",
+                            if n == 1 { "password" } else { "passwords" }
+                        ),
+                        "Change them now".to_string(),
+                    )
                 };
-                body = body.child(section("health-breach-head", "Breaches", t)).child(card(t).child(breach_head(&title, &sub, n > 0, t)).child(breach_switch(s, t)));
+                body = body
+                    .child(section("health-breach-head", "Breaches", t))
+                    .child(
+                        card(t)
+                            .child(breach_head(&title, &sub, n > 0, t))
+                            .child(breach_switch(s, t)),
+                    );
                 if n > 0 {
-                    body = body.child(card(t).child(count_row("health-breached", Kind::Breached, n, t)));
+                    body = body.child(card(t).child(count_row(
+                        "health-breached",
+                        Kind::Breached,
+                        n,
+                        t,
+                    )));
                 }
             }
         }
         None => {
             let words = if !h.breach_on {
-                &format!("Turn on Check for breaches to check this vault. Only a short hash prefix of each password leaves {}.", crate::platform::device_name())
+                &format!(
+                    "Turn on Check for breaches to check this vault. Only a short hash prefix of each password leaves {}.",
+                    crate::platform::device_name()
+                )
             } else if h.problem.is_some() {
                 ""
             } else {
@@ -90,25 +141,49 @@ fn summary(s: &State, t: &Theme) -> El {
         body = body.child(card(t).child(breach_switch(s, t)));
     }
     if let Some(words) = &h.problem {
-        body = body.child(label("health-problem", words, type_::STATUS, crate::tokens::red_text(t.dark)).wrap());
+        body = body.child(
+            label(
+                "health-problem",
+                words,
+                type_::STATUS,
+                crate::tokens::red_text(t.dark),
+            )
+            .wrap(),
+        );
     }
     body = body
         .child(label("health-foot", "Checks run on this device. Only a short hash prefix is sent to look up a breach list, never a password.", type_::BODY, t.text_secondary).wrap())
         .child(outline("health-rerun", if s.busy { "Checking…" } else { "Check again" }, t).on_press(|s: &mut State| s.health_run()));
-    page("health", "Health", Some("Checked on this device."), close(t), body, t)
+    page(
+        "health",
+        "Health",
+        Some("Checked on this device."),
+        close(t),
+        body,
+        t,
+    )
 }
 
 fn breach_head(title: &str, sub: &str, bad: bool, t: &Theme) -> El {
-    row()
-        .items_center()
-        .gap(10.0)
-        .px(10.0)
-        .py(8.0)
-        .child(
-            col()
-                .child(label("health-breach-title", title, type_::LIST_ITEM, if bad { crate::tokens::red_text(t.dark) } else { t.text }))
-                .child(label("health-breach-sub", sub, type_::BODY, t.text_secondary)),
-        )
+    row().items_center().gap(10.0).px(10.0).py(8.0).child(
+        col()
+            .child(label(
+                "health-breach-title",
+                title,
+                type_::LIST_ITEM,
+                if bad {
+                    crate::tokens::red_text(t.dark)
+                } else {
+                    t.text
+                },
+            ))
+            .child(label(
+                "health-breach-sub",
+                sub,
+                type_::BODY,
+                t.text_secondary,
+            )),
+    )
 }
 
 fn breach_switch(s: &State, t: &Theme) -> El {
@@ -116,17 +191,41 @@ fn breach_switch(s: &State, t: &Theme) -> El {
         .items_center()
         .px(10.0)
         .py(9.0)
-        .child(label("health-breach-switch-name", "Check for breaches", type_::LIST_ITEM, t.text))
+        .child(label(
+            "health-breach-switch-name",
+            "Check for breaches",
+            type_::LIST_ITEM,
+            t.text,
+        ))
         .child(spacer())
-        .child(toggle("health-breach-switch", "Check for breaches", s.health.breach_on, t).on_press(|s: &mut State| s.health_breach_toggle()))
+        .child(
+            toggle(
+                "health-breach-switch",
+                "Check for breaches",
+                s.health.breach_on,
+                t,
+            )
+            .on_press(|s: &mut State| s.health_breach_toggle()),
+        )
 }
 
 fn detail(s: &State, kind: Kind, t: &Theme) -> El {
     let items = s.health_items(kind);
     let sub = "Checked on this device.";
-    let mut body = col().gap(12.0).child(callout("detail-banner", kind.title(), &kind.explain(items.len()), t.field, t));
+    let mut body = col().gap(12.0).child(callout(
+        "detail-banner",
+        kind.title(),
+        &kind.explain(items.len()),
+        t.field,
+        t,
+    ));
     if items.is_empty() {
-        body = body.child(label("detail-empty", "Nothing to show.", type_::BODY, t.text_secondary));
+        body = body.child(label(
+            "detail-empty",
+            "Nothing to show.",
+            type_::BODY,
+            t.text_secondary,
+        ));
     } else {
         let mut c = card(t);
         for (n, (i, _, title)) in items.iter().enumerate() {
@@ -134,7 +233,12 @@ fn detail(s: &State, kind: Kind, t: &Theme) -> El {
             if n > 0 {
                 c = c.child(el().h(1.0).fill(t.separator));
             }
-            let sub = s.open.as_ref().and_then(|o| o.items.get(i)).map(|(_, it)| subtitle(it)).unwrap_or_default();
+            let sub = s
+                .open
+                .as_ref()
+                .and_then(|o| o.items.get(i))
+                .map(|(_, it)| subtitle(it))
+                .unwrap_or_default();
             c = c.child(
                 row()
                     .key(format!("detail-{n}"))
@@ -146,17 +250,34 @@ fn detail(s: &State, kind: Kind, t: &Theme) -> El {
                     .child(
                         col()
                             .grow(1.0)
-                            .child(label(&format!("detail-{n}-title"), title, type_::LIST_ITEM, t.text))
-                            .child(label(&format!("detail-{n}-sub"), &sub, type_::META_MONO, t.text_secondary)),
+                            .child(label(
+                                &format!("detail-{n}-title"),
+                                title,
+                                type_::LIST_ITEM,
+                                t.text,
+                            ))
+                            .child(label(
+                                &format!("detail-{n}-sub"),
+                                &sub,
+                                type_::META_MONO,
+                                t.text_secondary,
+                            )),
                     )
-                    .child(outline(&format!("detail-{n}-change"), "Change", t).on_press(move |s: &mut State| s.health_change(i))),
+                    .child(
+                        outline(&format!("detail-{n}-change"), "Change", t)
+                            .on_press(move |s: &mut State| s.health_change(i)),
+                    ),
             );
         }
         body = body.child(c);
     }
     if matches!(kind, Kind::Weak | Kind::Reused | Kind::Old | Kind::Breached) && !items.is_empty() {
-        body = body.child(primary("detail-generate", "Generate new passwords", t).on_press(|s: &mut State| s.health_generate()));
+        body = body.child(
+            primary("detail-generate", "Generate new passwords", t)
+                .on_press(|s: &mut State| s.health_generate()),
+        );
     }
-    body = body.child(outline("detail-back", "Back", t).on_press(|s: &mut State| s.health_show(None)));
+    body =
+        body.child(outline("detail-back", "Back", t).on_press(|s: &mut State| s.health_show(None)));
     page("health", kind.title(), Some(sub), close(t), body, t)
 }

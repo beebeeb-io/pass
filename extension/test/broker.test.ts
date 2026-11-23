@@ -214,3 +214,61 @@ test('a lock that bypassed pass.lock: the next page message drops that tab\'s pe
   await new Promise((r) => setTimeout(r, 10))
   expect(await host.store.get([...keys, 'pendingTabs'])).toEqual({})
 })
+
+test('pf-311: overlapping popup calls run one at a time, and the health report is cached per unlock', async () => {
+  let active = 0, peak = 0, reports = 0
+  const guard = async <T>(v: T): Promise<T> => { peak = Math.max(peak, ++active); await new Promise((r) => setTimeout(r, 2)); active--; return v }
+  const pass = await unlockedPass({ healthReport: () => guard((reports++, {})) })
+  ;(pass as any).vaults = () => guard([])
+  const { host } = setup()
+  const b = createBroker(pass, host)
+  const send = (op: string, args: unknown[] = []) => call(b, { t: 'popup', op, args }, popup)
+  const rs = await Promise.all(Array.from({ length: 20 }, (_, i) => send(i % 2 ? 'vaults' : 'healthReport', i % 2 ? [] : [['v']])))
+  expect(rs.every((r) => r.ok)).toBe(true)
+  expect(peak).toBe(1)
+  expect(reports).toBe(1) // 10 asks, one API round trip
+  await send('lock')
+  const locked = await send('healthReport', [['v']]) // locked: never served from the cache
+  expect(locked.ok).toBe(false)
+  expect(reports).toBe(1)
+})
+
+test('pf-311: a lock that bypasses the broker (auto-lock) clears the health cache', async () => {
+  let reports = 0
+  const pass = await unlockedPass({ healthReport: async () => (reports++, {}) })
+  const { host } = setup()
+  const b = createBroker(pass, host)
+  const ask = () => call(b, { t: 'popup', op: 'healthReport', args: [['v']] }, popup)
+  expect((await ask()).ok).toBe(true)
+  expect((await ask()).ok).toBe(true)
+  expect(reports).toBe(1)
+  await pass.lock() // what the alarm does
+  expect((await ask()).ok).toBe(false)
+  await pass.signIn('a@b.c', 'pw'); await pass.unlockWithPhrase('x', 'pw')
+  expect((await ask()).ok).toBe(true)
+  expect(reports).toBe(2) // fresh after the unlock
+})
+
+test('leave locks only when unlocked and set to Immediately; lock and leave bypass a stuck queue', async () => {
+  const { host } = setup()
+  let locks = 0, st = 'unlocked', mins = 5
+  let release!: () => void
+  const fake = { lock: async () => { locks++ }, signOut: async () => {}, state: async () => st, autoLockMinutes: async () => mins,
+    vaults: () => new Promise((r) => { release = () => r([]) }) } as unknown as Pass
+  const b = createBroker(fake, host)
+  await call(b, { t: 'popup', op: 'leave', args: [] }, popup); expect(locks).toBe(0)
+  mins = 0.05; st = 'locked'
+  await call(b, { t: 'popup', op: 'leave', args: [] }, popup); expect(locks).toBe(0)
+  st = 'unlocked'
+  const slow = call(b, { t: 'popup', op: 'vaults', args: [] }, popup) // holds the serial queue
+  await call(b, { t: 'popup', op: 'leave', args: [] }, popup); expect(locks).toBe(1)
+  expect((await call(b, { t: 'popup', op: 'lock', args: [] }, popup)).ok).toBe(true)
+  release(); await slow
+})
+
+test('a worker error carries attemptsLeft to the popup', async () => {
+  const { host } = setup()
+  const fake = { lock: async () => {}, signOut: async () => {}, state: async () => 'locked', unlockWithPin: async () => { throw Object.assign(new Error('pin_wrong'), { attemptsLeft: 2 }) } } as unknown as Pass
+  const b = createBroker(fake, host)
+  expect(await call(b, { t: 'popup', op: 'unlockWithPin', args: ['1'] }, popup)).toEqual({ ok: false, error: 'pin_wrong', attemptsLeft: 2 })
+})

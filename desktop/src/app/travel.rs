@@ -58,7 +58,11 @@ impl State {
         self.tools_job(|s| match ft::load(s) {
             Ok(info) => Box::new(move |st| {
                 st.travel.on = info.on;
-                st.travel.vaults = info.vaults.into_iter().map(|(id, name, _)| (id, name)).collect();
+                st.travel.vaults = info
+                    .vaults
+                    .into_iter()
+                    .map(|(id, name, _)| (id, name))
+                    .collect();
                 st.travel.loaded = true;
             }),
             Err(f) => {
@@ -72,7 +76,11 @@ impl State {
         self.travel.password.clear();
         self.travel.asking = false;
         self.travel.problem = None;
-        self.screen = if self.open.is_some() { Screen::Vault } else { Screen::Locked };
+        self.screen = if self.open.is_some() {
+            Screen::Vault
+        } else {
+            Screen::Locked
+        };
     }
 
     /// The big switch: on at once, off after the password.

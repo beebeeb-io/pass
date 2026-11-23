@@ -12,7 +12,11 @@ use crate::net::block_on;
 pub fn list_sessions(s: &Shared) -> Result<Vec<SessionInfo>, Fail> {
     let sess = lock(s);
     let mut list = block_on(devices::sessions(sess.auth())).map_err(|e| fail(&e))?;
-    list.sort_by(|a, b| b.current.cmp(&a.current).then(b.last_seen_at.cmp(&a.last_seen_at)));
+    list.sort_by(|a, b| {
+        b.current
+            .cmp(&a.current)
+            .then(b.last_seen_at.cmp(&a.last_seen_at))
+    });
     Ok(list)
 }
 
@@ -40,7 +44,9 @@ pub fn confirm_delete(s: &Shared, password: Zeroizing<String>) -> Result<(), Fai
     let sess = lock(s);
     match block_on(step_up_with(sess.auth().driver(), &password)) {
         Ok(_token) => Err(Fail::Unavailable),
-        Err(PassError::Auth(code)) if code.contains("invalid_credentials") => Err(Fail::WrongPassword),
+        Err(PassError::Auth(code)) if code.contains("invalid_credentials") => {
+            Err(Fail::WrongPassword)
+        }
         Err(e) => Err(fail_write(&e)),
     }
 }

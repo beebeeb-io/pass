@@ -2,7 +2,7 @@
 // against a CDP virtual authenticator with PRF, plus the popup's "Open Pass" entry on a locked vault. Chromium only.
 // The PRF spike was positive on extension pages, so this asserts the offer exists. Product-code reds go to the lead.
 import { expect, test } from '@playwright/test'
-import { gotoSettings, inShell, lockNow, lockScreen, signUpWithVault } from '../lib/app.ts'
+import { gotoSettings, inShell, lockNow, lockScreen, signUpWithVault, openSignIn } from '../lib/app.ts'
 import { t, tx } from '../lib/t.ts'
 import { addVirtualAuthenticator, removeVirtualAuthenticator } from '../lib/webauthn.ts'
 import { launchExtension } from './launch.ts'
@@ -20,8 +20,7 @@ test('extension vault tab: turn on passkey unlock, lock, unlock with the passkey
     const auth = await addVirtualAuthenticator(v, { hasPrf: true })
 
     // sign in (a new profile has no keys: the 12 words follow)
-    const welcome = v.getByRole('button', { name: t('auth.welcome.signin') })
-    if (await welcome.isVisible().catch(() => false)) await welcome.click()
+    await openSignIn(v)
     await v.getByLabel(t('auth.field.email')).fill(acct.email)
     await v.getByLabel(tx('auth.field.password')).fill(acct.password)
     await v.getByRole('button', { name: tx('auth.signin.submit') }).click()

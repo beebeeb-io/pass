@@ -24,15 +24,17 @@ mod share;
 mod tools;
 mod travel;
 
-pub use driver::{FetchError, HttpBytesReply, HttpFetch, HttpReply};
-pub use session::{ImportOutcome, PassSession, new_id, SavedItem, SignInResult, SyncResult, VaultCreated};
-pub use lock::{AttemptState, pin_valid};
-pub use tools::*;
 pub use account::{PassSignUp, recover_finish, recover_start, sign_up_start};
 pub use attach::AttachProgress;
 pub use devices::revoke_with_secret;
+pub use driver::{FetchError, HttpBytesReply, HttpFetch, HttpReply};
 pub use health::strength;
+pub use lock::{AttemptState, pin_valid};
 pub use send::send_open;
+pub use session::{
+    ImportOutcome, PassSession, SavedItem, SignInResult, SyncResult, VaultCreated, new_id,
+};
+pub use tools::*;
 
 uniffi::setup_scaffolding!();
 
@@ -47,7 +49,9 @@ pub enum PassFfiError {
 
 impl PassFfiError {
     pub(crate) fn msg<E: std::fmt::Display>(e: E) -> Self {
-        Self::Failed { message: e.to_string() }
+        Self::Failed {
+            message: e.to_string(),
+        }
     }
 }
 

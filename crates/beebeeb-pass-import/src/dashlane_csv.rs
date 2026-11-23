@@ -28,7 +28,11 @@ impl Row {
         let cells = pairs
             .into_iter()
             .map(|(orig, val)| Cell {
-                low: orig.to_lowercase().chars().filter(|c| !matches!(c, '_' | '-' | ' ')).collect(),
+                low: orig
+                    .to_lowercase()
+                    .chars()
+                    .filter(|c| !matches!(c, '_' | '-' | ' '))
+                    .collect(),
                 orig,
                 val,
                 used: false,
@@ -40,7 +44,11 @@ impl Row {
     /// First non-empty value among the alias keys; marks every cell with those keys as consumed.
     pub fn take(&mut self, keys: &[&str]) -> String {
         let mut out = String::new();
-        for c in self.cells.iter_mut().filter(|c| keys.contains(&c.low.as_str())) {
+        for c in self
+            .cells
+            .iter_mut()
+            .filter(|c| keys.contains(&c.low.as_str()))
+        {
             c.used = true;
             if out.is_empty() {
                 out = c.val.clone();
@@ -68,7 +76,9 @@ fn kind_of_header(row: &Row) -> Option<Kind> {
         Kind::Login
     } else if row.has(&["ccnumber", "cardnumber", "creditcardnumber"]) {
         Kind::Card
-    } else if row.has(&["number"]) && row.has(&["issuedate", "expirationdate", "placeofissue", "type"]) {
+    } else if row.has(&["number"])
+        && row.has(&["issuedate", "expirationdate", "placeofissue", "type"])
+    {
         Kind::Id
     } else if row.has(&["firstname", "lastname"]) {
         Kind::Personal
@@ -80,30 +90,58 @@ fn kind_of_header(row: &Row) -> Option<Kind> {
 }
 
 fn join(parts: &[String], sep: &str) -> String {
-    parts.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(sep)
+    parts
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(sep)
 }
 
 /// Map one record to an item. Empty records are skipped with a reason.
 pub(crate) fn build(kind: Kind, mut row: Row, label: String, now: i64, b: &mut Builder) {
-    let title = row.take(&["title", "name", "accountname"]).trim().to_string();
+    let title = row
+        .take(&["title", "name", "accountname"])
+        .trim()
+        .to_string();
     let category = row.take(&["category"]);
     let mut item;
     match kind {
         Kind::Login => {
-            let (url, website, domain) = (row.take(&["url"]), row.take(&["website"]), row.take(&["domain"]));
+            let (url, website, domain) = (
+                row.take(&["url"]),
+                row.take(&["website"]),
+                row.take(&["domain"]),
+            );
             let user = row.take(&["username", "login"]);
             let email = row.take(&["email"]);
-            let (u2, u3) = (row.take(&["username2", "secondarylogin"]), row.take(&["username3"]));
+            let (u2, u3) = (
+                row.take(&["username2", "secondarylogin"]),
+                row.take(&["username3"]),
+            );
             let pass = row.take(&["password"]);
             let note = row.take(&["note", "notes"]);
             let otp = row.take(&["otpsecret", "otpurl", "totp"]);
-            if title.is_empty() && user.is_empty() && email.is_empty() && pass.is_empty() && url.is_empty()
-                && website.is_empty() && domain.is_empty() && note.is_empty() && otp.is_empty()
+            if title.is_empty()
+                && user.is_empty()
+                && email.is_empty()
+                && pass.is_empty()
+                && url.is_empty()
+                && website.is_empty()
+                && domain.is_empty()
+                && note.is_empty()
+                && otp.is_empty()
             {
                 return b.skip(label, "empty entry");
             }
-            let first_url = [&url, &website, &domain].into_iter().find(|u| !u.trim().is_empty());
-            let t = if title.is_empty() { first_url.map(|u| u.trim().to_string()).unwrap_or_default() } else { title };
+            let first_url = [&url, &website, &domain]
+                .into_iter()
+                .find(|u| !u.trim().is_empty());
+            let t = if title.is_empty() {
+                first_url.map(|u| u.trim().to_string()).unwrap_or_default()
+            } else {
+                title
+            };
             item = Item::new(ItemType::Login, t, now);
             for u in [&url, &website, &domain] {
                 add_url(&mut item, u);
@@ -131,7 +169,10 @@ pub(crate) fn build(kind: Kind, mut row: Row, label: String, now: i64, b: &mut B
             let brand = row.take(&["type", "cardtype", "bank"]);
             let number = row.take(&["ccnumber", "cardnumber", "creditcardnumber"]);
             let code = row.take(&["code", "securitycode", "cvv"]);
-            let (m, y) = (row.take(&["expirationmonth", "expmonth"]), row.take(&["expirationyear", "expyear"]));
+            let (m, y) = (
+                row.take(&["expirationmonth", "expmonth"]),
+                row.take(&["expirationyear", "expyear"]),
+            );
             let note = row.take(&["note", "notes"]);
             if number.is_empty() && code.is_empty() {
                 return b.skip(label, "card without number");
@@ -148,20 +189,33 @@ pub(crate) fn build(kind: Kind, mut row: Row, label: String, now: i64, b: &mut B
         }
         Kind::Personal => {
             let name = join(
-                &[row.take(&["firstname"]), row.take(&["middlename"]), row.take(&["lastname"])],
+                &[
+                    row.take(&["firstname"]),
+                    row.take(&["middlename"]),
+                    row.take(&["lastname"]),
+                ],
                 " ",
             );
             let email = row.take(&["email"]);
             let phone = row.take(&["phonenumber", "phone"]);
             let user = row.take(&["login", "username"]);
             let addr = join(
-                &[row.take(&["address", "street"]), row.take(&["zip", "zipcode", "postalcode"]),
-                  row.take(&["city"]), row.take(&["state"]), row.take(&["country"])],
+                &[
+                    row.take(&["address", "street"]),
+                    row.take(&["zip", "zipcode", "postalcode"]),
+                    row.take(&["city"]),
+                    row.take(&["state"]),
+                    row.take(&["country"]),
+                ],
                 ", ",
             );
             let dob = row.take(&["dateofbirth", "birthdate"]);
             let note = row.take(&["note", "notes"]);
-            let t = if title.is_empty() { name.clone() } else { title };
+            let t = if title.is_empty() {
+                name.clone()
+            } else {
+                title
+            };
             item = Item::new(ItemType::Identity, t, now);
             add_field(&mut item, "Name", FieldKind::Text, &name);
             add_field(&mut item, "Email", FieldKind::Email, &email);
@@ -188,7 +242,15 @@ pub(crate) fn build(kind: Kind, mut row: Row, label: String, now: i64, b: &mut B
             if number.is_empty() && name.is_empty() && title.is_empty() {
                 return b.skip(label, "empty entry");
             }
-            let t = if title.is_empty() { if ty.is_empty() { name.clone() } else { ty.clone() } } else { title };
+            let t = if title.is_empty() {
+                if ty.is_empty() {
+                    name.clone()
+                } else {
+                    ty.clone()
+                }
+            } else {
+                title
+            };
             item = Item::new(item_ty, t, now);
             add_field(&mut item, "Name", FieldKind::Text, &name);
             add_field(&mut item, "Number", FieldKind::Hidden, &number);
@@ -213,15 +275,34 @@ fn csv_file(data: &[u8], now: i64, b: &mut Builder) -> Result<(), ImportError> {
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
     let err = |e: csv::Error| ImportError::Format("dashlane csv", e.to_string());
     let mut rdr = csv::ReaderBuilder::new().flexible(true).from_reader(data);
-    let headers: Vec<String> = rdr.headers().map_err(err)?.iter().map(|h| h.trim().to_string()).collect();
+    let headers: Vec<String> = rdr
+        .headers()
+        .map_err(err)?
+        .iter()
+        .map(|h| h.trim().to_string())
+        .collect();
     let probe = Row::new(headers.iter().map(|h| (h.clone(), String::new())));
     let Some(kind) = kind_of_header(&probe) else {
-        return Err(ImportError::Format("dashlane csv", "unrecognized columns".into()));
+        return Err(ImportError::Format(
+            "dashlane csv",
+            "unrecognized columns".into(),
+        ));
     };
     for (i, rec) in rdr.records().enumerate() {
         let rec = rec.map_err(err)?;
-        let row = Row::new(headers.iter().enumerate().map(|(n, h)| (h.clone(), rec.get(n).unwrap_or("").to_string())));
-        let label = rec.get(headers.iter().position(|h| h.eq_ignore_ascii_case("title")).unwrap_or(usize::MAX))
+        let row = Row::new(
+            headers
+                .iter()
+                .enumerate()
+                .map(|(n, h)| (h.clone(), rec.get(n).unwrap_or("").to_string())),
+        );
+        let label = rec
+            .get(
+                headers
+                    .iter()
+                    .position(|h| h.eq_ignore_ascii_case("title"))
+                    .unwrap_or(usize::MAX),
+            )
             .filter(|t| !t.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("row {}", i + 2));
@@ -230,7 +311,11 @@ fn csv_file(data: &[u8], now: i64, b: &mut Builder) -> Result<(), ImportError> {
     Ok(())
 }
 
-pub(crate) fn import(data: &[u8], now_ms: i64, _password: Option<&str>) -> Result<Import, ImportError> {
+pub(crate) fn import(
+    data: &[u8],
+    now_ms: i64,
+    _password: Option<&str>,
+) -> Result<Import, ImportError> {
     let mut b = Builder::default();
     if !data.starts_with(b"PK") {
         csv_file(data, now_ms, &mut b)?;

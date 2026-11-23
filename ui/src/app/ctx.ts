@@ -46,4 +46,8 @@ export interface Ctx {
   select(id: string): void
   fail(e: unknown): string
   render(): Promise<void>
+  /** Browser Back inside the app; `fallback` runs when there is no earlier in-app entry. */
+  back?(fallback?: () => void): void
+  /** Set by the editor while it is open: resolves false when the user chooses to stay (unsaved draft). Shell clears it on every detail redraw. */
+  canLeave?(): Promise<boolean> | boolean
 }

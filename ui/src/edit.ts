@@ -127,6 +127,8 @@ export function asRestored(item: Item, now = Date.now()): Item { const o = touch
 export function asArchived(item: Item, on: boolean, now = Date.now()): Item { if (on) return touch(item, now, { archived: now }); const o = touch(item, now, {}); delete o.archived; return o }
 export const asFavorite = (item: Item, on: boolean, now = Date.now()): Item => touch(item, now, { favorite: on })
 export const asPinned = (item: Item, on: boolean, now = Date.now()): Item => touch(item, now, { pinned: on })
+/** An ssh item whose key the app made on this device (not pasted): the item view shows the "made here" callout only for these. */
+export type Marked = Item & { keyOrigin?: 'generated' }
 export const TRASH_KEEP_MS = 30 * 24 * 3600 * 1000
 
 /** So `https://x.io/login/` and `x.io/login` count as the same saved site. */

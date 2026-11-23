@@ -53,13 +53,12 @@ test('PRF authenticator: offer, lock, unlock, reload, unlock, turn off', async (
   } finally { await removeVirtualAuthenticator(auth) }
 })
 
-test('no-PRF authenticator: the offer ends in the fallback, nothing stored, password works', async ({ page }) => {
+test('no-PRF authenticator: the passkey button drops from the offer (PIN stays), nothing stored, password works', async ({ page }) => {
   const auth = await addVirtualAuthenticator(page, { hasPrf: false })
   try {
     const a = await signUpWithVault(page)
     await reloadToOffer(page, a.password)
     await offer(page).getByRole('button', { name: t('lockscreen.offerPasskey') }).click()
-    await expect(offer(page).getByText(t('lockscreen.offerNoPrfBody'))).toBeVisible()
     await expect(offer(page).getByRole('button', { name: t('lockscreen.offerPasskey') })).toHaveCount(0)
     await expect(offer(page).getByRole('button', { name: t('lockscreen.offerSetPin') })).toBeVisible()
 

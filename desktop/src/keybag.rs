@@ -66,8 +66,14 @@ fn account_id(email: &str) -> Vec<u8> {
     email.trim().to_lowercase().into_bytes()
 }
 
-fn seal(master: &MasterKey, secret: &[u8], email: &str, credential: &[u8]) -> Result<String, KeyError> {
-    let sealed = seal_master_key(master, secret, &account_id(email), credential).map_err(|_| KeyError::Failed)?;
+fn seal(
+    master: &MasterKey,
+    secret: &[u8],
+    email: &str,
+    credential: &[u8],
+) -> Result<String, KeyError> {
+    let sealed = seal_master_key(master, secret, &account_id(email), credential)
+        .map_err(|_| KeyError::Failed)?;
     Ok(b64(&sealed.to_bytes()))
 }
 
@@ -91,8 +97,13 @@ fn token_key(master: &MasterKey) -> VaultKey {
 }
 
 fn seal_token(master: &MasterKey, token: &str) -> Result<String, KeyError> {
-    let meta = VaultMeta { name: token.to_string(), icon: String::new(), color: String::new() };
-    let sealed = encrypt_vault_meta(&token_key(master), &TOKEN_CONTEXT, &meta).map_err(|_| KeyError::Failed)?;
+    let meta = VaultMeta {
+        name: token.to_string(),
+        icon: String::new(),
+        color: String::new(),
+    };
+    let sealed = encrypt_vault_meta(&token_key(master), &TOKEN_CONTEXT, &meta)
+        .map_err(|_| KeyError::Failed)?;
     Ok(b64(&sealed))
 }
 
@@ -114,7 +125,9 @@ impl Keybag {
             email: email.trim().to_string(),
             password_salt: b64(&salt),
             password_blob: seal(master, &*pw.to_bytes(), email, PASSWORD_ID)?,
-            hello_blob: hello.map(|h| seal(master, h, email, hello::CREDENTIAL_ID)).transpose()?,
+            hello_blob: hello
+                .map(|h| seal(master, h, email, hello::CREDENTIAL_ID))
+                .transpose()?,
             token_blob: seal_token(master, token)?,
         })
     }
@@ -127,7 +140,12 @@ impl Keybag {
     pub fn open_password(&self, password: &str) -> Result<(MasterKey, String), KeyError> {
         let salt = unb64(&self.password_salt).map_err(|_| KeyError::Failed)?;
         let pw = password_secret(password, &salt)?;
-        let master = open(&self.password_blob, &*pw.to_bytes(), &self.email, PASSWORD_ID)?;
+        let master = open(
+            &self.password_blob,
+            &*pw.to_bytes(),
+            &self.email,
+            PASSWORD_ID,
+        )?;
         let token = self.open_token(&master)?;
         Ok((master, token))
     }
@@ -142,7 +160,9 @@ impl Keybag {
 
     pub fn open_token(&self, master: &MasterKey) -> Result<String, KeyError> {
         let bytes = unb64(&self.token_blob).map_err(|_| KeyError::Failed)?;
-        decrypt_vault_meta(&token_key(master), &TOKEN_CONTEXT, &bytes).map(|m| m.name).map_err(|_| KeyError::Failed)
+        decrypt_vault_meta(&token_key(master), &TOKEN_CONTEXT, &bytes)
+            .map(|m| m.name)
+            .map_err(|_| KeyError::Failed)
     }
 
     /// A fresh session token after a re-sign-in.
@@ -177,7 +197,15 @@ mod tests {
     #[test]
     fn password_and_hello_both_open_it_and_a_wrong_secret_does_not() {
         let hello = [7u8; 32];
-        let bag = Keybag::create("https://x/api", "Guus@Beebeeb.io", &master(), "tok-1", "pw-one", Some(&hello)).unwrap();
+        let bag = Keybag::create(
+            "https://x/api",
+            "Guus@Beebeeb.io",
+            &master(),
+            "tok-1",
+            "pw-one",
+            Some(&hello),
+        )
+        .unwrap();
         let (m, t) = bag.open_password("pw-one").unwrap();
         assert_eq!((*m.to_bytes(), t.as_str()), ([42u8; 32], "tok-1"));
         let (m, t) = bag.open_hello(&hello).unwrap();
@@ -196,7 +224,15 @@ mod tests {
     #[test]
     fn the_file_holds_no_key_and_no_token_in_the_clear() {
         let dir = std::env::temp_dir().join(format!("bbpass-kb-{}", Uuid::new_v4()));
-        let bag = Keybag::create("https://x/api", "a@b.c", &master(), "SECRET-SESSION-TOKEN", "pw", Some(&[7u8; 32])).unwrap();
+        let bag = Keybag::create(
+            "https://x/api",
+            "a@b.c",
+            &master(),
+            "SECRET-SESSION-TOKEN",
+            "pw",
+            Some(&[7u8; 32]),
+        )
+        .unwrap();
         bag.save(&dir).unwrap();
         let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(!text.contains("SECRET-SESSION-TOKEN") && !text.contains("pw\""));

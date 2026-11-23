@@ -27,6 +27,7 @@ const tools: Tools = {
   generatePassphrase: async (w, s, c, n) => (await wasm()).generatePassphrase(w, s, c, n),
   generatePin: async (len) => (await wasm()).generatePin(len),
   sshKeygen: async (comment) => (await wasm()).sshKeygen(comment),
+  sshInspect: async (pub, priv) => (await wasm()).sshInspect(pub, priv),
   importFormats: async () => (await wasm()).importFormats() as ImportFormatInfo[],
   guessImportFormat: async (name, first) => ((await wasm()).guessImportFormat(name, first) as string | undefined) ?? null,
   pinValid: async (pin) => (await wasm()).pinValid(pin),

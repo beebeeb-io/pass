@@ -8,7 +8,11 @@ fn fx(n: &str) -> Vec<u8> {
 }
 
 fn field<'a>(it: &'a beebeeb_pass::model::Item, n: &str) -> &'a str {
-    it.fields.iter().find(|f| f.name == n).map(|f| f.value.as_str()).unwrap_or("")
+    it.fields
+        .iter()
+        .find(|f| f.name == n)
+        .map(|f| f.value.as_str())
+        .unwrap_or("")
 }
 
 #[test]
@@ -32,9 +36,14 @@ fn lastpass() {
     let id = &r.items[3];
     assert_eq!(field(id, "Full name"), "Alice Example");
     assert_eq!(field(id, "Birth date"), "1980-01-02");
-    assert_eq!(field(id, "Address"), "Teststraat 1\n1234 AB Utrecht\nUT\nNL");
+    assert_eq!(
+        field(id, "Address"),
+        "Teststraat 1\n1234 AB Utrecht\nUT\nNL"
+    );
     assert_eq!(field(&r.items[4], "Account Number"), "000111222");
     let n = &r.items[5];
-    assert_eq!((n.item_type, n.notes.as_str(), n.favorite), (ItemType::Note, "just a plain note body", true));
+    assert_eq!(
+        (n.item_type, n.notes.as_str(), n.favorite),
+        (ItemType::Note, "just a plain note body", true)
+    );
 }
-

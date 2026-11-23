@@ -18,18 +18,36 @@ pub const DEV_API: &str = "http://localhost:3001";
 
 /// The origin used without `BEEBEEB_API`: the dev API in debug builds, production in release builds.
 pub const fn default_origin() -> &'static str {
-    if cfg!(debug_assertions) { DEV_API } else { DEFAULT_API }
+    if cfg!(debug_assertions) {
+        DEV_API
+    } else {
+        DEFAULT_API
+    }
 }
 
 /// The API root: `BEEBEEB_API` (an origin such as `http://localhost:3001`) or the build's default, plus `/api`.
 pub fn api_base() -> String {
-    let origin = std::env::var("BEEBEEB_API").ok().filter(|s| !s.trim().is_empty());
-    format!("{}/api", origin.as_deref().unwrap_or(default_origin()).trim().trim_end_matches('/'))
+    let origin = std::env::var("BEEBEEB_API")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    format!(
+        "{}/api",
+        origin
+            .as_deref()
+            .unwrap_or(default_origin())
+            .trim()
+            .trim_end_matches('/')
+    )
 }
 
 /// What answers a request: the network, or a fake in tests.
 pub trait Backend: Send + Sync {
-    fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError>;
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), TransportError>;
     fn set_token(&self, token: Option<&str>);
 }
 
@@ -43,7 +61,10 @@ pub struct Net {
 
 impl Net {
     pub fn new(backend: impl Backend + 'static) -> Self {
-        Net { backend: Arc::new(backend), token: Arc::new(Mutex::new(None)) }
+        Net {
+            backend: Arc::new(backend),
+            token: Arc::new(Mutex::new(None)),
+        }
     }
 
     /// The real server at `base` (ending at the API root, see [`api_base`]).
@@ -52,17 +73,28 @@ impl Net {
     }
 
     pub fn set_token(&self, token: Option<&str>) {
-        *self.token.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = token.map(str::to_string);
+        *self
+            .token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = token.map(str::to_string);
         self.backend.set_token(token);
     }
 
     pub fn token(&self) -> Option<String> {
-        self.token.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.token
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
 impl HttpDriver for Net {
-    async fn request(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         self.backend.call(method, path, body)
     }
 
@@ -74,7 +106,12 @@ impl HttpDriver for Net {
 struct Live(UreqDriver);
 
 impl Backend for Live {
-    fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         block_on(self.0.request(method, path, body))
     }
 
@@ -123,7 +160,9 @@ pub mod fake {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use beebeeb_pass::api::{CreateVault, ItemRow, ItemsResponse, PutItem, Role, VaultList, VaultRow};
+    use beebeeb_pass::api::{
+        CreateVault, ItemRow, ItemsResponse, PutItem, Role, VaultList, VaultRow,
+    };
     use uuid::Uuid;
 
     use super::*;
@@ -175,7 +214,12 @@ pub mod fake {
     }
 
     impl Backend for Server {
-        fn call(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
+        fn call(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<String>,
+        ) -> Result<(u16, String), TransportError> {
             if self.offline.load(Ordering::SeqCst) {
                 return Err(TransportError::Network("connection refused".into()));
             }
@@ -185,35 +229,78 @@ pub mod fake {
             let mut g = self.inner.lock().unwrap();
             g.calls += 1;
             let (path, query) = path.split_once('?').unwrap_or((path, ""));
-            let q = |k: &str| query.split('&').find_map(|p| p.strip_prefix(&format!("{k}=")).map(|v| v.parse::<u64>().unwrap()));
+            let q = |k: &str| {
+                query.split('&').find_map(|p| {
+                    p.strip_prefix(&format!("{k}="))
+                        .map(|v| v.parse::<u64>().unwrap())
+                })
+            };
             let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
             match (method, parts.as_slice()) {
                 ("GET", ["v1", "pass", "vaults"]) => {
-                    let vaults = g.vaults.iter().filter_map(|v| v.row.clone().map(|r| VaultRow { revision: v.revision, ..r })).collect();
+                    let vaults = g
+                        .vaults
+                        .iter()
+                        .filter_map(|v| {
+                            v.row.clone().map(|r| VaultRow {
+                                revision: v.revision,
+                                ..r
+                            })
+                        })
+                        .collect();
                     json(200, &VaultList { vaults })
                 }
                 ("POST", ["v1", "pass", "vaults"]) => {
                     let c: CreateVault = serde_json::from_str(&body.unwrap()).unwrap();
-                    let row = VaultRow { id: c.id, role: Role::Owner, wrapped_key: c.wrapped_key, encrypted_meta: c.encrypted_meta, revision: 1 };
-                    g.vaults.push(Vault { row: Some(row), revision: 1, items: HashMap::new() });
+                    let row = VaultRow {
+                        id: c.id,
+                        role: Role::Owner,
+                        wrapped_key: c.wrapped_key,
+                        encrypted_meta: c.encrypted_meta,
+                        revision: 1,
+                    };
+                    g.vaults.push(Vault {
+                        row: Some(row),
+                        revision: 1,
+                        items: HashMap::new(),
+                    });
                     json(201, &serde_json::json!({ "revision": 1 }))
                 }
                 ("GET", ["v1", "pass", "vaults", id, "items"]) => {
                     let id: Uuid = id.parse().unwrap();
                     let since = q("since").unwrap_or(0);
-                    let v = g.vaults.iter().find(|v| v.row.as_ref().is_some_and(|r| r.id == id)).unwrap();
+                    let v = g
+                        .vaults
+                        .iter()
+                        .find(|v| v.row.as_ref().is_some_and(|r| r.id == id))
+                        .unwrap();
                     let items = v
                         .items
                         .iter()
                         .filter(|(_, (rev, _))| *rev > since)
-                        .map(|(i, (rev, ct))| ItemRow { id: *i, revision: *rev, deleted: ct.is_none(), ciphertext: ct.clone() })
+                        .map(|(i, (rev, ct))| ItemRow {
+                            id: *i,
+                            revision: *rev,
+                            deleted: ct.is_none(),
+                            ciphertext: ct.clone(),
+                        })
                         .collect();
-                    json(200, &ItemsResponse { items, revision: v.revision })
+                    json(
+                        200,
+                        &ItemsResponse {
+                            items,
+                            revision: v.revision,
+                        },
+                    )
                 }
                 ("PUT", ["v1", "pass", "vaults", id, "items", item]) => {
                     let (id, item): (Uuid, Uuid) = (id.parse().unwrap(), item.parse().unwrap());
                     let put: PutItem = serde_json::from_str(&body.unwrap()).unwrap();
-                    let v = g.vaults.iter_mut().find(|v| v.row.as_ref().is_some_and(|r| r.id == id)).unwrap();
+                    let v = g
+                        .vaults
+                        .iter_mut()
+                        .find(|v| v.row.as_ref().is_some_and(|r| r.id == id))
+                        .unwrap();
                     let cur = v.items.get(&item).map_or(0, |(r, _)| *r);
                     if put.base_revision != cur {
                         return json(409, &serde_json::json!({ "current_revision": v.revision }));
@@ -224,7 +311,11 @@ pub mod fake {
                 }
                 ("DELETE", ["v1", "pass", "vaults", id, "items", item]) => {
                     let (id, item): (Uuid, Uuid) = (id.parse().unwrap(), item.parse().unwrap());
-                    let v = g.vaults.iter_mut().find(|v| v.row.as_ref().is_some_and(|r| r.id == id)).unwrap();
+                    let v = g
+                        .vaults
+                        .iter_mut()
+                        .find(|v| v.row.as_ref().is_some_and(|r| r.id == id))
+                        .unwrap();
                     v.revision += 1;
                     v.items.insert(item, (v.revision, None));
                     json(200, &serde_json::json!({ "revision": v.revision }))

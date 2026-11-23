@@ -2,7 +2,7 @@
 // every ceremony with @simplewebauthn/server, so the verifier (not our code) accepts or rejects what the extension signs.
 import { expect, test, type Page } from '@playwright/test'
 import { listCredentials, addVirtualAuthenticator, removeVirtualAuthenticator, type VirtualAuth } from '../lib/webauthn.ts'
-import { lockNow, signUpWithVault, type Account } from '../lib/app.ts'
+import { lockNow, signUpWithVault, type Account, openSignIn } from '../lib/app.ts'
 import { t, tx } from '../lib/t.ts'
 import { launchExtension, type Launched } from './launch.ts'
 import { RP_NAME, startRp, type Rp, type Verdict } from './rp-fixture.ts'
@@ -39,8 +39,7 @@ test.beforeAll(async ({ browser }) => {
   L = await launchExtension({ headless: false })
   vault = await L.ctx.newPage()
   await vault.goto(L.vaultUrl)
-  const welcome = vault.getByRole('button', { name: t('auth.welcome.signin') })
-  if (await welcome.isVisible().catch(() => false)) await welcome.click()
+  await openSignIn(vault)
   await vault.getByLabel(t('auth.field.email')).fill(acct.email)
   await vault.getByLabel(tx('auth.field.password')).fill(acct.password)
   await vault.getByRole('button', { name: tx('auth.signin.submit') }).click()

@@ -1,6 +1,8 @@
 export const en: Record<string, string> = {
   'lockscreen.title': 'Pass is locked',
   'lockscreen.sub': 'Your vault is encrypted on this device.',
+  'lockscreen.reasonTravel': 'Travel mode is on. Unlock to continue.',
+  'lockscreen.reasonReload': 'Pass locks when the page reloads.',
   'lockscreen.password': 'Password',
   'lockscreen.unlock': 'Unlock',
   'lockscreen.unlocking': 'Unlocking…',
@@ -30,7 +32,9 @@ export const en: Record<string, string> = {
   'lockscreen.offerSub': 'Skip typing your password each time. These are Pass\'s own guards; your password still opens everything.',
   'lockscreen.offerPasskeyBody': 'Use a passkey saved on this device or a security key instead of typing your password. Your vault password still works.',
   'lockscreen.offerSetPin': 'Set a PIN',
-  'lockscreen.offerPasskey': 'Unlock with a passkey',
+  'lockscreen.offerNoAuth': 'This browser has no passkey available.',
+  'lockscreen.offerPasskey': 'Passkey'
+  ,'lockscreen.offerShort': 'Skip typing your password each time.',
   'lockscreen.notNow': 'Not now',
   'lockscreen.pinNew': 'Choose a 6-digit PIN',
   'lockscreen.pinAgain': 'Enter it again',

@@ -11,11 +11,11 @@ use beebeeb_pass::api::{PassTransport, Role, VaultRow, unb64};
 use beebeeb_pass::auth::{AuthSession, SignInOutcome};
 use beebeeb_pass::cache::{MemoryCache, PassCache};
 use beebeeb_pass::envelope::unwrap_vault_key;
-use beebeeb_pass::snapshot::{last_synced, snapshot_export, snapshot_load};
 use beebeeb_pass::error::{PassError, TransportError};
 use beebeeb_pass::http::HttpTransport;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, VaultMeta};
+use beebeeb_pass::snapshot::{last_synced, snapshot_export, snapshot_load};
 use beebeeb_pass::sync::SyncClient;
 use beebeeb_pass::travel::travel_state;
 use uuid::Uuid;
@@ -77,11 +77,17 @@ pub struct Session {
 }
 
 fn new_client(net: &Net) -> Client {
-    SyncClient::new(HttpTransport(net.clone()), MemoryCache::new(), MergePolicy::LastWriterWins)
+    SyncClient::new(
+        HttpTransport(net.clone()),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    )
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Is this the network being away (as opposed to the server refusing)?
@@ -91,12 +97,20 @@ pub fn is_offline(e: &PassError) -> bool {
 
 /// Did the server reject the session token?
 pub fn is_unauthorized(e: &PassError) -> bool {
-    matches!(e, PassError::Transport(TransportError::Http { status: 401, .. }))
+    matches!(
+        e,
+        PassError::Transport(TransportError::Http { status: 401, .. })
+    )
 }
 
 impl Session {
     pub fn new(net: Net) -> Self {
-        Self { auth: AuthSession::new(net.clone()), sync: new_client(&net), net, rows: Vec::new() }
+        Self {
+            auth: AuthSession::new(net.clone()),
+            sync: new_client(&net),
+            net,
+            rows: Vec::new(),
+        }
     }
 
     /// The signed-in session, for the account calls (devices, sessions, step-up).
@@ -127,7 +141,11 @@ impl Session {
     pub fn handoff(&self, email: &str) -> Option<beebeeb_pass::pair::Handoff> {
         let master = MasterKey::from_bytes(*self.auth.master_key()?.to_bytes());
         let token = zeroize::Zeroizing::new(self.token()?);
-        Some(beebeeb_pass::pair::Handoff { master, token, account: beebeeb_pass::pair::account_tag(email) })
+        Some(beebeeb_pass::pair::Handoff {
+            master,
+            token,
+            account: beebeeb_pass::pair::account_tag(email),
+        })
     }
 
     pub fn unlock(&mut self, master: &MasterKey) -> Result<(), PassError> {
@@ -149,7 +167,12 @@ impl Session {
         pin: &str,
         device_id: &str,
     ) -> Result<Result<MasterKey, beebeeb_pass::pin::PinFailure>, PassError> {
-        block_on(beebeeb_pass::pin::pin_unlock(self.auth.driver(), record, pin, device_id))
+        block_on(beebeeb_pass::pin::pin_unlock(
+            self.auth.driver(),
+            record,
+            pin,
+            device_id,
+        ))
     }
 
     pub fn sign_out(&mut self) {
@@ -173,7 +196,14 @@ impl Session {
                 return self.travel_empty(list.vaults);
             }
             let root = self.auth.pass_root()?;
-            block_on(self.sync.create_new_vault(root, &VaultMeta { name: PERSONAL.into(), icon: String::new(), color: String::new() }))?;
+            block_on(self.sync.create_new_vault(
+                root,
+                &VaultMeta {
+                    name: PERSONAL.into(),
+                    icon: String::new(),
+                    color: String::new(),
+                },
+            ))?;
             list = block_on(self.sync.transport().list_vaults())?;
         }
         for row in &list.vaults {
@@ -198,7 +228,11 @@ impl Session {
         self.rows = rows;
         self.sync.set_vault_rows(self.rows.clone());
         self.sync.set_last_synced(now_ms());
-        Ok((OpenVault::new("Travel mode".into(), Uuid::nil(), Vec::new(), true).synced(last_synced(&self.sync)), self.snapshot()?))
+        Ok((
+            OpenVault::new("Travel mode".into(), Uuid::nil(), Vec::new(), true)
+                .synced(last_synced(&self.sync)),
+            self.snapshot()?,
+        ))
     }
 
     /// Forget every vault and item held in memory; the keys of the sign-in stay (unlike `lock`).
@@ -220,9 +254,19 @@ impl Session {
 
     /// The vault the screens show: the first one this account owns.
     fn view(&self, online: bool) -> Result<OpenVault, PassError> {
-        let row = self.rows.iter().find(|r| r.role == Role::Owner).ok_or(PassError::Format("no vault".into()))?;
+        let row = self
+            .rows
+            .iter()
+            .find(|r| r.role == Role::Owner)
+            .ok_or(PassError::Format("no vault".into()))?;
         let meta = self.sync.open_vault_meta(&row.id, &row.encrypted_meta)?;
-        let items = self.sync.cache().list_items(&row.id)?.into_iter().map(|(id, c)| (id, c.item)).collect();
+        let items = self
+            .sync
+            .cache()
+            .list_items(&row.id)?
+            .into_iter()
+            .map(|(id, c)| (id, c.item))
+            .collect();
         Ok(OpenVault::new(meta.name, row.id, items, online).synced(last_synced(&self.sync)))
     }
 
@@ -263,7 +307,10 @@ mod upgrade_tests {
     fn an_old_copy_gains_a_version_and_a_never_synced_time() {
         let new = upgrade(br#"{"vaults":[]}"#).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&new).unwrap();
-        assert_eq!((v["v"].as_u64(), v["last_synced"].as_u64()), (Some(1), Some(0)));
+        assert_eq!(
+            (v["v"].as_u64(), v["last_synced"].as_u64()),
+            (Some(1), Some(0))
+        );
         assert!(upgrade(&new).is_none(), "a current copy is left alone");
         assert!(upgrade(b"not json").is_none());
     }

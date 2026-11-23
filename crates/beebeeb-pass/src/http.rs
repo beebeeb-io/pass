@@ -9,8 +9,8 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use crate::api::{
-    ConflictBody, CreateVault, ItemsResponse, PassTransport, PutItem, RevisionResponse, UpdateVault,
-    VaultList,
+    ConflictBody, CreateVault, ItemsResponse, PassTransport, PutItem, RevisionResponse,
+    UpdateVault, VaultList,
 };
 use crate::error::TransportError;
 
@@ -34,7 +34,9 @@ pub trait HttpDriver {
         _body: Option<Vec<u8>>,
         _content_type: Option<&str>,
     ) -> Result<(u16, Vec<u8>), TransportError> {
-        Err(TransportError::Network("binary requests are not supported by this driver".into()))
+        Err(TransportError::Network(
+            "binary requests are not supported by this driver".into(),
+        ))
     }
 
     /// An authenticated JSON request with extra headers (`X-Confirm-Token` on gated calls). The default
@@ -50,7 +52,9 @@ pub trait HttpDriver {
         if headers.is_empty() {
             return self.request(method, path, body).await;
         }
-        Err(TransportError::Network("extra request headers are not supported by this driver".into()))
+        Err(TransportError::Network(
+            "extra request headers are not supported by this driver".into(),
+        ))
     }
 
     /// An unauthenticated JSON request (Send open, device revoke with a secret, PIN unlock): the driver
@@ -61,7 +65,9 @@ pub trait HttpDriver {
         _path: &str,
         _body: Option<String>,
     ) -> Result<(u16, String), TransportError> {
-        Err(TransportError::Network("unauthenticated requests are not supported by this driver".into()))
+        Err(TransportError::Network(
+            "unauthenticated requests are not supported by this driver".into(),
+        ))
     }
 
     /// Called by [`crate::auth::AuthSession`] on sign-in (`Some`) and on sign-out (`None`). Drivers that
@@ -79,9 +85,14 @@ pub fn parse<R: DeserializeOwned>(status: u16, text: &str) -> Result<R, Transpor
     if status == 409
         && let Ok(c) = serde_json::from_str::<ConflictBody>(text)
     {
-        return Err(TransportError::Conflict { current_revision: c.current_revision });
+        return Err(TransportError::Conflict {
+            current_revision: c.current_revision,
+        });
     }
-    Err(TransportError::Http { status, body: text.to_string() })
+    Err(TransportError::Http {
+        status,
+        body: text.to_string(),
+    })
 }
 
 impl<D: HttpDriver> HttpTransport<D> {
@@ -107,14 +118,27 @@ impl<D: HttpDriver> PassTransport for HttpTransport<D> {
         let r: RevisionResponse = self.call("POST", "/v1/pass/vaults", Some(body)).await?;
         Ok(r.revision)
     }
-    async fn update_vault(&self, vault_id: &Uuid, body: &UpdateVault) -> Result<u64, TransportError> {
-        let r: RevisionResponse =
-            self.call("PUT", &format!("/v1/pass/vaults/{vault_id}"), Some(body)).await?;
+    async fn update_vault(
+        &self,
+        vault_id: &Uuid,
+        body: &UpdateVault,
+    ) -> Result<u64, TransportError> {
+        let r: RevisionResponse = self
+            .call("PUT", &format!("/v1/pass/vaults/{vault_id}"), Some(body))
+            .await?;
         Ok(r.revision)
     }
-    async fn list_items(&self, vault_id: &Uuid, since: u64) -> Result<ItemsResponse, TransportError> {
-        self.call::<(), _>("GET", &format!("/v1/pass/vaults/{vault_id}/items?since={since}"), None)
-            .await
+    async fn list_items(
+        &self,
+        vault_id: &Uuid,
+        since: u64,
+    ) -> Result<ItemsResponse, TransportError> {
+        self.call::<(), _>(
+            "GET",
+            &format!("/v1/pass/vaults/{vault_id}/items?since={since}"),
+            None,
+        )
+        .await
     }
     async fn put_item(
         &self,
@@ -123,7 +147,11 @@ impl<D: HttpDriver> PassTransport for HttpTransport<D> {
         body: &PutItem,
     ) -> Result<u64, TransportError> {
         let r: RevisionResponse = self
-            .call("PUT", &format!("/v1/pass/vaults/{vault_id}/items/{item_id}"), Some(body))
+            .call(
+                "PUT",
+                &format!("/v1/pass/vaults/{vault_id}/items/{item_id}"),
+                Some(body),
+            )
             .await?;
         Ok(r.revision)
     }
@@ -136,7 +164,9 @@ impl<D: HttpDriver> PassTransport for HttpTransport<D> {
         let r: RevisionResponse = self
             .call::<(), _>(
                 "DELETE",
-                &format!("/v1/pass/vaults/{vault_id}/items/{item_id}?base_revision={base_revision}"),
+                &format!(
+                    "/v1/pass/vaults/{vault_id}/items/{item_id}?base_revision={base_revision}"
+                ),
                 None,
             )
             .await?;
@@ -147,15 +177,35 @@ impl<D: HttpDriver> PassTransport for HttpTransport<D> {
         vault_id: &Uuid,
         item_id: &Uuid,
     ) -> Result<crate::api::HistoryResponse, TransportError> {
-        self.call::<(), _>("GET", &format!("/v1/pass/vaults/{vault_id}/items/{item_id}/history"), None)
-            .await
+        self.call::<(), _>(
+            "GET",
+            &format!("/v1/pass/vaults/{vault_id}/items/{item_id}/history"),
+            None,
+        )
+        .await
     }
-    async fn delete_vault(&self, vault_id: &Uuid, base_revision: u64) -> Result<(), TransportError> {
+    async fn delete_vault(
+        &self,
+        vault_id: &Uuid,
+        base_revision: u64,
+    ) -> Result<(), TransportError> {
         let (status, text) = self
             .0
-            .request("DELETE", &format!("/v1/pass/vaults/{vault_id}?base_revision={base_revision}"), None)
+            .request(
+                "DELETE",
+                &format!("/v1/pass/vaults/{vault_id}?base_revision={base_revision}"),
+                None,
+            )
             .await?;
-        parse::<serde_json::Value>(status, if text.trim().is_empty() { "null" } else { &text }).map(|_| ())
+        parse::<serde_json::Value>(
+            status,
+            if text.trim().is_empty() {
+                "null"
+            } else {
+                &text
+            },
+        )
+        .map(|_| ())
     }
 }
 
@@ -172,9 +222,15 @@ pub mod native {
 
     impl UreqDriver {
         pub fn new(base_url: impl Into<String>, session_token: impl Into<String>) -> Self {
-            let agent: ureq::Agent =
-                ureq::Agent::config_builder().http_status_as_error(false).build().into();
-            Self { base_url: base_url.into(), token: std::sync::Mutex::new(session_token.into()), agent }
+            let agent: ureq::Agent = ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .build()
+                .into();
+            Self {
+                base_url: base_url.into(),
+                token: std::sync::Mutex::new(session_token.into()),
+                agent,
+            }
         }
     }
 
@@ -199,7 +255,11 @@ pub mod native {
             let url = format!("{}{path}", self.base_url.trim_end_matches('/'));
             let token = self.token.lock().map(|t| t.clone()).unwrap_or_default();
             // No token (before sign-in): the unauthenticated login legs carry no header.
-            let auth = if token.is_empty() { String::new() } else { format!("Bearer {token}") };
+            let auth = if token.is_empty() {
+                String::new()
+            } else {
+                format!("Bearer {token}")
+            };
             let mut resp = match (method, body) {
                 ("GET", _) => {
                     let mut r = self.agent.get(&url).header("Authorization", &auth);
@@ -217,8 +277,14 @@ pub mod native {
                 }
                 (m, b) => {
                     let b = b.unwrap_or_default();
-                    let req = if m == "POST" { self.agent.post(&url) } else { self.agent.put(&url) };
-                    let mut r = req.header("Authorization", &auth).header("Content-Type", "application/json");
+                    let req = if m == "POST" {
+                        self.agent.post(&url)
+                    } else {
+                        self.agent.put(&url)
+                    };
+                    let mut r = req
+                        .header("Authorization", &auth)
+                        .header("Content-Type", "application/json");
                     for (k, v) in headers {
                         r = r.header(*k, *v);
                     }

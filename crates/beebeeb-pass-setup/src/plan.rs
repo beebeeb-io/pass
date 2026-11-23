@@ -41,12 +41,29 @@ pub enum RegData {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    WriteFile { path: String, content: Content },
-    RegSet { key: String, name: String, data: RegData },
-    Shortcut { path: String, target: String, description: String },
-    RemoveFile { path: String },
-    RemoveRegKey { key: String },
-    RemoveDirIfEmpty { path: String },
+    WriteFile {
+        path: String,
+        content: Content,
+    },
+    RegSet {
+        key: String,
+        name: String,
+        data: RegData,
+    },
+    Shortcut {
+        path: String,
+        target: String,
+        description: String,
+    },
+    RemoveFile {
+        path: String,
+    },
+    RemoveRegKey {
+        key: String,
+    },
+    RemoveDirIfEmpty {
+        path: String,
+    },
 }
 
 pub fn join(dir: &str, name: &str) -> String {
@@ -70,7 +87,10 @@ pub fn manifest_json(host_path: &str) -> String {
         description: "Beebeeb Pass desktop link",
         path: host_path,
         kind: "stdio",
-        allowed_origins: EXTENSION_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect(),
+        allowed_origins: EXTENSION_IDS
+            .iter()
+            .map(|id| format!("chrome-extension://{id}/"))
+            .collect(),
     };
     serde_json::to_string_pretty(&m).expect("manifest serializes")
 }
@@ -103,9 +123,15 @@ pub fn register_only_plan(dir: &str) -> Vec<Action> {
 
 pub fn unregister_only_plan(dir: &str) -> Vec<Action> {
     vec![
-        Action::RemoveRegKey { key: CHROME_KEY.into() },
-        Action::RemoveRegKey { key: EDGE_KEY.into() },
-        Action::RemoveFile { path: join(dir, MANIFEST_FILE) },
+        Action::RemoveRegKey {
+            key: CHROME_KEY.into(),
+        },
+        Action::RemoveRegKey {
+            key: EDGE_KEY.into(),
+        },
+        Action::RemoveFile {
+            path: join(dir, MANIFEST_FILE),
+        },
     ]
 }
 
@@ -116,9 +142,18 @@ pub fn install_plan(p: &Paths) -> Vec<Action> {
     let q = |s: &str| format!("\"{s}\"");
     let uninstall = format!("{} --uninstall --prefix {}", q(&setup), q(&p.prefix));
     let mut v = vec![
-        Action::WriteFile { path: app.clone(), content: Content::Payload(APP_FILE) },
-        Action::WriteFile { path: join(&p.prefix, HOST_FILE), content: Content::Payload(HOST_FILE) },
-        Action::WriteFile { path: setup, content: Content::SelfExe },
+        Action::WriteFile {
+            path: app.clone(),
+            content: Content::Payload(APP_FILE),
+        },
+        Action::WriteFile {
+            path: join(&p.prefix, HOST_FILE),
+            content: Content::Payload(HOST_FILE),
+        },
+        Action::WriteFile {
+            path: setup,
+            content: Content::SelfExe,
+        },
         Action::WriteFile {
             path: manifest.clone(),
             content: Content::Text(manifest_json(&join(&p.prefix, HOST_FILE))),
@@ -143,8 +178,16 @@ pub fn install_plan(p: &Paths) -> Vec<Action> {
         s("DisplayIcon", app),
         s("UninstallString", uninstall.clone()),
         s("QuietUninstallString", format!("{uninstall} --quiet")),
-        Action::RegSet { key: UNINSTALL_KEY.into(), name: "NoModify".into(), data: RegData::Dword(1) },
-        Action::RegSet { key: UNINSTALL_KEY.into(), name: "NoRepair".into(), data: RegData::Dword(1) },
+        Action::RegSet {
+            key: UNINSTALL_KEY.into(),
+            name: "NoModify".into(),
+            data: RegData::Dword(1),
+        },
+        Action::RegSet {
+            key: UNINSTALL_KEY.into(),
+            name: "NoRepair".into(),
+            data: RegData::Dword(1),
+        },
     ]);
     v
 }
@@ -152,17 +195,37 @@ pub fn install_plan(p: &Paths) -> Vec<Action> {
 /// Removes everything `install_plan` adds, plus `browser-pairs.json`; the sealed keybag stays.
 pub fn uninstall_plan(p: &Paths) -> Vec<Action> {
     vec![
-        Action::RemoveRegKey { key: UNINSTALL_KEY.into() },
-        Action::RemoveRegKey { key: CHROME_KEY.into() },
-        Action::RemoveRegKey { key: EDGE_KEY.into() },
-        Action::RemoveFile { path: shortcut_path(p) },
-        Action::RemoveFile { path: join(&p.data_dir, PAIRS_FILE) },
-        Action::RemoveFile { path: join(&p.prefix, MANIFEST_FILE) },
-        Action::RemoveFile { path: join(&p.prefix, HOST_FILE) },
-        Action::RemoveFile { path: join(&p.prefix, APP_FILE) },
+        Action::RemoveRegKey {
+            key: UNINSTALL_KEY.into(),
+        },
+        Action::RemoveRegKey {
+            key: CHROME_KEY.into(),
+        },
+        Action::RemoveRegKey {
+            key: EDGE_KEY.into(),
+        },
+        Action::RemoveFile {
+            path: shortcut_path(p),
+        },
+        Action::RemoveFile {
+            path: join(&p.data_dir, PAIRS_FILE),
+        },
+        Action::RemoveFile {
+            path: join(&p.prefix, MANIFEST_FILE),
+        },
+        Action::RemoveFile {
+            path: join(&p.prefix, HOST_FILE),
+        },
+        Action::RemoveFile {
+            path: join(&p.prefix, APP_FILE),
+        },
         // The running setup exe goes last; apply deletes it with POSIX semantics.
-        Action::RemoveFile { path: join(&p.prefix, SETUP_FILE) },
-        Action::RemoveDirIfEmpty { path: p.prefix.clone() },
+        Action::RemoveFile {
+            path: join(&p.prefix, SETUP_FILE),
+        },
+        Action::RemoveDirIfEmpty {
+            path: p.prefix.clone(),
+        },
     ]
 }
 
@@ -174,7 +237,8 @@ mod tests {
     fn paths() -> Paths {
         Paths {
             prefix: r"C:\Users\u\AppData\Local\Programs\Beebeeb Pass".into(),
-            start_programs: r"C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs".into(),
+            start_programs: r"C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs"
+                .into(),
             data_dir: r"C:\Users\u\AppData\Roaming\Beebeeb Pass".into(),
         }
     }
@@ -222,15 +286,25 @@ mod tests {
         let un = uninstall_plan(&p);
         for a in install_plan(&p) {
             let covered = match &a {
-                Action::WriteFile { path, .. } => un.contains(&Action::RemoveFile { path: path.clone() }),
-                Action::Shortcut { path, .. } => un.contains(&Action::RemoveFile { path: path.clone() }),
-                Action::RegSet { key, .. } => un.contains(&Action::RemoveRegKey { key: key.clone() }),
+                Action::WriteFile { path, .. } => {
+                    un.contains(&Action::RemoveFile { path: path.clone() })
+                }
+                Action::Shortcut { path, .. } => {
+                    un.contains(&Action::RemoveFile { path: path.clone() })
+                }
+                Action::RegSet { key, .. } => {
+                    un.contains(&Action::RemoveRegKey { key: key.clone() })
+                }
                 _ => true,
             };
             assert!(covered, "uninstall does not undo {a:?}");
         }
-        assert!(un.contains(&Action::RemoveFile { path: join(&p.data_dir, PAIRS_FILE) }));
-        assert!(un.contains(&Action::RemoveDirIfEmpty { path: p.prefix.clone() }));
+        assert!(un.contains(&Action::RemoveFile {
+            path: join(&p.data_dir, PAIRS_FILE)
+        }));
+        assert!(un.contains(&Action::RemoveDirIfEmpty {
+            path: p.prefix.clone()
+        }));
         // the sealed keybag is not ours to remove
         assert!(!format!("{un:?}").to_lowercase().contains("keybag"));
     }
@@ -247,7 +321,9 @@ mod tests {
     fn register_only_writes_only_manifest_and_keys() {
         let plan = register_only_plan(r"D:\dev\target\debug");
         assert_eq!(plan.len(), 3);
-        assert!(matches!(&plan[0], Action::WriteFile { path, .. } if path == r"D:\dev\target\debug\io.beebeeb.pass.json"));
+        assert!(
+            matches!(&plan[0], Action::WriteFile { path, .. } if path == r"D:\dev\target\debug\io.beebeeb.pass.json")
+        );
     }
 
     #[test]

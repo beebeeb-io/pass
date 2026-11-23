@@ -11,13 +11,21 @@ type R<T> = Result<T, PassFfiError>;
 impl PassSession {
     /// Syncs the vaults, then JSON `{weak, reused, http, missing_2fa, old, breached}`.
     pub fn health_report(&self, vault_ids: Vec<String>) -> R<String> {
-        let ids = vault_ids.iter().map(|s| uuid(s)).collect::<Result<Vec<_>, _>>()?;
+        let ids = vault_ids
+            .iter()
+            .map(|s| uuid(s))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut g = self.g();
         let g = &mut *g;
         for id in &ids {
             block_on(g.client.pull(id))?;
         }
-        json(&block_on(core::health_report(&g.auth, &mut g.client, &ids, now_ms()))?)
+        json(&block_on(core::health_report(
+            &g.auth,
+            &mut g.client,
+            &ids,
+            now_ms(),
+        ))?)
     }
 
     /// How many times the password appears in known breaches (0 = none).

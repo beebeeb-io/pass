@@ -126,7 +126,11 @@ impl<D: HttpDriver> AuthSession<D> {
     }
 
     /// Password sign-in. The password is only held inside core's flow until the finish leg.
-    pub async fn sign_in(&mut self, email: &str, password: &str) -> Result<SignInOutcome, PassError> {
+    pub async fn sign_in(
+        &mut self,
+        email: &str,
+        password: &str,
+    ) -> Result<SignInOutcome, PassError> {
         self.sign_out();
         let (mut flow, mut req) = SignIn::start(email, password.as_bytes()).map_err(auth_err)?;
         loop {
@@ -148,7 +152,10 @@ impl<D: HttpDriver> AuthSession<D> {
     /// Completes a sign-in that returned [`SignInOutcome::SecondFactor`]. A wrong code keeps the
     /// pending state, so the next code can be tried.
     pub async fn verify_second_factor(&mut self, code: &str) -> Result<(), PassError> {
-        let pending = self.second_factor.as_ref().ok_or_else(|| auth_err(AuthFlowError::WrongState))?;
+        let pending = self
+            .second_factor
+            .as_ref()
+            .ok_or_else(|| auth_err(AuthFlowError::WrongState))?;
         let req = pending.verify(code).map_err(auth_err)?;
         let resp = self.send(&req).await?;
         let token = pending.on_verify_response(resp).map_err(auth_err)?;
@@ -171,8 +178,10 @@ impl<D: HttpDriver> AuthSession<D> {
         if !self.signed_in || self.ended.load(Ordering::SeqCst) {
             return Err(auth_err(AuthFlowError::WrongState));
         }
-        self.pass_root =
-            Some(derive_product_key(master, Product::Pass).map_err(|e| PassError::Auth(e.to_string()))?);
+        self.pass_root = Some(
+            derive_product_key(master, Product::Pass)
+                .map_err(|e| PassError::Auth(e.to_string()))?,
+        );
         self.master = Some(MasterKey::from_bytes(*master.to_bytes()));
         Ok(())
     }
@@ -294,7 +303,6 @@ impl From<AuthFlowError> for PassError {
     }
 }
 
-
 /// The master key a recovery phrase opens, the way the web client reads it: the phrase is first
 /// normalised through core (trim, lowercase, every run of Unicode whitespace -> one space), then core's
 /// `recover_from_phrase` derives the key. Core's derivation alone is strict (lowercase words, no stray
@@ -302,7 +310,8 @@ impl From<AuthFlowError> for PassError {
 /// would be refused here while Drive accepts it. Every Pass host goes through this one function.
 pub fn master_from_phrase(phrase: &str) -> Result<MasterKey, PassError> {
     let normalized = beebeeb_core::recovery::normalize_phrase(phrase);
-    beebeeb_core::recovery::recover_from_phrase(&normalized).map_err(|e| PassError::Auth(e.to_string()))
+    beebeeb_core::recovery::recover_from_phrase(&normalized)
+        .map_err(|e| PassError::Auth(e.to_string()))
 }
 
 #[cfg(test)]
@@ -319,7 +328,10 @@ mod phrase_tests {
         assert!(recover_from_phrase(&messy).is_err(), "core alone is strict");
         let got = master_from_phrase(&messy).unwrap();
         assert_eq!(got.to_bytes(), key.to_bytes());
-        assert_eq!(master_from_phrase(&phrase).unwrap().to_bytes(), key.to_bytes());
+        assert_eq!(
+            master_from_phrase(&phrase).unwrap().to_bytes(),
+            key.to_bytes()
+        );
         assert!(master_from_phrase("not a phrase").is_err());
     }
 }

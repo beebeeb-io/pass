@@ -1,13 +1,31 @@
 /* Popup-only rules on top of ../ui/styles/base.css. */
-body { width: 360px; min-height: 480px; }
-.screen { padding: 18px 16px; display: flex; flex-direction: column; gap: 12px; min-height: 480px; }
+/* .kit-p-ext tokens; later in the cascade than base.css so they beat its max-width:719px block. */
+:root {
+  --fs-h1: 18px; --lh-h1: 24px; --fs-title: 15px; --lh-title: 20px; --fs-body: 13px; --lh-body: 18px;
+  --fs-sub: 12px; --lh-sub: 16px; --fs-cap: 11px; --lh-cap: 14px; --fs-label: 11px; --lh-label: 14px;
+  --field: 32px; --field-r: 8px; --search: 30px; --cmd: 32px; --btn-sm: 26px; --btn-md: 32px; --btn-lg: 36px; --btn-r: 8px;
+  --row: 36px; --row2: 46px; --card-r: 10px; --pad: 12px;
+}
+html { width: 360px; height: 560px; overflow: hidden; }
+body { width: 360px; height: 560px; overflow: hidden; }
+#app { height: 560px; }
+.screen { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 10px; height: 560px; overflow-x: hidden; overflow-y: auto;
+  scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.screen > .bar { position: sticky; top: 0; z-index: 3; background: var(--ground); padding: 12px 0 6px; flex: none; }
+.screen > .search { position: sticky; top: 50px; z-index: 2; background: var(--ground); flex: none; }
+input[type=search] { height: var(--search); }
+input[type=search]::-webkit-search-cancel-button, input[type=search]::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }
+.chips { display: flex; flex-wrap: nowrap; gap: 6px; overflow-x: auto; flex: none; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chip { flex: none; min-height: 0; height: var(--btn-sm); border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+button.ib { min-height: 0; width: var(--btn-sm); height: var(--btn-sm); padding: 0; border: 0; background: transparent; border-radius: 8px; color: var(--ink-3); }
+button.ib:hover { background: var(--sel); }
 .bar { display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; justify-content: space-between; }
 .bar .lockup { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; display: block; }
 .bar .lockup .dot { display: inline-block; vertical-align: middle; margin-right: 8px; }
 .bar .lockup .product { margin-left: 6px; }
 .bar-r { display: flex; flex: none; flex-wrap: nowrap; white-space: nowrap; align-items: center; gap: 2px; }
 .bar-r button.link { padding: 4px 6px; }
-.bar-r button.ib { padding: 4px; }
 button.link.back, button.edit { display: inline-flex; align-items: center; gap: 4px; }
 .row .s.code { font-family: var(--mono); font-size: 13px; letter-spacing: 0.04em; color: var(--ink-2); }
 .ring { position: relative; display: inline-grid; place-items: center; width: 28px; height: 28px; }
@@ -28,10 +46,18 @@ button.health .badge { position: absolute; top: -4px; right: -4px; min-width: 16
 .lockscreen input.pin { text-align: center; font-family: var(--mono); font-size: 22px; letter-spacing: 0.5em; width: 11ch; }
 .lockscreen .alt { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
 
-.title-row { display: flex; align-items: center; gap: 8px; }
 .title-row h1 { margin: 0; }
 .beta-pill { padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; background: rgba(245, 158, 11, 0.16); color: inherit; white-space: nowrap; }
 .not-enabled { display: flex; flex-direction: column; gap: 10px; }
 .not-enabled .email { font-weight: 600; word-break: break-all; }
 .lockscreen .dk-unlock { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
 .account { padding: 6px 12px; font-size: 11px; opacity: 0.65; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.title-row { display: flex; align-items: flex-start; gap: 8px; }
+.screen.bare { padding: 0; height: auto; overflow: visible; }
+
+/* Were inline style attributes; the manifest CSP is style-src 'self'. */
+.lockup .io { color: var(--amber-deep, #b8860b); }
+.lockup .product { font-family: var(--mono, monospace); font-size: 10px; letter-spacing: .08em; }
+button.alt.retry { min-height: 32px; margin-top: 12px; }
+button.primary.newbtn { min-height: 26px; height: 26px; padding: 0 10px; font-size: 12px; }

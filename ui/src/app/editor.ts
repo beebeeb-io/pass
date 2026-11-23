@@ -1,30 +1,81 @@
 import { DEFAULT_GEN } from '../pass.ts'
 import type { Field, FieldKind, Item, ItemRow, ItemType } from '../pass.ts'
-import { asTrashed, blankItem, CONFLICT_MSG, CUSTOM_KINDS, defaultFieldName, isDirty, moveInList, newField, newSection, normalizeUrl, normTags, NEW_TYPES, prepareItem, TEMPLATES } from '../edit.ts'
+import { asTrashed, blankItem, CONFLICT_MSG, CUSTOM_KINDS, defaultFieldName, isDirty, moveInList, newField, newSection, normalizeUrl, NEW_TYPES, prepareItem, TEMPLATES, type Marked } from '../edit.ts'
 import { t } from '../i18n.ts'
 import { TYPE_LABEL } from '../list.ts'
 import type { Ctx } from './ctx.ts'
 import { h, icon, iconBtn, toast } from './dom.ts'
+import { callout, confirmDialog, dialog as uiDialog, field, menu, segmented, strengthMeter, toggleSwitch } from './ui.ts'
 import * as generator from './generator.ts'
+import { strengthOf } from './generator.ts'
+import { fmtSize, MAX_BYTES } from './attachments.ts'
+import { copyText } from './clipboard.ts'
 
 type FieldList = { fields: Field[] }
 const MASKED: FieldKind[] = ['hidden', 'pin', 'totp']
-const KIND_ICON: Record<string, string> = { text: 'note', hidden: 'lock', url: 'login', email: 'identity', phone: 'identity', date: 'clock', totp: 'clock' }
+const KIND_ICON: Record<string, string> = { text: 'text', hidden: 'eye-off', url: 'link', email: 'mail', phone: 'phone', date: 'calendar', totp: 'clock' }
+const TITLE_PH: Partial<Record<ItemType, string>> = { wifi: 'Home network', card: 'Studio card', passport: 'Passport', driver_licence: 'Driving licence', ssh: 'Production server', api_credential: 'Payments API', document: 'Contract' }
+const MAIN_TYPES: ItemType[] = ['login', 'note', 'ssh', 'card', 'identity']
+const MORE_TYPES: ItemType[] = ['password', 'wifi', 'api_credential', 'passport', 'driver_licence', 'document', 'custom']
+const typeName = (k: ItemType) => k === 'ssh' ? t('editor.type.server') : TYPE_LABEL[k]
+const sentence = (s: string) => /[A-Z]/.test(s.slice(1)) ? s : s.charAt(0).toLowerCase() + s.slice(1)
+/** Icon and placeholder for a field input, from its kind and name. */
+function fieldIcon(f: Field): string {
+  const n = f.name.toLowerCase()
+  if (f.kind === 'month' || f.kind === 'date') return 'calendar'
+  if (f.kind === 'email' || /e-?mail/.test(n)) return 'mail'
+  if (f.kind === 'phone' || /phone/.test(n)) return 'phone'
+  if (/user|login/.test(n)) return 'user'
+  if (/card number|number/.test(n)) return 'card'
+  if (/host|server|domain/.test(n)) return 'server'
+  if (f.kind === 'url') return 'globe'
+  if (f.kind === 'hidden' || f.kind === 'pin' || /pass|secret|key/.test(n)) return 'lock'
+  if (f.kind === 'totp') return 'qr'
+  return 'text'
+}
+function fieldPh(f: Field): string | undefined {
+  const n = f.name.toLowerCase()
+  if (f.kind === 'pin') return t('editor.optional')
+  if (/user/.test(n)) return t('editor.ph.user')
+  if (f.kind === 'hidden' && /pass/.test(n)) return t('editor.ph.password')
+  if (f.kind === 'url') return 'https://'
+  if (f.kind === 'totp') return t('editor.totp.ph2')
+  return undefined
+}
 const pad = (n: number) => String(n).padStart(2, '0')
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** Stored 2028-09 shows as 09/28; stored 1990-08-17 shows as 17 Aug 1990. Both parse back; undefined means not a value. */
+const expShow = (v: string) => { const m = /^(\d{4})-(\d{2})$/.exec(v); return m ? `${m[2]}/${m[1]!.slice(2)}` : v }
+const expParse = (v: string): string | undefined => { const m = /^(\d{1,2})\s*\/\s*(\d{2}|\d{4})$/.exec(v.trim()); if (!m || +m[1]! < 1 || +m[1]! > 12) return; return `${m[2]!.length === 2 ? '20' + m[2] : m[2]}-${pad(+m[1]!)}` }
+const dobShow = (v: string) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v); return m ? `${+m[3]!} ${MON[+m[2]! - 1]} ${m[1]}` : v }
+const dobParse = (v: string): string | undefined => {
+  const t = v.trim(), iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t), txt = /^(\d{1,2})\s+([A-Za-z]{3})[a-z]*\.?\s+(\d{4})$/.exec(t)
+  const y = iso ? +iso[1]! : txt ? +txt[3]! : 0, mo = iso ? +iso[2]! : txt ? MON.findIndex((x) => x.toLowerCase() === txt[2]!.toLowerCase()) + 1 : 0, d = iso ? +iso[3]! : txt ? +txt[1]! : 0
+  const dt = new Date(Date.UTC(y, mo - 1, d))
+  if (!y || !mo || dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return
+  return `${y}-${pad(mo)}-${pad(d)}`
+}
+const FIELD_LABEL: Record<string, string> = { 'card:Number': 'Card number', 'card:CVC': 'Security code', 'identity:Birth date': 'Date of birth' }
 
 /** Edit an item, or add one. `prefill` is a prefilled new item (e.g. from the generator). Draft rules live in edit.ts. */
 export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, prefill?: Item): HTMLElement {
   const { pass } = ctx
   const draft: Item = row ? structuredClone(row.item) : prefill ? structuredClone(prefill) : blankItem(type)
-  draft.sections ??= []; draft.tags ??= []
+  draft.sections ??= []
   const standard = new Set<string>()
   const markStandard = () => { standard.clear(); for (const [name, kind] of TEMPLATES[draft.type]) { const f = draft.fields.find((x) => x.name === name && x.kind === kind && !standard.has(x.id)); if (f) standard.add(f.id) } }
   markStandard()
+  const wifiDefault = () => { if (!row && draft.type === 'wifi') { const sec = draft.fields.find((f) => f.name === 'Security'); if (sec && !sec.value) sec.value = 'WPA2' } }
+  wifiDefault()
   let base = JSON.stringify(draft)
-  const dirty = () => isDirty(JSON.parse(base) as Item, draft)
+  const dirty = () => pending.length > 0 || isDirty(JSON.parse(base) as Item, draft)
   const shown = new Set<string>()
-  let saving = false, confirm: '' | 'leave' | 'trash' | string = '', dialog: { target: FieldList } | { target: FieldList; kind: FieldKind } | undefined, popFor = '', ssh = ''
-  let focusId = ''
+  const bad = new Set<string>()
+  let saving = false, confirm: '' | 'leave' | 'trash' | string = '', popFor = '', ssh = '', sshOwn = false, sshErr = '', sshSeq = 0, sshChecking = false
+  let focusId = 'title', titleErr = '', urlErr = -1, urlMsg = ''
+  let target = ctx.vault
+  // Files picked in this editor; uploaded right after the item is saved (a new item has no id before that).
+  const pending: File[] = []
   const wrap = h('div', { class: 'editor' })
   const err = h('div', { class: 'error', hidden: true, role: 'alert' })
   const live = h('div', { class: 'sr', 'aria-live': 'polite' })
@@ -42,11 +93,11 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     i.addEventListener('input', () => on(i.value))
     return i
   }
-  const swap = (kind: ItemType) => { const d = blankItem(kind); d.title = draft.title; draft.type = kind; draft.fields = d.fields; markStandard(); ssh = ''; void sshOnOpen(); draw() }
+  const swap = (kind: ItemType) => { const d = blankItem(kind); d.title = draft.title; draft.type = kind; draft.fields = d.fields; wifiDefault(); markStandard(); ssh = ''; sshOwn = false; sshErr = ''; void sshOnOpen(); draw() }
 
   // SSH item: the key is made on this device when the form opens (PM-07k).
   const sshOnOpen = async () => {
-    if (draft.type !== 'ssh' || row) return
+    if (draft.type !== 'ssh' || row || sshOwn) return
     const priv = draft.fields.find((f) => f.kind === 'ssh_private'), pub = draft.fields.find((f) => f.kind === 'ssh_public'), fp = draft.fields.find((f) => f.name === 'Fingerprint')
     if (!priv || priv.value) return
     ssh = 'making'; draw()
@@ -58,24 +109,63 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     draw()
   }
 
+  // "Use my own key": the pasted pair is parsed in core (algorithm, fingerprint, public key from a private-only paste).
+  const sshF = () => ({ priv: draft.fields.find((f) => f.kind === 'ssh_private'), pub: draft.fields.find((f) => f.kind === 'ssh_public'), fp: draft.fields.find((f) => f.name === 'Fingerprint') })
+  const sshBlocked = () => sshOwn && (sshChecking || !!sshErr || !(sshF().pub?.value.trim() || sshF().priv?.value.trim()))
+  const sshSync = () => {
+    const { pub, fp } = sshF()
+    wrap.querySelector('.ed-ssh-err')?.replaceChildren(sshErr)
+    const fi = fp && wrap.querySelector<HTMLInputElement>(`[data-fid="${CSS.escape(fp.id)}"]`); if (fi) fi.value = fp!.value
+    const pi = pub && wrap.querySelector<HTMLTextAreaElement>(`[data-fid="${CSS.escape(pub.id)}"]`); if (pi && pi.value !== pub!.value && document.activeElement !== pi) pi.value = pub!.value
+    const sb = wrap.querySelector<HTMLButtonElement>('button[type="submit"]'); if (sb && !saving) sb.disabled = sshBlocked()
+  }
+  const sshInspect = async () => {
+    const { priv, pub, fp } = sshF(), me = ++sshSeq
+    if (!priv || !pub || !fp) return
+    if (!pub.value.trim() && !priv.value.trim()) { fp.value = ''; sshErr = ''; sshChecking = false; sshSync(); return }
+    sshChecking = true; sshSync() // Save stays off until this check returns ok
+    try {
+      const r = await pass.sshInspect(pub.value, priv.value)
+      if (me !== sshSeq) return
+      fp.value = r.fingerprint; if (!pub.value.trim()) pub.value = r.public; sshErr = ''; sshChecking = false
+    } catch { if (me !== sshSeq) return; sshChecking = false; fp.value = ''; sshErr = t(pub.value.trim() ? 'editor.ssh.badPublic' : 'editor.ssh.badPrivate') }
+    sshSync()
+  }
+  const sshUseOwn = (own: boolean) => {
+    sshOwn = own; sshErr = ''; sshChecking = false; ssh = ''; sshSeq++
+    for (const f of draft.fields) if (f.kind === 'ssh_private' || f.kind === 'ssh_public' || f.name === 'Fingerprint') f.value = ''
+    if (!own && row) { for (const f of draft.fields) { const o = row.item.fields.find((x) => x.id === f.id); if (o && (f.kind === 'ssh_private' || f.kind === 'ssh_public' || f.name === 'Fingerprint')) f.value = o.value } }
+    else if (!own) void sshOnOpen()
+    draw()
+  }
+  const sshOwnArea = (f: Field, label: string) => {
+    const priv = f.kind === 'ssh_private'
+    const a = h('textarea', { rows: priv ? '4' : '3', class: 'mono' + (priv && !shown.has(f.id) ? ' ed-ssh-mask' : ''), 'aria-label': label, 'data-fid': f.id, spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off', placeholder: priv ? '-----BEGIN OPENSSH PRIVATE KEY-----' : 'ssh-ed25519 AAAA…' })
+    if (priv) a.style.setProperty('-webkit-text-security', shown.has(f.id) ? 'none' : 'disc')
+    a.value = f.value
+    a.addEventListener('input', () => { f.value = a.value; void sshInspect() })
+    return a
+  }
+
   // ---- one field row ----
+  const maskedParsed = (f: Field, show: (v: string) => string, parse: (v: string) => string | undefined, ph: string) => {
+    const i = text(show(f.value), (v) => { const p = v.trim() ? parse(v) : ''; if (p === undefined) { bad.add(f.id); f.value = '' } else { bad.delete(f.id); f.value = p } }, { class: 'mono', placeholder: ph, 'aria-label': f.name, 'data-fid': f.id })
+    i.addEventListener('blur', () => { const p = parse(i.value); if (p) i.value = show(p) })
+    return i
+  }
+  const labelOf = (f: Field) => FIELD_LABEL[draft.type + ':' + f.name] ?? (f.name || defaultFieldName(f.kind))
   const valueInput = (f: Field): HTMLElement => {
     const set = (v: string) => { f.value = v }
-    const label = f.name || defaultFieldName(f.kind)
+    const label = labelOf(f)
+    if (f.kind === 'multiline' && draft.type === 'identity' && !f.value.includes('\n')) return text(f.value, set, { 'aria-label': label, 'data-fid': f.id })
+    if (f.kind === 'month') return maskedParsed(f, expShow, expParse, 'MM/YY')
+    if (f.kind === 'date' && draft.type === 'identity') return maskedParsed(f, dobShow, dobParse, '17 Aug 1990')
     if (f.kind === 'multiline') { const a = h('textarea', { rows: '3', 'aria-label': label }); a.value = f.value; a.addEventListener('input', () => set(a.value)); return a }
+    if (sshOwn && (f.kind === 'ssh_private' || f.kind === 'ssh_public')) return sshOwnArea(f, label)
     if (f.kind === 'ssh_private' || f.kind === 'ssh_public') { const a = h('textarea', { rows: '3', readonly: true, class: 'mono', 'aria-label': label }); a.value = f.value; return a }
-    if (f.kind === 'month') {
-      const m = /^(\d{4})-(\d{2})$/.exec(f.value), now = new Date().getFullYear()
-      const mo = h('select', { 'aria-label': `${label}: ${t('editor.month')}` }, h('option', { value: '' }, '--'), ...Array.from({ length: 12 }, (_, i) => h('option', { value: pad(i + 1) }, pad(i + 1))))
-      const yr = h('select', { 'aria-label': `${label}: ${t('editor.year')}` }, h('option', { value: '' }, '----'), ...Array.from({ length: 21 }, (_, i) => h('option', { value: String(now - 2 + i) }, String(now - 2 + i))))
-      if (m) { mo.value = m[2]!; if (![...yr.options].some((o) => o.value === m[1])) yr.append(h('option', { value: m[1]! }, m[1]!)); yr.value = m[1]! }
-      const upd = () => set(mo.value && yr.value ? `${yr.value}-${mo.value}` : '')
-      mo.addEventListener('change', upd); yr.addEventListener('change', upd)
-      return h('div', { class: 'ed-month' }, mo, yr)
-    }
     const masked = MASKED.includes(f.kind) && !shown.has(f.id)
     const type = masked ? 'password' : f.kind === 'date' ? 'date' : f.kind === 'email' ? 'email' : f.kind === 'phone' ? 'tel' : 'text'
-    return text(f.value, set, { type, 'aria-label': label, 'data-fid': f.id, ...(f.kind === 'pin' ? { inputmode: 'numeric' } : {}) })
+    return text(f.value, set, { type, 'aria-label': label, 'data-fid': f.id, ...(fieldPh(f) ? { placeholder: fieldPh(f) } : {}), ...(f.kind === 'pin' ? { inputmode: 'numeric' } : {}) })
   }
   const canGenerate = (f: Field) => f.kind === 'hidden' && /pass/i.test(f.name) && !/key/i.test(f.name)
   const useValue = (f: Field) => (v: string) => { f.value = v; shown.add(f.id); popFor = ''; draw() }
@@ -84,9 +174,28 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     if (p) return p(ctx, useValue(f))
     return h('div', { class: 'ed-pop' }, h('button', { class: 'chip', type: 'button', onclick: async () => { try { useValue(f)(await pass.generate(DEFAULT_GEN)) } catch (e) { showErr(ctx.fail(e)) } } }, t('editor.generate')))
   }
+  const askRow = (f: Field) => h('div', { class: 'ed-ask' }, h('span', { title: t('editor.field.askHint') }, t('editor.field.ask') + (f.name ? ': ' + f.name : '')),
+    toggleSwitch({ label: `${t('editor.field.ask')}: ${f.name}`, checked: !!f.requestable, onChange: (v) => { f.requestable = v } }))
+  const meterFor = (f: Field, vi: HTMLElement) => {
+    const box = h('div', { class: 'ed-meter' })
+    let seq = 0
+    const upd = async () => {
+      const me = ++seq, v = f.value
+      if (!v) { box.replaceChildren(); return }
+      let bits = NaN
+      try { bits = (await pass.strength(v)).bits } catch { /* no meter */ }
+      if (me !== seq) return
+      if (!Number.isFinite(bits)) { box.replaceChildren(); return }
+      const st = strengthOf(bits)
+      box.replaceChildren(strengthMeter(st.level as 1 | 2 | 3 | 4, t('generator.bits', { word: st.word, bits: Math.round(bits) })))
+    }
+    vi.addEventListener('input', () => { void upd() })
+    void upd()
+    return box
+  }
   const fieldRow = (f: Field, list: FieldList, n: number): HTMLElement => {
     const custom = !standard.has(f.id)
-    const label = f.name || defaultFieldName(f.kind)
+    const label = labelOf(f)
     if (confirm === 'f:' + f.id) return h('div', { class: 'ed-field ed-confirm', role: 'alertdialog' }, h('div', { class: 't' }, t('editor.field.removeAsk', { name: label })),
       h('button', { class: 'danger', type: 'button', onclick: () => { list.fields.splice(list.fields.indexOf(f), 1); confirm = ''; draw() } }, t('editor.field.removeOk')),
       h('button', { class: 'link', type: 'button', onclick: () => { confirm = ''; draw() } }, t('editor.field.keep')))
@@ -98,70 +207,104 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
             g.addEventListener('dragstart', (ev) => { ev.dataTransfer?.setData('text/plain', f.id); ev.dataTransfer && (ev.dataTransfer.effectAllowed = 'move') })
             return g })(),
           text(f.name, (v) => { f.name = v }, { placeholder: t('editor.field.name'), 'aria-label': t('editor.field.rename'), class: 'ed-name' }),
-          iconBtn('back', t('editor.field.up', { name: label }), () => move(n - 1)), iconBtn('back', t('editor.field.down', { name: label }), () => move(n + 1)),
+          iconBtn('up', t('editor.field.up', { name: label }), () => move(n - 1)), iconBtn('down', t('editor.field.down', { name: label }), () => move(n + 1)),
           iconBtn('trash', t('editor.field.remove'), () => { confirm = 'f:' + f.id; draw() }))
-      : h('div', { class: 'ed-label' }, f.name)
-    const masked = MASKED.includes(f.kind)
-    const ask = masked || custom ? [h('label', { class: 'ed-hide', title: t('editor.field.askHint') }, (() => { const c = h('input', { type: 'checkbox' }); c.checked = !!f.requestable; c.addEventListener('change', () => { f.requestable = c.checked }); return c })(), t('editor.field.ask'))] : []
-    const row2 = h('div', { class: 'ed-line' }, valueInput(f),
-      ...(masked ? [iconBtn(shown.has(f.id) ? 'eye-off' : 'eye', shown.has(f.id) ? t('editor.hide') : t('editor.reveal'), () => { shown.has(f.id) ? shown.delete(f.id) : shown.add(f.id); draw() })] : []),
-      ...(canGenerate(f) ? [h('button', { class: 'chip gen', type: 'button', 'aria-expanded': String(popFor === f.id), onclick: () => { popFor = popFor === f.id ? '' : f.id; draw() } }, icon('gen', 13), t('editor.generate'))] : []))
-    const el = h('div', { class: 'ed-field', 'data-id': f.id }, head, row2, ...(popFor === f.id ? [popover(f)] : []), ...ask)
+      : h('div', { class: 'ed-label' }, labelOf(f))
+    const masked = MASKED.includes(f.kind) || (sshOwn && f.kind === 'ssh_private')
+    const ask = custom && masked ? [askRow(f)] : []
+    const newSsh = draft.type === 'ssh' && !row
+    if (newSsh && !sshOwn && f.kind === 'ssh_private') return h('div', { class: 'ed-field', 'data-id': f.id }, head, h('div', { class: 'ed-hidden' }, icon('lock', 14), t('editor.ssh.hidden')))
+    const eye = masked ? [iconBtn(shown.has(f.id) ? 'eye-off' : 'eye', shown.has(f.id) ? t('editor.hide') : t('editor.reveal'), () => { shown.has(f.id) ? shown.delete(f.id) : shown.add(f.id); draw() })] : []
+    eye.forEach((b) => b.classList.add('act'))
+    const gen: HTMLElement[] = canGenerate(f) ? [h('button', { class: 'sm gen', type: 'button', 'aria-expanded': String(popFor === f.id), onclick: () => { popFor = popFor === f.id ? '' : f.id; draw() } }, icon('gen', 13), t('editor.generate'))] : []
+    if (draft.type === 'wifi' && f.name === 'Security') {
+      const sg = segmented<string>({ label: label, value: f.value, onChange: (v) => { f.value = v }, options: ['WPA2', 'WPA3', 'None'].map((v) => ({ value: v, label: v })) })
+      return h('div', { class: 'ed-field', 'data-id': f.id }, head, sg)
+    }
+    const vi = valueInput(f)
+    const copyable = newSsh && !sshOwn && (f.kind === 'ssh_public' || f.name === 'Fingerprint')
+    const copyBtn = () => iconBtn('copy', t('editor.copy', { name: label }), () => { if (f.value) void copyText(pass, f.value, label) })
+    if (copyable && vi instanceof HTMLTextAreaElement) { const i = text(f.value, () => {}, { readonly: true, class: 'mono', 'aria-label': label }); return h('div', { class: 'ed-field', 'data-id': f.id }, head, field({ icon: 'lock', input: i, actions: [copyBtn()] }).el) }
+    if (copyable && vi instanceof HTMLInputElement) { vi.readOnly = true; vi.classList.add('mono'); gen.push(copyBtn()) }
+    if (sshOwn && f.name === 'Fingerprint' && vi instanceof HTMLInputElement) vi.readOnly = true
+    const row2 = vi instanceof HTMLInputElement ? field({ icon: fieldIcon(f), input: vi, actions: [...eye, ...gen] }).el : h('div', { class: 'ed-line' }, vi, ...eye, ...gen)
+    const el = h('div', { class: 'ed-field', 'data-id': f.id }, head, row2, ...(canGenerate(f) ? [meterFor(f, vi)] : []), ...(popFor === f.id ? [popover(f)] : []), ...ask)
     el.addEventListener('dragover', (ev) => { if (custom) ev.preventDefault() })
     el.addEventListener('drop', (ev) => { const from = list.fields.findIndex((x) => x.id === ev.dataTransfer?.getData('text/plain')); if (custom && from >= 0) { ev.preventDefault(); const to = list.fields.indexOf(f); if (!standard.has(list.fields[from]!.id)) { focusId = 'h:' + list.fields[from]!.id; moveInList(list.fields, from, to); draw() } } })
     return el
   }
 
   // ---- add a field (PM-07h) then name it (PM-07p) ----
-  const closeDialog = () => { dialog = undefined; draw() }
-  const addDialog = (): HTMLElement => {
-    const d = dialog!
-    const box = h('div', { class: 'ed-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('editor.add.title') })
-    if (!('kind' in d)) {
-      box.append(h('div', { class: 'ed-dh' }, h('b', {}, t('editor.add.title')), iconBtn('plus', t('editor.add.close'), closeDialog)),
-        h('div', { class: 'ed-kinds' }, ...CUSTOM_KINDS.map((k) => h('button', { class: 'ed-kind', type: 'button', 'data-kind': k, onclick: () => { dialog = { target: d.target, kind: k }; draw() } },
-          icon(KIND_ICON[k] ?? 'note', 16), h('span', {}, h('b', {}, t(`editor.kind.${k}`)), h('small', {}, t(`editor.kind.${k}.d`)))))))
-    } else {
-      const name = text('', () => {}, { placeholder: t('editor.name.ph'), 'aria-label': t('editor.name.title'), autofocus: true })
-      const go = () => { const f = newField(d.kind, name.value.trim() || defaultFieldName(d.kind)); d.target.fields.push(f); focusId = f.id; dialog = undefined; draw() }
-      name.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); go() } })
-      box.append(h('div', { class: 'ed-dh' }, h('b', {}, t('editor.name.title')), iconBtn('plus', t('editor.add.close'), closeDialog)), name,
-        h('div', { class: 'ed-actions' }, h('button', { class: 'primary', type: 'button', onclick: go }, t('editor.name.ok')), h('button', { class: 'link', type: 'button', onclick: closeDialog }, t('editor.cancel'))))
-      queueMicrotask(() => name.focus())
+  let dlg: { close(): void } | undefined
+  const closeDialog = () => { dlg?.close(); dlg = undefined }
+  const nameDialog = (target: FieldList, kind: FieldKind) => {
+    const name = text('', () => {}, { placeholder: t('editor.name.ph'), 'aria-label': t('editor.name.title') })
+    const go = () => { const f = newField(kind, name.value.trim() || defaultFieldName(kind)); target.fields.push(f); focusId = f.id; closeDialog(); draw() }
+    name.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); go() } })
+    dlg = uiDialog({ title: t('editor.name.title'), body: [name], focusFirst: name,
+      actions: [h('button', { class: 'ghost sm', type: 'button', onclick: closeDialog }, t('editor.cancel')), h('button', { class: 'primary sm', type: 'button', onclick: go }, t('editor.name.ok'))] })
+  }
+  const addDialog = (target: FieldList) => {
+    closeDialog()
+    const rows = CUSTOM_KINDS.map((k) => h('button', { class: 'row', type: 'button', 'data-kind': k, onclick: () => { closeDialog(); nameDialog(target, k) } },
+      h('span', { class: 'tile' }, icon(KIND_ICON[k] ?? 'text', 16)), h('span', { class: 'ed-kind-t' }, h('span', { class: 't' }, t(`editor.kind.${k}`)), h('span', { class: 's' }, t(`editor.kind.${k}.d`))), icon('chevron-right', 14)))
+    dlg = uiDialog({ title: t('editor.add.title'), body: [h('div', { class: 'group ed-kinds' }, ...rows)], actions: [] })
+  }
+
+  const totpInput = () => {
+    const g4 = (v: string) => v.replace(/[\s-]+/g, '').toUpperCase().replace(/(.{4})(?=.)/g, '$1 ')
+    const show = (v: string) => {
+      if (/^otpauth:\/\//i.test(v.trim())) { const m = /[?&]secret=([^&#]+)/i.exec(v); return m ? g4(decodeURIComponent(m[1]!)) : v }
+      return /^[A-Za-z2-7\s-]+$/.test(v) ? g4(v) : v
     }
-    const back = h('div', { class: 'ed-overlay' }, box)
-    back.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeDialog() })
-    back.addEventListener('click', (ev) => { if (ev.target === back) closeDialog() })
-    return back
+    let edited = false
+    const i = text(show(draft.totp ?? ''), (v) => { edited = true; draft.totp = v }, { placeholder: t('editor.totp.ph2'), 'aria-label': t('editor.totp'), class: 'mono' })
+    i.addEventListener('blur', () => { if (edited) i.value = show(i.value) })
+    return i
   }
-
-  const tagsBox = () => {
-    const input = text('', () => {}, { placeholder: t('editor.tags.ph'), 'aria-label': t('editor.tags') })
-    const add = () => { const v = input.value.replace(/,/g, '').trim(); if (v) { draft.tags = normTags([...draft.tags!, v]); draw() } }
-    input.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' || ev.key === ',') { ev.preventDefault(); add() }
-      else if (ev.key === 'Backspace' && !input.value && draft.tags!.length) { draft.tags!.pop(); draw() }
-    })
-    input.addEventListener('blur', add)
-    return h('div', { class: 'ed-tags' }, ...draft.tags!.map((tag) => h('span', { class: 'chip on' }, tag, h('button', { class: 'ed-x', type: 'button', 'aria-label': t('editor.tag.remove', { tag }), onclick: () => { draft.tags = draft.tags!.filter((x) => x !== tag); draw() } }, '×'))), input)
-  }
-
   const draw = () => {
     const stdFields = draft.fields.filter((f) => standard.has(f.id)), custom = draft.fields.filter((f) => !standard.has(f.id))
     const listOf: FieldList = draft
+    const ownBox = () => h('div', { class: 'ed-ssh' }, h('p', { class: 'hint' }, t('editor.ssh.ownHint')), h('div', { class: 'error ed-ssh-err', role: 'alert' }, sshErr),
+      h('button', { class: 'link', type: 'button', onclick: () => sshUseOwn(false) }, row ? t('editor.ssh.keep') : t('editor.ssh.gen')))
+    const sshNote = draft.type === 'ssh' && sshOwn ? [ownBox()]
+      : draft.type === 'ssh' && row ? [h('div', { class: 'ed-ssh' }, h('button', { class: 'link', type: 'button', onclick: () => sshUseOwn(true) }, t('editor.ssh.replace')))]
+      : draft.type === 'ssh' && !row ? [h('div', { class: 'ed-ssh' }, segmented<string>({ label: t('editor.ssh.choice'), value: 'gen', onChange: (v) => { if (v === 'own') sshUseOwn(true) }, options: [{ value: 'gen', label: t('editor.ssh.gen') }, { value: 'own', label: t('editor.ssh.own') }] })), ...(ssh === 'done'
+      ? [h('div', { class: 'ed-ssh' }, callout({ tone: 'warn', icon: 'key', title: t('editor.ssh.title'), body: t('editor.ssh.body') }), h('button', { class: 'link', type: 'button', onclick: () => { for (const f of draft.fields) if (f.kind === 'ssh_private') f.value = ''; void sshOnOpen() } }, t('editor.ssh.regen')))] : [h('p', { class: 'sub ed-ssh', 'aria-live': 'polite' }, ssh === 'making' ? t('editor.ssh.making') : '')])] : []
+    const layout = (all: Field[]): HTMLElement[] => {
+      const by = (n: string) => all.find((f) => f.name === n), R = (f?: Field) => (f ? [fieldRow(f, listOf, listOf.fields.indexOf(f))] : [])
+      const pair = (a?: Field, b?: Field) => (a && b ? [h('div', { class: 'ed-pair' }, ...R(a), ...R(b))] : [...R(a), ...R(b)])
+      if (draft.type === 'card') return [...R(by('Cardholder')), ...R(by('Number')), ...pair(by('Expiry'), by('CVC')), ...R(by('PIN'))]
+      if (draft.type === 'identity') return [...R(by('Full name')), ...R(by('Email')), ...pair(by('Phone'), by('Birth date')), ...R(by('Address')), ...R(by('Company'))]
+      if (draft.type === 'ssh' && !row) return [...R(by('Host')), ...R(by('User')), ...R(by('Password')), ...sshNote, ...R(by('Public key')), ...R(by('Fingerprint')), ...all.filter((f) => f.kind === 'ssh_private').flatMap((f) => R(f))]
+      return all.flatMap((f) => R(f))
+    }
     const rows = (list: FieldList, only: Field[]) => only.map((f) => fieldRow(f, list, list.fields.indexOf(f)))
-    const urls = draft.urls.map((u, n) => h('div', { class: 'ed-line' },
-      text(u, (v) => { draft.urls[n] = v }, { placeholder: 'https://', 'aria-label': t('editor.website') }),
-      iconBtn('trash', t('editor.website.remove'), () => { draft.urls.splice(n, 1); draw() })))
-    urls.forEach((l, n) => l.querySelector('input')!.addEventListener('blur', (ev) => { try { const v = normalizeUrl(draft.urls[n]!); if (v !== draft.urls[n]) { draft.urls[n] = v; (ev.target as HTMLInputElement).value = v } } catch { /* shown on save */ } }))
-    const notes = h('textarea', { rows: '4', 'aria-label': t('editor.notes'), placeholder: t('editor.notes.ph') })
+    const urlList = draft.urls.length ? draft.urls : ['']
+    const urlFields = urlList.map((u, n) => { const f = field({ icon: 'globe', input: text(u, (v) => { draft.urls[n] = v; if (urlErr === n) { urlErr = -1; f.setError() } }, { placeholder: 'https://', 'aria-label': t('editor.website') }),
+      actions: n > 0 ? [iconBtn('trash', t('editor.website.remove'), () => { draft.urls.splice(n, 1); urlErr = -1; draw() })] : [] }); if (urlErr === n) f.setError(urlMsg); return f })
+    const urls = urlFields.map((f) => f.el)
+    urls.forEach((l, n) => l.querySelector('input')!.addEventListener('blur', (ev) => { try { const v = normalizeUrl(draft.urls[n] ?? ''); if (v !== draft.urls[n] && n in draft.urls) { draft.urls[n] = v; (ev.target as HTMLInputElement).value = v } } catch { /* shown on save */ } }))
+    const notes = h('textarea', { rows: '1', class: 'ed-notes', 'aria-label': t('editor.notes'), placeholder: t('editor.notes.ph') })
     notes.value = draft.notes
-    notes.addEventListener('input', () => { draft.notes = notes.value })
-    const fav = h('input', { type: 'checkbox' }); fav.checked = !!draft.favorite; fav.addEventListener('change', () => { draft.favorite = fav.checked })
-    const save = h('button', { class: 'primary', type: 'submit', disabled: saving || undefined }, saving ? t('editor.saving') : t('editor.save'))
+    const grow = () => { notes.style.height = 'auto'; notes.style.height = notes.scrollHeight + 'px' }
+    notes.addEventListener('input', () => { draft.notes = notes.value; if (draft.type !== 'note') grow() })
+    if (draft.type !== 'note') queueMicrotask(grow)
+    const noteBox = h('div', { class: 'ed-note' }, notes, h('div', { class: 'ed-count mono' }, t('editor.note.count', { n: draft.notes.length })))
+    notes.addEventListener('input', () => { (noteBox.lastElementChild as HTMLElement).textContent = t('editor.note.count', { n: draft.notes.length }) })
+    if (draft.type === 'note') { notes.rows = 10; notes.placeholder = t('editor.note.ph') }
+    const save = h('button', { class: 'primary sm', type: 'submit', disabled: saving || sshBlocked() || undefined }, saving ? t('editor.saving') : draft.type === 'note' ? t('editor.done') : t('editor.save'))
     const label = TYPE_LABEL[draft.type]
-    const typeRow = row ? [] : [h('div', { class: 'chips ed-types', role: 'group', 'aria-label': t('editor.type.menu') }, ...NEW_TYPES.map((k) =>
-      h('button', { class: 'chip' + (draft.type === k ? ' on' : ''), type: 'button', 'aria-pressed': String(draft.type === k), onclick: () => swap(k) }, TYPE_LABEL[k])))]
+    const main = MAIN_TYPES.includes(draft.type)
+    const seg = segmented<string>({ label: t('editor.type.menu'), value: main ? draft.type : 'more', onChange: (v) => {
+      if (v !== 'more') { swap(v as ItemType); return }
+      const sync = () => seg.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(i === 5 ? !main : MAIN_TYPES[i] === draft.type)))
+      menu(seg.lastElementChild as HTMLElement, [MORE_TYPES.map((k) => ({ label: TYPE_LABEL[k], run: () => swap(k) }))], t('editor.type.more'))
+      sync()
+    }, options: [...MAIN_TYPES.map((k) => ({ value: k as string, label: typeName(k) })), { value: 'more', label: main ? t('editor.type.more') : TYPE_LABEL[draft.type] }] })
+    seg.classList.add('full', 'ed-seg')
+    if (row) seg.querySelectorAll('button').forEach((b) => b.setAttribute('disabled', ''))
+    const typeRow = [seg]
     const sections = draft.sections!.map((s) => h('div', { class: 'ed-section' },
       confirm === 's:' + s.id
         ? h('div', { class: 'ed-field ed-confirm', role: 'alertdialog' }, h('div', { class: 't' }, t('editor.section.removeAsk', { name: s.name || '…' })),
@@ -169,50 +312,86 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
             h('button', { class: 'link', type: 'button', onclick: () => { confirm = ''; draw() } }, t('editor.field.keep')))
         : h('div', { class: 'ed-line' }, text(s.name, (v) => { s.name = v }, { placeholder: t('editor.section.name'), 'aria-label': t('editor.section.name') }), iconBtn('trash', t('editor.section.remove'), () => { confirm = 's:' + s.id; draw() })),
       ...rows(s, s.fields),
-      h('button', { class: 'chip', type: 'button', onclick: () => { dialog = { target: s }; draw() } }, '+ ' + t('editor.field.add'))))
-    const sshNote = draft.type === 'ssh' && !row ? [h('p', { class: 'sub ed-ssh', 'aria-live': 'polite' }, ssh === 'making' ? t('editor.ssh.making') : ssh === 'done' ? t('editor.ssh.done') : '',
-      ...(ssh === 'done' ? [h('button', { class: 'link', type: 'button', onclick: () => { for (const f of draft.fields) if (f.kind === 'ssh_private') f.value = ''; void sshOnOpen() } }, t('editor.ssh.regen'))] : []))] : []
-    const leaving = confirm === 'leave'
+      h('button', { class: 'sm', type: 'button', onclick: () => addDialog(s) }, '+ ' + t('editor.field.add'))))
+    const picker = h('input', { type: 'file', multiple: true, hidden: true }) as HTMLInputElement
+    picker.addEventListener('change', () => { pending.push(...(picker.files ?? [])); picker.value = ''; draw() })
+    const attach = h('div', { class: 'ed-sec ed-att' }, h('div', { class: 't-label' }, t('attachments.title')),
+      ...pending.map((f, n) => h('div', { class: 'ed-line' }, h('span', { class: 'v' }, `${f.name} · ${fmtSize(f.size)}`),
+        iconBtn('trash', t('attachments.deleteFile', { name: f.name }), () => { pending.splice(n, 1); draw() }))),
+      h('button', { class: 'secondary sm add', type: 'button', onclick: () => picker.click() }, icon('paperclip', 14), t('attachments.add')), picker)
+    const vaultRow = h('button', { class: 'ed-vault', type: 'button', disabled: !!row || ctx.vaults.length < 2 || undefined, onclick: (ev: Event) => menu(ev.currentTarget as HTMLElement, [ctx.vaults.map((v) => ({ label: v.name, icon: 'lock', run: () => { target = v; draw() } }))], t('editor.vault')) },
+      icon('lock', 14), h('span', { class: 'k' }, t('editor.vault')), h('span', { class: 'v' }, (row ? ctx.vault : target).name), icon('chevron-right', 14))
     const form = h('form', { class: 'ed', novalidate: true }, ...typeRow,
-      h('label', {}, t('editor.title'), text(draft.title, (v) => { draft.title = v }, { placeholder: t('editor.title.ph'), autofocus: !row, 'data-fid': 'title' })),
-      ...sshNote, ...rows(listOf, stdFields),
-      h('div', { class: 'ed-sec' }, h('div', { class: 'k' }, t('editor.website')), ...urls,
-        h('button', { class: 'chip', type: 'button', onclick: () => { draft.urls.push(''); draw() } }, '+ ' + t('editor.website.add')), ...(draft.type === 'login' ? [h('p', { class: 'sub' }, t('editor.website.hint'))] : [])),
-      ...(draft.type === 'login' || draft.totp ? [h('label', {}, t('editor.totp'), text(draft.totp ?? '', (v) => { draft.totp = v }, { placeholder: t('editor.totp.ph'), type: 'password', 'aria-label': t('editor.totp') }))] : []),
-      h('label', {}, t('editor.notes'), notes),
-      h('div', { class: 'ed-sec' }, h('div', { class: 'k' }, t('editor.tags')), tagsBox()),
-      h('label', { class: 'ed-hide' }, fav, t('editor.favorite')),
-      h('div', { class: 'ed-sec' }, h('div', { class: 'k' }, t('editor.fields')), ...rows(listOf, custom),
-        h('div', { class: 'ed-line' }, h('button', { class: 'chip', type: 'button', onclick: () => { dialog = { target: listOf }; draw() } }, '+ ' + t('editor.field.add')), h('span', { class: 'sub' }, t('editor.fields.kinds')),
-          h('button', { class: 'chip', type: 'button', onclick: () => { draft.sections!.push(newSection()); draw() } }, '+ ' + t('editor.section.add'))),
+      (() => { const f = field({ label: t('editor.title'), icon: 'text', input: text(draft.title, (v) => { draft.title = v; if (titleErr) { titleErr = ''; f.setError() } }, { placeholder: TITLE_PH[draft.type] ?? t('editor.title.ph'), 'data-fid': 'title' }) }); if (titleErr) f.setError(titleErr); return f.el })(),
+      ...(draft.type === 'ssh' && !row ? [] : sshNote), ...layout(stdFields),
+      ...(draft.type === 'card' || draft.type === 'note' || (draft.type === 'ssh' && !row) ? [] : [h('div', { class: 'ed-sec' }, h('div', { class: 't-label' }, t('editor.website')), ...urls, ...(draft.type === 'login' ? [h('p', { class: 'hint' }, t('editor.website.hint'))] : []),
+        h('button', { class: 'link', type: 'button', onclick: () => { if (!draft.urls.length) draft.urls.push(''); draft.urls.push(''); draw() } }, '+ ' + t('editor.website.add')))]),
+      ...(draft.type === 'login' || draft.totp ? [field({ label: t('editor.totp'), icon: 'qr', input: totpInput() }).el] : []),
+      draft.type === 'note' ? noteBox : field({ label: t('editor.notes'), icon: 'note', input: notes }).el,
+      h('div', { class: 'ed-sec' }, h('div', { class: 'ed-fh' }, t('editor.fields')),
+        ...stdFields.filter((f) => MASKED.includes(f.kind)).map(askRow), ...rows(listOf, custom),
+        h('div', { class: 'ed-line' }, h('button', { class: 'sm', type: 'button', onclick: () => addDialog(listOf) }, icon('plus', 12), t('editor.field.add')), h('span', { class: 'hint' }, t('editor.fields.kinds'))),
         ...sections),
+      attach,
+      vaultRow,
       err,
-      h('div', { class: 'ed-actions' }, save,
-        leaving ? h('span', { class: 'ed-del', role: 'alertdialog' }, t('editor.leave.ask'), h('button', { class: 'danger', type: 'button', onclick: leave }, t('editor.leave.ok')), h('button', { class: 'link', type: 'button', onclick: () => { confirm = ''; draw() } }, t('editor.leave.stay')))
-          : h('button', { class: 'link', type: 'button', onclick: () => { if (dirty()) { confirm = 'leave'; draw() } else leave() } }, t('editor.cancel')),
-        ...(row ? [confirm === 'trash'
-          ? h('span', { class: 'ed-del', role: 'alertdialog' }, t('editor.delete.ask'), h('button', { class: 'danger', type: 'button', onclick: del }, t('editor.delete.ok')), h('button', { class: 'link', type: 'button', onclick: () => { confirm = ''; draw() } }, t('editor.delete.keep')))
-          : h('button', { class: 'danger-link', type: 'button', onclick: () => { confirm = 'trash'; draw() } }, icon('trash', 14), t('editor.delete'))] : [])))
+      ...(row ? [h('div', { class: 'ed-actions' },
+        h('button', { class: 'danger-text', type: 'button', onclick: askDelete }, t('editor.delete')))] : []))
+    form.prepend(h('div', { class: 'ed-head' }, h('h1', {}, row ? t('editor.edit', { type: sentence(label) }) : t('editor.new', { type: sentence(label) })),
+      h('div', { class: 'ed-hbtns' }, h('button', { class: 'ghost sm', type: 'button', onclick: cancel }, t('editor.cancel')), save)))
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       if (saving) return
       err.setAttribute('hidden', '')
       if (draft.type === 'card') { const e = draft.fields.find((f) => f.kind === 'month'); if (e?.value) draft.expires = e.value; else delete draft.expires }
       if (draft.type === 'passport' || draft.type === 'driver_licence') { const e = draft.fields.find((f) => f.name === 'Expires'); if (e?.value) draft.expires = e.value; else delete draft.expires }
+      if (sshBlocked()) { showErr(sshErr || t('editor.ssh.badPublic')); return }
+      const badF = draft.fields.find((f) => bad.has(f.id))
+      if (badF) { showErr(t(badF.kind === 'month' ? 'editor.err.expiry' : 'editor.err.dob', { name: labelOf(badF) })); wrap.querySelector<HTMLElement>(`[data-fid="${CSS.escape(badF.id)}"]`)?.focus(); return }
+      if (!draft.title.trim()) { titleErr = t('editor.err.title.field'); draw(); const ti = wrap.querySelector<HTMLElement>('[data-fid="title"]'); ti?.focus(); ti?.scrollIntoView?.({ block: 'center' }); return }
+      for (const [n, u] of draft.urls.entries()) {
+        let bad = false
+        try { const v = normalizeUrl(u); if (v) { const p = new URL(v); if (!p.hostname || /%|\s/.test(p.hostname)) bad = true } } catch { bad = true }
+        if (bad) { urlErr = n; urlMsg = t('editor.err.url'); draw(); const i = wrap.querySelectorAll<HTMLElement>('.ed-sec input')[n]; i?.focus(); i?.scrollIntoView?.({ block: 'center' }); return }
+      }
       let item: Item
       try { item = prepareItem(draft) } catch (e) { showErr((e as Error).message); return }
+      const made = draft.type === 'ssh' && !sshOwn && (!!row ? (row.item as Marked).keyOrigin === 'generated' : ssh === 'done')
+      if (made) (item as Marked).keyOrigin = 'generated'; else delete (item as Marked).keyOrigin
       saving = true; save.setAttribute('disabled', ''); save.textContent = t('editor.saving')
+      // The rest of the shell is inert until the save lands: a list click during the write would open the old
+      // revision, and the select() below would then redraw it under the user and mask what they just revealed.
+      const around = [...(wrap.closest('.app')?.querySelectorAll('.side, .topbar, .listcol') ?? [])]
+      for (const el of around) el.setAttribute('inert', '')
       try {
-        const id = row ? row.id : await pass.createItem(ctx.vault.id, item)
+        const id = row ? row.id : await pass.createItem(target.id, item)
         if (row) await pass.saveItem(ctx.vault.id, row.id, item, row.revision)
         window.removeEventListener('beforeunload', onUnload)
         toast(t('editor.saved'))
+        const failed = await uploadPending(id, row ? ctx.vault.id : target.id)
         await ctx.load(); ctx.select(id)
-      } catch (e) { saving = false; save.removeAttribute('disabled'); save.textContent = t('editor.save'); showErr((e as Error).message) }
+        if (failed.length) toast(failed.join(' '))
+      } catch (e) { saving = false; save.removeAttribute('disabled'); save.textContent = draft.type === 'note' ? t('editor.done') : t('editor.save'); showErr((e as Error).message) }
+      finally { for (const el of around) el.removeAttribute('inert') }
     })
-    wrap.replaceChildren(h('h1', {}, row ? t('editor.edit', { type: label }) : t('editor.new', { type: label })), form, live, ...(dialog ? [addDialog()] : []))
+    wrap.replaceChildren(form, live)
     if (focusId) { const el = wrap.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`); focusId = ''; el?.focus() }
   }
+  /** Uploads the picked files; returns one message per file that did not go (the item itself is already saved). */
+  const uploadPending = async (id: string, vaultId: string): Promise<string[]> => {
+    const failed: string[] = []
+    for (const f of pending) {
+      if (f.size > MAX_BYTES) { failed.push(t('attachments.tooBig', { name: f.name, max: MAX_BYTES / 1024 / 1024 })); continue }
+      try { await pass.attachUpload(vaultId, id, f.name, f.type || 'application/octet-stream', new Uint8Array(await f.arrayBuffer())) } catch (e) { failed.push(t('attachments.failed', { name: f.name, why: ctx.fail(e) })) }
+    }
+    pending.length = 0
+    return failed
+  }
+  const okLeave = async () => !dirty() || await confirmDialog({ title: t('editor.leave.title'), body: t('editor.leave.body'), confirm: t('editor.leave.ok'), cancel: t('editor.leave.stay'), danger: true })
+  ctx.canLeave = () => wrap.isConnected ? okLeave() : true
+  const cancel = async () => { if (await okLeave()) leave() }
+  wrap.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !ev.defaultPrevented && !document.querySelector('.menu')) { ev.preventDefault(); ev.stopPropagation(); void cancel() } })
+  const askDelete = async () => { if (await confirmDialog({ title: t('editor.delete.title', { name: draft.title.trim() || t('editor.delete.this') }), body: t('editor.delete.body'), confirm: t('editor.delete.ok'), cancel: t('editor.delete.keep'), danger: true })) await del() }
   const del = async () => {
     try {
       await pass.saveItem(ctx.vault.id, row!.id, asTrashed(row!.item), row!.revision)
@@ -221,6 +400,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     } catch (e) { confirm = ''; draw(); showErr((e as Error).message) }
   }
   draw()
+  queueMicrotask(() => wrap.querySelector<HTMLElement>('[data-fid="title"]')?.focus())
   void sshOnOpen()
   return wrap
 }

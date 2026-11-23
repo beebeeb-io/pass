@@ -1,8 +1,8 @@
 //! Password generator: 8-40 chars (default 20), four class toggles, at least one char per enabled class.
 
+use rand::Rng;
 use rand::rngs::OsRng;
 use rand::seq::SliceRandom;
-use rand::Rng;
 
 pub const MIN_LEN: usize = 8;
 pub const MAX_LEN: usize = 40;
@@ -28,7 +28,9 @@ impl std::fmt::Display for GeneratorError {
             Self::LengthOutOfRange => write!(f, "length must be {MIN_LEN}-{MAX_LEN}"),
             Self::NoClassEnabled => write!(f, "enable at least one character class"),
             Self::WordsOutOfRange => write!(f, "words must be {MIN_WORDS}-{MAX_WORDS}"),
-            Self::SeparatorTooLong => write!(f, "separator is at most {MAX_SEPARATOR_CHARS} characters"),
+            Self::SeparatorTooLong => {
+                write!(f, "separator is at most {MAX_SEPARATOR_CHARS} characters")
+            }
             Self::PinLengthOutOfRange => write!(f, "PIN length must be {MIN_PIN}-{MAX_PIN}"),
         }
     }
@@ -46,7 +48,13 @@ pub struct GeneratorOptions {
 
 impl Default for GeneratorOptions {
     fn default() -> Self {
-        Self { length: DEFAULT_LEN, lowercase: true, uppercase: true, digits: true, symbols: true }
+        Self {
+            length: DEFAULT_LEN,
+            lowercase: true,
+            uppercase: true,
+            digits: true,
+            symbols: true,
+        }
     }
 }
 
@@ -64,7 +72,11 @@ impl GeneratorOptions {
         .into_iter()
         .filter_map(|(on, s)| on.then_some(s))
         .collect();
-        if c.is_empty() { Err(GeneratorError::NoClassEnabled) } else { Ok(c) }
+        if c.is_empty() {
+            Err(GeneratorError::NoClassEnabled)
+        } else {
+            Ok(c)
+        }
     }
 
     /// Entropy in bits of the unconstrained draw: `length * log2(pool)`. The at-least-one-per-class
@@ -106,7 +118,10 @@ static WORDLIST_RAW: &str = include_str!("../data/eff_large_wordlist.txt");
 
 /// The 7776 EFF large words (dice prefix stripped).
 pub fn wordlist() -> Vec<&'static str> {
-    WORDLIST_RAW.lines().filter_map(|l| l.split_whitespace().nth(1)).collect()
+    WORDLIST_RAW
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,7 +136,12 @@ pub struct PassphraseOptions {
 
 impl Default for PassphraseOptions {
     fn default() -> Self {
-        Self { words: 5, separator: "-".into(), capitalize: false, number: false }
+        Self {
+            words: 5,
+            separator: "-".into(),
+            capitalize: false,
+            number: false,
+        }
     }
 }
 
@@ -155,7 +175,9 @@ impl PassphraseOptions {
                 let w = list[rng.gen_range(0..list.len())];
                 if self.capitalize {
                     let mut c = w.chars();
-                    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+                    c.next()
+                        .map(|f| f.to_uppercase().chain(c).collect())
+                        .unwrap_or_default()
                 } else {
                     w.to_string()
                 }
@@ -174,11 +196,16 @@ pub fn generate_pin(len: usize) -> Result<String, GeneratorError> {
     generate_pin_with(len, &mut OsRng)
 }
 
-pub fn generate_pin_with<R: Rng + ?Sized>(len: usize, rng: &mut R) -> Result<String, GeneratorError> {
+pub fn generate_pin_with<R: Rng + ?Sized>(
+    len: usize,
+    rng: &mut R,
+) -> Result<String, GeneratorError> {
     if !(MIN_PIN..=MAX_PIN).contains(&len) {
         return Err(GeneratorError::PinLengthOutOfRange);
     }
-    Ok((0..len).map(|_| char::from(b'0' + rng.gen_range(0..10u8))).collect())
+    Ok((0..len)
+        .map(|_| char::from(b'0' + rng.gen_range(0..10u8)))
+        .collect())
 }
 
 pub fn pin_entropy_bits(len: usize) -> Result<f64, GeneratorError> {
@@ -187,7 +214,6 @@ pub fn pin_entropy_bits(len: usize) -> Result<f64, GeneratorError> {
     }
     Ok(len as f64 * 10f64.log2())
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -207,31 +233,60 @@ mod tests {
 
     #[test]
     fn single_class_and_min_length() {
-        let o = GeneratorOptions { length: 8, lowercase: false, uppercase: false, digits: true, symbols: false };
+        let o = GeneratorOptions {
+            length: 8,
+            lowercase: false,
+            uppercase: false,
+            digits: true,
+            symbols: false,
+        };
         for _ in 0..50 {
             assert!(o.generate().unwrap().chars().all(|c| c.is_ascii_digit()));
         }
         // all four classes at the minimum length still satisfy every class
-        let o = GeneratorOptions { length: 8, ..Default::default() };
+        let o = GeneratorOptions {
+            length: 8,
+            ..Default::default()
+        };
         for _ in 0..200 {
             let p = o.generate().unwrap();
-            assert!(p.chars().any(|c| SYMBOLS.contains(c)) && p.chars().any(|c| DIGITS.contains(c)));
+            assert!(
+                p.chars().any(|c| SYMBOLS.contains(c)) && p.chars().any(|c| DIGITS.contains(c))
+            );
         }
     }
 
     #[test]
     fn rejects_bad_options() {
-        let o = GeneratorOptions { length: 7, ..Default::default() };
+        let o = GeneratorOptions {
+            length: 7,
+            ..Default::default()
+        };
         assert_eq!(o.generate(), Err(GeneratorError::LengthOutOfRange));
-        let o = GeneratorOptions { length: 41, ..Default::default() };
+        let o = GeneratorOptions {
+            length: 41,
+            ..Default::default()
+        };
         assert_eq!(o.generate(), Err(GeneratorError::LengthOutOfRange));
-        let o = GeneratorOptions { lowercase: false, uppercase: false, digits: false, symbols: false, ..Default::default() };
+        let o = GeneratorOptions {
+            lowercase: false,
+            uppercase: false,
+            digits: false,
+            symbols: false,
+            ..Default::default()
+        };
         assert_eq!(o.generate(), Err(GeneratorError::NoClassEnabled));
     }
 
     #[test]
     fn entropy() {
-        let o = GeneratorOptions { length: 10, lowercase: false, uppercase: false, digits: true, symbols: false };
+        let o = GeneratorOptions {
+            length: 10,
+            lowercase: false,
+            uppercase: false,
+            digits: true,
+            symbols: false,
+        };
         assert!((o.entropy_bits().unwrap() - 10.0 * 10f64.log2()).abs() < 1e-9);
         let d = GeneratorOptions::default().entropy_bits().unwrap();
         assert!(d > 120.0 && d < 135.0, "{d}");

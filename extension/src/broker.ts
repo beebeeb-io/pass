@@ -1,11 +1,13 @@
 // The broker between the service worker's one Pass session and its two kinds of callers. Kept free of chrome.* globals
 // (everything comes in through `Host`) so the sender rules can be tested with plain objects.
+import { IMMEDIATE_LOCK_MIN } from '../../ui/src/pass/types.ts'
 import { DEFAULT_GEN, Locked, decideSave, loginCreds } from '../../ui/src/pass.ts'
 import type { Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
+import { createQueue } from '../../ui/src/pass/items.ts'
 import { normAutofill as normSettingsAutofill } from '../../ui/src/pass/settings.ts'
 import { fillableUrl, hostOf, isNeverOffer, urlMatches } from '../../ui/src/detect.ts'
 import { DESKTOP_OPS, PICK_OPS, POPUP_OPS } from './messages.ts'
-import { KIND_MSGS, cardValues, digitsOf, hasTotp, identityValues, live, luhn } from './detect.ts'
+import { INLINE_KINDS, KIND_MSGS, cardValues, digitsOf, hasTotp, live, luhn } from './detect.ts'
 import type { Autofill, CardOffer, FillKind, KindItem, KindMsg, KindReply } from './detect.ts'
 import type { DesktopOps } from './desktop-pair.ts'
 import type { Msg, Offer, PickTarget, PopupMsg, PopupReply, Reply } from './messages.ts'
@@ -68,7 +70,7 @@ const AUTOFILL_KEY = 'autofill'
  *  `enabled` gates every kind of fill; `offerSave` gates the save prompts. Missing or malformed → everything on. */
 export async function readAutofill(settings: KV): Promise<Autofill> {
   const a = normSettingsAutofill((await settings.get([AUTOFILL_KEY]))[AUTOFILL_KEY])
-  return { logins: a.enabled, cards: a.enabled, identities: a.enabled, totp: a.enabled, savePrompt: a.offerSave }
+  return { logins: a.enabled, cards: false, identities: false, totp: a.enabled, savePrompt: a.offerSave }
 }
 /** Logins for this page that may be offered: trashed and archived items never are. */
 async function liveMatches(pass: Pass, url: string): Promise<LoginMatch[]> {
@@ -82,7 +84,8 @@ export function newCard(number: string, name: string, exp: string, csc: string):
       { id: 'number', name: 'Number', kind: 'hidden', value: d }, { id: 'expiry', name: 'Expiry', kind: 'text', value: exp }, { id: 'cvc', name: 'CVC', kind: 'hidden', value: csc }] }
 }
 async function firstVault(pass: Pass): Promise<string> {
-  const v = (await pass.vaults())[0]
+  const all = await pass.vaults()
+  const v = all.find((x) => x.role === 'owner' || x.role === 'editor') ?? all[0]
   if (!v) throw new Error('no vault to save into')
   return v.id
 }
@@ -131,7 +134,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     if (d.kind === 'none') return { ok: true }
     const p: Pending = { at: Date.now(), url: new URL(url).origin, username: m.username, password: m.password }
     await setPending(store, tab, pkey(tab), p)
-    return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: m.username } : { kind: 'update', title: d.title, username: m.username } }
+    return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: m.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: m.username, host: hostOf(url) } }
   }
   if (m.t === 'pending') {
     const p = (await store.get([pkey(tab)]))[pkey(tab)] as Pending | undefined
@@ -142,7 +145,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     }
     const d = decideSave(await liveMatches(pass, url), p.username, p.password)
     if (d.kind === 'none') return { ok: true }
-    return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: p.username } : { kind: 'update', title: d.title, username: p.username } }
+    return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: p.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: p.username, host: hostOf(url) } }
   }
   if (m.t === 'dismiss') {
     await store.remove([pkey(tab), fkey(tab), ckey(tab)])
@@ -172,19 +175,10 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
 interface PendingCard { at: number; origin: string; number: string; name: string; exp: string; csc: string }
 const KIND_SETTING: Record<FillKind, keyof Autofill> = { card: 'cards', identity: 'identities', totp: 'totp' }
 
-async function listKind(pass: Pass, kind: FillKind, url: string): Promise<KindItem[]> {
-  if (kind === 'totp') {
-    return (await liveMatches(pass, url)).filter((x) => hasTotp(x.row.item)).map((x) => ({
-      vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username }))
-  }
-  const out: KindItem[] = []
-  for (const v of await pass.vaults()) for (const row of await pass.items(v.id)) {
-    const it = row.item
-    if (it.type !== kind || !live(it)) continue
-    const sub = kind === 'card' ? (cardValues(it)['cc-number'] ? `•••• ${cardValues(it)['cc-number']!.slice(-4)}` : '') : (identityValues(it).email ?? identityValues(it).name ?? '')
-    out.push({ vaultId: v.id, id: row.id, title: it.title, sub })
-  }
-  return out.sort((a, b) => a.title.localeCompare(b.title))
+/** One-time codes of logins for this site only; cards and identities are never listed inline. */
+async function listKind(pass: Pass, _kind: FillKind, url: string): Promise<KindItem[]> {
+  return (await liveMatches(pass, url)).filter((x) => hasTotp(x.row.item)).map((x) => ({
+    vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username }))
 }
 
 async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: string, tab: number): Promise<KindReply> {
@@ -192,20 +186,16 @@ async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: 
   if (isNeverOffer(await pass.neverOfferList(), url)) return { ok: true, never: true }
   const state = await pass.state()
   if (m.t === 'listKind' || m.t === 'fillKind') {
+    if (!INLINE_KINDS.includes(m.kind)) return { ok: false, error: 'not offered inline' }
     if (!af[KIND_SETTING[m.kind]]) return { ok: true, off: true }
     if (state !== 'unlocked') return m.t === 'fillKind' ? { ok: false, error: 'locked' } : { ok: true, state }
     if (m.t === 'listKind') return { ok: true, state: 'unlocked', items: await listKind(pass, m.kind, url) }
     if (typeof m.vaultId !== 'string' || typeof m.id !== 'string') return { ok: false, error: 'bad request' }
-    if (m.kind === 'totp') {
-      const hit = (await liveMatches(pass, url)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
-      if (!hit?.row.item.totp) throw new Error('no matching login for this site')
-      return { ok: true, values: { otp: (await pass.totp(hit.row.item.totp)).code } }
-    }
-    const row = (await pass.items(m.vaultId)).find((r) => r.id === m.id && r.item.type === m.kind && live(r.item))
-    if (!row) throw new Error('that item no longer exists')
-    return { ok: true, values: (m.kind === 'card' ? cardValues(row.item) : identityValues(row.item)) as Record<string, string> }
+    const hit = (await liveMatches(pass, url)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
+    if (!hit?.row.item.totp) throw new Error('no matching login for this site')
+    return { ok: true, values: { otp: (await pass.totp(hit.row.item.totp)).code } }
   }
-  if (state !== 'unlocked' || !af.savePrompt || !af.cards) return { ok: true }
+  if (state !== 'unlocked' || !af.savePrompt) return { ok: true }
   const cardOffer = async (p: PendingCard): Promise<CardOffer | undefined> => {
     // Same number already saved (in any vault, trashed or not): nothing to offer.
     for (const v of await pass.vaults()) for (const r of await pass.items(v.id)) if (r.item.type === 'card' && cardValues(r.item)['cc-number'] === digitsOf(p.number)) return undefined
@@ -252,6 +242,11 @@ async function pickTarget(host: Host): Promise<{ tab: number; url: string } | un
 }
 
 async function handlePick(pass: Pass, host: Host, m: PopupMsg): Promise<PopupReply> {
+  // The popup closed or the vault tab was hidden: lock when the setting is "Immediately" and we are unlocked. Decided here, not in the page.
+  if (m.op === 'leave') {
+    if ((await pass.state()) === 'unlocked' && (await pass.autoLockMinutes()) === IMMEDIATE_LOCK_MIN) await pass.lock()
+    return { ok: true, value: null }
+  }
   const t = await pickTarget(host)
   if (m.op === 'pickTarget') return { ok: true, value: t ? ({ host: hostOf(t.url), url: t.url } satisfies PickTarget) : null }
   // fillPick(vaultId, itemId, host): `host` is what the user confirmed; the target must still be that site.
@@ -267,7 +262,34 @@ async function handlePick(pass: Pass, host: Host, m: PopupMsg): Promise<PopupRep
   return { ok: true, value: null }
 }
 
-async function handlePopup(pass: Pass, host: Host, m: PopupMsg, desktop?: DesktopOps): Promise<PopupReply> {
+/** The health report is a sync plus a hash of every password: one per unlock is enough. It is kept for HEALTH_TTL_MS and dropped
+ *  on lock, sign-out and any popup op that can change items, so the popup, the vault tab and a reopened popup never hammer the API. */
+export const HEALTH_TTL_MS = 5 * 60_000
+const CHANGES_ITEMS = /^(save|create|delete|move|import|restore|purge|attach|update|accept|forget|leave|remove|transfer)/
+interface HealthCache { key: string; at: number; value: Promise<unknown> }
+/** The one queue per Pass for every call into the worker's wasm session (broker messages and passkey store calls). */
+const queues = new WeakMap<object, ReturnType<typeof createQueue>>()
+export function workerQueue(pass: object): ReturnType<typeof createQueue> {
+  let q = queues.get(pass)
+  if (!q) queues.set(pass, (q = createQueue()))
+  return q
+}
+
+async function handlePopup(pass: Pass, host: Host, m: PopupMsg, desktop?: DesktopOps, hc?: { c?: HealthCache }): Promise<PopupReply> {
+  if (hc) {
+    if (m.op === 'healthReport') {
+      const key = JSON.stringify(m.args ?? [])
+      if ((await pass.state()) !== 'unlocked') hc.c = undefined // never serve a report while locked
+      if (!hc.c || hc.c.key !== key || Date.now() - hc.c.at > HEALTH_TTL_MS) {
+        const value = (pass as any).healthReport(...(Array.isArray(m.args) ? m.args : []))
+        const entry = { key, at: Date.now(), value }
+        hc.c = entry
+        value.catch(() => { if (hc.c === entry) hc.c = undefined }) // a failure is never cached
+      }
+      return { ok: true, value: await hc.c.value }
+    }
+    if (m.op === 'lock' || m.op === 'signOut' || CHANGES_ITEMS.test(m.op)) hc.c = undefined
+  }
   if ((DESKTOP_OPS as readonly string[]).includes(m.op)) {
     if (!desktop) return { ok: false, error: 'unknown message' }
     const args = Array.isArray(m.args) ? m.args : []
@@ -294,23 +316,37 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
     const raw = pass[op].bind(pass)
     pass[op] = async () => { try { await raw() } finally { await clearPending(host.store) } }
   }
+  const hc: { c?: HealthCache } = {}
+  // wasm-bindgen sessions throw "recursive use of an object" when two calls overlap. Each message runs alone, in arrival order;
+  // an error does not stall the queue. (The Pass core queues its own mutating calls inside this one: never nested the other way.)
+  const serial = workerQueue(pass)
+  pass.onLock?.(() => { hc.c = undefined }) // any lock: user, auto-lock alarm, desktop app, sign-out
   void pass.state().then((s) => (s === 'unlocked' ? undefined : clearPending(host.store))).catch(() => {})
   return {
     onMessage(m: Msg | PopupMsg, sender: Sender, send: (r: unknown) => void): boolean {
       if (m && (m as PopupMsg).t === 'popup') {
         if (!isPopup(host, sender)) return false
-        handlePopup(pass, host, m as PopupMsg, desktop).then(send, (e) => send({ ok: false, error: (e as Error).message } satisfies PopupReply))
+        // Desktop-app ops wait on the native host (up to 60 s, or no timeout) and only read email/state: they stay out of the queue.
+        // Lock, sign-out and leave must not wait behind a slow call (a sync, an import); lock drops the session under it.
+        const op = (m as PopupMsg).op
+        const direct = (DESKTOP_OPS as readonly string[]).includes(op) || op === 'lock' || op === 'signOut' || op === 'leave'
+        const run = direct ? handlePopup(pass, host, m as PopupMsg, desktop, hc) : serial(() => handlePopup(pass, host, m as PopupMsg, desktop, hc))
+        run.then(send, (e) => {
+          const left = (e as { attemptsLeft?: unknown }).attemptsLeft
+          send({ ok: false, error: (e as Error).message, ...(typeof left === 'number' ? { attemptsLeft: left } : {}) } satisfies PopupReply)
+        })
         return true
       }
       const url = senderUrl(host, sender)
       if (!url || !m || typeof m.t !== 'string') return false
       const tab = sender.tab!.id!
       void host.store.set({ [skey(tab)]: url, [LAST]: tab })
-      const run = (async () => {
+      if (m.t === 'save' || m.t === 'submitted' || (m.t as string).toLowerCase().includes('card')) hc.c = undefined
+      const run = serial(async () => {
         // Backstop for a lock that did not come through pass.lock (the desktop app locking us): nothing pending survives it.
         if ((await pass.state()) !== 'unlocked') await host.store.remove([pkey(tab), ckey(tab)])
         return (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab) : handle(pass, host.store, host.settings, m as Msg, url, tab)
-      })()
+      })
       run.then(send, (e) =>
         send({ ok: false, error: e instanceof Locked ? 'locked' : (e as Error).message } satisfies Reply))
       return true

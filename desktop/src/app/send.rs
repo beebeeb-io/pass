@@ -51,7 +51,10 @@ impl SendState {
 }
 
 impl State {
-    fn send_job(&mut self, work: impl FnOnce(&Shared) -> Box<dyn FnOnce(&mut State) + Send> + Send + 'static) {
+    fn send_job(
+        &mut self,
+        work: impl FnOnce(&Shared) -> Box<dyn FnOnce(&mut State) + Send> + Send + 'static,
+    ) {
         if self.busy {
             return;
         }
@@ -81,7 +84,11 @@ impl State {
         self.send.password.clear();
         self.send.created = None;
         self.send.problem = None;
-        self.screen = if self.open.is_some() { Screen::Vault } else { Screen::Locked };
+        self.screen = if self.open.is_some() {
+            Screen::Vault
+        } else {
+            Screen::Locked
+        };
     }
 
     /// New Send link for the shown item; with nothing shown, say so.
@@ -127,7 +134,9 @@ impl State {
 
     pub fn create_send(&mut self) {
         self.touch();
-        let Some((vault, item, _)) = self.send.target.clone() else { return };
+        let Some((vault, item, _)) = self.send.target.clone() else {
+            return;
+        };
         let password = Zeroizing::new(self.send.password.text.clone());
         if self.send.ask_password && password.is_empty() {
             self.send.problem = Some("Type the password the recipient will need.".into());
@@ -135,16 +144,25 @@ impl State {
         }
         let ask = self.send.ask_password;
         let (expires, views) = (self.send.expires, self.send.views);
-        self.send_job(move |s| match fsend::create(s, vault, item, expires, views, ask.then_some(password.as_str())) {
-            Ok(made) => Box::new(move |st| {
-                st.send.created_words = fsend::created_words(expires, views);
-                st.send.created = Some(made);
-                st.send.password.clear();
-                st.send.mode = Mode::Ready;
-                // The list behind it is stale now.
-                st.send.list = None;
-            }),
-            Err(f) => Self::send_error(f),
+        self.send_job(move |s| {
+            match fsend::create(
+                s,
+                vault,
+                item,
+                expires,
+                views,
+                ask.then_some(password.as_str()),
+            ) {
+                Ok(made) => Box::new(move |st| {
+                    st.send.created_words = fsend::created_words(expires, views);
+                    st.send.created = Some(made);
+                    st.send.password.clear();
+                    st.send.mode = Mode::Ready;
+                    // The list behind it is stale now.
+                    st.send.list = None;
+                }),
+                Err(f) => Self::send_error(f),
+            }
         });
     }
 

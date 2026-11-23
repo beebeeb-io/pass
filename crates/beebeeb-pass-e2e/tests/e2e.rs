@@ -37,7 +37,13 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 
 fn api() -> String {
     let url = std::env::var("BB_E2E_API").unwrap_or_else(|_| "http://localhost:3001".into());
-    let host = url.split("://").nth(1).unwrap_or("").split([':', '/']).next().unwrap_or("");
+    let host = url
+        .split("://")
+        .nth(1)
+        .unwrap_or("")
+        .split([':', '/'])
+        .next()
+        .unwrap_or("");
     assert!(
         matches!(host, "localhost" | "127.0.0.1"),
         "e2e tests run against localhost only, got {url}"
@@ -56,7 +62,8 @@ fn sign_up() -> String {
     if let Ok(t) = std::env::var("BB_E2E_TOKEN") {
         return t;
     }
-    let ws = std::env::var("BB_E2E_WORKSPACE").unwrap_or_else(|_| "/home/example/code/beebeeb.io".into());
+    let ws =
+        std::env::var("BB_E2E_WORKSPACE").unwrap_or_else(|_| "/home/example/code/beebeeb.io".into());
     let email = format!("pass-e2e-{}@example.com", Uuid::new_v4().simple());
     let out = Command::new("bun")
         .arg(format!("{ws}/scripts/lib/bb-opaque.mjs"))
@@ -66,7 +73,10 @@ fn sign_up() -> String {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|_| panic!("bb-opaque output: {}", String::from_utf8_lossy(&out.stderr)));
     assert_eq!(v["status"], 201, "signup refused: {v}");
-    v["session_token"].as_str().expect("session_token").to_string()
+    v["session_token"]
+        .as_str()
+        .expect("session_token")
+        .to_string()
 }
 
 fn root() -> ProductKey {
@@ -82,17 +92,30 @@ fn client(token: &str, policy: MergePolicy) -> Client {
 }
 
 fn field(id: &str, name: &str, value: &str) -> Field {
-    Field { id: id.into(), name: name.into(), kind: FieldKind::Text, value: value.into(), requestable: false }
+    Field {
+        id: id.into(),
+        name: name.into(),
+        kind: FieldKind::Text,
+        value: value.into(),
+        requestable: false,
+    }
 }
 
 fn login(title: &str, now: i64) -> Item {
     let mut it = Item::new(ItemType::Login, title, now);
-    it.fields = vec![field("f-user", "username", "alice"), field("f-pass", "password", "pw-1")];
+    it.fields = vec![
+        field("f-user", "username", "alice"),
+        field("f-pass", "password", "pw-1"),
+    ];
     it
 }
 
 fn meta(name: &str) -> VaultMeta {
-    VaultMeta { name: name.into(), icon: String::new(), color: String::new() }
+    VaultMeta {
+        name: name.into(),
+        icon: String::new(),
+        color: String::new(),
+    }
 }
 
 #[test]
@@ -113,22 +136,45 @@ fn vault_item_lifecycle_with_tombstone_recreate() {
 
         // push
         let item_id = Uuid::new_v4();
-        let saved = a.save_item(&vault, &item_id, login("Example", 1_000)).await.unwrap();
+        let saved = a
+            .save_item(&vault, &item_id, login("Example", 1_000))
+            .await
+            .unwrap();
         assert!(!saved.merged);
 
         // pull on B
         let report = b.pull(&vault).await.unwrap();
         assert_eq!(report.updated, vec![item_id]);
-        assert_eq!(b.cache().get_item(&vault, &item_id).unwrap().unwrap().item.title, "Example");
+        assert_eq!(
+            b.cache()
+                .get_item(&vault, &item_id)
+                .unwrap()
+                .unwrap()
+                .item
+                .title,
+            "Example"
+        );
 
         // edit on A, pull on B
         let mut edited = saved.item.clone();
         edited.title = "Example 2".into();
         edited.updated = 2_000;
-        let r2 = a.save_item(&vault, &item_id, edited).await.unwrap().revision;
+        let r2 = a
+            .save_item(&vault, &item_id, edited)
+            .await
+            .unwrap()
+            .revision;
         assert!(r2 > saved.revision);
         b.pull(&vault).await.unwrap();
-        assert_eq!(b.cache().get_item(&vault, &item_id).unwrap().unwrap().item.title, "Example 2");
+        assert_eq!(
+            b.cache()
+                .get_item(&vault, &item_id)
+                .unwrap()
+                .unwrap()
+                .item
+                .title,
+            "Example 2"
+        );
 
         // delete on A: B sees the tombstone
         a.delete_item(&vault, &item_id).await.unwrap();
@@ -140,12 +186,24 @@ fn vault_item_lifecycle_with_tombstone_recreate() {
         // a plain create at base 0 is a 409, the client must find the tombstone revision.
         let mut fresh = client(&token, MergePolicy::LastWriterWins);
         fresh.list_vaults(&root).await.unwrap();
-        let err = fresh.put_at(&vault, &item_id, &login("Reborn", 3_000), 0).await.unwrap_err();
-        assert!(matches!(err, PassError::Transport(TransportError::Conflict { .. })), "{err:?}");
+        let err = fresh
+            .put_at(&vault, &item_id, &login("Reborn", 3_000), 0)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, PassError::Transport(TransportError::Conflict { .. })),
+            "{err:?}"
+        );
         let (_, rows) = fresh.fetch_since(&vault, 0).await.unwrap();
-        let tomb = rows.iter().find(|r| r.id == item_id).expect("tombstone listed");
+        let tomb = rows
+            .iter()
+            .find(|r| r.id == item_id)
+            .expect("tombstone listed");
         assert!(tomb.deleted && tomb.item.is_none());
-        fresh.put_at(&vault, &item_id, &login("Reborn", 3_000), tomb.revision).await.unwrap();
+        fresh
+            .put_at(&vault, &item_id, &login("Reborn", 3_000), tomb.revision)
+            .await
+            .unwrap();
 
         // The client that deleted it recreates via save_item (it holds the tombstone revision).
         b.pull(&vault).await.unwrap();
@@ -155,10 +213,17 @@ fn vault_item_lifecycle_with_tombstone_recreate() {
         // delete + recreate again through the sync client only
         a.pull(&vault).await.unwrap();
         a.delete_item(&vault, &item_id).await.unwrap();
-        a.save_item(&vault, &item_id, login("Reborn again", 4_000)).await.unwrap();
+        a.save_item(&vault, &item_id, login("Reborn again", 4_000))
+            .await
+            .unwrap();
         b.pull(&vault).await.unwrap();
         assert_eq!(
-            b.cache().get_item(&vault, &item_id).unwrap().unwrap().item.title,
+            b.cache()
+                .get_item(&vault, &item_id)
+                .unwrap()
+                .unwrap()
+                .item
+                .title,
             "Reborn again"
         );
     });
@@ -177,7 +242,10 @@ fn stale_base_revision_is_409_with_current_revision() {
         let r2 = a.put_at(&vault, &id, &login("two", 2), r1).await.unwrap();
 
         // stale put, stale delete, and a create over a live item all conflict
-        let e = a.put_at(&vault, &id, &login("stale", 3), r1).await.unwrap_err();
+        let e = a
+            .put_at(&vault, &id, &login("stale", 3), r1)
+            .await
+            .unwrap_err();
         match e {
             PassError::Transport(TransportError::Conflict { current_revision }) => {
                 assert!(current_revision >= r2)
@@ -185,16 +253,33 @@ fn stale_base_revision_is_409_with_current_revision() {
             other => panic!("expected 409, got {other:?}"),
         }
         let e = a.delete_at(&vault, &id, r1).await.unwrap_err();
-        assert!(matches!(e, PassError::Transport(TransportError::Conflict { .. })), "{e:?}");
-        let e = a.put_at(&vault, &id, &login("dup", 4), 0).await.unwrap_err();
-        assert!(matches!(e, PassError::Transport(TransportError::Conflict { .. })), "{e:?}");
+        assert!(
+            matches!(e, PassError::Transport(TransportError::Conflict { .. })),
+            "{e:?}"
+        );
+        let e = a
+            .put_at(&vault, &id, &login("dup", 4), 0)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(e, PassError::Transport(TransportError::Conflict { .. })),
+            "{e:?}"
+        );
 
         // stale vault-meta update conflicts too; the right base succeeds
-        let e = a.update_vault_meta(&vault, &meta("renamed"), 999_999).await.unwrap_err();
-        assert!(matches!(e, PassError::Transport(TransportError::Conflict { .. })), "{e:?}");
+        let e = a
+            .update_vault_meta(&vault, &meta("renamed"), 999_999)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(e, PassError::Transport(TransportError::Conflict { .. })),
+            "{e:?}"
+        );
         let vr = a.transport().list_vaults().await.unwrap();
         let base = vr.vaults.iter().find(|v| v.id == vault).unwrap().revision;
-        a.update_vault_meta(&vault, &meta("renamed"), base).await.unwrap();
+        a.update_vault_meta(&vault, &meta("renamed"), base)
+            .await
+            .unwrap();
     });
 }
 
@@ -205,12 +290,19 @@ fn two_clients_edit_different_fields_and_converge() {
         let token = session_token();
         let root = root();
         let mut a = client(&token, MergePolicy::LastWriterWins);
-        let (vault, _) = a.create_new_vault(&root, &meta("e2e-converge")).await.unwrap();
+        let (vault, _) = a
+            .create_new_vault(&root, &meta("e2e-converge"))
+            .await
+            .unwrap();
         let mut b = client(&token, MergePolicy::LastWriterWins);
         b.list_vaults(&root).await.unwrap();
 
         let id = Uuid::new_v4();
-        let base = a.save_item(&vault, &id, login("Shared", 1_000)).await.unwrap().item;
+        let base = a
+            .save_item(&vault, &id, login("Shared", 1_000))
+            .await
+            .unwrap()
+            .item;
         b.pull(&vault).await.unwrap();
 
         // Both edit offline from the same base: A the title, B the password.
@@ -222,7 +314,10 @@ fn two_clients_edit_different_fields_and_converge() {
         eb.updated = 2_500;
         a.save_item(&vault, &id, ea).await.unwrap();
         let saved_b = b.save_item(&vault, &id, eb).await.unwrap(); // stale base: 409 -> pull -> merge -> retry
-        assert!(saved_b.merged, "B's push must have gone through the 409 path");
+        assert!(
+            saved_b.merged,
+            "B's push must have gone through the 409 path"
+        );
         assert_eq!(saved_b.item.title, "Shared (A)");
         assert_eq!(saved_b.item.fields[1].value, "pw-B");
 

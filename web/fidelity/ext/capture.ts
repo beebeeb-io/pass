@@ -1,0 +1,289 @@
+// Extension fidelity capture: loads the unpacked dev build of extension/ (built against the local API) in Chromium with a
+// persistent profile, signs in as seed account A, and shoots every state of the popup (360x560), the inline menu and the
+// save/update prompts on a fixture login page, the verify window and the vault tab, light and dark.
+//   bun run fidelity/ext/capture.ts [--only <regex on id>] [--list] [--out <dir>] [--no-build]
+// Output: <out>/<id>-<theme>.png + manifest.json (default web/fidelity/out/ext). Local stack only.
+// No app code is changed. A few states cannot be reached for real and are shown through a stub on the page's own messages
+// (see `stubs` below); each such state says so in the manifest (`stubbed`).
+import '../env.ts'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { BrowserContext, Page } from '@playwright/test'
+import { launchExtension } from '../../e2e/ext/launch.ts'
+import { gotoSettings, lockNow } from '../../e2e/lib/app.ts'
+import { loadSeed, t } from '../lib.ts'
+import { FIXTURE_HOSTS, fixturePage, startFixture } from './fixture.ts'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const arg = (n: string) => { const i = process.argv.indexOf(n); return i < 0 ? undefined : process.argv[i + 1] }
+const has = (n: string) => process.argv.includes(n)
+const OUT = arg('--out') ? resolve(arg('--out')!) : join(here, '../out/ext')
+const only = arg('--only') ? new RegExp(arg('--only')!) : undefined
+
+type Theme = 'light' | 'dark'
+type Surface = 'popup' | 'inline' | 'prompt' | 'verify' | 'vault'
+type Mode = 'signed-out' | 'locked' | 'unlocked'
+/** Messages to the service worker that a page answers itself: `reply` replaces the answer, `firstVault` moves that vault to the front of the real `vaults` answer. */
+type Stubs = { reply?: Record<string, unknown>; firstVault?: string; tabUrl?: string }
+type Ctx = { ctx: BrowserContext; id: string; vaultUrl: string; fixture: string; theme: Theme; popup: (s?: Stubs) => Promise<Page>; web: (url: string) => Promise<Page>; vault: (hash?: string, init?: string) => Promise<Page>; op: (name: string, ...a: unknown[]) => Promise<any> }
+type St = { id: string; group: string; screen: string; state: string; surface: Surface; need: Mode; stubbed?: string; unreachable?: string; reach: (c: Ctx) => Promise<Page> }
+
+const VIEW: Record<Surface, { width: number; height: number }> = {
+  popup: { width: 360, height: 560 }, inline: { width: 960, height: 600 }, prompt: { width: 960, height: 600 },
+  verify: { width: 480, height: 600 }, vault: { width: 1280, height: 800 },
+}
+const settle = (p: Page, ms = 500) => p.waitForTimeout(ms)
+const personal: Stubs = { firstVault: 'Personal' }
+const siteTab = (url: string): Stubs => ({ ...personal, tabUrl: url })
+const clickRow = (p: Page, title: string) => p.locator('button.row', { hasText: title }).first().click()
+
+// Every popup answers the password-health badge itself: the real report asks the breach service, which rate limits repeated runs and keeps the worker busy.
+const NO_HEALTH = { ok: true, value: { weak: [], reused: [], http: [], missing2fa: [], old: [], breached: [] } }
+const states: St[] = []
+const add = (s: Omit<St, 'surface'> & { surface?: Surface }) => states.push({ surface: 'popup', ...s })
+
+// ---- signed out (first: the session signs in after these) ----
+add({ id: 'popup-signin', group: 'popup', screen: 'sign in', state: 'empty form', need: 'signed-out', reach: async (c) => { const p = await c.popup(); await p.getByRole('heading', { name: 'Sign in' }).waitFor(); return p } })
+add({ id: 'popup-signin-filled', group: 'popup', screen: 'sign in', state: 'email and password typed', need: 'signed-out', reach: async (c) => {
+  const p = await c.popup(); await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Password').fill('correct horse battery'); return p } })
+add({ id: 'popup-signin-wrong', group: 'popup', screen: 'sign in', state: 'server says no', need: 'signed-out', stubbed: 'signIn answers wrong_credentials (no account is hit)', reach: async (c) => {
+  const p = await c.popup({ reply: { signIn: { ok: false, error: 'wrong_credentials' } } })
+  await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Password').fill('not the password'); await p.getByRole('button', { name: 'Sign in' }).click(); await p.locator('.error:not([hidden])').waitFor(); return p } })
+add({ id: 'popup-second-factor', group: 'popup', screen: 'two-step', state: 'code form', need: 'signed-out', stubbed: 'signIn answers second_factor', reach: async (c) => {
+  const p = await c.popup({ reply: { signIn: { ok: true, value: 'second_factor' } } })
+  await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Password').fill('correct horse battery'); await p.getByRole('button', { name: 'Sign in' }).click(); await p.getByRole('heading', { name: 'Two-step check' }).waitFor(); return p } })
+add({ id: 'popup-not-enabled', group: 'popup', screen: 'not enabled', state: 'closed beta dead end', need: 'signed-out', stubbed: 'state answers not-enabled', reach: async (c) => {
+  const p = await c.popup({ reply: { state: { ok: true, value: 'not-enabled' }, email: { ok: true, value: 'pf-c@example.com' } } }); await p.getByRole('button', { name: 'Check again' }).waitFor(); return p } })
+add({ id: 'popup-phrase', group: 'popup', screen: 'unlock this device', state: 'recovery phrase once', need: 'signed-out', reach: async (c) => {
+  const A = loadSeed().accounts.find((x) => x.id === 'A')!
+  await c.op('signIn', A.email, A.password)
+  const p = await c.popup(); await p.getByRole('heading', { name: 'Unlock this device' }).waitFor(); return p } })
+add({ id: 'vault-welcome', group: 'vault tab', screen: 'welcome', state: 'first run', surface: 'vault', need: 'signed-out', reach: async (c) => { const p = await c.vault(); await p.getByRole('button', { name: t('auth.welcome.signin') }).waitFor(); return p } })
+add({ id: 'vault-signin', group: 'vault tab', screen: 'sign in', state: 'empty form', surface: 'vault', need: 'signed-out', reach: async (c) => {
+  const p = await c.vault(); await p.getByRole('button', { name: t('auth.welcome.signin') }).click(); await p.getByLabel(t('auth.field.email')).waitFor(); return p } })
+add({ id: 'verify-waiting', group: 'verify window', screen: 'verify', state: 'waiting for the worker', surface: 'verify', need: 'signed-out', stubbed: 'chrome.runtime.connect answers nothing', reach: async (c) => verify(c, 'none') })
+add({ id: 'verify-ready', group: 'verify window', screen: 'verify', state: 'password form for a site', surface: 'verify', need: 'signed-out', stubbed: 'chrome.runtime.connect answers ready (site gitforge.example.com)', reach: async (c) => verify(c, 'ready') })
+add({ id: 'verify-wrong', group: 'verify window', screen: 'verify', state: 'wrong password, 2 tries left', surface: 'verify', need: 'signed-out', stubbed: 'chrome.runtime.connect answers ready then wrong', reach: async (c) => verify(c, 'wrong') })
+
+async function verify(c: Ctx, mode: 'none' | 'ready' | 'wrong'): Promise<Page> {
+  const init = `(() => { const orig = chrome.runtime.connect.bind(chrome.runtime); const mode = ${JSON.stringify(mode)};
+    chrome.runtime.connect = (info) => { if (!info || info.name !== 'bb-verify') return orig(info); const ms = [], ds = [];
+      const emit = (m) => setTimeout(() => ms.forEach((f) => f(m)), 30);
+      return { postMessage: (m) => { if (m.t === 'hello' && mode !== 'none') emit({ t: 'ready', rp: 'gitforge.example.com' }); if (m.t === 'secret') emit({ t: 'wrong', left: 2 }) },
+        onMessage: { addListener: (f) => ms.push(f) }, onDisconnect: { addListener: (f) => ds.push(f) }, disconnect() {} } } })()`
+  const p = await c.vault('#verify=0123456789abcdef0123', init)
+  await p.getByRole('heading', { name: 'Confirm it is you' }).waitFor()
+  if (mode !== 'none') await p.locator('input[type=password]:not([disabled])').waitFor()
+  if (mode === 'wrong') { await p.locator('input[type=password]').fill('wrong password'); await p.getByRole('button', { name: 'Verify' }).click(); await p.locator('.error:not([hidden])').waitFor() }
+  return p
+}
+
+// ---- inline menu (signed out first would say "sign in"; these need an unlocked or locked worker) ----
+const login = (c: Ctx, host?: string) => c.web(host ? `https://${host}/login` : `${c.fixture}/login`)
+add({ id: 'inline-closed', group: 'inline menu', screen: 'login page', state: 'menu closed', surface: 'inline', need: 'unlocked', reach: async (c) => { const p = await login(c, FIXTURE_HOSTS.match); await settle(p, 800); return p } })
+add({ id: 'inline-open-matches', group: 'inline menu', screen: 'menu', state: 'open, saved logins for this site', surface: 'inline', need: 'unlocked', reach: async (c) => {
+  const p = await login(c, FIXTURE_HOSTS.match); await p.locator('#password').click(); await p.waitForTimeout(900); return p } })
+add({ id: 'inline-open-search', group: 'inline menu', screen: 'menu', state: 'open, search typed, no result', surface: 'inline', need: 'unlocked', reach: async (c) => {
+  const p = await login(c, FIXTURE_HOSTS.match); await p.locator('#password').click(); await p.waitForTimeout(900); await p.keyboard.type('zzz'); await settle(p, 300); return p } })
+add({ id: 'inline-open-no-match', group: 'inline menu', screen: 'menu', state: 'open, no saved login for this site', surface: 'inline', need: 'unlocked', reach: async (c) => {
+  const p = await login(c); await p.locator('#password').click(); await p.waitForTimeout(900); return p } })
+add({ id: 'inline-open-generate', group: 'inline menu', screen: 'menu', state: 'sign-up page, generate a password', surface: 'inline', need: 'unlocked', reach: async (c) => {
+  const p = await c.web(`${c.fixture}/signup`); await p.locator('#password').click(); await p.waitForTimeout(900); return p } })
+add({ id: 'inline-locked', group: 'inline menu', screen: 'menu', state: 'open while Pass is locked', surface: 'inline', need: 'locked', reach: async (c) => {
+  const p = await login(c, FIXTURE_HOSTS.match); await p.locator('#password').click(); await p.waitForTimeout(900); return p } })
+
+// ---- save / update prompts ----
+const submitForm = async (p: Page, user: string, pw: string) => {
+  await p.locator('#username').fill(user); await p.locator('#password').fill(pw); await p.getByRole('button', { name: 'Sign in', exact: true }).click(); await p.waitForTimeout(1200)
+}
+add({ id: 'prompt-save', group: 'prompts', screen: 'save prompt', state: 'new login on a new site', surface: 'prompt', need: 'unlocked', reach: async (c) => {
+  const p = await login(c, FIXTURE_HOSTS.fresh); await submitForm(p, 'ada@fresh.example', 'a-new-Password-7391'); return p } })
+add({ id: 'prompt-update', group: 'prompts', screen: 'update prompt', state: 'known login, new password', surface: 'prompt', need: 'unlocked', reach: async (c) => {
+  const p = await login(c, FIXTURE_HOSTS.match); await submitForm(p, 'ada', 'a-different-Password-5520'); return p } })
+
+// ---- unlocked popup ----
+add({ id: 'popup-list', group: 'popup', screen: 'items', state: 'all items, grouped', need: 'unlocked', reach: async (c) => { const p = await c.popup(personal); await p.locator('.list .row').first().waitFor(); await settle(p); return p } })
+add({ id: 'popup-list-site', group: 'popup', screen: 'items', state: 'opened over a matching site: For this site and Recent', need: 'unlocked', stubbed: 'chrome.tabs.query answers a https://mail.example.com/login tab', reach: async (c) => {
+  const p = await c.popup(siteTab('https://mail.example.com/login')); await p.getByText('For this site').waitFor(); await settle(p); return p } })
+add({ id: 'popup-list-small', group: 'popup', screen: 'items', state: 'a small vault (first vault)', need: 'unlocked', reach: async (c) => { const p = await c.popup(); await p.locator('.list .row').first().waitFor(); await settle(p); return p } })
+add({ id: 'popup-search', group: 'popup', screen: 'items', state: 'search with results', need: 'unlocked', reach: async (c) => {
+  const p = await c.popup(personal); await p.getByPlaceholder('Search Pass').fill('bank'); await settle(p, 300); return p } })
+add({ id: 'popup-search-none', group: 'popup', screen: 'items', state: 'search without results', need: 'unlocked', reach: async (c) => {
+  const p = await c.popup(personal); await p.getByPlaceholder('Search Pass').fill('zzzz'); await p.getByText('No match').waitFor(); return p } })
+add({ id: 'popup-filter-cards', group: 'popup', screen: 'items', state: 'type chip: Cards', need: 'unlocked', reach: async (c) => {
+  const p = await c.popup(personal); await p.locator('.chip', { hasText: /^Cards$/ }).click(); await settle(p, 300); return p } })
+add({ id: 'popup-empty', group: 'popup', screen: 'items', state: 'empty vault', need: 'unlocked', stubbed: 'items answers []', reach: async (c) => {
+  const p = await c.popup({ ...personal, reply: { items: { ok: true, value: [] } } }); await p.getByText('This vault is empty').waitFor(); return p } })
+add({ id: 'popup-no-vaults', group: 'popup', screen: 'items', state: 'no vault yet', need: 'unlocked', stubbed: 'vaults answers []', reach: async (c) => {
+  const p = await c.popup({ reply: { vaults: { ok: true, value: [] } } }); await p.getByText('No vaults yet').waitFor(); return p } })
+add({ id: 'popup-error', group: 'popup', screen: 'items', state: 'could not load, Try again', need: 'unlocked', stubbed: 'vaults answers an error', reach: async (c) => {
+  const p = await c.popup({ reply: { vaults: { ok: false, error: 'Could not reach the server. Check your connection.' } } }); await p.getByRole('button', { name: 'Try again' }).waitFor(); return p } })
+add({ id: 'popup-item', group: 'popup', screen: 'item', state: 'login, password hidden', need: 'unlocked', reach: async (c) => {
+  const p = await c.popup(personal); await clickRow(p, 'Northwind Mail'); await p.getByText('Encrypted on this device').waitFor(); await settle(p); return p } })
+add({ id: 'popup-item-revealed', group: 'popup', screen: 'item', state: 'login, password revealed', need: 'unlocked', reach: async (c) => {
+  const p = await c.popup(personal); await clickRow(p, 'Northwind Mail'); await p.getByRole('button', { name: 'Reveal' }).first().click(); await settle(p, 300); return p } })
+add({ id: 'popup-item-totp', group: 'popup', screen: 'item', state: 'login with a one-time code', need: 'unlocked', reach: async (c) => {
+  const p = await c.popup(personal); await p.locator('.chip', { hasText: /^Codes$/ }).click({ timeout: 3000 })
+  await p.locator('button.row.quick').first().waitFor(); await settle(p, 1200); return p } })
+add({ id: 'popup-copy-toast', group: 'popup', screen: 'item', state: 'copied toast', need: 'unlocked', reach: async (c) => {
+  const p = await c.popup(personal); await clickRow(p, 'Northwind Mail'); await p.getByRole('button', { name: 'Copy' }).first().click(); await p.locator('.toast').waitFor(); return p } })
+add({ id: 'popup-generator', group: 'popup', screen: 'generator', state: 'password', need: 'unlocked', reach: async (c) => {
+  const p = await c.popup(personal); await p.getByRole('button', { name: 'Generator' }).click(); await p.locator('.gen-out:not(:empty)').waitFor(); await settle(p, 300); return p } })
+add({ id: 'popup-generator-passphrase', group: 'popup', screen: 'generator', state: 'passphrase', need: 'unlocked', reach: async (c) => {
+  const p = await c.popup(personal); await p.getByRole('button', { name: 'Generator' }).click(); await p.locator('.chip', { hasText: 'Passphrase' }).click(); await settle(p, 500); return p } })
+add({ id: 'popup-new', group: 'popup', screen: 'new item', state: 'pick a type', need: 'unlocked', reach: async (c) => {
+  const p = await c.popup(personal); await p.locator('button.primary', { hasText: 'New' }).click(); await p.getByRole('heading', { name: 'New item' }).waitFor(); return p } })
+add({ id: 'popup-edit', group: 'popup', screen: 'edit item', state: 'edit a login (never saved)', need: 'unlocked', reach: async (c) => {
+  const p = await c.popup(personal); await clickRow(p, 'Northwind Mail'); await p.locator('button.edit', { hasText: 'Edit' }).click(); await p.getByRole('heading', { name: 'Edit item' }).waitFor(); await settle(p); return p } })
+add({ id: 'popup-new-login', group: 'popup', screen: 'edit item', state: 'new login, empty', need: 'unlocked', reach: async (c) => {
+  const p = await c.popup(personal); await p.locator('button.primary', { hasText: 'New' }).click(); await p.locator('button.row', { hasText: 'Login' }).first().click(); await p.getByRole('heading', { name: /^New login/ }).waitFor(); return p } })
+add({ id: 'popup-health-badge', group: 'popup', screen: 'items', state: 'with the password-health badge', need: 'unlocked', stubbed: 'healthReport answers 4 issues (the real answer is rate limited on repeated runs)', reach: async (c) => {
+  const rep = { ok: true, value: { weak: ['a', 'b', 'c'], reused: [['d', 'a']], http: [], missing2fa: [], old: [], breached: [] } }
+  const p = await c.popup({ ...personal, reply: { healthReport: rep } }); await p.locator('.ib.health:not([hidden])').waitFor({ timeout: 8000 }); await settle(p, 300); return p } })
+add({ id: 'popup-settings', group: 'popup', screen: 'settings', state: 'the popup has no settings screen (settings live in the vault tab)', need: 'unlocked', unreachable: 'no settings screen in popup.ts; see vault-settings', reach: async (c) => c.popup(personal) })
+
+// ---- vault tab (unlocked) ----
+add({ id: 'vault-linked', group: 'vault tab', screen: 'linked card', state: 'this browser is linked to <email> (first run after sign-in)', surface: 'vault', need: 'unlocked', reach: async (c) => {
+  await c.op('setSetting', 'extLinkedShown', ''); const p = await c.vault(); await p.getByRole('heading', { name: /linked to/ }).waitFor(); return p } })
+add({ id: 'vault-list', group: 'vault tab', screen: 'items', state: 'all items', surface: 'vault', need: 'unlocked', reach: async (c) => {
+  await c.op('setSetting', 'extLinkedShown', 'done'); const p = await c.vault(); await p.getByRole('region', { name: t('itemlist.title') }).waitFor(); await settle(p, 800); return p } })
+add({ id: 'vault-item', group: 'vault tab', screen: 'item', state: 'login open', surface: 'vault', need: 'unlocked', reach: async (c) => {
+  const p = await c.vault(); const l = p.getByRole('region', { name: t('itemlist.title') }); await l.waitFor(); await p.getByRole('navigation', { name: t('shell.nav.label') }).getByRole('button', { name: /^Personal/ }).first().click(); await l.getByText('Northwind Mail').first().click(); await settle(p, 800); return p } })
+add({ id: 'vault-settings-autolock', group: 'vault tab', screen: 'settings', state: 'auto-lock tab', surface: 'vault', need: 'unlocked', reach: async (c) => {
+  const p = await c.vault(); await p.getByRole('region', { name: t('itemlist.title') }).waitFor(); await gotoSettings(p, t('settings.nav.autolock')); await settle(p, 800); return p } })
+add({ id: 'vault-settings-autofill', group: 'vault tab', screen: 'settings', state: 'autofill tab', surface: 'vault', need: 'unlocked', reach: async (c) => {
+  const p = await c.vault(); await p.getByRole('region', { name: t('itemlist.title') }).waitFor(); await gotoSettings(p, t('settings.nav.autofill')); await settle(p, 800); return p } })
+add({ id: 'vault-lock', group: 'vault tab', screen: 'lock screen', state: 'locked with password', surface: 'vault', need: 'unlocked', reach: async (c) => {
+  const p = await c.vault(); await p.getByRole('region', { name: t('itemlist.title') }).waitFor(); await lockNow(p); await settle(p, 500); return p } })
+
+// ---- locked popup (last: it locks the worker) ----
+add({ id: 'popup-locked', group: 'popup', screen: 'locked', state: 'password form', need: 'locked', reach: async (c) => { const p = await c.popup(); await p.getByRole('heading', { name: 'Pass is locked' }).waitFor(); return p } })
+add({ id: 'popup-locked-wrong', group: 'popup', screen: 'locked', state: 'wrong password', need: 'locked', stubbed: 'unlock answers wrong_password', reach: async (c) => {
+  const p = await c.popup({ reply: { unlock: { ok: false, error: 'wrong_password' } } }); await p.getByLabel('Password').fill('nope'); await p.getByRole('button', { name: 'Unlock' }).click(); await p.locator('.error:not([hidden])').waitFor(); return p } })
+add({ id: 'popup-locked-pin', group: 'popup', screen: 'locked', state: 'PIN', need: 'locked', stubbed: 'lockInfo answers pin:true (the worker has no PIN tools, so a PIN cannot be set in the extension today)', reach: async (c) => {
+  const p = await c.popup({ reply: { lockInfo: { ok: true, value: { pin: true, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: false } } } }); await p.getByLabel('PIN').waitFor(); return p } })
+add({ id: 'popup-locked-pin-wrong', group: 'popup', screen: 'locked', state: 'wrong PIN', need: 'locked', stubbed: 'lockInfo answers pin:true, unlockWithPin answers pin_wrong', reach: async (c) => {
+  const p = await c.popup({ reply: { lockInfo: { ok: true, value: { pin: true, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: false } }, unlockWithPin: { ok: false, error: 'pin_wrong' } } })
+  await p.getByLabel('PIN').fill('111111'); await p.locator('.error:not([hidden])').waitFor(); return p } })
+add({ id: 'popup-locked-passkey', group: 'popup', screen: 'locked', state: 'passkey: Open Pass offered', need: 'locked', stubbed: 'lockInfo answers passkey:true', reach: async (c) => {
+  const p = await c.popup({ reply: { lockInfo: { ok: true, value: { pin: false, passkey: true, attempts: 0, waitUntilMs: 0, sessionEnded: false } } } }); await p.getByRole('button', { name: 'Open Pass' }).waitFor(); return p } })
+add({ id: 'popup-session-ended', group: 'popup', screen: 'locked', state: 'session ended, sign in again', need: 'locked', stubbed: 'lockInfo answers sessionEnded:true', reach: async (c) => {
+  const p = await c.popup({ reply: { lockInfo: { ok: true, value: { pin: false, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: true } } } }); await p.getByText('Your session ended').waitFor(); return p } })
+
+if (has('--list')) { for (const s of states) console.log(`${s.id}\t${s.surface}\t${s.need}${s.stubbed ? '\tstub' : ''}${s.unreachable ? '\tunreachable' : ''}`); process.exit(0) }
+
+// ---- run ----
+const seed = loadSeed()
+const A = seed.accounts.find((x) => x.id === 'A')!
+const todo = states.filter((s) => !only || only.test(s.id))
+if (!only) rmSync(OUT, { recursive: true, force: true })
+mkdirSync(OUT, { recursive: true })
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+for (const f of new Bun.Glob('_failed-*.png').scanSync(OUT)) rmSync(join(OUT, f))
+const fx = startFixture()
+const L = await launchExtension({ headless: true, build: !has('--no-build') })
+const { ctx } = L
+for (const h of Object.values(FIXTURE_HOSTS)) await ctx.route(`https://${h}/**`, (r) => r.fulfill({ status: 200, contentType: 'text/html', body: fixturePage(new URL(r.request().url()).pathname.includes('signup') ? 'signup' : 'login', h) }))
+const bus = await ctx.newPage()
+await bus.goto(`chrome-extension://${L.extensionId}/popup.html`)
+const op = async (name: string, ...a: unknown[]): Promise<any> => {
+  for (let n = 0; ; n++) {
+    const r = await bus.evaluate(([nm, args]) => (globalThis as any).chrome.runtime.sendMessage({ t: 'popup', op: nm, args }), [name, a] as [string, unknown[]])
+    if (r?.ok) return r.value
+    // the worker's wasm session is single-threaded: a page we just closed may still be mid-call
+    if (n < 8 && /recursive use|aliasing/.test(r?.error ?? '')) { await sleep(600); continue }
+    throw new Error(`${name}: ${r?.error ?? 'no answer'}`)
+  }
+}
+const phrase = async () => { if (await op('needsPhrase')) await op('unlockWithPhrase', A.phrase.join(' '), A.password) }
+async function ensure(mode: Mode) {
+  const s = await op('state')
+  if (mode === 'signed-out') { if (s !== 'signed-out') await op('signOut'); return }
+  if (s === 'signed-out') { await op('signIn', A.email, A.password); await phrase() }
+  if (mode === 'locked') { if ((await op('state')) === 'unlocked') await op('lock'); return }
+  if ((await op('state')) === 'locked') { if (await op('needsPhrase')) await phrase(); else await op('unlock', A.password) }
+}
+
+type Shot = { theme: Theme; width: number; viewport: string; file: string }
+const out: { id: string; group: string; screen: string; state: string; session: string; status: 'ok' | 'unreachable'; reason?: string; stubbed?: string; shots: Shot[] }[] = []
+function stubInit(s: Stubs): string {
+  return `(() => { const S = ${JSON.stringify(s)}; const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = (m, ...rest) => { const op = m && m.t === 'popup' ? m.op : undefined
+      if (op && S.reply && S.reply[op] !== undefined) return Promise.resolve(S.reply[op])
+      if (op === 'vaults' && S.firstVault) return send(m, ...rest).then((r) => r && r.ok ? { ok: true, value: [...r.value.filter((v) => v.name === S.firstVault), ...r.value.filter((v) => v.name !== S.firstVault)] } : r)
+      return send(m, ...rest) }
+    if (S.tabUrl) chrome.tabs.query = async () => [{ id: 1, url: S.tabUrl, active: true }] })()`
+}
+
+for (const st of todo) {
+  const rec: (typeof out)[number] = { id: st.id, group: st.group, screen: st.screen, state: st.state, session: st.need, status: 'ok', stubbed: st.stubbed, shots: [] }
+  out.push(rec)
+  try {
+    if (st.unreachable) throw new Error(st.unreachable)
+    for (const theme of ['light', 'dark'] as Theme[]) {
+      await ensure(st.need)
+      const open: Page[] = []
+      const track = async (p: Page, v: { width: number; height: number }) => { open.push(p); await p.setViewportSize(v); await p.emulateMedia({ colorScheme: theme }); return p }
+      const c: Ctx = {
+        ctx, id: L.extensionId, vaultUrl: L.vaultUrl, fixture: fx.url, theme, op,
+        popup: async (s = {}) => {
+          const p = await track(await ctx.newPage(), VIEW.popup)
+          await p.addInitScript(stubInit({ ...s, reply: { healthReport: NO_HEALTH, ...s.reply } })); await p.goto(`chrome-extension://${L.extensionId}/popup.html`)
+          // The worker's wasm session is single-threaded: a call that overlaps another (the health report of a page just closed) fails once. Load again.
+          for (let n = 0; n < 4; n++) {
+            await sleep(700)
+            if (!(await p.locator('.error', { hasText: /recursive use|aliasing/ }).count())) break
+            await sleep(1500); await p.reload()
+          }
+          return p
+        },
+        web: async (url) => {
+          const p = await track(await ctx.newPage(), VIEW[st.surface === 'prompt' ? 'prompt' : 'inline'])
+          await p.goto(url); await p.waitForLoadState('load'); await sleep(300); return p
+        },
+        vault: async (hash = '', init) => {
+          const p = await track(await ctx.newPage(), VIEW[st.surface === 'verify' ? 'verify' : 'vault'])
+          if (init) await p.addInitScript(init)
+          await p.goto(L.vaultUrl + hash); return p
+        },
+      }
+      try {
+        const page = await st.reach(c)
+        await sleep(200)
+        const file = `${st.id}-${theme}.png`
+        await page.screenshot({ path: join(OUT, file), animations: 'disabled' })
+        const v = page.viewportSize()!
+        rec.shots.push({ theme, width: v.width, viewport: st.surface, file })
+      } catch (e) {
+        const pg = open[open.length - 1]
+        if (pg) await pg.screenshot({ path: join(OUT, `_failed-${st.id}-${theme}.png`) }).catch(() => {})
+        throw e
+      } finally { for (const p of open) await p.close().catch(() => {}); await sleep(800) }
+    }
+    console.log(`ok   ${st.id}`)
+  } catch (e) {
+    rec.status = 'unreachable'; rec.reason = String((e as Error).message).split('\n')[0]!.slice(0, 200)
+    console.log(`FAIL ${st.id}: ${rec.reason}`)
+  }
+}
+
+// An --only run keeps the other states of an earlier manifest.
+let all = out
+if (only) {
+  try {
+    const prev = JSON.parse((await Bun.file(join(OUT, 'manifest.json')).text())) as { states: typeof out }
+    const order = states.map((s) => s.id)
+    all = [...prev.states.filter((s) => !out.some((o) => o.id === s.id)), ...out].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
+  } catch { /* no earlier manifest */ }
+}
+const ok = all.filter((s) => s.status === 'ok').length
+writeFileSync(join(OUT, 'manifest.json'), JSON.stringify({
+  generated: new Date().toISOString(), surface: 'extension dev build, local stack',
+  counts: { states: all.length, ok, unreachable: all.length - ok, stubbed: all.filter((s) => s.stubbed).length, pngs: all.reduce((n, s) => n + s.shots.length, 0) },
+  states: all,
+}, null, 2) + '\n')
+console.log(`ok ${ok}/${all.length}  (${all.length - ok} unreachable)  -> ${OUT}`)
+await L.close()
+fx.stop()
+process.exit(0)

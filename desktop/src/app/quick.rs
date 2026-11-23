@@ -18,7 +18,9 @@ pub fn place_panel() {
     if PLACED.load(Ordering::Relaxed) {
         return;
     }
-    let Some(c) = AnyClass::get(c"NSApplication") else { return };
+    let Some(c) = AnyClass::get(c"NSApplication") else {
+        return;
+    };
     let app: Option<&AnyObject> = unsafe { msg_send![c, sharedApplication] };
     let Some(app) = app else { return };
     let win: Option<&AnyObject> = unsafe { msg_send![app, keyWindow] };
@@ -27,7 +29,9 @@ pub fn place_panel() {
         None => unsafe { msg_send![app, mainWindow] },
     };
     let Some(win) = win else { return };
-    let Some(sc) = AnyClass::get(c"NSScreen") else { return };
+    let Some(sc) = AnyClass::get(c"NSScreen") else {
+        return;
+    };
     let screen: Option<&AnyObject> = unsafe { msg_send![sc, mainScreen] };
     let Some(screen) = screen else { return };
     let vis: NSRect = unsafe { msg_send![screen, visibleFrame] };
@@ -58,8 +62,17 @@ pub enum QuickCopy {
 pub fn quick_actions(item: &Item) -> Vec<(QuickCopy, String)> {
     let mut out = Vec::new();
     if matches!(item.item_type, ItemType::Card | ItemType::Identity) {
-        for (n, f) in item.fields.iter().enumerate().filter(|(_, f)| !f.value.is_empty()).take(3) {
-            out.push((QuickCopy::Field(n), format!("Copy {}", f.name.to_lowercase())));
+        for (n, f) in item
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| !f.value.is_empty())
+            .take(3)
+        {
+            out.push((
+                QuickCopy::Field(n),
+                format!("Copy {}", f.name.to_lowercase()),
+            ));
         }
     } else {
         if item.fields.iter().any(|f| f.kind != FieldKind::Hidden) {
@@ -79,7 +92,9 @@ impl State {
     // -- quick access --------------------------------------------------------------------------------------
 
     pub fn quick_matches(&self) -> Vec<usize> {
-        let Some(open) = &self.open else { return vec![] };
+        let Some(open) = &self.open else {
+            return vec![];
+        };
         let q = self.quick_query.text.trim().to_lowercase();
         open.items
             .iter()
@@ -124,7 +139,10 @@ impl State {
     /// Copy a field of an item for the clipboard timer; `hidden` picks the first hidden field, else the first plain one.
     pub fn copy_value(&self, index: usize, hidden: bool) -> Option<String> {
         let item = &self.open.as_ref()?.items.get(index)?.1;
-        item.fields.iter().find(|f| (f.kind == FieldKind::Hidden) == hidden).map(|f| f.value.clone())
+        item.fields
+            .iter()
+            .find(|f| (f.kind == FieldKind::Hidden) == hidden)
+            .map(|f| f.value.clone())
     }
 
     /// The value a quick button copies, as of the clock in `self.unix`.
@@ -179,18 +197,27 @@ mod tests {
     fn login_gets_user_password_and_code() {
         let i = item(
             ItemType::Login,
-            vec![Field::new("User", FieldKind::Text, "a"), Field::new("Password", FieldKind::Hidden, "b")],
+            vec![
+                Field::new("User", FieldKind::Text, "a"),
+                Field::new("Password", FieldKind::Hidden, "b"),
+            ],
             Some("JBSWY3DPEHPK3PXP"),
         );
         let a: Vec<_> = quick_actions(&i).into_iter().map(|x| x.0).collect();
-        assert_eq!(a, vec![QuickCopy::User, QuickCopy::Password, QuickCopy::Totp]);
+        assert_eq!(
+            a,
+            vec![QuickCopy::User, QuickCopy::Password, QuickCopy::Totp]
+        );
     }
 
     #[test]
     fn card_lists_filled_fields_and_bad_totp_is_dropped() {
         let i = item(
             ItemType::Card,
-            vec![Field::new("Number", FieldKind::Hidden, "4"), Field::new("Name", FieldKind::Text, "")],
+            vec![
+                Field::new("Number", FieldKind::Hidden, "4"),
+                Field::new("Name", FieldKind::Text, ""),
+            ],
             Some("!!!"),
         );
         let a = quick_actions(&i);

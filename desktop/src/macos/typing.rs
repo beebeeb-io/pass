@@ -48,7 +48,8 @@ pub fn needs_permission() -> bool {
 }
 
 fn shared<'a>(class: &str, sel_name: objc2::runtime::Sel) -> Option<&'a AnyObject> {
-    let c = AnyClass::get(std::ffi::CStr::from_bytes_with_nul(format!("{class}\0").as_bytes()).ok()?)?;
+    let c =
+        AnyClass::get(std::ffi::CStr::from_bytes_with_nul(format!("{class}\0").as_bytes()).ok()?)?;
     unsafe { msg_send![c, performSelector: sel_name] }
 }
 
@@ -77,7 +78,8 @@ fn activate_front_app() {
         return;
     }
     if let Some(c) = AnyClass::get(c"NSRunningApplication") {
-        let app: Option<&AnyObject> = unsafe { msg_send![c, runningApplicationWithProcessIdentifier: pid] };
+        let app: Option<&AnyObject> =
+            unsafe { msg_send![c, runningApplicationWithProcessIdentifier: pid] };
         if let Some(app) = app {
             // NSApplicationActivateIgnoringOtherApps
             let _: bool = unsafe { msg_send![app, activateWithOptions: 2usize] };

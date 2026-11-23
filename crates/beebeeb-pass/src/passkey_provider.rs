@@ -107,7 +107,9 @@ fn is_ip(h: &str) -> bool {
 /// A page may use an rpId that is its own host or a parent of it (WebAuthn §5.1.3), over https (or http on localhost /
 /// 127.0.0.1). Never a public suffix (PSL: `co.uk`, `github.io`), never an IP parent.
 pub fn rp_id_allowed(rp_id: &str, origin: &str) -> bool {
-    let Some((scheme, host)) = split_origin(origin) else { return false };
+    let Some((scheme, host)) = split_origin(origin) else {
+        return false;
+    };
     let local = host == "localhost" || host == "127.0.0.1";
     if !(scheme == "https" || (scheme == "http" && local)) {
         return false;
@@ -119,13 +121,20 @@ pub fn rp_id_allowed(rp_id: &str, origin: &str) -> bool {
     if rp == host {
         return local || (!is_ip(&rp) && psl::domain(rp.as_bytes()).is_some());
     }
-    host.ends_with(&format!(".{rp}")) && !is_ip(&rp) && !is_ip(&host) && psl::domain(rp.as_bytes()).is_some()
+    host.ends_with(&format!(".{rp}"))
+        && !is_ip(&rp)
+        && !is_ip(&host)
+        && psl::domain(rp.as_bytes()).is_some()
 }
 
 fn resolve_rp(rp: Option<&str>, origin: &str) -> Result<String, PassError> {
     let (_, host) = split_origin(origin).ok_or_else(malformed)?;
     let rp = rp.map(str::to_string).unwrap_or(host);
-    if rp_id_allowed(&rp, origin) { Ok(rp) } else { Err(err("passkey_rp_mismatch")) }
+    if rp_id_allowed(&rp, origin) {
+        Ok(rp)
+    } else {
+        Err(err("passkey_rp_mismatch"))
+    }
 }
 
 fn decode(s: &str) -> Result<Vec<u8>, PassError> {
@@ -186,11 +195,19 @@ fn attestation_object(auth_data: &[u8]) -> Vec<u8> {
 
 /// Register: a new key, the passkey record for the vault, and the "none" attestation for the page. `user_verified`
 /// sets the UV flag: true only when the user was verified (password, PIN or biometrics) for this ceremony.
-pub fn create(request_json: &str, origin: &str, now_ms: i64, user_verified: bool) -> Result<Created, PassError> {
+pub fn create(
+    request_json: &str,
+    origin: &str,
+    now_ms: i64,
+    user_verified: bool,
+) -> Result<Created, PassError> {
     let req: CreateRequest = serde_json::from_str(request_json).map_err(|_| malformed())?;
     let rp_id = resolve_rp(req.rp.id.as_deref(), origin)?;
     if !req.pub_key_cred_params.is_empty()
-        && !req.pub_key_cred_params.iter().any(|p| p.kind == "public-key" && p.alg == COSE_ALG_ES256)
+        && !req
+            .pub_key_cred_params
+            .iter()
+            .any(|p| p.kind == "public-key" && p.alg == COSE_ALG_ES256)
     {
         return Err(err("passkey_alg_unsupported"));
     }
@@ -203,7 +220,11 @@ pub fn create(request_json: &str, origin: &str, now_ms: i64, user_verified: bool
     OsRng.fill_bytes(&mut cred_id);
     OsRng.fill_bytes(&mut rec_id);
     let credential_id = b64u(&cred_id);
-    if req.exclude_credentials.iter().any(|e| e.id == credential_id) {
+    if req
+        .exclude_credentials
+        .iter()
+        .any(|e| e.id == credential_id)
+    {
         return Err(malformed());
     }
 
@@ -243,7 +264,12 @@ pub fn create(request_json: &str, origin: &str, now_ms: i64, user_verified: bool
 
 /// Sign in with a stored passkey: authenticatorData (no AT) and a DER ES256 signature over
 /// `authenticatorData || SHA-256(clientDataJSON)`. `user_verified` sets the UV flag, as in [`create`].
-pub fn get(record: &Passkey, request_json: &str, origin: &str, user_verified: bool) -> Result<Value, PassError> {
+pub fn get(
+    record: &Passkey,
+    request_json: &str,
+    origin: &str,
+    user_verified: bool,
+) -> Result<Value, PassError> {
     let req: GetRequest = serde_json::from_str(request_json).map_err(|_| malformed())?;
     let rp_id = resolve_rp(req.rp_id.as_deref(), origin)?;
     if record.rp_id != rp_id {
@@ -252,7 +278,12 @@ pub fn get(record: &Passkey, request_json: &str, origin: &str, user_verified: bo
     if record.alg != COSE_ALG_ES256 {
         return Err(err("passkey_alg_unsupported"));
     }
-    if !req.allow_credentials.is_empty() && !req.allow_credentials.iter().any(|c| c.id == record.credential_id) {
+    if !req.allow_credentials.is_empty()
+        && !req
+            .allow_credentials
+            .iter()
+            .any(|c| c.id == record.credential_id)
+    {
         return Err(malformed());
     }
     let key = CredentialKey::from_pkcs8_base64(&record.key).map_err(|_| malformed())?;

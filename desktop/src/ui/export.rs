@@ -60,15 +60,31 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                 .gap(8.0)
                 .items_end()
                 .child(
-                    input("exp-path", "Save as", if csv { "C:\\Users\\you\\beebeeb-pass.csv" } else { "C:\\Users\\you\\beebeeb-pass.bbpass" }, &d.export_path, t, |s: &mut State| &mut s.data.export_path)
-                        .grow(1.0),
+                    input(
+                        "exp-path",
+                        "Save as",
+                        if csv {
+                            "C:\\Users\\you\\beebeeb-pass.csv"
+                        } else {
+                            "C:\\Users\\you\\beebeeb-pass.bbpass"
+                        },
+                        &d.export_path,
+                        t,
+                        |s: &mut State| &mut s.data.export_path,
+                    )
+                    .grow(1.0),
                 )
-                .child(outline("exp-browse", "Choose…", t).on_press(|s: &mut State| s.browse_export())),
+                .child(
+                    outline("exp-browse", "Choose…", t).on_press(|s: &mut State| s.browse_export()),
+                ),
         )
         .child(
             row()
                 .gap(8.0)
-                .child(primary("exp-go", if s.busy { "Exporting…" } else { "Export" }, t).on_press(|s: &mut State| s.run_export()))
+                .child(
+                    primary("exp-go", if s.busy { "Exporting…" } else { "Export" }, t)
+                        .on_press(|s: &mut State| s.run_export()),
+                )
                 .child(outline("exp-back", "Back", t).on_press(|s: &mut State| s.close_export())),
         );
     if let Some(note) = &d.export_note {
@@ -77,5 +93,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     if let Some(note) = &s.note {
         body = body.child(label("exp-result", note, type_::STATUS, t.text_secondary).wrap());
     }
-    body.scroll(rune::ScrollSpec { stick_bottom: false })
+    body.scroll(rune::ScrollSpec {
+        stick_bottom: false,
+    })
 }

@@ -10,15 +10,16 @@ mod browsers;
 mod demo;
 mod draft;
 mod flow;
+mod hello;
 mod importer;
 mod keybag;
 mod net;
+mod pins;
 mod platform;
 mod session;
-mod ui;
-mod hello;
 mod store;
 mod tokens;
+mod ui;
 
 fn main() {
     app::run();

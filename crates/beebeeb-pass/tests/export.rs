@@ -45,7 +45,9 @@ struct Inner {
 
 impl PassTransport for Server {
     async fn list_vaults(&self) -> Result<VaultList, TransportError> {
-        Ok(VaultList { vaults: self.0.borrow().vaults.clone() })
+        Ok(VaultList {
+            vaults: self.0.borrow().vaults.clone(),
+        })
     }
     async fn create_vault(&self, b: &CreateVault) -> Result<u64, TransportError> {
         let mut s = self.0.borrow_mut();
@@ -58,13 +60,20 @@ impl PassTransport for Server {
         });
         Ok(1)
     }
-    async fn update_vault(&self, _: &Uuid, _: &UpdateVault) -> Result<u64, TransportError> { unimplemented!() }
+    async fn update_vault(&self, _: &Uuid, _: &UpdateVault) -> Result<u64, TransportError> {
+        unimplemented!()
+    }
     async fn list_items(&self, v: &Uuid, since: u64) -> Result<ItemsResponse, TransportError> {
         let s = self.0.borrow();
         let items = s.items.get(v).map(|m| {
             m.iter()
                 .filter(|(_, (r, _))| *r > since)
-                .map(|(id, (r, c))| ItemRow { id: *id, revision: *r, deleted: false, ciphertext: Some(c.clone()) })
+                .map(|(id, (r, c))| ItemRow {
+                    id: *id,
+                    revision: *r,
+                    deleted: false,
+                    ciphertext: Some(c.clone()),
+                })
                 .collect::<Vec<_>>()
         });
         let items = items.unwrap_or_default();
@@ -76,32 +85,50 @@ impl PassTransport for Server {
         let m = s.items.entry(*v).or_default();
         let cur = m.get(item).map(|x| x.0).unwrap_or(0);
         if cur != b.base_revision {
-            return Err(TransportError::Conflict { current_revision: cur });
+            return Err(TransportError::Conflict {
+                current_revision: cur,
+            });
         }
         m.insert(*item, (cur + 1, b.ciphertext.clone()));
         Ok(cur + 1)
     }
-    async fn delete_item(&self, _: &Uuid, _: &Uuid, _: u64) -> Result<u64, TransportError> { unimplemented!() }
+    async fn delete_item(&self, _: &Uuid, _: &Uuid, _: u64) -> Result<u64, TransportError> {
+        unimplemented!()
+    }
 }
 
 impl HttpDriver for Server {
-    async fn request(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         let mut s = self.0.borrow_mut();
         let seg: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         match (method, seg.as_slice()) {
             ("POST", ["v1", "pass", "vaults", _, "items", _, "attachments"]) => {
                 let v: serde_json::Value = serde_json::from_str(&body.unwrap()).unwrap();
-                s.blobs.insert(v["attachment_id"].as_str().unwrap().into(), BTreeMap::new());
+                s.blobs
+                    .insert(v["attachment_id"].as_str().unwrap().into(), BTreeMap::new());
                 Ok((200, "{}".into()))
             }
             ("POST", [.., "complete"]) => Ok((200, "{}".into())),
             _ => Ok((404, "{}".into())),
         }
     }
-    async fn request_bytes(&self, method: &str, path: &str, body: Option<Vec<u8>>, _ct: Option<&str>) -> Result<(u16, Vec<u8>), TransportError> {
+    async fn request_bytes(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        _ct: Option<&str>,
+    ) -> Result<(u16, Vec<u8>), TransportError> {
         let mut s = self.0.borrow_mut();
         let seg: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-        let [.., aid, "chunks", n] = seg.as_slice() else { return Ok((404, vec![])) };
+        let [.., aid, "chunks", n] = seg.as_slice() else {
+            return Ok((404, vec![]));
+        };
         let n: u32 = n.parse().unwrap();
         match method {
             "PUT" => {
@@ -142,10 +169,18 @@ fn env(items: Vec<Item>) -> Env {
     let mut auth = AuthSession::new(server.clone());
     auth.assume_signed_in();
     auth.unlock(&MasterKey::from_bytes([9u8; 32])).unwrap();
-    let mut writer = SyncClient::new(server.clone(), MemoryCache::new(), MergePolicy::LastWriterWins);
+    let mut writer = SyncClient::new(
+        server.clone(),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    );
     let (vault, _) = block_on(writer.create_new_vault(
         auth.pass_root().unwrap(),
-        &VaultMeta { name: "Personal".into(), icon: "key".into(), color: String::new() },
+        &VaultMeta {
+            name: "Personal".into(),
+            icon: "key".into(),
+            color: String::new(),
+        },
     ))
     .unwrap();
     let mut saved = vec![];
@@ -154,11 +189,21 @@ fn env(items: Vec<Item>) -> Env {
         let s = block_on(writer.save_item(&vault, &id, it)).unwrap();
         saved.push((id, s.item));
     }
-    Env { server, auth, writer, vault, items: saved }
+    Env {
+        server,
+        auth,
+        writer,
+        vault,
+        items: saved,
+    }
 }
 
 fn fresh(e: &Env) -> SyncClient<Server, MemoryCache> {
-    SyncClient::new(e.server.clone(), MemoryCache::new(), MergePolicy::LastWriterWins)
+    SyncClient::new(
+        e.server.clone(),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    )
 }
 
 fn enc(e: &Env, ids: &[Uuid], pw: &str) -> Result<Vec<u8>, PassError> {
@@ -179,16 +224,36 @@ fn read_entry(zip: &[u8], name: &str, pw: &str) -> Result<Vec<u8>, zip::result::
 
 #[test]
 fn encrypted_round_trip_with_attachment() {
-    let mut e = env(vec![login("Mail", "me@x.io", "pw1", "n1"), login("Bank", "me", "pw2", "n2")]);
+    let mut e = env(vec![
+        login("Mail", "me@x.io", "pw1", "n1"),
+        login("Bank", "me", "pw2", "n2"),
+    ]);
     let (item_id, _) = e.items[0].clone();
     let bytes: Vec<u8> = (0..70_000u32).map(|i| (i * 7 % 251) as u8).collect();
-    block_on(attach::attach_upload(&e.auth, &mut e.writer, &e.vault, &item_id, "a.bin", "application/octet-stream", &bytes, &mut |_, _| {})).unwrap();
-    let expected = e.writer.cache().get_item(&e.vault, &item_id).unwrap().unwrap().item;
+    block_on(attach::attach_upload(
+        &e.auth,
+        &mut e.writer,
+        &e.vault,
+        &item_id,
+        "a.bin",
+        "application/octet-stream",
+        &bytes,
+        &mut |_, _| {},
+    ))
+    .unwrap();
+    let expected = e
+        .writer
+        .cache()
+        .get_item(&e.vault, &item_id)
+        .unwrap()
+        .unwrap()
+        .item;
     e.items[0].1 = expected;
 
     let zip = enc(&e, &[e.vault], STRONG).unwrap();
 
-    let json: serde_json::Value = serde_json::from_slice(&read_entry(&zip, export::JSON_ENTRY, STRONG).unwrap()).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_slice(&read_entry(&zip, export::JSON_ENTRY, STRONG).unwrap()).unwrap();
     assert_eq!(json["format"], "beebeeb-pass");
     assert_eq!(json["version"], 1);
     let v = &json["vaults"][0];
@@ -198,14 +263,24 @@ fn encrypted_round_trip_with_attachment() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| (r["id"].as_str().unwrap().parse().unwrap(), serde_json::from_value(r["item"].clone()).unwrap()))
+        .map(|r| {
+            (
+                r["id"].as_str().unwrap().parse().unwrap(),
+                serde_json::from_value(r["item"].clone()).unwrap(),
+            )
+        })
         .collect();
     let want: BTreeMap<Uuid, Item> = e.items.iter().cloned().collect();
     assert_eq!(got, want);
-    assert_eq!(read_entry(&zip, &format!("attachments/{item_id}/0"), STRONG).unwrap(), bytes);
+    assert_eq!(
+        read_entry(&zip, &format!("attachments/{item_id}/0"), STRONG).unwrap(),
+        bytes
+    );
 
     // No plaintext in the file, and every entry is AES-encrypted.
-    assert!(!zip.windows(4).any(|w| w == b"pw1\0") && !String::from_utf8_lossy(&zip).contains("Bank"));
+    assert!(
+        !zip.windows(4).any(|w| w == b"pw1\0") && !String::from_utf8_lossy(&zip).contains("Bank")
+    );
     let mut a = zip::ZipArchive::new(Cursor::new(&zip[..])).unwrap();
     for i in 0..a.len() {
         let f = a.by_index_raw(i).unwrap();
@@ -256,7 +331,12 @@ fn csv_needs_token_and_escapes() {
     let mut rd = csv::Reader::from_reader(&out[..]);
     let rows: Vec<csv::StringRecord> = rd.records().map(|r| r.unwrap()).collect();
     assert_eq!(rows.len(), 3, "trashed item is left out");
-    let by = |t: &str| rows.iter().find(|r| &r[0] == t || r[0].ends_with(t)).unwrap().clone();
+    let by = |t: &str| {
+        rows.iter()
+            .find(|r| &r[0] == t || r[0].ends_with(t))
+            .unwrap()
+            .clone()
+    };
 
     let r = by("comma");
     assert_eq!(&r[0], "Quote \"q\", comma");
@@ -281,7 +361,10 @@ fn weak_file_password_is_refused() {
     let e = env(vec![login("Mail", "u", "p", "")]);
     for pw in ["password", "123456", "hunter2", "correct horse", "abc12345"] {
         let r = enc(&e, &[e.vault], pw);
-        assert!(matches!(&r, Err(PassError::Format(m)) if m.contains("weak")), "{pw:?} was not refused: {r:?}");
+        assert!(
+            matches!(&r, Err(PassError::Format(m)) if m.contains("weak")),
+            "{pw:?} was not refused: {r:?}"
+        );
     }
 }
 

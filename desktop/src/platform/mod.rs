@@ -33,7 +33,9 @@ pub fn os_name() -> &'static str {
 pub fn device_name_cap() -> String {
     let d = device_name();
     let mut c = d.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
 }
 /// The primary modifier's label: "Cmd" / "Ctrl".
 pub fn primary_modifier() -> &'static str {
@@ -45,5 +47,7 @@ pub fn quick_shortcut() -> &'static str {
 }
 
 pub(crate) fn env_path(k: &str) -> Option<PathBuf> {
-    std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from)
+    std::env::var_os(k)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }

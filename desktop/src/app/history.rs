@@ -26,7 +26,9 @@ impl State {
     /// Open the selected item's history; the server keeps the last 30 versions for a year.
     pub fn open_history(&mut self) {
         self.touch();
-        let Some(item) = self.selected_id() else { return };
+        let Some(item) = self.selected_id() else {
+            return;
+        };
         self.hist.clear();
         self.screen = Screen::History;
         let Some(vault) = self.open.as_ref().filter(|o| o.online).map(|o| o.vault_id) else {
@@ -70,7 +72,9 @@ impl State {
             self.hist.confirm = Some(revision);
             return;
         }
-        let (Some(vault), Some(item)) = (self.writable(), self.selected_id()) else { return };
+        let (Some(vault), Some(item)) = (self.writable(), self.selected_id()) else {
+            return;
+        };
         self.hist.confirm = None;
         self.hist.failed = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());

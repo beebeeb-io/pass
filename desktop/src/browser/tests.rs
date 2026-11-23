@@ -79,13 +79,22 @@ fn fx(tag: &str, expect: PathBuf, dir: Option<PathBuf>) -> Fx {
         secrets_fn(),
     );
     svc.set_account(Some(EMAIL.into()));
-    Fx { _g: g, dir: d, sock, svc, events }
+    Fx {
+        _g: g,
+        dir: d,
+        sock,
+        svc,
+        events,
+    }
 }
 
 impl Fx {
     fn event(&self, want: BrowserEvent) {
         let end = Instant::now() + T;
-        while let Ok(e) = self.events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        while let Ok(e) = self
+            .events
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+        {
             if e == want {
                 return;
             }
@@ -143,7 +152,11 @@ impl Ext {
                 }
             }
         });
-        Ext { out: Box::new(out), rx, child: Some(child) }
+        Ext {
+            out: Box::new(out),
+            rx,
+            child: Some(child),
+        }
     }
 
     /// No host: this test binary plays host and extension at once.
@@ -159,7 +172,11 @@ impl Ext {
                 }
             }
         });
-        let mut e = Ext { out: Box::new(std::io::sink()), rx, child: None };
+        let mut e = Ext {
+            out: Box::new(std::io::sink()),
+            rx,
+            child: None,
+        };
         frame::write(&mut out, &serde_json::to_vec(hello).unwrap()).unwrap();
         e.out = Box::new(out);
         e
@@ -188,7 +205,11 @@ impl Drop for Ext {
 }
 
 fn hello() -> Wire {
-    Wire::Hello { v: 1, origin: origin(), browser: "other".into() }
+    Wire::Hello {
+        v: 1,
+        origin: origin(),
+        browser: "other".into(),
+    }
 }
 
 /// Pair: commit, offer, reveal, confirm on both sides. Returns the extension's record.
@@ -203,7 +224,9 @@ fn pair(fx: &Fx, ext: &mut Ext) -> PairRecord {
     fx.event(BrowserEvent::PairPrompt);
     ext.send(&Wire::PairConfirm { mac: pending.mac() });
     fx.svc.confirm(prompt.conn, true);
-    let Some(Wire::PairDone { mac }) = ext.recv() else { panic!("no pair_done") };
+    let Some(Wire::PairDone { mac }) = ext.recv() else {
+        panic!("no pair_done")
+    };
     pending.verify_peer(&mac).unwrap();
     let mut rec = pending.finish();
     rec.created_ms = 1;
@@ -213,8 +236,13 @@ fn pair(fx: &Fx, ext: &mut Ext) -> PairRecord {
 /// Open on the same connection; returns the extension's channel after `opened`.
 fn open(ext: &mut Ext, rec: &PairRecord) -> Channel {
     let nonce = new_nonce();
-    ext.send(&Wire::Open { pair_id: rec.pair_id, nonce });
-    let Some(Wire::Opened { nonce: app_nonce }) = ext.recv() else { panic!("no opened") };
+    ext.send(&Wire::Open {
+        pair_id: rec.pair_id,
+        nonce,
+    });
+    let Some(Wire::Opened { nonce: app_nonce }) = ext.recv() else {
+        panic!("no opened")
+    };
     Channel::new(rec, Side::Ext, nonce, app_nonce)
 }
 
@@ -240,9 +268,14 @@ fn round_trip_through_the_real_host() {
     assert_eq!(fx.svc.paired().len(), 1);
     assert_eq!(fx.svc.paired()[0].pair_id, rec.pair_id);
     let mut ch = open(&mut ext, &rec);
-    assert!(matches!(inner(&ext, &mut ch), Some(Inner::State(AppState::Open))));
+    assert!(matches!(
+        inner(&ext, &mut ch),
+        Some(Inner::State(AppState::Open))
+    ));
     // Unlock arrives with the secrets given, fetched at send time.
-    let Some(Inner::Unlock(h)) = inner(&ext, &mut ch) else { panic!("no unlock") };
+    let Some(Inner::Unlock(h)) = inner(&ext, &mut ch) else {
+        panic!("no unlock")
+    };
     assert_eq!(h.master.to_bytes().as_slice(), &[7u8; 32]);
     assert_eq!(h.token.as_str(), "tok");
     assert_eq!(h.account, account_tag(EMAIL));
@@ -254,7 +287,10 @@ fn round_trip_through_the_real_host() {
     assert!(ext.silent(), "lock echoed");
     // Lock, app -> extension.
     fx.svc.set_state(AppState::Open);
-    assert!(matches!(inner(&ext, &mut ch), Some(Inner::State(AppState::Open))));
+    assert!(matches!(
+        inner(&ext, &mut ch),
+        Some(Inner::State(AppState::Open))
+    ));
     assert!(matches!(inner(&ext, &mut ch), Some(Inner::Unlock(_))));
     fx.svc.set_state(AppState::Locked);
     assert!(matches!(inner(&ext, &mut ch), Some(Inner::Lock)));
@@ -288,8 +324,16 @@ fn round_trip_through_the_real_host() {
 
     // unknown pair on a new connection
     let mut other = Ext::via_host(&host, &fx.sock, &origin());
-    other.send(&Wire::Open { pair_id: rec.pair_id, nonce: new_nonce() });
-    assert_eq!(other.recv(), Some(Wire::Refused { reason: Reason::UnknownPair }));
+    other.send(&Wire::Open {
+        pair_id: rec.pair_id,
+        nonce: new_nonce(),
+    });
+    assert_eq!(
+        other.recv(),
+        Some(Wire::Refused {
+            reason: Reason::UnknownPair
+        })
+    );
 }
 
 #[test]
@@ -298,7 +342,10 @@ fn record_is_sealed_and_survives_a_reload() {
     fx1.svc.set_state(AppState::Open);
     let mut ext = Ext::direct(&fx1.sock, &hello());
     let rec = pair(&fx1, &mut ext);
-    let key_b64 = serde_json::to_value(&rec).unwrap()["key"].as_str().unwrap().to_string();
+    let key_b64 = serde_json::to_value(&rec).unwrap()["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let file = fx1.file();
     assert!(file.contains(&rec.pair_id.to_string()));
     if cfg!(windows) {
@@ -316,7 +363,10 @@ fn record_is_sealed_and_survives_a_reload() {
     fx2.svc.set_state(AppState::Open);
     let mut ext = Ext::direct(&fx2.sock, &hello());
     let mut ch = open(&mut ext, &rec);
-    assert!(matches!(inner(&ext, &mut ch), Some(Inner::State(AppState::Open))));
+    assert!(matches!(
+        inner(&ext, &mut ch),
+        Some(Inner::State(AppState::Open))
+    ));
     assert!(matches!(inner(&ext, &mut ch), Some(Inner::Unlock(_))));
 }
 
@@ -324,7 +374,11 @@ fn record_is_sealed_and_survives_a_reload() {
 fn refuses_origin_not_allowed() {
     let fx = fx("origin", std::env::current_exe().unwrap(), None);
     fx.svc.set_state(AppState::Open);
-    let bad = Wire::Hello { v: 1, origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/".into(), browser: "other".into() };
+    let bad = Wire::Hello {
+        v: 1,
+        origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/".into(),
+        browser: "other".into(),
+    };
     let mut ext = Ext::direct(&fx.sock, &bad);
     let (_, commit) = ExtHandshake::new(EMAIL);
     let _ = frame::write(&mut ext.out, &serde_json::to_vec(&commit).unwrap());
@@ -360,8 +414,16 @@ fn refuses_unknown_pair_id() {
     let fx = fx("unknown", std::env::current_exe().unwrap(), None);
     fx.svc.set_state(AppState::Open);
     let mut ext = Ext::direct(&fx.sock, &hello());
-    ext.send(&Wire::Open { pair_id: Uuid::new_v4(), nonce: new_nonce() });
-    assert_eq!(ext.recv(), Some(Wire::Refused { reason: Reason::UnknownPair }));
+    ext.send(&Wire::Open {
+        pair_id: Uuid::new_v4(),
+        nonce: new_nonce(),
+    });
+    assert_eq!(
+        ext.recv(),
+        Some(Wire::Refused {
+            reason: Reason::UnknownPair
+        })
+    );
 }
 
 #[test]
@@ -370,19 +432,34 @@ fn refuses_pairing_while_locked_or_signed_out_or_other_account() {
     let (_, commit) = ExtHandshake::new(EMAIL);
     let mut ext = Ext::direct(&fx.sock, &hello());
     ext.send(&commit);
-    assert_eq!(ext.recv(), Some(Wire::Refused { reason: Reason::Locked }));
+    assert_eq!(
+        ext.recv(),
+        Some(Wire::Refused {
+            reason: Reason::Locked
+        })
+    );
 
     fx.svc.set_state(AppState::Open);
     fx.svc.set_account(None);
     let mut ext = Ext::direct(&fx.sock, &hello());
     ext.send(&commit);
-    assert_eq!(ext.recv(), Some(Wire::Refused { reason: Reason::Locked }));
+    assert_eq!(
+        ext.recv(),
+        Some(Wire::Refused {
+            reason: Reason::Locked
+        })
+    );
 
     fx.svc.set_account(Some(EMAIL.into()));
     let (_, other) = ExtHandshake::new("bob@example.com");
     let mut ext = Ext::direct(&fx.sock, &hello());
     ext.send(&other);
-    assert_eq!(ext.recv(), Some(Wire::Refused { reason: Reason::OtherAccount }));
+    assert_eq!(
+        ext.recv(),
+        Some(Wire::Refused {
+            reason: Reason::OtherAccount
+        })
+    );
     assert!(fx.svc.pending().is_none());
 }
 
@@ -398,7 +475,12 @@ fn declined_in_the_app_refuses_and_stores_nothing() {
     ext.send(&reveal);
     let prompt = fx.pending();
     fx.svc.confirm(prompt.conn, false);
-    assert_eq!(ext.recv(), Some(Wire::Refused { reason: Reason::Declined }));
+    assert_eq!(
+        ext.recv(),
+        Some(Wire::Refused {
+            reason: Reason::Declined
+        })
+    );
     assert!(fx.svc.paired().is_empty());
     assert!(fx.svc.pending().is_none());
 }

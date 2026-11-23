@@ -19,9 +19,14 @@ fn secs(at: &str) -> i64 {
         return if n > 100_000_000_000 { n / 1000 } else { n };
     }
     let num = |r: std::ops::Range<usize>| at.get(r).and_then(|x| x.parse::<i64>().ok());
-    let (Some(y), Some(m), Some(d), Some(hh), Some(mm), Some(ss)) =
-        (num(0..4), num(5..7), num(8..10), num(11..13), num(14..16), num(17..19))
-    else {
+    let (Some(y), Some(m), Some(d), Some(hh), Some(mm), Some(ss)) = (
+        num(0..4),
+        num(5..7),
+        num(8..10),
+        num(11..13),
+        num(14..16),
+        num(17..19),
+    ) else {
         return 0;
     };
     // days from civil (Howard Hinnant)
@@ -70,7 +75,11 @@ pub fn detail_line(info: &SendInfo, now: i64) -> String {
     if used_up(info) {
         "Opened · gone".to_string()
     } else if expired(info, now) {
-        if info.views == 0 { "Expired · never opened".to_string() } else { "Expired".to_string() }
+        if info.views == 0 {
+            "Expired · never opened".to_string()
+        } else {
+            "Expired".to_string()
+        }
     } else {
         format!("Expires in {}{views}", left_words(info, now))
     }
@@ -108,18 +117,34 @@ pub fn create(
     views: usize,
     password: Option<&str>,
 ) -> Result<SendCreated, Fail> {
-    let (Some(e), Some(v)) = (EXPIRES.get(expires), VIEWS.get(views)) else { return Err(Fail::Failed) };
+    let (Some(e), Some(v)) = (EXPIRES.get(expires), VIEWS.get(views)) else {
+        return Err(Fail::Failed);
+    };
     lock(s)
-        .with_parts(|auth, client| block_on(crate_send::send_create(auth, client, &vault, &item, e.1, Some(v.1), password)))
+        .with_parts(|auth, client| {
+            block_on(crate_send::send_create(
+                auth,
+                client,
+                &vault,
+                &item,
+                e.1,
+                Some(v.1),
+                password,
+            ))
+        })
         .map_err(|e| fail_write(&e))
 }
 
 pub fn list(s: &Shared) -> Result<Vec<SendInfo>, Fail> {
-    lock(s).with_parts(|auth, _| block_on(crate_send::send_list(auth))).map_err(|e| fail(&e))
+    lock(s)
+        .with_parts(|auth, _| block_on(crate_send::send_list(auth)))
+        .map_err(|e| fail(&e))
 }
 
 pub fn revoke(s: &Shared, id: &str) -> Result<Vec<SendInfo>, Fail> {
-    lock(s).with_parts(|auth, _| block_on(crate_send::send_revoke(auth, id))).map_err(|e| fail_write(&e))?;
+    lock(s)
+        .with_parts(|auth, _| block_on(crate_send::send_revoke(auth, id)))
+        .map_err(|e| fail_write(&e))?;
     list(s)
 }
 
@@ -128,7 +153,15 @@ mod tests {
     use super::*;
 
     fn info(expires_at: i64, max: Option<u32>, views: u32) -> SendInfo {
-        SendInfo { id: "x".into(), created_at: String::new(), expires_at: expires_at.to_string(), max_views: max, views, has_password: false, status: String::new() }
+        SendInfo {
+            id: "x".into(),
+            created_at: String::new(),
+            expires_at: expires_at.to_string(),
+            max_views: max,
+            views,
+            has_password: false,
+            status: String::new(),
+        }
     }
 
     #[test]
@@ -146,7 +179,12 @@ mod tests {
     #[test]
     fn active_and_finished_are_told_apart() {
         let now = 1_000_000;
-        let list = [info(now + 3600 * 23, Some(1), 0), info(now - 5, Some(1), 0), info(now + 99, Some(5), 5), info(now + 99, None, 40)];
+        let list = [
+            info(now + 3600 * 23, Some(1), 0),
+            info(now - 5, Some(1), 0),
+            info(now + 99, Some(5), 5),
+            info(now + 99, None, 40),
+        ];
         let (a, f) = split(&list, now);
         assert_eq!((a.len(), f.len()), (2, 2));
         assert_eq!(finished_word(&list[1]), "Expired");
@@ -157,19 +195,43 @@ mod tests {
     #[test]
     fn lines_match_the_board() {
         let now = 1_000_000;
-        assert_eq!(detail_line(&info(now + 23 * 3600 + 5, Some(1), 0), now), "Expires in 23 h · 1 of 1 views left");
-        assert_eq!(detail_line(&info(now + 6 * 86_400 + 9, Some(5), 2), now), "Expires in 6 d · 3 of 5 views left");
-        assert_eq!(detail_line(&info(now - 1, Some(5), 0), now), "Expired · never opened");
-        assert_eq!(detail_line(&info(now + 30, None, 0), now), "Expires in 1 min");
+        assert_eq!(
+            detail_line(&info(now + 23 * 3600 + 5, Some(1), 0), now),
+            "Expires in 23 h · 1 of 1 views left"
+        );
+        assert_eq!(
+            detail_line(&info(now + 6 * 86_400 + 9, Some(5), 2), now),
+            "Expires in 6 d · 3 of 5 views left"
+        );
+        assert_eq!(
+            detail_line(&info(now - 1, Some(5), 0), now),
+            "Expired · never opened"
+        );
+        assert_eq!(
+            detail_line(&info(now + 30, None, 0), now),
+            "Expires in 1 min"
+        );
         // Milliseconds from an older row read the same.
         let real = 1_780_000_000;
-        assert_eq!(left_words(&info((real + 7200) * 1000, None, 0), real), "2 h");
+        assert_eq!(
+            left_words(&info((real + 7200) * 1000, None, 0), real),
+            "2 h"
+        );
     }
 
     #[test]
     fn created_line_and_link() {
-        assert_eq!(created_words(1, 0), "Link created. It works once, for a day.");
-        assert_eq!(created_words(2, 2), "Link created. It works 20 times, for 7 days.");
-        assert_eq!(shown_link("https://pass.beebeeb.io/s/a#k"), "pass.beebeeb.io/s/a#k");
+        assert_eq!(
+            created_words(1, 0),
+            "Link created. It works once, for a day."
+        );
+        assert_eq!(
+            created_words(2, 2),
+            "Link created. It works 20 times, for 7 days."
+        );
+        assert_eq!(
+            shown_link("https://pass.beebeeb.io/s/a#k"),
+            "pass.beebeeb.io/s/a#k"
+        );
     }
 }

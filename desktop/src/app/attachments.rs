@@ -30,8 +30,15 @@ impl Files {
 
     /// Share of the current upload in 0..=1.
     pub fn fraction(&self) -> f32 {
-        let (done, total) = (self.progress.0.load(Ordering::Relaxed), self.progress.1.load(Ordering::Relaxed));
-        if total == 0 { 0.0 } else { done as f32 / total as f32 }
+        let (done, total) = (
+            self.progress.0.load(Ordering::Relaxed),
+            self.progress.1.load(Ordering::Relaxed),
+        );
+        if total == 0 {
+            0.0
+        } else {
+            done as f32 / total as f32
+        }
     }
 }
 
@@ -80,13 +87,20 @@ impl State {
         if path.is_empty() {
             return self.files_fail("Type the path of the file to add.".into());
         }
-        let (Some(vault), Some(item)) = (self.writable(), self.selected_id()) else { return };
+        let (Some(vault), Some(item)) = (self.writable(), self.selected_id()) else {
+            return;
+        };
         self.files.failed = false;
         self.files.status = None;
         self.files.uploading = true;
         self.files.progress.0.store(0, Ordering::Relaxed);
         self.files.progress.1.store(0, Ordering::Relaxed);
-        let (session, dir, progress, waker) = (self.session.clone(), self.dir.clone(), self.files.progress.clone(), self.waker.clone());
+        let (session, dir, progress, waker) = (
+            self.session.clone(),
+            self.dir.clone(),
+            self.files.progress.clone(),
+            self.waker.clone(),
+        );
         self.spawn(move || {
             let mut tick = |done: u32, total: u32| {
                 progress.0.store(done, Ordering::Relaxed);
@@ -95,7 +109,14 @@ impl State {
                     w();
                 }
             };
-            let result = flow::upload(&session, &dir, vault, item, std::path::Path::new(&path), &mut tick);
+            let result = flow::upload(
+                &session,
+                &dir,
+                vault,
+                item,
+                std::path::Path::new(&path),
+                &mut tick,
+            );
             let usage = result.is_ok().then(|| flow::usage(&session).ok()).flatten();
             Done::Apply(Box::new(move |s: &mut State| {
                 s.files.uploading = false;
@@ -104,7 +125,10 @@ impl State {
                         s.apply_vault(v, item);
                         s.files.path.clear();
                         s.files.failed = false;
-                        s.files.status = Some(format!("Added. The file was encrypted on {} before it uploaded.", crate::platform::device_name()));
+                        s.files.status = Some(format!(
+                            "Added. The file was encrypted on {} before it uploaded.",
+                            crate::platform::device_name()
+                        ));
                         if usage.is_some() {
                             s.files.usage = usage;
                         }
@@ -121,7 +145,11 @@ impl State {
         if self.busy {
             return;
         }
-        let (Some(vault), Some(item)) = (self.open.as_ref().map(|o| o.vault_id), self.selected_id()) else { return };
+        let (Some(vault), Some(item)) =
+            (self.open.as_ref().map(|o| o.vault_id), self.selected_id())
+        else {
+            return;
+        };
         self.files.failed = false;
         self.files.status = Some(format!("Downloading {name}…"));
         let session = self.session.clone();
@@ -147,7 +175,9 @@ impl State {
             self.files.confirm = Some(att);
             return;
         }
-        let (Some(vault), Some(item)) = (self.writable(), self.selected_id()) else { return };
+        let (Some(vault), Some(item)) = (self.writable(), self.selected_id()) else {
+            return;
+        };
         self.files.confirm = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
         self.spawn(move || {

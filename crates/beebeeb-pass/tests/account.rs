@@ -71,21 +71,36 @@ impl Fake {
 }
 
 fn sha1_hex(pw: &str) -> String {
-    Sha1::digest(pw.as_bytes()).iter().map(|b| format!("{b:02X}")).collect()
+    Sha1::digest(pw.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect()
 }
 
 impl HttpDriver for Fake {
-    async fn request(&self, method: &str, path: &str, body: Option<String>) -> Result<(u16, String), TransportError> {
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
         let mut s = self.s.borrow_mut();
         s.calls.push(path.to_string());
-        let b: Value = body.as_deref().map(|b| serde_json::from_str(b).unwrap()).unwrap_or(Value::Null);
+        let b: Value = body
+            .as_deref()
+            .map(|b| serde_json::from_str(b).unwrap())
+            .unwrap_or(Value::Null);
         let ok = |v: Value| Ok((200, v.to_string()));
         let no = |st: u16, code: &str| Ok((st, json!({ "error": code }).to_string()));
         if let Some(prefix) = path.strip_prefix("/v1/auth/pwned-range/") {
             assert_eq!(method, "GET");
             s.breach_prefixes.push(prefix.to_string());
             let h = sha1_hex(BREACHED);
-            let text = if prefix == &h[..5] { format!("{}:9\n{PAD}:1\n", &h[5..]) } else { format!("{PAD}:1\n") };
+            let text = if prefix == &h[..5] {
+                format!("{}:9\n{PAD}:1\n", &h[5..])
+            } else {
+                format!("{PAD}:1\n")
+            };
             return Ok((200, text));
         }
         match path {
@@ -97,16 +112,26 @@ impl HttpDriver for Fake {
             }})),
             "/v1/auth/signup/email-start" => Ok((202, "{}".into())),
             "/v1/auth/signup/email-verify" => {
-                if b["code"] == GOOD_CODE { ok(json!({ "signup_ticket": "tkt" })) } else { no(400, "invalid_code") }
+                if b["code"] == GOOD_CODE {
+                    ok(json!({ "signup_ticket": "tkt" }))
+                } else {
+                    no(400, "invalid_code")
+                }
             }
             "/v1/opaque/register-start" => {
                 assert_eq!(b["signup_ticket"], "tkt");
                 s.reg_email = b["email"].as_str().unwrap().to_string();
-                let m = op::server_registration_start(&s.setup, &unb64(&b["client_message"]), s.reg_email.as_bytes()).unwrap();
+                let m = op::server_registration_start(
+                    &s.setup,
+                    &unb64(&b["client_message"]),
+                    s.reg_email.as_bytes(),
+                )
+                .unwrap();
                 ok(json!({ "server_message": b64().encode(m) }))
             }
             "/v1/opaque/register-finish" => {
-                s.password_file = Some(op::server_registration_finish(&unb64(&b["client_message"])).unwrap());
+                s.password_file =
+                    Some(op::server_registration_finish(&unb64(&b["client_message"])).unwrap());
                 s.recovery_check = Some(b["recovery_check"].as_str().unwrap().to_string());
                 s.token = Some("sess-1".into());
                 ok(json!({ "user_id": "u1", "session_token": "sess-1" }))
@@ -124,19 +149,34 @@ impl HttpDriver for Fake {
             }
             "/v1/auth/recover-opaque-register" => {
                 assert_eq!(b["recovery_token"], "rt");
-                let m = op::server_registration_start(&s.setup, &unb64(&b["client_message"]), EMAIL.as_bytes()).unwrap();
+                let m = op::server_registration_start(
+                    &s.setup,
+                    &unb64(&b["client_message"]),
+                    EMAIL.as_bytes(),
+                )
+                .unwrap();
                 ok(json!({ "server_message": b64().encode(m) }))
             }
             "/v1/auth/recover-with-phrase-finalize" => {
-                s.password_file = Some(op::server_registration_finish(&unb64(&b["opaque_registration"])).unwrap());
+                s.password_file = Some(
+                    op::server_registration_finish(&unb64(&b["opaque_registration"])).unwrap(),
+                );
                 s.token = Some("sess-2".into());
                 ok(json!({ "session_token": "sess-2" }))
             }
             "/v1/auth/confirm-opaque-start" => {
                 let file = s.password_file.clone().unwrap();
-                let r = op::server_login_start(&s.setup, &file, &unb64(&b["client_message"]), EMAIL.as_bytes()).unwrap();
+                let r = op::server_login_start(
+                    &s.setup,
+                    &file,
+                    &unb64(&b["client_message"]),
+                    EMAIL.as_bytes(),
+                )
+                .unwrap();
                 s.login_state = Some(r.state.clone());
-                ok(json!({ "server_message": b64().encode(r.message), "server_state": "st", "ksf_version": 1 }))
+                ok(
+                    json!({ "server_message": b64().encode(r.message), "server_state": "st", "ksf_version": 1 }),
+                )
             }
             "/v1/auth/confirm-opaque-finish" => {
                 let st = s.login_state.take().unwrap();
@@ -162,7 +202,10 @@ async fn to_password(fake: &Fake) -> SignUp<Fake> {
 }
 
 fn answers(su: &SignUp<Fake>, words: &[String]) -> Vec<(usize, String)> {
-    su.challenge_positions().into_iter().map(|p| (p, words[p - 1].to_uppercase())).collect()
+    su.challenge_positions()
+        .into_iter()
+        .map(|p| (p, words[p - 1].to_uppercase()))
+        .collect()
 }
 
 async fn signed_up(fake: &Fake) -> (beebeeb_pass::auth::AuthSession<Fake>, Vec<String>) {
@@ -218,7 +261,10 @@ fn breached_and_short_passwords_are_refused() {
     block_on(async {
         let fake = Fake::new();
         let mut su = to_password(&fake).await;
-        assert_eq!(su.set_password(BREACHED).await.unwrap_err().to_string(), "auth: password_breached");
+        assert_eq!(
+            su.set_password(BREACHED).await.unwrap_err().to_string(),
+            "auth: password_breached"
+        );
         let short = su.set_password("short").await.unwrap_err().to_string();
         assert!(short.starts_with("auth: password_too_short"), "{short}");
         // No phrase until a password was accepted.
@@ -234,7 +280,10 @@ fn password_needs_the_terms() {
         let fake = Fake::new();
         let mut su = SignUp::start(fake.clone(), EMAIL).await.unwrap();
         su.verify_email(GOOD_CODE).await.unwrap();
-        assert_eq!(su.set_password(PW).await.unwrap_err().to_string(), "auth: terms_not_accepted");
+        assert_eq!(
+            su.set_password(PW).await.unwrap_err().to_string(),
+            "auth: terms_not_accepted"
+        );
     });
 }
 
@@ -246,7 +295,11 @@ fn wrong_confirm_words_block_the_account() {
         su.set_password(PW).await.unwrap();
         let words = su.phrase();
         assert_eq!(su.challenge_positions().len(), 3);
-        let wrong: Vec<(usize, String)> = su.challenge_positions().into_iter().map(|p| (p, "zebra".into())).collect();
+        let wrong: Vec<(usize, String)> = su
+            .challenge_positions()
+            .into_iter()
+            .map(|p| (p, "zebra".into()))
+            .collect();
         assert!(!su.confirm_words(&wrong));
         // A missing position is wrong too.
         assert!(!su.confirm_words(&answers(&su, &words)[..2]));
@@ -263,7 +316,11 @@ fn wrong_confirm_words_can_be_retried() {
         let mut su = to_password(&fake).await;
         su.set_password(PW).await.unwrap();
         let words = su.phrase();
-        let wrong: Vec<(usize, String)> = su.challenge_positions().into_iter().map(|p| (p, "zebra".into())).collect();
+        let wrong: Vec<(usize, String)> = su
+            .challenge_positions()
+            .into_iter()
+            .map(|p| (p, "zebra".into()))
+            .collect();
         assert!(!su.confirm_words(&wrong));
         assert!(su.confirm_words(&answers(&su, &words)));
         su.finish("laptop").await.unwrap();
@@ -284,7 +341,13 @@ fn recovery_with_a_wrong_phrase_changes_nothing() {
         // Not 12 words never reaches the server.
         let _ = words;
         assert!(recover_start(&fake, EMAIL, "one two three").await.is_err());
-        let calls = fake.s.borrow().calls.iter().filter(|c| c.ends_with("recover-with-phrase-start")).count();
+        let calls = fake
+            .s
+            .borrow()
+            .calls
+            .iter()
+            .filter(|c| c.ends_with("recover-with-phrase-start"))
+            .count();
         assert_eq!(calls, 1);
     });
 }
@@ -302,6 +365,23 @@ fn recovery_with_the_phrase_sets_a_new_password_and_signs_in() {
         let new_pw = "another fresh password 9";
         recover_finish(&fake, new_pw).await.unwrap();
         assert_eq!(fake.s.borrow().token.as_deref(), Some("sess-2"));
+        // The host adopts the driver's token (wasm `recoverFinish`): the session is then sealable.
+        let token = fake.s.borrow().token.clone().unwrap();
+        let mut again = beebeeb_pass::auth::AuthSession::new(fake.clone());
+        again.adopt_session(&token);
+        again.unlock_with_recovery_phrase(&words.join(" ")).unwrap();
+        assert_eq!(again.session_token(), Some("sess-2"));
+        let sealed = beebeeb_pass::persist::seal_session(
+            again.master_key().unwrap(),
+            "dev-1",
+            again.session_token().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            beebeeb_pass::persist::open_session(again.master_key().unwrap(), "dev-1", &sealed)
+                .unwrap(),
+            "sess-2"
+        );
         // The new password now answers a step-up; the old one does not.
         assert_eq!(step_up_with(&fake, new_pw).await.unwrap(), "confirm-xyz");
         assert!(step_up_with(&fake, PW).await.is_err());
@@ -313,10 +393,14 @@ fn step_up_wrong_password_is_refused() {
     block_on(async {
         let fake = Fake::new();
         let _ = signed_up(&fake).await;
-        let e = step_up_with(&fake, "not my password at all").await.unwrap_err();
-        assert!(e.to_string().starts_with("auth: invalid_credentials"), "{e}");
+        let e = step_up_with(&fake, "not my password at all")
+            .await
+            .unwrap_err();
+        assert!(
+            e.to_string().starts_with("auth: invalid_credentials"),
+            "{e}"
+        );
         assert!(step_up_with(&fake, "").await.is_err());
         assert_eq!(step_up_with(&fake, PW).await.unwrap(), "confirm-xyz");
     });
 }
-

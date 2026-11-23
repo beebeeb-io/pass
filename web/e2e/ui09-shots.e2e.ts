@@ -5,7 +5,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { gotoSettings, lockNow, signUpWithVault } from './lib/app.ts'
+import { gotoSettings, lockNow, signUpWithVault, openSignIn } from './lib/app.ts'
 import { t, tx } from './lib/t.ts'
 import { launchExtension } from './ext/launch.ts'
 
@@ -43,8 +43,7 @@ test('ui09 screenshots: lock screens and Settings > Beebeeb Pass desktop, light 
     await L.ctx.addInitScript(DK_FIXTURE)
     const v = await L.ctx.newPage()
     await v.goto(L.vaultUrl)
-    const welcome = v.getByRole('button', { name: t('auth.welcome.signin') })
-    if (await welcome.isVisible().catch(() => false)) await welcome.click()
+    await openSignIn(v)
     await v.getByLabel(t('auth.field.email')).fill(acct.email)
     await v.getByLabel(tx('auth.field.password')).fill(acct.password)
     await v.getByRole('button', { name: tx('auth.signin.submit') }).click()

@@ -55,7 +55,12 @@ export async function lockedSession(core: PassCore): Promise<SessionLike> {
   if (!s) { s = await core.env.makeSession(core.driver); held.set(core, s) }
   return s
 }
+const reasons = new WeakMap<PassCore, 'travel' | 'reload'>()
+const unlockedOnce = new WeakSet<PassCore>()
+/** Set just before `lock(core)` when something other than the user locks (travel mode on). Cleared on the next unlock. */
+export function setLockReason(core: PassCore, r: 'travel' | 'reload'): void { reasons.set(core, r) }
 export async function adopt(core: PassCore, s: SessionLike) {
+  reasons.delete(core); unlockedOnce.add(core)
   held.delete(core)
   if (core.session && core.session !== s) { core.session.free?.() }
   core.session = core.watch(s)
@@ -114,6 +119,7 @@ export async function lockInfo(core: PassCore): Promise<LockInfo> {
   return {
     pin: !!kv.pin, passkey: !!kv.passkey, passkeyAvailable: await passkeyAvailable(core, !!kv.passkey), attempts: st.failures, waitUntilMs: st.waitUntilMs,
     sessionEnded: !!kv.sealed && !kv.session && !(core.session?.isUnlocked()),
+    lockReason: reasons.get(core) ?? (unlockedOnce.has(core) || core.droppedUnlocked ? undefined : 'reload'),
   }
 }
 
@@ -124,6 +130,7 @@ export async function unlock(core: PassCore, password: string): Promise<'signed_
   const ss = await sealedSession(core)
   if (!sealed || !ss || !(await core.email())) {
     const out = await auth.unlock(core, password)
+    reasons.delete(core); unlockedOnce.add(core)
     attachSnapshot(core)
     return out
   }
@@ -150,6 +157,7 @@ async function staleCheck(core: PassCore, password: string): Promise<'signed_in'
   release(core)
   let out: 'signed_in' | 'second_factor'
   try { out = await auth.unlock(core, password) } catch { return undefined }
+  reasons.delete(core); unlockedOnce.add(core)
   if (!(await core.sealedBytes())) await core.env.local.remove(['session', 'pin'])
   return out
 }

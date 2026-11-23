@@ -46,13 +46,23 @@ pub fn import_bitwarden_json(data: &[u8], now_ms: i64) -> Result<Import, ImportE
                 if !totp.is_empty() {
                     item.totp = Some(totp.to_string());
                 }
-                for u in l.get("uris").and_then(Value::as_array).into_iter().flatten() {
+                for u in l
+                    .get("uris")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
                     add_url(&mut item, s(u, "uri"));
                 }
             }
             ItemType::Card => {
                 let c = e.get("card").cloned().unwrap_or(Value::Null);
-                add_field(&mut item, "Cardholder", FieldKind::Text, s(&c, "cardholderName"));
+                add_field(
+                    &mut item,
+                    "Cardholder",
+                    FieldKind::Text,
+                    s(&c, "cardholderName"),
+                );
                 add_field(&mut item, "Brand", FieldKind::Text, s(&c, "brand"));
                 add_field(&mut item, "Number", FieldKind::Hidden, s(&c, "number"));
                 let (m, y) = (s(&c, "expMonth"), s(&c, "expYear"));
@@ -74,21 +84,44 @@ pub fn import_bitwarden_json(data: &[u8], now_ms: i64) -> Result<Import, ImportE
                 add_field(&mut item, "Phone", FieldKind::Phone, s(&i, "phone"));
                 add_field(&mut item, "Username", FieldKind::Text, s(&i, "username"));
                 add_field(&mut item, "Company", FieldKind::Text, s(&i, "company"));
-                let addr = ["address1", "address2", "address3", "postalCode", "city", "state", "country"]
-                    .iter()
-                    .map(|k| s(&i, k))
-                    .filter(|v| !v.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let addr = [
+                    "address1",
+                    "address2",
+                    "address3",
+                    "postalCode",
+                    "city",
+                    "state",
+                    "country",
+                ]
+                .iter()
+                .map(|k| s(&i, k))
+                .filter(|v| !v.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
                 add_field(&mut item, "Address", FieldKind::Text, &addr);
                 add_field(&mut item, "SSN", FieldKind::Hidden, s(&i, "ssn"));
-                add_field(&mut item, "Passport", FieldKind::Hidden, s(&i, "passportNumber"));
-                add_field(&mut item, "License", FieldKind::Hidden, s(&i, "licenseNumber"));
+                add_field(
+                    &mut item,
+                    "Passport",
+                    FieldKind::Hidden,
+                    s(&i, "passportNumber"),
+                );
+                add_field(
+                    &mut item,
+                    "License",
+                    FieldKind::Hidden,
+                    s(&i, "licenseNumber"),
+                );
             }
             ItemType::Note => {}
             _ => {}
         }
-        for f in e.get("fields").and_then(Value::as_array).into_iter().flatten() {
+        for f in e
+            .get("fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             let kind = match f.get("type").and_then(Value::as_i64) {
                 Some(1) => FieldKind::Hidden,
                 _ => FieldKind::Text,

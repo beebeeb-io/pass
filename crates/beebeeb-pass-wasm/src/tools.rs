@@ -10,7 +10,9 @@ use crate::session::{err, to_js};
 /// `otpauth://` URI or bare base32 secret -> the 6-8 digit code at `unix_secs`.
 #[wasm_bindgen(js_name = totpCode)]
 pub fn totp_code(secret_or_uri: &str, unix_secs: f64) -> Result<String, JsError> {
-    Ok(Totp::parse(secret_or_uri).map_err(err)?.code_at(unix_secs as u64))
+    Ok(Totp::parse(secret_or_uri)
+        .map_err(err)?
+        .code_at(unix_secs as u64))
 }
 
 /// `{code, remaining, period, digits, issuer, account}` for the ring and the code display.
@@ -43,7 +45,9 @@ pub fn generate_password(
     digits: bool,
     symbols: bool,
 ) -> Result<String, JsError> {
-    options(length, lower, upper, digits, symbols).generate().map_err(err)
+    options(length, lower, upper, digits, symbols)
+        .generate()
+        .map_err(err)
 }
 
 /// Nominal entropy in bits for the same options.
@@ -55,21 +59,39 @@ pub fn password_entropy(
     digits: bool,
     symbols: bool,
 ) -> Result<f64, JsError> {
-    options(length, lower, upper, digits, symbols).entropy_bits().map_err(err)
+    options(length, lower, upper, digits, symbols)
+        .entropy_bits()
+        .map_err(err)
 }
 
 /// Passphrase of 3-12 EFF words, joined by `separator`, optionally capitalised and ending in a digit.
 #[wasm_bindgen(js_name = generatePassphrase)]
-pub fn generate_passphrase(words: u32, separator: &str, capitalize: bool, number: bool) -> Result<String, JsError> {
-    PassphraseOptions { words: words as usize, separator: separator.to_string(), capitalize, number }
-        .generate()
-        .map_err(err)
+pub fn generate_passphrase(
+    words: u32,
+    separator: &str,
+    capitalize: bool,
+    number: bool,
+) -> Result<String, JsError> {
+    PassphraseOptions {
+        words: words as usize,
+        separator: separator.to_string(),
+        capitalize,
+        number,
+    }
+    .generate()
+    .map_err(err)
 }
 
 /// Entropy in bits for the same passphrase options.
 #[wasm_bindgen(js_name = passphraseEntropy)]
 pub fn passphrase_entropy(words: u32, number: bool) -> Result<f64, JsError> {
-    PassphraseOptions { words: words as usize, number, ..Default::default() }.entropy_bits().map_err(err)
+    PassphraseOptions {
+        words: words as usize,
+        number,
+        ..Default::default()
+    }
+    .entropy_bits()
+    .map_err(err)
 }
 
 /// PIN of 4-12 decimal digits.
@@ -90,10 +112,23 @@ pub fn ssh_keygen(comment: &str) -> Result<JsValue, JsError> {
     to_js(&beebeeb_pass::ssh::ssh_keygen(comment).map_err(err)?)
 }
 
+/// Describe a pasted key: `{algorithm, fingerprint, public}`. `public` may be blank when `private` is an
+/// unencrypted OpenSSH private key (the public key is derived). Throws on anything invalid.
+#[wasm_bindgen(js_name = sshInspect)]
+pub fn ssh_inspect(public: &str, private: &str) -> Result<JsValue, JsError> {
+    to_js(&beebeeb_pass::ssh::ssh_inspect(public, private).map_err(err)?)
+}
+
 /// Parse an export through the registry. `format` is a `Format::id()` (see `importFormats`). `password`
 /// opens the encrypted containers (`needsPassword`); it is passed on as typed.
-pub(crate) fn parse_import(format: &str, data: &[u8], now_ms: i64, password: Option<&str>) -> Result<Import, JsError> {
-    let f = Format::from_id(format).ok_or_else(|| err(format!("unknown import format: {format}")))?;
+pub(crate) fn parse_import(
+    format: &str,
+    data: &[u8],
+    now_ms: i64,
+    password: Option<&str>,
+) -> Result<Import, JsError> {
+    let f =
+        Format::from_id(format).ok_or_else(|| err(format!("unknown import format: {format}")))?;
     beebeeb_pass_import::import(f, data, now_ms, password).map_err(err)
 }
 
@@ -134,6 +169,15 @@ pub(crate) fn preview_json(import: &Import) -> serde_json::Value {
 /// Nothing is stored; call `PassSession.importCommit` to write it. `password` (optional) is the file
 /// password of a format with `needsPassword`.
 #[wasm_bindgen(js_name = importPreview)]
-pub fn import_preview(format: &str, data: &[u8], password: Option<String>) -> Result<JsValue, JsError> {
-    to_js(&preview_json(&parse_import(format, data, js_sys::Date::now() as i64, password.as_deref())?))
+pub fn import_preview(
+    format: &str,
+    data: &[u8],
+    password: Option<String>,
+) -> Result<JsValue, JsError> {
+    to_js(&preview_json(&parse_import(
+        format,
+        data,
+        js_sys::Date::now() as i64,
+        password.as_deref(),
+    )?))
 }

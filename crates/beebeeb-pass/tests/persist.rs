@@ -10,8 +10,14 @@ fn mk(b: u8) -> MasterKey {
 #[test]
 fn session_round_trips() {
     let sealed = seal_session(&mk(1), "dev-a", "tok-secret").unwrap();
-    assert_eq!(open_session(&mk(1), "dev-a", &sealed).unwrap(), "tok-secret");
-    assert!(!sealed.windows(10).any(|w| w == b"tok-secret"), "token must not appear in the blob");
+    assert_eq!(
+        open_session(&mk(1), "dev-a", &sealed).unwrap(),
+        "tok-secret"
+    );
+    assert!(
+        !sealed.windows(10).any(|w| w == b"tok-secret"),
+        "token must not appear in the blob"
+    );
 }
 
 #[test]

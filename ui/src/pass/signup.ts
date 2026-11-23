@@ -47,7 +47,7 @@ const su = (core: PassCore): SignUpLike => {
 }
 
 /** The new session is signed in and unlocked: keep it, remember the email and seal the key for later password unlocks. */
-async function adopt(core: PassCore, session: SessionLike, email: string, phrase: string, password: string): Promise<void> {
+async function adopt(core: PassCore, session: SessionLike, email: string, phrase: string, password: string): Promise<string | undefined> {
   core.dropSession()
   core.session = core.watch(session)
   attachSnapshot(core)
@@ -57,7 +57,7 @@ async function adopt(core: PassCore, session: SessionLike, email: string, phrase
     await core.env.local.set({ sealed: { email: email.toLowerCase(), b64: btoa(String.fromCharCode(...sealed)) } })
   }
   core.touch()
-  await registerDevice(core)
+  return registerDevice(core)
 }
 
 export async function signUpStart(core: PassCore, email: string): Promise<number> {
@@ -74,6 +74,7 @@ export async function signUpSetPassword(core: PassCore, password: string): Promi
   await su(core).setPassword(password)
   flow(core).password = password
 }
+export const signUpMinLength = (core: PassCore): number => su(core).minLength?.() ?? 12
 export async function signUpPhrase(core: PassCore): Promise<string[]> {
   const f = flow(core)
   f.phrase = su(core).phrase()
@@ -102,11 +103,13 @@ export async function recoverStart(core: PassCore, email: string, phrase: string
   await account(core).recoverStart(email.trim(), p, core.driver)
   Object.assign(f, { email: email.trim(), recoverPhrase: p })
 }
-export async function recoverFinish(core: PassCore, newPassword: string): Promise<void> {
+export async function recoverFinish(core: PassCore, newPassword: string): Promise<string | undefined> {
   const f = flow(core)
   if (!f.recoverPhrase) throw new Error('recovery not started')
   const session = await account(core).recoverFinish(newPassword)
   const { email, recoverPhrase } = f
   flows.delete(core)
-  await adopt(core, session, email, recoverPhrase, newPassword)
+  // The password is already changed: a device-registration failure must not read as a failed recovery. It stays in
+  // `core.deviceError` and is returned (the done screen shows it as a notice).
+  return adopt(core, session, email, recoverPhrase, newPassword)
 }

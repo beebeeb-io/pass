@@ -23,18 +23,19 @@ export async function mailCode(email: string): Promise<string> {
 }
 
 /** Create a fresh account through the six sign-up steps; ends on the "You're in" screen. */
-export async function signUp(page: Page, opts: { password?: string } = {}): Promise<Account> {
-  const email = `e2e-${rnd()}@example.com`
+export async function signUp(page: Page, opts: { password?: string; email?: string } = {}): Promise<Account> {
+  const email = opts.email ?? `e2e-${rnd()}@example.com`
   const password = opts.password ?? PASSWORD
   await page.goto('/')
   await page.getByRole('button', { name: t('auth.welcome.create') }).click()
   await page.getByLabel(t('signup.email.label')).fill(email)
-  await page.getByRole('button', { name: t('signup.continue') }).click()
-  await page.getByLabel(t('signup.verify.label')).fill(await mailCode(email))
-  const cont = page.getByRole('button', { name: t('signup.continue') })
-  if (await cont.isVisible().catch(() => false)) await cont.click()
+  await page.getByRole('button', { name: t('signup.email.go') }).click()
+  await page.getByLabel(/-digit code$/).fill(await mailCode(email))
+  const go = page.getByRole('button', { name: t('signup.verify.go') })
+  if (await go.isVisible().catch(() => false)) await go.click() // the code step may submit on its own
   await page.getByLabel(t('signup.terms.agree')).check()
-  await page.getByRole('button', { name: t('signup.terms.accept') }).click()
+  await page.getByLabel(t('signup.terms.know')).check()
+  await page.getByRole('button', { name: t('signup.continue') }).click()
   await page.getByLabel(tx('signup.pw.label')).fill(password)
   await page.getByLabel(t('signup.pw.confirm')).fill(password)
   await page.getByRole('button', { name: t('signup.continue') }).click()
@@ -42,12 +43,12 @@ export async function signUp(page: Page, opts: { password?: string } = {}): Prom
   const phrase = await page.locator('.su-words .w').allTextContents()
   expect(phrase).toHaveLength(12)
   await page.getByLabel(t('signup.phrase.wrote')).check()
-  await page.getByRole('button', { name: t('signup.phrase.wrote') }).click()
+  await page.getByRole('button', { name: t('signup.phrase.go') }).click()
   for (const l of await page.getByLabel(/^Word \d+$/).all()) {
     const n = Number(/Word (\d+)/.exec((await l.evaluate((e) => (e as HTMLInputElement).labels?.[0]?.textContent ?? '')) ?? '')?.[1])
     await l.fill(phrase[n - 1]!)
   }
-  await page.getByRole('button', { name: t('signup.continue') }).click()
+  await page.getByRole('button', { name: t('signup.confirm.go') }).click()
   await page.getByRole('button', { name: t('signup.device.create') }).click()
   await expect(page.getByRole('heading', { name: t('signup.done.title') })).toBeVisible({ timeout: 60_000 })
   return { email, password, phrase }
@@ -67,11 +68,18 @@ export async function createFirstVault(page: Page, name = 'Personal') {
   await expect(page.getByRole('region', { name: t('itemlist.title') })).toBeVisible()
 }
 
+/** From the welcome screen, click Sign in; if the form is already open, do nothing. Waits for either (isVisible does not wait). */
+export async function openSignIn(page: Page) {
+  const welcome = page.getByRole('button', { name: t('auth.welcome.signin') })
+  const email = page.getByLabel(t('auth.field.email'))
+  await welcome.or(email).first().waitFor()
+  if (await welcome.isVisible().catch(() => false)) await welcome.click()
+}
+
 /** Email + password sign-in from the welcome screen. */
 export async function signIn(page: Page, a: Pick<Account, 'email' | 'password'> & Partial<Pick<Account, 'phrase'>>, opts: { restore?: boolean } = {}) {
   await page.goto('/')
-  const welcome = page.getByRole('button', { name: t('auth.welcome.signin') })
-  if (await welcome.isVisible().catch(() => false)) await welcome.click()
+  await openSignIn(page)
   await page.getByLabel(t('auth.field.email')).fill(a.email)
   await page.getByLabel(tx('auth.field.password')).fill(a.password)
   await page.getByRole('button', { name: tx('auth.signin.submit') }).click()
@@ -92,7 +100,14 @@ export async function newUser(browser: Browser): Promise<{ ctx: BrowserContext; 
 export const lockScreen = (p: Page) => p.getByRole('heading', { name: /^Pass is locked$/ })
 export const inShell = (p: Page) => p.getByRole('navigation', { name: t('shell.nav.label') })
 
+/** Settings fill the window (no shell, no account menu): leave them first. */
+async function leaveSettings(page: Page) {
+  const back = page.getByRole('button', { name: t('settings.back') })
+  if (await back.isVisible().catch(() => false)) await back.click()
+}
+
 export async function lockNow(page: Page) {
+  await leaveSettings(page)
   await page.getByRole('button', { name: t('shell.account.menu') }).click()
   await page.getByRole('menuitem', { name: t('shell.menu.lock') }).click()
   await expect(lockScreen(page)).toBeVisible()
@@ -109,7 +124,8 @@ export async function typePin(page: Page, pin: string) {
 }
 
 export async function gotoSettings(page: Page, section?: string) {
-  await page.getByRole('button', { name: t('shell.settings') }).click()
+  const nav = page.getByRole('navigation', { name: t('settings.nav.label') })
+  if (!(await nav.isVisible().catch(() => false))) await page.getByRole('button', { name: t('shell.settings') }).click() // already in Settings: just switch the section
   if (section) await page.getByRole('navigation', { name: t('settings.nav.label') }).getByRole('button', { name: section }).click()
 }
 
@@ -118,12 +134,15 @@ export async function openTool(page: Page, key: string) {
 }
 
 /** New item of `type` (shell.new.<type> menu entry), title filled, optional fields by label regex, saved. */
+/** The editor's submit button: Save, or Done for a note (editor.ts). */
+export const saveButton = (page: Page) => page.getByRole('button', { name: new RegExp(`^(${t('editor.save')}|${t('editor.done')})$`) })
+
 export async function createItem(page: Page, newKey: string, title: string, fields: [RegExp, string][] = []) {
   await page.getByRole('button', { name: t('shell.newItem') }).first().click()
   await page.getByRole('menuitem', { name: t(newKey) }).click()
   await page.getByLabel(t('editor.title')).fill(title)
   for (const [label, value] of fields) await page.getByLabel(label).first().fill(value)
-  await page.getByRole('button', { name: tx('editor.save') }).click()
+  await saveButton(page).click()
   await expect(page.getByText(title).first()).toBeVisible()
 }
 
