@@ -278,6 +278,8 @@ impl State {
     }
 
     pub fn start_upgrade(&mut self) {
+        self.upgrade.reset();
+        self.check_pending_upgrade();
         self.problem = None;
         self.screen = Screen::Upgrade;
     }

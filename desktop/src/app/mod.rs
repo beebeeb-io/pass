@@ -317,6 +317,8 @@ impl State {
             email.text = k.email.clone();
         }
         let lock_ui = LockUi::load(&dir);
+        let upgrade = upgrade::UpgradeUi::default();
+        let _ = upgrade.pending(&dir);
         let local_file = if crate::local::has_local(&dir) {
             crate::net::block_on(beebeeb_pass::local::LocalRootFile::load(
                 &crate::local::FsBackend::new(&dir),
@@ -395,7 +397,7 @@ impl State {
                 file: local_file,
                 ..Default::default()
             },
-            upgrade: upgrade::UpgradeUi::default(),
+            upgrade,
             downgrade: downgrade::DowngradeUi::default(),
             backup: backup::BackupUi::default(),
             #[cfg(debug_assertions)]
@@ -507,6 +509,7 @@ impl State {
         }
         self.touch();
         self.browsers_open();
+        self.land_pending_upgrade();
         if std::mem::take(&mut self.quick_pending) {
             self.quick = true;
             self.quick_query.clear();
