@@ -9,7 +9,7 @@ use beebeeb_core::kdf::MasterKey;
 use beebeeb_core::product_keys::{derive_product_key, Product, ProductKey};
 use beebeeb_pass::api::*;
 use beebeeb_pass::attach::{self, CHUNK_SIZE};
-use beebeeb_pass::cache::MemoryCache;
+use beebeeb_pass::cache::{MemoryCache, PassCache};
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, Passkey, VaultMeta};
 use beebeeb_pass::store::{LocalTransport, MemoryBackend};
@@ -522,7 +522,6 @@ async fn assert_separate_complete(
     r.pull(&seed.vault).await.unwrap();
     let lm = l.cache().list_items(&seed.vault).unwrap();
     let rm = r.cache().list_items(&seed.vault).unwrap();
-    use beebeeb_pass::cache::PassCache;
     assert_eq!(lm.len(), rm.len());
     assert_eq!(fake.live(&seed.vault), lm.len());
     for (id, c) in &lm {
@@ -742,7 +741,6 @@ fn merge_keep_both_adds_every_local_item() {
         let mut r = rc(&fake);
         r.list_vaults(&aroot).await.unwrap();
         r.pull(&into).await.unwrap();
-        use beebeeb_pass::cache::PassCache;
         // account items untouched
         assert_eq!(
             r.cache()
@@ -793,7 +791,6 @@ fn merge_keep_newer_local_wins_or_account_wins() {
         let mut r = rc(&fake);
         r.list_vaults(&aroot).await.unwrap();
         r.pull(&into).await.unwrap();
-        use beebeeb_pass::cache::PassCache;
         let a1 = r.cache().get_item(&into, &acc[0]).unwrap().unwrap();
         assert_eq!(a1.item.title, "L1");
         assert_eq!(a1.revision > 1, true, "written over the account revision");
@@ -854,7 +851,6 @@ fn merge_id_collision_gets_a_new_id_and_new_attachment_ids() {
         let mut r = rc(&fake);
         r.list_vaults(&aroot).await.unwrap();
         r.pull(&into).await.unwrap();
-        use beebeeb_pass::cache::PassCache;
         assert_eq!(
             r.cache()
                 .get_item(&into, &note)
@@ -946,23 +942,23 @@ fn interrupted_attachment_is_deleted_and_copied_again() {
         let seed = seed_local(&lroot, false).await;
         let fake = Fake::default();
         let saved = st();
-        // vault + 13 items = 14 puts, then the 3-chunk file: create, chunk 0, then the network drops.
-        // Which attachment goes first depends on the id order, so drop mid-way through whichever it is.
-        fake.0.borrow_mut().budget = Some(14 + 2);
-        assert!(go(
-            &seed,
-            &fake,
-            &lroot,
-            &aroot,
-            &Target::Separate,
-            DuplicateRule::KeepBoth,
-            &saved
-        )
-        .await
-        .is_err());
-        // a half-written attachment is left behind (the cleanup delete is not a mutating call here, so
-        // simulate the crash case: put it back as the process dying would have)
-        fake.0.borrow_mut().atts.entry("ghost".into()).or_default();
+        // A crash left both attachments half-written (id known, one stray chunk, not complete).
+        let mut l = lc(&seed.shared);
+        l.list_vaults(&lroot).await.unwrap();
+        l.pull(&seed.vault).await.unwrap();
+        for id in [seed.att_items.0, seed.att_items.1] {
+            let a = l
+                .cache()
+                .get_item(&seed.vault, &id)
+                .unwrap()
+                .unwrap()
+                .item
+                .attachments[0]
+                .clone();
+            let mut s = fake.0.borrow_mut();
+            let e = s.atts.entry(a.id).or_default();
+            e.chunks.insert(0, b"stale".to_vec());
+        }
         go(
             &seed,
             &fake,
@@ -974,13 +970,9 @@ fn interrupted_attachment_is_deleted_and_copied_again() {
         )
         .await
         .unwrap();
+        assert_eq!(fake.att_count(), 2);
+        assert!(fake.0.borrow().atts.values().all(|a| a.complete));
         assert_separate_complete(&seed, &fake, &lroot, &aroot).await;
-        assert!(fake
-            .0
-            .borrow()
-            .atts
-            .values()
-            .all(|a| a.complete || a.chunks.is_empty()));
         let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
         assert!(rep.mismatches.is_empty() && j.verified);
     });
