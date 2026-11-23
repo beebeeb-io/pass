@@ -171,6 +171,7 @@ export class Pass implements PassApi {
   vaultTravelSafe(...a: Parameters<PassApi['vaultTravelSafe']>): ReturnType<PassApi['vaultTravelSafe']> { return travel.vaultTravelSafe(this.core, ...a) }
   generatePassphrase(...a: Parameters<PassApi['generatePassphrase']>): ReturnType<PassApi['generatePassphrase']> { return tools.generatePassphrase(this.core, ...a) }
   generatePin(...a: Parameters<PassApi['generatePin']>): ReturnType<PassApi['generatePin']> { return tools.generatePin(this.core, ...a) }
+  sshInspect(...a: Parameters<PassApi['sshInspect']>): ReturnType<PassApi['sshInspect']> { return tools.sshInspect(this.core, ...a) }
   sshKeygen(...a: Parameters<PassApi['sshKeygen']>): ReturnType<PassApi['sshKeygen']> { return tools.sshKeygen(this.core, ...a) }
   importFormats(...a: Parameters<PassApi['importFormats']>): ReturnType<PassApi['importFormats']> { return importA.importFormats(this.core, ...a) }
   guessImportFormat(...a: Parameters<PassApi['guessImportFormat']>): ReturnType<PassApi['guessImportFormat']> { return importA.guessImportFormat(this.core, ...a) }

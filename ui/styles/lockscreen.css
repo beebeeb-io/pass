@@ -3,7 +3,7 @@
 .lock-card > button.alt { margin-top: -4px; }
 .lock-card button.primary, .lock-card button.alt { width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; }
 .lock-card button:disabled { opacity: 0.55; cursor: not-allowed; }
-.lock-screen { min-height: 100vh; box-sizing: border-box; display: flex; align-items: center; justify-content: center; padding: 24px; }
+.lock-screen { min-height: 100vh; min-height: 100dvh; box-sizing: border-box; display: flex; align-items: center; justify-content: center; padding: 24px; }
 .lock-screen .lock-group { max-width: 380px; align-items: center; text-align: center; gap: 12px; }
 .lock-screen .lock-group .lockup { align-self: center; margin-bottom: 8px; }
 .lock-group h1 { font-size: var(--fs-h1); line-height: var(--lh-h1); margin: 0; }
@@ -41,6 +41,6 @@
 .lock-field-ic { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; color: var(--ink-3); pointer-events: none; }
 .lock-field input[type=password] { padding-left: 32px; }
 /* Self-sufficient centring when the host page loads only this sheet (extension vault tab). */
-.lock-screen { width: 100%; min-height: 100vh; }
+.lock-screen { width: 100%; min-height: 100vh; min-height: 100dvh; }
 .lock-screen .lock-group { width: 380px; max-width: 100%; display: flex; flex-direction: column; align-items: center; text-align: center; }
 .lock-card button.primary { min-height: 32px; }

@@ -54,7 +54,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   }
   const ctx: Ctx = {
     pass, opts, vaults, vault: vaults[0]!, rows: [], sel: undefined, filter: {},
-    load, reloadVaults, setVault, drawAll, go, select, fail, render, setFilter,
+    load, reloadVaults, setVault, drawAll, go, select, fail, render, setFilter, back,
   }
   if (!vaults.length) { show(noVaults(ctx)); return () => {} }
 
@@ -87,7 +87,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       try { s = await pass.state() } catch { return }
       if (s === 'unlocked') { void emergencyAsk(); return void status() }
       askedFetched = false; asked = []
-      stop?.(); ctx.rows = []; ctx.sel = undefined; revealed.clear(); ctx.filter = {}
+      stop?.(); snaps.clear(); ctx.rows = []; ctx.sel = undefined; revealed.clear(); ctx.filter = {}
       await clearClipboardNow()
       await render()
     } finally { busy = false }
@@ -129,7 +129,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   }
   async function setVault(v: Vault) {
     ctx.vault = v; ctx.sel = undefined; ctx.filter = {}; search.value = ''; panel = { k: 'item' }; view = 'list'; setNav(false)
-    await load(); drawAll()
+    await load(); drawAll(); record('push')
   }
   let sideReady = false
   await load()
@@ -181,7 +181,9 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   } catch { /* no BroadcastChannel: the poll covers it */ }
   document.addEventListener('keydown', onKey)
   document.addEventListener('pointerdown', onOutside)
+  window.addEventListener('popstate', onPop)
   stop = () => {
+    window.removeEventListener('popstate', onPop); snaps.clear()
     clearInterval(poll); timers.forEach(clearTimeout); chan?.close()
     root.removeEventListener('pointerdown', idle); root.removeEventListener('keydown', idle)
     document.removeEventListener('keydown', onKey); document.removeEventListener('pointerdown', onOutside)
@@ -196,18 +198,87 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     top.querySelector('.navtoggle')?.setAttribute('aria-expanded', String(open))
   }
   function setView(v: 'list' | 'detail') { view = v; app.setAttribute('data-view', v) }
+
+  // Browser history (pm-3): every panel change, item open and settings page is one entry, so Back stays inside the app.
+  // The history state holds only an opaque token and an index; what each index shows lives in `snaps` (page memory),
+  // which lock, sign-out and stop clear. A URL never changes. After a lock nothing listens, so Back shows the lock screen.
+  interface Snap { panel: Panel; sel?: string; filter: ListFilter; view: 'list' | 'detail'; vault: string }
+  const token = Math.random().toString(36).slice(2)
+  const snaps = new Map<number, Snap>()
+  let idx = 0
+  let restoring = false
+  let quiet = false
+  const snapNow = (): Snap => ({ panel, sel: ctx.sel, filter: { ...filt() }, view, vault: ctx.vault.id })
+  const keyOf = (n: Snap) => JSON.stringify([n.panel.k, (n.panel as { tab?: string; type?: string; view?: string }).tab, (n.panel as { type?: string }).type,
+    (n.panel as { row?: ItemRow }).row?.id, n.sel, n.filter, n.view, n.vault])
+  function record(mode: 'push' | 'replace') {
+    if (restoring) return
+    const now = snapNow()
+    const prev = snaps.get(idx)
+    if (mode === 'push' && prev && keyOf(prev) === keyOf(now)) mode = 'replace'
+    if (mode === 'push') { for (const k of [...snaps.keys()]) if (k > idx) snaps.delete(k); idx++ }
+    snaps.set(idx, now)
+    try { history[mode === 'push' ? 'pushState' : 'replaceState']({ bb: token, i: idx }, '') } catch { /* no history */ }
+  }
+  /** Back inside the app when there is an entry to go back to; `fallback` when this is the first one. */
+  function back(fallback?: () => void) {
+    if (idx > 0) return history.back() // onPop runs the editor's leave check
+    void (async () => { if (await mayLeave()) fallback?.() })()
+  }
+  /** The open editor's "can I leave?" check (unsaved draft -> confirm dialog). True when nothing blocks. */
+  async function mayLeave() { return panel.k !== 'edit' || !ctx.canLeave || await ctx.canLeave() }
+  let popping = false
+  async function onPop() {
+    if (popping || restoring) return
+    if (panel.k === 'edit') {
+      popping = true
+      let ok = true
+      try { ok = await mayLeave() } finally { popping = false }
+      if (!ok) { try { history.pushState({ bb: token, i: idx }, '') } catch { /* no history */ } return }
+    }
+    const st = history.state as { bb?: string; i?: number } | null
+    const snap = st?.bb === token && typeof st.i === 'number' ? snaps.get(st.i) : undefined
+    restoring = true
+    try {
+      if (!snap) {
+        // An entry from an earlier unlock (or a reload): nothing of it is kept, show the vault home
+        idx = 0; snaps.clear()
+        ctx.sel = undefined; ctx.filter = {}; search.value = ''; panel = { k: 'item' }; setNav(false); setView('list')
+        revealed.clear(); drawAll()
+        restoring = false; record('replace')
+        return
+      }
+      idx = st!.i!
+      if (snap.vault !== ctx.vault.id) {
+        const v = ctx.vaults.find((x) => x.id === snap.vault)
+        if (v) { ctx.vault = v; await load() }
+      }
+      ctx.filter = { ...snap.filter }
+      search.value = snap.filter.q ?? ''
+      ctx.sel = snap.sel && ctx.rows.some((r) => r.id === snap.sel) ? snap.sel : undefined
+      revealed.clear()
+      panel = snap.panel; setNav(false); setView(snap.view)
+      drawAll()
+    } finally { restoring = false }
+  }
   function setFilter(f: ListFilter) {
+    const typing = same({ ...filt(), q: undefined }, { ...f, q: undefined }) && panel.k === 'item'
     ctx.filter = f
     if (search.value !== (f.q ?? '')) search.value = f.q ?? ''
     panel = { k: 'item' }; setNav(false); setView('list')
     drawList(); drawDetail(); drawSide()
+    record(typing ? 'replace' : 'push')
   }
   function go(p: Panel) {
     if (p.k === 'list') return setFilter(p.filter)
+    const leavingEdit = panel.k === 'edit' && p.k === 'item' // a cancelled editor leaves no entry behind
     panel = p; setNav(false); setView('detail'); drawDetail(); drawSide()
+    record(leavingEdit ? 'replace' : 'push')
   }
   function select(id: string) {
+    const leavingEdit = panel.k === 'edit' // a saved editor is replaced by the item it made
     ctx.sel = id; revealed.clear(); panel = { k: 'item' }; setView('detail'); drawList(); drawDetail(); drawSide()
+    record(quiet || leavingEdit ? 'replace' : 'push')
   }
   const current = () => ctx.rows.find((r) => r.id === ctx.sel)
 
@@ -355,7 +426,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     edit: (p) => editPanel(ctx, p.row, p.type, p.draft as Item | undefined),
     generator: () => generatorPanel(ctx),
     import: () => importPanel(ctx),
-    settings: () => settingsPanel(ctx),
+    settings: (p) => settingsPanel(ctx, p),
     list: (p) => itemlistPanel(ctx, p),
     history: (p) => historyPanel(ctx, p),
     share: (p) => sharePanel(ctx, p),
@@ -373,9 +444,10 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   const modeOf = (k: string) => k === 'settings' || k === 'account' ? 'settings' : TOOLS.includes(k) ? 'tool' : 'list'
   function drawDetail() {
     app.setAttribute('data-mode', modeOf(panel.k))
+    ctx.canLeave = undefined
     const body = (PANEL[panel.k] as (p: Panel) => HTMLElement)(panel)
     detail.replaceChildren(
-      h('button', { class: 'backbtn', type: 'button', onclick: () => { if (modeOf(panel.k) === 'list') setView('list'); else setFilter(filt()) } }, icon('back', 16), t('shell.back')), body)
+      h('button', { class: 'backbtn', type: 'button', onclick: () => { back(() => { if (modeOf(panel.k) === 'list') { setView('list'); record('replace') } else setFilter(filt()) }) } }, icon('back', 16), t('shell.back')), body)
   }
   function drawAll() { drawSide(); drawTop(); drawList(); drawDetail() }
 
@@ -389,7 +461,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       if (navOpen) { setNav(false); return }
       if (typing(e) && search.value) { setFilter({ ...filt(), q: undefined }); return }
       if (typing(e)) return (e.target as HTMLElement).blur()
-      if (view === 'detail') setView('list')
+      if (view === 'detail' && window.matchMedia?.('(max-width: 719px)').matches) back(() => { setView('list'); record('replace') })
       return
     }
     if (mod || e.altKey) return
@@ -402,7 +474,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       const i = rs.findIndex((r) => r.id === ctx.sel)
       const n = e.key === 'ArrowDown' ? Math.min(rs.length - 1, i + 1) : Math.max(0, i < 0 ? 0 : i - 1)
       const next = rs[n]!
-      if (next.id !== ctx.sel) { const keep = view; select(next.id); setView(keep) }
+      if (next.id !== ctx.sel) { const keep = view; quiet = true; select(next.id); quiet = false; setView(keep); record('replace') }
       return
     }
     if (e.key === 'Enter' && !typing(e) || e.key === 'Enter' && e.target === search) {
@@ -418,6 +490,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   }
 
   drawAll()
+  record('replace')
   listCol.tabIndex = -1
   listCol.focus({ preventScroll: true })
   void status()

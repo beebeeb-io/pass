@@ -69,6 +69,7 @@ export const chromeTools: Tools = {
   generatePassphrase: async (w, s, c, n) => (await wasmTools()).generatePassphrase(w, s, c, n),
   generatePin: async (len) => (await wasmTools()).generatePin(len),
   sshKeygen: async (comment) => (await wasmTools()).sshKeygen(comment),
+  sshInspect: async (pub, priv) => (await wasmTools()).sshInspect(pub, priv),
   importFormats: async () => (await wasmTools()).importFormats() as ImportFormatInfo[],
   guessImportFormat: async (name, first) => ((await wasmTools()).guessImportFormat(name, first) as string | undefined) ?? null,
   pinValid: async (pin) => (await wasmTools()).pinValid(pin),

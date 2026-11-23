@@ -1,0 +1,40 @@
+import { webkit, chromium, devices } from '@playwright/test'
+import { loadSeed } from './lib.ts'
+import { signIn } from '../e2e/lib/app.ts'
+const seed = loadSeed('http://localhost:5175'); const A = seed.accounts.find((x) => x.id === 'A')!
+const out = '/home/example/code/beebeeb.io/board/evidence/pass-mobile/finish'
+const say = (k: string, v: unknown) => console.log(k, JSON.stringify(v))
+const wk = await webkit.connect('ws://127.0.0.1:3055/')
+const ch = await chromium.launch()
+for (const [name, b, dev] of [['wk390', wk, devices['iPhone 13']], ['ch1440', ch, { viewport: { width: 1440, height: 900 } }]] as const) {
+  const m = name === 'wk390'
+  const ctx = await b.newContext({ ...dev, baseURL: seed.web })
+  const p = await ctx.newPage(); await signIn(p, A, { restore: true }); await p.waitForTimeout(1500)
+  await p.getByRole('button', { name: 'Not now' }).click().catch(() => {})
+  const tap = (l: any) => (m ? l.tap() : l.click())
+  const shot = (n: string) => p.screenshot({ path: `${out}/${name}-${n}.png` })
+  say(name + ' 1 viewport', await p.evaluate(() => ({ ih: innerHeight, sh: document.documentElement.scrollHeight, sw: document.documentElement.scrollWidth })))
+  if (m) { await tap(p.locator('.navtoggle')); await p.waitForTimeout(500)
+    say(name + ' 1 drawer', await p.evaluate(() => { const it = [...document.querySelector('nav')!.querySelectorAll('a,button')]; return { bottom: it[it.length - 1].getBoundingClientRect().bottom, ih: innerHeight } })); await shot('1-drawer')
+    await p.getByText('Personal', { exact: true }).first().tap().catch(() => {}); await p.waitForTimeout(500)
+    if (await p.locator('.navtoggle[aria-expanded=true]').count()) await p.touchscreen.tap(385, 300) }
+  await shot('2-list')
+  say(name + ' 6 plus', await p.locator('.newround').count() ? await p.locator('.newround').evaluate((e) => ({ c: getComputedStyle(e).color, bg: getComputedStyle(e).backgroundColor, svg: getComputedStyle(e.querySelector('svg')!).color })) : 'desktop button')
+  const rows = p.locator('.il-row'); say(name + ' rows', await rows.count())
+  await tap(rows.first()); await p.waitForTimeout(900)
+  say(name + ' 2 oneTap', await p.evaluate(() => ({ edit: !![...document.querySelectorAll('button')].find((x) => x.textContent?.trim() === 'Edit') })))
+  await shot('2-one-tap')
+  if (m) { await p.goBack(); await p.waitForTimeout(600)
+    say(name + ' 3 backToList', { rows: await p.locator('.il-row').count(), detailEdit: !![...await p.locator('button').allTextContents()].find((x) => x.trim() === 'Edit'), url: p.url() }); await shot('3-back-list') }
+  if (m) { await tap(p.locator('.navtoggle')); await p.waitForTimeout(400); await tap(p.locator('button.ib[title=Settings]').or(p.getByRole('button', { name: 'Settings' })).first()); await p.waitForTimeout(800) }
+  else await p.locator('button.ib[title=Settings]').or(p.getByRole('button', { name: 'Settings' })).first().click().catch(() => {})
+  await p.waitForTimeout(500); await shot('7-settings-index')
+  const left = () => p.evaluate(() => { const r: any = {}; document.querySelectorAll('.set-main *').forEach(() => {}); const els = [...document.querySelectorAll('.set-main .set-row, .set-main .group, .set-main h1, .set-main h2, .set-main .row')].slice(0, 6).map((e) => Math.round(e.getBoundingClientRect().left)); const hair = [...document.querySelectorAll('*')].filter((e) => { const s = getComputedStyle(e); return parseFloat(s.borderRightWidth) > 0 && s.borderRightStyle !== 'none' && e.getBoundingClientRect().right > 380 && e.getBoundingClientRect().width > 0 && s.visibility !== 'hidden' && e.getBoundingClientRect().height > 100 }).map((e) => e.className); return { lefts: els, hair, sw: document.documentElement.scrollWidth } })
+  say(name + ' 7 index', await left())
+  await tap(p.getByText('Auto-lock', { exact: true }).first()); await p.waitForTimeout(800); await shot('7-autolock')
+  say(name + ' 7 autolock', await left())
+  say(name + ' 7 pinBtns', await p.evaluate(() => [...document.querySelectorAll('button')].filter((x) => /PIN|passkey/i.test(x.textContent ?? '')).map((x) => ({ t: x.textContent?.trim(), h: Math.round(x.getBoundingClientRect().height) }))))
+  if (m) { await p.goBack(); await p.waitForTimeout(600); say(name + ' 3 settingsBack', { hasAutolockTitle: await p.getByText('Auto-lock', { exact: true }).count() }); await shot('3-settings-back') }
+  await ctx.close()
+}
+await wk.close(); await ch.close()
