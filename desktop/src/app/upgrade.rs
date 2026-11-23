@@ -1,4 +1,573 @@
-//! State of the upgrade screens (po-08 stub; a later item fills it in).
+//! "Turn on sync": the local vault becomes an account vault. State machine of the screens; the work itself is
+//! `flow::upgrade` (prove, plan, run, finalize). The local vault stays unlocked and unchanged until `finalize`.
+
+#[allow(unused_imports)]
+use super::*;
+
+use std::cell::OnceCell;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use beebeeb_pass::upgrade::{DuplicateRule, Journal, Progress, Target, UpgradePlan, VerifyReport};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpStep {
+    /// What sync needs; sign in, get Beebeeb, show the phrase. A pending journal shows "Finish turning on sync".
+    #[default]
+    Intro,
+    /// Signed in: prove this vault's phrase (or the account's) opens the account.
+    Prove,
+    Preview,
+    /// Keep as a separate vault, or merge into one of the account's.
+    Choose,
+    Duplicates,
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Separate,
+    Merge,
+}
+
+/// Progress of the running job, written by the worker, read when the bar is drawn.
+#[derive(Default)]
+pub struct Bar {
+    pub done: AtomicU64,
+    pub total: AtomicU64,
+}
 
 #[derive(Default)]
-pub struct UpgradeUi {}
+pub struct UpgradeUi {
+    /// The person started "Turn on sync" and the sign-in screens are theirs for this purpose.
+    pub active: bool,
+    pub resume: bool,
+    pub step: UpStep,
+    pub account_phrase: TextEdit,
+    pub own_phrase: bool,
+    pub plan: Option<UpgradePlan>,
+    pub pick: Option<Pick>,
+    pub merge_into: Option<Uuid>,
+    pub report: Option<VerifyReport>,
+    pub bar: Arc<Bar>,
+    /// What the journal on disk says, read once per visit to the intro.
+    pub probe: OnceCell<Option<Journal>>,
+}
+
+impl UpgradeUi {
+    fn reset(&mut self) {
+        self.account_phrase.clear();
+        *self = UpgradeUi::default();
+    }
+
+    /// An unfinished upgrade on disk (read once; `State::check_pending_upgrade` re-reads).
+    pub fn pending(&self, dir: &std::path::Path) -> Option<&Journal> {
+        self.probe
+            .get_or_init(|| flow::upgrade::pending(dir))
+            .as_ref()
+    }
+
+    /// Continue is enabled once one card is chosen (and, for Merge, a vault).
+    pub fn choice_ready(&self) -> bool {
+        match self.pick {
+            Some(Pick::Separate) => true,
+            Some(Pick::Merge) => self.merge_into.is_some(),
+            None => false,
+        }
+    }
+
+    pub fn fraction(&self) -> f32 {
+        let total = self.bar.total.load(Ordering::Relaxed);
+        if total == 0 {
+            return 0.0;
+        }
+        (self.bar.done.load(Ordering::Relaxed) as f32 / total as f32).min(1.0)
+    }
+}
+
+/// An account with no vault has nothing to choose between. (An account whose only vault is empty is told apart
+/// by `run`, which drops that placeholder; the plan does not say how full a vault is.)
+pub fn skips_choice(plan: &UpgradePlan) -> bool {
+    plan.account_vaults.is_empty()
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The preview's two lines.
+pub fn preview_lines(plan: &UpgradePlan) -> (String, Option<String>) {
+    let items: usize = plan.vaults.iter().map(|v| v.items).sum();
+    let keys: usize = plan.vaults.iter().map(|v| v.passkeys).sum();
+    let bytes: u64 = plan.vaults.iter().map(|v| v.attachment_bytes).sum();
+    let past: usize = plan.vaults.iter().map(|v| v.history_dropped).sum();
+    let up = format!(
+        "{}, {}, {}, {:.1} MB attachments will be uploaded, encrypted on this computer. Beebeeb can't read them.",
+        plural(plan.vaults.len(), "vault", "vaults"),
+        plural(items, "item", "items"),
+        plural(keys, "passkey", "passkeys"),
+        bytes as f64 / 1_048_576.0,
+    );
+    let hist = (past > 0).then(|| {
+        format!(
+            "{} stay on this computer only.",
+            plural(past, "past version", "past versions")
+        )
+    });
+    (up, hist)
+}
+
+const WRONG_PHRASE: &str = "That phrase doesn't belong to this account. Nothing was uploaded.";
+
+impl State {
+    /// Re-read the journal: call at app start (a pending upgrade shows "Finish turning on sync").
+    pub fn check_pending_upgrade(&mut self) {
+        self.upgrade.probe = OnceCell::new();
+        let _ = self.upgrade.pending(&self.dir.clone());
+    }
+
+    /// Intro: "I have an account: sign in". The local vault stays unlocked behind the sign-in screens.
+    pub fn up_sign_in(&mut self) {
+        self.upgrade.active = true;
+        self.upgrade.resume = false;
+        self.go_sign_in();
+    }
+
+    /// Intro with a pending journal: "Finish turning on sync" signs in again, proves, and runs the rest.
+    pub fn up_resume(&mut self) {
+        self.upgrade.active = true;
+        self.upgrade.resume = true;
+        self.go_sign_in();
+    }
+
+    /// `pass_on`, while upgrading: the account is signed in and has Pass; next is the proof.
+    pub(super) fn upgrade_signed_in(&mut self) {
+        self.problem = None;
+        self.upgrade.step = UpStep::Prove;
+        self.screen = Screen::Upgrade;
+    }
+
+    fn ending_session(&mut self) {
+        let session = self.session.clone();
+        self.spawn(move || {
+            flow::sign_out_session(&session);
+            Done::Apply(Box::new(|_: &mut State| {}))
+        });
+    }
+
+    /// "Cancel"/"Not now"/"Back": before Run nothing was changed. The half session ends, the local vault stays.
+    pub fn up_cancel(&mut self) {
+        if self.upgrade.step == UpStep::Running && self.busy {
+            return;
+        }
+        let signed_in = self.upgrade.step != UpStep::Intro;
+        self.upgrade.reset();
+        self.signin_password = None;
+        self.phrase.clear();
+        self.problem = None;
+        if signed_in {
+            self.ending_session();
+        }
+        self.screen = if self.open.is_some() {
+            Screen::Vault
+        } else {
+            Screen::Locked
+        };
+    }
+
+    /// Pass is off for the account being used to upgrade: back to the local vault, with a line saying why.
+    pub(super) fn upgrade_not_enabled(&mut self) {
+        self.upgrade.reset();
+        self.signin_password = None;
+        self.ending_session();
+        self.screen = if self.open.is_some() {
+            Screen::Vault
+        } else {
+            Screen::Locked
+        };
+        self.note =
+            Some("Pass isn't enabled for that account yet. Your vault is unchanged.".into());
+    }
+
+    /// Prove: `own` uses this vault's phrase; otherwise the account's phrase from the field.
+    pub fn up_prove(&mut self, own: bool) {
+        if self.busy || !self.upgrade.active {
+            return;
+        }
+        let words = if own {
+            None
+        } else {
+            let w = Zeroizing::new(self.upgrade.account_phrase.text.trim().to_string());
+            if w.is_empty() {
+                self.problem = Some("Enter your account's recovery phrase.");
+                return;
+            }
+            Some(w)
+        };
+        self.upgrade.account_phrase.clear();
+        self.problem = None;
+        let session = self.session.clone();
+        self.spawn(move || {
+            let result = flow::upgrade::prove(&session, words.as_deref().map(String::as_str));
+            Done::Apply(Box::new(move |s: &mut State| s.prove_done(result)))
+        });
+    }
+
+    pub(crate) fn prove_done(&mut self, result: Result<bool, Fail>) {
+        if !self.upgrade.active {
+            return;
+        }
+        match result {
+            Ok(true) => self.plan_for(None),
+            Ok(false) | Err(Fail::WrongKey) => self.problem = Some(WRONG_PHRASE),
+            Err(f) => self.problem = Some(f.words()),
+        }
+    }
+
+    fn plan_for(&mut self, target: Option<Target>) {
+        let session = self.session.clone();
+        self.spawn(move || {
+            let result = flow::upgrade::plan(&session, target.as_ref());
+            Done::Apply(Box::new(move |s: &mut State| s.plan_done(target, result)))
+        });
+    }
+
+    pub(crate) fn plan_done(&mut self, target: Option<Target>, result: Result<UpgradePlan, Fail>) {
+        if !self.upgrade.active {
+            return;
+        }
+        let plan = match result {
+            Ok(p) => p,
+            Err(f) => {
+                self.problem = Some(f.words());
+                return;
+            }
+        };
+        match target {
+            // The first plan: the preview (or, on resume, straight on with what the journal decided).
+            None => {
+                self.problem = None;
+                self.upgrade.plan = Some(plan);
+                let saved = self.upgrade.pending(&self.dir.clone()).cloned();
+                match saved.filter(|_| self.upgrade.resume) {
+                    Some(j) if j.target.is_some() => {
+                        let t = j.target.unwrap_or(Target::Separate);
+                        self.start_run(t, j.rule.unwrap_or(DuplicateRule::KeepBoth));
+                    }
+                    _ => self.upgrade.step = UpStep::Preview,
+                }
+            }
+            // The plan for a merge: duplicates need a rule first.
+            Some(t) => {
+                let dups = !plan.duplicates.is_empty();
+                self.upgrade.plan = Some(plan);
+                if dups {
+                    self.upgrade.step = UpStep::Duplicates;
+                } else {
+                    self.start_run(t, DuplicateRule::KeepBoth);
+                }
+            }
+        }
+    }
+
+    /// Preview > Continue.
+    pub fn up_preview_continue(&mut self) {
+        if self.busy {
+            return;
+        }
+        let skip = self.upgrade.plan.as_ref().is_some_and(skips_choice);
+        if skip {
+            self.start_run(Target::Separate, DuplicateRule::KeepBoth);
+        } else {
+            self.upgrade.step = UpStep::Choose;
+        }
+    }
+
+    pub fn up_pick(&mut self, pick: Pick) {
+        self.upgrade.pick = Some(pick);
+        // One vault in the account: the card names it, and choosing the card is choosing it.
+        if pick == Pick::Merge && self.upgrade.merge_into.is_none() {
+            if let Some(p) = &self.upgrade.plan {
+                if let [only] = p.account_vaults.as_slice() {
+                    self.upgrade.merge_into = Some(only.id);
+                }
+            }
+        }
+    }
+
+    pub fn up_pick_vault(&mut self, id: Uuid) {
+        self.upgrade.pick = Some(Pick::Merge);
+        self.upgrade.merge_into = Some(id);
+    }
+
+    /// Choose > Continue (disabled until a card is chosen).
+    pub fn up_choose_continue(&mut self) {
+        if self.busy || !self.upgrade.choice_ready() {
+            return;
+        }
+        match (self.upgrade.pick, self.upgrade.merge_into) {
+            (Some(Pick::Merge), Some(into)) => self.plan_for(Some(Target::Merge { into })),
+            _ => self.start_run(Target::Separate, DuplicateRule::KeepBoth),
+        }
+    }
+
+    /// Duplicates: "Keep both" or "Keep newer".
+    pub fn up_rule(&mut self, rule: DuplicateRule) {
+        if self.busy {
+            return;
+        }
+        if let Some(into) = self.upgrade.merge_into {
+            self.start_run(Target::Merge { into }, rule);
+        }
+    }
+
+    fn start_run(&mut self, target: Target, rule: DuplicateRule) {
+        self.problem = None;
+        self.upgrade.step = UpStep::Running;
+        self.upgrade.bar = Arc::new(Bar::default());
+        let bar = self.upgrade.bar.clone();
+        let (session, dir, waker) = (self.session.clone(), self.dir.clone(), self.waker.clone());
+        self.spawn(move || {
+            let result = flow::upgrade::run(&session, &dir, target, rule, &mut |p: Progress| {
+                bar.done.store(p.done, Ordering::Relaxed);
+                bar.total.store(p.total, Ordering::Relaxed);
+                if let Some(w) = &waker {
+                    w();
+                }
+            });
+            Done::Apply(Box::new(move |s: &mut State| s.run_done(result)))
+        });
+    }
+
+    pub(crate) fn run_done(&mut self, result: Result<VerifyReport, Fail>) {
+        if !self.upgrade.active {
+            return;
+        }
+        match result {
+            Ok(r) if r.mismatches.is_empty() => {
+                self.upgrade.report = Some(r);
+                self.upgrade.step = UpStep::Done;
+            }
+            Ok(r) => {
+                self.upgrade.report = Some(r);
+                self.problem = Some(
+                    "Some items didn't match after uploading. Nothing was removed from this computer.",
+                );
+                self.upgrade.step = UpStep::Failed;
+            }
+            Err(f) => {
+                self.problem = Some(f.words());
+                self.upgrade.step = UpStep::Failed;
+            }
+        }
+    }
+
+    /// Done: the account vault opens in place of the local one.
+    pub fn up_finish(&mut self) {
+        if self.busy || self.upgrade.step != UpStep::Done {
+            return;
+        }
+        let Some(password) = self.signin_password.clone() else {
+            self.problem = Some("Sign in again to continue.");
+            return;
+        };
+        let (session, dir, api, email, hello) = (
+            self.session.clone(),
+            self.dir.clone(),
+            self.api.clone(),
+            self.email.text.clone(),
+            self.hello_ok,
+        );
+        self.spawn(move || {
+            let result = flow::upgrade::finalize(&session, &dir, &api, &email, password, hello);
+            Done::Apply(Box::new(move |s: &mut State| match result {
+                Ok(o) => {
+                    s.upgrade.reset();
+                    if !crate::local::has_local(&s.dir) {
+                        s.local.file = None;
+                    }
+                    s.opened(o);
+                }
+                Err(f) => s.problem = Some(f.words()),
+            }))
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use beebeeb_pass::sync::VaultInfo;
+    use beebeeb_pass::upgrade::PlanVault;
+
+    /// A real local vault, unlocked: what "Turn on sync" starts from.
+    fn local_vault() -> State {
+        let dir = std::env::temp_dir().join(format!("bbpass-up-{}", Uuid::new_v4()));
+        let mut s = State::with(
+            dir,
+            Net::new(crate::net::fake::Server::default()),
+            "http://test/api".into(),
+            false,
+        );
+        s.start_local();
+        let pw = "correct horse battery staple 42".to_string();
+        s.local.password.replace_text(pw.clone());
+        s.local.confirm.replace_text(pw);
+        s.local_password_next();
+        for _ in 0..1200 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            s.drain();
+            if !s.busy {
+                break;
+            }
+        }
+        s.local_phrase_later();
+        s.local_finish();
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        s
+    }
+
+    fn fresh() -> (State, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("bbpass-up-{}", Uuid::new_v4()));
+        let s = State::with(
+            dir.clone(),
+            Net::new(crate::net::fake::Server::default()),
+            "http://test/api".into(),
+            false,
+        );
+        (s, dir)
+    }
+
+    fn vault(name: &str) -> VaultInfo {
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(), "role": "owner", "revision": 1,
+            "name": name, "icon": "", "color": ""
+        }))
+        .expect("VaultInfo")
+    }
+
+    fn plan(account: Vec<VaultInfo>) -> UpgradePlan {
+        UpgradePlan {
+            vaults: vec![PlanVault {
+                id: Uuid::new_v4(),
+                name: "Personal".into(),
+                items: 12,
+                passkeys: 2,
+                totp: 1,
+                attachments: 1,
+                attachment_bytes: 3 * 1_048_576,
+                history_dropped: 4,
+            }],
+            account_vaults: account,
+            same_root: true,
+            duplicates: vec![],
+        }
+    }
+
+    #[test]
+    fn continue_is_disabled_until_a_card_is_chosen() {
+        let (mut s, dir) = fresh();
+        let two = vec![vault("Work"), vault("Home")];
+        s.upgrade.active = true;
+        s.upgrade.plan = Some(plan(two.clone()));
+        s.upgrade.step = UpStep::Choose;
+        assert!(!s.upgrade.choice_ready(), "neither card is preselected");
+        s.up_choose_continue();
+        assert_eq!(s.upgrade.step, UpStep::Choose);
+        assert!(!s.busy);
+        s.up_pick(Pick::Merge);
+        assert!(
+            !s.upgrade.choice_ready(),
+            "Merge needs a vault from the picker"
+        );
+        s.up_pick_vault(two[1].id);
+        assert!(s.upgrade.choice_ready());
+        let mut s2 = fresh().0;
+        s2.upgrade.plan = Some(plan(two));
+        s2.up_pick(Pick::Separate);
+        assert!(s2.upgrade.choice_ready());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_account_with_no_vault_skips_the_choice() {
+        assert!(skips_choice(&plan(vec![])));
+        assert!(!skips_choice(&plan(vec![vault("Work")])));
+        let (mut s, dir) = fresh();
+        s.upgrade.active = true;
+        s.upgrade.plan = Some(plan(vec![]));
+        s.upgrade.step = UpStep::Preview;
+        s.up_preview_continue();
+        assert_eq!(s.upgrade.step, UpStep::Running);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn preview_says_what_goes_up_and_what_stays() {
+        let (up, hist) = preview_lines(&plan(vec![]));
+        assert!(
+            up.starts_with("1 vault, 12 items, 2 passkeys, 3.0 MB attachments will be uploaded")
+        );
+        assert!(up.ends_with("Beebeeb can't read them."));
+        assert_eq!(
+            hist.as_deref(),
+            Some("4 past versions stay on this computer only.")
+        );
+    }
+
+    #[test]
+    fn cancel_returns_to_the_local_vault_unchanged() {
+        let mut s = local_vault();
+        let dir = s.dir.clone();
+        s.upgrade.active = true;
+        s.upgrade.step = UpStep::Prove;
+        s.signin_password = Some(Zeroizing::new("pw".into()));
+        s.screen = Screen::Upgrade;
+        s.up_cancel();
+        assert_eq!(s.screen, Screen::Vault);
+        assert!(s.is_local() && !s.upgrade.active && s.signin_password.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_pending_journal_shows_resume() {
+        let (mut s, dir) = fresh();
+        let j = Journal {
+            target: Some(Target::Separate),
+            ..Journal::default()
+        };
+        s.upgrade.probe = OnceCell::from(Some(j));
+        assert!(s.upgrade.pending(&dir).is_some());
+        s.upgrade.reset();
+        assert!(s.upgrade.probe.get().is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_wrong_account_phrase_says_nothing_was_uploaded() {
+        let (mut s, dir) = fresh();
+        s.upgrade.active = true;
+        s.prove_done(Err(Fail::WrongKey));
+        assert_eq!(s.problem, Some(WRONG_PHRASE));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pass_on_goes_to_upgrade_only_while_upgrading_a_local_vault() {
+        let mut s = local_vault();
+        s.signin_password = Some(Zeroizing::new("pw".into()));
+        s.pass_on();
+        assert_eq!(
+            s.screen,
+            Screen::Recovery,
+            "not upgrading: the existing path"
+        );
+        s.upgrade.active = true;
+        s.pass_on();
+        assert_eq!(s.screen, Screen::Upgrade);
+        assert_eq!(s.upgrade.step, UpStep::Prove);
+        assert!(s.is_local());
+        let _ = std::fs::remove_dir_all(&s.dir);
+    }
+}
