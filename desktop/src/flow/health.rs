@@ -1,7 +1,8 @@
 //! The health jobs and what the summary says about a report. The checks are `beebeeb_pass::health`; only a
 //! five-character hash prefix of each distinct password leaves the PC, and only while "Check for breaches" is on.
 
-use beebeeb_pass::health::{HealthReport, health_report};
+use beebeeb_pass::health::{health_report, strength, Flag, HealthReport};
+use beebeeb_pass::model::{FieldKind, Item, ItemType};
 
 use crate::net::block_on;
 
@@ -19,6 +20,9 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// What local mode checks: no network, so no breach, http or two-step findings.
+    pub const LOCAL: [Kind; 3] = [Kind::Weak, Kind::Reused, Kind::Old];
+
     pub const TO_FIX: [Kind; 5] = [
         Kind::Weak,
         Kind::Reused,
@@ -107,8 +111,55 @@ pub fn verdict(score: u8) -> &'static str {
     }
 }
 
-/// Run the report over the vaults in the session's cache.
+const YEAR_MS: i64 = 365 * 24 * 3600 * 1000;
+
+/// Strength, reuse and age over the items in memory: the checks that need no network. The breach lookup, the
+/// http and the two-step checks are account-side and are left out.
+pub fn local_report(vault_id: Uuid, items: &[(Uuid, Item)], now_ms: i64) -> HealthReport {
+    let mut r = HealthReport::default();
+    let mut by_pw: std::collections::BTreeMap<&str, Vec<Flag>> = Default::default();
+    for (id, item) in items.iter().filter(|(_, i)| i.trashed.is_none()) {
+        let flag = Flag {
+            vault_id,
+            item_id: *id,
+        };
+        if let Some(pw) = password_of(item) {
+            if strength(pw).score < 3 {
+                r.weak.push(flag.clone());
+            }
+            by_pw.entry(pw).or_default().push(flag.clone());
+        }
+        if now_ms.saturating_sub(item.updated) > YEAR_MS {
+            r.old.push(flag);
+        }
+    }
+    r.reused = by_pw.into_values().filter(|g| g.len() > 1).collect();
+    r
+}
+
+fn password_of(item: &Item) -> Option<&str> {
+    let f = item
+        .fields
+        .iter()
+        .find(|f| f.kind == FieldKind::Hidden && f.name.eq_ignore_ascii_case("password"))
+        .or_else(|| {
+            (item.item_type == ItemType::Password)
+                .then(|| item.fields.iter().find(|f| f.kind == FieldKind::Hidden))
+                .flatten()
+        })?;
+    (!f.value.is_empty()).then_some(f.value.as_str())
+}
+
+/// Run the report over the vaults in the session's cache. In local mode it reads the open vault and never
+/// touches the network.
 pub fn run(s: &Shared, vaults: Vec<Uuid>, now_ms: i64) -> Result<HealthReport, Fail> {
+    {
+        let sess = lock(s);
+        if sess.is_local() {
+            let (open, _) = sess.current(true).map_err(|e| fail(&e))?;
+            return Ok(local_report(open.vault_id, &open.items, now_ms));
+        }
+    }
     lock(s)
         .with_parts(|auth, client| block_on(health_report(auth, client, &vaults, now_ms)))
         .map_err(|e| fail(&e))
@@ -149,6 +200,61 @@ mod tests {
         };
         assert_eq!(flagged(&r, Kind::Reused).len(), 4);
         assert!(flagged(&r, Kind::Weak).is_empty());
+    }
+
+    #[test]
+    fn local_report_flags_weak_reused_old_and_never_breached() {
+        use beebeeb_pass::model::Field;
+        let vault = Uuid::from_u128(1);
+        let login = |title: &str, pw: &str, updated: i64| {
+            let mut i = Item::new(ItemType::Password, title, updated);
+            i.fields.push(Field::new("password", FieldKind::Hidden, pw));
+            i.updated = updated;
+            i
+        };
+        let now = 5 * YEAR_MS;
+        let items = vec![
+            (Uuid::from_u128(1), login("a", "123456", now)),
+            (Uuid::from_u128(2), login("b", "123456", now)),
+            (Uuid::from_u128(3), login("c", "vq7!Lm2$xR9#pWz4Tn8", 1)),
+        ];
+        let r = local_report(vault, &items, now);
+        assert_eq!(r.weak.len(), 2);
+        assert_eq!(r.reused.len(), 1);
+        assert_eq!(r.old.len(), 1);
+        assert!(r.breached.is_empty());
+    }
+
+    #[test]
+    fn health_in_local_mode_never_calls_the_server() {
+        use beebeeb_pass::local::LocalRoot;
+        use beebeeb_pass::model::Field;
+        use beebeeb_pass::store::LocalTransport;
+        use std::sync::{Arc, Mutex};
+
+        use crate::local::FsBackend;
+        use crate::net::{fake::Server, Net};
+        use crate::session::Session;
+
+        let dir = std::env::temp_dir().join(format!("bbpass-health-{}", Uuid::new_v4()));
+        let server = Server::default();
+        let (root, file) = LocalRoot::create("correct horse battery staple 91!", 0).unwrap();
+        block_on(file.save(&FsBackend::new(&dir))).unwrap();
+        let store = block_on(LocalTransport::open(FsBackend::new(&dir))).unwrap();
+        let mut sess = Session::new(Net::new(server.clone()));
+        let v = sess.open_local(root, store).unwrap();
+        for t in ["a", "b"] {
+            let mut i = Item::new(ItemType::Password, t, 1);
+            i.fields
+                .push(Field::new("password", FieldKind::Hidden, "123456"));
+            sess.put(&v.vault_id, Uuid::new_v4(), i).unwrap();
+        }
+        let shared: Shared = Arc::new(Mutex::new(sess));
+        let r = run(&shared, vec![v.vault_id], 1).unwrap();
+        assert_eq!((r.weak.len(), r.reused.len()), (2, 1));
+        assert!(r.breached.is_empty());
+        assert_eq!(server.calls(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

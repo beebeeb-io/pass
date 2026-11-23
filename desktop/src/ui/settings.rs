@@ -5,7 +5,7 @@
 use super::*;
 
 use crate::app::account::Section;
-use crate::app::settings::{ThemePref, clip_words, lock_words};
+use crate::app::settings::{backup_note, clip_words, lock_words, vault_rows, ThemePref, VaultRow};
 
 pub(super) fn section_label(key: &str, words: &str, t: &Theme) -> El {
     el().px(14.0)
@@ -120,27 +120,31 @@ pub(super) fn shell(s: &State, t: &Theme, page: El) -> El {
             Section::General,
             t,
         ))
-        .child(side(
-            "set-account",
-            "Account",
-            cur == Section::Account,
-            Section::Account,
-            t,
-        ))
-        .child(side(
-            "set-security",
-            "Security",
-            security,
-            Section::Security,
-            t,
-        ))
-        .child(side(
-            "set-devices",
-            "Devices and sessions",
-            cur == Section::Devices,
-            Section::Devices,
-            t,
-        ))
+        .children((!s.is_local()).then(|| {
+            col()
+                .gap(2.0)
+                .child(side(
+                    "set-account",
+                    "Account",
+                    cur == Section::Account,
+                    Section::Account,
+                    t,
+                ))
+                .child(side(
+                    "set-security",
+                    "Security",
+                    security,
+                    Section::Security,
+                    t,
+                ))
+                .child(side(
+                    "set-devices",
+                    "Devices and sessions",
+                    cur == Section::Devices,
+                    Section::Devices,
+                    t,
+                ))
+        }))
         .child(side(
             "set-browsers",
             "Browsers",
@@ -215,6 +219,9 @@ fn general(s: &State, t: &Theme) -> El {
             t,
         ))
         .child(label("clip-note", "A copied password or code leaves the clipboard on its own. Press the row to change how long it stays.", type_::BODY, t.text_secondary).wrap());
+    page = page
+        .child(section_label("vault-label", "Vault", t))
+        .child(group(vault_rows_view(s, t), t));
     let links = crate::browsers::settings_links();
     if !links.is_empty() {
         let n = links.len();
@@ -242,6 +249,34 @@ fn general(s: &State, t: &Theme) -> El {
             .child(group(rows, t));
     }
     page
+}
+
+fn vault_rows_view(s: &State, t: &Theme) -> Vec<El> {
+    let items = s.open.as_ref().map_or(0, |o| o.items.len());
+    vault_rows(s.is_local())
+        .into_iter()
+        .map(|r| {
+            let key = r.key();
+            let chev = chevron(&format!("{key}-chev"), t);
+            match r {
+                VaultRow::Phrase => item_row(key, "Recovery phrase", None, chev, false, t)
+                    .on_press(|s: &mut State| s.show_phrase()),
+                VaultRow::Backups => item_row(
+                    key,
+                    "Backups",
+                    backup_note(items, s.acct.prefs.last_backup_ms),
+                    chev,
+                    false,
+                    t,
+                )
+                .on_press(|s: &mut State| s.open_backups()),
+                VaultRow::TurnOnSync => item_row(key, "Turn on sync", None, chev, false, t)
+                    .on_press(|s: &mut State| s.start_upgrade()),
+                VaultRow::GoOffline => item_row(key, "Go offline", None, chev, false, t)
+                    .on_press(|s: &mut State| s.start_downgrade()),
+            }
+        })
+        .collect()
 }
 
 fn auto_lock(s: &State, t: &Theme) -> El {

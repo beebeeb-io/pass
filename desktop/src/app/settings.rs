@@ -62,6 +62,9 @@ pub struct Prefs {
     /// The browser-extension offer was answered (Install or Not now) on this PC; it never comes back.
     #[serde(default)]
     pub ext_offer_done: bool,
+    /// When the last backup of the offline vault was made, in ms; none yet. The backup screens set it.
+    #[serde(default)]
+    pub last_backup_ms: Option<i64>,
 }
 
 impl Default for Prefs {
@@ -70,6 +73,7 @@ impl Default for Prefs {
             theme: ThemePref::System,
             clip_secs: CLIPBOARD_SECS,
             ext_offer_done: false,
+            last_backup_ms: None,
         }
     }
 }
@@ -103,6 +107,43 @@ impl Prefs {
             .unwrap_or(0);
         CLIP_CHOICES[(i + 1) % CLIP_CHOICES.len()]
     }
+}
+
+/// A row of the vault card on the General page, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultRow {
+    Phrase,
+    Backups,
+    TurnOnSync,
+    GoOffline,
+}
+
+impl VaultRow {
+    pub fn key(self) -> &'static str {
+        match self {
+            VaultRow::Phrase => "set-phrase-row",
+            VaultRow::Backups => "set-backups-row",
+            VaultRow::TurnOnSync => "set-sync-row",
+            VaultRow::GoOffline => "set-offline-row",
+        }
+    }
+}
+
+/// Which rows the vault card has: the offline vault's own, or the account's "Go offline".
+pub fn vault_rows(local: bool) -> Vec<VaultRow> {
+    if local {
+        vec![VaultRow::Phrase, VaultRow::Backups, VaultRow::TurnOnSync]
+    } else {
+        vec![VaultRow::GoOffline]
+    }
+}
+
+/// Items an offline vault holds before the missing backup is worth a nudge.
+pub const BACKUP_NUDGE_ITEMS: usize = 10;
+
+/// "No backup yet" under the Backups row: 10 or more items and no backup made.
+pub fn backup_note(items: usize, last_backup_ms: Option<i64>) -> Option<&'static str> {
+    (items >= BACKUP_NUDGE_ITEMS && last_backup_ms.is_none()).then_some("No backup yet")
 }
 
 pub fn clip_words(secs: u64) -> String {
@@ -201,6 +242,7 @@ mod tests {
             theme: ThemePref::Dark,
             clip_secs: 60,
             ext_offer_done: true,
+            last_backup_ms: Some(5),
         };
         p.save(&dir);
         assert_eq!(Prefs::load(&dir), p);
@@ -235,6 +277,19 @@ mod tests {
             p.clip_secs = p.next_clip();
         }
         assert_eq!(p.clip_secs, CLIPBOARD_SECS);
+    }
+
+    #[test]
+    fn settings_rows_per_mode() {
+        let keys = |local| -> Vec<_> { vault_rows(local).into_iter().map(VaultRow::key).collect() };
+        assert_eq!(
+            keys(true),
+            ["set-phrase-row", "set-backups-row", "set-sync-row"]
+        );
+        assert_eq!(keys(false), ["set-offline-row"]);
+        assert_eq!(backup_note(10, None), Some("No backup yet"));
+        assert_eq!(backup_note(9, None), None);
+        assert_eq!(backup_note(50, Some(1)), None);
     }
 
     #[test]
