@@ -118,7 +118,7 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
     } else {
         let go = if u.ended { "Sign in" } else { "Unlock" };
         c = c
-            .child(input_submit(
+            .child(super::local::icon_field(
                 "unlock-password",
                 "Password",
                 if u.ended {
@@ -130,6 +130,7 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
                 t,
                 |s: &mut State| &mut s.password,
                 |s: &mut State, _| s.submit_unlock(),
+                None,
             ))
             .child(problem(s, t))
             .child(
@@ -176,16 +177,10 @@ fn local_locked(s: &State, t: &Theme) -> El {
     }
     let mut c = col()
         .gap(12.0)
-        .child(
-            row()
-                .gap(8.0)
-                .items_center()
-                .child(label("title", "Beebeeb Pass", H1, t.text))
-                .child(super::share::pill("local-pill", "Offline", t)),
-        )
+        .child(label("title", "Pass is locked", H1, t.text))
         .child(label(
             "lede",
-            "On this computer only",
+            "Your vault is encrypted on this device.",
             type_::BODY,
             t.text_secondary,
         ));
@@ -229,7 +224,7 @@ fn local_locked(s: &State, t: &Theme) -> El {
         return lock_card(t, c);
     }
     c = c
-        .child(input_submit(
+        .child(super::local::icon_field(
             "unlock-password",
             "Password",
             "Your vault password",
@@ -237,6 +232,7 @@ fn local_locked(s: &State, t: &Theme) -> El {
             t,
             |s: &mut State| &mut s.password,
             |s: &mut State, _| s.submit_unlock(),
+            None,
         ))
         .child(problem(s, t))
         .child(
@@ -259,12 +255,18 @@ fn local_locked(s: &State, t: &Theme) -> El {
         );
     }
     c = c.child(
-        outline(
-            "unlock-forgot",
-            "Forgot your password? Use your recovery phrase",
-            t,
-        )
-        .on_press(|s: &mut State| s.toggle_forgot()),
+        row()
+            .key("unlock-forgot")
+            .role("button")
+            .label("Forgot your password? Use your recovery phrase".to_string())
+            .focusable(true)
+            .child(label(
+                "unlock-forgot-label",
+                "Forgot your password? Use your recovery phrase",
+                type_::CAPTION,
+                t.text_secondary,
+            ))
+            .on_press(|s: &mut State| s.toggle_forgot()),
     );
     lock_card(t, c)
 }

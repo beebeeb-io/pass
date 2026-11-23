@@ -84,7 +84,7 @@ pub(super) fn welcome(t: &Theme) -> El {
                     ),
             )
             .child(
-                primary("welcome-sign-in", "Sign in", t).on_press(|s: &mut State| s.go_sign_in()),
+                outline("welcome-sign-in", "Sign in", t).on_press(|s: &mut State| s.go_sign_in()),
             )
             .child(
                 outline("welcome-link", "Sign in with another device", t)
