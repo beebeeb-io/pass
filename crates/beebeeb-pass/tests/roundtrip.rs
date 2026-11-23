@@ -449,7 +449,7 @@ async fn seed_local(
 async fn trip(same_root: bool, merge: bool) {
     let lr = LocalRoot::create(PW, 1).unwrap().0;
     let (lroot, aroot) = if same_root {
-        (lr.pass_root().clone(), lr.pass_root().clone())
+        (derive_product_key(lr.master(), Product::Pass).unwrap(), derive_product_key(lr.master(), Product::Pass).unwrap())
     } else {
         (pass_root_of(1), pass_root_of(2))
     };
