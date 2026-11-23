@@ -221,8 +221,21 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     try { history[mode === 'push' ? 'pushState' : 'replaceState']({ bb: token, i: idx }, '') } catch { /* no history */ }
   }
   /** Back inside the app when there is an entry to go back to; `fallback` when this is the first one. */
-  function back(fallback?: () => void) { if (idx > 0) history.back(); else fallback?.() }
+  function back(fallback?: () => void) {
+    if (idx > 0) return history.back() // onPop runs the editor's leave check
+    void (async () => { if (await mayLeave()) fallback?.() })()
+  }
+  /** The open editor's "can I leave?" check (unsaved draft -> confirm dialog). True when nothing blocks. */
+  async function mayLeave() { return panel.k !== 'edit' || !ctx.canLeave || await ctx.canLeave() }
+  let popping = false
   async function onPop() {
+    if (popping || restoring) return
+    if (panel.k === 'edit') {
+      popping = true
+      let ok = true
+      try { ok = await mayLeave() } finally { popping = false }
+      if (!ok) { try { history.pushState({ bb: token, i: idx }, '') } catch { /* no history */ } return }
+    }
     const st = history.state as { bb?: string; i?: number } | null
     const snap = st?.bb === token && typeof st.i === 'number' ? snaps.get(st.i) : undefined
     restoring = true
@@ -431,6 +444,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   const modeOf = (k: string) => k === 'settings' || k === 'account' ? 'settings' : TOOLS.includes(k) ? 'tool' : 'list'
   function drawDetail() {
     app.setAttribute('data-mode', modeOf(panel.k))
+    ctx.canLeave = undefined
     const body = (PANEL[panel.k] as (p: Panel) => HTMLElement)(panel)
     detail.replaceChildren(
       h('button', { class: 'backbtn', type: 'button', onclick: () => { back(() => { if (modeOf(panel.k) === 'list') { setView('list'); record('replace') } else setFilter(filt()) }) } }, icon('back', 16), t('shell.back')), body)
@@ -447,7 +461,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       if (navOpen) { setNav(false); return }
       if (typing(e) && search.value) { setFilter({ ...filt(), q: undefined }); return }
       if (typing(e)) return (e.target as HTMLElement).blur()
-      if (view === 'detail') back(() => { setView('list'); record('replace') })
+      if (view === 'detail' && window.matchMedia?.('(max-width: 719px)').matches) back(() => { setView('list'); record('replace') })
       return
     }
     if (mod || e.altKey) return
