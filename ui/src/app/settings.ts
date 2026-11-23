@@ -221,18 +221,18 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
 
   const BODY: Record<Tab, () => Promise<Node[]> | Node[]> = { general, autolock, autofill, data, desktop }
   let seq = 0
-  const mback = h('button', { type: 'button', class: 'link set-mback', onclick: () => { wrap.dataset.view = 'list' } }, icon('back', 14), t('settings.sec.settings'))
+  const mback = h('button', { type: 'button', class: 'link set-mback', onclick: () => { const toIndex = () => ctx.go({ k: 'settings' }); if (ctx.back) ctx.back(toIndex); else toIndex() } }, icon('back', 14), t('settings.sec.settings'))
   async function draw() {
     const mine = ++seq
     let body: Node[]
     try { body = await BODY[tab]() } catch (e) { body = [h('div', { class: 'error', role: 'alert' }, ctx.fail(e))] }
     if (mine !== seq) return
     main.replaceChildren(mback, ...body)
-    wrap.replaceChildren(settingsRail(ctx, tab, (k) => { tab = k; pinForm = 'none'; wrap.dataset.view = 'section'; void draw() }), main)
+    wrap.replaceChildren(settingsRail(ctx, tab), main)
     const f = focusAfter; focusAfter = undefined
     if (f) setTimeout(f, 0)
   }
-  wrap.replaceChildren(settingsRail(ctx, tab, (k) => { tab = k; pinForm = 'none'; wrap.dataset.view = 'section'; void draw() }), main)
+  wrap.replaceChildren(settingsRail(ctx, tab), main)
   void draw()
   return wrap
 }
