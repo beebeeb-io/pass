@@ -175,7 +175,13 @@ mod tests {
         s.data.account_password.text = PASSWORD.into();
         s.run_export();
         settle(&mut s);
-        assert!(csv.exists(), "{:?}", s.data.export_note);
+        assert!(
+            csv.exists(),
+            "{:?} {:?} calls={}",
+            s.note,
+            s.problem,
+            server.calls()
+        );
         s.close_export();
 
         // Lock, unlock with the password.
@@ -189,7 +195,7 @@ mod tests {
         assert_eq!(s.open.as_ref().unwrap().items.len(), 20);
 
         // Quick panel search.
-        s.quick_query.replace_text("zqx-title-07".into());
+        s.quick_query.replace_text("zqx-title-07");
         assert_eq!(s.quick_matches().len(), 1);
 
         // Silent.
