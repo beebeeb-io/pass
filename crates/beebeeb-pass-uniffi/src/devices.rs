@@ -14,37 +14,37 @@ type R<T> = Result<T, PassFfiError>;
 impl PassSession {
     /// JSON `[{id, device_name, client, created_at, last_seen_at, current}]`.
     pub fn sessions(&self) -> R<String> {
-        json(&block_on(core::sessions(&self.g().auth))?)
+        json(&block_on(core::sessions(&self.ga()?.auth))?)
     }
 
     pub fn revoke_session(&self, id: String) -> R<()> {
-        Ok(block_on(core::revoke_session(&self.g().auth, &id))?)
+        Ok(block_on(core::revoke_session(&self.ga()?.auth, &id))?)
     }
 
     pub fn revoke_others(&self) -> R<()> {
-        Ok(block_on(core::revoke_others(&self.g().auth))?)
+        Ok(block_on(core::revoke_others(&self.ga()?.auth))?)
     }
 
     /// Every session including this one; the host then signs out locally.
     pub fn revoke_all(&self) -> R<()> {
-        Ok(block_on(core::revoke_all(&self.g().auth))?)
+        Ok(block_on(core::revoke_all(&self.ga()?.auth))?)
     }
 
     pub fn devices(&self) -> R<String> {
-        json(&block_on(core::devices(&self.g().auth))?)
+        json(&block_on(core::devices(&self.ga()?.auth))?)
     }
 
     /// JSON `{entries: [...], next}`.
     pub fn activity(&self, cursor: Option<String>) -> R<String> {
         json(&block_on(core::activity(
-            &self.g().auth,
+            &self.ga()?.auth,
             cursor.as_deref(),
         ))?)
     }
 
     /// Registers this device; returns the 32-byte revoke secret (store it in the keychain).
     pub fn register_device(&self, device_id: String) -> R<Vec<u8>> {
-        Ok(block_on(core::register_device(&self.g().auth, &device_id))?)
+        Ok(block_on(core::register_device(&self.ga()?.auth, &device_id))?)
     }
 }
 

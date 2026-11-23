@@ -50,14 +50,14 @@ impl PassSession {
     /// JSON `[{user_id, email, role}]`.
     pub fn members(&self, vault_id: String) -> R<String> {
         json(&block_on(share::members(
-            &self.g().auth,
+            &self.ga()?.auth,
             &uuid(&vault_id)?,
         ))?)
     }
 
     pub fn invite(&self, vault_id: String, email: String, role_name: String) -> R<()> {
         Ok(block_on(share::invite(
-            &self.g().auth,
+            &self.ga()?.auth,
             &uuid(&vault_id)?,
             &email,
             role(&role_name)?,
@@ -66,18 +66,18 @@ impl PassSession {
 
     /// JSON `[{id, vault_id, vault_name, role, inviter_email, status}]`.
     pub fn invites(&self) -> R<String> {
-        json(&block_on(share::invites(&self.g().auth, &peers_copy()))?)
+        json(&block_on(share::invites(&self.ga()?.auth, &peers_copy()))?)
     }
 
     pub fn vault_invites(&self, vault_id: String) -> R<String> {
         json(&block_on(share::vault_invites(
-            &self.g().auth,
+            &self.ga()?.auth,
             &uuid(&vault_id)?,
         ))?)
     }
 
     pub fn accept_invite(&self, id: String) -> R<()> {
-        let g = self.g();
+        let g = self.ga()?;
         let mut store = peers_copy();
         let r = block_on(share::accept_invite(&g.auth, &mut store, &id));
         peers_put(store);
@@ -94,7 +94,7 @@ impl PassSession {
         compared: bool,
         key_fp: String,
     ) -> R<()> {
-        let mut g = self.g();
+        let mut g = self.ga()?;
         let g = &mut *g;
         let mut store = peers_copy();
         let r = block_on(share::approve_invite(
@@ -112,7 +112,7 @@ impl PassSession {
     }
 
     pub fn finish_invite(&self, invite_id: String) -> R<()> {
-        let mut g = self.g();
+        let mut g = self.ga()?;
         let g = &mut *g;
         let mut store = peers_copy();
         let r = block_on(share::finish_invite(
@@ -127,7 +127,7 @@ impl PassSession {
 
     /// JSON `{digits, key_fp}` for a person from one key fetch (also the receiving side's number).
     pub fn safety(&self, user_id: String) -> R<String> {
-        json(&block_on(share::safety(&self.g().auth, &user_id))?)
+        json(&block_on(share::safety(&self.ga()?.auth, &user_id))?)
     }
 
     /// Pins a key after a compare (after `peer_key_changed`, or for a sender known only by id: empty `email`).
@@ -138,7 +138,7 @@ impl PassSession {
         compared: bool,
         key_fp: String,
     ) -> R<()> {
-        let g = self.g();
+        let g = self.ga()?;
         let mut store = peers_copy();
         let r = block_on(share::repin(
             &g.auth, &mut store, &email, &user_id, compared, &key_fp,
@@ -149,7 +149,7 @@ impl PassSession {
 
     /// Loads the sealed `peers` blob (base64); a wrong master key or damaged blob fails.
     pub fn peers_load(&self, blob: String) -> R<()> {
-        let g = self.g();
+        let g = self.ga()?;
         let master = g.auth.master_key().ok_or(PassFfiError::msg("locked"))?;
         peers_put(PeerStore::open(master, &blob)?);
         Ok(())
@@ -157,7 +157,7 @@ impl PassSession {
 
     /// The pin store sealed under the master key (base64) for the `peers` blob.
     pub fn peers_blob(&self) -> R<String> {
-        let g = self.g();
+        let g = self.ga()?;
         let master = g.auth.master_key().ok_or(PassFfiError::msg("locked"))?;
         // Seals a copy: the store stays dirty until the host confirms with `peers_saved`.
         let blob = peers_copy().seal(master)?;
@@ -198,14 +198,14 @@ impl PassSession {
     /// JSON `[{share_id, vault_id, item_id, role, status, recipient_id, recipient_email, recipient_compared}]`.
     pub fn my_item_shares(&self) -> R<String> {
         json(&block_on(share::my_item_shares(
-            &self.g().auth,
+            &self.ga()?.auth,
             &peers_copy(),
         ))?)
     }
 
     pub fn revoke_item_share(&self, share_id: String) -> R<()> {
         Ok(block_on(share::revoke_item_share(
-            &self.g().auth,
+            &self.ga()?.auth,
             &share_id,
         ))?)
     }
@@ -213,7 +213,7 @@ impl PassSession {
     /// The item shares I made in a vault to one member (offer to revoke them after removing the member).
     pub fn member_item_shares(&self, vault_id: String, user_id: String) -> R<String> {
         json(&block_on(share::member_item_shares(
-            &self.g().auth,
+            &self.ga()?.auth,
             &peers_copy(),
             &uuid(&vault_id)?,
             &user_id,
@@ -222,12 +222,12 @@ impl PassSession {
 
     /// Safety number, the same on both sides.
     pub fn fingerprint(&self, user_id: String) -> R<String> {
-        Ok(block_on(share::fingerprint(&self.g().auth, &user_id))?)
+        Ok(block_on(share::fingerprint(&self.ga()?.auth, &user_id))?)
     }
 
     pub fn set_role(&self, vault_id: String, user_id: String, role_name: String) -> R<()> {
         Ok(block_on(share::set_role(
-            &self.g().auth,
+            &self.ga()?.auth,
             &uuid(&vault_id)?,
             &user_id,
             role(&role_name)?,
@@ -236,7 +236,7 @@ impl PassSession {
 
     pub fn remove_member(&self, vault_id: String, user_id: String) -> R<()> {
         Ok(block_on(share::remove_member(
-            &self.g().auth,
+            &self.ga()?.auth,
             &uuid(&vault_id)?,
             &user_id,
         ))?)
@@ -244,7 +244,7 @@ impl PassSession {
 
     pub fn transfer_ownership(&self, vault_id: String, user_id: String) -> R<()> {
         Ok(block_on(share::transfer_ownership(
-            &self.g().auth,
+            &self.ga()?.auth,
             &uuid(&vault_id)?,
             &user_id,
         ))?)
@@ -252,7 +252,7 @@ impl PassSession {
 
     pub fn leave_vault(&self, vault_id: String) -> R<()> {
         Ok(block_on(share::leave_vault(
-            &self.g().auth,
+            &self.ga()?.auth,
             &uuid(&vault_id)?,
         ))?)
     }
@@ -268,7 +268,7 @@ impl PassSession {
     ) -> R<()> {
         let (vid, iid) = (uuid(&vault_id)?, uuid(&item_id)?);
         let role = role(&role_name)?;
-        let mut g = self.g();
+        let mut g = self.ga()?;
         let g = &mut *g;
         // Same as wasm: learn the item key by re-pulling the vault from revision 0.
         if g.client.item_key(&vid, &iid).is_none() {
@@ -293,7 +293,7 @@ impl PassSession {
 
     pub fn shared_items(&self) -> R<String> {
         json(&block_on(share::shared_items(
-            &self.g().auth,
+            &self.ga()?.auth,
             &peers_copy(),
         ))?)
     }
@@ -301,7 +301,7 @@ impl PassSession {
     /// JSON `{id, item}`.
     pub fn open_shared_item(&self, share_id: String) -> R<String> {
         let (id, item) = block_on(share::open_shared_item(
-            &self.g().auth,
+            &self.ga()?.auth,
             &peers_copy(),
             &share_id,
         ))?;

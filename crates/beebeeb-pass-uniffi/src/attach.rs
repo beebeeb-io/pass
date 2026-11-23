@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use beebeeb_pass::attach;
 
-use crate::session::{PassSession, json, uuid};
-use crate::{PassFfiError, block_on};
+use crate::session::{json, uuid, PassSession};
+use crate::{block_on, PassFfiError};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -30,16 +30,28 @@ impl PassSession {
         let mut cb = |done: u32, total: u32| progress.on_progress(done, total);
         let mut g = self.g();
         let g = &mut *g;
-        let entry = block_on(attach::attach_upload(
-            &g.auth,
-            &mut g.client,
-            &uuid(&vault_id)?,
-            &uuid(&item_id)?,
-            &name,
-            &mime,
-            &bytes,
-            &mut cb,
-        ))?;
+        let entry = if g.is_local() {
+            block_on(attach::upload(
+                &mut g.client,
+                &uuid(&vault_id)?,
+                &uuid(&item_id)?,
+                &name,
+                &mime,
+                &bytes,
+                &mut cb,
+            ))?
+        } else {
+            block_on(attach::attach_upload(
+                &g.auth,
+                &mut g.client,
+                &uuid(&vault_id)?,
+                &uuid(&item_id)?,
+                &name,
+                &mime,
+                &bytes,
+                &mut cb,
+            ))?
+        };
         json(&entry)
     }
 
@@ -51,6 +63,14 @@ impl PassSession {
     ) -> R<Vec<u8>> {
         let mut g = self.g();
         let g = &mut *g;
+        if g.is_local() {
+            return Ok(block_on(attach::download(
+                &mut g.client,
+                &uuid(&vault_id)?,
+                &uuid(&item_id)?,
+                &attachment_id,
+            ))?);
+        }
         Ok(block_on(attach::attach_download(
             &g.auth,
             &mut g.client,
@@ -63,6 +83,14 @@ impl PassSession {
     pub fn attach_delete(&self, vault_id: String, item_id: String, attachment_id: String) -> R<()> {
         let mut g = self.g();
         let g = &mut *g;
+        if g.is_local() {
+            return Ok(block_on(attach::remove(
+                &mut g.client,
+                &uuid(&vault_id)?,
+                &uuid(&item_id)?,
+                &attachment_id,
+            ))?);
+        }
         Ok(block_on(attach::attach_delete(
             &g.auth,
             &mut g.client,
@@ -74,7 +102,7 @@ impl PassSession {
 
     /// JSON `{used, quota}` in bytes.
     pub fn usage(&self) -> R<String> {
-        let (used, quota) = block_on(attach::usage(&self.g().auth))?;
+        let (used, quota) = block_on(attach::usage(&self.ga()?.auth))?;
         json(&serde_json::json!({"used": used, "quota": quota}))
     }
 }

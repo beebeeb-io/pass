@@ -21,7 +21,7 @@ impl PassSession {
         max_views: Option<u32>,
         password: Option<String>,
     ) -> R<String> {
-        let mut g = self.g();
+        let mut g = self.ga()?;
         let g = &mut *g;
         let created = block_on(core::send_create(
             &g.auth,
@@ -36,11 +36,11 @@ impl PassSession {
     }
 
     pub fn send_list(&self) -> R<String> {
-        json(&block_on(core::send_list(&self.g().auth))?)
+        json(&block_on(core::send_list(&self.ga()?.auth))?)
     }
 
     pub fn send_revoke(&self, id: String) -> R<()> {
-        Ok(block_on(core::send_revoke(&self.g().auth, &id))?)
+        Ok(block_on(core::send_revoke(&self.ga()?.auth, &id))?)
     }
 }
 

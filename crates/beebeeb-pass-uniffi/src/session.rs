@@ -4,27 +4,45 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use beebeeb_core::kdf::MasterKey;
+use beebeeb_core::product_keys::ProductKey;
 use beebeeb_pass::auth::{AuthSession, SignInOutcome};
 use beebeeb_pass::cache::MemoryCache;
 use beebeeb_pass::http::HttpTransport;
+use beebeeb_pass::local::LocalRoot;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, VaultMeta};
+use beebeeb_pass::store::LocalTransport;
 use beebeeb_pass::sync::SyncClient;
+use beebeeb_pass::transport::AnyTransport;
 use uuid::Uuid;
 
 use crate::driver::{HttpFetch, NativeDriver};
-use crate::tools::{ImportPreview, parse_import, preview_of};
-use crate::{PassFfiError, block_on, now_ms};
+use crate::local::{LocalStorage, StorageBackend};
+use crate::tools::{parse_import, preview_of, ImportPreview};
+use crate::{block_on, now_ms, PassFfiError};
 
-pub(crate) type Client = SyncClient<HttpTransport<NativeDriver>, MemoryCache>;
+pub(crate) type Client = SyncClient<
+    AnyTransport<HttpTransport<NativeDriver>, LocalTransport<StorageBackend>>,
+    MemoryCache,
+>;
 type R<T> = Result<T, PassFfiError>;
 
 pub(crate) fn new_client(driver: &NativeDriver) -> Client {
     SyncClient::new(
-        HttpTransport(driver.clone()),
+        AnyTransport::Remote(HttpTransport(driver.clone())),
         MemoryCache::new(),
         MergePolicy::LastWriterWins,
     )
+}
+pub(crate) fn new_local_client(store: LocalTransport<StorageBackend>) -> Client {
+    SyncClient::new(
+        AnyTransport::Local(store),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    )
+}
+pub(crate) fn needs_account() -> PassFfiError {
+    PassFfiError::msg("needs_account")
 }
 pub(crate) fn uuid(s: &str) -> R<Uuid> {
     Uuid::parse_str(s).map_err(PassFfiError::msg)
@@ -67,13 +85,56 @@ pub(crate) struct Inner {
     pub(crate) auth: AuthSession<NativeDriver>,
     pub(crate) client: Client,
     pub(crate) driver: NativeDriver,
+    /// Local mode: the unlocked root (`None` while locked) and the host's storage.
+    pub(crate) local: Option<LocalRoot>,
+    pub(crate) storage: Option<Arc<dyn LocalStorage>>,
 }
 
 impl Inner {
+    pub(crate) fn new(auth: AuthSession<NativeDriver>, driver: NativeDriver) -> Self {
+        Self {
+            auth,
+            client: new_client(&driver),
+            driver,
+            local: None,
+            storage: None,
+        }
+    }
+
+    pub(crate) fn is_local(&self) -> bool {
+        self.storage.is_some()
+    }
+
+    /// The vault root: the local one in local mode, else the account's `pass_root`.
+    pub(crate) fn root_in<'a>(
+        auth: &'a AuthSession<NativeDriver>,
+        local: &'a Option<LocalRoot>,
+    ) -> R<&'a ProductKey> {
+        match local {
+            Some(l) => Ok(l.pass_root()),
+            None => Ok(auth.pass_root()?),
+        }
+    }
+
+    #[allow(dead_code)] // the Interfaces name; call sites that split-borrow use `root_in`
+    pub(crate) fn root(&self) -> R<&ProductKey> {
+        Self::root_in(&self.auth, &self.local)
+    }
+
+    /// The account side, or `needs_account` in local mode.
+    pub(crate) fn acct(&self) -> R<&Self> {
+        if self.is_local() {
+            Err(needs_account())
+        } else {
+            Ok(self)
+        }
+    }
+
     pub(crate) fn lock(&mut self) {
         crate::share::peers_reset();
         beebeeb_pass::lock::lock(&mut self.auth);
         self.client.lock();
+        self.local = None;
         self.client = new_client(&self.driver);
     }
 }
@@ -87,12 +148,21 @@ impl PassSession {
     /// Wraps a session that sign-up or recovery just produced.
     pub(crate) fn from_auth(auth: AuthSession<NativeDriver>, driver: NativeDriver) -> Arc<Self> {
         Arc::new(Self {
-            inner: Mutex::new(Inner {
-                auth,
-                client: new_client(&driver),
-                driver,
-            }),
+            inner: Mutex::new(Inner::new(auth, driver)),
         })
+    }
+
+    pub(crate) fn from_inner(inner: Inner) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(inner),
+        })
+    }
+
+    /// The guard, or `needs_account` in local mode (every account-only call goes through here).
+    pub(crate) fn ga(&self) -> R<MutexGuard<'_, Inner>> {
+        let g = self.g();
+        g.acct()?;
+        Ok(g)
     }
 
     pub(crate) fn g(&self) -> MutexGuard<'_, Inner> {
@@ -106,13 +176,7 @@ impl PassSession {
     #[uniffi::constructor]
     pub fn signed_out(fetch: Arc<dyn HttpFetch>) -> Arc<Self> {
         let driver = NativeDriver::new(fetch);
-        Arc::new(Self {
-            inner: Mutex::new(Inner {
-                auth: AuthSession::new(driver.clone()),
-                client: new_client(&driver),
-                driver,
-            }),
-        })
+        Self::from_auth(AuthSession::new(driver.clone()), driver)
     }
 
     /// For a host that is already signed in (its `fetch` adds the auth): starts unlocked from the
@@ -127,7 +191,7 @@ impl PassSession {
 
     /// OPAQUE password sign-in. A new sign-in locks the session.
     pub fn sign_in(&self, email: String, password: String) -> R<SignInResult> {
-        let mut g = self.g();
+        let mut g = self.ga()?;
         g.lock();
         Ok(match block_on(g.auth.sign_in(&email, &password))? {
             SignInOutcome::SignedIn => SignInResult::SignedIn,
@@ -137,7 +201,7 @@ impl PassSession {
 
     /// Finishes a sign-in that answered `SecondFactor` (6-digit or 8-digit backup code).
     pub fn verify_second_factor(&self, code: String) -> R<()> {
-        Ok(block_on(self.g().auth.verify_second_factor(&code))?)
+        Ok(block_on(self.ga()?.auth.verify_second_factor(&code))?)
     }
 
     /// Unlocks with the 32-byte account master key (from the device key store). Needs a sign-in.
@@ -147,12 +211,12 @@ impl PassSession {
             .as_slice()
             .try_into()
             .map_err(|_| PassFfiError::msg("master key must be 32 bytes"))?;
-        Ok(self.g().auth.unlock(&MasterKey::from_bytes(mk))?)
+        Ok(self.ga()?.auth.unlock(&MasterKey::from_bytes(mk))?)
     }
 
     /// Unlocks with the 12-word recovery phrase. Needs a sign-in.
     pub fn unlock_with_recovery_phrase(&self, phrase: String) -> R<()> {
-        Ok(self.g().auth.unlock_with_recovery_phrase(&phrase)?)
+        Ok(self.ga()?.auth.unlock_with_recovery_phrase(&phrase)?)
     }
 
     /// Drops `pass_root`, every vault key and the decrypted cache. The sign-in stays.
@@ -172,14 +236,15 @@ impl PassSession {
     }
 
     pub fn is_unlocked(&self) -> bool {
-        self.g().auth.is_unlocked()
+        let g = self.g();
+        g.local.is_some() || g.auth.is_unlocked()
     }
 
     /// Lists vaults and unwraps their keys. JSON `[{id, role, revision, name, icon}]`.
     pub fn list_vaults(&self) -> R<String> {
         let mut g = self.g();
         let g = &mut *g;
-        let root = g.auth.pass_root()?;
+        let root = Inner::root_in(&g.auth, &g.local)?;
         json(&block_on(g.client.list_vaults(root))?)
     }
 
@@ -187,7 +252,7 @@ impl PassSession {
     pub fn create_vault(&self, name: String, icon: String) -> R<VaultCreated> {
         let mut g = self.g();
         let g = &mut *g;
-        let root = g.auth.pass_root()?;
+        let root = Inner::root_in(&g.auth, &g.local)?;
         let (id, revision) = block_on(g.client.create_new_vault(
             root,
             &VaultMeta {
@@ -211,7 +276,7 @@ impl PassSession {
     ) -> R<VaultCreated> {
         let mut g = self.g();
         let g = &mut *g;
-        let root = g.auth.pass_root()?;
+        let root = Inner::root_in(&g.auth, &g.local)?;
         let (id, revision) = block_on(
             g.client
                 .create_new_vault(root, &VaultMeta { name, icon, color }),
@@ -388,7 +453,7 @@ impl PassSession {
     pub fn new_local_vault(&self, vault_id: String) -> R<Vec<u8>> {
         let mut g = self.g();
         let g = &mut *g;
-        let root = g.auth.pass_root()?;
+        let root = Inner::root_in(&g.auth, &g.local)?;
         Ok(g.client.new_local_vault(root, uuid(&vault_id)?)?)
     }
 }

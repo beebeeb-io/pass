@@ -158,13 +158,13 @@ pub fn recover_finish(new_password: String) -> R<Arc<PassSession>> {
 impl PassSession {
     /// Re-checks the password; returns a confirm token for destructive calls.
     pub fn step_up(&self, password: String) -> R<String> {
-        let d = self.g().driver.clone();
+        let d = self.ga()?.driver.clone();
         Ok(block_on(account::step_up_with(&d, &password))?)
     }
 
     /// Requests account deletion with the token `step_up` returned.
     pub fn delete_account(&self, confirm_token: String) -> R<()> {
-        let d = self.g().driver.clone();
+        let d = self.ga()?.driver.clone();
         Ok(block_on(account::delete_account_with(&d, &confirm_token))?)
     }
 }
