@@ -296,8 +296,7 @@ mod tests {
             restore(&fresh, &path, secret).unwrap();
             let s2 = shared();
             let opened =
-                flow::unlock_local(&s2, &fresh, How::Password(Zeroizing::new(PW.to_string())))
-                    .unwrap();
+                unlock_local(&s2, &fresh, How::Password(Zeroizing::new(PW.to_string()))).unwrap();
             assert_eq!(opened.vault.items.len(), 2);
             let _ = std::fs::remove_dir_all(&fresh);
         }
