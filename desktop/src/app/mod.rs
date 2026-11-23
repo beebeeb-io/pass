@@ -179,6 +179,9 @@ pub enum Done {
     /// A paired browser extension did something (lock, sign-out, asked for an unlock, a pairing waits).
     /// Not a worker job: it never clears `busy`.
     Browser(crate::browser::BrowserEvent),
+    /// A background task (the lock-time backup) reports in. Not a worker job: it never clears `busy`, or it would
+    /// end the wait for an unlock that is still running.
+    Quiet(Box<dyn FnOnce(&mut State) + Send>),
 }
 
 pub struct State {
@@ -441,7 +444,7 @@ impl State {
         );
         let changed = !done.is_empty();
         for d in done {
-            if !matches!(d, Done::Browser(_)) {
+            if !matches!(d, Done::Browser(_) | Done::Quiet(_)) {
                 self.busy = false;
             }
             match d {
@@ -474,6 +477,7 @@ impl State {
                 Done::Account(a) => self.account_done(a),
                 Done::Apply(f) => f(self),
                 Done::Browser(e) => self.on_browser(e),
+                Done::Quiet(f) => f(self),
             }
         }
         changed

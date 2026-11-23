@@ -48,7 +48,7 @@ impl BackupUi {
             .clone()
     }
 
-    fn forget_prefs(&self) {
+    pub(super) fn forget_prefs(&self) {
         *self.prefs.borrow_mut() = None;
     }
 
@@ -190,7 +190,7 @@ impl State {
             if flow::backup::write_now(&session, &dir, &folder, at).is_err() {
                 return;
             }
-            let done = Done::Apply(Box::new(move |s: &mut State| {
+            let done = Done::Quiet(Box::new(move |s: &mut State| {
                 s.backup.forget_prefs();
                 s.backed_up(at);
             }));

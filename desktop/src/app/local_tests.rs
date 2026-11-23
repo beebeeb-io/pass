@@ -185,7 +185,14 @@ mod tests {
         assert!(text.contains("Zqx-title-07-kwv"));
         s.close_export();
 
-        // Lock, unlock with the password.
+        // Lock, unlock with the password. The lock-time backup goes to the temp dir, never the real Documents.
+        let backups = out.join("backups");
+        crate::flow::backup::BackupPrefs {
+            folder: Some(backups.to_string_lossy().into_owned()),
+            last_ms: None,
+        }
+        .save(&dir);
+        s.backup.forget_prefs();
         s.lock();
         settle(&mut s);
         assert_eq!(s.screen, Screen::Locked);
@@ -194,6 +201,17 @@ mod tests {
         settle(&mut s);
         assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
         assert_eq!(s.open.as_ref().unwrap().items.len(), 20);
+        for _ in 0..100 {
+            s.drain();
+            if backups.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            backups.exists(),
+            "the lock-time backup went to the temp folder"
+        );
 
         // Quick panel search.
         s.quick_query.replace_text("zqx-title-07");
