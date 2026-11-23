@@ -5,15 +5,18 @@
 .il-body:has(> .empty-state) { flex: 1; min-height: 60vh; justify-content: center; }
 .il-item { display: flex; align-items: center; position: relative; }
 .il-item + .il-item::before { content: ''; position: absolute; top: 0; left: 54px; right: 0; height: 1px; background: var(--hair); pointer-events: none; }
-.il-item:hover .il-row, .il-item .il-row.sel { background: var(--sel); }
+.il-item .il-row.sel { background: var(--sel); }
+@media (hover: hover) { .il-item:hover .il-row { background: var(--sel); } }
 .il-item .il-row { flex: 1; min-width: 0; border-top: 0 !important; }
 .il-row .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .il-row .txt { min-width: 0; }
 .il-row:focus-visible, .il-more:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .il-more { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 8px; background: none; color: var(--ink-3); }
-.il-more { opacity: 0; }
-.il-item:hover .il-more, .il-item:focus-within .il-more { opacity: 1; }
-.il-more:hover { background: var(--paper-2); color: var(--ink); }
+@media (hover: hover) {
+  .il-more { opacity: 0; }
+  .il-item:hover .il-more, .il-item:focus-within .il-more { opacity: 1; }
+  .il-more:hover { background: var(--paper-2); color: var(--ink); }
+}
 .il-row .s.mono { font-family: var(--mono, ui-monospace, monospace); }
 .il-exp { flex: none; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
 .il-exp.soon { background: var(--amber-bg); color: var(--amber-deep); }
