@@ -35,6 +35,7 @@ use crate::store::OpenVault;
 mod auth;
 mod browser;
 mod lock;
+pub use downgrade::{DELETE_WORD, DownStep};
 pub use local::{LocalStep, LocalUi};
 pub use lock::{LockUi, Step, auto_lock_words};
 mod list;
