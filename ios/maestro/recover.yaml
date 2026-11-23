@@ -2,6 +2,5 @@ appId: io.beebeeb.pass.ios
 ---
 - tapOn: { id: phrase }
 - inputText: ${PHRASE}
-- tapOn: Unlock this device
 - tapOn: { id: recover }
 - extendedWaitUntil: { visible: { id: "row-Northwind CRM" }, timeout: 30000 }

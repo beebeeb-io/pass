@@ -25,11 +25,13 @@ struct BBField<Trailing: View>: View {
     var reveal = false
     var id: String
     var onSubmit: () -> Void = {}
+    var labelId: String? = nil
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
+                .accessibilityIdentifier(labelId ?? "\(id)-label")
             HStack(spacing: 10) {
                 Image(systemName: icon).foregroundStyle(t.textTertiary).frame(width: 18)
                 Group {
@@ -74,6 +76,27 @@ struct ErrorLine: View {
         if let text {
             Label(text, systemImage: "exclamationmark.circle").font(.system(size: 14)).foregroundStyle(t.redText)
                 .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("error")
+        }
+    }
+}
+
+/// PI-A31..A43 header: back chevron, six-segment progress and "n of 6".
+struct StepHeader: View {
+    @Environment(\.theme) private var t
+    let step: Int
+    let name: String
+    let back: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            Button(action: back) { Label("Back", systemImage: "chevron.left").font(.system(size: 17)) }
+                .foregroundStyle(t.text).accessibilityIdentifier("signup-back")
+            HStack(spacing: 4) {
+                ForEach(1...6, id: \.self) { i in
+                    Capsule().fill(i <= step ? t.text : t.cardBorder).frame(height: 2)
+                }
+                Text("\(step) of 6  \(name)").font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(t.textTertiary).fixedSize().padding(.leading, 6)
+            }
         }
     }
 }
