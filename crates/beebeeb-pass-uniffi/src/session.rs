@@ -116,6 +116,7 @@ impl Inner {
         }
     }
 
+    #[allow(dead_code)] // the Interfaces name; call sites that split-borrow use `root_in`
     pub(crate) fn root(&self) -> R<&ProductKey> {
         Self::root_in(&self.auth, &self.local)
     }
