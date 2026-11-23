@@ -43,6 +43,8 @@ pub struct UpgradeUi {
     /// The person started "Turn on sync" and the sign-in screens are theirs for this purpose.
     pub active: bool,
     pub resume: bool,
+    /// The account's only vault has no live item: Keep separate / Merge is skipped (`run` drops the placeholder).
+    pub only_empty: bool,
     pub step: UpStep,
     pub account_phrase: TextEdit,
     pub own_phrase: bool,
@@ -56,7 +58,7 @@ pub struct UpgradeUi {
 }
 
 impl UpgradeUi {
-    fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         self.account_phrase.clear();
         *self = UpgradeUi::default();
     }
@@ -125,6 +127,19 @@ impl State {
     pub fn check_pending_upgrade(&mut self) {
         self.upgrade.probe = OnceCell::new();
         let _ = self.upgrade.pending(&self.dir.clone());
+    }
+
+    /// A local vault just unlocked: an unfinished upgrade on disk opens the intro in its pending form.
+    /// "Not now" goes to the vault; the next unlock asks again.
+    pub(super) fn land_pending_upgrade(&mut self) {
+        if !self.is_local() || self.upgrade.active {
+            return;
+        }
+        self.upgrade.reset();
+        self.check_pending_upgrade();
+        if self.upgrade.pending(&self.dir.clone()).is_some() {
+            self.screen = Screen::Upgrade;
+        }
     }
 
     /// Intro: "I have an account: sign in". The local vault stays unlocked behind the sign-in screens.
@@ -229,7 +244,18 @@ impl State {
         let session = self.session.clone();
         self.spawn(move || {
             let result = flow::upgrade::plan(&session, target.as_ref());
-            Done::Apply(Box::new(move |s: &mut State| s.plan_done(target, result)))
+            // Only the first plan with exactly one account vault needs the question; a failed read shows the cards.
+            let only_empty = match (&target, &result) {
+                (None, Ok(p)) if p.account_vaults.len() == 1 => {
+                    flow::upgrade::account_vault_empty(&session, p.account_vaults[0].id)
+                        .unwrap_or(false)
+                }
+                _ => false,
+            };
+            Done::Apply(Box::new(move |s: &mut State| {
+                s.upgrade.only_empty = only_empty;
+                s.plan_done(target, result)
+            }))
         });
     }
 
@@ -276,7 +302,7 @@ impl State {
         if self.busy {
             return;
         }
-        let skip = self.upgrade.plan.as_ref().is_some_and(skips_choice);
+        let skip = self.upgrade.only_empty || self.upgrade.plan.as_ref().is_some_and(skips_choice);
         if skip {
             self.start_run(Target::Separate, DuplicateRule::KeepBoth);
         } else {
@@ -503,6 +529,80 @@ mod tests {
         s.upgrade.step = UpStep::Preview;
         s.up_preview_continue();
         assert_eq!(s.upgrade.step, UpStep::Running);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn one_empty_account_vault_skips_the_cards_and_one_with_items_shows_them() {
+        let (mut s, dir) = fresh();
+        s.upgrade.active = true;
+        s.upgrade.plan = Some(plan(vec![vault("Personal")]));
+        s.upgrade.step = UpStep::Preview;
+        s.upgrade.only_empty = true;
+        s.up_preview_continue();
+        assert_eq!(s.upgrade.step, UpStep::Running);
+        let (mut s2, dir2) = fresh();
+        s2.upgrade.active = true;
+        s2.upgrade.plan = Some(plan(vec![vault("Personal")]));
+        s2.upgrade.step = UpStep::Preview;
+        s2.up_preview_continue();
+        assert_eq!(s2.upgrade.step, UpStep::Choose);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir2);
+    }
+
+    fn write_journal(dir: &std::path::Path) {
+        let dir = dir.join(crate::local::LOCAL_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let j = Journal {
+            target: Some(Target::Separate),
+            ..Journal::default()
+        };
+        std::fs::write(
+            dir.join(beebeeb_pass::upgrade::JOURNAL_FILE),
+            serde_json::to_vec(&j).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn pending_journal_and_local_unlock_lands_on_the_intro_and_not_now_on_the_vault() {
+        let mut s = local_vault();
+        let dir = s.dir.clone();
+        write_journal(&dir);
+        s.lock();
+        s.land_pending_upgrade(); // not local-open yet: nothing
+        s.password.replace_text("correct horse battery staple 42");
+        s.submit_unlock();
+        for _ in 0..600 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            s.drain();
+            if !s.busy && s.open.is_some() {
+                break;
+            }
+        }
+        assert!(s.open.is_some(), "{:?}", s.problem);
+        assert_eq!(s.screen, Screen::Upgrade);
+        assert_eq!(s.upgrade.step, UpStep::Intro);
+        assert!(s.upgrade.pending(&dir).is_some());
+        s.up_cancel();
+        assert_eq!(s.screen, Screen::Vault);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn start_upgrade_after_a_cancelled_visit_shows_the_intro_with_no_plan() {
+        let mut s = local_vault();
+        let dir = s.dir.clone();
+        s.upgrade.active = true;
+        s.upgrade.step = UpStep::Choose;
+        s.upgrade.plan = Some(plan(vec![vault("Work")]));
+        s.upgrade.pick = Some(Pick::Separate);
+        s.up_cancel();
+        s.start_upgrade();
+        assert_eq!(s.screen, Screen::Upgrade);
+        assert_eq!(s.upgrade.step, UpStep::Intro);
+        assert!(s.upgrade.plan.is_none() && s.upgrade.pick.is_none() && !s.upgrade.active);
         let _ = std::fs::remove_dir_all(dir);
     }
 
