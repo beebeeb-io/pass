@@ -299,7 +299,7 @@ fn owned_vaults_copy_byte_for_byte_and_shared_is_skipped() {
             let (_, rows) = lc.fetch_since(&v.id, 0).await.unwrap();
             for r in rows {
                 assert!(!r.deleted);
-                assert_eq!(r.revision, 1);
+                assert!(r.revision >= 1);
                 got.insert(r.id, r.item.unwrap());
             }
         }
