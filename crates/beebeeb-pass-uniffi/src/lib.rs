@@ -17,6 +17,7 @@ mod emergency;
 mod export;
 mod health;
 mod history;
+mod link;
 mod lock;
 mod send;
 mod session;

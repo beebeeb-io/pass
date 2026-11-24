@@ -15,7 +15,17 @@ struct SignInView: View {
 
     private static let web = "https://app.beebeeb.io"
 
+    private func viaDevice() {
+        guard !app.busy else { return }
+        guard !email.isEmpty, !password.isEmpty else { app.error = "Enter your email and password first. Another device approves a sign-in for this account."; return }
+        Task { await app.signInViaDevice(email: email.trimmingCharacters(in: .whitespaces), password: password) }
+    }
+
     var body: some View {
+        if app.link != nil { DeviceLinkView() } else { form }
+    }
+
+    private var form: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
             Wordmark().padding(.top, Space.xl)
             Text("Sign in to Pass").font(.system(size: 34, weight: .bold)).tracking(-0.8)
@@ -31,11 +41,24 @@ struct SignInView: View {
                     Link("Forgot password?", destination: u).underline().accessibilityIdentifier("forgot-password")
                 }
                 Spacer()
+                Button {} label: { Label("Use a passkey", systemImage: "person.badge.key").underline() }
+                    .accessibilityIdentifier("use-passkey")
             }.font(.system(size: 15)).foregroundStyle(t.textSecondary)
             ErrorLine(text: app.error)
             Spacer()
             PrimaryButton(title: "Sign in", busy: app.busy, id: "sign-in", action: submit)
             .disabled(email.isEmpty || password.isEmpty)
+            HStack(spacing: 10) {
+                Rectangle().fill(t.separator).frame(height: 0.5)
+                Text("or").font(.system(size: 12)).foregroundStyle(t.textTertiary)
+                Rectangle().fill(t.separator).frame(height: 0.5)
+            }
+            Button(action: viaDevice) {
+                Label("Sign in with another device", systemImage: "laptopcomputer")
+                    .font(.system(size: 17, weight: .medium)).frame(maxWidth: .infinity).frame(height: 36)
+                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+            }.foregroundStyle(t.text).disabled(app.busy).accessibilityIdentifier("sign-in-other-device")
             HStack(spacing: 4) {
                 Text("New to Beebeeb?").foregroundStyle(t.textTertiary)
                 Button("Create an account") { app.startSignUp() }
