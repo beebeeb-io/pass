@@ -44,6 +44,7 @@ final class ShareModel: ObservableObject {
         if let j = r.0, let m = try? Decode.members(j) { members = m }
         if let j = r.1, let list = try? Decode.shared(j) { shared = list }
         if let c = r.3 { sharedVaults = r.2; vaultCounts = c }
+        await refreshInvites(app: app)
     }
 
     enum LeaveOutcome { case done, failed(String) }
@@ -416,11 +417,14 @@ private struct LeaveSheet: View {
 /// The two rules of PI-22 on the Vault tab, kept pure so a DEBUG check can run them.
 enum SharedGate {
     /// "Shared with me" is reachable with shared items or shared vaults (an account with only a shared vault has no items).
-    static func showRow(items: Int, vaults: Int) -> Bool { items > 0 || vaults > 0 }
+    /// Open invitations of this account (set by ShareModel.refreshInvites): an invite alone makes the row reachable (PI-22t).
+    nonisolated(unsafe) static var invites = 0
+    static func showRow(items: Int, vaults: Int) -> Bool { items > 0 || vaults > 0 || invites > 0 }
     static func rowSubtitle(items: Int, vaults: Int) -> String {
         var parts: [String] = []
+        if invites > 0 { parts.append("\(invites) invitation\(invites == 1 ? "" : "s")") }
         if vaults > 0 { parts.append("\(vaults) vault\(vaults == 1 ? "" : "s")") }
-        if items > 0 || vaults == 0 { parts.append("\(items) item\(items == 1 ? "" : "s")") }
+        if items > 0 || (vaults == 0 && invites == 0) { parts.append("\(items) item\(items == 1 ? "" : "s")") }
         return parts.joined(separator: " · ")
     }
     /// A read failed with core's "unknown vault": the selected vault was left. AppModel.message maps it to this text.
@@ -742,6 +746,7 @@ extension ShareModel {
         #if DEBUG
         if let st = InviteDebug.recipientStage {
             invites = InviteMap.recipientList(InviteDebug.recipientRows())
+            SharedGate.invites = invites.count
             if st == "waiting" { inviteNumbers["dbg-1"] = InviteDebug.digits }
             if st == "acceptfail" { acceptFailed = ["dbg-1"]; inviteNotice = InviteNotice(kind: .err, title: "Couldn't accept Design reviews", text: Self.acceptOffline, id: "invite-notice") }
             if st == "approved" { inviteNotice = InviteNotice(kind: .ok, title: "Design reviews is shared with you", text: "noor@kestrel.io approved. Its 23 items are on this iPhone now.", id: "invite-notice") }
@@ -773,6 +778,7 @@ extension ShareModel {
         let open = InviteMap.recipientList(rows)
         for r in open where r.acceptedHere && InviteMap.stage(r) == .accepted { waitingSeen[r.id] = r }
         invites = open
+        SharedGate.invites = open.count
         // The number to read out: the inviter's, the same on both sides.
         for r in open where r.acceptedHere && !r.inviterId.isEmpty && inviteNumbers[r.id] == nil {
             let uid = r.inviterId
