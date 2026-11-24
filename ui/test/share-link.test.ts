@@ -24,3 +24,31 @@ test('the ready row shows a short link; plurals read right', async () => {
   expect(shortLink('https://pass.beebeeb.io/s/' + id + '#k=Vx7pL3mK9cZ1sD5hAAAABBBB')).toBe('pass.beebeeb.io/s/4Rt8wQ2n#k=Vx7pL3mK9cZ1sD5h')
   expect(shortLink('not a link')).toBe('not a link')
 })
+
+// The share dialog has no DOM in bun test; these pin the guards in the source. The built dialog is proven by the 390px shots (board/evidence/pass-web-fixes/w4/06).
+const src = async () => await Bun.file(new URL('../src/app/share.ts', import.meta.url)).text()
+
+test('switching tabs redraws the link options only while no link was made in this dialog', async () => {
+  const s = await src()
+  expect(s).toContain("if (mode === 'link' && !linkMade) drawLink()")
+  // made on create, cleared on revoke (so the options come back after a revoke)
+  expect(s).toMatch(/linkMade = true\s+ready\(/)
+  expect(s).toMatch(/revokeSendLink\(ctx, id\); linkMade = false/)
+})
+
+test('Revoke link asks first with the Send page confirm, and a cancel revokes nothing', async () => {
+  const s = await src()
+  const i = s.indexOf("revokeBtn.addEventListener('click'")
+  const body = s.slice(i, i + 700)
+  expect(body.indexOf('confirmDialog(')).toBeGreaterThan(-1)
+  expect(body).toContain("t('send.revokeTitle')")
+  expect(body).toContain('danger: true')
+  expect(body.indexOf('confirmDialog(')).toBeLessThan(body.indexOf('revokeSendLink('))
+  expect(body).toMatch(/if \(!await confirmDialog\([^\n]*\)\) return/)
+})
+
+test('the header Share button is hidden in Link mode', async () => {
+  const s = await src()
+  expect(s).toContain("ovEl?.classList.toggle('shr-linkmode', mode === 'link')")
+  expect(await Bun.file(new URL('../styles/share.css', import.meta.url)).text()).toContain('.shr-linkmode .shr-hshare { display: none; }')
+})

@@ -52,6 +52,7 @@ button.wide { width: 100%; padding: 12px; }
   .shr-hcancel { display: inline-flex; justify-self: start; }
   .shr-hshare { display: inline-flex; justify-self: end; }
   .shr-dlg .dlg-x, .shr-dlg .shr-foot { display: none; }
+  .shr-linkmode .shr-hshare { display: none; }
 }
 
 .shr-leave { display: flex; justify-content: center; margin-top: 10px; }
