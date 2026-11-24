@@ -191,27 +191,33 @@ struct SharedWithMeView: View {
                     Text("Nothing shared with you yet.").foregroundStyle(t.textTertiary).frame(maxWidth: .infinity).padding(.top, 60)
                         .accessibilityIdentifier("shared-empty")
                 }
+                if !shares.shared.isEmpty {
+                    Text("ITEMS").font(.system(size: 13)).tracking(0.4).foregroundStyle(t.textTertiary).padding(.leading, 16).accessibilityIdentifier("shared-section-items")
+                }
                 VStack(spacing: 0) {
                     ForEach(Array(shares.shared.enumerated()), id: \.element.id) { i, s in
                         let item = opened[s.id]
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 12) {
                                 Text(String((item?.title ?? s.fromEmail).prefix(1)).uppercased()).font(.system(size: 15, weight: .semibold))
-                                    .frame(width: 34, height: 34).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                                    .frame(width: 32, height: 32).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(item?.title ?? "Shared item").font(.system(size: 17, weight: .medium)).accessibilityIdentifier("shared-title")
-                                    Text("From \(s.fromEmail.contains("@") ? s.fromEmail : "another Beebeeb account") · \(s.role == "viewer" ? "can view" : "can edit")")
-                                        .font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                                    Text(item?.title ?? "Shared item").font(.system(size: 17)).accessibilityIdentifier("shared-title")
+                                    Text(s.fromEmail.contains("@") ? s.fromEmail : "Another Beebeeb account")
+                                        .font(.system(size: 15)).foregroundStyle(t.textSecondary).lineLimit(1).truncationMode(.tail)
                                 }
-                                Spacer()
+                                Spacer(minLength: 8)
+                                Text(s.role == "viewer" ? "Can view" : "Can edit").font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(t.textSecondary).padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(t.badge, in: Capsule()).accessibilityIdentifier("shared-role")
                             }
                             if let item {
                                 ForEach(item.fields.filter { $0.kind != "hidden" && $0.kind != "pin" && !$0.value.isEmpty }) { f in
-                                    Text("\(f.name): \(f.value)").font(.bbMono).foregroundStyle(t.textSecondary).padding(.leading, 46)
+                                    Text("\(f.name): \(f.value)").font(.bbMono).foregroundStyle(t.textSecondary).padding(.leading, 44)
                                 }
                             }
-                        }.padding(.horizontal, 14).padding(.vertical, 10).accessibilityElement(children: .contain).accessibilityIdentifier("shared-row-\(s.fromEmail)")
-                        if i < shares.shared.count - 1 { Divider().overlay(t.separator).padding(.leading, 60) }
+                        }.padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 60).accessibilityElement(children: .contain).accessibilityIdentifier("shared-row-\(s.fromEmail)")
+                        if i < shares.shared.count - 1 { Divider().overlay(t.separator).padding(.leading, 58) }
                     }
                 }
                 .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
