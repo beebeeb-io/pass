@@ -1,0 +1,17 @@
+{
+  "id": "/",
+  "name": "Beebeeb Pass",
+  "short_name": "Pass",
+  "description": "End-to-end encrypted password manager. Made in Europe.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "lang": "en",
+  "theme_color": "#f5b800",
+  "background_color": "#faf8f3",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
