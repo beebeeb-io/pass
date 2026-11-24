@@ -545,26 +545,13 @@ extension AppModel {
     /// PI-O04 / PI-O51: Face ID unlock. Returns the alert to show on a miss; nil when unlocked or not applicable.
     func localUnlockFaceID() async -> LocalLockAlert? {
         guard !busy else { return nil }
-        let ctx = LAContext()
-        do {
-            try await ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "Unlock Beebeeb Pass")
-        } catch let e as LAError {
-            switch e.code {
-            case .userCancel, .systemCancel, .appCancel: return .faceCancelled
-            default: return .faceFailed
-            }
-        } catch { return .faceFailed }
-        let secret: Data? = await Task.detached {
-            var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                    kSecAttrService as String: "io.beebeeb.pass.vault",
-                                    kSecAttrAccount as String: "local-bio-secret",
-                                    kSecUseDataProtectionKeychain as String: true,
-                                    kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
-            q[kSecUseAuthenticationContext as String] = ctx
-            var out: AnyObject?
-            return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess ? out as? Data : nil
-        }.value
-        guard let secret else { error = "Face ID changed on this iPhone. Use your password."; return .faceFailed }
+        let secret: Data
+        switch await KeyStore().localFaceIdSecretResult(reason: "Unlock Beebeeb Pass") {
+        case .cancelled: return .faceCancelled
+        case .failed: return .faceFailed
+        case .unavailable: error = "Face ID changed on this iPhone. Use your password."; return .faceFailed
+        case .secret(let d): secret = d
+        }
         let f = fetch
         guard let s = await run({ try PassSession.localOpenSecret(storage: GroupStorage.shared, fetch: f, credential: localFaceCredential, secret: secret) })
         else { return .faceFailed }
