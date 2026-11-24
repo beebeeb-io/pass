@@ -700,13 +700,13 @@ fn item_row(s: &State, i: usize, t: &Theme) -> El {
                 .justify_center()
                 .child(label(
                     &format!("row-{i}-title"),
-                    &clip(&item.title, 21),
+                    &clip(&item.title, 32),
                     type_::ITEM_TITLE,
                     t.text,
                 ))
                 .child(label(
                     &format!("row-{i}-sub"),
-                    &clip(&subtitle(item), 21),
+                    &clip(&subtitle(item), 34),
                     type_::BODY,
                     t.text_secondary,
                 )),
