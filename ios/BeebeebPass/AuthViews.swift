@@ -17,7 +17,9 @@ struct SignInView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            Wordmark().padding(.top, Space.xl)
+            Button { app.error = nil; app.showSignIn = false } label: { Label("Welcome", systemImage: "chevron.left").font(.system(size: 17)) }
+                .foregroundStyle(t.text).padding(.top, Space.lg).accessibilityIdentifier("signin-back")
+            Wordmark()
             Text("Sign in to Pass").font(.system(size: 34, weight: .bold)).tracking(-0.8)
             Text("One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
                 .font(.system(size: 17)).foregroundStyle(t.textSecondary)

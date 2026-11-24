@@ -8,7 +8,9 @@ struct BeebeebPassApp: App {
         WindowGroup {
             Themed {
                 switch model.stage {
-                case .signedOut: SignInView()
+                case .signedOut: if model.showSignIn { SignInView() } else { WelcomeView() }
+                case .localSetup(let step): LocalSetupView(step: step)
+                case .localLocked: LocalLockedView()
                 case .signUp: SignUpView()
                 case .secondFactor: SecondFactorView()
                 case .recovery: RecoveryView()
