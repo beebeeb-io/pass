@@ -19,6 +19,7 @@ pub(super) fn nav(key: &str, words: &str, on: bool, t: &Theme) -> El {
         .label(words.to_string())
         .h(28.0)
         .px(8.0)
+        .items_center()
         .radius(7.0)
         .fill(if on { t.selection_row } else { t.sidebar_bg })
         .hover(t.hover)
