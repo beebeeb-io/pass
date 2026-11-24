@@ -61,6 +61,12 @@ struct VaultItem: Identifiable, Hashable {
     let item: PassItem
     /// The row's second line: username, or the first hidden field names for a server/API item.
     var subtitle: String { item.username ?? item.field("email") ?? item.urls.first ?? item.typeLabel }
+    /// Anchor for the whole-vault Share sheet of a vault with no items: only its vault id is read in that mode.
+    static func anchor(vault: String) -> VaultItem? {
+        let j = #"{"type":"note","title":"","created":0,"updated":0}"#
+        guard let it = try? JSONDecoder().decode(PassItem.self, from: Data(j.utf8)) else { return nil }
+        return VaultItem(id: "anchor-" + vault, vaultId: vault, item: it)
+    }
 }
 
 private struct PullReply: Decodable {
@@ -113,8 +119,42 @@ struct SharedItemRow: Decodable, Hashable, Identifiable {
     let itemId: String
     let role: String
     let fromEmail: String
+    /// Unix seconds the item was shared; 0 means no date.
+    let createdAt: Int64
     var id: String { shareId }
-    enum CodingKeys: String, CodingKey { case shareId = "share_id", vaultId = "vault_id", itemId = "item_id", role, fromEmail = "from_email" }
+    enum CodingKeys: String, CodingKey { case shareId = "share_id", vaultId = "vault_id", itemId = "item_id", role, fromEmail = "from_email", createdAt = "created_at" }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        shareId = try c.decode(String.self, forKey: .shareId)
+        vaultId = try c.decode(String.self, forKey: .vaultId)
+        itemId = try c.decode(String.self, forKey: .itemId)
+        role = try c.decode(String.self, forKey: .role)
+        fromEmail = try c.decodeIfPresent(String.self, forKey: .fromEmail) ?? ""
+        createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
+    }
+}
+
+/// A vault another account shared with this one (uniffi `sharedVaults()`).
+struct SharedVaultRow: Decodable, Hashable, Identifiable {
+    let vaultId: String
+    let name: String
+    let role: String
+    let fromEmail: String
+    /// Unix seconds this account joined the vault (parsed from ISO 8601); 0 means no date.
+    let joinedAt: Int64
+    var id: String { vaultId }
+    enum CodingKeys: String, CodingKey { case vaultId = "vault_id", name, role, fromEmail = "from_email", joinedAt = "joined_at" }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        vaultId = try c.decode(String.self, forKey: .vaultId)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? "viewer"
+        fromEmail = try c.decodeIfPresent(String.self, forKey: .fromEmail) ?? ""
+        // The crate sends ISO 8601 UTC text ("2026-11-24T13:26:24Z"); a Unix number is accepted too.
+        if let n = try? c.decodeIfPresent(Int64.self, forKey: .joinedAt) { joinedAt = n }
+        else if let t = try? c.decodeIfPresent(String.self, forKey: .joinedAt), let d = ISO8601DateFormatter().date(from: t) { joinedAt = Int64(d.timeIntervalSince1970) }
+        else { joinedAt = 0 }
+    }
 }
 
 struct SharedOpened: Decodable { let id: String; let item: PassItem }
@@ -123,5 +163,142 @@ extension Decode {
     static func revisions(_ json: String) throws -> [Revision] { try JSONDecoder().decode([Revision].self, from: Data(json.utf8)) }
     static func members(_ json: String) throws -> [VaultMember] { try JSONDecoder().decode([VaultMember].self, from: Data(json.utf8)) }
     static func shared(_ json: String) throws -> [SharedItemRow] { try JSONDecoder().decode([SharedItemRow].self, from: Data(json.utf8)) }
+    static func sharedVaults(_ json: String) throws -> [SharedVaultRow] { try JSONDecoder().decode([SharedVaultRow].self, from: Data(json.utf8)) }
     static func sharedOpened(_ json: String) throws -> SharedOpened { try JSONDecoder().decode(SharedOpened.self, from: Data(json.utf8)) }
+}
+
+// MARK: whole-vault invites (uniffi `invites()` and `vaultInvites(vaultId)`)
+
+/// One invite as core returns it. The invitee's list fills `inviterEmail`/`inviterId`; the owner's list of a vault fills `inviteeId` only.
+struct InviteRow: Decodable, Hashable, Identifiable {
+    let id: String
+    let vaultId: String
+    let vaultName: String?
+    let role: String
+    let inviterEmail: String
+    /// pending | accepted | ready | (a server may also say expired, declined, cancelled)
+    let status: String
+    let inviterId: String
+    let inviteeId: String
+    let acceptedHere: Bool
+    let createdAt: String
+    enum CodingKeys: String, CodingKey {
+        case id, vaultId = "vault_id", vaultName = "vault_name", role, inviterEmail = "inviter_email", status
+        case inviterId = "inviter_id", inviteeId = "invitee_id", acceptedHere = "accepted_here", createdAt = "created_at"
+    }
+    init(id: String, vaultId: String, vaultName: String? = nil, role: String = "editor", inviterEmail: String = "", status: String,
+         inviterId: String = "", inviteeId: String = "", acceptedHere: Bool = false, createdAt: String = "") {
+        self.id = id; self.vaultId = vaultId; self.vaultName = vaultName; self.role = role; self.inviterEmail = inviterEmail
+        self.status = status; self.inviterId = inviterId; self.inviteeId = inviteeId; self.acceptedHere = acceptedHere; self.createdAt = createdAt
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        vaultId = try c.decode(String.self, forKey: .vaultId)
+        vaultName = try c.decodeIfPresent(String.self, forKey: .vaultName)
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? "viewer"
+        inviterEmail = try c.decodeIfPresent(String.self, forKey: .inviterEmail) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "pending"
+        inviterId = try c.decodeIfPresent(String.self, forKey: .inviterId) ?? ""
+        inviteeId = try c.decodeIfPresent(String.self, forKey: .inviteeId) ?? ""
+        acceptedHere = try c.decodeIfPresent(Bool.self, forKey: .acceptedHere) ?? false
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+    }
+    /// Unix seconds the invite was created; 0 for none.
+    var created: Int64 { ISO8601DateFormatter().date(from: createdAt).map { Int64($0.timeIntervalSince1970) } ?? 0 }
+}
+
+/// Where an invite stands. One mapping for both sides, kept pure so a DEBUG check can run it.
+enum InviteStage: String {
+    case invited      // recipient: not accepted yet (owner: waiting to accept)
+    case accepted     // accepted, waiting for the owner's approve (owner: compare and approve)
+    case ready        // approved: the recipient finishes (opens the vault)
+    case expired
+    case declined     // recipient declined (owner view) or the owner cancelled (recipient view)
+}
+
+enum InviteMap {
+    static func stage(_ r: InviteRow) -> InviteStage {
+        switch r.status.lowercased() {
+        case "accepted": return .accepted
+        case "ready", "approved": return .ready
+        case "expired": return .expired
+        case "declined", "rejected", "cancelled", "canceled": return .declined
+        default: return .invited
+        }
+    }
+
+    /// Recipient: invites shown in the Invitations list (accepted ones show as waiting rows, same list).
+    /// An approved invite whose finish failed stays listed (its row carries the calm message), so it never vanishes.
+    static func recipientList(_ rows: [InviteRow], finishFailed: Set<String> = []) -> [InviteRow] {
+        rows.filter { stage($0) != .ready || finishFailed.contains($0.id) }
+    }
+
+    /// Recipient: approved invites this device accepted, to finish now (not those that already failed once: no silent retry).
+    static func toFinish(_ rows: [InviteRow], skipping failed: Set<String> = []) -> [InviteRow] {
+        rows.filter { stage($0) == .ready && $0.acceptedHere && !failed.contains($0.id) }
+    }
+
+    /// Row title: the vault name once finished; before that the name is encrypted under the vault key, so the row names the sender.
+    static func rowTitle(_ r: InviteRow, sender: String) -> String { r.vaultName ?? "Shared vault from \(sender)" }
+    /// Row second line; without a name the title already names the sender and the role pill says the role.
+    static func rowSub(_ r: InviteRow, sender: String) -> String {
+        [r.vaultName == nil ? nil : sender, shortDate(r.created)].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Calm text for a failed finish; nil when the error is not one of the two that need the person.
+    static func finishFailure(_ raw: String, sender: String) -> (title: String, text: String)? {
+        if raw.contains("invite_not_accepted") {
+            return ("This invite wasn't accepted on this iPhone", "Accept it here first. If you accepted it on another device, finish it there.")
+        }
+        if raw.contains("peer_key_changed") {
+            return ("\(sender)'s key changed", "Nothing was shared. Ask them to invite you again, and compare the safety number with them before you accept.")
+        }
+        return nil
+    }
+
+    /// Recipient: rows this device accepted that were waiting and are now gone while their vault never arrived: the owner cancelled.
+    static func cancelled(before: [String: InviteRow], now: [InviteRow], vaultIds: Set<String>) -> [InviteRow] {
+        let ids = Set(now.map(\.id))
+        return before.values.filter { !ids.contains($0.id) && !vaultIds.contains($0.vaultId) }.sorted { $0.id < $1.id }
+    }
+
+    /// Owner: invites this device saw open that are gone now while the invitee never joined: declined (or cancelled, expired).
+    static func gone(before: [String: InviteRow], now: [InviteRow], memberIds: Set<String>) -> [InviteRow] {
+        let ids = Set(now.map(\.id))
+        return before.values.filter { !ids.contains($0.id) && !($0.inviteeId.isEmpty ? false : memberIds.contains($0.inviteeId)) }.sorted { $0.id < $1.id }
+    }
+
+    static func roleWord(_ role: String) -> String { role == "viewer" ? "Can view" : "Can edit" }
+
+    /// "22 Nov" for a Unix-seconds date; nil for none.
+    static func shortDate(_ unix: Int64) -> String? {
+        guard unix > 0 else { return nil }
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_GB"); f.dateFormat = "d MMM"
+        return f.string(from: Date(timeIntervalSince1970: TimeInterval(unix)))
+    }
+}
+
+struct SafetyInfo: Decodable { let digits: String; let keyFp: String; enum CodingKeys: String, CodingKey { case digits, keyFp = "key_fp" } }
+
+extension Decode {
+    static func invites(_ json: String) throws -> [InviteRow] { try JSONDecoder().decode([InviteRow].self, from: Data(json.utf8)) }
+    static func safety(_ json: String) throws -> SafetyInfo { try JSONDecoder().decode(SafetyInfo.self, from: Data(json.utf8)) }
+}
+
+/// Saves and loads core's sealed peer pins around closures, so a DEBUG check can run it without a session.
+enum PeerPersist {
+    /// Saves the blob only when core says the pins changed; clears the dirty mark only after the write. Returns whether it saved.
+    @discardableResult
+    static func save(dirty: () -> Bool, blob: () throws -> String, write: (String) -> Void, saved: () -> Void) -> Bool {
+        guard dirty(), let b = try? blob() else { return false }
+        write(b); saved()
+        return true
+    }
+    /// Loads a saved blob (nil or damaged: the store stays empty, nothing is thrown at the person).
+    @discardableResult
+    static func load(blob: String?, into load: (String) throws -> Void) -> Bool {
+        guard let blob, !blob.isEmpty else { return false }
+        return (try? load(blob)) != nil
+    }
 }
