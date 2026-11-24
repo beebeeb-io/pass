@@ -96,14 +96,14 @@ final class UpgradeModel: ObservableObject {
     func signIn(email: String, password pw: String) async {
         let s = session
         touched = true
-        guard let r = await work({ try s.signIn(email: email, password: pw) }) else { return }
+        guard let r = await work({ try s.upgradeSignIn(email: email, password: pw) }) else { return }
         self.email = email; password = pw
         step = (r == .secondFactor) ? .secondFactor : .prove
     }
 
     func verifySecondFactor(_ code: String) async {
         let s = session
-        guard await work({ try s.verifySecondFactor(code: code) }) != nil else { return }
+        guard await work({ try s.upgradeVerifySecondFactor(code: code) }) != nil else { return }
         step = .prove
     }
 
