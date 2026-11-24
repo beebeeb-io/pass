@@ -81,6 +81,7 @@ final class AppModel: ObservableObject {
         else if localExists(storage: GroupStorage.shared) { stage = .localLocked }
         #if DEBUG
         applyDebugStage()
+        PasskeyDebug.runSelfCheckIfRequested()   // po-i16
         #endif
     }
 
@@ -369,6 +370,7 @@ final class AppModel: ObservableObject {
     // MARK: lock
 
     func lock() {
+        Task { await PasskeyIdentities.clear() }   // po-i16
         session.lock(); items = []; vaults = []; selected = nil
         faceIdFailed = false
         if localUnlocked {
@@ -428,6 +430,7 @@ final class AppModel: ObservableObject {
         guard let json = await run({ try s.pullItems(vaultId: v.id, since: 0) }),
               let list = try? Decode.items(json, vault: v.id) else { return }
         items = list.sorted { $0.item.title.localizedCaseInsensitiveCompare($1.item.title) == .orderedAscending }
+        Task { await PasskeyIdentities.sync(session: s) }   // po-i16: after unlock and every save/delete
     }
 
     func totp(_ secret: String) -> TotpState? {
@@ -441,6 +444,7 @@ final class AppModel: ObservableObject {
         linkTask?.cancel(); wantsLink = false; link = nil
         let f = fetch
         _ = await run({ f.revoke(); return true })
+        await PasskeyIdentities.clear()   // po-i16
         session.signOut()
         store.wipe()
         items = []; vaults = []; selected = nil; password = ""; email = ""
@@ -569,6 +573,7 @@ extension AppModel {
 
     /// po-i13: the local vault was removed from this device (core call + Face ID Keychain item done): back to Welcome (PI-O01).
     func didRemoveLocalVault() {
+        Task { await PasskeyIdentities.clear() }   // po-i16
         session.lock()
         session = PassSession.signedOut(fetch: fetch)
         items = []; vaults = []; selected = nil
@@ -633,6 +638,7 @@ extension AppModel {
         case "faceid", "faceid-unavailable": stage = .localSetup(.faceId)
         case "import": stage = .localSetup(.importFiles)
         case _ where n.hasPrefix("import-"): stage = .localSetup(.importFiles)
+        case "passkey-register": Task { await debugRegisterPasskey() }   // po-i16 real check (PasskeyIdentities.swift)
         case "unlock-local": Task { _ = await localUnlockPassword("debug-pw-1234") }   // po-i13 real check: opens the seeded vault
         case _ where n.hasPrefix("lock-"): stage = .localLocked
         default: break

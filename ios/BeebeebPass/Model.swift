@@ -15,6 +15,17 @@ struct ItemField: Codable, Hashable, Identifiable {
     let value: String
 }
 
+/// A stored passkey, public fields only (po-i16). `key` (the private key) is deliberately not a property.
+struct PassPasskey: Codable, Hashable {
+    let id: String
+    let rpId: String
+    let userName: String
+    let userHandle: String      // base64url; public (the RP sets it), never logged
+    let credentialId: String    // base64url
+    let created: Int64
+    enum CodingKeys: String, CodingKey { case id, rpId = "rp_id", userName = "user_name", userHandle = "user_handle", credentialId = "credential_id", created }
+}
+
 struct PassItem: Codable, Hashable {
     let type: String
     let title: String
@@ -25,8 +36,10 @@ struct PassItem: Codable, Hashable {
     let created: Int64
     let updated: Int64
     var trashed: Int64?
+    /// Passkeys saved in this login. Public fields only: the private key in the stored record is never decoded.
+    var passkeys: [PassPasskey] = []
 
-    enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed }
+    enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed, passkeys }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         type = try c.decode(String.self, forKey: .type)
@@ -38,6 +51,7 @@ struct PassItem: Codable, Hashable {
         created = try c.decode(Int64.self, forKey: .created)
         updated = try c.decode(Int64.self, forKey: .updated)
         trashed = try c.decodeIfPresent(Int64.self, forKey: .trashed)
+        passkeys = try c.decodeIfPresent([PassPasskey].self, forKey: .passkeys) ?? []
     }
 
     func field(_ name: String) -> String? { fields.first { $0.name == name }?.value }
