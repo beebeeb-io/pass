@@ -113,6 +113,52 @@ struct KeyStore {
     func disableFaceID() { del("bio-secret"); del("sealed-bio") }
 
     func wipe() {
-        for a in ["sealed", "sealed-session", "email", "bio-secret", "sealed-bio"] { del(a) }
+        for a in ["sealed", "sealed-session", "email", "bio-secret", "sealed-bio", Self.localBioAccount] { del(a) }
     }
+
+    // MARK: Offline vault (local root) Face ID secret
+
+    private static let localBioAccount = "local-bio-secret"
+
+    /// Fresh 32 random bytes behind biometryCurrentSet, this-device-only, in the app's shared keychain access
+    /// group (the only group in the entitlements, so the default group; AutoFill reads it from there). Returns
+    /// the secret for `local_add_secret("face-id", ..)`. Replaces any earlier local secret.
+    func localFaceIdEnable() throws -> Data {
+        var rnd = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, rnd.count, &rnd) == errSecSuccess else { throw BioError.failed }
+        let secret = Data(rnd)
+        var cfErr: Unmanaged<CFError>?
+        guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+                                                       .biometryCurrentSet, &cfErr) else { throw BioError.failed }
+        localFaceIdDisable()
+        var q = base(Self.localBioAccount)
+        q[kSecValueData as String] = secret
+        q[kSecAttrAccessControl as String] = ac
+        guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else { throw BioError.failed }
+        return secret
+    }
+
+    /// Prompts Face ID and returns the local secret. `.cancelled` = failed or cancelled match; `.gone` = not
+    /// set, or the biometric set changed (the secret is invalid; the password takes over).
+    func localFaceIdSecret(reason: String) async throws -> Data {
+        let q0 = base(Self.localBioAccount)
+        return try await Task.detached { () throws -> Data in
+            let ctx = LAContext()
+            ctx.localizedReason = reason
+            var q = q0
+            q[kSecReturnData as String] = true
+            q[kSecMatchLimit as String] = kSecMatchLimitOne
+            q[kSecUseAuthenticationContext as String] = ctx
+            var out: AnyObject?
+            switch SecItemCopyMatching(q as CFDictionary, &out) {
+            case errSecSuccess:
+                guard let d = out as? Data else { throw BioError.failed }
+                return d
+            case errSecItemNotFound: throw BioError.gone
+            default: throw BioError.cancelled
+            }
+        }.value
+    }
+
+    func localFaceIdDisable() { del(Self.localBioAccount) }
 }
