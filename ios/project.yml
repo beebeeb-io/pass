@@ -52,6 +52,7 @@ targets:
       - path: BeebeebPass/Http.swift
       - path: BeebeebPass/Model.swift
       - path: BeebeebPass/KeyStore.swift
+      - path: BeebeebPass/LocalStore.swift
       - path: BeebeebPass/Tokens.swift
       - path: BeebeebPass/Components.swift
       - path: ../target/apple/swift/beebeeb_pass_uniffi.swift
