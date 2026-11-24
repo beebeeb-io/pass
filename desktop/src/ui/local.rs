@@ -175,7 +175,7 @@ fn primary_off(key: &str, words: &str, t: &Theme) -> El {
 }
 
 /// Four segments, filled up to the strength level of `password_check`.
-fn meter(password: &str, hint: &str, meets_minimum: bool, t: &Theme) -> El {
+fn meter(password: &str, meets_minimum: bool, t: &Theme) -> El {
     let level = if password.is_empty() {
         0
     } else {
@@ -188,9 +188,13 @@ fn meter(password: &str, hint: &str, meets_minimum: bool, t: &Theme) -> El {
     } else {
         t.accent
     };
-    let words = match level {
+    let more = format!(
+        "Needs at least 12 characters, {} more.",
+        12usize.saturating_sub(password.chars().count())
+    );
+    let words: &str = match level {
         0 => "",
-        1 if !meets_minimum => hint,
+        1 if !meets_minimum => &more,
         1 => "Too short.",
         2 => "Fair.",
         3 => "Good.",
@@ -311,12 +315,7 @@ fn password(s: &State, t: &Theme) -> El {
             |_: &mut State, _| {},
             Some(eye),
         ))
-        .child(meter(
-            &u.password.text,
-            check.hint.as_str(),
-            check.meets_minimum,
-            t,
-        ))
+        .child(meter(&u.password.text, check.meets_minimum, t))
         .child(icon_field(
             "local-confirm",
             "Confirm password",
