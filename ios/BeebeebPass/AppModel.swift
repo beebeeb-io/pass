@@ -30,11 +30,13 @@ final class AppModel: ObservableObject {
     @Published var items: [VaultItem] = []
     @Published var vaults: [VaultInfo] = []
     @Published var selected: VaultInfo? {
-        // A selected vault dropped without a pick (left, removed) keeps a marker; picking a vault clears it.
-        didSet { if let s = selected { leftMarker = nil } else if let o = oldValue { leftMarker = o } }
+        // Picking a vault clears the "left" marker. The marker is set only by leaveVault or by a vanished shared vault.
+        didSet { if selected != nil { leftMarker = nil } }
     }
-    /// The vault that was selected and is gone: the Vault tab shows LeftVaultView (PI-22r) until another is picked.
+    /// The vault that was left: the Vault tab shows LeftVaultView (PI-22r) until another is picked.
     @Published var leftMarker: VaultInfo?
+    /// Ids of the vaults shared with this account (kept by ShareModel.refresh): only these can be "left".
+    var sharedVaultIds: Set<String> = []
     @Published var unlockWait: Date?
     @Published var faceIdEnabled = false
     @Published var faceIdFailed = false
@@ -68,7 +70,7 @@ final class AppModel: ObservableObject {
         if store.sealed != nil { email = store.email ?? ""; stage = .locked; faceIdEnabled = store.faceIdEnabled }
         #if DEBUG
         if ProcessInfo.processInfo.environment["BB_DEBUG_INVITE_CHECK"] == "1" {
-            let fails = InviteMap.selfCheck()
+            let fails = InviteMap.selfCheck() + Self.stateCheck()
             try? (fails.isEmpty ? "invite-check: ok" : "invite-check: FAIL " + fails.joined(separator: "; ")).write(toFile: NSTemporaryDirectory() + "invite-check.txt", atomically: true, encoding: .utf8)
         }
         #endif
@@ -89,7 +91,7 @@ final class AppModel: ObservableObject {
         case FetchError.Network(let m): raw = m
         default: raw = "\(e)"
         }
-        if raw.contains("unknown vault") { return "You left this vault." }
+        if raw.contains("unknown vault") { return SharedGate.vaultGone }
         if raw.contains("wrong_password") || raw.contains("invalid") && raw.contains("credential") {
             return "Wrong email or password."
         }
@@ -102,7 +104,15 @@ final class AppModel: ObservableObject {
             return "That code is wrong or expired. Check it or ask for a new one."
         }
         if raw.contains("rate_limited") { return "Too many tries. Wait a moment and try again." }
-        return raw.isEmpty ? "Something went wrong." : raw
+        return calm(raw)
+    }
+
+    /// Raw core or server text ("http 409: {...}", "bad format ...") never reaches the person.
+    nonisolated static func calm(_ raw: String) -> String {
+        let r = raw.lowercased()
+        let technical = ["http ", "{", "}", "bad format", "peer_key", "invite_not", "status ", "error domain", "0x", "::", "exception"]
+        if raw.isEmpty || technical.contains(where: { r.contains($0) }) { return "Something went wrong. Nothing was changed. Try again in a moment." }
+        return raw
     }
 
     // MARK: sign-in
@@ -366,7 +376,7 @@ final class AppModel: ObservableObject {
     // MARK: lock
 
     func lock() {
-        session.lock(); items = []; vaults = []; selected = nil; leftMarker = nil
+        session.lock(); items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []
         faceIdFailed = false
         stage = .locked
     }
@@ -395,7 +405,10 @@ final class AppModel: ObservableObject {
 
     func loadVaults() async {
         let s = session
+        // A foreground reload can land on a session that just auto-locked: do nothing, so Face ID's prompt is not blocked.
+        guard Self.canLoadVaults(stage: stage) else { return }
         guard let json = await run({ try s.listVaults() }), let list = try? Decode.vaults(json) else { return }
+        guard Self.canLoadVaults(stage: stage) else { return }
         var list2 = list
         if list2.isEmpty {
             // A new account owns no vault: create "Personal" (as desktop does). Never over an empty list caused
@@ -411,10 +424,21 @@ final class AppModel: ObservableObject {
             }
         }
         vaults = list2
-        if let sel = selected, !list2.contains(where: { $0.id == sel.id }) { selected = nil; items = [] }
+        if let sel = selected, !list2.contains(where: { $0.id == sel.id }) {
+            selected = nil; items = []
+            leftMarker = Self.leftMarker(vanished: sel, shared: sharedVaultIds)
+        }
         if selected == nil && leftMarker == nil { selected = list2.first }
         await loadItems()
     }
+
+    /// "You left this vault" only for a vault that was shared with this account; any other vanished vault (hidden by travel mode) gives no marker.
+    nonisolated static func leftMarker(vanished: VaultInfo, shared: Set<String>) -> VaultInfo? {
+        shared.contains(vanished.id) ? vanished : nil
+    }
+
+    /// A reload only runs on an unlocked session; on a locked one it would set busy and a raw "locked" error.
+    nonisolated static func canLoadVaults(stage: Stage) -> Bool { stage == .unlocked }
 
     func loadItems() async {
         guard let v = selected else { items = []; return }
@@ -436,10 +460,40 @@ final class AppModel: ObservableObject {
         _ = await run({ f.revoke(); return true })
         session.signOut()
         store.wipe()
-        items = []; vaults = []; selected = nil; leftMarker = nil; password = ""; email = ""
+        items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []; password = ""; email = ""
+        SharedGate.invites = 0
         faceIdEnabled = false; faceIdFailed = false
         stage = .signedOut
     }
 }
+
+#if DEBUG
+extension AppModel {
+    /// State mapping of the review fixes (2), (3), (5), run with BB_DEBUG_INVITE_CHECK=1; returns what is wrong.
+    @MainActor static func stateCheck() -> [String] {
+        var bad: [String] = []
+        func eq<T: Equatable>(_ a: T, _ b: T, _ what: String) { if a != b { bad.append("\(what): \(a) != \(b)") } }
+        eq(canLoadVaults(stage: .locked), false, "no reload while locked")
+        eq(canLoadVaults(stage: .unlocked), true, "reload while unlocked")
+        let a = VaultInfo(id: "a", name: "A", icon: nil)
+        eq(leftMarker(vanished: a, shared: []), nil, "own vault that vanished is not left")
+        eq(leftMarker(vanished: a, shared: ["a"]), a, "shared vault that vanished is left")
+        eq(calm("http 409: {\"error\":\"x\"}"), "Something went wrong. Nothing was changed. Try again in a moment.", "raw http text is hidden")
+        eq(calm("bad format"), "Something went wrong. Nothing was changed. Try again in a moment.", "bad format is hidden")
+        let m = ShareModel()
+        m.scopeOwner(to: "A")
+        m.vaultInvites = [InviteRow(id: "i1", vaultId: "A", status: "pending")]
+        m.gone = [InviteRow(id: "i2", vaultId: "A", status: "declined")]
+        m.ownerNotice = InviteNotice(kind: .info, title: "t", text: "t", id: "o")
+        m.ownerSeen = ["i1": m.vaultInvites[0]]
+        eq(m.scopeOwner(to: "A"), false, "same vault keeps its invites")
+        eq(m.vaultInvites.count, 1, "same vault keeps its invites (count)")
+        eq(m.scopeOwner(to: "B"), true, "other vault clears")
+        eq(m.vaultInvites.count + m.gone.count + m.ownerSeen.count, 0, "vault B starts empty")
+        eq(m.ownerNotice == nil, true, "vault B has no notice")
+        return bad
+    }
+}
+#endif
 
 private final class FinishBox: @unchecked Sendable { var session: PassSession? }

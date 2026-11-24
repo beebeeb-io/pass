@@ -38,10 +38,10 @@ struct VaultListView: View {
         #endif
     }
 
-    /// PI-21m: the header share button shows for a vault the user owns (not one shared with me), and needs a row to anchor the sheet.
+    /// PI-21m: the header share button shows for a vault the user owns (not one shared with me), also when it is empty.
     /// DEBUG: SIMCTL_CHILD_BB_DEBUG_SHARED_HEADER=1 treats the selected vault as shared with me.
     private var canShareVault: Bool {
-        guard let v = app.selected, !app.items.isEmpty, shares.sharedLoaded else { return false }
+        guard let v = app.selected, shares.sharedLoaded else { return false }
         #if DEBUG
         if ProcessInfo.processInfo.environment["BB_DEBUG_SHARED_HEADER"] == "1" { return false }
         #endif
@@ -138,7 +138,7 @@ struct VaultListView: View {
                             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                         }.buttonStyle(.plain).accessibilityIdentifier("shared-with-me-row")
                     }
-                    if SharedGate.isLeftVault(app.error) || shares.leftVault != nil || (app.leftMarker != nil && app.selected == nil) || debugLeft {
+                    if (SharedGate.isLeftVault(app.error) && app.selected.map { app.sharedVaultIds.contains($0.id) } == true) || shares.leftVault != nil || (app.leftMarker != nil && app.selected == nil) || debugLeft {
                         LeftVaultView(from: shares.leftVault?.fromEmail ?? "").frame(height: 360)
                     } else if app.items.isEmpty && !app.busy {
                         Text("No items yet.").foregroundStyle(t.textTertiary).padding(.top, 40).frame(maxWidth: .infinity)
@@ -169,13 +169,13 @@ struct VaultListView: View {
             }
             }
             .refreshable { await app.loadVaults(); await shares.refresh(app: app) }
-            .onChange(of: phase) { _, p in if p == .active { Task { await app.loadVaults(); await shares.refresh(app: app) } } }
+            .onChange(of: phase) { _, p in if p == .active, app.stage == .unlocked { Task { await app.loadVaults(); await shares.refresh(app: app) } } }
             .task(id: app.selected?.id) { if app.selected != nil { shares.leftVault = nil }; await shares.refresh(app: app) }
             .navigationDestination(isPresented: $sharedOpen) { SharedWithMeView().environmentObject(shares) }
             .background(t.surface)
             .navigationDestination(item: $openItem) { ItemView(row: $0).environmentObject(shares) }
             .sheet(isPresented: $sharingVault) {
-                if let row = app.items.first { ShareSheet(row: row, startWhole: true).environmentObject(app).environmentObject(shares) }
+                if let row = app.items.first ?? app.selected.flatMap({ VaultItem.anchor(vault: $0.id) }) { ShareSheet(row: row, startWhole: true).environmentObject(app).environmentObject(shares) }
             }
             .fullScreenCover(isPresented: $adding) { NewItemFlow().background(t.surface.ignoresSafeArea()) }
             .overlay { if tab == 1 { ActivityView().transition(.opacity) } }
