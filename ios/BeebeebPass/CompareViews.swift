@@ -26,7 +26,15 @@ struct PeerPin: Decodable {
     let email: String
     let compared: Bool
     let pinnedAt: Int64
-    enum CodingKeys: String, CodingKey { case email, compared, pinnedAt = "pinned_at" }
+    let userId: String
+    enum CodingKeys: String, CodingKey { case email, compared, pinnedAt = "pinned_at", userId = "user_id" }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        email = try c.decodeIfPresent(String.self, forKey: .email) ?? ""
+        compared = try c.decodeIfPresent(Bool.self, forKey: .compared) ?? false
+        pinnedAt = try c.decodeIfPresent(Int64.self, forKey: .pinnedAt) ?? 0
+        userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
+    }
     var date: Date? { pinnedAt > 0 ? Date(timeIntervalSince1970: Double(pinnedAt) / 1000) : nil }
 }
 
@@ -114,6 +122,8 @@ struct CompareCard: View {
     let onMismatch: () -> Void
     let onUndo: () -> Void
     let onAgain: () -> Void
+    /// Set for a whole-vault approve (PI-21q..s): the wording is about approving that vault, not sharing.
+    var vaultName: String?
 
     private func ghostButton(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -145,8 +155,8 @@ struct CompareCard: View {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "shield").foregroundStyle(t.redText).padding(.top, 2)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Don't share with this key").font(.system(size: 15, weight: .semibold))
-                        Text("The groups don't match, so this key may not be theirs. Nothing was shared. Check that the address is right.")
+                        Text(vaultName != nil ? "Don't approve this key" : "Don't share with this key").font(.system(size: 15, weight: .semibold))
+                        Text(vaultName != nil ? "The groups don't match, so this key may not be theirs. Nothing was shared. Check the address with them." : "The groups don't match, so this key may not be theirs. Nothing was shared. Check that the address is right.")
                             .font(.system(size: 14)).foregroundStyle(t.textSecondary)
                     }
                     Spacer(minLength: 0)
@@ -165,7 +175,7 @@ struct CompareCard: View {
                 FingerprintGroups(groups: info.groups)
                 switch phase {
                 case .ask:
-                    Text("Ask them to read theirs out loud. If every group matches, only they can open what you share.")
+                    Text(vaultName.map { "Ask them to read theirs out loud. If every group matches, only they can open \($0)." } ?? "Ask them to read theirs out loud. If every group matches, only they can open what you share.")
                         .font(.system(size: 15)).foregroundStyle(t.textSecondary)
                     VStack(spacing: 6) {
                         ghostButton("The groups match", icon: "checkmark", id: "compare-match", action: onMatch)
@@ -175,7 +185,7 @@ struct CompareCard: View {
                         }.buttonStyle(.plain).accessibilityIdentifier("compare-nomatch")
                     }
                 case .matched:
-                    Text("You compared these. Pass asks again only if their key changes.")
+                    Text(vaultName.map { "You compared these. Approve to share \($0) with them." } ?? "You compared these. Pass asks again only if their key changes.")
                         .font(.system(size: 15)).foregroundStyle(t.textSecondary)
                     ghostButton("Undo", icon: "arrow.uturn.backward", id: "compare-undo", action: onUndo)
                 case .mismatch:
