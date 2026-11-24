@@ -7,6 +7,7 @@ import UIKit
 /// All crypto stays in the crates (uniffi); this only holds screen state.
 final class CredentialProviderViewController: ASCredentialProviderViewController {
     private var model: AutoFillModel?
+    private var passkeyModel: PasskeyModel?
 
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         let host = serviceIdentifiers.compactMap { AutoFillModel.host(of: $0.identifier) }.first ?? ""
@@ -28,6 +29,54 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         view.addSubview(hosting.view)
         hosting.didMove(toParent: self)
         // Face ID first when it is set up; the sheet shows the locked frame while it runs (PI-09).
+        Task { await m.start() }
+    }
+
+    // MARK: passkeys (iOS 17+, Passkeys.swift)
+
+    override func prepareInterface(forPasskeyRegistration registrationRequest: ASCredentialRequest) {
+        guard let req = registrationRequest as? ASPasskeyCredentialRequest else {
+            extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.failed.rawValue))
+            return
+        }
+        presentPasskey(.register(req))
+    }
+
+    /// The user picked "Passwords" in the sign-in sheet and a passkey request is active.
+    override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier],
+                                        requestParameters: ASPasskeyCredentialRequestParameters) {
+        presentPasskey(.assert(rp: requestParameters.relyingPartyIdentifier, clientDataHash: requestParameters.clientDataHash,
+                               allowed: requestParameters.allowedCredentials, credentialID: nil))
+    }
+
+    /// The system already picked one passkey (QuickType); unlock, then sign.
+    override func prepareInterfaceToProvideCredential(for credentialRequest: ASCredentialRequest) {
+        guard let req = credentialRequest as? ASPasskeyCredentialRequest else { return }
+        guard let id = req.credentialIdentity as? ASPasskeyCredentialIdentity else { return }
+        presentPasskey(.assert(rp: id.relyingPartyIdentifier, clientDataHash: req.clientDataHash,
+                               allowed: [id.credentialID], credentialID: id.credentialID))
+    }
+
+    override func provideCredentialWithoutUserInteraction(for credentialRequest: ASCredentialRequest) {
+        extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain,
+                                                          code: ASExtensionError.userInteractionRequired.rawValue))
+    }
+
+    private func presentPasskey(_ op: PasskeyOp) {
+        let m = PasskeyModel(
+            op: op,
+            completeRegistration: { [weak self] c in self?.extensionContext.completeRegistrationRequest(using: c) },
+            completeAssertion: { [weak self] a in self?.extensionContext.completeAssertionRequest(using: a) },
+            done: { [weak self] r in
+                if case .failure(let e) = r { self?.extensionContext.cancelRequest(withError: e) }
+            })
+        passkeyModel = m
+        let hosting = UIHostingController(rootView: Themed { PasskeySheet().environmentObject(m) })
+        addChild(hosting)
+        hosting.view.frame = view.bounds
+        hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(hosting.view)
+        hosting.didMove(toParent: self)
         Task { await m.start() }
     }
 
