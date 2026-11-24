@@ -207,7 +207,7 @@ struct SettingsView: View {
         .background(t.surface)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
-        .sheet(isPresented: $syncSheet) { TurnOnSyncStub() }
+        .sheet(isPresented: $syncSheet) { TurnOnSyncSheet() }
         .sheet(isPresented: $phraseGate) { LocalPhraseSheet() }
         .sheet(item: $backupFile) { f in SettingsShareFile(url: f.url) { try? FileManager.default.removeItem(at: f.url); backupFile = nil } }
         .task {
@@ -560,23 +560,7 @@ struct NeedsSyncCard: View {
         .padding(.horizontal, 24).frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(t.surface).accessibilityIdentifier("needs-sync-card")
         .navigationTitle(area).navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $sheet) { TurnOnSyncStub() }
-    }
-}
-
-/// Stub until po-i6's sheet lands: says what turning on sync means.
-struct TurnOnSyncStub: View {
-    @Environment(\.theme) private var t
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Turn on sync").font(.system(size: 24, weight: .bold))
-            Text("Sync needs a Beebeeb account. Sign in or create one and this vault is encrypted and copied to your other devices. We still can't read it.")
-                .font(.system(size: 15)).foregroundStyle(t.textSecondary)
-            Text("This step is coming soon in this build.").font(.system(size: 13)).foregroundStyle(t.textTertiary)
-            Spacer()
-            PrimaryButton(title: "Not now", id: "sync-stub-close") { dismiss() }
-        }.padding(24).background(t.surface).presentationDetents([.medium]).accessibilityIdentifier("sync-stub")
+        .sheet(isPresented: $sheet) { TurnOnSyncSheet() }
     }
 }
 
