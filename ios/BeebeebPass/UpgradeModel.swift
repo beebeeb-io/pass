@@ -193,7 +193,8 @@ extension UpgradeModel {
 
 #if DEBUG
 /// DEBUG only, compiled out of Release: makes an offline vault with sample logins from the environment and exits.
-/// BB_SEED_LOCAL_OUT (file for the words), BB_SEED_LOCAL_PASSWORD, BB_SEED_LOCAL_TITLES ("a|b|c"). Localhost only.
+/// BB_SEED_LOCAL_OUT (file for the words), BB_SEED_LOCAL_PASSWORD, BB_SEED_LOCAL_TITLES ("a|b|c"; "title~url~username" makes
+/// a login that duplicates an account item with the same first URL and username). Localhost only.
 enum UpgradeDebugSeed {
     static func runIfRequested() async {
         let env = ProcessInfo.processInfo.environment
@@ -212,8 +213,12 @@ enum UpgradeDebugSeed {
                 let vaults = try Decode.vaults(try s.listVaults())
                 guard let v = vaults.first else { return "error: no vault\n" }
                 let now = Int64(Date().timeIntervalSince1970 * 1000)
-                for t in titles {
-                    let j = "{\"v\":2,\"type\":\"login\",\"title\":\"\(t)\",\"fields\":[{\"id\":\"\(newId())\",\"name\":\"password\",\"kind\":\"hidden\",\"value\":\"local-\(t.count)-pw\"}],\"urls\":[],\"notes\":\"\",\"tags\":[],\"favorite\":false,\"pinned\":false,\"passkeys\":[],\"attachments\":[],\"created\":\(now - 86_400_000),\"updated\":\(now)}"
+                for spec in titles {
+                    let p = spec.split(separator: "~", omittingEmptySubsequences: false).map(String.init)
+                    let t = p[0]
+                    let user = p.count > 2 ? "{\"id\":\"\(newId())\",\"name\":\"username\",\"kind\":\"text\",\"value\":\"\(p[2])\"}," : ""
+                    let urls = p.count > 1 ? "\"\(p[1])\"" : ""
+                    let j = "{\"v\":2,\"type\":\"login\",\"title\":\"\(t)\",\"fields\":[\(user){\"id\":\"\(newId())\",\"name\":\"password\",\"kind\":\"hidden\",\"value\":\"local-\(t.count)-pw\"}],\"urls\":[\(urls)],\"notes\":\"\",\"tags\":[],\"favorite\":false,\"pinned\":false,\"passkeys\":[],\"attachments\":[],\"created\":\(now - 86_400_000),\"updated\":\(now)}"
                     _ = try s.saveItem(vaultId: v.id, itemId: newId(), itemJson: j, baseRevision: 0)
                 }
                 s.lock()

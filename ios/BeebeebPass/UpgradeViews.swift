@@ -51,7 +51,8 @@ private struct UpgradeFlow: View {
         .padding(.horizontal, 20).padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(t.surface.ignoresSafeArea())
-        .accessibilityIdentifier("upgrade-\(String(describing: m.step))")
+        // The step id sits on a background anchor so children keep their own ids (an id on the root hid every child's).
+        .background(Color.clear.accessibilityElement().accessibilityIdentifier("upgrade-\(String(describing: m.step))"))
         .interactiveDismissDisabled(!m.canCancel)
     }
 
