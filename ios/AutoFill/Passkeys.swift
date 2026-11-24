@@ -243,7 +243,9 @@ final class PasskeyModel: ObservableObject {
         }.value
         switch result {
         case .success(let c):
-            stage = "created"; live?.lock(); live = nil
+            stage = "created"
+            if let s = live { await PasskeyIdentities.sync(session: s) }   // po-i16: QuickType offers the new passkey
+            live?.lock(); live = nil
             completeRegistration(c)
         case .failure(let e): phase = .error(AppModelMessage.text(e))
         }
