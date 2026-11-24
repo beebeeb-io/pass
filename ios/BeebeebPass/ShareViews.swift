@@ -35,6 +35,18 @@ final class ShareModel: ObservableObject {
     }
 
     /// `repinKey`: after a changed key was compared, pin the new key first (core refuses to seal otherwise).
+    /// Whole-vault share: core's `invite` (the invitee accepts, then the owner approves and compares).
+    func inviteToVault(app: AppModel, vault: String, email: String, role: String) async -> ShareOutcome {
+        let s = app.session
+        return await Task.detached {
+            do { try s.invite(vaultId: vault, email: email, roleName: role); return .done }
+            catch {
+                let m = AppModel.message(error)
+                return CompareCodec.outcome(for: m, pin: nil) ?? .failed(m)
+            }
+        }.value
+    }
+
     func share(app: AppModel, vault: String, item: String, email: String, role: String,
                compared: Bool = false, keyFp: String = "", repinUser: String? = nil) async -> ShareOutcome {
         let s = app.session
@@ -83,6 +95,7 @@ struct ShareSheet: View {
     let row: VaultItem
     @State private var email = ""
     @State private var canEdit = false
+    @State private var wholeVault = false
     @State private var working = false
     @State private var error: String?
     @State private var done: String?
@@ -95,7 +108,8 @@ struct ShareSheet: View {
     private var typed: String { email.trimmingCharacters(in: .whitespaces).lowercased() }
     private var verifiedPin: PeerPin? { pins.first { $0.compared && $0.email == typed } }
     /// Share stays off while a compare is open and not confirmed.
-    private var canShare: Bool { valid && !working && (compare == nil || phase == .matched) }
+    private var canShare: Bool { valid && !working && (wholeVault || compare == nil || phase == .matched) }
+    private var vaultName: String { app.selected?.name ?? "the vault" }
 
     var body: some View {
         NavigationStack {
@@ -105,10 +119,15 @@ struct ShareSheet: View {
                         VStack(spacing: 10) {
                             Image(systemName: "checkmark.circle.fill").font(.system(size: 40)).foregroundStyle(t.green)
                             Text("Shared with \(done)").font(.system(size: 20, weight: .semibold)).multilineTextAlignment(.center)
-                            Text("\(row.item.title) is re-encrypted for them. They see it under Shared with me.")
+                            Text(wholeVault ? "They get an invite to \(vaultName). Once they accept, you confirm their key and they see the whole vault."
+                                     : "\(row.item.title) is re-encrypted for them. They see it under Shared with me.")
                                 .font(.system(size: 15)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                         }.frame(maxWidth: .infinity).padding(.top, 40).accessibilityIdentifier("share-done")
                     } else {
+                        Picker("Scope", selection: $wholeVault) {
+                            Text("This item").tag(false); Text("Whole vault").tag(true)
+                        }.pickerStyle(.segmented).accessibilityIdentifier("share-scope")
+                        .onChange(of: wholeVault) { _, _ in compare = nil; phase = .ask; unknown = false; error = nil }
                         BBField(label: "Beebeeb address", icon: "envelope", text: $email, id: "share-email") {
                             if compare?.changed == true { StatusPill(text: "Key changed", icon: "shield", kind: .red, id: "share-pill-changed") }
                             else if compare != nil { StatusPill(text: "Found", icon: "checkmark", id: "share-pill-found") }
@@ -121,11 +140,11 @@ struct ShareSheet: View {
                             if compare != nil || unknown || error != nil { compare = nil; phase = .ask; unknown = false; error = nil }
                         }
                         if unknown { UnknownRecipientNote() }
-                        if let compare {
+                        if let compare, !wholeVault {
                             CompareCard(info: compare, email: typed, phase: phase,
                                         onMatch: { phase = .matched }, onMismatch: { phase = .mismatch },
                                         onUndo: { phase = .ask }, onAgain: { phase = .ask })
-                        } else if let p = verifiedPin {
+                        } else if let p = verifiedPin, !wholeVault {
                             VerifiedCard(email: typed, date: p.date)
                         }
                         HStack {
@@ -135,7 +154,8 @@ struct ShareSheet: View {
                                 Text("Can view").tag(false); Text("Can edit").tag(true)
                             }.pickerStyle(.segmented).frame(width: 190).accessibilityIdentifier("share-permission")
                         }.padding(.top, 6)
-                        if !unknown { Label("The recipient needs a Beebeeb account. They get \(row.item.title) re-encrypted for them; Beebeeb can't read it.",
+                        if !unknown { Label(wholeVault ? "The recipient needs a Beebeeb account. They get every item in \(vaultName), re-encrypted for them, once they accept and you confirm their key."
+                              : "The recipient needs a Beebeeb account. They get \(row.item.title) re-encrypted for them; Beebeeb can't read it.",
                               systemImage: "info.circle")
                             .font(.system(size: 13)).foregroundStyle(t.textSecondary).padding(12)
                             .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl)) }
@@ -164,7 +184,9 @@ struct ShareSheet: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         let e = typed
         let matched = phase == .matched ? compare : nil
-        let r = await shares.share(app: app, vault: row.vaultId, item: row.id, email: e, role: canEdit ? "editor" : "viewer",
+        let r = wholeVault
+            ? await shares.inviteToVault(app: app, vault: row.vaultId, email: e, role: canEdit ? "editor" : "viewer")
+            : await shares.share(app: app, vault: row.vaultId, item: row.id, email: e, role: canEdit ? "editor" : "viewer",
                                    compared: matched != nil, keyFp: matched?.keyFp ?? "",
                                    repinUser: matched?.changed == true ? matched?.userId : nil)
         switch r {

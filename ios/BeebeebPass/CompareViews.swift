@@ -131,9 +131,10 @@ struct CompareCard: View {
                     Image(systemName: "shield").foregroundStyle(t.redText).padding(.top, 2)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Key changed for \(email)").font(.system(size: 15, weight: .semibold))
-                        Text(info.comparedOn.map { "It is not the key you compared on \(CompareCodec.day($0)). Compare the new groups before you share." }
-                             ?? "It is not the key you saw before. Compare the new groups before you share.")
+                        Text(info.comparedOn.map { "It is not the key you compared on \(CompareCodec.day($0))." }
+                             ?? "It is not the key you saw before.")
                             .font(.system(size: 14)).foregroundStyle(t.textSecondary)
+                        Text("Compare the new groups before you share.").font(.system(size: 14)).foregroundStyle(t.textSecondary)
                     }
                     Spacer(minLength: 0)
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
@@ -155,7 +156,7 @@ struct CompareCard: View {
             }
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text(info.changed ? "New key fingerprint for \(email)" : "Key fingerprint for \(email)")
+                    Text(info.changed ? "New safety number" : "Safety number")
                         .font(.system(size: 13)).foregroundStyle(t.textSecondary).lineLimit(2)
                     Spacer(minLength: 6)
                     if phase == .matched { StatusPill(text: "Groups match", icon: "checkmark", id: "compare-pill-match") }
@@ -174,7 +175,7 @@ struct CompareCard: View {
                         }.buttonStyle(.plain).accessibilityIdentifier("compare-nomatch")
                     }
                 case .matched:
-                    Text("You compared these with them. Pass asks again only if their key changes.")
+                    Text("You compared these. Pass asks again only if their key changes.")
                         .font(.system(size: 15)).foregroundStyle(t.textSecondary)
                     ghostButton("Undo", icon: "arrow.uturn.backward", id: "compare-undo", action: onUndo)
                 case .mismatch:
