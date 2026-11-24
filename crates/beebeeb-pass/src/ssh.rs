@@ -1,7 +1,7 @@
 //! SSH key generation for the `ssh` item type (ed25519, OpenSSH format). Randomness from `OsRng`.
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
-use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey, PublicKey, private::Ed25519Keypair};
+use ssh_key::{private::Ed25519Keypair, Algorithm, HashAlg, LineEnding, PrivateKey, PublicKey};
 
 use crate::error::PassError;
 
@@ -129,12 +129,53 @@ mod tests {
         assert!(ssh_inspect("", "").is_err());
         assert!(ssh_inspect("ssh-ed25519 notbase64!!", "").is_err());
         assert!(ssh_inspect("hello world", "").is_err());
-        assert!(
-            ssh_inspect(
-                "",
-                "-----BEGIN OPENSSH PRIVATE KEY-----\nzzz\n-----END OPENSSH PRIVATE KEY-----"
-            )
-            .is_err()
+        assert!(ssh_inspect(
+            "",
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nzzz\n-----END OPENSSH PRIVATE KEY-----"
+        )
+        .is_err());
+    }
+
+    // Throwaway test keys (generated with ssh-keygen, used nowhere).
+    const EC_PUB: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBIYSDP7I6KxfWuyhj+g44zzttiDt41VfNT1gYgQPpd77VXeXBRXaHsMpzfQk83Q/N3zoxfzaU7VI8t5JCvlvY1Q= t@h";
+    const EC_FP: &str = "SHA256:3DjqeYuD0DOqn7VbCNExWAFYc440jfHoZfCxumhJ1WY";
+    const EC_PRIV: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAaAAAABNlY2RzYS
+1zaGEyLW5pc3RwMjU2AAAACG5pc3RwMjU2AAAAQQSGEgz+yOisX1rsoY/oOOM87bYg7eNV
+XzU9YGIED6Xe+1V3lwUV2h7DKc30JPN0Pzd86MX82lO1SPLeSQr5b2NUAAAAoC1UoVctVK
+FXAAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBIYSDP7I6KxfWuyh
+j+g44zzttiDt41VfNT1gYgQPpd77VXeXBRXaHsMpzfQk83Q/N3zoxfzaU7VI8t5JCvlvY1
+QAAAAhAOPwNdF9Enck2P0IfuDNAYPslyu/O/Vc9OHSPuUsSeajAAAAA3RAaAECAwQ=
+-----END OPENSSH PRIVATE KEY-----";
+    const ENC_PUB: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHxg23Q2L6gjtsScl4l0MhWgAbcdrSfJt8NxWpqiYdzJ t@h";
+    const ENC_PRIV: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABCo69HenP
+GS7nw9BvdVmBN4AAAAGAAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIHxg23Q2L6gjtsSc
+l4l0MhWgAbcdrSfJt8NxWpqiYdzJAAAAkOlJmQuBIbLwTeJdop+mKa8pVKJkbQMu8SiTiU
+lk7kELPqvG6HM1qklkvZl6380ojvHi8stvfS/mxn5E1MFQv5VTJl8NjY+fBlBupxDeLzGy
+UHjaSpquVX/jdZO+O5KvgL50CG+TpCLmI/Bf0jDV4DDn/01lkRo000agEmkLg3ySo4B1t9
+uUMW6dsOFg8hGcgw==
+-----END OPENSSH PRIVATE KEY-----";
+
+    #[test]
+    fn ecdsa_public_and_private() {
+        let a = ssh_inspect(EC_PUB, "").unwrap();
+        assert_eq!(
+            (a.algorithm.as_str(), a.fingerprint.as_str()),
+            ("ecdsa", EC_FP)
         );
+        let b = ssh_inspect("", EC_PRIV).unwrap();
+        assert_eq!(b.fingerprint, EC_FP);
+        assert_eq!(ssh_inspect(EC_PUB, EC_PRIV).unwrap().fingerprint, EC_FP);
+        assert!(ssh_inspect(ED, EC_PRIV).is_err());
+    }
+
+    #[test]
+    fn passphrase_protected_private_key_is_refused() {
+        for public in ["", ENC_PUB] {
+            let e = ssh_inspect(public, ENC_PRIV).unwrap_err().to_string();
+            assert!(e.contains("passphrase"), "{e}");
+        }
     }
 }

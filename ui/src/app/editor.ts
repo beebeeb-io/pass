@@ -71,7 +71,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
   const dirty = () => pending.length > 0 || isDirty(JSON.parse(base) as Item, draft)
   const shown = new Set<string>()
   const bad = new Set<string>()
-  let saving = false, confirm: '' | 'leave' | 'trash' | string = '', popFor = '', ssh = '', sshOwn = false, sshErr = '', sshSeq = 0
+  let saving = false, confirm: '' | 'leave' | 'trash' | string = '', popFor = '', ssh = '', sshOwn = false, sshErr = '', sshSeq = 0, sshChecking = false
   let focusId = 'title', titleErr = '', urlErr = -1, urlMsg = ''
   let target = ctx.vault
   // Files picked in this editor; uploaded right after the item is saved (a new item has no id before that).
@@ -111,7 +111,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
 
   // "Use my own key": the pasted pair is parsed in core (algorithm, fingerprint, public key from a private-only paste).
   const sshF = () => ({ priv: draft.fields.find((f) => f.kind === 'ssh_private'), pub: draft.fields.find((f) => f.kind === 'ssh_public'), fp: draft.fields.find((f) => f.name === 'Fingerprint') })
-  const sshBlocked = () => sshOwn && (!!sshErr || !(sshF().pub?.value.trim() || sshF().priv?.value.trim()))
+  const sshBlocked = () => sshOwn && (sshChecking || !!sshErr || !(sshF().pub?.value.trim() || sshF().priv?.value.trim()))
   const sshSync = () => {
     const { pub, fp } = sshF()
     wrap.querySelector('.ed-ssh-err')?.replaceChildren(sshErr)
@@ -122,16 +122,17 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
   const sshInspect = async () => {
     const { priv, pub, fp } = sshF(), me = ++sshSeq
     if (!priv || !pub || !fp) return
-    if (!pub.value.trim() && !priv.value.trim()) { fp.value = ''; sshErr = ''; sshSync(); return }
+    if (!pub.value.trim() && !priv.value.trim()) { fp.value = ''; sshErr = ''; sshChecking = false; sshSync(); return }
+    sshChecking = true; sshSync() // Save stays off until this check returns ok
     try {
       const r = await pass.sshInspect(pub.value, priv.value)
       if (me !== sshSeq) return
-      fp.value = r.fingerprint; if (!pub.value.trim()) pub.value = r.public; sshErr = ''
-    } catch { if (me !== sshSeq) return; fp.value = ''; sshErr = t(pub.value.trim() ? 'editor.ssh.badPublic' : 'editor.ssh.badPrivate') }
+      fp.value = r.fingerprint; if (!pub.value.trim()) pub.value = r.public; sshErr = ''; sshChecking = false
+    } catch { if (me !== sshSeq) return; sshChecking = false; fp.value = ''; sshErr = t(pub.value.trim() ? 'editor.ssh.badPublic' : 'editor.ssh.badPrivate') }
     sshSync()
   }
   const sshUseOwn = (own: boolean) => {
-    sshOwn = own; sshErr = ''; ssh = ''; sshSeq++
+    sshOwn = own; sshErr = ''; sshChecking = false; ssh = ''; sshSeq++
     for (const f of draft.fields) if (f.kind === 'ssh_private' || f.kind === 'ssh_public' || f.name === 'Fingerprint') f.value = ''
     if (!own && row) { for (const f of draft.fields) { const o = row.item.fields.find((x) => x.id === f.id); if (o && (f.kind === 'ssh_private' || f.kind === 'ssh_public' || f.name === 'Fingerprint')) f.value = o.value } }
     else if (!own) void sshOnOpen()

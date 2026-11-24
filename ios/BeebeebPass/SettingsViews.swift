@@ -55,16 +55,19 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: Space.md) {
                 Text("Settings").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, 6)
                 group {
-                    HStack(spacing: 12) {
-                        Text(String(app.email.prefix(2)).uppercased()).font(.system(size: 14, weight: .semibold))
-                            .frame(width: 34, height: 34).background(t.tile, in: Circle())
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Account").font(.system(size: 17, weight: .medium))
-                            Text(app.email).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textSecondary)
-                                .accessibilityIdentifier("settings-email")
-                        }
-                        Spacer()
-                    }.padding(14)
+                    NavigationLink { AccountView() } label: {
+                        HStack(spacing: 12) {
+                            Text(String(app.email.prefix(2)).uppercased()).font(.system(size: 14, weight: .semibold))
+                                .frame(width: 34, height: 34).background(t.tile, in: Circle())
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Account").font(.system(size: 17, weight: .medium))
+                                Text(app.email).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textSecondary)
+                                    .accessibilityIdentifier("settings-email")
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
+                        }.padding(14).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("settings-account")
                 }
                 header("Vaults and sharing")
                 group {
@@ -73,10 +76,10 @@ struct SettingsView: View {
                 }
                 header("Security")
                 group {
-                    row("clock", "Auto-lock", Prefs.label(autoLock)) {
+                    row("clock", "Auto-lock", nil) {
                         Picker("", selection: $autoLock) {
                             ForEach(Prefs.autoLockChoices, id: \.self) { Text(Prefs.label($0)).tag($0) }
-                        }.labelsHidden().accessibilityIdentifier("autolock-picker")
+                        }.labelsHidden().pickerStyle(.menu).tint(t.textSecondary).accessibilityIdentifier("autolock-picker")
                     }
                     divider
                     row("faceid", "Face ID", nil) {
@@ -109,16 +112,14 @@ struct SettingsView: View {
                         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                 }.accessibilityIdentifier("sign-out").padding(.top, 8)
                 Text("Signing out removes your vault and keys from this iPhone.").font(.system(size: 13)).foregroundStyle(t.textTertiary)
-            }.padding(.horizontal, 16).padding(.bottom, 110)
+            }.padding(.horizontal, 16).padding(.bottom, 150)
         }
         .background(t.surface)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
         .sheet(isPresented: $autofillHowTo) { AutoFillSetupView().presentationDetents([.medium, .large]) }
-        .confirmationDialog("Sign out of Beebeeb Pass?", isPresented: $confirmSignOut, titleVisibility: .visible) {
-            Button("Sign out", role: .destructive) { Task { await app.signOut() } }.accessibilityIdentifier("confirm-sign-out")
-            Button("Cancel", role: .cancel) {}
-        }
+        .overlay(alignment: .bottom) { if confirmSignOut { signOutCard } }
+        .animation(.easeOut(duration: 0.2), value: confirmSignOut)
         .task {
             let s = app.session, ids = app.vaults.map(\.id)
             travel = try? await Task.detached { try s.travelState() }.value
@@ -126,6 +127,29 @@ struct SettingsView: View {
         }
     }
 
+    private var signOutCard: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(0.35).ignoresSafeArea().onTapGesture { confirmSignOut = false }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Sign out of Beebeeb Pass?").font(.system(size: 20, weight: .bold))
+                Text("Your vault and keys are removed from this iPhone. Your data stays encrypted on Beebeeb; signing in again opens it. Your other devices stay signed in.")
+                    .font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                HStack(spacing: 12) {
+                    Button { confirmSignOut = false } label: {
+                        Text("Cancel").font(.system(size: 17, weight: .semibold)).foregroundStyle(t.text)
+                            .frame(maxWidth: .infinity).frame(height: 50)
+                            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                    }.accessibilityIdentifier("cancel-sign-out")
+                    Button { confirmSignOut = false; Task { await app.signOut() } } label: {
+                        Text("Sign out").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                            .frame(maxWidth: .infinity).frame(height: 50)
+                            .background(Color(red: 0.93, green: 0.25, blue: 0.27), in: RoundedRectangle(cornerRadius: Radius.xl))
+                    }.accessibilityIdentifier("confirm-sign-out")
+                }.padding(.top, 6)
+            }.padding(18).background(t.surface, in: RoundedRectangle(cornerRadius: 28)).padding(.horizontal, 12).padding(.bottom, 8)
+        }
+    }
     private var divider: some View { Divider().overlay(t.separator).padding(.leading, 54) }
     private func header(_ s: String) -> some View {
         Text(s.uppercased()).font(.system(size: 13)).tracking(0.4).foregroundStyle(t.textTertiary).padding(.top, 8).padding(.leading, 16)
@@ -182,6 +206,8 @@ struct VaultsSheet: View {
                     ErrorLine(text: err)
                 }
             }
+            .scrollContentBackground(.hidden).background(t.surface)
+            .listRowBackground(t.card)
             .navigationTitle("Vaults").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
@@ -193,6 +219,16 @@ struct HealthSummary {
     let obj: [String: Any]
     init(json: String) { obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:] }
     func count(_ k: String) -> Int { (obj[k] as? [Any])?.count ?? (obj[k] as? Int) ?? 0 }
+    /// Item ids flagged under `k` (reused is a list of groups; flatten, first sight wins).
+    func ids(_ k: String) -> [String] {
+        var out: [String] = []
+        func add(_ v: Any) {
+            if let a = v as? [Any] { a.forEach(add) }
+            else if let d = v as? [String: Any], let id = d["item_id"] as? String, !out.contains(id) { out.append(id) }
+        }
+        if let v = obj[k] { add(v) }
+        return out
+    }
     var total: Int { ["weak", "reused", "http", "missing_2fa", "old"].reduce(0) { $0 + count($1) } }
 }
 
@@ -202,9 +238,12 @@ struct HealthView: View {
     @Environment(\.theme) private var t
     @State private var sum: HealthSummary?
     @State private var err: String?
-    private let rows: [(String, String, String)] = [
-        ("weak", "exclamationmark.circle", "Weak passwords"), ("reused", "heart", "Reused passwords"),
-        ("http", "lock.open", "Sites without https"), ("missing_2fa", "clock", "Missing two-factor"), ("old", "clock", "Not changed in a year")]
+    private let rows: [(String, String, String, String)] = [
+        ("weak", "exclamationmark.circle", "Weak passwords", "These passwords are easy to guess. Change them to something stronger."),
+        ("reused", "arrow.triangle.2.circlepath", "Reused passwords", "These items use the same password as another item. If one site leaks it, both are open."),
+        ("http", "lock.open", "Sites without https", "These sites do not use a secure connection."),
+        ("missing_2fa", "clock", "Missing two-factor", "These sites offer two-factor sign-in, but it is not set up here."),
+        ("old", "clock", "Not changed in a year", "These passwords have not changed for over a year.")]
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.md) {
@@ -215,15 +254,18 @@ struct HealthView: View {
                         Circle().stroke(t.separator, lineWidth: 6)
                         Circle().trim(from: 0, to: Double(score) / 100).stroke(t.green, style: StrokeStyle(lineWidth: 6, lineCap: .round)).rotationEffect(.degrees(-90))
                         Text("\(score)%").font(.system(size: 13, weight: .semibold))
-                    }.frame(width: 76, height: 76).accessibilityIdentifier("health-score")
+                    }.frame(width: 96, height: 96).frame(maxWidth: .infinity).accessibilityIdentifier("health-score")
                     Text("TO FIX").font(.system(size: 13)).foregroundStyle(t.textTertiary)
                     VStack(spacing: 0) {
-                        ForEach(rows, id: \.0) { k, icon, title in
-                            HStack(spacing: 12) {
-                                Image(systemName: icon).frame(width: 30, height: 30).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
-                                Text(title).font(.system(size: 17)); Spacer()
-                                Text("\(sum.count(k))").foregroundStyle(t.textSecondary).accessibilityIdentifier("health-\(k)")
-                            }.padding(14)
+                        ForEach(rows, id: \.0) { k, icon, title, explain in
+                            NavigationLink { HealthItemsView(title: title, explain: explain, ids: sum.ids(k)) } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: icon).frame(width: 30, height: 30).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                                    Text(title).font(.system(size: 17)); Spacer()
+                                    Text("\(sum.count(k))").foregroundStyle(t.textSecondary).accessibilityIdentifier("health-\(k)")
+                                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
+                                }.padding(14).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityIdentifier("health-row-\(k)")
                         }
                     }.background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                     Text("BREACHES").font(.system(size: 13)).foregroundStyle(t.textTertiary)

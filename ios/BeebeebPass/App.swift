@@ -9,6 +9,7 @@ struct BeebeebPassApp: App {
             Themed {
                 switch model.stage {
                 case .signedOut: SignInView()
+                case .signUp: SignUpView()
                 case .secondFactor: SecondFactorView()
                 case .recovery: RecoveryView()
                 case .faceIdOffer: FaceIdOfferView()

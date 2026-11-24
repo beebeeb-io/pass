@@ -128,7 +128,39 @@ impl Stream for UnixConn {
         })
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    fn peer(&self) -> io::Result<Peer> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStringExt;
+        let mut pid: libc::pid_t = 0;
+        let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+        // SAFETY: `pid` and `len` are valid for the call; the fd is a live socket.
+        let rc = unsafe {
+            libc::getsockopt(
+                self.0.as_raw_fd(),
+                0, // SOL_LOCAL
+                0x002, // LOCAL_PEERPID
+                (&raw mut pid).cast(),
+                &mut len,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: `buf` is valid for `buf.len()` bytes.
+        let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        if n <= 0 {
+            return Err(io::Error::last_os_error());
+        }
+        buf.truncate(n as usize);
+        Ok(Peer {
+            pid: pid as u32,
+            exe: std::ffi::OsString::from_vec(buf).into(),
+        })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn peer(&self) -> io::Result<Peer> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
