@@ -362,6 +362,26 @@ pub async fn decline_invite<D: HttpDriver>(
     Ok(())
 }
 
+/// Owner or manager cancels a pending invite of `vault_id` (`DELETE /v1/pass/invites/{id}`; the server allows the
+/// invitee or someone who may manage the invite's role, else 403 = Forbidden). Refuses an id that is not an open invite
+/// of that vault, so a wrong pair never deletes anything.
+pub async fn cancel_invite<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    vault_id: &Uuid,
+    invite_id: &str,
+) -> Result<(), PassError> {
+    let iid = id(invite_id)?.to_string();
+    if !vault_invites(auth, vault_id)
+        .await?
+        .iter()
+        .any(|i| i.id == iid)
+    {
+        return Err(PassError::Format("unknown invite".into()));
+    }
+    call(auth, "DELETE", &format!("/v1/pass/invites/{iid}"), None).await?;
+    Ok(())
+}
+
 /// The user id of a person this client already knows by address (a pinned peer), or None. The server offers no address
 /// lookup (it is blind to who has an account), so an unknown address is not "found" here.
 pub fn lookup_pinned(store: &PeerStore, email: &str) -> Option<String> {
