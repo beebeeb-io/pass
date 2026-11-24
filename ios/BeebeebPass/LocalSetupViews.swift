@@ -592,8 +592,21 @@ final class ImportModel: ObservableObject {
             screen = .done(ImportDone(source: .onePassword, fileName: p.fileName, imported: 204, found: 212, skipped: eight, partial: true))
         case "import-failed":
             screen = .failed(.onePassword, "That file isn't a 1Password export. Choose the file 1Password saved when you exported, or pick another source.")
+        case "import-pickrace": Task { await pickRace() }
         default: break
         }
+    }
+
+    /// Simulates the picker dismissing (which clears `picking`) before its completion runs, then a real pick.
+    /// Passes when the pick reaches `load` (the screen leaves the offer); logs PICKRACE PASS/FAIL.
+    func pickRace() async {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("not-an-export.txt")
+        try? Data("hello".utf8).write(to: url)
+        picking = .bitwarden
+        picking = nil   // what the fileImporter binding setter does on dismiss
+        finishPick(.success(url))
+        for _ in 0..<50 { if case .offer = screen { try? await Task.sleep(nanoseconds: 100_000_000) } else { break } }
+        if case .offer = screen { NSLog("PICKRACE FAIL: pick dropped") } else { NSLog("PICKRACE PASS") }
     }
     #endif
 }
