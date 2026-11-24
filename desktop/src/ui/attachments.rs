@@ -259,7 +259,9 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                     ),
             );
     }
-    pane
+    pane.scroll(rune::ScrollSpec {
+        stick_bottom: false,
+    })
 }
 
 #[cfg(test)]
