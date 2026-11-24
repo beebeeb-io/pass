@@ -471,6 +471,15 @@ fn item_tile(i: usize, item: &beebeeb_pass::model::Item, t: &Theme) -> El {
     }
 }
 
+/// Cut a string for the narrow list column (text does not clip there).
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        s.chars().take(max.saturating_sub(1)).collect::<String>() + "\u{2026}"
+    }
+}
+
 /// The list's second line: the first plain field, never a secret.
 pub(super) fn subtitle(item: &beebeeb_pass::model::Item) -> String {
     let plain =
@@ -632,13 +641,13 @@ fn item_row(s: &State, i: usize, t: &Theme) -> El {
                 .justify_center()
                 .child(label(
                     &format!("row-{i}-title"),
-                    &item.title,
+                    &clip(&item.title, 24),
                     type_::ITEM_TITLE,
                     t.text,
                 ))
                 .child(label(
                     &format!("row-{i}-sub"),
-                    &subtitle(item),
+                    &clip(&subtitle(item), 25),
                     type_::BODY,
                     t.text_secondary,
                 )),
