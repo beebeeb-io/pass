@@ -56,7 +56,8 @@ pub(super) fn strip(s: &State, t: &Theme) -> El {
 }
 
 pub(super) fn view(s: &State, t: &Theme) -> El {
-    let pane = pane_frame(t);
+    // This screen is a body of the page column, not a pane in a row: w(0) + grow would make it 0 wide.
+    let pane = pane_frame(t).w_full();
     let Some(item) = s.shown_item() else {
         return pane.child(
             outline("files-back", "Back", t).on_press(|s: &mut State| s.close_attachments()),
@@ -259,9 +260,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                     ),
             );
     }
-    pane.scroll(rune::ScrollSpec {
-        stick_bottom: false,
-    })
+    pane
 }
 
 #[cfg(test)]
