@@ -259,7 +259,7 @@ fn vault_rows_view(s: &State, t: &Theme) -> Vec<El> {
             let key = r.key();
             let chev = chevron(&format!("{key}-chev"), t);
             match r {
-                VaultRow::Phrase => item_row(key, "Recovery phrase", None, chev, false, t)
+                VaultRow::Phrase => item_row(key, "Master key", None, chev, false, t)
                     .on_press(|s: &mut State| s.show_phrase()),
                 VaultRow::Backups => item_row(
                     key,
@@ -313,7 +313,7 @@ fn auto_lock(s: &State, t: &Theme) -> El {
         .child(
             label(
                 "autolock-note",
-                "These are Pass's own guards for the vault. They are not another recovery phrase.",
+                "These are Pass's own guards for the vault. They are not another master key.",
                 type_::BODY,
                 t.text_secondary,
             )

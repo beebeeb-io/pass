@@ -41,7 +41,7 @@ pub fn second_factor(s: &Shared, code: &str) -> Result<(), Fail> {
         })
 }
 
-/// First sign-in, last step: the recovery phrase opens the master key, the vault loads, and the keybag is
+/// First sign-in, last step: the 12 words of the master key are entered, the vault loads, and the keybag is
 /// written so the next unlock needs only Hello or the password. `want_hello` asks the platform unlock to bind a key.
 pub fn recover(
     s: &Shared,
@@ -98,7 +98,7 @@ fn recover_finish(
     })
 }
 
-/// The recovery-phrase step's state. After a failed attempt (bad phrase, disk, network) the entered words stay
+/// The master key step's state. After a failed attempt (bad words, disk, network) the entered words stay
 /// here, in memory only, so the screen can show the error and the person can retry without retyping. The words
 /// are zeroised when the step succeeds, is left (`leave`) or is dropped.
 #[derive(Default)]

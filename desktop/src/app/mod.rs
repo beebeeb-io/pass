@@ -1,7 +1,7 @@
 //! The window: state and what a press does. Screens are drawn in `ui`.
 //!
 //! Sign-in goes through the session API (`flow`, `session`): email and password (OPAQUE, through core), the second
-//! factor when the account has one, then the recovery phrase once, which opens the master key. From then on the
+//! factor when the account has one, then the master key (12 words) once, which opens the vault. From then on the
 //! keybag (`keybag`) holds that key sealed under the platform unlock and under the password, and the last synced vault
 //! is kept on disk as ciphertext, so a locked or offline PC still opens it. Everything that touches the network
 //! or Argon2 runs on a worker thread and reports back through `inbox`, so the window never freezes. An auto-lock
@@ -104,7 +104,7 @@ pub enum Screen {
     SignIn,
     /// The account has two-factor sign-in: the code.
     SecondFactor,
-    /// The recovery phrase, once per PC.
+    /// The master key (12 words), once per PC.
     Recovery,
     /// Pass is off for this account (closed beta): "Check again" or "Sign out".
     NotEnabled,
@@ -200,7 +200,7 @@ pub struct State {
     pub api: String,
     /// What is on disk for this account: present once the first sign-in finished.
     pub keybag: Option<Keybag>,
-    /// The password typed at sign-in, kept only until the recovery step has sealed it into the keybag.
+    /// The password typed at sign-in, kept only until the master key step has sealed it into the keybag.
     pub signin_password: Option<Zeroizing<String>>,
     pub hello_ok: bool,
     /// The browser the extension offer is for (set while `Screen::ExtOffer` shows).
@@ -741,7 +741,7 @@ mod tests {
         }
     }
 
-    /// First sign-in on a PC: the OPAQUE step is skipped (a session token is adopted), the recovery step is real.
+    /// First sign-in on a PC: the OPAQUE step is skipped (a session token is adopted), the master key step is real.
     fn sign_in_with(server: &Server, dir: &std::path::Path, phrase: &str) -> State {
         let mut s = app(server, dir);
         s.session.lock().unwrap().adopt_session("tok-1");
@@ -752,7 +752,7 @@ mod tests {
         s.submit_recovery();
         assert!(
             s.busy,
-            "the recovery step runs on a worker and returns at once"
+            "the master key step runs on a worker and returns at once"
         );
         settle(&mut s);
         s
@@ -910,7 +910,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recovery_phrase_of_another_account_opens_nothing_and_writes_nothing() {
+    fn a_master_key_of_another_account_opens_nothing_and_writes_nothing() {
         let (_s, server, dir, _) = signed_in();
         let other = temp_dir();
         let (wrong, _) = generate_recovery_phrase().unwrap();
@@ -1041,7 +1041,7 @@ mod tests {
         assert_eq!(s.screen, Screen::Welcome);
         s.go_link_sign_in();
         assert_eq!(s.screen, Screen::SignIn);
-        // After a password sign-in the recovery step starts the device link.
+        // After a password sign-in the master key step starts the device link.
         s.signin_password = Some(Zeroizing::new("pw".to_string()));
         s.screen = Screen::Recovery;
         s.start_link_new();

@@ -1,6 +1,6 @@
 //! The local unlock file: the account master key sealed under the platform unlock and under the password.
 //!
-//! The server keeps no password-wrapped master key, so after the first sign-in (password) and recovery phrase the
+//! The server keeps no password-wrapped master key, so after the first sign-in (password) and master key (12 words) the
 //! master key lives only here, sealed twice with core's `seal_master_key`:
 //! - under the Hello secret (`hello::secret`): needs the person's face, finger or PIN on this device;
 //! - under `derive_master_key(password, local salt)`: the fallback when Hello is missing or declined.
