@@ -518,3 +518,47 @@ fn drop_vault_forgets_key_and_items_but_keeps_others() {
             .unwrap();
     })
 }
+
+#[test]
+fn list_vaults_drops_a_vault_the_listing_no_longer_has() {
+    block_on(async {
+        use beebeeb_core::kdf::MasterKey;
+        use beebeeb_core::product_keys::{derive_product_key, Product};
+        let root = derive_product_key(&MasterKey::from_bytes([3u8; 32]), Product::Pass).unwrap();
+        let server = Fake::default();
+        let mut a = SyncClient::new(server.clone(), MemoryCache::new(), MergePolicy::Surface);
+        let mut ids = Vec::new();
+        for n in ["One", "Two"] {
+            let vid = Uuid::new_v4();
+            let key = VaultKey::generate();
+            let wrapped = wrap_vault_key(&root, &vid, &key).unwrap();
+            a.create_vault(
+                vid,
+                key,
+                &wrapped,
+                &VaultMeta {
+                    name: n.into(),
+                    icon: String::new(),
+                    color: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+            a.save_item(&vid, &Uuid::new_v4(), Item::new(ItemType::Note, n, 1))
+                .await
+                .unwrap();
+            ids.push(vid);
+        }
+        assert_eq!(a.list_vaults(&root).await.unwrap().len(), 2);
+        let (gone, kept) = (ids[0], ids[1]);
+
+        // Membership of the first vault ends server-side.
+        server.0.borrow_mut().vaults.remove(&gone);
+        assert_eq!(a.list_vaults(&root).await.unwrap().len(), 1);
+        assert!(a.vault_key(&gone).is_none());
+        assert!(a.cache().list_items(&gone).unwrap().is_empty());
+        assert!(a.item_key(&gone, &Uuid::new_v4()).is_none());
+        assert!(a.vault_key(&kept).is_some());
+        assert_eq!(a.cache().list_items(&kept).unwrap().len(), 1);
+    })
+}
