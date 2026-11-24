@@ -61,6 +61,12 @@ struct VaultItem: Identifiable, Hashable {
     let item: PassItem
     /// The row's second line: username, or the first hidden field names for a server/API item.
     var subtitle: String { item.username ?? item.field("email") ?? item.urls.first ?? item.typeLabel }
+    /// Anchor for the whole-vault Share sheet of a vault with no items: only its vault id is read in that mode.
+    static func anchor(vault: String) -> VaultItem? {
+        let j = #"{"type":"note","title":"","created":0,"updated":0}"#
+        guard let it = try? JSONDecoder().decode(PassItem.self, from: Data(j.utf8)) else { return nil }
+        return VaultItem(id: "anchor-" + vault, vaultId: vault, item: it)
+    }
 }
 
 private struct PullReply: Decodable {

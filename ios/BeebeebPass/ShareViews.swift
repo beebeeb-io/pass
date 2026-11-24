@@ -26,6 +26,8 @@ final class ShareModel: ObservableObject {
     @Published var ownerNotice: InviteNotice?
     @Published var pinList: [PeerPin] = []
     var ownerSeen: [String: InviteRow] = [:]
+    /// The vault the owner-side state above belongs to; a different vault clears it (invites of A are not B's).
+    private(set) var ownerVault: String?
     var sentTo: [String: String] = KeyStore().sentTo { didSet { if sentTo != oldValue { KeyStore().saveSentTo(sentTo) } } }    // invite id -> the address it was typed for (the server keeps none)
     var pendingEmail: String?
 
@@ -58,7 +60,7 @@ final class ShareModel: ObservableObject {
         }.value
         if let j = r.0, let m = try? Decode.members(j) { members = m }
         if let j = r.1, let list = try? Decode.shared(j) { shared = list }
-        if let c = r.3 { sharedVaults = r.2; vaultCounts = c; sharedLoaded = true }
+        if let c = r.3 { sharedVaults = r.2; vaultCounts = c; sharedLoaded = true; app.sharedVaultIds = Set(r.2.map(\.vaultId)) }
         await refreshInvites(app: app)
     }
 
@@ -83,7 +85,7 @@ final class ShareModel: ObservableObject {
         vaultCounts[id] = nil
         shared.removeAll { $0.vaultId == id }
         let wasSelected = app.selected?.id == id
-        if wasSelected { app.selected = nil; app.items = [] }
+        if wasSelected { app.leftMarker = nil; let gone = app.selected; app.selected = nil; app.items = []; app.leftMarker = gone }
         await app.loadVaults()
         leftVault = (wasSelected && app.selected == nil) ? v : nil
         await refresh(app: app)
@@ -436,6 +438,12 @@ private struct LeaveSheet: View {
     }
 }
 
+/// Buttons whose core call is not exported yet. TODO(po-73): flip both to true when decline_invite / cancel_invite land in uniffi.
+enum InviteWired {
+    static let decline = false
+    static let cancel = false
+}
+
 /// The two rules of PI-22 on the Vault tab, kept pure so a DEBUG check can run them.
 enum SharedGate {
     /// "Shared with me" is reachable with shared items or shared vaults (an account with only a shared vault has no items).
@@ -450,7 +458,9 @@ enum SharedGate {
         return parts.joined(separator: " · ")
     }
     /// A read failed with core's "unknown vault": the selected vault was left. AppModel.message maps it to this text.
-    static func isLeftVault(_ error: String?) -> Bool { error == "You left this vault." }
+    static func isLeftVault(_ error: String?) -> Bool { error == vaultGone }
+    /// AppModel.message's text for core's "unknown vault". It is shown as "You left this vault" (PI-22r) only for a shared vault.
+    static let vaultGone = "That vault isn't available on this iPhone."
 }
 
 /// PI-22r: what a vault shows after you left it and open it again.
@@ -605,11 +615,14 @@ struct SharedWithMeView: View {
             if st == .invited {
                 Divider().overlay(t.separator).padding(.leading, 58)
                 HStack(spacing: 12) {
+                    // TODO(po-73): show Decline again once decline_invite is exported by uniffi (the confirm sheet is built).
+                    if InviteWired.decline {
                     Button { declining = r } label: {
                         Text("Decline").font(.system(size: 17, weight: .semibold)).frame(maxWidth: .infinity).frame(height: 34).foregroundStyle(t.text)
                             .background(t.card, in: RoundedRectangle(cornerRadius: Radius.lg))
                             .overlay(RoundedRectangle(cornerRadius: Radius.lg).stroke(t.separatorStrong, lineWidth: 0.5))
                     }.buttonStyle(.plain).accessibilityIdentifier("invite-decline-\(r.vaultName ?? r.id)")
+                    }
                     Button { Task { busyInvite = r.id; await shares.accept(r, app: app); busyInvite = nil } } label: {
                         ZStack {
                             if busyInvite == r.id { ProgressView().tint(t.accentTextOn) }
@@ -695,8 +708,9 @@ struct SharedWithMeView: View {
             }, onDone: { title, text in done = (title, text) })
             .environment(\.theme, t)
         }
-        .task {
+        .task(id: shares.invites.filter { InviteMap.stage($0) == .accepted }.map(\.id)) {
             // Invitations: read them, finish approved ones, and look again while any is waiting for the owner.
+            // Keyed by the waiting ids: accepting an invite here restarts the loop that had already ended.
             while !Task.isCancelled {
                 await shares.refreshInvites(app: app)
                 if !InviteDebug.stageIsOff || !shares.invites.contains(where: { InviteMap.stage($0) == .accepted }) { break }
@@ -781,9 +795,10 @@ extension ShareModel {
         guard let j, let rows = try? Decode.invites(j) else { return }
         var finished: InviteRow?
         for r in InviteMap.toFinish(rows, skipping: Set(finishFailed.keys)) {
-            let err: String? = await Task.detached { do { try s.finishInvite(inviteId: r.id); return nil } catch { return AppModel.message(error) + " \(error)" } }.value
-            if let err {
-                if let m = InviteMap.finishFailure(err, sender: senderLabel(r.inviterEmail)) {
+            let fail: (shown: String, raw: String)? = await Task.detached { do { try s.finishInvite(inviteId: r.id); return nil } catch { return (AppModel.message(error), AppModel.message(error) + " \(error)") } }.value
+            if let fail {
+                let err = fail.shown
+                if let m = InviteMap.finishFailure(fail.raw, sender: senderLabel(r.inviterEmail)) {
                     finishFailed[r.id] = m.text
                     inviteNotice = InviteNotice(kind: .warn, title: m.title, text: m.text, id: "invite-notice")
                 } else if Self.isOffline(err) {
@@ -845,8 +860,20 @@ extension ShareModel {
 
     // MARK: owner
 
+    /// Clears the owner-side bag when `vault` is not the one it was filled for. Returns whether it cleared.
+    @discardableResult
+    func scopeOwner(to vault: String) -> Bool {
+        guard ownerVault != vault else { return false }
+        let had = ownerVault != nil
+        ownerVault = vault
+        guard had else { return false }
+        vaultInvites = []; ownerSeen = [:]; gone = []; ownerNotice = nil
+        return true
+    }
+
     func refreshOwner(app: AppModel, vault: String) async {
         let s = app.session
+        scopeOwner(to: vault)
         #if DEBUG
         if let st = InviteDebug.ownerStage { stageOwner(st, vault: vault, app: app); return }
         #endif
@@ -1144,11 +1171,14 @@ struct VaultSharingBody: View {
                 HStack(spacing: 8) { Image(systemName: "shield").font(.system(size: 15, weight: .semibold)); Text("Compare and approve").font(.system(size: 17, weight: .semibold)) }
                     .frame(maxWidth: .infinity).frame(height: 50).background(t.accent, in: RoundedRectangle(cornerRadius: Radius.xl)).foregroundStyle(t.accentTextOn)
             }.buttonStyle(.plain).accessibilityIdentifier("invite-compare-approve")
+            // TODO(po-73): show "Cancel the invite" again once cancel_invite is exported by uniffi (the confirm sheet is built).
+            if InviteWired.cancel {
             Button { cancelling = a } label: {
                 Text("Cancel the invite").font(.system(size: 17, weight: .semibold)).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity).frame(height: 44)
             }.buttonStyle(.plain).accessibilityIdentifier("invite-cancel")
+            }
         } else if let p = pending.first {
-            GhostWide(title: "Cancel the invite", id: "invite-cancel") { cancelling = p }
+            if InviteWired.cancel { GhostWide(title: "Cancel the invite", id: "invite-cancel") { cancelling = p } }
         } else if !shares.gone.isEmpty {
             GhostWide(title: "Invite again", id: "invite-again") { shares.gone = []; shares.ownerNotice = nil; onInviteAgain() }
         } else {
@@ -1171,6 +1201,7 @@ struct ApproveInviteSheet: View {
     @State private var verified: Date??   // .some(date?) when this device compared this person before
     @State private var working = false
     @State private var error: String?
+    @State private var safetyFailed = false
 
     private var label: String { shares.ownerLabel(invite) }
     private var canApprove: Bool { info != nil && !working && (phase == .matched || verified != nil) }
@@ -1192,6 +1223,12 @@ struct ApproveInviteSheet: View {
                                         onMatch: { phase = .matched }, onMismatch: { phase = .mismatch },
                                         onUndo: { phase = .ask }, onAgain: { phase = .ask }, vaultName: vaultName)
                         }
+                    } else if safetyFailed {
+                        InviteBanner(kind: .err, title: "Couldn't load their safety number",
+                                     text: "Pass couldn't reach Beebeeb. Nothing was shared. Try again when you're online.", id: "safety-error")
+                        Button { Task { await load() } } label: {
+                            Text("Try again").font(.system(size: 17, weight: .semibold)).frame(maxWidth: .infinity).frame(height: 44).foregroundStyle(t.text)
+                        }.buttonStyle(.plain).accessibilityIdentifier("safety-retry")
                     } else {
                         ProgressView().frame(maxWidth: .infinity).padding(.vertical, 30)
                     }
@@ -1217,7 +1254,9 @@ struct ApproveInviteSheet: View {
     }
 
     private func load() async {
+        safetyFailed = false
         info = await shares.inviteeSafety(invite, app: app)
+        if info == nil { safetyFailed = true }
         let pin = shares.pinList.first { $0.userId == invite.inviteeId && $0.compared }
         if let pin { verified = .some(pin.date) }
         #if DEBUG
@@ -1384,6 +1423,10 @@ struct WaitingInviteView: View {
                 }.padding(.top, 8)
                 InviteBanner(kind: .info, icon: "clock", title: "Waiting for \(from) to approve",
                              text: "You accepted. Nothing in \(name) is shared with you until they compare this safety number with you and approve.", id: "waiting-banner")
+                if !invite.acceptedHere {
+                    InviteBanner(kind: .info, icon: "iphone", title: "Accepted on another device",
+                                 text: "You accepted this invite on another device. Once \(from) approves, \(name) opens there. Open Pass on that device to finish.", id: "other-device-banner")
+                } else {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Safety number").font(.system(size: 13)).foregroundStyle(t.textSecondary)
                     if let d = shares.inviteNumbers[invite.id] {
@@ -1394,6 +1437,7 @@ struct WaitingInviteView: View {
                     .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                     .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                     .accessibilityIdentifier("waiting-number")
+                }
                 Text("\(name) opens on this iPhone once they approve. You can leave this screen.").font(.system(size: 15)).foregroundStyle(t.textSecondary).padding(.horizontal, 4)
             }.padding(.horizontal, 16).padding(.bottom, 40)
         }
