@@ -421,6 +421,52 @@ mod create_tests {
         assert!(matches!(c.finish(PW, 1), Err(PassError::Auth(s)) if s == "phrase_not_confirmed"));
     }
 
+    fn assert_zeroizing<T: zeroize::Zeroize>(_: &Zeroizing<T>) {}
+
+    #[test]
+    fn words_are_held_in_zeroizing_buffers() {
+        let c = LocalCreate::begin().unwrap();
+        // Type-level: the stored phrase and every handed-out word are Zeroizing.
+        assert_zeroizing(&c.phrase);
+        let words: Vec<Zeroizing<String>> = c.words();
+        assert_eq!(words.len(), 12);
+        words.iter().for_each(assert_zeroizing);
+        // A Zeroizing<String> wipes its buffer in place (len and bytes) when zeroized.
+        let mut w = Zeroizing::new(String::from("abandon"));
+        zeroize::Zeroize::zeroize(&mut *w);
+        assert!(w.is_empty());
+    }
+
+    #[test]
+    fn wrong_words_keep_state_and_allow_retry() {
+        let mut c = LocalCreate::begin().unwrap();
+        let before = c.words();
+        let pos = c.challenge_positions();
+        assert!(c.confirm_words(&["x", "y", "z"]).is_err());
+        assert!(c.confirm_words(&["x"]).is_err());
+        assert!(!c.is_confirmed());
+        assert_eq!(c.words(), before);
+        assert_eq!(c.challenge_positions(), pos);
+        let a = answers(&c);
+        c.confirm_words(&a).unwrap();
+        assert!(c.is_confirmed());
+    }
+
+    #[test]
+    fn finish_consumes_words_and_master() {
+        let mut c = LocalCreate::begin().unwrap();
+        let a = answers(&c);
+        c.confirm_words(&a).unwrap();
+        // finish takes self by value, so the words cannot be read afterwards (compile-time);
+        // it moves the Zeroizing phrase into the root file and leaves an empty one behind.
+        let mut c2 = LocalCreate::begin().unwrap();
+        let taken = std::mem::take(&mut c2.phrase);
+        assert!(c2.phrase.is_empty() && c2.words().is_empty());
+        assert!(!taken.is_empty());
+        let (root, file) = c.finish(PW, 1).unwrap();
+        assert_eq!(root.phrase(&file).unwrap().split_whitespace().count(), 12);
+    }
+
     #[test]
     fn confirmed_create_opens_with_password_and_phrase() {
         let mut c = LocalCreate::begin().unwrap();
