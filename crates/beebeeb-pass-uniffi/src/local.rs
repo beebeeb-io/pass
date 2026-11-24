@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use beebeeb_pass::local::{
-    LocalCreate as CoreLocalCreate, LocalRoot, LocalRootFile, PASSWORD_CREDENTIAL,
+    master_key_word_suggestions, LocalCreate as CoreLocalCreate, LocalRoot, LocalRootFile,
+    PASSWORD_CREDENTIAL,
 };
 use beebeeb_pass::model::VaultMeta;
 use beebeeb_pass::store::{LocalBackend, LocalTransport};
@@ -63,6 +64,20 @@ pub fn local_password_check(password: String) -> PasswordCheckFfi {
         score: e.strength.level(),
         min_length: e.min_length as u32,
     }
+}
+
+/// Verify-only: are these 12 words this store's? Err `wrong_words` if not; no password, no write.
+#[uniffi::export]
+pub fn local_check_master_key(storage: Arc<dyn LocalStorage>, words: String) -> R<()> {
+    let b = StorageBackend(storage);
+    let file = load_file(&b)?;
+    Ok(LocalRoot::check_master_key(&file, &words)?)
+}
+
+/// BIP39 word suggestions for a typed prefix (case-insensitive), at most `limit`.
+#[uniffi::export]
+pub fn local_word_suggestions(prefix: String, limit: u32) -> Vec<String> {
+    master_key_word_suggestions(&prefix, limit as usize)
 }
 
 #[uniffi::export]
