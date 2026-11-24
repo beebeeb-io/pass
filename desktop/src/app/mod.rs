@@ -500,7 +500,10 @@ impl State {
         self.note = o.note.map(str::to_string);
         self.selected = None;
         self.filter = None;
+        let chosen = self.list.vault;
         self.list = list::ListState::default();
+        self.list.vault = chosen;
+        self.keep_vault();
         self.pane = Pane::Detail;
         self.problem = None;
         self.screen = Screen::Vault;
@@ -532,6 +535,7 @@ impl State {
                 self.selected =
                     select.and_then(|id| vault.items.iter().position(|(i, _)| *i == id));
                 self.open = Some(vault);
+                self.keep_vault();
                 if self.pane == Pane::Import {
                     // The import pane shows its own line ("Importing N items…"); it must end on the result too.
                     self.import_note = note.clone();

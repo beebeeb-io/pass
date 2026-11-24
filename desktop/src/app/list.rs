@@ -83,7 +83,6 @@ impl State {
 
     /// After a sync or a write the session shows its first vault: put the chosen one back. Nothing happens when
     /// the choice is open already, gone, or the session is busy.
-    #[allow(dead_code)] // called from `changed` and `opened` (app/mod.rs, not this task's file)
     pub(super) fn keep_vault(&mut self) {
         let Some(id) = self.list.vault else { return };
         if self.open.as_ref().is_none_or(|o| o.vault_id == id) {
@@ -514,7 +513,19 @@ mod tests {
         // A sync shows the session's first vault; `keep_vault` puts the choice back.
         rt.state.resync();
         settle(&mut rt.state);
-        rt.state.keep_vault();
+        assert_eq!(titles(&rt.state), ["Wiki"]);
+        // A write in the chosen vault shows that vault again, not the first.
+        rt.state.row_action(0, RowAction::Favorite);
+        settle(&mut rt.state);
+        assert_eq!(titles(&rt.state), ["Wiki"]);
+        // Lock and unlock keep the choice.
+        rt.state.lock();
+        settle(&mut rt.state);
+        assert!(rt.state.open.is_none());
+        rt.state.password.text = "hunter2".into();
+        rt.state.submit_unlock();
+        settle(&mut rt.state);
+        assert!(rt.state.open.is_some(), "{:?}", rt.state.problem);
         assert_eq!(titles(&rt.state), ["Wiki"]);
         rt.state.switch_vault(personal);
         settle(&mut rt.state);
