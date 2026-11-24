@@ -436,19 +436,7 @@ mod tests {
             "http://test/api".into(),
             false,
         );
-        s.start_local();
-        let pw = "correct horse battery staple 42".to_string();
-        s.local.password.replace_text(pw.clone());
-        s.local.confirm.replace_text(pw);
-        s.local_password_next();
-        for _ in 0..1200 {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            s.drain();
-            if !s.busy {
-                break;
-            }
-        }
-        s.local_phrase_later();
+        s.test_make_local("correct horse battery staple 42");
         s.local_finish();
         assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
         s

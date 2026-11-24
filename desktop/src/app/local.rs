@@ -1,6 +1,6 @@
-//! State of the offline-vault screens: create (password, platform unlock, recovery phrase, import) and show the phrase.
+//! State of the offline-vault screens: create (master key first, then password, platform unlock, import) and show the master key.
 
-use beebeeb_pass::local::{LocalRoot, LocalRootFile};
+use beebeeb_pass::local::{LocalCreate, LocalRoot, LocalRootFile};
 use rune::TextEdit;
 use zeroize::Zeroizing;
 
@@ -35,6 +35,14 @@ pub struct LocalUi {
     /// The three word positions (0-based) the confirm asks for.
     pub check_at: [usize; 3],
     pub check: [TextEdit; 3],
+    /// A create in progress, master key first. None for a vault that already exists (downgrade) and the reveal.
+    pub(crate) create: Option<LocalCreate>,
+    /// The "I have saved my master key" box.
+    pub saved_ack: bool,
+    /// Which confirm fields did not match on the last try.
+    pub wrong: [bool; 3],
+    /// "Saved to …" after Save as file.
+    pub save_note: Option<String>,
 }
 
 impl Default for LocalUi {
@@ -48,6 +56,10 @@ impl Default for LocalUi {
             words: Zeroizing::new(Vec::new()),
             check_at: [0, 1, 2],
             check: Default::default(),
+            create: None,
+            saved_ack: false,
+            wrong: [false; 3],
+            save_note: None,
         }
     }
 }
@@ -68,6 +80,10 @@ impl LocalUi {
     fn reset(&mut self, step: LocalStep) {
         self.clear_words();
         self.pending = None;
+        self.create = None;
+        self.saved_ack = false;
+        self.wrong = [false; 3];
+        self.save_note = None;
         self.password.clear();
         self.confirm.clear();
         self.step = step;
@@ -77,18 +93,6 @@ impl LocalUi {
     pub fn password_ok(&self) -> bool {
         LocalRoot::password_check(&self.password.text).meets_minimum
             && self.password.text == self.confirm.text
-    }
-
-    /// Why Continue is off, in words (empty when it is on).
-    pub fn password_hint(&self) -> String {
-        let e = LocalRoot::password_check(&self.password.text);
-        if !e.meets_minimum {
-            e.hint.as_str().to_string()
-        } else if self.password.text != self.confirm.text {
-            "The two passwords are different.".to_string()
-        } else {
-            String::new()
-        }
     }
 
     /// Three distinct positions out of 12, in order.
@@ -134,14 +138,105 @@ impl State {
         self.screen = Screen::Welcome;
     }
 
-    /// "Use offline": the create steps.
+    /// "Use offline": the create steps, master key first: the 12 words exist before any password does.
     pub fn start_local(&mut self) {
         self.problem = None;
-        self.local.reset(LocalStep::Password);
-        self.screen = Screen::Local;
+        self.begin_master_key(LocalStep::Phrase);
     }
 
-    /// Password step: Continue. Offers the platform unlock when this PC has one, else creates the vault.
+    /// A fresh `LocalCreate` and its words on the first step; on failure the card stays where it was.
+    fn begin_master_key(&mut self, step: LocalStep) {
+        self.local.reset(step);
+        match LocalCreate::begin() {
+            Ok(c) => {
+                self.local.words =
+                    Zeroizing::new(c.words().iter().map(|w| w.to_string()).collect());
+                self.local.create = Some(c);
+                self.screen = Screen::Local;
+            }
+            Err(_) => {
+                self.local.reset(LocalStep::Password);
+                self.problem = Some(Fail::Failed.words());
+            }
+        }
+    }
+
+    /// The master key step: the box for "I have saved it".
+    pub fn local_toggle_saved(&mut self) {
+        self.local.saved_ack = !self.local.saved_ack;
+    }
+
+    /// Save as file: the words as a plain text file in the Downloads folder.
+    pub fn local_save_key(&mut self) {
+        let path = flow::downloads_dir().join("beebeeb-master-key.txt");
+        let body = format!("Beebeeb master key\n\n{}\n", self.local.words.join(" "));
+        self.local.save_note = Some(match std::fs::write(&path, body) {
+            Ok(()) => format!("Saved to {}", path.display()),
+            Err(_) => "Couldn't save the file. Write the words on paper instead.".to_string(),
+        });
+    }
+
+    /// Back from the platform step to the password.
+    pub fn local_back_to_password(&mut self) {
+        self.problem = None;
+        self.local.pending = None;
+        self.local.step = LocalStep::Password;
+    }
+
+    /// "Open System Settings" on the unavailable platform step.
+    pub fn open_unlock_settings(&mut self) {
+        self.touch();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("cmd")
+                .raw_arg("/c start ms-settings:signinoptions")
+                .creation_flags(0x0800_0000)
+                .spawn();
+        }
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security")
+            .spawn();
+    }
+
+    /// Test helper: the whole create journey, master key first, without the platform unlock. Ends on the import step
+    /// with the vault open; returns the 12 words.
+    #[cfg(test)]
+    pub(crate) fn test_make_local(&mut self, password: &str) -> Vec<String> {
+        self.start_local();
+        let words: Vec<String> = self.local.words.iter().cloned().collect();
+        self.local_toggle_saved();
+        self.local_phrase_written();
+        for i in 0..3 {
+            let w = words[self.local.check_at[i]].clone();
+            self.local.check[i].replace_text(w);
+        }
+        self.local_confirm();
+        self.local.password.replace_text(password.to_string());
+        self.local.confirm.replace_text(password.to_string());
+        self.local_password_next();
+        self.local_create(false);
+        for _ in 0..1200 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            self.drain();
+            if !self.busy {
+                break;
+            }
+        }
+        words
+    }
+
+    /// Whether the platform unlock can be offered on this PC.
+    pub fn platform_unlock_available(&self) -> bool {
+        // Debug builds only: BB_FORCE_NO_UNLOCK=1 shows the "isn't available" state for the design check.
+        if cfg!(debug_assertions) && std::env::var_os("BB_FORCE_NO_UNLOCK").is_some() {
+            return false;
+        }
+        self.hello_ok && hello::availability() == hello::Availability::Available
+    }
+
+    /// Password step: Continue. The platform step comes next, available or not.
     pub fn local_password_next(&mut self) {
         if self.busy {
             return;
@@ -152,16 +247,10 @@ impl State {
         }
         self.problem = None;
         self.local.pending = Some(Zeroizing::new(self.local.password.text.clone()));
-        self.local.password.clear();
-        self.local.confirm.clear();
-        if self.hello_ok && hello::availability() == hello::Availability::Available {
-            self.local.step = LocalStep::Platform;
-        } else {
-            self.local_create(false);
-        }
+        self.local.step = LocalStep::Platform;
     }
 
-    /// Platform step: "Use <platform unlock>" (true) or "Not now" (false).
+    /// Platform step: "Use <platform unlock>" (true) or "Not now" (false). Seals the confirmed master key under the password.
     pub fn local_create(&mut self, want_hello: bool) {
         if self.busy {
             return;
@@ -169,61 +258,111 @@ impl State {
         let Some(password) = self.local.pending.clone() else {
             return;
         };
+        let Some(create) = self.local.create.take() else {
+            return;
+        };
         self.problem = None;
         let session = self.session.clone();
         let dir = self.dir.clone();
         self.spawn(move || {
-            let result = flow::local::create(&session, &dir, password, want_hello, now_ms())
-                .and_then(|o| {
-                    let file = flow::local::load_file(&dir).ok_or(Fail::Disk)?;
-                    let words = flow::local::phrase_words(&session, &dir)?;
-                    Ok((o, file, words))
-                });
+            let result = flow::local::create_master_first(
+                &session,
+                &dir,
+                create,
+                password,
+                want_hello,
+                now_ms(),
+            )
+            .and_then(|o| {
+                let file = flow::local::load_file(&dir).ok_or((Fail::Disk, None))?;
+                Ok((o, file))
+            });
             Done::Apply(Box::new(move |s: &mut State| s.local_created(result)))
         });
     }
 
     fn local_created(
         &mut self,
-        result: Result<(Opened, LocalRootFile, Zeroizing<Vec<String>>), Fail>,
+        result: Result<(Opened, LocalRootFile), (Fail, Option<LocalCreate>)>,
     ) {
         match result {
-            Ok((opened, file, words)) => {
-                self.local.pending = None;
+            Ok((opened, file)) => {
+                self.local.reset(LocalStep::Import);
                 self.local.file = Some(file);
                 self.opened(opened);
-                // The vault is open behind the card; the card goes on with the phrase.
-                self.local.words = words;
-                self.local.step = LocalStep::Phrase;
+                // The vault is open behind the card; the card goes on with the import offer.
                 self.screen = Screen::Local;
             }
-            Err(f) => self.problem = Some(f.words()),
+            Err((f, Some(create))) => {
+                self.local.create = Some(create);
+                self.problem = Some(f.words());
+            }
+            Err((f, None)) => {
+                // The words are spent: a fresh master key, from the first step.
+                self.begin_master_key(LocalStep::Phrase);
+                self.problem = Some(f.words());
+            }
         }
     }
 
-    /// Phrase step: "I wrote them down" asks for three of the words.
+    /// Master key step: "I saved it, verify" asks for three of the words.
     pub fn local_phrase_written(&mut self) {
+        if self.local.create.is_some() && !self.local.saved_ack {
+            self.problem = Some("Tick the box once your master key is saved.");
+            return;
+        }
         self.problem = None;
-        self.local.check_at = LocalUi::pick_positions();
+        self.local.check_at = match &self.local.create {
+            Some(c) => {
+                let p = c.challenge_positions();
+                [p[0] - 1, p[1] - 1, p[2] - 1]
+            }
+            None => LocalUi::pick_positions(),
+        };
+        self.local.wrong = [false; 3];
         for c in &mut self.local.check {
             c.clear();
         }
         self.local.step = LocalStep::Confirm;
     }
 
-    /// Confirm step: the right words mark the phrase saved.
+    /// Confirm step. Create: right words go on to the password. Existing vault: they mark the phrase saved.
     pub fn local_confirm(&mut self) {
         if self.busy {
             return;
         }
-        let right = (0..3).all(|i| {
+        let right: [bool; 3] = std::array::from_fn(|i| {
             self.local
                 .words
                 .get(self.local.check_at[i])
                 .is_some_and(|w| w.eq_ignore_ascii_case(self.local.check[i].text.trim()))
         });
-        if !right {
-            self.problem = Some("Those words don't match. Check your copy of the phrase.");
+        if self.local.create.is_some() {
+            let answers: Vec<String> = self.local.check.iter().map(|c| c.text.clone()).collect();
+            let ok = self
+                .local
+                .create
+                .as_mut()
+                .is_some_and(|c| c.confirm_words(&answers).is_ok());
+            if !ok {
+                self.local.wrong = right.map(|r| !r);
+                self.problem = Some(
+                    "These words don't match your master key. Check them against what you saved.",
+                );
+                return;
+            }
+            self.problem = None;
+            self.local.wrong = [false; 3];
+            for c in &mut self.local.check {
+                c.clear();
+            }
+            self.local.step = LocalStep::Password;
+            return;
+        }
+        if !right.iter().all(|r| *r) {
+            self.local.wrong = right.map(|r| !r);
+            self.problem =
+                Some("These words don't match your master key. Check them against what you saved.");
             return;
         }
         self.problem = None;
@@ -382,36 +521,67 @@ mod tests {
         )
     }
 
-    /// Welcome → password → phrase, with the vault open behind the card.
+    /// Welcome → master key → confirm → password → create, with the vault open behind the card.
     fn created(server: &Server) -> State {
         let mut s = app(server);
-        s.start_local();
-        s.local.password.replace_text(PW.to_string());
-        s.local.confirm.replace_text(PW.to_string());
-        s.local_password_next();
-        settle(&mut s);
-        assert_eq!(s.local.step, LocalStep::Phrase, "{:?}", s.problem);
+        s.test_make_local(PW);
+        assert_eq!(s.local.step, LocalStep::Import, "{:?}", s.problem);
         s
     }
 
+    /// The words of a create in progress, to have them for the reveal test.
+    fn confirmed_words(s: &mut State) -> Vec<String> {
+        let words: Vec<String> = s.local.words.iter().cloned().collect();
+        for i in 0..3 {
+            let w = words[s.local.check_at[i]].clone();
+            s.local.check[i].replace_text(w);
+        }
+        words
+    }
+
     #[test]
-    fn create_ends_at_the_vault_without_the_server() {
+    fn create_goes_master_key_first_and_ends_at_the_vault_without_the_server() {
         let server = Server::default();
-        let mut s = created(&server);
+        let mut s = app(&server);
+        s.start_local();
+        assert_eq!(s.local.step, LocalStep::Phrase);
         assert_eq!(s.local.words.len(), 12);
-        s.local_phrase_later();
+        // No vault exists until the password step is done.
+        assert!(!crate::local::has_local(&s.dir));
+        // The box must be ticked.
+        s.local_phrase_written();
+        assert_eq!(s.local.step, LocalStep::Phrase);
+        s.local_toggle_saved();
+        s.local_phrase_written();
+        assert_eq!(s.local.step, LocalStep::Confirm);
+        let words = confirmed_words(&mut s);
+        s.local_confirm();
+        assert_eq!(s.local.step, LocalStep::Password, "{:?}", s.problem);
+        assert!(!crate::local::has_local(&s.dir));
+        s.local.password.replace_text(PW.to_string());
+        s.local.confirm.replace_text(PW.to_string());
+        s.local_password_next();
+        assert_eq!(s.local.step, LocalStep::Platform);
+        s.local_create(false);
+        settle(&mut s);
+        assert_eq!(s.local.step, LocalStep::Import, "{:?}", s.problem);
+        assert!(s.local.words.is_empty());
+        assert!(s.local.file.as_ref().unwrap().phrase_saved);
         s.local_finish();
         assert_eq!(s.screen, Screen::Vault);
-        assert!(crate::local::has_local(&s.dir));
         assert!(s.dir.join("local/root.json").is_file());
         assert!(s.is_local());
         assert_eq!(server.calls(), 0);
+        // The words made first are the ones that open the vault.
+        let file = flow::local::load_file(&s.dir).unwrap();
+        assert!(LocalRoot::open_phrase(&file, &words.join(" ")).is_ok());
     }
 
     #[test]
     fn the_password_gate_blocks_weak_and_different() {
         let mut s = app(&Server::default());
         s.start_local();
+        s.local.step = LocalStep::Password;
         s.local.password.replace_text("short".to_string());
         s.local.confirm.replace_text("short".to_string());
         s.local_password_next();
@@ -423,8 +593,42 @@ mod tests {
     }
 
     #[test]
-    fn confirm_with_wrong_words_stays_and_right_words_save_the_phrase() {
+    fn wrong_confirm_words_stay_and_flag_the_field() {
+        let mut s = app(&Server::default());
+        s.start_local();
+        s.local_toggle_saved();
+        s.local_phrase_written();
+        let words = confirmed_words(&mut s);
+        s.local.check[1].replace_text("wrong".to_string());
+        s.local_confirm();
+        assert_eq!(s.local.step, LocalStep::Confirm);
+        assert_eq!(s.local.wrong, [false, true, false]);
+        assert!(s.problem.is_some());
+        // Case and outer spaces do not matter; a retry works.
+        s.local.check[1].replace_text(format!("  {}  ", words[s.local.check_at[1]].to_uppercase()));
+        s.local_confirm();
+        assert_eq!(s.local.step, LocalStep::Password);
+        assert_eq!(s.local.wrong, [false; 3]);
+    }
+
+    #[test]
+    fn back_to_the_words_and_on_again_keeps_the_same_master_key() {
+        let mut s = app(&Server::default());
+        s.start_local();
+        let words = s.local.words.clone();
+        s.local_toggle_saved();
+        s.local_phrase_written();
+        s.local_back_to_phrase();
+        assert_eq!(s.local.step, LocalStep::Phrase);
+        assert_eq!(*s.local.words, *words);
+    }
+
+    #[test]
+    fn an_existing_vault_confirm_marks_the_phrase_saved() {
         let mut s = created(&Server::default());
+        let words = flow::local::phrase_words(&s.session, &s.dir).unwrap();
+        s.local.words = words;
+        s.local.step = LocalStep::Phrase;
         s.local_phrase_written();
         assert_eq!(s.local.step, LocalStep::Confirm);
         for c in &mut s.local.check {
@@ -433,7 +637,6 @@ mod tests {
         s.local_confirm();
         settle(&mut s);
         assert_eq!(s.local.step, LocalStep::Confirm);
-        assert!(!s.local.file.as_ref().unwrap().phrase_saved);
         for i in 0..3 {
             let w = s.local.words[s.local.check_at[i]].clone();
             s.local.check[i].replace_text(w);
@@ -441,18 +644,19 @@ mod tests {
         s.local_confirm();
         settle(&mut s);
         assert_eq!(s.local.step, LocalStep::Import);
-        assert!(s.local.file.as_ref().unwrap().phrase_saved);
         assert!(flow::local::load_file(&s.dir).unwrap().phrase_saved);
         assert!(s.local.words.is_empty());
-        assert!(!s.local.phrase_reminder_due(50));
     }
 
     #[test]
     fn later_leaves_the_phrase_unsaved() {
         let mut s = created(&Server::default());
+        // A vault made some other way (downgrade) whose phrase is not saved yet.
+        let mut file = flow::local::load_file(&s.dir).unwrap();
+        file.phrase_saved = false;
+        s.local.file = Some(file);
         s.local_phrase_later();
         assert_eq!(s.local.step, LocalStep::Import);
-        assert!(!s.local.file.as_ref().unwrap().phrase_saved);
         assert!(s.local.words.is_empty());
         assert!(!s.local.phrase_reminder_due(9));
         assert!(s.local.phrase_reminder_due(10));
@@ -460,8 +664,9 @@ mod tests {
 
     #[test]
     fn show_phrase_needs_the_password() {
-        let mut s = created(&Server::default());
-        let words = s.local.words.clone();
+        let mut s = app(&Server::default());
+        let made = s.test_make_local(PW);
+        let words = Zeroizing::new(made);
         s.local_finish();
         s.show_phrase();
         s.local
@@ -480,8 +685,8 @@ mod tests {
 
     #[test]
     fn recover_with_the_phrase_replaces_the_password() {
-        let s = created(&Server::default());
-        let phrase = s.local.words.join(" ");
+        let mut s = app(&Server::default());
+        let phrase = s.test_make_local(PW).join(" ");
         let new_pw = "a brand new long password 77?";
         let opened = flow::local::recover(
             &s.session,

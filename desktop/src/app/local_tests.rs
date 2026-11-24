@@ -56,12 +56,7 @@ mod tests {
             "http://127.0.0.1:9".into(),
             false,
         );
-        s.start_local();
-        s.local.password.text = PASSWORD.into();
-        s.local.confirm.text = PASSWORD.into();
-        s.local_password_next();
-        settle(&mut s);
-        s.local_phrase_later();
+        s.test_make_local(PASSWORD);
         s.local_finish();
         assert_eq!(s.screen, Screen::Vault);
 
@@ -114,15 +109,9 @@ mod tests {
         );
 
         // Create.
-        s.start_local();
-        s.local.password.text = PASSWORD.into();
-        s.local.confirm.text = PASSWORD.into();
-        s.local_password_next();
-        settle(&mut s);
+        let words = s.test_make_local(PASSWORD);
         assert!(s.is_local(), "{:?}", s.problem);
-        let words: Vec<String> = s.local.words.iter().cloned().collect();
         assert_eq!(words.len(), 12);
-        s.local_phrase_later();
         s.local_finish();
         assert_eq!(s.screen, Screen::Vault);
 

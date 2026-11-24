@@ -624,11 +624,7 @@ mod tests {
                 "http://test/api".into(),
                 false,
             );
-            s.start_local();
-            s.local.password.replace_text(PW.to_string());
-            s.local.confirm.replace_text(PW.to_string());
-            s.local_password_next();
-            settle(&mut s);
+            s.test_make_local(PW);
             assert_eq!(s.screen, Screen::Local, "{:?}", s.problem);
             s.new_item();
             s.draft.title.text = "Kept".into();
