@@ -34,7 +34,7 @@ use crate::sync::SyncClient;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Member {
     pub user_id: String,
-    /// The server is blind to member addresses: empty unless a host fills it.
+    /// Empty unless the server sent one: only the owner row gets `from_email`; other members stay blind.
     #[serde(default)]
     pub email: String,
     pub role: Role,
@@ -166,16 +166,27 @@ pub async fn members<D: HttpDriver>(
         None,
     )
     .await?;
+    // The server may name the vault owner's address as `from_email` (top level, or on the member row); it fills the
+    // owner row's `email` when that row has none. Older servers omit it: the email stays empty.
+    let from_email = s(&v, "from_email");
     v.get("members")
         .and_then(Value::as_array)
         .map(|a| a.as_slice())
         .unwrap_or(&[])
         .iter()
         .map(|m| {
+            let role = role_of(m)?;
+            let mut email = s(m, "email");
+            if email.is_empty() {
+                email = s(m, "from_email");
+            }
+            if email.is_empty() && role == Role::Owner {
+                email = from_email.clone();
+            }
             Ok(Member {
                 user_id: s(m, "user_id"),
-                email: s(m, "email"),
-                role: role_of(m)?,
+                email,
+                role,
                 joined_at: s(m, "joined_at"),
             })
         })
