@@ -1,0 +1,232 @@
+import Foundation
+import SwiftUI
+
+enum UpgradeStep: Equatable { case intro, signIn, secondFactor, prove, preview, choose, duplicates, progress, done, failed }
+
+enum UpgradeChoice: Equatable { case separate, merge(String) }
+
+private final class ProgressBridge: ProgressSink, @unchecked Sendable {
+    let report: @Sendable (UInt64, UInt64) -> Void
+    init(_ report: @escaping @Sendable (UInt64, UInt64) -> Void) { self.report = report }
+    func onProgress(done: UInt64, total: UInt64) { report(done, total) }
+}
+
+/// "Turn on sync": sign in on the offline vault's own session, prove the account key, preview, choose, copy, verify, finalize.
+/// The session is the app's local PassSession; after `upgradeFinalize` it is the account session and the account master
+/// is sealed into the KeyStore as at sign-in.
+@MainActor
+final class UpgradeModel: ObservableObject {
+    @Published var step: UpgradeStep = .intro
+    @Published var busy = false
+    @Published var error: String?
+    @Published var wrongPhrase = false
+    @Published var plan: UpgradePlanFfi?
+    @Published var choice: UpgradeChoice?
+    @Published var rule: DuplicateRuleFfi?
+    @Published var done: UInt64 = 0
+    @Published var total: UInt64 = 0
+    @Published var report: VerifyReportFfi?
+    @Published var email = ""
+    let resuming: Bool
+
+    private unowned let app: AppModel
+    private let session: PassSession
+    private var password = ""
+    private var finalized = false
+    private var touched = false   // sign_in locks the session's local vault; cancel then re-locks the app
+    private static let saved = "upgrade-choice"   // "separate" | "merge:<id>" | "…|newer"
+
+    init(app: AppModel, resuming: Bool = false) {
+        self.app = app; self.session = app.session; self.resuming = resuming
+    }
+
+    // MARK: derived
+
+    var localItems: Int { Int(plan?.vaults.reduce(0) { $0 + $1.items } ?? 0) }
+    var hasAccountVaults: Bool { !(plan?.accountVaults.isEmpty ?? true) }
+    var canCancel: Bool { step != .progress && step != .done }
+
+    private func fail(_ e: Error) { error = Self.calm(e) }
+
+    /// Calm copy for every raw code the upgrade calls can return; no code text is ever shown.
+    nonisolated static func calm(_ e: Error) -> String {
+        let raw: String
+        switch e {
+        case PassFfiError.Failed(let m): raw = m
+        case PassFfiError.Conflict: raw = "conflict"
+        default: raw = "\(e)"
+        }
+        return calm(code: raw) ?? AppModel.message(e)
+    }
+
+    nonisolated static func calm(code raw: String) -> String? {
+        let table: [(String, String)] = [
+            ("needs_account", "Sign-in for sync isn't available yet. Your local vault is untouched."),
+            ("not_local", "This vault is already using an account."),
+            ("not_proven", "Confirm your master key first, then try again."),
+            ("wrong_key", "That master key doesn't match this account."),
+            ("verify_failed", "The copy didn't check out. Nothing was removed. Try again."),
+            ("sign_in_required", "Your sign-in ended. Sign in again to continue."),
+            ("no_session_token", "Your sign-in ended. Sign in again to continue."),
+            ("locked", "Unlock your vault and try again."),
+            ("unauthorized", "Your sign-in ended. Sign in again to continue."),
+            ("pass_not_enabled", "Beebeeb Pass isn't turned on for this account."),
+            ("quota", "Your account is out of storage. Free some space and try again."),
+            ("account_vault_empty", "That vault has nothing to merge into. Choose Separate instead."),
+        ]
+        for (k, v) in table where raw.contains(k) { return v }
+        let l = raw.lowercased()
+        if l.contains("500") || l.contains("502") || l.contains("503") || l.contains("server") {
+            return "Beebeeb couldn't be reached right now. Try again in a moment."
+        }
+        return nil
+    }
+
+    private func work<T>(_ body: @escaping @Sendable () throws -> T) async -> T? {
+        busy = true; error = nil
+        defer { busy = false }
+        do { return try await Task.detached(priority: .userInitiated, operation: body).value }
+        catch { fail(error); return nil }
+    }
+
+    // MARK: steps
+
+    func start() { error = nil; step = .signIn }
+
+    func signIn(email: String, password pw: String) async {
+        let s = session
+        touched = true
+        guard let r = await work({ try s.upgradeSignIn(email: email, password: pw) }) else { return }
+        self.email = email; password = pw
+        step = (r == .secondFactor) ? .secondFactor : .prove
+    }
+
+    func verifySecondFactor(_ code: String) async {
+        let s = session
+        guard await work({ try s.upgradeVerifySecondFactor(code: code) }) != nil else { return }
+        step = .prove
+    }
+
+    /// `phrase` nil proves with this vault's own phrase; a typed phrase proves the account's. A miss shows the wrong-phrase state.
+    func prove(phrase: String?) async {
+        let s = session
+        wrongPhrase = false
+        let p = phrase?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let ok = await work({ try s.upgradeProve(accountPhrase: p) }) else { return }
+        guard ok else { wrongPhrase = true; return }
+        guard let pl = await work({ try s.upgradePlan(target: nil) }) else { return }
+        plan = pl
+        if resuming, let saved = UserDefaults.standard.string(forKey: Self.saved) {
+            // The journal fixes the target and the rule: run again with the same ones.
+            let parts = saved.split(separator: "|").map(String.init)
+            choice = parts[0] == "separate" ? .separate : .merge(String(parts[0].dropFirst(6)))
+            rule = parts.count > 1 ? .keepNewer : .keepBoth
+            await run()
+            return
+        }
+        step = .preview
+    }
+
+    func afterPreview() {
+        error = nil
+        if hasAccountVaults { choice = nil; step = .choose } else { choice = .separate; Task { await run() } }
+    }
+
+    func afterChoice() async {
+        guard let c = choice else { return }
+        if case .merge(let id) = c {
+            let s = session
+            guard let pl = await work({ try s.upgradePlan(target: .merge(intoVaultId: id)) }) else { return }
+            plan = pl
+            if !pl.duplicates.isEmpty { rule = nil; step = .duplicates; return }
+        }
+        await run()
+    }
+
+    func run() async {
+        guard let c = choice else { return }
+        let target: UpgradeTargetFfi
+        switch c { case .separate: target = .separate; case .merge(let id): target = .merge(intoVaultId: id) }
+        let r = rule ?? .keepBoth
+        var tag: String
+        switch c { case .separate: tag = "separate"; case .merge(let id): tag = "merge:\(id)" }
+        if r == .keepNewer { tag += "|newer" }
+        UserDefaults.standard.set(tag, forKey: Self.saved)
+        done = 0; total = 0; step = .progress
+        let s = session
+        let bridge = ProgressBridge { [weak self] d, t in Task { @MainActor in self?.done = d; self?.total = t } }
+        guard let rep = await work({ try s.upgradeRun(target: target, rule: r, progress: bridge) }) else { step = .failed; return }
+        report = rep
+        await finalize()
+    }
+
+    /// After a verified run: finalize (wipes the local copy), then seal the account master as at sign-in.
+    func finalize() async {
+        let s = session
+        step = .progress
+        if !finalized {
+            guard await work({ try s.upgradeFinalize() }) != nil else { step = .failed; return }
+            finalized = true
+        }
+        guard await app.sealAfterUpgrade(email: email, password: password) else { step = .failed; return }
+        password = ""
+        UserDefaults.standard.removeObject(forKey: Self.saved)
+        step = .done
+    }
+
+    /// Retry after a failure: re-run the copy (the journal resumes), or only the finalize/seal when the copy verified.
+    func retry() async {
+        error = nil
+        if report != nil || finalized { await finalize() } else { await run() }
+    }
+
+    func openVault() async { await app.finishUpgrade() }
+}
+
+extension UpgradeModel {
+    /// Before the run: the local vault stays as it was. A sign-in locked the session, so the app goes back to its lock screen.
+    func cancel() {
+        guard canCancel else { return }
+        if touched && !finalized { app.lock() }
+    }
+}
+
+#if DEBUG
+/// DEBUG only, compiled out of Release: makes an offline vault with sample logins from the environment and exits.
+/// BB_SEED_LOCAL_OUT (file for the words), BB_SEED_LOCAL_PASSWORD, BB_SEED_LOCAL_TITLES ("a|b|c"; "title~url~username" makes
+/// a login that duplicates an account item with the same first URL and username). Localhost only.
+enum UpgradeDebugSeed {
+    static func runIfRequested() async {
+        let env = ProcessInfo.processInfo.environment
+        guard let out = env["BB_SEED_LOCAL_OUT"], let pw = env["BB_SEED_LOCAL_PASSWORD"] else { return }
+        let titles = (env["BB_SEED_LOCAL_TITLES"] ?? "Local one|Local two").split(separator: "|").map(String.init)
+        let base = AppModel.apiBase
+        precondition(base.hasPrefix("http://localhost") || base.hasPrefix("http://127.0.0.1"), "seed runs against localhost only")
+        let result: String = await Task.detached {
+            do {
+                let fetch = URLSessionFetch(base: base)
+                let c = try LocalCreate.begin()
+                let words = try c.words()
+                let list = words.split(separator: " ").map(String.init)
+                try c.confirmWords(answers: try c.challengePositions().map { list[Int($0) - 1] })
+                let s = try c.finish(storage: GroupStorage.shared, fetch: fetch, password: pw, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+                let vaults = try Decode.vaults(try s.listVaults())
+                guard let v = vaults.first else { return "error: no vault\n" }
+                let now = Int64(Date().timeIntervalSince1970 * 1000)
+                for spec in titles {
+                    let p = spec.split(separator: "~", omittingEmptySubsequences: false).map(String.init)
+                    let t = p[0]
+                    let user = p.count > 2 ? "{\"id\":\"\(newId())\",\"name\":\"username\",\"kind\":\"text\",\"value\":\"\(p[2])\"}," : ""
+                    let urls = p.count > 1 ? "\"\(p[1])\"" : ""
+                    let j = "{\"v\":2,\"type\":\"login\",\"title\":\"\(t)\",\"fields\":[\(user){\"id\":\"\(newId())\",\"name\":\"password\",\"kind\":\"hidden\",\"value\":\"local-\(t.count)-pw\"}],\"urls\":[\(urls)],\"notes\":\"\",\"tags\":[],\"favorite\":false,\"pinned\":false,\"passkeys\":[],\"attachments\":[],\"created\":\(now - 86_400_000),\"updated\":\(now)}"
+                    _ = try s.saveItem(vaultId: v.id, itemId: newId(), itemJson: j, baseRevision: 0)
+                }
+                s.lock()
+                return "words: \(words)\n"
+            } catch { return "error: \(AppModel.message(error)) (\(error))\n" }
+        }.value
+        try? result.write(toFile: out, atomically: true, encoding: .utf8)
+        exit(result.hasPrefix("error") ? 1 : 0)
+    }
+}
+#endif

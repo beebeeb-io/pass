@@ -7,7 +7,11 @@ struct VaultListView: View {
     @State private var query = ""
     @State private var openItem: VaultItem?
     @State private var adding = false
+    #if DEBUG
+    @State private var tab = UserDefaults.standard.integer(forKey: "BBDebugTab")   // po-i13: opens Settings without a tap
+    #else
     @State private var tab = 0
+    #endif
     @StateObject private var shares = ShareModel()
     @State private var sharedOpen = false
     @State private var chip = "All"
@@ -51,6 +55,12 @@ struct VaultListView: View {
                                 .foregroundStyle(t.text)
                         }.accessibilityIdentifier("add-item").accessibilityLabel("New item")
                     }.padding(.top, 6)
+                    if app.localUnlocked {
+                        HStack(spacing: 8) {
+                            Text("On this iPhone only").font(.system(size: 15)).foregroundStyle(t.textSecondary).accessibilityIdentifier("local-only-label")
+                            OfflinePill()
+                        }
+                    }
                     Menu {
                         ForEach(app.vaults) { v in
                             Button(v.name) { app.selected = v; Task { await app.loadItems() } }

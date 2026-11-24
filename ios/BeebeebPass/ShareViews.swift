@@ -98,6 +98,10 @@ struct ShareSheet: View {
     private var canShare: Bool { valid && !working && (compare == nil || phase == .matched) }
 
     var body: some View {
+        if app.localUnlocked { NavigationStack { NeedsSyncCard(area: "Share") } } else { accountBody }
+    }
+
+    private var accountBody: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.md) {
