@@ -222,7 +222,7 @@ private struct WordCell: View {
         .padding(.horizontal, 10).frame(height: 38)
         .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-        .accessibilityIdentifier("word-cell-\(n)")
+        .accessibilityElement(children: .ignore).accessibilityLabel(word).accessibilityIdentifier("word-cell-\(n)")
     }
 }
 
@@ -387,6 +387,7 @@ struct LocalConfirmView: View {
                 ForEach(Array(positions.enumerated()), id: \.offset) { i, p in
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Word \(p)").font(.system(size: 15, weight: .medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
+                            .accessibilityIdentifier("confirm-label-\(i + 1)")
                         TextField("", text: $answers[i])
                             .font(.system(size: 18, design: .monospaced))
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -409,12 +410,9 @@ struct LocalConfirmView: View {
                     Button("Show the words again") { app.localSetupBack(to: .master) }
                         .underline().font(.system(size: 16)).foregroundStyle(t.text).accessibilityIdentifier("show-words-again")
                 }
+                PrimaryButton(title: "Confirm", busy: false, id: "confirm-words", action: go).modifier(DimWhenDisabled()).disabled(!complete)
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }.scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: "Confirm", busy: false, id: "confirm-words", action: go).modifier(DimWhenDisabled()).disabled(!complete)
-                .padding(.horizontal, 20).padding(.vertical, 10)
-        }
         .onChange(of: answers) { _, _ in if app.wrongWords { app.wrongWords = false } }
         .onAppear { answers = ["", "", ""]; focus = 0 }
     }
@@ -451,12 +449,9 @@ struct LocalPasswordView: View {
                      : "Beebeeb can't reset it: there's no account behind this vault. If you forget it, only your master key opens it.")
                     .font(.system(size: 15)).foregroundStyle(t.textTertiary).accessibilityIdentifier("password-hint")
                 ErrorLine(text: app.error)
+                PrimaryButton(title: "Continue", busy: app.busy, id: "password-continue", action: go).modifier(DimWhenDisabled()).disabled(!valid)
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }.scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: "Continue", busy: app.busy, id: "password-continue", action: go).modifier(DimWhenDisabled()).disabled(!valid)
-                .padding(.horizontal, 20).padding(.vertical, 10)
-        }
         .onAppear { focused = true }
     }
 }
@@ -701,7 +696,7 @@ struct LocalImportView: View {
                             .frame(width: 36, height: 36).background(t.green.opacity(0.16), in: RoundedRectangle(cornerRadius: 9))
                         VStack(alignment: .leading, spacing: 1) {
                             Text("\(p.preview.total) ready to import").font(.system(size: 17))
-                            Text(countsLine(p.preview)).font(.system(size: 16)).foregroundStyle(t.textTertiary)
+                            Text(countsLine(p.preview)).font(.system(size: 16)).foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 0)
                     }.padding(.horizontal, 16).padding(.vertical, 12).accessibilityIdentifier("preview-ready")
