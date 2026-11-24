@@ -1,4 +1,5 @@
 import SwiftUI
+import LocalAuthentication
 
 /// Client-side settings the crates don't own (the web app keeps the same two in its local store):
 /// the auto-lock preset (minutes) and the "never offer on" host list.
@@ -49,8 +50,16 @@ struct SettingsView: View {
     @State private var vaultsSheet = false
     @State private var confirmSignOut = false
     @State private var autofillHowTo = false
+    @State private var phraseGate = false
+    @State private var syncSheet = false
+    @State private var backupFile: SettingsSharedFile?
+    @State private var backupErr: String?
 
     var body: some View {
+        if app.localUnlocked { localBody } else { accountBody }
+    }
+
+    private var accountBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.md) {
                 Text("Settings").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, 6)
@@ -125,6 +134,90 @@ struct SettingsView: View {
             travel = try? await Task.detached { try s.travelState() }.value
             if let j = try? await Task.detached(operation: { try s.healthReport(vaultIds: ids) }).value { weak = HealthSummary(json: j).count("weak") }
         }
+    }
+
+
+    // MARK: local vault (po-i4): Settings without an account. Nearest frame PI-15; no PIN row, no sign-out.
+
+    private static let syncAreas = ["Share", "Send", "Emergency", "Devices", "Account", "Breach checks"]
+
+    private var localBody: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.md) {
+                Text("Settings").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, 6)
+                group {
+                    HStack(spacing: 12) {
+                        Image(systemName: "iphone").frame(width: 34, height: 34).background(t.tile, in: Circle())
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("On this iPhone only").font(.system(size: 17, weight: .medium)).accessibilityIdentifier("settings-local-title")
+                            Text("No account. Your vault stays encrypted on this device.").font(.system(size: 13)).foregroundStyle(t.textSecondary)
+                        }
+                        Spacer()
+                        OfflinePill()
+                    }.padding(14)
+                }
+                header("Recovery and backup")
+                group {
+                    Button { phraseGate = true } label: { row("key", "Recovery phrase", nil, chevron: true) }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-recovery-phrase")
+                    divider
+                    Button { exportBackup() } label: { row("square.and.arrow.up", "Export a backup", nil, chevron: true) }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-export-backup")
+                    divider
+                    Button { syncSheet = true } label: { row("arrow.triangle.2.circlepath", "Turn on sync", nil, chevron: true) }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-turn-on-sync")
+                }
+                ErrorLine(text: backupErr).padding(.horizontal, 16)
+                header("Vaults")
+                group {
+                    Button { vaultsSheet = true } label: { row("lock", "Vaults", "\(app.vaults.count)", chevron: true) }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-vaults")
+                }
+                header("Security")
+                group {
+                    row("clock", "Auto-lock", nil) {
+                        Picker("", selection: $autoLock) {
+                            ForEach(Prefs.autoLockChoices, id: \.self) { Text(Prefs.label($0)).tag($0) }
+                        }.labelsHidden().pickerStyle(.menu).tint(t.textSecondary).accessibilityIdentifier("autolock-picker")
+                    }
+                    divider
+                    Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
+                    divider
+                    NavigationLink { HealthView() } label: { row("heart", "Health", weak.map { $0 == 0 ? "All good" : "\($0) weak" }, chevron: true) }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-health")
+                }
+                header("Needs sync")
+                group {
+                    ForEach(Array(Self.syncAreas.enumerated()), id: \.element) { i, a in
+                        if i > 0 { divider }
+                        NavigationLink { NeedsSyncCard(area: a).pushedBack("Settings") } label: { row("lock.icloud", a, nil, chevron: true) }
+                            .buttonStyle(.plain).accessibilityIdentifier("locked-\(a)")
+                    }
+                }
+                Text("Your vault lives on this iPhone. Lock it with Lock now; there is no account to sign out of.")
+                    .font(.system(size: 13)).foregroundStyle(t.textTertiary)
+            }.padding(.horizontal, 16).padding(.bottom, 30)
+        }
+        .background(t.surface)
+        .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
+        .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
+        .sheet(isPresented: $syncSheet) { TurnOnSyncStub() }
+        .sheet(isPresented: $phraseGate) { LocalPhraseSheet() }
+        .sheet(item: $backupFile) { f in SettingsShareFile(url: f.url) { try? FileManager.default.removeItem(at: f.url); backupFile = nil } }
+        .task {
+            let s = app.session, ids = app.vaults.map(\.id)
+            if let j = try? await Task.detached(operation: { try s.healthReport(vaultIds: ids) }).value { weak = HealthSummary(json: j).count("weak") }
+        }
+    }
+
+    private func exportBackup() {
+        let s = app.session
+        do {
+            let data = try s.backupWrite()
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("beebeeb-pass.bbpass-backup")
+            try data.write(to: url, options: .completeFileProtection)
+            backupErr = nil; backupFile = SettingsSharedFile(url: url)
+        } catch { backupErr = "The backup could not be written. Try again." }
     }
 
     private var signOutCard: some View {
@@ -413,3 +506,121 @@ struct PushedBack: ViewModifier {
     }
 }
 extension View { func pushedBack(_ label: String) -> some View { modifier(PushedBack(label: label)) } }
+
+
+// MARK: po-i4 local-vault pieces
+
+struct SettingsSharedFile: Identifiable { let id = UUID(); let url: URL }
+
+struct SettingsShareFile: UIViewControllerRepresentable {
+    let url: URL
+    let done: () -> Void
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let c = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        c.completionWithItemsHandler = { _, _, _, _ in done() }
+        return c
+    }
+    func updateUIViewController(_ c: UIActivityViewController, context: Context) {}
+}
+
+/// "<Area> needs sync." card for an account-only area in a local vault. No purchase link.
+struct NeedsSyncCard: View {
+    @Environment(\.theme) private var t
+    let area: String
+    @State private var sheet = false
+    var body: some View {
+        VStack(spacing: 14) {
+            Spacer(minLength: 0)
+            Image(systemName: "lock.icloud").font(.system(size: 30)).foregroundStyle(t.textTertiary)
+            Text("\(area) needs sync.").font(.system(size: 20, weight: .bold)).multilineTextAlignment(.center)
+                .accessibilityIdentifier("needs-sync-title")
+            Text("Your vault stays encrypted; we still can't read it.").font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                .multilineTextAlignment(.center).accessibilityIdentifier("needs-sync-body")
+            PrimaryButton(title: "Turn on sync", id: "turn-on-sync") { sheet = true }.padding(.top, 6)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 24).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(t.surface).accessibilityIdentifier("needs-sync-card")
+        .navigationTitle(area).navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $sheet) { TurnOnSyncStub() }
+    }
+}
+
+/// Stub until po-i6's sheet lands: says what turning on sync means.
+struct TurnOnSyncStub: View {
+    @Environment(\.theme) private var t
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Turn on sync").font(.system(size: 24, weight: .bold))
+            Text("Sync needs a Beebeeb account. Sign in or create one and this vault is encrypted and copied to your other devices. We still can't read it.")
+                .font(.system(size: 15)).foregroundStyle(t.textSecondary)
+            Text("This step is coming soon in this build.").font(.system(size: 13)).foregroundStyle(t.textTertiary)
+            Spacer()
+            PrimaryButton(title: "Not now", id: "sync-stub-close") { dismiss() }
+        }.padding(24).background(t.surface).presentationDetents([.medium]).accessibilityIdentifier("sync-stub")
+    }
+}
+
+/// "Recovery phrase" in a local vault: Face ID or the password first, then the 12 words (PI-A39 layout).
+struct LocalPhraseSheet: View {
+    @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
+    @Environment(\.dismiss) private var dismiss
+    @State private var words: [String]?
+    @State private var password = ""
+    @State private var err: String?
+    @State private var working = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Recovery phrase").font(.system(size: 24, weight: .bold))
+            if let shown = words {
+                Text("Your master key: 12 words. Anyone with these words can open your vault.").font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                    ForEach(Array(shown.enumerated()), id: \.offset) { i, w in
+                        HStack(spacing: 8) {
+                            Text("\(i + 1)").font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 18, alignment: .trailing)
+                            Text(w).font(.system(size: 16, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
+                            Spacer(minLength: 0)
+                        }.padding(.horizontal, 10).frame(height: 38)
+                        .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                    }
+                }.accessibilityIdentifier("phrase-words")
+                Text("Write them on paper. Don't screenshot them or send them.").font(.system(size: 15)).foregroundStyle(t.textTertiary)
+                Spacer()
+                PrimaryButton(title: "Done", id: "phrase-done") { words = nil; dismiss() }
+            } else {
+                Text("Confirm it is you before the words are shown.").font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                if app.localFaceIdOn() {
+                    PrimaryButton(title: "Use Face ID", busy: working, id: "phrase-faceid") { Task { await faceId() } }
+                }
+                SecureField("Password", text: $password).textContentType(.password).padding(.horizontal, 12).frame(height: 46)
+                    .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityIdentifier("phrase-password")
+                ErrorLine(text: err)
+                Spacer()
+                PrimaryButton(title: "Show the words", busy: working, id: "phrase-show") { Task { await withPassword() } }
+            }
+        }.padding(24).background(t.surface).presentationDetents([.large])
+    }
+    private func reveal() {
+        do { words = try app.session.localPhraseWords(); err = nil }
+        catch { err = "The phrase could not be read. Try again." }
+    }
+    private func faceId() async {
+        working = true; defer { working = false }
+        switch await KeyStore().localFaceIdSecretResult(reason: "Show your recovery phrase") {
+        case .secret: reveal()
+        case .cancelled: err = nil
+        default: err = "Face ID did not match. Use your password."
+        }
+    }
+    private func withPassword() async {
+        let pw = password; guard !pw.isEmpty else { err = "Enter your password."; return }
+        working = true; defer { working = false }
+        let f = URLSessionFetch(base: "http://localhost:0")
+        let ok = await Task.detached { (try? PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: pw)) != nil }.value
+        password = ""
+        if ok { reveal() } else { err = "Wrong password." }
+    }
+}

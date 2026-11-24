@@ -51,6 +51,12 @@ struct VaultListView: View {
                                 .foregroundStyle(t.text)
                         }.accessibilityIdentifier("add-item").accessibilityLabel("New item")
                     }.padding(.top, 6)
+                    if app.localUnlocked {
+                        HStack(spacing: 8) {
+                            Text("On this iPhone only").font(.system(size: 15)).foregroundStyle(t.textSecondary).accessibilityIdentifier("local-only-label")
+                            OfflinePill()
+                        }
+                    }
                     Menu {
                         ForEach(app.vaults) { v in
                             Button(v.name) { app.selected = v; Task { await app.loadItems() } }
