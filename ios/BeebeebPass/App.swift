@@ -19,6 +19,7 @@ struct BeebeebPassApp: App {
                 case .unlocked: VaultListView()
                 }
             }
+            .upgradeResumeHost()
             .environmentObject(model)
             .task { await DebugSeed.runIfRequested() }
         }

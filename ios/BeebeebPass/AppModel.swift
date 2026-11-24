@@ -44,6 +44,7 @@ final class AppModel: ObservableObject {
     @Published var localWords: [String] = []
     @Published var localChallenge: [Int] = []
     @Published var wrongWords = false
+    @Published var upgradeResume = false   // an upgrade journal is in the offline vault: offer Resume (po-i6)
     private var localCreate: LocalCreate?
     #if DEBUG
     /// `-BBDebugStage <name>` (DEBUG only, compiled out of Release): opens a frame state the simulator cannot reach by hand.
@@ -538,8 +539,32 @@ extension AppModel {
 
     private func openLocal(_ s: PassSession) async {
         session = s; localUnlocked = true; error = nil
+        upgradeResume = s.upgradePending()
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "BBDebugUpgrade") { upgradeResume = true }   // opens the Turn on sync flow without Settings
+        #endif
         stage = .unlocked
         await loadVaults()
+    }
+
+    /// po-i6, after `upgradeFinalize`: the session is the account session. Seals the account master and the session as at
+    /// sign-in, and removes the offline vault's Face ID secret (its credential went with the wiped vault file).
+    func sealAfterUpgrade(email: String, password pw: String) async -> Bool {
+        let s = session, device = store.deviceId
+        let r: (Data, Data)? = await run { (try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device)) }
+        guard let (sealed, sealedSession) = r else { return false }
+        store.save(sealed: sealed, session: sealedSession, email: email)
+        store.localFaceIdDisable()
+        self.email = email
+        return true
+    }
+
+    /// po-i6 "Open Pass" on the done step: the account vaults open.
+    func finishUpgrade() async {
+        localUnlocked = false; upgradeResume = false
+        faceIdEnabled = store.faceIdEnabled
+        selected = nil
+        await finishOffer()
     }
 
     /// PI-O04 / PI-O51: Face ID unlock. Returns the alert to show on a miss; nil when unlocked or not applicable.
