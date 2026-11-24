@@ -160,3 +160,96 @@ extension Decode {
     static func sharedVaults(_ json: String) throws -> [SharedVaultRow] { try JSONDecoder().decode([SharedVaultRow].self, from: Data(json.utf8)) }
     static func sharedOpened(_ json: String) throws -> SharedOpened { try JSONDecoder().decode(SharedOpened.self, from: Data(json.utf8)) }
 }
+
+// MARK: whole-vault invites (uniffi `invites()` and `vaultInvites(vaultId)`)
+
+/// One invite as core returns it. The invitee's list fills `inviterEmail`/`inviterId`; the owner's list of a vault fills `inviteeId` only.
+struct InviteRow: Decodable, Hashable, Identifiable {
+    let id: String
+    let vaultId: String
+    let vaultName: String?
+    let role: String
+    let inviterEmail: String
+    /// pending | accepted | ready | (a server may also say expired, declined, cancelled)
+    let status: String
+    let inviterId: String
+    let inviteeId: String
+    let acceptedHere: Bool
+    let createdAt: String
+    enum CodingKeys: String, CodingKey {
+        case id, vaultId = "vault_id", vaultName = "vault_name", role, inviterEmail = "inviter_email", status
+        case inviterId = "inviter_id", inviteeId = "invitee_id", acceptedHere = "accepted_here", createdAt = "created_at"
+    }
+    init(id: String, vaultId: String, vaultName: String? = nil, role: String = "editor", inviterEmail: String = "", status: String,
+         inviterId: String = "", inviteeId: String = "", acceptedHere: Bool = false, createdAt: String = "") {
+        self.id = id; self.vaultId = vaultId; self.vaultName = vaultName; self.role = role; self.inviterEmail = inviterEmail
+        self.status = status; self.inviterId = inviterId; self.inviteeId = inviteeId; self.acceptedHere = acceptedHere; self.createdAt = createdAt
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        vaultId = try c.decode(String.self, forKey: .vaultId)
+        vaultName = try c.decodeIfPresent(String.self, forKey: .vaultName)
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? "viewer"
+        inviterEmail = try c.decodeIfPresent(String.self, forKey: .inviterEmail) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "pending"
+        inviterId = try c.decodeIfPresent(String.self, forKey: .inviterId) ?? ""
+        inviteeId = try c.decodeIfPresent(String.self, forKey: .inviteeId) ?? ""
+        acceptedHere = try c.decodeIfPresent(Bool.self, forKey: .acceptedHere) ?? false
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+    }
+    /// Unix seconds the invite was created; 0 for none.
+    var created: Int64 { ISO8601DateFormatter().date(from: createdAt).map { Int64($0.timeIntervalSince1970) } ?? 0 }
+}
+
+/// Where an invite stands. One mapping for both sides, kept pure so a DEBUG check can run it.
+enum InviteStage: String {
+    case invited      // recipient: not accepted yet (owner: waiting to accept)
+    case accepted     // accepted, waiting for the owner's approve (owner: compare and approve)
+    case ready        // approved: the recipient finishes (opens the vault)
+    case expired
+    case declined     // recipient declined (owner view) or the owner cancelled (recipient view)
+}
+
+enum InviteMap {
+    static func stage(_ r: InviteRow) -> InviteStage {
+        switch r.status.lowercased() {
+        case "accepted": return .accepted
+        case "ready", "approved": return .ready
+        case "expired": return .expired
+        case "declined", "rejected", "cancelled", "canceled": return .declined
+        default: return .invited
+        }
+    }
+
+    /// Recipient: invites shown in the Invitations list (accepted ones show as waiting rows, same list).
+    static func recipientList(_ rows: [InviteRow]) -> [InviteRow] { rows.filter { stage($0) != .ready } }
+
+    /// Recipient: rows this device accepted that were waiting and are now gone while their vault never arrived: the owner cancelled.
+    static func cancelled(before: [String: InviteRow], now: [InviteRow], vaultIds: Set<String>) -> [InviteRow] {
+        let ids = Set(now.map(\.id))
+        return before.values.filter { !ids.contains($0.id) && !vaultIds.contains($0.vaultId) }.sorted { $0.id < $1.id }
+    }
+
+    /// Owner: invites this device saw open that are gone now while the invitee never joined: declined (or cancelled, expired).
+    static func gone(before: [String: InviteRow], now: [InviteRow], memberIds: Set<String>) -> [InviteRow] {
+        let ids = Set(now.map(\.id))
+        return before.values.filter { !ids.contains($0.id) && !($0.inviteeId.isEmpty ? false : memberIds.contains($0.inviteeId)) }.sorted { $0.id < $1.id }
+    }
+
+    static func roleWord(_ role: String) -> String { role == "viewer" ? "Can view" : "Can edit" }
+
+    /// "22 Nov" for a Unix-seconds date; nil for none.
+    static func shortDate(_ unix: Int64) -> String? {
+        guard unix > 0 else { return nil }
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_GB"); f.dateFormat = "d MMM"
+        return f.string(from: Date(timeIntervalSince1970: TimeInterval(unix)))
+    }
+}
+
+struct SafetyInfo: Decodable { let digits: String; let keyFp: String; enum CodingKeys: String, CodingKey { case digits, keyFp = "key_fp" } }
+
+extension Decode {
+    static func invites(_ json: String) throws -> [InviteRow] { try JSONDecoder().decode([InviteRow].self, from: Data(json.utf8)) }
+    static func safety(_ json: String) throws -> SafetyInfo { try JSONDecoder().decode(SafetyInfo.self, from: Data(json.utf8)) }
+}
