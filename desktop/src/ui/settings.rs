@@ -340,7 +340,13 @@ fn data(s: &State, t: &Theme) -> El {
     };
     let mut page = col()
         .gap(10.0)
-        .child(page_title("data-title", "Data", None, t))
+        .child(page_title(
+            "data-title",
+            "Data",
+            s.is_local()
+                .then_some("Everything here stays on this PC. Nothing is sent anywhere."),
+            t,
+        ))
         .child(section_label("data-label", "Data", t))
         .child(group(
             vec![
@@ -353,11 +359,19 @@ fn data(s: &State, t: &Theme) -> El {
         ))
         .child(section_label("tools-label", "Vault tools", t))
         .child(group(
-            vec![
-                go("data-health", "Health").on_press(|s: &mut State| s.data_go(Screen::Health)),
-                go("data-travel", "Travel mode")
-                    .on_press(|s: &mut State| s.data_go(Screen::Travel)),
-            ],
+            {
+                let mut rows =
+                    vec![go("data-health", "Health")
+                        .on_press(|s: &mut State| s.data_go(Screen::Health))];
+                // Travel mode needs an account: a local vault (PW-O70) shows Health only.
+                if !s.is_local() {
+                    rows.push(
+                        go("data-travel", "Travel mode")
+                            .on_press(|s: &mut State| s.data_go(Screen::Travel)),
+                    );
+                }
+                rows
+            },
             t,
         ));
     if show_remove_row(s.is_local()) {
