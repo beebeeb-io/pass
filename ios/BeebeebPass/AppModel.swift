@@ -280,8 +280,22 @@ final class AppModel: ObservableObject {
     func loadVaults() async {
         let s = session
         guard let json = await run({ try s.listVaults() }), let list = try? Decode.vaults(json) else { return }
-        vaults = list
-        if selected == nil { selected = list.first }
+        var list2 = list
+        if list2.isEmpty {
+            // A new account owns no vault: create "Personal" (as desktop does). Never over an empty list caused
+            // by travel mode, and never when the travel state is unknown.
+            // A server without the settings route (404) has no travel mode; any other failure stops here.
+            let travelling: Bool? = await Task.detached {
+                do { return try s.travelState() } catch { return "\(error)".contains("404") ? false : nil }
+            }.value
+            if travelling == false,
+               await run({ try s.createVault(name: "Personal", icon: "") }) != nil,
+               let json2 = await run({ try s.listVaults() }), let l2 = try? Decode.vaults(json2) {
+                list2 = l2
+            }
+        }
+        vaults = list2
+        if selected == nil { selected = list2.first }
         await loadItems()
     }
 
