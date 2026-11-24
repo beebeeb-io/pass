@@ -211,13 +211,7 @@ fn field(input: El, key: &str, name: &str, hint: &str, t: &Theme) -> El {
 
 fn problem(s: &State, t: &Theme) -> El {
     match s.problem {
-        Some(words) => label(
-            "problem",
-            words,
-            type_::STATUS,
-            t.red,
-        )
-        .wrap(),
+        Some(words) => label("problem", words, type_::STATUS, t.red).wrap(),
         None => el().h(0.0),
     }
 }
@@ -273,19 +267,10 @@ fn lockup_brand(t: &Theme) -> El {
 fn trust_icon(kind: usize, t: &Theme) -> El {
     let c = t.text_tertiary;
     match kind {
-        0 => local::lock_icon(t),
-        1 => row()
-            .gap(2.0)
-            .items_end()
-            .child(el().w(8.0).h(8.0).radius(4.0).border(1.5, c))
-            .child(el().w(8.0).h(8.0).radius(4.0).border(1.5, c)),
-        _ => row()
-            .w(14.0)
-            .h(14.0)
-            .radius(7.0)
-            .border(1.5, c)
-            .center()
-            .child(el().w(5.0).h(12.0).radius(3.0).border(1.0, c)),
+        0 => list::icon(list::Ic::Login, c),
+        1 => list::icon(list::Ic::People, c),
+        2 => list::icon(list::Ic::Globe, c),
+        _ => el(),
     }
 }
 
