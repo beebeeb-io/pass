@@ -2,7 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::app::{View, actions_for, counts, groups, tags};
+use crate::app::{actions_for, counts, groups, tags, View};
 
 pub(super) const FILTERS: [(&str, Option<ItemType>); 5] = [
     ("All items", None),
@@ -42,7 +42,10 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
     #[cfg(target_os = "macos")]
     let sidebar = sidebar_mac(s, t);
     #[cfg(not(target_os = "macos"))]
-    let Some(open) = &s.open else { return el() };
+    let Some(open) = &s.open
+    else {
+        return el();
+    };
     #[cfg(not(target_os = "macos"))]
     // The nav scrolls (h 0 + grow) so the footer (Lock now, Sign out) stays in the window at any height.
     let nav_list = col()
@@ -376,15 +379,13 @@ fn rows(s: &State, visible: &[usize], t: &Theme) -> Vec<El> {
                 _ => ("Nothing here", "No items match this view.".to_string()),
             }
         };
-        return vec![
-            col()
-                .px(20.0)
-                .py(40.0)
-                .gap(6.0)
-                .items_center()
-                .child(label("empty-title", title, type_::TITLE, t.text))
-                .child(label("empty-hint", &hint, type_::BODY, t.text_secondary)),
-        ];
+        return vec![col()
+            .px(20.0)
+            .py(40.0)
+            .gap(6.0)
+            .items_center()
+            .child(label("empty-title", title, type_::TITLE, t.text))
+            .child(label("empty-hint", &hint, type_::BODY, t.text_secondary))];
     }
     let mut out = vec![];
     for (letter, idx) in groups(&open.items, visible) {
@@ -554,20 +555,18 @@ fn chevron(i: usize, t: &Theme) -> Vec<El> {
 /// The "/" keyboard hint at the end of the search bar: macOS only.
 fn search_hint(t: &Theme) -> Vec<El> {
     if cfg!(target_os = "macos") {
-        vec![
-            row()
-                .h(20.0)
-                .px(6.0)
-                .radius(5.0)
-                .center()
-                .fill(t.field)
-                .child(label(
-                    "search-kbd",
-                    "\u{2318}K",
-                    type_::KBD,
-                    t.text_tertiary,
-                )),
-        ]
+        vec![row()
+            .h(20.0)
+            .px(6.0)
+            .radius(5.0)
+            .center()
+            .fill(t.field)
+            .child(label(
+                "search-kbd",
+                "\u{2318}K",
+                type_::KBD,
+                t.text_tertiary,
+            ))]
     } else {
         vec![]
     }

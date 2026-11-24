@@ -19,8 +19,41 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     auth_card(t, body)
 }
 
+/// 20 px: "Choose a password for this device" stays on one line in the 340 px column (the frames).
+const TITLE: TextStyle = TextStyle::new(20.0, 650.0).lh(25.0).tracking(-0.5);
+
 fn title(key: &str, words: &str, t: &Theme) -> El {
-    label(key, words, H1, t.text).wrap()
+    label(key, words, TITLE, t.text).wrap()
+}
+
+/// The long title of the password step: one line in the 340 px column (the frame's tighter tracking).
+fn title_long(key: &str, words: &str, t: &Theme) -> El {
+    label(
+        key,
+        words,
+        TextStyle::new(20.0, 650.0).lh(25.0).tracking(-0.7),
+        t.text,
+    )
+    .wrap()
+}
+
+/// A dark underlined link (the frames' "Show the words again").
+fn link_underlined(key: &str, words: &str, t: &Theme) -> El {
+    row()
+        .key(key.to_string())
+        .role("button")
+        .label(words.to_string())
+        .focusable(true)
+        .child(
+            col()
+                .child(label(
+                    &format!("{key}-label"),
+                    words,
+                    type_::CAPTION,
+                    t.text,
+                ))
+                .child(el().h(1.0).fill(t.text)),
+        )
 }
 
 fn lede(key: &str, words: &str, t: &Theme) -> El {
@@ -80,9 +113,11 @@ pub(super) fn icon_field(
         .radius(6.0)
         .fill(t.field)
         .border(1.0, t.card_border)
+        .focus_within_ring(2.0, 0.0, crate::tokens::amber())
         .child(lock_icon(t))
         .child(
             text_input(edit, type_::LIST_ITEM)
+                .caret(t.text, t.accent_wash)
                 .on_edit(access)
                 .on_submit(submit)
                 .key(key.to_string())
@@ -165,12 +200,12 @@ fn primary_off(key: &str, words: &str, t: &Theme) -> El {
         .px(16.0)
         .center()
         .radius(6.0)
-        .fill(t.hover)
+        .fill(t.accent.alpha(0.5))
         .child(label(
             &format!("{key}-label"),
             words,
             type_::LABEL,
-            t.text_tertiary,
+            t.accent_text_on.alpha(0.5),
         ))
 }
 
@@ -221,32 +256,45 @@ fn meter(password: &str, meets_minimum: bool, t: &Theme) -> El {
         ))
 }
 
-/// The yellow notice under the password fields.
+/// The yellow notice under the password fields: an info mark, a bold line and a plain one.
 fn reset_warning(t: &Theme) -> El {
-    col()
+    let mark = row()
+        .w(16.0)
+        .h(16.0)
+        .radius(8.0)
+        .border(1.5, t.accent_deep)
+        .center()
+        .child(label("local-warning-i", "i", type_::CAPTION, t.accent_deep));
+    row()
         .key("local-warning")
-        .gap(2.0)
+        .gap(10.0)
         .px(12.0)
         .py(10.0)
         .radius(10.0)
         .fill(t.accent_wash)
+        .child(mark)
         .child(
-            label(
-                "local-warning-title",
-                "Beebeeb can't reset this password",
-                type_::LABEL,
-                t.text,
-            )
-            .wrap(),
-        )
-        .child(
-            label(
-                "local-warning-body",
-                "There's no account behind this vault. If you forget it, only your master key opens it.",
-                type_::STATUS,
-                t.text_secondary,
-            )
-            .wrap(),
+            col()
+                .grow(1.0)
+                .gap(2.0)
+                .child(
+                    label(
+                        "local-warning-title",
+                        "Beebeeb can't reset this password",
+                        type_::LABEL,
+                        t.text,
+                    )
+                    .wrap(),
+                )
+                .child(
+                    label(
+                        "local-warning-body",
+                        "There's no account behind this vault. If you forget it, only your master key opens it.",
+                        type_::STATUS,
+                        t.text_secondary,
+                    )
+                    .wrap(),
+                ),
         )
 }
 
@@ -299,7 +347,7 @@ fn password(s: &State, t: &Theme) -> El {
             }),
         )
         .child(step_bar(2, "Password", t))
-        .child(title("title", "Choose a password for this device", t))
+        .child(title_long("title", "Choose a password for this device", t))
         .child(lede(
             "lede",
             "Your password only unlocks your master key on this device.",
@@ -329,7 +377,10 @@ fn password(s: &State, t: &Theme) -> El {
             },
             None,
         ))
-        .child(label("local-hint", &hint, type_::STATUS, t.text_secondary).wrap())
+        .children(
+            (!hint.is_empty())
+                .then(|| label("local-hint", &hint, type_::STATUS, t.text_secondary).wrap()),
+        )
         .child(reset_warning(t))
         .child(problem(s, t))
         .child(if ok && !s.busy {
@@ -345,6 +396,22 @@ fn password(s: &State, t: &Theme) -> El {
 /// The ring above the platform step; \`off\` greys it (unavailable). Concentric rings stand for the fingerprint.
 fn unlock_ring(off: bool, t: &Theme) -> El {
     let c = if off { t.text_tertiary } else { t.text };
+    // A face-ID glyph in a ring: a rounded frame, two eyes and a mouth.
+    let face = col()
+        .w(40.0)
+        .h(40.0)
+        .radius(12.0)
+        .border(2.0, c)
+        .items_center()
+        .justify_center()
+        .gap(7.0)
+        .child(
+            row()
+                .gap(12.0)
+                .child(el().w(3.0).h(7.0).radius(2.0).fill(c))
+                .child(el().w(3.0).h(7.0).radius(2.0).fill(c)),
+        )
+        .child(el().w(14.0).h(5.0).radius(3.0).border(2.0, c));
     row()
         .key("local-unlock-ring")
         .w(96.0)
@@ -352,15 +419,24 @@ fn unlock_ring(off: bool, t: &Theme) -> El {
         .radius(48.0)
         .border(2.0, if off { t.card_border } else { t.text })
         .center()
-        .child(
-            row()
-                .w(44.0)
-                .h(44.0)
-                .radius(22.0)
-                .border(2.0, c)
-                .center()
-                .child(el().w(18.0).h(18.0).radius(9.0).border(2.0, c)),
-        )
+        .child(face)
+}
+
+/// A centred, dark link under a button ("Not now, I'll use my password").
+fn link_center(key: &str, words: &str, t: &Theme) -> El {
+    row().center().child(
+        row()
+            .key(key.to_string())
+            .role("button")
+            .label(words.to_string())
+            .focusable(true)
+            .child(label(
+                &format!("{key}-label"),
+                words,
+                type_::LIST_ITEM,
+                t.text,
+            )),
+    )
 }
 
 fn platform(s: &State, t: &Theme) -> El {
@@ -381,11 +457,16 @@ fn platform(s: &State, t: &Theme) -> El {
         } else {
             format!("Turn on {name}")
         };
+        let how = if cfg!(windows) {
+            "your face, fingerprint or Windows PIN"
+        } else {
+            "your fingerprint"
+        };
         c.child(title("title", &format!("Turn on {name}"), t))
             .child(lede(
                 "lede",
                 &format!(
-                    "Unlock Pass with {name} instead of typing your password. It only unlocks Pass on {device}."
+                    "Unlock Pass with {how} instead of typing your password. It only unlocks Pass on {device}."
                 ),
                 t,
             ))
@@ -395,7 +476,7 @@ fn platform(s: &State, t: &Theme) -> El {
                     .on_press(|s: &mut State| s.local_create(true)),
             )
             .child(
-                link("local-hello-off", "Not now, I'll use my password", t)
+                link_center("local-hello-off", "Not now, I'll use my password", t)
                     .on_press(|s: &mut State| s.local_create(false)),
             )
     } else {
@@ -589,19 +670,13 @@ fn chip(key: &str, words: &str, t: &Theme) -> El {
         .key(key.to_string())
         .role("button")
         .label(words.to_string())
-        .px(10.0)
-        .h(24.0)
+        .px(12.0)
+        .h(26.0)
         .center()
-        .radius(12.0)
-        .fill(t.hover)
-        .press(t.press)
+        .radius(13.0)
+        .fill(t.press)
         .focusable(true)
-        .child(label(
-            &format!("{key}-label"),
-            words,
-            type_::CAPTION_MONO_SM,
-            t.text,
-        ))
+        .child(label(&format!("{key}-label"), words, type_::LABEL, t.text))
 }
 
 /// A word field of the confirm step: mono text, red border when the word did not match.
@@ -628,8 +703,10 @@ fn word_field(
                 t.card_border
             },
         )
+        .focus_within_ring(2.0, 0.0, crate::tokens::amber())
         .child(
             text_input(edit, type_::META_MONO)
+                .caret(t.text, t.accent_wash)
                 .on_edit(access)
                 .on_submit(submit)
                 .key(key.to_string())
@@ -721,7 +798,7 @@ fn confirm(s: &State, t: &Theme) -> El {
     }
     c = c.child(
         chips.child(spacer()).child(
-            link("local-confirm-back", "Show the words again", t)
+            link_underlined("local-confirm-back", "Show the words again", t)
                 .on_press(|s: &mut State| s.local_back_to_phrase()),
         ),
     );
@@ -804,6 +881,13 @@ fn import_step(s: &State, t: &Theme) -> El {
     .into_iter()
     .enumerate()
     {
+        if n > 0 {
+            list = list.child(
+                row()
+                    .px(10.0)
+                    .child(el().grow(1.0).h(1.0).fill(t.card_border)),
+            );
+        }
         list = list.child(source_row(n, tile, name, kind, t));
     }
     col()
@@ -830,15 +914,12 @@ fn import_step(s: &State, t: &Theme) -> El {
         )
         .child(problem(s, t))
         .child(primary("local-skip", "Open my vault", t).on_press(|s: &mut State| s.local_finish()))
-        .child(
-            label(
-                "local-later-note",
-                "You can import later from File › Import.",
-                type_::STATUS,
-                t.text_secondary,
-            )
-            .wrap(),
-        )
+        .child(row().center().child(label(
+            "local-later-note",
+            "You can import later from Settings › Data.",
+            type_::STATUS,
+            t.text_secondary,
+        )))
 }
 
 fn reveal(s: &State, t: &Theme) -> El {

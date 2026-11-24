@@ -2,7 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::draft::{ADDABLE, AddStep, DraftField, Slot, is_secret};
+use crate::draft::{is_secret, AddStep, DraftField, Slot, ADDABLE};
 
 pub(super) fn editor(s: &State, t: &Theme) -> El {
     let d: &Draft = &s.draft;
