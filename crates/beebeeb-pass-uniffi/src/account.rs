@@ -7,7 +7,7 @@ use beebeeb_pass::auth::AuthSession;
 
 use crate::driver::{HttpFetch, NativeDriver};
 use crate::session::PassSession;
-use crate::{PassFfiError, block_on};
+use crate::{block_on, PassFfiError};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -15,8 +15,8 @@ fn wrong_state() -> PassFfiError {
     PassFfiError::msg("wrong_state")
 }
 
-/// Sign-up in progress; the steps run in order (verify_email, accept_terms, set_password, phrase,
-/// confirm_words, finish). Errors carry core's code.
+/// Sign-up in progress; the steps run in order (verify_email, accept_terms, phrase, confirm_words,
+/// set_password, finish): the master key first, then the password. Errors carry core's code.
 #[derive(uniffi::Object)]
 pub struct PassSignUp {
     inner: Mutex<Option<SignUp<NativeDriver>>>,
@@ -60,7 +60,8 @@ impl PassSignUp {
         self.with(|s| Ok(block_on(s.set_password(&password))?))
     }
 
-    /// The 12 recovery words, space separated; shown once.
+    /// The 12 words of the master key, space separated; shown once. Available once the email is verified and
+    /// the terms accepted, before the password.
     pub fn phrase(&self) -> R<String> {
         self.with(|s| {
             let words = s.phrase();

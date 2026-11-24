@@ -57,7 +57,7 @@ async fn check_breach<D: HttpDriver>(
     })
 }
 
-/// The six sign-up steps, driven one call at a time by the wasm `PassSignUp` class.
+/// The sign-up steps (master key first, then the password), driven one call at a time by the wasm `PassSignUp` class.
 pub struct SignUp<D: HttpDriver> {
     driver: D,
     email: String,
@@ -65,7 +65,8 @@ pub struct SignUp<D: HttpDriver> {
     terms: bool,
     /// The terms version the server has in force (`policy.terms.version`); register-finish must carry it.
     terms_version: Option<String>,
-    password_set: bool,
+    /// The 12 words were re-typed correctly (`confirm_words`): the password step opens only after this.
+    phrase_confirmed: bool,
 }
 
 impl<D: HttpDriver> SignUp<D> {
@@ -84,7 +85,7 @@ impl<D: HttpDriver> SignUp<D> {
             flow,
             terms: false,
             terms_version,
-            password_set: false,
+            phrase_confirmed: false,
         })
     }
 
@@ -115,7 +116,7 @@ impl<D: HttpDriver> SignUp<D> {
         self.flow.policy().min_length
     }
 
-    /// Checks the password against the server's minimum length and the breach range endpoint (core's
+    /// Step after the master key is confirmed: checks the password against the server's minimum length and the breach range endpoint (core's
     /// gate), and keeps it for the registration. Refuses a breached password.
     pub async fn set_password(&mut self, password: &str) -> Result<(), PassError> {
         if !self.terms {
@@ -124,18 +125,21 @@ impl<D: HttpDriver> SignUp<D> {
         if !self.flow.email_verified() {
             return Err(su_err(SignupError::WrongState));
         }
+        if !self.phrase_confirmed {
+            return Err(code_err("master_key_first"));
+        }
         let req = self.flow.breach_request(password);
         if let Some((status, body)) = check_breach(&self.driver, req).await {
             self.flow.on_breach_response(status, &body);
         }
         self.flow.set_password(password, password).map_err(su_err)?;
-        self.password_set = true;
         Ok(())
     }
 
-    /// The 12 recovery words, shown once. Empty before `set_password`.
+    /// The 12 words of the master key, shown once. Empty until the email is verified and the terms are
+    /// accepted.
     pub fn phrase(&mut self) -> Vec<String> {
-        if !self.password_set {
+        if !self.terms || !self.flow.email_verified() {
             return Vec::new();
         }
         match self.flow.phrase_words() {
@@ -167,7 +171,9 @@ impl<D: HttpDriver> SignUp<D> {
         if self.flow.acknowledge_phrase().is_err() {
             return false;
         }
-        self.flow.confirm_phrase(&answers).is_ok()
+        let ok = self.flow.confirm_phrase(&answers).is_ok();
+        self.phrase_confirmed = ok;
+        ok
     }
 
     /// Finishes: creates the account and signs in (unlocked); returns the session.
@@ -178,7 +184,7 @@ impl<D: HttpDriver> SignUp<D> {
             mut flow,
             terms,
             terms_version,
-            password_set: _,
+            phrase_confirmed: _,
         } = self;
         let device_name = device_name.trim();
         if device_name.is_empty() || device_name.chars().count() > 64 {

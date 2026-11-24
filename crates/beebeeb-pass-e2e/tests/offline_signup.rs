@@ -62,7 +62,6 @@ fn make_offline_account() {
         let code = mail_code(&mailpit, su.code_length() as usize);
         su.verify_email(&code).await.expect("verify");
         su.accept_terms();
-        su.set_password(&password).await.expect("password");
         let words = su.phrase();
         let answers: Vec<(usize, String)> = su
             .challenge_positions()
@@ -70,6 +69,7 @@ fn make_offline_account() {
             .map(|p| (p, words[p - 1].to_uppercase()))
             .collect();
         assert!(su.confirm_words(&answers));
+        su.set_password(&password).await.expect("password");
         su.finish("pilot").await.expect("finish");
         let mut f = std::fs::OpenOptions::new()
             .write(true)

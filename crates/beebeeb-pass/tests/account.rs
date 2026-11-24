@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use base64::Engine;
 use beebeeb_core::opaque_protocol as op;
-use beebeeb_pass::TransportError;
-use beebeeb_pass::account::{SignUp, recover_finish, recover_start, step_up_with};
+use beebeeb_pass::account::{recover_finish, recover_start, step_up_with, SignUp};
 use beebeeb_pass::http::HttpDriver;
-use serde_json::{Value, json};
+use beebeeb_pass::TransportError;
+use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
@@ -193,8 +193,8 @@ impl HttpDriver for Fake {
     }
 }
 
-/// Email, code and terms done.
-async fn to_password(fake: &Fake) -> SignUp<Fake> {
+/// Email, code and terms done: the master key comes next.
+async fn to_words(fake: &Fake) -> SignUp<Fake> {
     let mut su = SignUp::start(fake.clone(), EMAIL).await.unwrap();
     su.verify_email("1234 5678").await.unwrap();
     su.accept_terms();
@@ -209,10 +209,10 @@ fn answers(su: &SignUp<Fake>, words: &[String]) -> Vec<(usize, String)> {
 }
 
 async fn signed_up(fake: &Fake) -> (beebeeb_pass::auth::AuthSession<Fake>, Vec<String>) {
-    let mut su = to_password(fake).await;
-    su.set_password(PW).await.unwrap();
+    let mut su = to_words(fake).await;
     let words = su.phrase();
     assert!(su.confirm_words(&answers(&su, &words)));
+    su.set_password(PW).await.unwrap();
     (su.finish("Anna's laptop").await.unwrap(), words)
 }
 
@@ -229,7 +229,7 @@ fn signup_happy_path_signs_in_and_unlocks() {
         let s = fake.s.borrow();
         assert_eq!(s.breach_prefixes.len(), 1);
         assert_eq!(s.breach_prefixes[0].len(), 5);
-        // The recovery phrase opens the same vault root the session holds.
+        // The master key opens the same vault root the session holds.
         let mut again = beebeeb_pass::auth::AuthSession::new(fake.clone());
         again.assume_signed_in();
         again.unlock_with_recovery_phrase(&words.join(" ")).unwrap();
@@ -260,17 +260,16 @@ fn wrong_verify_code_is_refused() {
 fn breached_and_short_passwords_are_refused() {
     block_on(async {
         let fake = Fake::new();
-        let mut su = to_password(&fake).await;
+        let mut su = to_words(&fake).await;
+        let words = su.phrase();
+        assert!(su.confirm_words(&answers(&su, &words)));
         assert_eq!(
             su.set_password(BREACHED).await.unwrap_err().to_string(),
             "auth: password_breached"
         );
         let short = su.set_password("short").await.unwrap_err().to_string();
         assert!(short.starts_with("auth: password_too_short"), "{short}");
-        // No phrase until a password was accepted.
-        assert!(su.phrase().is_empty());
         su.set_password(PW).await.unwrap();
-        assert_eq!(su.phrase().len(), 12);
     });
 }
 
@@ -280,6 +279,8 @@ fn password_needs_the_terms() {
         let fake = Fake::new();
         let mut su = SignUp::start(fake.clone(), EMAIL).await.unwrap();
         su.verify_email(GOOD_CODE).await.unwrap();
+        // No words before the terms are accepted either.
+        assert!(su.phrase().is_empty());
         assert_eq!(
             su.set_password(PW).await.unwrap_err().to_string(),
             "auth: terms_not_accepted"
@@ -288,11 +289,35 @@ fn password_needs_the_terms() {
 }
 
 #[test]
+fn password_before_the_words_are_confirmed_is_refused() {
+    block_on(async {
+        let fake = Fake::new();
+        let mut su = to_words(&fake).await;
+        assert_eq!(su.phrase().len(), 12);
+        assert_eq!(
+            su.set_password(PW).await.unwrap_err().to_string(),
+            "auth: master_key_first"
+        );
+        // Wrong words do not open it either.
+        let wrong: Vec<(usize, String)> = su
+            .challenge_positions()
+            .into_iter()
+            .map(|p| (p, "zebra".into()))
+            .collect();
+        assert!(!su.confirm_words(&wrong));
+        assert_eq!(
+            su.set_password(PW).await.unwrap_err().to_string(),
+            "auth: master_key_first"
+        );
+        assert!(fake.s.borrow().breach_prefixes.is_empty());
+    });
+}
+
+#[test]
 fn wrong_confirm_words_block_the_account() {
     block_on(async {
         let fake = Fake::new();
-        let mut su = to_password(&fake).await;
-        su.set_password(PW).await.unwrap();
+        let mut su = to_words(&fake).await;
         let words = su.phrase();
         assert_eq!(su.challenge_positions().len(), 3);
         let wrong: Vec<(usize, String)> = su
@@ -313,8 +338,7 @@ fn wrong_confirm_words_block_the_account() {
 fn wrong_confirm_words_can_be_retried() {
     block_on(async {
         let fake = Fake::new();
-        let mut su = to_password(&fake).await;
-        su.set_password(PW).await.unwrap();
+        let mut su = to_words(&fake).await;
         let words = su.phrase();
         let wrong: Vec<(usize, String)> = su
             .challenge_positions()
@@ -323,6 +347,7 @@ fn wrong_confirm_words_can_be_retried() {
             .collect();
         assert!(!su.confirm_words(&wrong));
         assert!(su.confirm_words(&answers(&su, &words)));
+        su.set_password(PW).await.unwrap();
         su.finish("laptop").await.unwrap();
     });
 }
