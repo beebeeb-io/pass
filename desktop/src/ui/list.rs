@@ -627,6 +627,7 @@ fn item_row(s: &State, i: usize, t: &Theme) -> El {
         .child(item_tile(i, item, t))
         .child(
             col()
+                .w(0.0)
                 .grow(1.0)
                 .justify_center()
                 .child(label(
