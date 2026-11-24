@@ -27,6 +27,15 @@ struct VaultListView: View {
         return Dictionary(grouping: pw, by: { $0 }).values.filter { $0.count > 1 }.reduce(0) { $0 + $1.count }
     }
 
+    /// DEBUG stage for PI-22r: SIMCTL_CHILD_BB_DEBUG_LEFT_VAULT=1 shows the left-vault state without a real leave.
+    private var debugLeft: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["BB_DEBUG_LEFT_VAULT"] == "1"
+        #else
+        return false
+        #endif
+    }
+
     private var filtered: [VaultItem] {
         app.items.filter(matches).filter {
             query.isEmpty || $0.item.title.localizedCaseInsensitiveContains(query) || $0.subtitle.localizedCaseInsensitiveContains(query)
@@ -93,14 +102,14 @@ struct VaultListView: View {
                         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                         .accessibilityIdentifier("health-row")
                     }
-                    if !shares.shared.isEmpty && chip == "All" && query.isEmpty {
+                    if SharedGate.showRow(items: shares.shared.count, vaults: shares.sharedVaults.count) && chip == "All" && query.isEmpty {
                         Button { sharedOpen = true } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "person.2").foregroundStyle(t.accentDeep).frame(width: 34, height: 34)
                                     .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Shared with me").font(.system(size: 17, weight: .medium))
-                                    Text("\(shares.shared.count) item\(shares.shared.count == 1 ? "" : "s")").font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                                    Text(SharedGate.rowSubtitle(items: shares.shared.count, vaults: shares.sharedVaults.count)).font(.system(size: 15)).foregroundStyle(t.textSecondary)
                                 }
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
@@ -110,7 +119,9 @@ struct VaultListView: View {
                             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                         }.buttonStyle(.plain).accessibilityIdentifier("shared-with-me-row")
                     }
-                    if app.items.isEmpty && !app.busy {
+                    if SharedGate.isLeftVault(app.error) || shares.leftVault != nil || debugLeft {
+                        LeftVaultView(from: shares.leftVault?.fromEmail ?? "").frame(height: 360)
+                    } else if app.items.isEmpty && !app.busy {
                         Text("No items yet.").foregroundStyle(t.textTertiary).padding(.top, 40).frame(maxWidth: .infinity)
                     }
                     ForEach(groups, id: \.0) { letter, rows in
@@ -139,7 +150,7 @@ struct VaultListView: View {
             }
             }
             .refreshable { await app.loadItems(); await shares.refresh(app: app) }
-            .task(id: app.selected?.id) { await shares.refresh(app: app) }
+            .task(id: app.selected?.id) { if app.selected != nil { shares.leftVault = nil }; await shares.refresh(app: app) }
             .navigationDestination(isPresented: $sharedOpen) { SharedWithMeView().environmentObject(shares) }
             .background(t.surface)
             .navigationDestination(item: $openItem) { ItemView(row: $0).environmentObject(shares) }
