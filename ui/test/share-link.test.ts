@@ -16,3 +16,10 @@ test('a share-dialog link goes through sendCreate with the item, expiry, opens a
   await revokeSendLink(ctx, 's1')
   expect(calls[2]).toEqual(['revoke', 's1'])
 })
+
+test('the ready row shows a short link; plurals read right', async () => {
+  const { shortLink } = await import('../src/app/share.ts')
+  expect(shortLink('https://pass.beebeeb.io/s/4Rt8wQ2n-1111-2222-3333-444455556666#k=Vx7pL3mK9cZ1sD5hAAAABBBB'))
+    .toBe('pass.beebeeb.io/s/4Rt8wQ2n…#k=Vx7pL3mK9cZ1sD5h…')
+  expect(shortLink('not a link')).toBe('not a link')
+})

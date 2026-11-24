@@ -7,6 +7,12 @@
 .shr-segbox .seg > button { white-space: nowrap; }
 .shr-line .shr-segbox { flex: none; }
 .shr-foot { padding: 0; border-top: 0; }
+.shr-lfoot[hidden] { display: none; }
+.shr-rv { margin-right: auto; }
+.shr-ok { display: flex; align-items: center; gap: 8px; min-height: var(--field); padding: 0 14px; border-radius: 999px; background: var(--card); box-shadow: 0 0 0 .5px var(--hair); color: var(--ink); font-size: var(--fs-body); }
+.shr-ok svg { color: var(--green); flex: none; }
+.shr-cp { flex: none; padding: 2px 4px; color: var(--ink-3); }
+.shr-badge { width: 34px; height: 34px; flex: none; border-radius: 50%; border: 2px solid var(--ink); display: grid; place-items: center; font-size: 11px; font-weight: 700; }
 .shr-who small.mono { font-family: var(--mono); }
 .shr-people .shr-member + .shr-member, .shr-people .shr-pend + .shr-member, .shr-people .shr-member + .shr-pend, .shr-people .shr-pend + .shr-pend { border-top: 1px solid var(--hair); }
 .shr-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
