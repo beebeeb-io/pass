@@ -534,7 +534,7 @@ fn platform(s: &State, t: &Theme) -> El {
                 .on_press(|s: &mut State| s.local_create(false)),
             );
         c.child(
-            link(
+            link_center(
                 "local-open-settings",
                 if cfg!(windows) {
                     "Open Settings"
@@ -865,7 +865,7 @@ fn confirm(s: &State, t: &Theme) -> El {
         };
         c = c.child(field);
         if first_bad == Some(i) {
-            c = c.child(row().px(4.0).child(problem(s, t)));
+            c = c.child(col().px(4.0).child(problem(s, t)));
         }
     }
     let mut chips = row().gap(8.0).items_center();
