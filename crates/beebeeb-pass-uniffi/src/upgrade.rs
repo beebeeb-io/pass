@@ -6,6 +6,7 @@
 use std::sync::{Arc, MutexGuard};
 
 use beebeeb_core::kdf::MasterKey;
+use beebeeb_pass::auth::SignInOutcome;
 use beebeeb_pass::local::{LocalRoot, ROOT_FILE};
 use beebeeb_pass::store::{LocalBackend, LocalTransport};
 use beebeeb_pass::upgrade::{self as up, DuplicateRule, Journal, Target};
@@ -13,7 +14,7 @@ use beebeeb_pass::{backup, downgrade, link, PassError};
 use uuid::Uuid;
 
 use crate::local::{LocalStorage, StorageBackend};
-use crate::session::{new_client, new_local_client, uuid, Inner, PassSession};
+use crate::session::{new_client, new_local_client, uuid, Inner, PassSession, SignInResult};
 use crate::{block_on, now_ms, PassFfiError};
 
 type R<T> = Result<T, PassFfiError>;
@@ -251,6 +252,24 @@ impl PassSession {
         g.auth.assume_signed_in();
         g.auth.unlock(master).map_err(code)?;
         Ok(true)
+    }
+
+    /// "Turn on sync" sign-in while the local vault is open: the account sign-in runs on the session's
+    /// `auth` and leaves the local vault unlocked (no lock, no re-open). A refusal changes nothing here.
+    /// `SecondFactor` is finished by [`Self::upgrade_verify_second_factor`]; then `upgrade_prove` follows.
+    pub fn upgrade_sign_in(&self, email: String, password: String) -> R<SignInResult> {
+        let (mut g, _) = self.gl()?;
+        Ok(match block_on(g.auth.sign_in(&email, &password))? {
+            SignInOutcome::SignedIn => SignInResult::SignedIn,
+            SignInOutcome::SecondFactor => SignInResult::SecondFactor,
+        })
+    }
+
+    /// Finishes an `upgrade_sign_in` that answered `SecondFactor`. A wrong code keeps the pending step.
+    pub fn upgrade_verify_second_factor(&self, code: String) -> R<SignInResult> {
+        let (mut g, _) = self.gl()?;
+        block_on(g.auth.verify_second_factor(&code))?;
+        Ok(SignInResult::SignedIn)
     }
 
     pub fn upgrade_plan(&self, target: Option<UpgradeTargetFfi>) -> R<UpgradePlanFfi> {
