@@ -128,12 +128,19 @@ impl HttpFetch for Host {
     }
 }
 
-fn setup() -> (Arc<PassSession>, Host, String) {
+/// The pin store (`PEERS`) is process-global, as in production (one session per process), so tests that
+/// share a process must not interleave: every test holds this guard for its whole body.
+static PROCESS_STATE: Mutex<()> = Mutex::new(());
+
+type Guard = std::sync::MutexGuard<'static, ()>;
+
+fn setup() -> (Arc<PassSession>, Host, String, Guard) {
+    let guard = PROCESS_STATE.lock().unwrap_or_else(|e| e.into_inner());
     let host = Host::default();
     let s = PassSession::with_master_key(Arc::new(host.clone()), vec![7u8; 32]).unwrap();
     let vault = new_id();
     s.new_local_vault(vault.clone()).unwrap();
-    (s, host, vault)
+    (s, host, vault, guard)
 }
 
 const ITEM: &str = r#"{"type":"login","title":"Example","fields":[],"urls":[],"notes":"n","created":1,"updated":1}"#;
@@ -178,7 +185,7 @@ fn json(s: &str) -> serde_json::Value {
 
 #[test]
 fn vault_color_and_delete() {
-    let (s, host, vault) = setup();
+    let (s, host, vault, _g) = setup();
     host.route("POST /v1/pass/vaults", 201, r#"{"id":"x","revision":1}"#);
     s.create_vault_with_color("Work".into(), "key".into(), "#fff".into())
         .unwrap();
@@ -208,7 +215,7 @@ fn vault_color_and_delete() {
 
 #[test]
 fn share_vault_calls() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     host.route("/members", 200, "[]");
     host.route("/pass/invites", 200, "[]");
     assert_eq!(json(&s.members(v.clone()).unwrap()), serde_json::json!([]));
@@ -238,27 +245,25 @@ fn share_vault_calls() {
     s.finish_invite(uid.into()).unwrap_or(());
     s.fingerprint(uid.into()).unwrap_or_default();
     // Every wrapper must have reached the share API (or refused locally with a bad id, never panicked).
-    assert!(
-        s.set_role("nope".into(), uid.into(), "viewer".into())
-            .is_err()
-    );
+    assert!(s
+        .set_role("nope".into(), uid.into(), "viewer".into())
+        .is_err());
     assert!(s.remove_member("nope".into(), uid.into()).is_err());
     assert!(s.transfer_ownership("nope".into(), uid.into()).is_err());
-    assert!(
-        s.approve_invite(
+    assert!(s
+        .approve_invite(
             "nope".into(),
             uid.into(),
             String::new(),
             false,
             String::new()
         )
-        .is_err()
-    );
+        .is_err());
 }
 
 #[test]
 fn share_item_learns_the_key_by_pulling_then_shares() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     let item = stored_item(&s, &host, &v);
     let _ = s.share_item(
         v.clone(),
@@ -269,8 +274,8 @@ fn share_item_learns_the_key_by_pulling_then_shares() {
         String::new(),
     );
     assert_req(&host, "GET", &format!("{v}/items?since=0"));
-    assert!(
-        s.share_item(
+    assert!(s
+        .share_item(
             v,
             new_id(),
             "a@beebeeb.io".into(),
@@ -278,13 +283,154 @@ fn share_item_learns_the_key_by_pulling_then_shares() {
             false,
             String::new()
         )
-        .is_err()
+        .is_err());
+}
+
+#[test]
+fn share_item_after_an_edit_in_the_same_session_seals_the_edit() {
+    let (s, host, v, _g) = setup();
+    let item = stored_item(&s, &host, &v);
+    s.sync_vault(v.clone()).unwrap();
+    // Edit and save (revision 2), as the app does; the server now holds revision 2.
+    let edited = ITEM.replace("Example", "Edited");
+    host.route("PUT ", 200, r#"{"revision":2}"#);
+    s.save_item(v.clone(), item.clone(), edited, 1).unwrap();
+    let put: serde_json::Value =
+        serde_json::from_str(assert_req(&host, "PUT", &item).body.as_deref().unwrap()).unwrap();
+    let ct = put["ciphertext"].as_str().unwrap().to_string();
+    host.routes.lock().unwrap().insert(
+        0,
+        (
+            "/items?since".into(),
+            200,
+            format!(r#"{{"revision":2,"items":[{{"id":"{item}","revision":2,"deleted":false,"ciphertext":"{ct}"}}]}}"#),
+        ),
     );
+    host.route("/shares", 200, r#"{"share_id":"s1","recipient_id":"u2"}"#);
+    host.clear();
+    let r = s.share_item(
+        v.clone(),
+        item.clone(),
+        "a@beebeeb.io".into(),
+        "viewer".into(),
+        true,
+        String::new(),
+    );
+    let msg = r.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(!msg.contains("not cached"), "{msg}");
+    assert_req(&host, "GET", &format!("{v}/items?since=0"));
+    assert_req(&host, "POST", "/shares");
+}
+
+/// Standard base64 with padding (the wire form of keys and ciphertexts).
+fn b64(bytes: &[u8]) -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn public_of(master: u8) -> String {
+    let m = beebeeb_core::kdf::MasterKey::from_bytes([master; 32]);
+    let private = beebeeb_core::opaque::derive_x25519_private(&m);
+    b64(&beebeeb_core::opaque::derive_x25519_public(&private))
+}
+
+/// The receiving account really opens the shared copy and finds the edit made in the sharer's session (a second
+/// session with its own master key; the only fake is the server, which relays what the sharer posted).
+#[test]
+fn shared_copy_carries_the_edit_made_in_the_same_session() {
+    let (s, host, v, _g) = setup();
+    let item = stored_item(&s, &host, &v);
+    // The sharer synced the vault earlier, so its cache holds revision 1 ("Example").
+    s.sync_vault(v.clone()).unwrap();
+    let edited = ITEM.replace("Example", "Edited");
+    host.route("PUT ", 200, r#"{"revision":2}"#);
+    s.save_item(v.clone(), item.clone(), edited, 1).unwrap();
+    let put: serde_json::Value =
+        serde_json::from_str(assert_req(&host, "PUT", &item).body.as_deref().unwrap()).unwrap();
+    let ct = put["ciphertext"].as_str().unwrap().to_string();
+    // The server now holds revision 2.
+    host.routes.lock().unwrap().insert(
+        0,
+        (
+            "/items?since".into(),
+            200,
+            format!(r#"{{"revision":2,"items":[{{"id":"{item}","revision":2,"deleted":false,"ciphertext":"{ct}"}}]}}"#),
+        ),
+    );
+    let (sender, receiver, share) = (new_id(), new_id(), new_id());
+    host.route("/auth/me", 200, &format!(r#"{{"user_id":"{sender}"}}"#));
+    host.route(
+        "/auth/public-key/",
+        200,
+        &format!(r#"{{"public_key":"{}"}}"#, public_of(8)),
+    );
+    host.route(
+        "POST /v1/pass/vaults",
+        200,
+        &format!(r#"{{"share_id":"{share}","recipient_id":"{receiver}"}}"#),
+    );
+    host.route("/approve", 200, "{}");
+    let fp = json(&s.safety(receiver.clone()).unwrap())["key_fp"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    host.clear();
+    s.share_item(
+        v.clone(),
+        item.clone(),
+        "b@beebeeb.io".into(),
+        "viewer".into(),
+        true,
+        fp,
+    )
+    .unwrap();
+    let posted = |m: &str, p: &str| -> serde_json::Value {
+        json(assert_req(&host, m, p).body.as_deref().unwrap())
+    };
+    let copy = posted("POST", "/shares")["ciphertext"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let wrapped = posted("POST", "/approve")["wrapped_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // The receiver: another account (other master key), served what the sharer posted.
+    let rhost = Host::default();
+    rhost.route(
+        "/auth/public-key/",
+        200,
+        &format!(r#"{{"public_key":"{}"}}"#, public_of(7)),
+    );
+    rhost.route(
+        "GET /v1/pass/shared-items/",
+        200,
+        &format!(
+            r#"{{"vault_id":"{v}","item_id":"{item}","from_id":"{sender}","wrapped_key":"{wrapped}","ciphertext":"{copy}"}}"#
+        ),
+    );
+    let r = PassSession::with_master_key(Arc::new(rhost.clone()), vec![8u8; 32]).unwrap();
+    let opened = json(&r.open_shared_item(share).unwrap());
+    assert_eq!(opened["item"]["title"], "Edited", "{opened}");
 }
 
 #[test]
 fn shared_items_list_and_open() {
-    let (s, host, _) = setup();
+    let (s, host, _, _g) = setup();
     host.route("/shared-items", 200, "[]");
     assert_eq!(json(&s.shared_items().unwrap()), serde_json::json!([]));
     assert_req(&host, "GET", "/v1/pass/shared-items");
@@ -295,7 +441,7 @@ fn shared_items_list_and_open() {
 
 #[test]
 fn send_create_list_revoke_open() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     let item = stored_item(&s, &host, &v);
     host.route("POST /v1/pass/send", 201, r#"{"id":"abc"}"#);
     let created = json(
@@ -328,7 +474,7 @@ fn send_create_list_revoke_open() {
 
 #[test]
 fn emergency_calls() {
-    let (s, host, _) = setup();
+    let (s, host, _, _g) = setup();
     host.route(
         "GET /v1/pass/emergency",
         200,
@@ -368,10 +514,9 @@ fn emergency_calls() {
     assert!(s.emergency_accept("nope".into()).is_err());
     assert!(s.emergency_request("nope".into()).is_err());
     assert!(s.emergency_decide("nope".into(), false).is_err());
-    assert!(
-        s.emergency_confirm("nope".into(), false, String::new())
-            .is_err()
-    );
+    assert!(s
+        .emergency_confirm("nope".into(), false, String::new())
+        .is_err());
     assert!(s.emergency_open("nope".into()).is_err());
 }
 
@@ -379,7 +524,7 @@ fn emergency_calls() {
 
 #[test]
 fn travel_calls() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     host.route("GET /v1/pass/settings", 200, r#"{"travel_mode":true}"#);
     assert!(s.travel_state().unwrap());
     s.travel_set(true, None).unwrap();
@@ -395,7 +540,7 @@ fn travel_calls() {
 
 #[test]
 fn history_and_restore() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     let item = stored_item(&s, &host, &v);
     let rows = json(&s.item_history(v.clone(), item.clone()).unwrap());
     assert_eq!(rows[0]["revision"], 1);
@@ -412,7 +557,7 @@ fn history_and_restore() {
 
 #[test]
 fn health_report_and_strength() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     stored_item(&s, &host, &v);
     host.route("/pass/breach/", 200, "");
     let r = json(&s.health_report(vec![v]).unwrap());
@@ -437,17 +582,16 @@ fn health_report_and_strength() {
 
 #[test]
 fn export_encrypted_and_csv() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     stored_item(&s, &host, &v);
     host.route("GET /v1/pass/vaults ", 200, "{}");
     // Vault list comes from the server; with no vaults listed the export has nothing to read, but the
     // calls must go through the session and refuse an empty password / token locally.
     assert!(s.export_encrypted(vec![v.clone()], String::new()).is_err());
     assert!(s.export_csv(vec![v.clone()], "  ".into()).is_err());
-    assert!(
-        s.export_encrypted(vec!["nope".into()], "pw".into())
-            .is_err()
-    );
+    assert!(s
+        .export_encrypted(vec!["nope".into()], "pw".into())
+        .is_err());
     assert!(s.export_csv(vec!["nope".into()], "tok".into()).is_err());
     let _ = s.export_encrypted(
         vec![v.clone()],
@@ -461,7 +605,7 @@ fn export_encrypted_and_csv() {
 
 #[test]
 fn step_up_and_delete_account_send_the_confirm_header() {
-    let (s, host, _) = setup();
+    let (s, host, _, _g) = setup();
     assert!(
         s.step_up("pw".into()).is_err(),
         "no OPAQUE server behind the fake"
@@ -482,14 +626,12 @@ fn sign_up_and_recovery_start_over_the_host() {
     host.route("/v1/auth", 500, r#"{"error":"nope"}"#);
     assert!(sign_up_start(Arc::new(host.clone()), "a@beebeeb.io".into()).is_err());
     assert!(!host.reqs().is_empty());
-    assert!(
-        recover_start(
-            Arc::new(host.clone()),
-            "a@beebeeb.io".into(),
-            "one two".into()
-        )
-        .is_err()
-    );
+    assert!(recover_start(
+        Arc::new(host.clone()),
+        "a@beebeeb.io".into(),
+        "one two".into()
+    )
+    .is_err());
     assert!(
         recover_finish("new-password".into()).is_err(),
         "no recovery in progress"
@@ -500,7 +642,7 @@ fn sign_up_and_recovery_start_over_the_host() {
 
 #[test]
 fn sessions_devices_activity() {
-    let (s, host, _) = setup();
+    let (s, host, _, _g) = setup();
     let row = r#"{"id":"s1","device_name":"iPhone","client":"ios","created_at":1,"last_seen_at":2,"current":true}"#;
     host.route(
         "GET /v1/account/sessions",
@@ -551,7 +693,7 @@ impl AttachProgress for Count {
 
 #[test]
 fn attach_usage_upload_download_delete() {
-    let (s, host, v) = setup();
+    let (s, host, v, _g) = setup();
     host.route(
         "/v1/pass/usage",
         200,
@@ -593,10 +735,9 @@ fn attach_usage_upload_download_delete() {
     );
     // Download/delete need the stored item to carry the entry; at least prove they reach the server
     // and refuse an unknown attachment.
-    assert!(
-        s.attach_download(v.clone(), item.clone(), "nope".into())
-            .is_err()
-    );
+    assert!(s
+        .attach_download(v.clone(), item.clone(), "nope".into())
+        .is_err());
     host.clear();
     host.route("DELETE ", 200, "{}");
     let _ = s.attach_delete(v, item, entry["id"].as_str().unwrap().into());
@@ -607,8 +748,8 @@ fn attach_usage_upload_download_delete() {
         "{:?}",
         host.reqs()
     );
-    assert!(
-        s.attach_upload(
+    assert!(s
+        .attach_upload(
             "nope".into(),
             "x".into(),
             "n".into(),
@@ -616,15 +757,14 @@ fn attach_usage_upload_download_delete() {
             vec![],
             progress
         )
-        .is_err()
-    );
+        .is_err());
 }
 
 // ---- pin store lifetime ----
 
 #[test]
 fn peers_blob_keeps_dirty_until_saved_and_lock_drops_the_store() {
-    let (s, host, _) = setup();
+    let (s, host, _, _g) = setup();
     let id = new_id();
     host.route(
         "GET /v1/pass/emergency",

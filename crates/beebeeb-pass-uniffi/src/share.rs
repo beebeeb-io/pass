@@ -6,8 +6,8 @@ use beebeeb_pass::peers::PeerStore;
 use beebeeb_pass::share;
 use std::sync::Mutex;
 
-use crate::session::{PassSession, json, uuid};
-use crate::{PassFfiError, block_on};
+use crate::session::{json, uuid, PassSession};
+use crate::{block_on, PassFfiError};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -270,11 +270,11 @@ impl PassSession {
         let role = role(&role_name)?;
         let mut g = self.ga()?;
         let g = &mut *g;
-        // Same as wasm: learn the item key by re-pulling the vault from revision 0.
-        if g.client.item_key(&vid, &iid).is_none() {
-            g.client.cache_mut().set_vault_revision(&vid, 0)?;
-            block_on(g.client.pull(&vid))?;
-        }
+        // Same as wasm: re-pull the vault from revision 0. Always, not only when the key is unknown: an edit saved
+        // through `save_item` (no cache write) or an item opened without a pull leaves the cache empty or stale,
+        // and the share would fail with "item not cached" or seal an old copy.
+        g.client.cache_mut().set_vault_revision(&vid, 0)?;
+        block_on(g.client.pull(&vid))?;
         let mut store = peers_copy();
         let r = block_on(share::share_item(
             &g.auth,
