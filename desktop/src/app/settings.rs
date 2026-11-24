@@ -109,6 +109,16 @@ impl Prefs {
     }
 }
 
+thread_local! {
+    /// The "Remove this vault from this PC" screen is open (PW-O70b). The 12 words live in `State::phrase`.
+    static REMOVE_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The words as the check wants them: lower case, single spaces.
+pub fn remove_words(raw: &str) -> Vec<String> {
+    raw.split_whitespace().map(|w| w.to_lowercase()).collect()
+}
+
 /// A row of the vault card on the General page, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultRow {
@@ -136,6 +146,11 @@ pub fn vault_rows(local: bool) -> Vec<VaultRow> {
     } else {
         vec![VaultRow::GoOffline]
     }
+}
+
+/// The Data page's "Remove this vault from this PC" row: a local vault only.
+pub fn show_remove_row(local: bool) -> bool {
+    local
 }
 
 /// Items an offline vault holds before the missing backup is worth a nudge.
@@ -223,6 +238,62 @@ impl State {
         crate::browsers::open_store(b);
     }
 
+    /// Data > "Remove this vault from this PC": only a local vault has it.
+    pub fn remove_open(&mut self) {
+        if !self.is_local() {
+            return;
+        }
+        self.touch();
+        self.phrase.clear();
+        REMOVE_OPEN.with(|c| c.set(true));
+    }
+
+    pub fn remove_is_open(&self) -> bool {
+        self.is_local() && REMOVE_OPEN.with(|c| c.get())
+    }
+
+    pub fn remove_back(&mut self) {
+        self.phrase.clear();
+        REMOVE_OPEN.with(|c| c.set(false));
+    }
+
+    /// 12 words typed and they open this vault. Verify only, nothing written.
+    pub fn remove_key_ok(&self) -> bool {
+        let w = remove_words(&self.phrase.text);
+        w.len() == 12
+            && self.local.file.as_ref().is_some_and(|f| {
+                beebeeb_pass::local::LocalRoot::check_master_key(f, &w.join(" ")).is_ok()
+            })
+    }
+
+    /// 12 words typed and they do not open this vault (PW-O70c).
+    pub fn remove_key_wrong(&self) -> bool {
+        remove_words(&self.phrase.text).len() == 12 && !self.remove_key_ok()
+    }
+
+    /// "Remove vault": right key -> every local file goes and the app is at Welcome with no trace; wrong key ->
+    /// nothing is touched and the screen shows PW-O70c.
+    pub fn remove_vault(&mut self) {
+        if !self.remove_is_open() {
+            return;
+        }
+        let words = remove_words(&self.phrase.text).join(" ");
+        if self.remove_local_files(&words).is_err() {
+            return;
+        }
+        self.phrase.clear();
+        REMOVE_OPEN.with(|c| c.set(false));
+        // No backup on the way out: the vault is gone.
+        self.open = None;
+        self.lock();
+        self.local.file = None;
+        self.acct.prefs.last_backup_ms = None;
+        self.acct.prefs.save(&self.dir);
+        crate::flow::PinFile::erase(&self.dir);
+        self.lock_ui.has_pin = false;
+        self.go_welcome();
+    }
+
     /// Data area rows: where each one goes.
     pub fn data_import(&mut self) {
         self.screen = Screen::Vault;
@@ -290,6 +361,64 @@ mod tests {
         assert_eq!(backup_note(10, None), Some("No backup yet"));
         assert_eq!(backup_note(9, None), None);
         assert_eq!(backup_note(50, Some(1)), None);
+    }
+
+    fn local_app() -> (State, Vec<String>) {
+        use crate::net::{fake::Server, Net};
+        let dir = std::env::temp_dir().join(format!("bbpass-rm-{}", Uuid::new_v4()));
+        let mut s = State::with(
+            dir,
+            Net::new(Server::default()),
+            "http://t/api".into(),
+            false,
+        );
+        let words = s.test_make_local("a long local test password 42");
+        (s, words)
+    }
+
+    #[test]
+    fn wrong_key_keeps_the_vault_and_right_key_removes_it() {
+        let (mut s, words) = local_app();
+        s.screen = Screen::Settings;
+        s.remove_open();
+        assert!(s.remove_is_open());
+        let mut bad = words.clone();
+        bad.swap(0, 1);
+        s.phrase.replace_text(bad.join(" "));
+        assert!(s.remove_key_wrong() && !s.remove_key_ok());
+        s.remove_vault();
+        assert!(
+            crate::local::has_local(&s.dir),
+            "wrong key touched the vault"
+        );
+        assert!(s.is_local() && s.remove_is_open());
+        s.phrase.replace_text(words[..11].join(" "));
+        assert!(!s.remove_key_ok() && !s.remove_key_wrong());
+        s.remove_vault();
+        assert!(crate::local::has_local(&s.dir));
+        s.phrase.replace_text(words.join(" ").to_uppercase());
+        assert!(s.remove_key_ok());
+        s.remove_vault();
+        assert!(!crate::local::has_local(&s.dir));
+        assert!(!s.is_local() && !s.remove_is_open());
+        assert_eq!(s.screen, Screen::Welcome);
+        assert!(s.phrase.text.is_empty());
+    }
+
+    #[test]
+    fn a_signed_in_vault_has_no_remove_row() {
+        let (s, _) = local_app();
+        assert!(s.is_local());
+        assert!(!vault_rows(false).contains(&VaultRow::Phrase));
+        assert!(show_remove_row(true) && !show_remove_row(false));
+        let mut acct = State::with(
+            std::env::temp_dir().join(format!("bbpass-rm-{}", Uuid::new_v4())),
+            crate::net::Net::new(crate::net::fake::Server::default()),
+            "http://t/api".into(),
+            false,
+        );
+        acct.remove_open();
+        assert!(!acct.remove_is_open());
     }
 
     #[test]
