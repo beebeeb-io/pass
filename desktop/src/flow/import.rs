@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::net::block_on;
 
 /// How an import ended.
 pub struct Imported {
@@ -74,6 +75,11 @@ fn import_with(
     let mut sess = lock(s);
     let (mut added, mut failed) = (0, 0);
     let mut offline = false;
+    // A local vault is written once for the whole import, not once per item.
+    let batched = sess.with_parts(|_, c| match c.transport().local() {
+        Some(l) => l.begin_batch().is_ok(),
+        None => false,
+    });
     for item in items {
         if offline {
             failed += 1;
@@ -85,6 +91,17 @@ fn import_with(
                 offline = is_offline(&e);
                 failed += 1;
             }
+        }
+    }
+    if batched {
+        let flushed = sess.with_parts(|_, c| match c.transport().local() {
+            Some(l) => block_on(l.commit_batch()).is_ok(),
+            None => true,
+        });
+        if !flushed {
+            // The write rolled back: nothing of this import is on disk.
+            failed += added;
+            added = 0;
         }
     }
     Imported {
