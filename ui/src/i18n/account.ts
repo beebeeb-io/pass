@@ -2,7 +2,7 @@ export const en: Record<string, string> = {
   'account.title': 'Account',
   'account.back': 'Back',
   'account.recovery': 'Recovery',
-  'account.phrase': 'Recovery phrase',
+  'account.phrase': 'Master key',
   'account.phraseSub': 'Shown once at sign-up',
   'account.phraseNote': "We can't show it again. Beebeeb never has a copy, so keep yours somewhere safe.",
   'account.pass': 'Pass',

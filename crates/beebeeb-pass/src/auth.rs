@@ -1,6 +1,6 @@
 //! Sign-in and unlock for every Pass client. No crypto here: the OPAQUE sign-in is
 //! `beebeeb_core::auth_flow::sign_in::SignIn` (login-start, login-finish, optional second factor),
-//! the master key arrives from the caller (device key store, recovery phrase via core, device link)
+//! the master key arrives from the caller (device key store, the 12 words via core, device link)
 //! and `pass_root` is `derive_product_key(master, Product::Pass)`.
 //!
 //! Signed in (a session token, held by the [`HttpDriver`]) and unlocked (a `pass_root`) are separate:
@@ -168,7 +168,7 @@ impl<D: HttpDriver> AuthSession<D> {
     /// read nothing.
     pub fn unlock(&mut self, master: &MasterKey) -> Result<(), PassError> {
         self.install_keys(master)?;
-        // The strongest proof (key from the device store, recovery phrase, device link).
+        // The strongest proof (key from the device store, the 12 words, device link).
         let _ = self.flow.known_device_unlocked();
         Ok(())
     }
@@ -186,7 +186,7 @@ impl<D: HttpDriver> AuthSession<D> {
         Ok(())
     }
 
-    /// Unlocks with the 12-word recovery phrase (core derives the master key).
+    /// Unlocks with the 12 words of the master key (core derives the key).
     pub fn unlock_with_recovery_phrase(&mut self, phrase: &str) -> Result<(), PassError> {
         let master = master_from_phrase(phrase)?;
         self.unlock(&master)
@@ -303,7 +303,7 @@ impl From<AuthFlowError> for PassError {
     }
 }
 
-/// The master key a recovery phrase opens, the way the web client reads it: the phrase is first
+/// The key the 12 words of a master key open, the way the web client reads it: the phrase is first
 /// normalised through core (trim, lowercase, every run of Unicode whitespace -> one space), then core's
 /// `recover_from_phrase` derives the key. Core's derivation alone is strict (lowercase words, no stray
 /// whitespace), so a phrase typed with a capital, a line break or a non-breaking space from a paste

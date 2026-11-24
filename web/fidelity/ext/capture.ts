@@ -55,7 +55,7 @@ add({ id: 'popup-second-factor', group: 'popup', screen: 'two-step', state: 'cod
   await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Password').fill('correct horse battery'); await p.getByRole('button', { name: 'Sign in' }).click(); await p.getByRole('heading', { name: 'Two-step check' }).waitFor(); return p } })
 add({ id: 'popup-not-enabled', group: 'popup', screen: 'not enabled', state: 'closed beta dead end', need: 'signed-out', stubbed: 'state answers not-enabled', reach: async (c) => {
   const p = await c.popup({ reply: { state: { ok: true, value: 'not-enabled' }, email: { ok: true, value: 'pf-c@example.com' } } }); await p.getByRole('button', { name: 'Check again' }).waitFor(); return p } })
-add({ id: 'popup-phrase', group: 'popup', screen: 'unlock this device', state: 'recovery phrase once', need: 'signed-out', reach: async (c) => {
+add({ id: 'popup-phrase', group: 'popup', screen: 'unlock this device', state: 'master key once', need: 'signed-out', reach: async (c) => {
   const A = loadSeed().accounts.find((x) => x.id === 'A')!
   await c.op('signIn', A.email, A.password)
   const p = await c.popup(); await p.getByRole('heading', { name: 'Unlock this device' }).waitFor(); return p } })

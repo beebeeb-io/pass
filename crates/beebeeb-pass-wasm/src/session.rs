@@ -138,13 +138,13 @@ impl PassSession {
         self.auth.unlock(&MasterKey::from_bytes(mk)).map_err(pe)
     }
 
-    /// Unlocks with the 12-word recovery phrase. Needs a sign-in.
+    /// Unlocks with the 12 words of the master key. Needs a sign-in.
     #[wasm_bindgen(js_name = unlockWithRecoveryPhrase)]
     pub fn unlock_with_recovery_phrase(&mut self, phrase: &str) -> Result<(), JsError> {
         self.auth.unlock_with_recovery_phrase(phrase).map_err(pe)
     }
 
-    /// Seals the master key behind the recovery `phrase` under the account `password` (Argon2id through core,
+    /// Seals the master key behind the master key `phrase` under the account `password` (Argon2id through core,
     /// AES-GCM through core's blob). The result (`salt || nonce || ciphertext`) is safe to keep on the device;
     /// it is useless without the password. Rejects an invalid phrase.
     #[wasm_bindgen(js_name = sealMasterKey)]

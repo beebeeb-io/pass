@@ -121,7 +121,7 @@ export function plainError(raw: string, unlock = false): string {
   const text = (errMessage(raw) || raw).replace(/^auth:\s*/i, '').trim()
   if (/invalid[_ ]credentials|wrong[_ ]credentials|wrong[_ ]password|unauthori[sz]ed/i.test(text))
     return unlock ? 'That password is not right. Nothing was unlocked.' : 'That email and password do not match an account. Nothing was unlocked.'
-  if (/invalid recovery phrase|wrong[_ ]phrase/i.test(text)) return 'That recovery phrase is not right.'
+  if (/invalid recovery \w+|wrong[_ ]phrase/i.test(text)) return 'That is not a valid master key. Check the 12 words and their order.'
   if (/pin_wrong/i.test(text)) return 'Wrong PIN'
   return text.replace(/_/g, ' ')
 }

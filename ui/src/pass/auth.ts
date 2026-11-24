@@ -168,7 +168,7 @@ export async function unlockWithPhrase(core: PassCore, phrase: string, password:
   } catch {
     if (core.notEnabled) return dropKeys(core) // a 403 from the Pass API is not a wrong phrase
     core.session.lock()
-    throw new Error('That recovery phrase does not open this account.')
+    throw new Error('That master key does not open this account.')
   }
   const em = (await core.email()).toLowerCase()
   await core.env.local.set({ sealed: { email: em, b64: b64(sealed) } })

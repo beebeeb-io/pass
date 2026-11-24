@@ -214,7 +214,7 @@ impl PassSession {
         Ok(self.ga()?.auth.unlock(&MasterKey::from_bytes(mk))?)
     }
 
-    /// Unlocks with the 12-word recovery phrase. Needs a sign-in.
+    /// Unlocks with the 12 words of the master key. Needs a sign-in.
     pub fn unlock_with_recovery_phrase(&self, phrase: String) -> R<()> {
         Ok(self.ga()?.auth.unlock_with_recovery_phrase(&phrase)?)
     }
