@@ -54,6 +54,8 @@ struct SettingsView: View {
     @State private var syncSheet = false
     @State private var backupFile: SettingsSharedFile?
     @State private var backupErr: String?
+    @State private var goOffline = false
+    @State private var keepCopy = false
 
     var body: some View {
         if app.localUnlocked { localBody } else { accountBody }
@@ -105,6 +107,9 @@ struct SettingsView: View {
                     divider
                     NavigationLink { TravelView() } label: { row("airplane", "Travel mode", travel.map { $0 ? "On" : "Off" }, chevron: true) }
                         .buttonStyle(.plain).accessibilityIdentifier("settings-travel")
+                    divider
+                    Button { goOffline = true } label: { row("iphone", "Go offline", nil, chevron: true) }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-go-offline")
                 }
                 header("Autofill")
                 group {
@@ -127,6 +132,7 @@ struct SettingsView: View {
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
         .sheet(isPresented: $autofillHowTo) { AutoFillSetupView().presentationDetents([.medium, .large]) }
+        .fullScreenCover(isPresented: $goOffline) { DowngradeFlow(session: app.session) }
         .overlay(alignment: .bottom) { if confirmSignOut { signOutCard } }
         .animation(.easeOut(duration: 0.2), value: confirmSignOut)
         .task {
@@ -227,15 +233,27 @@ struct SettingsView: View {
                 Text("Sign out of Beebeeb Pass?").font(.system(size: 20, weight: .bold))
                 Text("Your vault and keys are removed from this iPhone. Your data stays encrypted on Beebeeb; signing in again opens it. Your other devices stay signed in.")
                     .font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                Button { keepCopy.toggle() } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: keepCopy ? "checkmark.square.fill" : "square").foregroundStyle(keepCopy ? t.accentDeep : t.textTertiary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Keep a copy on this iPhone as an offline vault").font(.system(size: 15, weight: .semibold)).multilineTextAlignment(.leading)
+                            Text("Vaults shared with you are not copied").font(.system(size: 13)).foregroundStyle(t.textSecondary)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.buttonStyle(.plain).accessibilityIdentifier("keep-copy")
                 HStack(spacing: 12) {
-                    Button { confirmSignOut = false } label: {
+                    Button { confirmSignOut = false; keepCopy = false } label: {
                         Text("Cancel").font(.system(size: 17, weight: .semibold)).foregroundStyle(t.text)
                             .frame(maxWidth: .infinity).frame(height: 50)
                             .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                     }.accessibilityIdentifier("cancel-sign-out")
-                    Button { confirmSignOut = false; Task { await app.signOut() } } label: {
-                        Text("Sign out").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                    Button {
+                        confirmSignOut = false
+                        if keepCopy { keepCopy = false; goOffline = true } else { Task { await app.signOut() } }
+                    } label: {
+                        Text(keepCopy ? "Continue" : "Sign out").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
                             .frame(maxWidth: .infinity).frame(height: 50)
                             .background(Color(red: 0.93, green: 0.25, blue: 0.27), in: RoundedRectangle(cornerRadius: Radius.xl))
                     }.accessibilityIdentifier("confirm-sign-out")
