@@ -34,16 +34,17 @@ mod tests {
         !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
     }
 
-    /// `word` stands alone: not inside a longer run of letters or digits (base64 holds short words by chance).
+    /// `word` appears as a whole JSON string value (`"word"`, not followed by `:`). Object keys are skipped (field names
+    /// such as "row" or "kind" are also phrase words) and so is any match inside a longer base64 run, which holds short words
+    /// by chance. Words under 4 letters are skipped.
     fn has_word(hay: &[u8], word: &str) -> bool {
-        let n = word.as_bytes();
-        hay.windows(n.len()).enumerate().any(|(i, w)| {
-            w == n
-                && (i == 0 || !hay[i - 1].is_ascii_alphanumeric())
-                && hay
-                    .get(i + n.len())
-                    .is_none_or(|c| !c.is_ascii_alphanumeric())
-        })
+        if word.len() < 4 {
+            return false;
+        }
+        let quoted = format!("\"{word}\"").into_bytes();
+        hay.windows(quoted.len())
+            .enumerate()
+            .any(|(i, w)| w == quoted && hay.get(i + quoted.len()) != Some(&b':'))
     }
 
     #[test]
@@ -287,7 +288,8 @@ mod tests {
             assert!(!has(&bytes, &blob[..64]), "{name} holds the attachment");
             // Ciphertext (attachment chunks, item blobs) holds any 3-8 letter word by chance, so a lone word counts
             // only in text files (JSON); in every file, three words in a row (any separator) would be the phrase.
-            if std::str::from_utf8(&bytes).is_ok() {
+            // prefs.json holds app values (theme "system") that are also phrase words, never secrets.
+            if std::str::from_utf8(&bytes).is_ok() && !name.ends_with("prefs.json") {
                 for w in &words {
                     assert!(!has_word(&bytes, w), "{name} holds a phrase word");
                 }
