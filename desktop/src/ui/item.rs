@@ -159,17 +159,16 @@ pub(super) fn detail(s: &State, t: &Theme) -> El {
             pane = pane.child(
                 row()
                     .gap(8.0)
-                    .child(label(
-                        &format!("attach-{n}"),
-                        &a.name,
-                        type_::LIST_ITEM,
-                        t.text,
-                    ))
-                    .child(spacer())
+                    .child(
+                        label(&format!("attach-{n}"), &a.name, type_::LIST_ITEM, t.text)
+                            .truncate()
+                            .w(0.0)
+                            .grow(1.0),
+                    )
                     .child(label(
                         &format!("attach-{n}-size"),
                         &size_words(a.size),
-                        type_::CAPTION,
+                        type_::META_MONO,
                         t.text_secondary,
                     )),
             );
