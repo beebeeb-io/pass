@@ -257,7 +257,12 @@ impl PassSession {
                     "color": v.color,
                     "role": v.role,
                     "from_id": from_id,
-                    "from_email": peer.map(|p| p.email.clone()).unwrap_or_default(),
+                    "from_email": members
+                        .iter()
+                        .find(|m| m.role == Role::Owner && !m.email.is_empty())
+                        .map(|m| m.email.clone())
+                        .or_else(|| peer.map(|p| p.email.clone()))
+                        .unwrap_or_default(),
                     "from_compared": peer.is_some_and(|p| p.compared),
                     "joined_at": joined_at,
                 })
