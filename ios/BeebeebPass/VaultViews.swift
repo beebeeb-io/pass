@@ -7,7 +7,11 @@ struct VaultListView: View {
     @State private var query = ""
     @State private var openItem: VaultItem?
     @State private var adding = false
+    #if DEBUG
+    @State private var tab = UserDefaults.standard.integer(forKey: "BBDebugTab")   // po-i13: opens Settings without a tap
+    #else
     @State private var tab = 0
+    #endif
     @StateObject private var shares = ShareModel()
     @State private var sharedOpen = false
     @State private var chip = "All"

@@ -56,6 +56,9 @@ struct SettingsView: View {
     @State private var backupErr: String?
     @State private var goOffline = false
     @State private var keepCopy = false
+    #if DEBUG
+    @State private var debugRemoveOpen = false
+    #endif
 
     var body: some View {
         if app.localUnlocked { localBody } else { accountBody }
@@ -200,15 +203,31 @@ struct SettingsView: View {
                             .buttonStyle(.plain).accessibilityIdentifier("locked-\(a)")
                     }
                 }
-                Text("Your vault lives on this iPhone. Lock it with Lock now; there is no account to sign out of.")
-                    .font(.system(size: 13)).foregroundStyle(t.textTertiary)
+                NavigationLink { RemoveVaultView() } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "trash").frame(width: 22).accessibilityHidden(true)
+                        Text("Remove this vault from this iPhone").font(.system(size: 17))
+                        Spacer(minLength: 0)
+                    }.foregroundStyle(t.redText).padding(.horizontal, 14).frame(height: 50)
+                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                }.buttonStyle(.plain).accessibilityIdentifier("settings-remove-vault").padding(.top, 8)
+                Text("Asks for your master key first. Exported backups are not touched.")
+                    .font(.system(size: 13)).foregroundStyle(t.textTertiary).padding(.horizontal, 16)
             }.padding(.horizontal, 16).padding(.bottom, 30)
         }
         .background(t.surface)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
+        #if DEBUG
+        .defaultScrollAnchor(UserDefaults.standard.bool(forKey: "BBDebugScrollEnd") ? .bottom : .top)
+        #endif
         .sheet(isPresented: $syncSheet) { TurnOnSyncSheet() }
         .sheet(isPresented: $phraseGate) { LocalPhraseSheet() }
+        #if DEBUG
+        .task { await app.debugSeedItems(); if UserDefaults.standard.string(forKey: "BBDebugRemove") != nil || UserDefaults.standard.bool(forKey: "BBDebugRemoveOpen") { debugRemoveOpen = true } }
+        .navigationDestination(isPresented: $debugRemoveOpen) { RemoveVaultView() }
+        #endif
         .sheet(item: $backupFile) { f in SettingsShareFile(url: f.url) { try? FileManager.default.removeItem(at: f.url); backupFile = nil } }
         .task {
             let s = app.session, ids = app.vaults.map(\.id)
