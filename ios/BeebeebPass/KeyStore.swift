@@ -40,6 +40,12 @@ struct KeyStore {
     var sealed: Data? { read("sealed") }
     var sealedSession: Data? { read("sealed-session") }
     var sealedBio: Data? { read("sealed-bio") }
+    /// The sealed peer pins (core's `peers_blob`, sealed under the master key); survives lock and relaunch, wiped on sign-out.
+    var peers: Data? { read("peers") }
+    func savePeers(_ d: Data) { put("peers", d) }
+    /// Owner side: invite id -> the address it was typed for; kept across lock with the pins.
+    var sentTo: [String: String] { read("sent-to").flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:] }
+    func saveSentTo(_ m: [String: String]) { if let d = try? JSONEncoder().encode(m) { put("sent-to", d) } }
     var email: String? { read("email").flatMap { String(data: $0, encoding: .utf8) } }
     var deviceId: String {
         if let d = read("device-id"), let s = String(data: d, encoding: .utf8) { return s }
@@ -113,6 +119,6 @@ struct KeyStore {
     func disableFaceID() { del("bio-secret"); del("sealed-bio") }
 
     func wipe() {
-        for a in ["sealed", "sealed-session", "email", "bio-secret", "sealed-bio"] { del(a) }
+        for a in ["sealed", "sealed-session", "email", "bio-secret", "sealed-bio", "peers", "sent-to"] { del(a) }
     }
 }

@@ -66,6 +66,12 @@ final class AppModel: ObservableObject {
         fetch = URLSessionFetch(base: Self.apiBase)
         session = PassSession.signedOut(fetch: fetch)
         if store.sealed != nil { email = store.email ?? ""; stage = .locked; faceIdEnabled = store.faceIdEnabled }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["BB_DEBUG_INVITE_CHECK"] == "1" {
+            let fails = InviteMap.selfCheck()
+            try? (fails.isEmpty ? "invite-check: ok" : "invite-check: FAIL " + fails.joined(separator: "; ")).write(toFile: NSTemporaryDirectory() + "invite-check.txt", atomically: true, encoding: .utf8)
+        }
+        #endif
     }
 
     private func run<T>(_ work: @escaping @Sendable () throws -> T) async -> T? {
@@ -316,6 +322,7 @@ final class AppModel: ObservableObject {
     func finishOffer() async {
         error = nil
         stage = .unlocked
+        loadPeers()
         await loadVaults()
     }
 
@@ -339,7 +346,21 @@ final class AppModel: ObservableObject {
             return
         }
         stage = .unlocked
+        loadPeers()
         await loadVaults()
+    }
+
+    // MARK: peer pins (core's peer store, sealed under the master key, kept in the keychain)
+
+    /// After unlock, before invites/finish: puts the saved pins back into core's store.
+    func loadPeers() {
+        PeerPersist.load(blob: store.peers.flatMap { String(data: $0, encoding: .utf8) }, into: session.peersLoad)
+    }
+
+    /// After accept and finish (and any call that pins): saves the sealed pins when core says they changed.
+    func savePeersIfDirty() {
+        let s = session, st = store
+        PeerPersist.save(dirty: s.peersDirty, blob: s.peersBlob, write: { st.savePeers(Data($0.utf8)) }, saved: s.peersSaved)
     }
 
     // MARK: lock
@@ -366,6 +387,7 @@ final class AppModel: ObservableObject {
         unlockWait = nil
         faceIdFailed = false
         stage = .unlocked
+        loadPeers()
         await loadVaults()
     }
 

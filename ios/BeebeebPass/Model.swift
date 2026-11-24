@@ -223,7 +223,33 @@ enum InviteMap {
     }
 
     /// Recipient: invites shown in the Invitations list (accepted ones show as waiting rows, same list).
-    static func recipientList(_ rows: [InviteRow]) -> [InviteRow] { rows.filter { stage($0) != .ready } }
+    /// An approved invite whose finish failed stays listed (its row carries the calm message), so it never vanishes.
+    static func recipientList(_ rows: [InviteRow], finishFailed: Set<String> = []) -> [InviteRow] {
+        rows.filter { stage($0) != .ready || finishFailed.contains($0.id) }
+    }
+
+    /// Recipient: approved invites this device accepted, to finish now (not those that already failed once: no silent retry).
+    static func toFinish(_ rows: [InviteRow], skipping failed: Set<String> = []) -> [InviteRow] {
+        rows.filter { stage($0) == .ready && $0.acceptedHere && !failed.contains($0.id) }
+    }
+
+    /// Row title: the vault name once finished; before that the name is encrypted under the vault key, so the row names the sender.
+    static func rowTitle(_ r: InviteRow, sender: String) -> String { r.vaultName ?? "Shared vault from \(sender)" }
+    /// Row second line; without a name the title already names the sender and the role pill says the role.
+    static func rowSub(_ r: InviteRow, sender: String) -> String {
+        [r.vaultName == nil ? nil : sender, shortDate(r.created)].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Calm text for a failed finish; nil when the error is not one of the two that need the person.
+    static func finishFailure(_ raw: String, sender: String) -> (title: String, text: String)? {
+        if raw.contains("invite_not_accepted") {
+            return ("This invite wasn't accepted on this iPhone", "Accept it here first. If you accepted it on another device, finish it there.")
+        }
+        if raw.contains("peer_key_changed") {
+            return ("\(sender)'s key changed", "Nothing was shared. Ask them to invite you again, and compare the safety number with them before you accept.")
+        }
+        return nil
+    }
 
     /// Recipient: rows this device accepted that were waiting and are now gone while their vault never arrived: the owner cancelled.
     static func cancelled(before: [String: InviteRow], now: [InviteRow], vaultIds: Set<String>) -> [InviteRow] {
@@ -252,4 +278,21 @@ struct SafetyInfo: Decodable { let digits: String; let keyFp: String; enum Codin
 extension Decode {
     static func invites(_ json: String) throws -> [InviteRow] { try JSONDecoder().decode([InviteRow].self, from: Data(json.utf8)) }
     static func safety(_ json: String) throws -> SafetyInfo { try JSONDecoder().decode(SafetyInfo.self, from: Data(json.utf8)) }
+}
+
+/// Saves and loads core's sealed peer pins around closures, so a DEBUG check can run it without a session.
+enum PeerPersist {
+    /// Saves the blob only when core says the pins changed; clears the dirty mark only after the write. Returns whether it saved.
+    @discardableResult
+    static func save(dirty: () -> Bool, blob: () throws -> String, write: (String) -> Void, saved: () -> Void) -> Bool {
+        guard dirty(), let b = try? blob() else { return false }
+        write(b); saved()
+        return true
+    }
+    /// Loads a saved blob (nil or damaged: the store stays empty, nothing is thrown at the person).
+    @discardableResult
+    static func load(blob: String?, into load: (String) throws -> Void) -> Bool {
+        guard let blob, !blob.isEmpty else { return false }
+        return (try? load(blob)) != nil
+    }
 }
