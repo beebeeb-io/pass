@@ -884,6 +884,7 @@ struct LocalLockedView: View {
             faceOn = app.localFaceIdOn()
             #if DEBUG
             NSLog("BB-FACEID-SELFCHECK %@", KeyStore.faceIdSelfCheck())
+            NSLog("BB-MKCHECK-SELFCHECK %@", GroupStorage.masterKeySelfCheck())
             if let n = app.debugStageName { applyDebug(n); return }
             #endif
             if !faceOn { mode = .password }
@@ -904,6 +905,10 @@ struct LocalLockedView: View {
         case "lock-face-failed": mode = .face; alert = .faceFailed
         case "lock-face-cancelled": mode = .face; alert = .faceCancelled
         case "lock-face": mode = .face
+        case "lock-real-wrong":   // a real throwaway vault in the group container; the demo words are not its words
+            if !localExists(storage: GroupStorage.shared) { GroupStorage.seedDebugVault() }
+            mode = .forgotWords; words = demo
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { verify() }   // same call the Verify button makes
         case "lock-wrong-words": mode = .forgotWords; words = demo; alert = .wrongWords
         case "lock-no-key": mode = .noKey
         case "lock-new-password": mode = .forgotNew
@@ -1006,8 +1011,20 @@ struct LocalLockedView: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(wordFocus == i ? t.accentDeep : t.cardBorder, lineWidth: wordFocus == i ? 1.5 : 0.5))
     }
 
-    /// The crate checks the words and sets the new password in one call (`local_recover`): go on to the password.
-    private func verify() { guard wordsComplete else { return }; alert = nil; app.error = nil; wordFocus = nil; mode = .forgotNew }
+    /// The core checks the words here (verify only, nothing changes): a miss shows PI-O05b at once, a hit goes on to the
+    /// new password. `local_recover` checks them again when the password is set.
+    private func verify() {
+        guard wordsComplete else { return }
+        alert = nil; app.error = nil; wordFocus = nil
+        let w = phrase
+        Task {
+            do {
+                let ok = try await Task.detached(priority: .userInitiated) { try localMasterKeyMatches(w) }.value
+                NSLog("BB-VERIFY ok=%d", ok ? 1 : 0)
+                if ok { mode = .forgotNew } else { alert = .wrongWords }
+            } catch { NSLog("BB-VERIFY err %@", "\(error)"); app.error = AppModel.message(error) }
+        }
+    }
 
     private var forgotWords: some View {
         ScrollView {

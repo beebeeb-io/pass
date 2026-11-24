@@ -112,5 +112,37 @@ final class GroupStorage: LocalStorage {
         log.append(ok ? "PASS GroupStorage self-check" : "FAIL GroupStorage self-check")
         return log
     }
+
+    /// DEBUG: makes a throwaway vault in a scratch dir, then checks `localMasterKeyMatches` with its own words (true) and
+    /// with the same words rotated (false). Logs only true/false, never a word.
+    static func masterKeySelfCheck() -> String {
+        guard let dir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupId)?
+            .appendingPathComponent("local-mk-selfcheck", isDirectory: true) else { return "FAIL no container" }
+        try? FileManager.default.removeItem(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        do {
+            let st = GroupStorage(root: dir)
+            let c = try LocalCreate.begin()
+            let words = try c.words()
+            let parts = words.split(separator: " ").map(String.init)
+            try c.confirmWords(answers: try c.challengePositions().map { parts[Int($0) - 1] })
+            _ = try c.finish(storage: st, fetch: URLSessionFetch(base: "http://localhost:1"), password: "selfcheck-pw-1234", nowMs: 0)
+            let right = try localMasterKeyMatches(words, storage: st)
+            let wrong = try localMasterKeyMatches((Array(parts.dropFirst()) + [parts[0]]).joined(separator: " "), storage: st)
+            return "\(right && !wrong ? "PASS" : "FAIL") right=\(right) wrong=\(wrong)"
+        } catch { return "FAIL \(error)" }
+    }
+
+    /// DEBUG: a throwaway local vault in the real store (password "debug-pw-1234"); the words are never shown.
+    static func seedDebugVault() {
+        _ = try? PassSession.localCreate(storage: shared, fetch: URLSessionFetch(base: "http://localhost:1"), password: "debug-pw-1234", nowMs: 0)
+    }
     #endif
+}
+
+/// Verify-only check of the 12 words against the local vault file (core `local_check_master_key`): no password, no write.
+/// `false` is the core's `wrong_words`; any other failure is thrown.
+func localMasterKeyMatches(_ words: String, storage: LocalStorage = GroupStorage.shared) throws -> Bool {
+    do { try localCheckMasterKey(storage: storage, words: words); return true }
+    catch PassFfiError.Failed(let m) where m.contains("wrong_words") || m.contains("wrong_phrase") { return false }
 }
