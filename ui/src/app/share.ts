@@ -16,10 +16,9 @@ const LINK_EXP = [{ k: '1h', secs: 3600 }, { k: '1d', secs: 86400 }, { k: '7d', 
 type SharePanel = Extract<Panel, { k: 'share' }>
 /** The link as shown: no scheme, a short id and a short key. The copy button still copies the whole link. */
 export function shortLink(url: string): string {
-  const m = /^https?:\/\/([^/]+)\/s\/([^#?/]+)(?:#k=(.*))?$/.exec(url)
+  const m = /^https?:\/\/([^/]+)\/s\/([^#?/]+)(?:#(k=)?(.*))?$/.exec(url)
   if (!m) return url
-  const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n) + '…' : s)
-  return `${m[1]}/s/${cut(m[2]!, 8)}${m[3] ? '#k=' + cut(m[3], 16) : ''}`
+  return `${m[1]}/s/${m[2]!.slice(0, 8)}${m[4] ? '#k=' + m[4].slice(0, 16) : ''}`
 }
 const roleLabel = (r: string) => t('share.role.' + r)
 /** The safety number as 12 groups of 5 digits (all 60 digits of core's number, the same on both sides). */
@@ -138,7 +137,11 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   function drawForm() {
     const roles: Role[] = scope === 'item' ? ['viewer', 'editor'] : ['viewer', 'editor', 'manager']
     if (!roles.includes(role)) role = 'viewer'
-    if (row) modeBox.replaceChildren(segmented({ label: t('share.scope'), options: [{ value: 'person', label: t('share.mode.person') }, { value: 'link', label: t('share.mode.link') }], value: mode, onChange: (v) => { mode = v as typeof mode; showMode() } }))
+    if (row) {
+      const ms = segmented({ label: t('share.scope'), options: [{ value: 'person', label: t('share.mode.person') }, { value: 'link', label: t('share.mode.link') }], value: mode, onChange: (v) => { mode = v as typeof mode; showMode() } })
+      ms.classList.add('full')
+      modeBox.replaceChildren(ms)
+    }
     if (row) segs(scopeBox, t('share.scope'), [{ id: 'item', label: t('share.scope.item') }, { id: 'vault', label: t('share.scope.vault') }], scope, (id) => { scope = id as typeof scope })
     segs(roleBox, t('share.permission'), roles.map((r) => ({ id: r, label: roleLabel(r) })), role, (id) => { role = id as Role })
     note.replaceChildren(callout({ tone: 'info', icon: 'info', body: t('share.note', { name: nameOf() }) }))
