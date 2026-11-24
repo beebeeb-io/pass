@@ -28,6 +28,17 @@ final class ShareModel: ObservableObject {
     var sentTo: [String: String] = [:]    // invite id -> the address it was typed for (the server keeps none)
     var pendingEmail: String?
 
+    init() {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["BB_DEBUG_INVITE_CHECK"] == "1" {
+            let fails = InviteMap.selfCheck()
+            let out = fails.isEmpty ? "invite-check: ok" : "invite-check: FAIL " + fails.joined(separator: "; ")
+            NSLog("%@", out)
+            try? out.write(toFile: NSTemporaryDirectory() + "invite-check.txt", atomically: true, encoding: .utf8)
+        }
+        #endif
+    }
+
     func refresh(app: AppModel) async {
         let s = app.session, vid = app.selected?.id
         let r: (String?, String?, [SharedVaultRow], [String: Int]?) = await Task.detached {
@@ -1377,4 +1388,36 @@ struct WaitingInviteView: View {
 enum InviteDebug { static var stageIsOff: Bool { true } }
 #else
 extension InviteDebug { static var stageIsOff: Bool { stage == nil } }
+#endif
+
+#if DEBUG
+extension InviteMap {
+    /// The state mapping, run with SIMCTL_CHILD_BB_DEBUG_INVITE_CHECK=1; returns what is wrong (empty = all good).
+    static func selfCheck() -> [String] {
+        var bad: [String] = []
+        func row(_ id: String, _ st: String, here: Bool = false, vault: String = "v", invitee: String = "") -> InviteRow {
+            InviteRow(id: id, vaultId: vault, status: st, inviteeId: invitee, acceptedHere: here)
+        }
+        func eq<T: Equatable>(_ a: T, _ b: T, _ what: String) { if a != b { bad.append("\(what): \(a) != \(b)") } }
+        eq(stage(row("1", "pending")), .invited, "pending")
+        eq(stage(row("1", "accepted")), .accepted, "accepted")
+        eq(stage(row("1", "ready")), .ready, "ready")
+        eq(stage(row("1", "approved")), .ready, "approved reads ready")
+        eq(stage(row("1", "expired")), .expired, "expired")
+        eq(stage(row("1", "cancelled")), .declined, "cancelled")
+        eq(recipientList([row("1", "pending"), row("2", "ready", here: true), row("3", "accepted", here: true)]).map(\.id), ["1", "3"], "ready rows leave the list")
+        // The owner cancelled: a waiting invite is gone and its vault never arrived.
+        eq(cancelled(before: ["1": row("1", "accepted", here: true, vault: "va")], now: [], vaultIds: []).map(\.id), ["1"], "cancelled is seen")
+        eq(cancelled(before: ["1": row("1", "accepted", here: true, vault: "va")], now: [], vaultIds: ["va"]).map(\.id), [], "approved is not cancelled")
+        eq(cancelled(before: ["1": row("1", "accepted", here: true)], now: [row("1", "accepted", here: true)], vaultIds: []).map(\.id), [], "still listed is not cancelled")
+        // The owner's view: an open invite that vanished without the invitee joining was declined.
+        eq(gone(before: ["1": row("1", "pending")], now: [], memberIds: []).map(\.id), ["1"], "declined is seen")
+        eq(gone(before: ["1": row("1", "accepted", invitee: "u")], now: [], memberIds: ["u"]).map(\.id), [], "joined is not declined")
+        eq(SharedGate.showRow(items: 0, vaults: 0), false, "no row without anything")
+        SharedGate.invites = 1
+        eq(SharedGate.showRow(items: 0, vaults: 0), true, "an invite makes the row reachable")
+        SharedGate.invites = 0
+        return bad
+    }
+}
 #endif
