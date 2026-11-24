@@ -35,7 +35,7 @@ pub(super) fn group(rows: Vec<El>, t: &Theme) -> El {
         if i > 0 {
             c = c.child(
                 row()
-                    .px(14.0)
+                    .pl(14.0)
                     .child(el().grow(1.0).h(1.0).fill(t.card_border)),
             );
         }
@@ -67,6 +67,7 @@ pub(super) fn item_row_ic(
     t: &Theme,
 ) -> El {
     let color = if red { t.red } else { t.text };
+    let has_icon = icon.is_some();
     let mut words = col().gap(1.0).justify_center().child(label(
         &format!("{key}-title"),
         title,
@@ -86,10 +87,10 @@ pub(super) fn item_row_ic(
         .role("button")
         .label(title.to_string())
         .w_full()
-        .min_h(40.0)
+        .min_h(if has_icon { 28.0 } else { 40.0 })
         .px(14.0)
-        .py(6.0)
-        .gap(10.0)
+        .py(if has_icon { 2.0 } else { 6.0 })
+        .gap(if has_icon { 18.0 } else { 10.0 })
         .items_center()
         .hover(t.hover)
         .focusable(true)
@@ -348,13 +349,20 @@ fn auto_lock(s: &State, t: &Theme) -> El {
 }
 
 fn data(s: &State, t: &Theme) -> El {
-    let go = |key: &str, words: &str, ic: Ic| go_ic(key, words, Some(ic), t);
-    fn go_ic(key: &str, words: &str, ic: Option<Ic>, t: &Theme) -> El {
+    let go = |key: &str, words: &str, ic: Ic| go_ic(key, words, ic, t);
+    fn go_ic(key: &str, words: &str, ic: Ic, t: &Theme) -> El {
+        let c = t.text;
+        let glyph_el = match ic {
+            Ic::Export => tray(true, c),
+            Ic::Import => tray(false, c),
+            Ic::Health => glyph("health-heart", "♡", c),
+            other => icon(other, c),
+        };
         item_row_ic(
             key,
             words,
             None,
-            ic.map(|i| icon(i, t.text)),
+            Some(glyph_el),
             chevron(&format!("{key}-chev"), t),
             false,
             t,
@@ -378,6 +386,13 @@ fn data(s: &State, t: &Theme) -> El {
                                 .center()
                                 .radius(11.0)
                                 .fill(t.hover)
+                                .gap(5.0)
+                                .child(label(
+                                    "data-offline-cloud",
+                                    "☁",
+                                    TextStyle::new(12.0, 400.0).lh(14.0),
+                                    t.text_secondary,
+                                ))
                                 .child(label(
                                     "data-offline-label",
                                     "Offline",
@@ -429,7 +444,7 @@ fn data(s: &State, t: &Theme) -> El {
                     "data-remove",
                     "Remove this vault from this PC",
                     None,
-                    Some(icon(Ic::Trash, t.red)),
+                    Some(icon(Ic::Trash, t.text)),
                     chevron("data-remove-chev", t),
                     true,
                     t,
@@ -452,6 +467,34 @@ fn data(s: &State, t: &Theme) -> El {
     page
 }
 
+/// Upload (`up`) or download tray: the arrow over an open tray.
+fn tray(up: bool, c: rune::Color) -> El {
+    let arrow = label(
+        "tray-arrow",
+        if up { "↑" } else { "↓" },
+        TextStyle::new(11.0, 500.0).lh(11.0),
+        c,
+    );
+    let base = el().w(12.0).h(4.0).radius(1.0).border(1.5, c);
+    let b = col().w(16.0).h(16.0).items_center().justify_center();
+    if up {
+        b.child(arrow).child(base)
+    } else {
+        b.child(base).child(arrow)
+    }
+}
+
+fn glyph(key: &str, g: &str, c: rune::Color) -> El {
+    row()
+        .w(16.0)
+        .h(16.0)
+        .center()
+        .child(label(key, g, TextStyle::new(15.0, 400.0).lh(16.0), c))
+}
+
+const NUM10: rune::TextStyle = rune::TextStyle::new(10.0, 400.0)
+    .family(rune::tok::Family::Mono)
+    .lh(12.0);
 const BOX_H: f32 = 34.0;
 const MONO13: rune::TextStyle = rune::TextStyle::new(13.0, 400.0)
     .family(rune::tok::Family::Mono)
@@ -468,6 +511,9 @@ fn remove_boxes(s: &State, wrong: bool, t: &Theme) -> El {
     }
     .min(11);
     let red = crate::tokens::red_text(t.dark);
+    // Only when the 12 words were refused: a word that is not in the list is the likely typo.
+    let bad_word =
+        |w: &str| wrong && !w.is_empty() && bip39::Language::English.find_word(w).is_none();
     let gap = 6.0;
     let bw = (344.0 - 2.0 * gap) / 3.0;
     let mut grid = col().gap(gap);
@@ -482,7 +528,7 @@ fn remove_boxes(s: &State, wrong: bool, t: &Theme) -> El {
                 .w(bw)
                 .h(BOX_H)
                 .px(10.0)
-                .gap(8.0)
+                .gap(4.0)
                 .items_center()
                 .radius(7.0)
                 .fill(if on { t.paper } else { t.field })
@@ -494,12 +540,15 @@ fn remove_boxes(s: &State, wrong: bool, t: &Theme) -> El {
                         t.card_border
                     },
                 )
-                .child(label(
+                .child(el().w(18.0).child(label(
                     &format!("remove-n-{i}"),
                     &(i + 1).to_string(),
-                    type_::CAPTION_MONO_SM,
-                    t.text_tertiary.alpha(0.7),
-                ));
+                    NUM10,
+                    t.text_tertiary,
+                )));
+            if bad_word(&shown) {
+                b = b.border(2.0, red);
+            }
             if !shown.is_empty() {
                 b = b.child(label(&format!("remove-word-{i}"), &shown, MONO13, t.text));
             } else if on {
@@ -511,7 +560,6 @@ fn remove_boxes(s: &State, wrong: bool, t: &Theme) -> El {
     }
     let w = bw * 3.0 + gap * 2.0;
     let h = BOX_H * 4.0 + gap * 3.0;
-    let _ = red;
     let capture = text_input(&s.phrase, type_::META_MONO)
         .caret(
             rune::oklch(0.0, 0.0, 0.0).alpha(0.0),
@@ -603,7 +651,7 @@ fn remove_view(s: &State, t: &Theme) -> El {
         .child(el().w(1.0).h_full().fill(t.card_border));
     let mut c = col()
         .w(344.0)
-        .gap(12.0)
+        .gap(8.0)
         .child(
             row()
                 .key("remove-back")
@@ -632,7 +680,7 @@ fn remove_view(s: &State, t: &Theme) -> El {
                 .py(10.0)
                 .gap(8.0)
                 .radius(10.0)
-                .fill(red.alpha(0.12))
+                .fill(red.alpha(0.16))
                 .child(
                     el().w(16.0)
                         .h(16.0)
@@ -641,8 +689,8 @@ fn remove_view(s: &State, t: &Theme) -> El {
                         .center()
                         .child(label(
                             "remove-wrong-mark",
-                            "!",
-                            TextStyle::new(10.0, 700.0).lh(12.0),
+                            "i",
+                            TextStyle::new(10.0, 500.0).lh(12.0),
                             red,
                         )),
                 )
@@ -678,7 +726,7 @@ fn remove_view(s: &State, t: &Theme) -> El {
             .wrap(),
         );
     }
-    c = c.child(remove_boxes(s, wrong, t)).child(el().h(5.0));
+    c = c.child(remove_boxes(s, wrong, t));
     let go = row()
         .key("remove-go")
         .role("button")
@@ -691,21 +739,21 @@ fn remove_view(s: &State, t: &Theme) -> El {
         .fill(if ok {
             crate::tokens::red_fill()
         } else {
-            rune::oklch(0.80, 0.09, 20.0)
+            rune::oklch(0.76, 0.11, 20.0)
         })
         .child(icon(Ic::Trash, rune::oklch(1.0, 0.0, 0.0)))
         .child(label(
             "remove-go-label",
             "Remove vault",
-            type_::BUTTON,
+            TextStyle::new(13.0, 400.0).lh(17.0),
             rune::oklch(1.0, 0.0, 0.0),
         ));
-    c = c.child(if ok {
+    c = c.child(col().pt(10.0).child(if ok {
         go.focusable(true)
             .on_press(|s: &mut State| s.remove_vault())
     } else {
         go
-    });
+    }));
     row()
         .w_full()
         .h_full()
