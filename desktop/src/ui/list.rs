@@ -48,8 +48,10 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         return el();
     };
     #[cfg(not(target_os = "macos"))]
-    // The nav scrolls (h 0 + grow) so the footer (Lock now, Sign out) stays in the window at any height.
-    let nav_list = col()
+    // Fixed top to bottom: lockup, vault (switcher, offline label), the tools, the footer. The vault's views
+    // (filters, favourites, tags) take the space left and scroll, so Health to Settings and Lock now / Sign
+    // out stay in a 962x672 window (po-19).
+    let views_list = col()
         .w_full()
         .h(0.0)
         .grow(1.0)
@@ -57,12 +59,6 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
-        .child(label(
-            "side-vault",
-            &open.name,
-            type_::SECTION_LABEL,
-            t.text_secondary,
-        ))
         .children(FILTERS.iter().enumerate().map(|(i, (name, kind))| {
             let kind = *kind;
             nav(
@@ -71,37 +67,64 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                 s.pane == Pane::Detail && s.list.view == View::All && s.filter == kind,
                 t,
             )
+            .h(26.0)
             .on_press(move |s: &mut State| s.set_filter(kind))
         }))
-        .child(el().h(8.0))
-        .children(views(s, t))
-        .child(el().h(8.0))
+        .child(el().h(6.0))
+        .children(views(s, t).into_iter().map(|e| e.h(26.0)));
+    #[cfg(not(target_os = "macos"))]
+    let tools = col()
+        .w_full()
+        .gap(1.0)
         .child(
             nav("nav-new", "New item", s.pane == Pane::Edit, t)
+                .h(24.0)
                 .on_press(|s: &mut State| s.new_item()),
         )
         .child(
             nav("nav-generator", "Generator", s.pane == Pane::Generator, t)
+                .h(24.0)
                 .on_press(|s: &mut State| s.open_generator()),
         )
         .child(
             nav("nav-import", "Import", s.pane == Pane::Import, t)
+                .h(24.0)
                 .on_press(|s: &mut State| s.open_import()),
         )
-        .child(nav("nav-send", "Send links", false, t).on_press(|s: &mut State| s.open_send()))
+        .child(
+            nav("nav-send", "Send links", false, t)
+                .h(24.0)
+                .on_press(|s: &mut State| s.open_send()),
+        )
         .child(
             nav("nav-incoming", "Shared with me", false, t)
+                .h(24.0)
                 .on_press(|s: &mut State| s.open_incoming()),
         )
-        .child(nav("nav-health", "Health", false, t).on_press(|s: &mut State| s.open_health()))
+        .child(
+            nav("nav-health", "Health", false, t)
+                .h(24.0)
+                .on_press(|s: &mut State| s.open_health()),
+        )
         .child(
             nav("nav-emergency", "Emergency access", false, t)
+                .h(24.0)
                 .on_press(|s: &mut State| s.open_emergency()),
         )
-        .child(nav("nav-travel", "Travel mode", false, t).on_press(|s: &mut State| s.open_travel()))
-        .child(nav("nav-export", "Export", false, t).on_press(|s: &mut State| s.open_export()))
         .child(
-            nav("nav-settings", "Settings", false, t).on_press(|s: &mut State| s.open_settings()),
+            nav("nav-travel", "Travel mode", false, t)
+                .h(24.0)
+                .on_press(|s: &mut State| s.open_travel()),
+        )
+        .child(
+            nav("nav-export", "Export", false, t)
+                .h(24.0)
+                .on_press(|s: &mut State| s.open_export()),
+        )
+        .child(
+            nav("nav-settings", "Settings", false, t)
+                .h(24.0)
+                .on_press(|s: &mut State| s.open_settings()),
         );
     #[cfg(not(target_os = "macos"))]
     let sidebar = col()
@@ -112,8 +135,13 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         .gap(2.0)
         .fill(t.sidebar_bg)
         .child(lockup(t))
-        .child(el().h(12.0))
-        .child(nav_list)
+        .child(el().h(8.0))
+        .child(col().w_full().gap(2.0).children(vault_section(s, t)))
+        .child(el().h(4.0))
+        .child(views_list)
+        .child(el().h(4.0))
+        .child(tools)
+        .child(el().h(4.0))
         .child(el().h(1.0).w_full().fill(t.card_border))
         .child(match &s.note {
             // Offline, the banner above the list carries the reason.
@@ -229,6 +257,99 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                 row().w_full().grow(1.0).child(list).child(pane),
             )),
     )
+}
+
+/// The vault part of the sidebar. One owned vault: its name, as before. More than one: the vaults with their item
+/// counts, the open one marked; a press opens that vault. Local mode adds the offline label, "Turn on sync" and,
+/// from 10 items while the phrase is not saved, the phrase reminder.
+fn vault_section(s: &State, t: &Theme) -> Vec<El> {
+    let mac = cfg!(target_os = "macos");
+    let Some(open) = &s.open else { return vec![] };
+    let vaults = s.vault_list();
+    let mut out = vec![];
+    if vaults.len() > 1 {
+        if !mac {
+            out.push(label(
+                "side-vault",
+                "VAULTS",
+                type_::SECTION_LABEL,
+                t.text_secondary,
+            ));
+        }
+        for (i, (id, name, n)) in vaults.into_iter().enumerate() {
+            let key = format!("side-vault-{i}");
+            let on = id == open.vault_id;
+            out.push(
+                row()
+                    .key(key.clone())
+                    .role("button")
+                    .label(name.clone())
+                    .h(26.0)
+                    .px(8.0)
+                    .gap(8.0)
+                    .items_center()
+                    .radius(7.0)
+                    .fill(if on { t.selection_row } else { t.sidebar_bg })
+                    .hover(t.hover)
+                    .focusable(true)
+                    .child(label(
+                        &format!("{key}-label"),
+                        &name,
+                        type_::LIST_ITEM,
+                        t.text,
+                    ))
+                    .child(spacer())
+                    .child(label(
+                        &format!("{key}-count"),
+                        &n.to_string(),
+                        type_::BADGE,
+                        t.text_tertiary,
+                    ))
+                    .on_press(move |s: &mut State| s.switch_vault(id)),
+            );
+        }
+    } else if mac {
+        out.push(label(
+            "side-vault-name",
+            &open.name,
+            type_::LIST_ITEM,
+            t.text,
+        ));
+    } else {
+        out.push(label(
+            "side-vault",
+            &open.name,
+            type_::SECTION_LABEL,
+            t.text_secondary,
+        ));
+    }
+    if s.is_local() {
+        out.push(label(
+            "side-local-label",
+            "Offline",
+            type_::STATUS,
+            t.text_secondary,
+        ));
+        out.push(label(
+            "side-local-note",
+            "On this computer only",
+            type_::STATUS,
+            t.text_tertiary,
+        ));
+        out.push(
+            nav("side-sync", "Turn on sync", false, t)
+                .h(24.0)
+                .on_press(|s: &mut State| s.start_upgrade()),
+        );
+        if s.local.phrase_reminder_due(open.items.len()) {
+            out.push(
+                nav("side-phrase", "Save your recovery phrase", false, t)
+                    .h(24.0)
+                    .on_press(|s: &mut State| s.show_phrase()),
+            );
+        }
+    }
+    out
 }
 
 /// macOS: the list and pane row takes the space left (h 0 + grow), so a tall editor scrolls inside its pane
@@ -632,14 +753,7 @@ fn sidebar_mac(s: &State, t: &Theme) -> El {
         type_::SECTION_LABEL,
         t.text_tertiary,
     ));
-    scroll = scroll
-        .child(label(
-            "side-vault-name",
-            &open.name,
-            type_::LIST_ITEM,
-            t.text,
-        ))
-        .child(el().h(6.0));
+    scroll = scroll.children(vault_section(s, t)).child(el().h(6.0));
     let glyphs = ["\u{25a4}", "\u{25cf}", "\u{25a0}", "\u{25c6}", "\u{25b2}"];
     for (i, (name, kind)) in FILTERS.iter().enumerate() {
         let kind = *kind;
