@@ -583,7 +583,7 @@ fn rows(s: &State, visible: &[usize], t: &Theme) -> Vec<El> {
             row()
                 .key(format!("group-{letter}"))
                 .h(22.0)
-                .px(14.0)
+                .px(12.0)
                 .items_center()
                 .child(label(
                     &format!("group-{letter}-label"),
@@ -593,9 +593,9 @@ fn rows(s: &State, visible: &[usize], t: &Theme) -> Vec<El> {
                 )),
         );
         let mut card = col()
-            .mx(14.0)
+            .mx(6.0)
             .radius(10.0)
-            .fill(t.field)
+            .fill(t.card)
             .border(1.0, t.card_border);
         for (k, i) in idx.into_iter().enumerate() {
             if k > 0 {
@@ -617,11 +617,12 @@ fn item_row(s: &State, i: usize, t: &Theme) -> El {
         .role("button")
         .label(item.title.clone())
         .h(46.0)
-        .px(14.0)
-        .fill(if on { t.selection_row } else { t.field })
+        .px(8.0)
+        .fill(if on { t.selection_row } else { t.card })
+        .radius(9.0)
         .hover(t.hover)
         .focusable(true)
-        .gap(10.0)
+        .gap(8.0)
         .items_center()
         .child(item_tile(i, item, t))
         .child(
@@ -832,12 +833,6 @@ fn sidebar(s: &State, t: &Theme) -> El {
         .child(sidebar_brand(t))
         .child(el().h(2.0))
         .child(scroll)
-        .child(match &s.note {
-            Some(words) if open.online => {
-                label("side-note", words, type_::STATUS, t.text_secondary)
-            }
-            _ => el().h(0.0),
-        })
         .child(
             row()
                 .h(34.0)
