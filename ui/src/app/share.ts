@@ -7,6 +7,11 @@ import { h, icon, toast } from './dom.ts'
 import { avatar, callout, pill, segmented } from './ui.ts'
 import { t } from '../i18n.ts'
 import { fmtDate } from './format.ts'
+import { copyText } from './clipboard.ts'
+import { createSendLink, revokeSendLink, OPENS, whenText } from './send.ts'
+import { toggleSwitch } from './ui.ts'
+
+const LINK_EXP = [{ k: '1h', secs: 3600 }, { k: '1d', secs: 86400 }, { k: '7d', secs: 7 * 86400 }, { k: '30d', secs: 30 * 86400 }]
 
 type SharePanel = Extract<Panel, { k: 'share' }>
 const roleLabel = (r: string) => t('share.role.' + r)
@@ -113,6 +118,9 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   /** The person to compare with: a first contact (`compare_required`) or a changed key (`peer_key_changed`). Share stays off until ticked. */
   let cmp: { e: PeerError; email: string; ok: boolean } | undefined
   const people = h('div', { class: 'shr-people' })
+  const modeBox = h('div', { class: 'shr-segbox' })
+  const linkBox = h('div', { class: 'shr-form shr-link', hidden: true })
+  let mode: 'person' | 'link' = 'person'
   const nameOf = () => (scope === 'item' && row ? row.item.title : vault.name) || t('share.vault')
 
   const segs = (box: HTMLElement, label: string, items: { id: string; label: string }[], cur: string, set: (id: string) => void) =>
@@ -121,6 +129,7 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   function drawForm() {
     const roles: Role[] = scope === 'item' ? ['viewer', 'editor'] : ['viewer', 'editor', 'manager']
     if (!roles.includes(role)) role = 'viewer'
+    if (row) modeBox.replaceChildren(segmented({ label: t('share.scope'), options: [{ value: 'person', label: t('share.mode.person') }, { value: 'link', label: t('share.mode.link') }], value: mode, onChange: (v) => { mode = v as typeof mode; showMode() } }))
     if (row) segs(scopeBox, t('share.scope'), [{ id: 'item', label: t('share.scope.item') }, { id: 'vault', label: t('share.scope.vault') }], scope, (id) => { scope = id as typeof scope })
     segs(roleBox, t('share.permission'), roles.map((r) => ({ id: r, label: roleLabel(r) })), role, (id) => { role = id as Role })
     note.replaceChildren(callout({ tone: 'info', icon: 'info', body: t('share.note', { name: nameOf() }) }))
@@ -129,6 +138,55 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
     ovEl?.querySelector('.dlg')?.setAttribute('aria-label', ttl)
   }
   drawForm()
+  function showMode() {
+    form.hidden = mode === 'link'; linkBox.hidden = mode !== 'link'; people.hidden = mode === 'link'
+    if (mode === 'link') drawLink()
+  }
+  /** The Link tab: options, then the ready state. The link is made by the Send create path; the key is only in the URL fragment. */
+  function drawLink() {
+    if (!row) return
+    let exp = LINK_EXP[2]!, max = OPENS[1]!
+    const seg = (label: string, options: { value: string; label: string }[], value: string, onChange: (v: string) => void) =>
+      h('div', { class: 'field sd-opt' }, h('span', { class: 't-label' }, label), segmented({ label, options, value, onChange }))
+    const pw = h('input', { type: 'password', class: 'sd-pw', autocomplete: 'new-password', 'aria-label': t('send.form.pwLabel'), hidden: true }) as HTMLInputElement
+    const pwHelp = h('small', { hidden: true }, t('share.link.pwHelp'))
+    const sw = toggleSwitch({ label: t('send.form.pwTitle'), checked: false, onChange: (v) => { pw.hidden = !v; pwHelp.hidden = !v; if (v) pw.focus(); drawInfo() } })
+    const info = h('div', {})
+    const lerr = h('p', { class: 'sd-err', role: 'alert', hidden: true })
+    const drawInfo = () => info.replaceChildren(callout({ tone: 'info', icon: 'info', body: t('share.link.info', { pw: sw.checked ? t('share.link.infoPw') : '', name: nameOf(), n: String(max) }) }))
+    drawInfo()
+    const create = h('button', { class: 'primary sm', type: 'button' }, t('send.form.create')) as HTMLButtonElement
+    create.addEventListener('click', async () => {
+      if (sw.checked && !pw.value) { pw.focus(); return }
+      create.disabled = true; create.textContent = t('send.form.creating'); lerr.hidden = true
+      try {
+        const r = await createSendLink(ctx, row.id, exp.secs, max, sw.checked ? pw.value : undefined)
+        ready(r.id, r.url, exp.secs, max, sw.checked)
+      } catch (x) { lerr.textContent = ctx.fail(x) || t('share.error'); lerr.hidden = false; create.disabled = false; create.textContent = t('send.form.create') }
+    })
+    linkBox.replaceChildren(
+      seg(t('send.form.expires'), LINK_EXP.map((e) => ({ value: e.k, label: e.k === '30d' ? t('share.link.exp30d') : t(`send.exp.${e.k}`) })), exp.k, (v) => { exp = LINK_EXP.find((e) => e.k === v)! }),
+      seg(t('send.form.opens'), OPENS.map((n) => ({ value: String(n), label: t(`send.max.${n}`) })), String(max), (v) => { max = Number(v); drawInfo() }),
+      h('div', { class: 'sd-pwbox' }, icon('lock', 16), h('div', { class: 'sd-pwt' }, h('b', {}, t('send.form.pwTitle')), h('small', {}, t('send.form.pwSub'))), sw),
+      pw, pwHelp, info, lerr,
+      h('div', { class: 'dlg-foot shr-foot' }, h('button', { class: 'ghost sm', type: 'button', onclick: close }, t('share.cancel')), create))
+  }
+  function ready(id: string, url: string, secs: number, max: number, hasPw: boolean) {
+    const span = whenText(secs * 1000)
+    const copyBtn = h('button', { class: 'primary sm', type: 'button', onclick: () => void copyText(ctx.pass, url, t('send.ready.copyLabel')) }, icon('copy', 14), t('send.ready.copy')) as HTMLButtonElement
+    const revokeBtn = h('button', { class: 'ghost sm', type: 'button' }, t('share.link.revoke')) as HTMLButtonElement
+    revokeBtn.addEventListener('click', async () => {
+      revokeBtn.disabled = true
+      try { await revokeSendLink(ctx, id); toast(t('send.revoked')); mode = 'person'; drawForm(); showMode() } catch (x) { revokeBtn.disabled = false; toast(ctx.fail(x) || t('share.error')) }
+    })
+    linkBox.replaceChildren(
+      pill(t('share.link.created', { span }), 'ok', true),
+      h('div', { class: 'field' }, h('span', { class: 't-label' }, t('share.link.label')), h('div', { class: 'sd-url' }, h('code', { 'data-testid': 'send-url', title: url }, url))),
+      h('div', { class: 'sd-exp' }, h('div', {}, h('b', {}, t('send.ready.expires', { when: span })), h('small', {}, t('share.link.left', { n: String(max), pw: hasPw ? t('share.link.asks') : '' }).trim()))),
+      callout({ tone: 'warn', icon: 'shield', body: t('share.link.keyNote', { pw: hasPw ? t('share.link.infoPw') : '' }) }),
+      h('div', { class: 'dlg-foot shr-foot' }, revokeBtn, copyBtn))
+    copyBtn.focus()
+  }
 
   // "Found": the address belongs to a contact this device already pinned (the server has no address lookup).
   const found = h('span', { class: 'shr-chip', hidden: true }, t('share.found'))
@@ -356,7 +414,7 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   }
 
   const title = titleFor()
-  const body: Node[] = canShare ? [form, people] : [h('p', { class: 'sub' }, t('share.noRights')), people]
+  const body: Node[] = canShare ? [...(row ? [modeBox] : []), form, linkBox, people] : [h('p', { class: 'sub' }, t('share.noRights')), people]
   void drawPeople()
   // the other side accepts while this dialog is open: refresh the pending / people lists until the dialog is gone
   let mounted = false
