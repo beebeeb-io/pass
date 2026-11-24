@@ -39,6 +39,9 @@ final class ShareModel: ObservableObject {
         #endif
     }
 
+    /// True once the shared-vault list has been read at least once (the header share button waits for it).
+    @Published var sharedLoaded = false
+
     func refresh(app: AppModel) async {
         let s = app.session, vid = app.selected?.id
         let r: (String?, String?, [SharedVaultRow], [String: Int]?) = await Task.detached {
@@ -54,7 +57,7 @@ final class ShareModel: ObservableObject {
         }.value
         if let j = r.0, let m = try? Decode.members(j) { members = m }
         if let j = r.1, let list = try? Decode.shared(j) { shared = list }
-        if let c = r.3 { sharedVaults = r.2; vaultCounts = c }
+        if let c = r.3 { sharedVaults = r.2; vaultCounts = c; sharedLoaded = true }
         await refreshInvites(app: app)
     }
 
@@ -161,9 +164,12 @@ struct ShareSheet: View {
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
     let row: VaultItem
+    /// PI-21m: the vault header opens the sheet on "Whole vault"; an item's Share opens on "This item".
+    let startWhole: Bool
+    init(row: VaultItem, startWhole: Bool = false) { self.row = row; self.startWhole = startWhole; _wholeVault = State(initialValue: startWhole) }
     @State private var email = ""
     @State private var canEdit = false
-    @State private var wholeVault = false
+    @State private var wholeVault: Bool
     @State private var working = false
     @State private var error: String?
     @State private var done: String?
@@ -249,6 +255,7 @@ struct ShareSheet: View {
             .background(t.surface)
             .task {
                 pins = await shares.pins(app: app)
+                if startWhole { await openSharing() }
                 #if DEBUG
                 if InviteDebug.ownerStage != nil { wholeVault = true; await openSharing(); sharing = InviteDebug.ownerStage != "send" }
                 #endif
