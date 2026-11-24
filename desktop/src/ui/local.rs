@@ -431,14 +431,16 @@ fn unlock_ring(off: bool, t: &Theme) -> El {
         .h(44.0)
         .items_center()
         .justify_center()
-        .gap(6.0)
+        .gap(3.0)
         .child(
             row()
                 .gap(10.0)
-                .child(el().w(3.0).h(7.0).radius(2.0).fill(c))
-                .child(el().w(3.0).h(7.0).radius(2.0).fill(c)),
+                .child(el().w(3.0).h(8.0).radius(2.0).fill(c))
+                .child(el().w(3.0).h(8.0).radius(2.0).fill(c)),
         )
-        .child(el().w(14.0).h(5.0).radius(3.0).border(2.0, c));
+        // The nose hook, then the smile.
+        .child(el().w(5.0).h(3.0).radius(2.0).fill(c))
+        .child(el().w(18.0).h(8.0).radius(4.0).border(2.5, c));
     row()
         .key("local-unlock-ring")
         .w(96.0)
@@ -537,7 +539,7 @@ fn platform(s: &State, t: &Theme) -> El {
             link_center(
                 "local-open-settings",
                 if cfg!(windows) {
-                    "Open Settings"
+                    "Open Windows settings"
                 } else {
                     "Open System Settings"
                 },
@@ -592,9 +594,28 @@ fn saved_box(on: bool, t: &Theme) -> El {
         .center()
         .border(1.5, if on { t.accent } else { t.text_tertiary });
     if on {
-        b = b
-            .fill(t.accent)
-            .child(el().w(8.0).h(8.0).radius(2.0).fill(t.accent_text_on));
+        // A tick drawn from two bars: the short stroke down-right, the long one up-right.
+        let tick = row()
+            .w(12.0)
+            .h(12.0)
+            .center()
+            .child(
+                el().w(2.0)
+                    .h(5.0)
+                    .radius(1.0)
+                    .fill(t.accent_text_on)
+                    .rotate(-0.78)
+                    .ml(1.0),
+            )
+            .child(
+                el().w(2.0)
+                    .h(9.0)
+                    .radius(1.0)
+                    .fill(t.accent_text_on)
+                    .rotate(0.78)
+                    .ml(2.0),
+            );
+        b = b.fill(t.accent).child(tick);
     }
     row()
         .key("local-saved")
@@ -748,7 +769,8 @@ fn button_icon(kind: usize, c: rune::Color) -> El {
 
 /// An outline button with a leading icon (Copy, Save as file, Print). `on` false: drawn, washed out, no press.
 fn icon_button(key: &str, icon: usize, words: &str, on: bool, t: &Theme) -> El {
-    let c = if on { t.text } else { t.text_tertiary };
+    // Drawn in the same ink as Copy and Save as file whether or not it can be pressed (frame PM-K10).
+    let c = t.text;
     row()
         .key(key.to_string())
         .role("button")
