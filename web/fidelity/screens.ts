@@ -91,7 +91,7 @@ add({ id: 'recover-phrase-wrong', group: 'recover', screen: 'recovery', state: '
 // ---------------------------------------------------------------------------------------------------------------- sign-up (one fresh account, walked step by step)
 type SU = { cur: number; email?: string; pw?: string; phrase?: string[] }
 const su = (c: Ctx): SU => (c.mem.su ??= { cur: -1 }) as SU
-const STEPS = ['email', 'verify', 'terms', 'password', 'phrase', 'confirm', 'device', 'done', 'vault-none', 'vault-empty'] as const
+const STEPS = ['email', 'verify', 'terms', 'phrase', 'confirm', 'password', 'device', 'done', 'vault-none', 'vault-empty'] as const
 type Step = (typeof STEPS)[number]
 async function enter(c: Ctx, step: Step) {
   const p = c.page, s = su(c)
@@ -100,14 +100,14 @@ async function enter(c: Ctx, step: Step) {
     case 'email': await p.goto('/'); await p.getByRole('button', { name: t('auth.welcome.create') }).click(); await expect(p.getByLabel(t('signup.email.label'))).toBeVisible(); break
     case 'verify': s.email = `pf-cap-${rnd()}@example.com`; await p.getByLabel(t('signup.email.label')).fill(s.email); await cont().click(); await expect(p.getByLabel(/-digit code$/)).toBeVisible(); break
     case 'terms': await p.getByLabel(/-digit code$/).fill(await mailCode(s.email!)); if (await cont().isVisible().catch(() => false)) await cont().click(); await expect(p.getByLabel(t('signup.terms.agree'))).toBeVisible(); break
-    case 'password': await p.getByLabel(t('signup.terms.agree')).check(); await p.getByLabel(t('signup.terms.know')).check(); await p.getByRole('button', { name: t('signup.continue') }).click(); await expect(p.getByLabel(tx('signup.pw.label'))).toBeVisible(); break
-    case 'phrase': s.pw = PASSWORD; await p.getByLabel(tx('signup.pw.label')).fill(s.pw); await p.getByLabel(t('signup.pw.confirm')).fill(s.pw); await cont().click()
+    case 'phrase': await p.getByLabel(t('signup.terms.agree')).check(); await p.getByLabel(t('signup.terms.know')).check(); await p.getByRole('button', { name: t('signup.continue') }).click()
       await expect(p.getByRole('heading', { name: t('signup.phrase.title') })).toBeVisible(); s.phrase = await p.locator('.su-words .w').allTextContents(); break
     case 'confirm': await p.getByLabel(t('signup.phrase.wrote')).check(); await p.getByRole('button', { name: t('signup.phrase.go') }).click(); await expect(p.getByRole('heading', { name: t('signup.confirm.title') })).toBeVisible(); break
-    case 'device': for (const l of await p.getByLabel(/^Word \d+$/).all()) {
+    case 'password': for (const l of await p.getByLabel(/^Word \d+$/).all()) {
         const n = Number(/Word (\d+)/.exec((await l.evaluate((e) => (e as HTMLInputElement).labels?.[0]?.textContent ?? '')) ?? '')?.[1]); await l.fill(s.phrase![n - 1]!)
       }
-      await cont().click(); await expect(p.getByRole('heading', { name: t('signup.device.title') })).toBeVisible(); break
+      await cont().click(); await expect(p.getByLabel(tx('signup.pw.label'))).toBeVisible(); break
+    case 'device': s.pw = PASSWORD; await p.getByLabel(tx('signup.pw.label')).fill(s.pw); await p.getByLabel(t('signup.pw.confirm')).fill(s.pw); await cont().click(); await expect(p.getByRole('heading', { name: t('signup.device.title') })).toBeVisible(); break
     case 'done': await p.getByRole('button', { name: t('signup.device.create') }).click(); await expect(p.getByRole('heading', { name: t('signup.done.title') })).toBeVisible({ timeout: 90000 }); break
     case 'vault-none': await p.getByRole('button', { name: t('signup.done.open') }).click(); await expect(p.getByLabel(t('vaults.none.name'))).toBeVisible({ timeout: 60000 }); break
     case 'vault-empty': await createFirstVault(p, 'Capture'); break
@@ -127,7 +127,13 @@ suState('verify', 'sign-up-verify', 'step 2 of 6', 'verify', 'PI-A32')
 suState('verify-wrong', 'sign-up-verify', 'wrong or expired code', 'verify', 'PI-A33', async (c) => { await c.page.getByLabel(/-digit code$/).fill('00000000'); await cont(c.page).click(); await expect(c.page.getByText(t('signup.verify.wrong'))).toBeVisible({ timeout: 15000 }) })
 suState('verify-resent', 'sign-up-verify', 'new code sent', 'verify', 'PI-A34', async (c) => { await c.page.getByRole('button', { name: t('signup.verify.resend') }).click({ timeout: 60000 }); await expect(c.page.getByText(t('signup.verify.resent'))).toBeVisible({ timeout: 15000 }) })
 suState('terms', 'sign-up-terms', 'step 3 of 6', 'terms', 'PI-A35')
-suState('password', 'sign-up-password', 'step 4 of 6', 'password', 'PI-A36')
+suState('phrase', 'sign-up-master-key', 'step 4 of 6, master key shown once', 'phrase', 'PI-A39')
+suState('confirm', 'sign-up-master-key', 'confirm three words', 'confirm', 'PI-A40')
+suState('confirm-wrong', 'sign-up-master-key', 'words do not match', 'confirm', 'PI-A41', async (c) => {
+  for (const l of await c.page.getByLabel(/^Word \d+$/).all()) await l.fill('wrong')
+  await cont(c.page).click(); await expect(c.page.getByText(t('signup.confirm.wrong')).first()).toBeVisible()
+})
+suState('password', 'sign-up-password', 'step 5 of 6', 'password', 'PI-A36')
 const pwTry = (pw: string, conf: string, msg: string) => async (c: Ctx) => { await c.page.getByLabel(tx('signup.pw.label')).fill(pw); await c.page.getByLabel(t('signup.pw.confirm')).fill(conf); await cont(c.page).click(); await expect(c.page.getByText(t(msg)).first()).toBeVisible({ timeout: 20000 }) }
 suState('password-short', 'sign-up-password', 'too short', 'password', 'PI-A37', async (c) => { await c.page.getByLabel(tx('signup.pw.label')).fill('short1!'); await expect(c.page.getByText(/more\./)).toBeVisible() })
 suState('password-weak', 'sign-up-password', 'too easy to guess', 'password', undefined, async () => {
@@ -139,12 +145,6 @@ suState('password-mismatch', 'sign-up-password', 'confirmation differs', 'passwo
 suState('password-breached', 'sign-up-password', 'found in a breach (breach range answered by a stub)', 'password', 'PI-A38', async (c) => {
   await c.ctx.route('**/api/v1/auth/pwned-range/*', (r) => { const sfx = createHash('sha1').update(PASSWORD).digest('hex').toUpperCase().slice(5); return r.fulfill({ status: 200, contentType: 'text/plain', body: `${sfx}:4821\r\n` }) })
   await pwTry(PASSWORD, PASSWORD, 'signup.pw.breached')(c); await c.ctx.unroute('**/api/v1/auth/pwned-range/*')
-})
-suState('phrase', 'sign-up-phrase', 'step 5 of 6, shown once', 'phrase', 'PI-A39')
-suState('confirm', 'sign-up-phrase', 'confirm three words', 'confirm', 'PI-A40')
-suState('confirm-wrong', 'sign-up-phrase', 'words do not match', 'confirm', 'PI-A41', async (c) => {
-  for (const l of await c.page.getByLabel(/^Word \d+$/).all()) await l.fill('wrong')
-  await cont(c.page).click(); await expect(c.page.getByText(t('signup.confirm.wrong')).first()).toBeVisible()
 })
 suState('device', 'sign-up-device', 'step 6 of 6, name this device', 'device', 'PI-A42')
 suState('done', 'sign-up-done', "you're in", 'done', 'PI-A44')
