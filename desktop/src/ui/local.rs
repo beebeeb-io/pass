@@ -395,67 +395,75 @@ fn password(s: &State, t: &Theme) -> El {
 
 /// The ring above the platform step; \`off\` greys it (unavailable). Concentric rings stand for the fingerprint.
 /// One corner bracket of the face-scan glyph: `top`/`left` say which corner.
-fn bracket(top: bool, left: bool, c: rune::Color) -> El {
-    let bar = || el().w(10.0).h(2.5).radius(1.0).fill(c);
-    let post = || el().w(2.5).h(7.0).radius(1.0).fill(c);
-    let mut b = col().gap(0.0);
-    b = if left { b.items_start() } else { b.items_end() };
-    if top {
-        b.child(bar()).child(post())
-    } else {
-        b.child(post()).child(bar())
-    }
+/// The Hello ring with its face glyph, exported from the board's frames (PW-K13, PW-K13b; light and dark).
+/// Decoded once per variant, on first use.
+fn hello_art(off: bool, dark: bool) -> rune::Image {
+    use std::sync::OnceLock;
+    type Slot = OnceLock<(rune::ImageCache, rune::Image)>;
+    static SLOTS: [Slot; 4] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+    ];
+    let bytes: [&[u8]; 4] = [
+        include_bytes!("../../assets/hello-ring.png"),
+        include_bytes!("../../assets/hello-ring-dark.png"),
+        include_bytes!("../../assets/hello-ring-off.png"),
+        include_bytes!("../../assets/hello-ring-off-dark.png"),
+    ];
+    let n = usize::from(off) * 2 + usize::from(dark);
+    SLOTS[n]
+        .get_or_init(|| {
+            let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+            let image = cache.load(bytes[n]);
+            let _ = image.wait();
+            (cache, image)
+        })
+        .1
+        .clone()
+}
+
+/// The small Hello glyph in front of the primary button's words (dark ink on amber, both themes).
+fn hello_btn_glyph() -> El {
+    use std::sync::OnceLock;
+    static SLOT: OnceLock<(rune::ImageCache, rune::Image)> = OnceLock::new();
+    let (_, image) = SLOT.get_or_init(|| {
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let image = cache.load(include_bytes!("../../assets/hello-glyph-btn.png").as_slice());
+        let _ = image.wait();
+        (cache, image)
+    });
+    el().w(14.0).h(14.0).pixels(image.pixels())
+}
+
+/// The amber primary with the Hello glyph before its words (PW-K13).
+fn primary_hello(key: &str, words: &str, t: &Theme) -> El {
+    row()
+        .key(key.to_string())
+        .role("button")
+        .label(words.to_string())
+        .h(32.0)
+        .px(16.0)
+        .gap(8.0)
+        .center()
+        .radius(6.0)
+        .fill(t.accent)
+        .focusable(true)
+        .child(hello_btn_glyph())
+        .child(label(
+            &format!("{key}-label"),
+            words,
+            type_::BUTTON,
+            t.accent_text_on,
+        ))
 }
 
 fn unlock_ring(off: bool, t: &Theme) -> El {
-    let c = if off { t.text_tertiary } else { t.text };
-    // The face-scan glyph: four corner brackets, two eyes and a smile.
-    let face = col()
-        .w(44.0)
-        .h(44.0)
-        .child(
-            row()
-                .child(bracket(true, true, c))
-                .child(spacer())
-                .child(bracket(true, false, c)),
-        )
-        .child(spacer())
-        .child(
-            row()
-                .child(bracket(false, true, c))
-                .child(spacer())
-                .child(bracket(false, false, c)),
-        );
-    let inner = col()
-        .w(44.0)
-        .h(44.0)
-        .items_center()
-        .justify_center()
-        .gap(3.0)
-        .child(
-            row()
-                .gap(10.0)
-                .child(el().w(3.0).h(8.0).radius(2.0).fill(c))
-                .child(el().w(3.0).h(8.0).radius(2.0).fill(c)),
-        )
-        // The nose hook, then the smile.
-        .child(el().w(5.0).h(3.0).radius(2.0).fill(c))
-        .child(el().w(18.0).h(8.0).radius(4.0).border(2.5, c));
-    row()
-        .key("local-unlock-ring")
+    el().key("local-unlock-ring")
         .w(96.0)
         .h(96.0)
-        .radius(48.0)
-        .border(2.0, if off { t.card_border } else { t.text })
-        .center()
-        .child(
-            row()
-                .w(44.0)
-                .h(44.0)
-                .center()
-                .child(face.mt(0.0))
-                .child(inner.ml(-44.0)),
-        )
+        .pixels(hello_art(off, t.dark).pixels())
 }
 
 /// A centred, dark link under a button ("Not now, I'll use my password").
@@ -498,43 +506,59 @@ fn platform(s: &State, t: &Theme) -> El {
         } else {
             "your fingerprint"
         };
-        c.child(title("title", &format!("Turn on {name}"), t))
-            .child(lede(
-                "lede",
-                &format!(
-                    "Unlock Pass with {how} instead of typing your password. It only unlocks Pass on {device}."
-                ),
-                t,
-            ))
-            .child(problem(s, t))
-            .child(
-                primary("local-hello-on", &use_words, t)
-                    .on_press(|s: &mut State| s.local_create(true)),
-            )
-            .child(
-                link_center("local-hello-off", "Not now, I'll use my password", t)
-                    .on_press(|s: &mut State| s.local_create(false)),
-            )
-    } else {
         c = c
-            .child(title("title", &format!("{name} isn't available"), t))
-            .child(lede(
-                "lede",
-                &format!(
-                    "{} has no {name} set up, or Pass isn't allowed to use it. Unlock with your password. You can turn it on later in Settings.",
-                    crate::platform::device_name_cap()
-                ),
-                t,
-            ))
-            .child(problem(s, t))
+            .child(title("title", &format!("Turn on {name}"), t).mt(4.0))
             .child(
-                primary(
-                    "local-hello-off",
-                    if s.busy { "Creating…" } else { "Continue with password" },
+                lede(
+                    "lede",
+                    &format!(
+                        "Unlock Pass with {how} instead of typing your password. It only unlocks Pass on {device}."
+                    ),
                     t,
                 )
-                .on_press(|s: &mut State| s.local_create(false)),
+                .mt(-6.0),
             );
+        if s.problem.is_some() {
+            c = c.child(problem(s, t));
+        }
+        c.child(
+            primary_hello("local-hello-on", &use_words, t)
+                .mt(4.0)
+                .on_press(|s: &mut State| s.local_create(true)),
+        )
+        .child(
+            link_center("local-hello-off", "Not now, I'll use my password", t)
+                .on_press(|s: &mut State| s.local_create(false)),
+        )
+    } else {
+        c = c
+            .child(title("title", &format!("{name} isn't available"), t).mt(4.0))
+            .child(
+                lede(
+                    "lede",
+                    &format!(
+                        "{name} isn't set up on {device}, or Pass isn't allowed to use it. Unlock with your password. You can turn it on later in Settings."
+                    ),
+                    t,
+                )
+                .mt(-6.0),
+            );
+        if s.problem.is_some() {
+            c = c.child(problem(s, t));
+        }
+        c = c.child(
+            primary(
+                "local-hello-off",
+                if s.busy {
+                    "Creating…"
+                } else {
+                    "Continue with password"
+                },
+                t,
+            )
+            .mt(4.0)
+            .on_press(|s: &mut State| s.local_create(false)),
+        );
         c.child(
             link_center(
                 "local-open-settings",
@@ -551,6 +575,11 @@ fn platform(s: &State, t: &Theme) -> El {
 }
 
 /// Twelve numbered words, three per row.
+/// The index in a word cell: 11 px regular mono, light grey (PW-K10).
+const INDEX: TextStyle = TextStyle::new(11.0, 400.0)
+    .family(rune::tok::Family::Mono)
+    .lh(14.0);
+
 fn word_grid(words: &[String], t: &Theme) -> El {
     let mut g = col().key("local-words").gap(6.0);
     for (r, chunk) in words.chunks(3).enumerate() {
@@ -560,18 +589,18 @@ fn word_grid(words: &[String], t: &Theme) -> El {
             line = line.child(
                 row()
                     .grow(1.0)
-                    .px(8.0)
-                    .py(6.0)
+                    .px(10.0)
+                    .py(9.0)
                     .gap(6.0)
-                    .radius(6.0)
+                    .radius(10.0)
                     .fill(t.field)
                     .border(1.0, t.card_border)
-                    .child(label(
+                    .child(row().w(17.0).child(label(
                         &format!("local-word-{n}-n"),
                         &n.to_string(),
-                        type_::CAPTION_MONO_SM,
-                        t.text_tertiary,
-                    ))
+                        INDEX,
+                        t.text_quaternary,
+                    )))
                     .child(label(
                         &format!("local-word-{n}"),
                         w,
@@ -587,12 +616,14 @@ fn word_grid(words: &[String], t: &Theme) -> El {
 
 /// The box and its words, as in the frames.
 fn saved_box(on: bool, t: &Theme) -> El {
-    let mut b = row()
-        .w(16.0)
-        .h(16.0)
-        .radius(4.0)
-        .center()
-        .border(1.5, if on { t.accent } else { t.text_tertiary });
+    let mut b = row().w(16.0).h(16.0).radius(4.0).center().border(
+        1.5,
+        if on {
+            crate::tokens::amber_deep()
+        } else {
+            t.accent
+        },
+    );
     if on {
         // A tick drawn from two bars: the short stroke down-right, the long one up-right.
         let tick = row()
@@ -603,7 +634,7 @@ fn saved_box(on: bool, t: &Theme) -> El {
                 el().w(2.0)
                     .h(5.0)
                     .radius(1.0)
-                    .fill(t.accent_text_on)
+                    .fill(t.white)
                     .rotate(-0.78)
                     .ml(1.0),
             )
@@ -611,7 +642,7 @@ fn saved_box(on: bool, t: &Theme) -> El {
                 el().w(2.0)
                     .h(9.0)
                     .radius(1.0)
-                    .fill(t.accent_text_on)
+                    .fill(t.white)
                     .rotate(0.78)
                     .ml(2.0),
             );
@@ -686,9 +717,11 @@ fn phrase(s: &State, t: &Theme) -> El {
         .wrap(),
     );
     if creating {
-        c = c.child(saved_box(s.local.saved_ack, t));
+        c = c.child(saved_box(s.local.saved_ack, t).mb(4.0));
     }
-    c = c.child(problem(s, t));
+    if s.problem.is_some() {
+        c = c.child(problem(s, t));
+    }
     c = if creating && !s.local.saved_ack {
         c.child(primary_off("local-wrote", "I saved it, verify", t))
     } else {
@@ -740,31 +773,34 @@ fn chip(key: &str, words: &str, t: &Theme) -> El {
         .child(label(&format!("{key}-label"), words, type_::LABEL, t.text))
 }
 
-/// A small icon drawn from boxes: 0 copy, 1 download, 2 print.
-fn button_icon(kind: usize, c: rune::Color) -> El {
-    match kind {
-        0 => row()
-            .w(14.0)
-            .h(14.0)
-            .radius(3.0)
-            .border(1.5, c)
-            .center()
-            .child(el().w(6.0).h(6.0).radius(1.0).border(1.5, c)),
-        1 => col()
-            .w(14.0)
-            .h(14.0)
-            .items_center()
-            .gap(2.0)
-            .child(el().w(2.0).h(8.0).fill(c))
-            .child(el().w(12.0).h(4.0).radius(1.0).border(1.5, c)),
-        _ => col()
-            .w(14.0)
-            .h(14.0)
-            .items_center()
-            .gap(1.0)
-            .child(el().w(8.0).h(4.0).radius(1.0).border(1.5, c))
-            .child(el().w(14.0).h(7.0).radius(2.0).border(1.5, c)),
-    }
+/// The button icons (copy, download, file-text), exported from PW-K10 / PW-K10-dark: 0 copy, 1 download, 2 print.
+fn button_icon(kind: usize, dark: bool) -> El {
+    use std::sync::OnceLock;
+    type Slot = OnceLock<(rune::ImageCache, rune::Image)>;
+    static SLOTS: [Slot; 6] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+    ];
+    let bytes: [&[u8]; 6] = [
+        include_bytes!("../../assets/btn-copy.png"),
+        include_bytes!("../../assets/btn-copy-dark.png"),
+        include_bytes!("../../assets/btn-save.png"),
+        include_bytes!("../../assets/btn-save-dark.png"),
+        include_bytes!("../../assets/btn-file.png"),
+        include_bytes!("../../assets/btn-file-dark.png"),
+    ];
+    let n = kind.min(2) * 2 + usize::from(dark);
+    let (_, image) = SLOTS[n].get_or_init(|| {
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let image = cache.load(bytes[n]);
+        let _ = image.wait();
+        (cache, image)
+    });
+    el().w(16.0).h(16.0).pixels(image.pixels())
 }
 
 /// An outline button with a leading icon (Copy, Save as file, Print). `on` false: drawn, washed out, no press.
@@ -775,16 +811,16 @@ fn icon_button(key: &str, icon: usize, words: &str, on: bool, t: &Theme) -> El {
         .key(key.to_string())
         .role("button")
         .label(words.to_string())
-        .h(32.0)
-        .px(12.0)
-        .gap(8.0)
+        .h(22.0)
+        .px(10.0)
+        .gap(6.0)
         .center()
         .radius(6.0)
         .fill(t.paper)
         .border(1.0, t.card_border)
         .hover(if on { t.hover } else { t.paper })
         .focusable(on)
-        .child(button_icon(icon, c))
+        .child(button_icon(icon, t.dark))
         .child(label(&format!("{key}-label"), words, type_::LIST_ITEM, c))
 }
 
