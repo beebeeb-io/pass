@@ -361,7 +361,6 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                 .grow(1.0)
                 .h_full()
                 .child(top)
-                .child(el().h(1.0).w_full().fill(t.card_border))
                 .child(offline_banner(s, t))
                 .child(content_row(
                     row()
