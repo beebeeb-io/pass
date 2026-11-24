@@ -74,7 +74,7 @@ pub struct SharedItem {
     pub item_id: Uuid,
     pub role: Role,
     pub from_email: String,
-    /// The sender's user id (`from_email` holds the same: the server keeps no address).
+    /// The sender's user id. `from_email` is the sender's address when the server sent one, else this id.
     #[serde(default)]
     pub from_id: String,
     /// True when the sender's key was compared on this client. Item shares open without it (they stay automatic):
@@ -959,8 +959,13 @@ pub async fn shared_items<D: HttpDriver>(
                 item_id: id(&s(i, "item_id"))?,
                 role: role_of(i)?,
                 from_compared: store.by_user_id(&from).is_some_and(|p| p.compared),
-                from_id: from.clone(),
-                from_email: from,
+                from_email: i
+                    .get("from_email")
+                    .and_then(Value::as_str)
+                    .filter(|e| !e.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| from.clone()),
+                from_id: from,
                 created_at: i.get("created_at").and_then(Value::as_i64).unwrap_or(0),
             })
         })
