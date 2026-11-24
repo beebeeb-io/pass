@@ -267,30 +267,10 @@ fn lockup_brand(t: &Theme) -> El {
 fn trust_icon(kind: usize, t: &Theme) -> El {
     let c = t.text_tertiary;
     match kind {
-        0 => local::lock_icon(t),
-        1 => {
-            // Two people: a head over shoulders, twice.
-            let person = |w: f32| {
-                col()
-                    .items_center()
-                    .gap(1.0)
-                    .child(el().w(5.0).h(5.0).radius(2.5).border(1.5, c))
-                    .child(el().w(w).h(5.0).radius(3.0).border(1.5, c))
-            };
-            row()
-                .gap(1.0)
-                .items_end()
-                .child(person(9.0))
-                .child(person(7.0))
-        }
-        _ => row()
-            .w(15.0)
-            .h(15.0)
-            .radius(7.5)
-            .border(1.5, c)
-            .center()
-            .child(el().w(6.0).h(15.0).radius(3.0).border(1.0, c))
-            .child(el().w(0.0).h(0.0)),
+        0 => list::icon(list::Ic::Login, c),
+        1 => list::icon(list::Ic::People, c),
+        2 => list::icon(list::Ic::Globe, c),
+        _ => el(),
     }
 }
 

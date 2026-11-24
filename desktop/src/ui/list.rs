@@ -67,6 +67,8 @@ pub(super) enum Ic {
     Gear,
     Search,
     SignOut,
+    People,
+    Globe,
 }
 
 fn ring(d: f32, c: rune::Color) -> El {
@@ -87,6 +89,10 @@ fn bar(w: f32, c: rune::Color) -> El {
     el().w(w).h(1.5).radius(1.0).fill(c)
 }
 
+fn vbar(h: f32, c: rune::Color) -> El {
+    el().w(1.5).h(h).radius(1.0).fill(c)
+}
+
 fn glyph(s: &str, c: rune::Color) -> El {
     text(s.to_string()).font(type_::LIST_ITEM).color(c)
 }
@@ -94,9 +100,16 @@ fn glyph(s: &str, c: rune::Color) -> El {
 pub(super) fn icon(k: Ic, c: rune::Color) -> El {
     let b = col().w(16.0).h(16.0).items_center().justify_center();
     match k {
-        Ic::All => b.child(row().items_center().child(ring(8.0, c)).child(bar(6.0, c))),
+        Ic::All => b.child(
+            row()
+                .items_center()
+                .child(ring(8.0, c))
+                .child(bar(6.0, c))
+                .child(vbar(4.0, c)),
+        ),
         Ic::Login => b
-            .child(boxr(7.0, 7.0, 3.5, c))
+            .child(bar(6.0, c))
+            .child(row().gap(3.0).child(vbar(4.0, c)).child(vbar(4.0, c)))
             .child(boxr(12.0, 8.0, 2.0, c)),
         Ic::Note => b.child(
             boxr(11.0, 14.0, 2.0, c)
@@ -136,8 +149,28 @@ pub(super) fn icon(k: Ic, c: rune::Color) -> El {
         Ic::Emerg => b.child(boxr(10.0, 13.0, 2.0, c).child(bar(4.0, c))),
         Ic::Travel => b.child(ring(13.0, c).center().child(bar(9.0, c))),
         Ic::Export => b.child(glyph("\u{2191}", c)),
-        Ic::Gear => b.child(ring(13.0, c).center().child(ring(4.0, c))),
-        Ic::Search => b.child(ring(11.0, c)),
+        Ic::Gear => b.child(el().w(13.0).h(13.0).radius(6.5).border(3.5, c)),
+        Ic::Search => b.child(row().items_end().child(ring(10.0, c)).child(bar(3.0, c))),
+        Ic::People => b.child(
+            row()
+                .gap(1.0)
+                .items_end()
+                .child(
+                    col()
+                        .items_center()
+                        .gap(1.0)
+                        .child(ring(5.0, c))
+                        .child(boxr(8.0, 5.0, 3.0, c)),
+                )
+                .child(
+                    col()
+                        .items_center()
+                        .gap(1.0)
+                        .child(ring(5.0, c))
+                        .child(boxr(6.0, 5.0, 3.0, c)),
+                ),
+        ),
+        Ic::Globe => b.child(boxr(15.0, 15.0, 7.5, c).child(bar(11.0, c))),
         Ic::SignOut => b.child(glyph("\u{2192}", c)),
     }
 }
@@ -157,6 +190,16 @@ fn initials_of(email: &str) -> String {
         "?".to_string()
     } else {
         s.to_uppercase()
+    }
+}
+
+/// The account address, or a plain name for the local vault, which has none.
+fn shown_email(s: &State) -> String {
+    let e = s.account_email();
+    if e.trim().is_empty() {
+        "This computer".to_string()
+    } else {
+        e.to_string()
     }
 }
 
@@ -196,7 +239,7 @@ fn side_nav(key: &str, ic: Ic, words: &str, n: Option<usize>, on: bool, t: &Them
         .key(key.to_string())
         .role("button")
         .label(words.to_string())
-        .h(25.0)
+        .h(26.0)
         .px(8.0)
         .gap(10.0)
         .items_center()
@@ -265,7 +308,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
     let sidebar = sidebar(s, t);
     let visible = s.visible();
     let list = col()
-        .w(222.0)
+        .w(330.0)
         .h_full()
         .fill(t.bg)
         .child(chips(s, t))
@@ -293,7 +336,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         Pane::Generator => generator(s, t),
         Pane::Import => import(s, t),
     };
-    let email = s.account_email().to_string();
+    let email = shown_email(s);
     let top = row()
         .h(52.0)
         .px(18.0)
@@ -348,7 +391,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                 ))
                 .on_press(|s: &mut State| s.new_item()),
         )
-        .child(round_avatar("top-avatar", &email, 28.0, t));
+        .child(round_avatar("top-avatar", &email, 30.0, t));
     let _ = open;
     row()
         .w_full()
@@ -400,28 +443,27 @@ fn vault_section(s: &State, t: &Theme) -> Vec<El> {
         ));
     }
     if s.is_local() {
-        out.push(row().px(8.0).child(label(
+        out.push(row().px(36.0).child(label(
             "side-local-label",
-            "Offline",
-            type_::STATUS,
-            t.text_secondary,
-        )));
-        out.push(row().px(8.0).child(label(
-            "side-local-note",
-            "On this computer only",
+            "Offline, on this computer only",
             type_::STATUS,
             t.text_tertiary,
         )));
         out.push(
-            nav("side-sync", "Turn on sync", false, t)
-                .h(24.0)
+            side_nav("side-sync", Ic::Send, "Turn on sync", None, false, t)
                 .on_press(|s: &mut State| s.start_upgrade()),
         );
         if s.local.phrase_reminder_due(open.items.len()) {
             out.push(
-                nav("side-phrase", "Save your recovery phrase", false, t)
-                    .h(24.0)
-                    .on_press(|s: &mut State| s.show_phrase()),
+                side_nav(
+                    "side-phrase",
+                    Ic::Login,
+                    "Save your recovery phrase",
+                    None,
+                    false,
+                    t,
+                )
+                .on_press(|s: &mut State| s.show_phrase()),
             );
         }
     }
@@ -482,6 +524,20 @@ fn clip(s: &str, max: usize) -> String {
 
 /// The list's second line: the first plain field, never a secret.
 pub(super) fn subtitle(item: &beebeeb_pass::model::Item) -> String {
+    if item.item_type == ItemType::Card {
+        let digits: String = item
+            .fields
+            .iter()
+            .find(|f| f.name.to_lowercase().contains("number"))
+            .map(|f| f.value.chars().filter(|c| c.is_ascii_digit()).collect())
+            .unwrap_or_default();
+        if digits.len() >= 4 {
+            return format!(
+                "\u{2022}\u{2022}\u{2022}\u{2022} {}",
+                &digits[digits.len() - 4..]
+            );
+        }
+    }
     let plain =
         |f: &&beebeeb_pass::model::Field| f.kind != FieldKind::Hidden && !f.value.is_empty();
     let named = |f: &&beebeeb_pass::model::Field| {
@@ -512,11 +568,11 @@ pub(super) fn pane_frame(t: &Theme) -> El {
         .gap(12.0)
 }
 
-const CHIP: TextStyle = TextStyle::new(10.5, 600.0).lh(14.0);
+const CHIP: TextStyle = TextStyle::new(11.5, 500.0).lh(14.0);
 
 /// The type chips above the list (the board's filter row): the selected one a black pill.
 fn chips(s: &State, t: &Theme) -> El {
-    row().px(4.0).h(40.0).gap(3.0).items_center().children(
+    row().px(12.0).h(44.0).gap(6.0).items_center().children(
         FILTERS
             .iter()
             .take(CHIPS)
@@ -528,8 +584,8 @@ fn chips(s: &State, t: &Theme) -> El {
                     .key(format!("chip-{i}"))
                     .role("button")
                     .label(name.to_string())
-                    .h(24.0)
-                    .px(5.0)
+                    .h(26.0)
+                    .px(11.0)
                     .radius(12.0)
                     .fill(if on { t.text } else { t.selection_row })
                     .hover(t.hover)
@@ -602,13 +658,17 @@ fn rows(s: &State, visible: &[usize], t: &Theme) -> Vec<El> {
                 )),
         );
         let mut card = col()
-            .mx(6.0)
+            .mx(12.0)
             .radius(10.0)
             .fill(t.card)
             .border(1.0, t.card_border);
         for (k, i) in idx.into_iter().enumerate() {
             if k > 0 {
-                card = card.child(el().h(1.0).w_full().fill(t.card_border));
+                card = card.child(
+                    row()
+                        .px(10.0)
+                        .child(el().h(1.0).w(0.0).grow(1.0).fill(t.card_border)),
+                );
             }
             card = card.child(item_row(s, i, t));
         }
@@ -628,7 +688,6 @@ fn item_row(s: &State, i: usize, t: &Theme) -> El {
         .h(46.0)
         .px(8.0)
         .fill(if on { t.selection_row } else { t.card })
-        .radius(9.0)
         .hover(t.hover)
         .focusable(true)
         .gap(8.0)
@@ -832,7 +891,7 @@ fn sidebar(s: &State, t: &Theme) -> El {
             _ => r.on_press(|s: &mut State| s.open_export()),
         });
     }
-    let email = s.account_email().to_string();
+    let email = shown_email(s);
     col()
         .w(232.0)
         .h_full()
@@ -843,6 +902,7 @@ fn sidebar(s: &State, t: &Theme) -> El {
         .child(sidebar_brand(t))
         .child(el().h(2.0))
         .child(scroll)
+        .child(el().h(1.0).w_full().fill(t.card_border))
         .child(
             row()
                 .h(34.0)
