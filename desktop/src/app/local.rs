@@ -132,6 +132,22 @@ impl State {
         open_url(super::GET_BEEBEEB_URL);
     }
 
+    /// The one call into `remove_from_device`: checks the 12 words, then deletes this vault's local files.
+    /// Wrong words leave everything as it was.
+    pub(super) fn remove_local_files(
+        &self,
+        words: &str,
+    ) -> Result<(), beebeeb_pass::error::PassError> {
+        let Some(file) = self.local.file.as_ref() else {
+            return Err(beebeeb_pass::error::PassError::Auth("wrong_words".into()));
+        };
+        crate::net::block_on(LocalRoot::remove_from_device(
+            file,
+            words,
+            &crate::local::FsBackend::new(&self.dir),
+        ))
+    }
+
     pub fn go_welcome(&mut self) {
         self.problem = None;
         self.local.reset(LocalStep::Password);
