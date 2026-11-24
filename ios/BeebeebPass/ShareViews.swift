@@ -127,6 +127,7 @@ struct ShareSheet: View {
                         Picker("Scope", selection: $wholeVault) {
                             Text("This item").tag(false); Text("Whole vault").tag(true)
                         }.pickerStyle(.segmented).accessibilityIdentifier("share-scope")
+                        .padding(.top, -14).padding(.bottom, 4)  // PI-21f: 12pt under the title bar, 23pt to the address label
                         .onChange(of: wholeVault) { _, _ in compare = nil; phase = .ask; unknown = false; error = nil }
                         BBField(label: "Beebeeb address", icon: "envelope", text: $email, id: "share-email") {
                             if compare?.changed == true { StatusPill(text: "Key changed", icon: "shield", kind: .red, id: "share-pill-changed") }
@@ -176,7 +177,7 @@ struct ShareSheet: View {
                 ToolbarItem(placement: .topBarLeading) { Button(done == nil ? "Cancel" : "Close") { dismiss() }.accessibilityIdentifier("share-cancel") }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
     }
 
     private func send() async {
