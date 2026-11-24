@@ -362,6 +362,25 @@ impl LocalRoot {
         Self::phrase_master(f, words, "wrong_words").map(|_| ())
     }
 
+    /// Remove this local vault from the device: check the 12 words first (wrong or malformed ->
+    /// `Auth("wrong_words")`, nothing touched), then delete every file in this vault's storage
+    /// (store, attachments, journal, device-unlock seals, snapshot). The root file goes last, so
+    /// a failure midway can be retried with the same words. Other vaults have their own storage;
+    /// an account's data is not here.
+    pub async fn remove_from_device<B: LocalBackend>(
+        file: &LocalRootFile,
+        words: &str,
+        storage: &B,
+    ) -> Result<(), PassError> {
+        Self::check_master_key(file, words)?;
+        for name in storage.list("").await? {
+            if name != ROOT_FILE {
+                storage.remove(&name).await?;
+            }
+        }
+        storage.remove(ROOT_FILE).await
+    }
+
     fn phrase_master(f: &LocalRootFile, phrase: &str, code: &str) -> Result<MasterKey, PassError> {
         let wrong = || PassError::Auth(code.into());
         let master = master_from_phrase(phrase).map_err(|_| wrong())?;
