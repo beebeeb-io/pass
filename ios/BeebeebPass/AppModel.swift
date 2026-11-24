@@ -78,6 +78,7 @@ final class AppModel: ObservableObject {
         case FetchError.Network(let m): raw = m
         default: raw = "\(e)"
         }
+        if raw.contains("unknown vault") { return "You left this vault." }
         if raw.contains("wrong_password") || raw.contains("invalid") && raw.contains("credential") {
             return "Wrong email or password."
         }
