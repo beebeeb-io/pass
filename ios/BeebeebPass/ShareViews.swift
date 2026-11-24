@@ -726,12 +726,12 @@ struct InviteNotice: Equatable {
 #if DEBUG
 /// DEBUG stages for the frames that need a state the real flow reaches only with two accounts and time:
 /// SIMCTL_CHILD_BB_DEBUG_INVITES=<name>. Recipient (Shared with me): list waiting expired acceptfail decline approved cancelled.
-/// Owner (the Whole vault share sheet): send waiting accepted compare match mismatch approved verified declined expired fail cancel.
+/// Owner (the Whole vault share sheet, name each o-<stage>): send waiting accepted compare match mismatch approved verified declined expired fail cancel.
 enum InviteDebug {
     static var stage: String? { ProcessInfo.processInfo.environment["BB_DEBUG_INVITES"] }
-    static let owner: Set<String> = ["send", "waiting", "accepted", "compare", "match", "mismatch", "approved", "verified", "declined", "expired", "fail", "cancel"]
-    static var ownerStage: String? { stage.flatMap { owner.contains($0) ? $0 : nil } }
-    static var recipientStage: String? { stage.flatMap { owner.contains($0) ? nil : $0 } }
+    /// Owner stages are named o-<stage> (o-send, o-waiting, ...); anything else is a recipient stage.
+    static var ownerStage: String? { stage.flatMap { $0.hasPrefix("o-") ? String($0.dropFirst(2)) : nil } }
+    static var recipientStage: String? { stage.flatMap { $0.hasPrefix("o-") ? nil : $0 } }
     static let digits = "52817 09364 71450 38926 64103 15782 90437 27659 83015 46298 12574 69831"
     static func recipientRows() -> [InviteRow] {
         let a = InviteRow(id: "dbg-1", vaultId: "dbg-v1", vaultName: "Design reviews", role: "editor", inviterEmail: "noor@kestrel.io", status: "pending", inviterId: "dbg-u1", createdAt: "2026-11-22T10:00:00Z")
