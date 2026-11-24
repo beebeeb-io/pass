@@ -467,13 +467,20 @@ fn unlock_ring(off: bool, t: &Theme) -> El {
 }
 
 /// A centred, dark link under a button ("Not now, I'll use my password").
-fn link_center(key: &str, words: &str, t: &Theme) -> El {
+fn link_center(
+    key: &str,
+    words: &str,
+    t: &Theme,
+    on: impl Fn(&mut State) + 'static,
+) -> El {
+    // The press goes on the keyed, focusable row (the one UIA clicks), not on the full-width wrapper.
     row().center().child(
         row()
             .key(key.to_string())
             .role("button")
             .label(words.to_string())
             .focusable(true)
+            .on_press(on)
             .child(label(
                 &format!("{key}-label"),
                 words,
@@ -527,8 +534,9 @@ fn platform(s: &State, t: &Theme) -> El {
                 .on_press(|s: &mut State| s.local_create(true)),
         )
         .child(
-            link_center("local-hello-off", "Not now, I'll use my password", t)
-                .on_press(|s: &mut State| s.local_create(false)),
+            link_center("local-hello-off", "Not now, I'll use my password", t, |s: &mut State| {
+                s.local_create(false)
+            }),
         )
     } else {
         c = c
@@ -568,8 +576,8 @@ fn platform(s: &State, t: &Theme) -> El {
                     "Open System Settings"
                 },
                 t,
-            )
-            .on_press(|s: &mut State| s.open_unlock_settings()),
+                |s: &mut State| s.open_unlock_settings(),
+            ),
         )
     }
 }
