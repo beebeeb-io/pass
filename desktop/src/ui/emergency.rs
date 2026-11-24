@@ -7,7 +7,7 @@ use super::*;
 use crate::app::emergency::Mode;
 use crate::app::now_ms;
 use crate::flow::emergency::{
-    date_words, days_left, initials, opens_on, safety_rows, status_words, sub_words, WAITS,
+    WAITS, date_words, days_left, initials, opens_on, safety_rows, status_words, sub_words,
 };
 use beebeeb_pass::emergency::Grant;
 
