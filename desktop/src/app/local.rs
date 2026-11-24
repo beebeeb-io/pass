@@ -229,6 +229,10 @@ impl State {
 
     /// Whether the platform unlock can be offered on this PC.
     pub fn platform_unlock_available(&self) -> bool {
+        // Debug builds only: BB_FORCE_NO_UNLOCK=1 shows the "isn't available" state for the design check.
+        if cfg!(debug_assertions) && std::env::var_os("BB_FORCE_NO_UNLOCK").is_some() {
+            return false;
+        }
         self.hello_ok && hello::availability() == hello::Availability::Available
     }
 

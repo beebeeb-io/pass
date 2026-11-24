@@ -394,20 +394,47 @@ fn password(s: &State, t: &Theme) -> El {
 }
 
 /// The ring above the platform step; \`off\` greys it (unavailable). Concentric rings stand for the fingerprint.
+/// One corner bracket of the face-scan glyph: `top`/`left` say which corner.
+fn bracket(top: bool, left: bool, c: rune::Color) -> El {
+    let bar = || el().w(10.0).h(2.5).radius(1.0).fill(c);
+    let post = || el().w(2.5).h(7.0).radius(1.0).fill(c);
+    let mut b = col().gap(0.0);
+    b = if left { b.items_start() } else { b.items_end() };
+    if top {
+        b.child(bar()).child(post())
+    } else {
+        b.child(post()).child(bar())
+    }
+}
+
 fn unlock_ring(off: bool, t: &Theme) -> El {
     let c = if off { t.text_tertiary } else { t.text };
-    // A face-ID glyph in a ring: a rounded frame, two eyes and a mouth.
+    // The face-scan glyph: four corner brackets, two eyes and a smile.
     let face = col()
-        .w(40.0)
-        .h(40.0)
-        .radius(12.0)
-        .border(2.0, c)
-        .items_center()
-        .justify_center()
-        .gap(7.0)
+        .w(44.0)
+        .h(44.0)
         .child(
             row()
-                .gap(12.0)
+                .child(bracket(true, true, c))
+                .child(spacer())
+                .child(bracket(true, false, c)),
+        )
+        .child(spacer())
+        .child(
+            row()
+                .child(bracket(false, true, c))
+                .child(spacer())
+                .child(bracket(false, false, c)),
+        );
+    let inner = col()
+        .w(44.0)
+        .h(44.0)
+        .items_center()
+        .justify_center()
+        .gap(6.0)
+        .child(
+            row()
+                .gap(10.0)
                 .child(el().w(3.0).h(7.0).radius(2.0).fill(c))
                 .child(el().w(3.0).h(7.0).radius(2.0).fill(c)),
         )
@@ -419,7 +446,14 @@ fn unlock_ring(off: bool, t: &Theme) -> El {
         .radius(48.0)
         .border(2.0, if off { t.card_border } else { t.text })
         .center()
-        .child(face)
+        .child(
+            row()
+                .w(44.0)
+                .h(44.0)
+                .center()
+                .child(face.mt(0.0))
+                .child(inner.ml(-44.0)),
+        )
 }
 
 /// A centred, dark link under a button ("Not now, I'll use my password").
@@ -603,14 +637,20 @@ fn phrase(s: &State, t: &Theme) -> El {
         .child(
             row()
                 .gap(8.0)
-                .child(outline("local-copy", "Copy", t).on_press_tx(move |s: &mut State, tx| {
-                    s.touch();
-                    crate::app::copy_secret(tx, words.clone());
-                }))
                 .child(
-                    outline("local-save-file", "Save as file", t)
+                    icon_button("local-copy", 0, "Copy", true, t).on_press_tx(
+                        move |s: &mut State, tx| {
+                            s.touch();
+                            crate::app::copy_secret(tx, words.clone());
+                        },
+                    ),
+                )
+                .child(
+                    icon_button("local-save-file", 1, "Save as file", true, t)
                         .on_press(|s: &mut State| s.local_save_key()),
-                ),
+                )
+                // Printing has no implementation yet: the button is drawn as in the frames and stays off.
+                .child(icon_button("local-print", 2, "Print", false, t)),
         );
     if let Some(note) = &s.local.save_note {
         c = c.child(label("local-save-note", note, type_::STATUS, t.text_secondary).wrap());
@@ -677,6 +717,53 @@ fn chip(key: &str, words: &str, t: &Theme) -> El {
         .fill(t.press)
         .focusable(true)
         .child(label(&format!("{key}-label"), words, type_::LABEL, t.text))
+}
+
+/// A small icon drawn from boxes: 0 copy, 1 download, 2 print.
+fn button_icon(kind: usize, c: rune::Color) -> El {
+    match kind {
+        0 => row()
+            .w(14.0)
+            .h(14.0)
+            .radius(3.0)
+            .border(1.5, c)
+            .center()
+            .child(el().w(6.0).h(6.0).radius(1.0).border(1.5, c)),
+        1 => col()
+            .w(14.0)
+            .h(14.0)
+            .items_center()
+            .gap(2.0)
+            .child(el().w(2.0).h(8.0).fill(c))
+            .child(el().w(12.0).h(4.0).radius(1.0).border(1.5, c)),
+        _ => col()
+            .w(14.0)
+            .h(14.0)
+            .items_center()
+            .gap(1.0)
+            .child(el().w(8.0).h(4.0).radius(1.0).border(1.5, c))
+            .child(el().w(14.0).h(7.0).radius(2.0).border(1.5, c)),
+    }
+}
+
+/// An outline button with a leading icon (Copy, Save as file, Print). `on` false: drawn, washed out, no press.
+fn icon_button(key: &str, icon: usize, words: &str, on: bool, t: &Theme) -> El {
+    let c = if on { t.text } else { t.text_tertiary };
+    row()
+        .key(key.to_string())
+        .role("button")
+        .label(words.to_string())
+        .h(32.0)
+        .px(12.0)
+        .gap(8.0)
+        .center()
+        .radius(6.0)
+        .fill(t.paper)
+        .border(1.0, t.card_border)
+        .hover(if on { t.hover } else { t.paper })
+        .focusable(on)
+        .child(button_icon(icon, c))
+        .child(label(&format!("{key}-label"), words, type_::LIST_ITEM, c))
 }
 
 /// A word field of the confirm step: mono text, red border when the word did not match.
@@ -778,16 +865,17 @@ fn confirm(s: &State, t: &Theme) -> El {
         };
         c = c.child(field);
         if first_bad == Some(i) {
-            c = c.child(problem(s, t));
+            c = c.child(row().px(4.0).child(problem(s, t)));
         }
     }
-    let mut chips = row().gap(8.0).items_center().child(label(
-        "local-suggest-n",
-        "Suggestions:",
-        type_::CAPTION,
-        t.text_secondary,
-    ));
+    let mut chips = row().gap(8.0).items_center();
     if let Some((at, words)) = chips_for(u) {
+        chips = chips.child(label(
+            "local-suggest-n",
+            "Suggestions:",
+            type_::CAPTION,
+            t.text_secondary,
+        ));
         for (n, w) in words.into_iter().enumerate() {
             chips = chips.child(chip(&format!("local-suggest-{n}"), w, t).on_press(
                 move |s: &mut State| {
