@@ -9,6 +9,8 @@ final class ShareModel: ObservableObject {
     @Published var vaultCounts: [String: Int] = [:]   // shared vault id -> live items (not deleted, not trashed)
     @Published var titles: [String: String] = [:]   // shareId -> item title (opened, decrypted on device)
     @Published var error: String?
+    /// The vault just left while it was the selected one and no other vault took its place (PI-22r on the Vault tab).
+    @Published var leftVault: SharedVaultRow?
     /// Item ids shared out from this device's session (the server has no per-item "shared with" list in the exports).
     @Published var sharedOut: [String: [String]] = [:]
 
@@ -50,8 +52,10 @@ final class ShareModel: ObservableObject {
         sharedVaults.removeAll { $0.vaultId == id }
         vaultCounts[id] = nil
         shared.removeAll { $0.vaultId == id }
-        if app.selected?.id == id { app.selected = nil; app.items = [] }
+        let wasSelected = app.selected?.id == id
+        if wasSelected { app.selected = nil; app.items = [] }
         await app.loadVaults()
+        leftVault = (wasSelected && app.selected == nil) ? v : nil
         await refresh(app: app)
         return .done
     }
@@ -371,6 +375,20 @@ private struct LeaveSheet: View {
         case .failed(let m): error = m
         }
     }
+}
+
+/// The two rules of PI-22 on the Vault tab, kept pure so a DEBUG check can run them.
+enum SharedGate {
+    /// "Shared with me" is reachable with shared items or shared vaults (an account with only a shared vault has no items).
+    static func showRow(items: Int, vaults: Int) -> Bool { items > 0 || vaults > 0 }
+    static func rowSubtitle(items: Int, vaults: Int) -> String {
+        var parts: [String] = []
+        if vaults > 0 { parts.append("\(vaults) vault\(vaults == 1 ? "" : "s")") }
+        if items > 0 || vaults == 0 { parts.append("\(items) item\(items == 1 ? "" : "s")") }
+        return parts.joined(separator: " · ")
+    }
+    /// A read failed with core's "unknown vault": the selected vault was left. AppModel.message maps it to this text.
+    static func isLeftVault(_ error: String?) -> Bool { error == "You left this vault." }
 }
 
 /// PI-22r: what a vault shows after you left it and open it again.
