@@ -38,6 +38,9 @@ pub struct Member {
     #[serde(default)]
     pub email: String,
     pub role: Role,
+    /// When the member joined, as the server sent it (ISO 8601 UTC); empty when missing.
+    #[serde(default)]
+    pub joined_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,7 +77,7 @@ pub struct SharedItem {
     pub item_id: Uuid,
     pub role: Role,
     pub from_email: String,
-    /// The sender's user id (`from_email` holds the same: the server keeps no address).
+    /// The sender's user id. `from_email` is the sender's address when the server sent one, else this id.
     #[serde(default)]
     pub from_id: String,
     /// True when the sender's key was compared on this client. Item shares open without it (they stay automatic):
@@ -173,6 +176,7 @@ pub async fn members<D: HttpDriver>(
                 user_id: s(m, "user_id"),
                 email: s(m, "email"),
                 role: role_of(m)?,
+                joined_at: s(m, "joined_at"),
             })
         })
         .collect()
@@ -959,8 +963,13 @@ pub async fn shared_items<D: HttpDriver>(
                 item_id: id(&s(i, "item_id"))?,
                 role: role_of(i)?,
                 from_compared: store.by_user_id(&from).is_some_and(|p| p.compared),
-                from_id: from.clone(),
-                from_email: from,
+                from_email: i
+                    .get("from_email")
+                    .and_then(Value::as_str)
+                    .filter(|e| !e.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| from.clone()),
+                from_id: from,
                 created_at: i.get("created_at").and_then(Value::as_i64).unwrap_or(0),
             })
         })

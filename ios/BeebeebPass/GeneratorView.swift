@@ -21,7 +21,18 @@ struct GeneratorSheet: View {
     private var strength: String { entropy >= 100 ? "Excellent" : entropy >= 75 ? "Strong" : entropy >= 50 ? "Fair" : "Weak" }
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            // Own header row: the title is centred between Cancel and an equal-width spacer, and the content
+            // starts below it (the inline nav bar of a detent sheet drew the title over the value field).
+            ZStack {
+                Text("Generate password").font(.system(size: 17, weight: .semibold)).foregroundStyle(t.text)
+                HStack {
+                    Button("Cancel") { dismiss() }.foregroundStyle(t.textSecondary).accessibilityIdentifier("close-generator")
+                    Spacer()
+                }
+            }
+            .font(.system(size: 17)).padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 12)
+            ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
                 Text(password).font(.system(size: 20, design: .monospaced)).lineLimit(3).minimumScaleFactor(0.7)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(14).textSelection(.enabled)
@@ -56,13 +67,13 @@ struct GeneratorSheet: View {
                 .padding(.horizontal, 14).padding(.vertical, 4)
                 .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                 .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-                Spacer()
-                PrimaryButton(title: "Use password", id: "use-password") { onUse(password); dismiss() }
             }
-            .tint(t.accent).padding(16).background(t.surface)
-            .navigationTitle("Generate password").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("close-generator") } }
+            .padding(.horizontal, 16).padding(.bottom, 12)
+            }
+            PrimaryButton(title: "Use password", id: "use-password") { onUse(password); dismiss() }
+                .padding(.horizontal, 16).padding(.bottom, 16)
         }
+        .tint(t.accent).background(t.surface)
         .onAppear { regenerate() }
         .onChange(of: length) { _, _ in regenerate() }
         .onChange(of: lower) { _, _ in fix() }

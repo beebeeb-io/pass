@@ -112,7 +112,7 @@ struct SettingsView: View {
                         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                 }.accessibilityIdentifier("sign-out").padding(.top, 8)
                 Text("Signing out removes your vault and keys from this iPhone.").font(.system(size: 13)).foregroundStyle(t.textTertiary)
-            }.padding(.horizontal, 16).padding(.bottom, 150)
+            }.padding(.horizontal, 16).padding(.bottom, 30)
         }
         .background(t.surface)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
@@ -162,7 +162,7 @@ struct SettingsView: View {
     private func row(_ icon: String, _ title: String, _ value: String?, chevron: Bool = false,
                      @ViewBuilder trailing: () -> some View = { EmptyView() }) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).frame(width: 22).foregroundStyle(t.textSecondary)
+            Image(systemName: icon).frame(width: 22).foregroundStyle(t.textSecondary).accessibilityHidden(true).accessibilityIdentifier("row-icon-\(title)")
             Text(title).font(.system(size: 17))
             Spacer()
             trailing()
@@ -258,7 +258,7 @@ struct HealthView: View {
                     Text("TO FIX").font(.system(size: 13)).foregroundStyle(t.textTertiary)
                     VStack(spacing: 0) {
                         ForEach(rows, id: \.0) { k, icon, title, explain in
-                            NavigationLink { HealthItemsView(title: title, explain: explain, ids: sum.ids(k)) } label: {
+                            NavigationLink { HealthItemsView(title: title, explain: explain, ids: sum.ids(k)).pushedBack("Health") } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: icon).frame(width: 30, height: 30).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
                                     Text(title).font(.system(size: 17)); Spacer()
@@ -279,7 +279,7 @@ struct HealthView: View {
                 } else if let err { ErrorLine(text: err) } else { ProgressView().frame(maxWidth: .infinity).padding(.top, 60) }
             }.padding(.horizontal, 16)
         }
-        .background(t.surface).navigationTitle("Health").navigationBarTitleDisplayMode(.inline)
+        .background(t.surface).navigationTitle("Health").navigationBarTitleDisplayMode(.inline).pushedBack("Settings")
         .task {
             let s = app.session, ids = app.vaults.map(\.id)
             do { sum = HealthSummary(json: try await Task.detached { try s.healthReport(vaultIds: ids) }.value) }
@@ -396,3 +396,20 @@ struct NeverOfferView: View {
         .navigationTitle("Never offer on").navigationBarTitleDisplayMode(.inline)
     }
 }
+
+/// Pushed screens: the app's own back control (text colour, chevron) instead of the system blue one.
+struct PushedBack: ViewModifier {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.theme) private var t
+    let label: String
+    func body(content: Content) -> some View {
+        content.navigationBarBackButtonHidden(true).toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { dismiss() } label: {
+                    HStack(spacing: 4) { Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold)); Text(label) }
+                }.foregroundStyle(t.text).accessibilityIdentifier("back")
+            }
+        }
+    }
+}
+extension View { func pushedBack(_ label: String) -> some View { modifier(PushedBack(label: label)) } }
