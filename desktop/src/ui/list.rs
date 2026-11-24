@@ -265,7 +265,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
     let sidebar = sidebar(s, t);
     let visible = s.visible();
     let list = col()
-        .w(262.0)
+        .w(232.0)
         .h_full()
         .fill(t.bg)
         .child(chips(s, t))
@@ -401,18 +401,18 @@ fn vault_section(s: &State, t: &Theme) -> Vec<El> {
         ));
     }
     if s.is_local() {
-        out.push(label(
+        out.push(row().px(8.0).child(label(
             "side-local-label",
             "Offline",
             type_::STATUS,
             t.text_secondary,
-        ));
-        out.push(label(
+        )));
+        out.push(row().px(8.0).child(label(
             "side-local-note",
             "On this computer only",
             type_::STATUS,
             t.text_tertiary,
-        ));
+        )));
         out.push(
             nav("side-sync", "Turn on sync", false, t)
                 .h(24.0)
@@ -504,9 +504,11 @@ pub(super) fn pane_frame(t: &Theme) -> El {
         .gap(12.0)
 }
 
+const CHIP: TextStyle = TextStyle::new(10.5, 600.0).lh(14.0);
+
 /// The type chips above the list (the board's filter row): the selected one a black pill.
 fn chips(s: &State, t: &Theme) -> El {
-    row().px(12.0).h(40.0).gap(6.0).items_center().children(
+    row().px(6.0).h(40.0).gap(3.0).items_center().children(
         FILTERS
             .iter()
             .take(CHIPS)
@@ -519,7 +521,7 @@ fn chips(s: &State, t: &Theme) -> El {
                     .role("button")
                     .label(name.to_string())
                     .h(24.0)
-                    .px(11.0)
+                    .px(6.0)
                     .radius(12.0)
                     .fill(if on { t.text } else { t.selection_row })
                     .hover(t.hover)
@@ -528,7 +530,7 @@ fn chips(s: &State, t: &Theme) -> El {
                     .child(label(
                         &format!("chip-{i}-label"),
                         if i == 0 { "All" } else { name },
-                        type_::STATUS_STRONG,
+                        CHIP,
                         if on { t.bg } else { t.text_secondary },
                     ))
                     .on_press(move |s: &mut State| s.set_filter(kind))
