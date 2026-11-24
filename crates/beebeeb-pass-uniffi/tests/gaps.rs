@@ -914,6 +914,11 @@ fn leave_shared_vault_clears_that_vault_cache_only() {
         .unwrap()
         .insert(0, (format!("/vaults/{v1}/leave"), 200, "{}".into()));
     s.leave_shared_vault(v1.clone()).unwrap();
-    assert!(since(&host, &v1).ends_with("since=0"));
+    // The key is gone: v1 reads fail with the no-access error, v2 still syncs.
+    let err = s
+        .open_item(v1.clone(), new_id(), vec![0u8; 64])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("unknown vault"), "{err}");
     assert!(since(&host, &v2).ends_with("since=1"));
 }

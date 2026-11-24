@@ -257,7 +257,12 @@ impl PassSession {
                     "color": v.color,
                     "role": v.role,
                     "from_id": from_id,
-                    "from_email": peer.map(|p| p.email.clone()).unwrap_or_default(),
+                    "from_email": members
+                        .iter()
+                        .find(|m| m.role == Role::Owner && !m.email.is_empty())
+                        .map(|m| m.email.clone())
+                        .or_else(|| peer.map(|p| p.email.clone()))
+                        .unwrap_or_default(),
                     "from_compared": peer.is_some_and(|p| p.compared),
                     "joined_at": joined_at,
                 })
@@ -274,11 +279,9 @@ impl PassSession {
         let mut g = self.g();
         let g = &mut *g;
         block_on(share::leave_vault(&g.auth, &vid))?;
-        let cache = g.client.cache_mut();
-        for (id, _) in cache.list_items(&vid)? {
-            cache.remove_item(&vid, &id)?;
-        }
-        cache.set_vault_revision(&vid, 0)?;
+        // Forget the key and cached items at once; a later join starts from revision 0.
+        g.client.drop_vault(&vid)?;
+        g.client.cache_mut().set_vault_revision(&vid, 0)?;
         Ok(())
     }
 
@@ -323,10 +326,12 @@ impl PassSession {
     }
 
     pub fn leave_vault(&self, vault_id: String) -> R<()> {
-        Ok(block_on(share::leave_vault(
-            &self.ga()?.auth,
-            &uuid(&vault_id)?,
-        ))?)
+        let vid = uuid(&vault_id)?;
+        let mut g = self.ga()?;
+        let g = &mut *g;
+        block_on(share::leave_vault(&g.auth, &vid))?;
+        g.client.drop_vault(&vid)?;
+        Ok(())
     }
 
     pub fn share_item(
