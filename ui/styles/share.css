@@ -56,3 +56,17 @@ button.wide { width: 100%; padding: 12px; }
 
 .shr-leave { display: flex; justify-content: center; margin-top: 10px; }
 .shr-leave .danger-text { font-size: var(--fs-body); padding: 6px 12px; cursor: pointer; }
+
+/* Link tab, round 2: sizes from PM-21k / PM-21l */
+.shr-link .sd-pwbox { padding: 4px 12px; min-height: 41px; }
+.shr-link .sd-pwbox > svg { width: 16px; height: 16px; flex: none; }
+.shr-link .sd-pwt b { font-weight: 500; }
+.shr-link .field > .hint, .shr-link .field .hint { font-size: 12px; padding-left: 4px; }
+.shr-link .sd-opt .seg > button { height: 28px; }
+.shr-link .sd-opt .seg { padding: 0; }
+.shr-link .sd-pw, .shr-link .inp { border-color: var(--line); }
+.shr-link .shr-ok { min-height: 37px; font-weight: 500; box-shadow: 0 1px 3px color-mix(in oklch, var(--ink) 8%, transparent), 0 0 0 1px light-dark(var(--hair), var(--line)); }
+.shr-link .sd-url { border: 1px solid var(--hair); }
+.shr-link .shr-cp svg { width: 16px; height: 16px; }
+.shr-link .callout { font-size: 13px; }
+.shr-link .shr-badge { border-width: 3px; }

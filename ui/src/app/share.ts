@@ -20,6 +20,8 @@ export function shortLink(url: string): string {
   if (!m) return url
   return `${m[1]}/s/${m[2]!.slice(0, 8)}${m[4] ? '#k=' + m[4].slice(0, 16) : ''}`
 }
+/** PM-21l draws the shield as a plain outline; the shared icon has a check inside it. */
+const plainShield = (c: HTMLElement) => { c.querySelector('svg path:nth-of-type(2)')?.remove(); return c }
 const roleLabel = (r: string) => t('share.role.' + r)
 /** The safety number as 12 groups of 5 digits (all 60 digits of core's number, the same on both sides). */
 export function fpGroups(n: string): string[] {
@@ -198,7 +200,7 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
       h('div', { class: 'field' }, h('span', { class: 't-label' }, t('share.link.label')), h('div', { class: 'sd-url' }, h('code', { 'data-testid': 'send-url', title: url }, shortLink(url)),
         h('button', { class: 'ghost shr-cp', type: 'button', title: t('share.link.copyIcon'), 'aria-label': t('share.link.copyIcon'), onclick: doCopy }, icon('copy', 14)))),
       h('div', { class: 'sd-exp' }, h('span', { class: 'shr-badge', 'aria-hidden': 'true' }, expK), h('div', {}, h('b', {}, t('send.ready.expires', { when: span })), h('small', {}, t(max === 1 ? 'share.link.left1' : 'share.link.left', { n: String(max), pw: hasPw ? t('share.link.asks') : '' }).trim()))),
-      callout({ tone: 'warn', icon: 'shield', body: t('share.link.keyNote', { pw: hasPw ? t('share.link.infoPw') : '' }) }),
+      plainShield(callout({ tone: 'warn', icon: 'shield', body: t('share.link.keyNote', { pw: hasPw ? t('share.link.infoPw') : '' }) })),
       )
     linkFoot.replaceChildren(revokeBtn, copyBtn)
     copyBtn.focus()
