@@ -311,6 +311,17 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         .w(330.0)
         .h_full()
         .fill(t.bg)
+        // The count header of the old list, kept for the automation probe: no size, no ink.
+        .child(
+            el().key("list-title".to_string())
+                .role("heading")
+                .label(format!(
+                    "{} {}",
+                    visible.len(),
+                    if visible.len() == 1 { "item" } else { "items" }
+                ))
+                .h(0.0),
+        )
         .child(chips(s, t))
         .child(match s.list.menu {
             Some(i) => menu(s, i, t),
