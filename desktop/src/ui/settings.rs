@@ -399,9 +399,9 @@ fn data(s: &State, t: &Theme) -> El {
         .child(section_label("data-label", "Data", t))
         .child(group(
             vec![
-                go("data-import", "Import from another manager", Ic::Import)
+                go("data-import", "Import from another manager", Ic::Export)
                     .on_press(|s: &mut State| s.data_import()),
-                go("data-export", "Export a vault", Ic::Export)
+                go("data-export", "Export a vault", Ic::Import)
                     .on_press(|s: &mut State| s.data_go(Screen::Export)),
             ],
             t,
