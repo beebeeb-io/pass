@@ -19,13 +19,14 @@ final class ShareModel: ObservableObject {
     @Published var acceptFailed: Set<String> = []
     @Published var inviteNumbers: [String: String] = [:]   // invite id -> the safety number to read out
     var waitingSeen: [String: InviteRow] = [:]
+    @Published var finishFailed: [String: String] = [:]   // invite id -> calm message; no automatic retry until pull-to-refresh
     // Owner side:
     @Published var vaultInvites: [InviteRow] = []
     @Published var gone: [InviteRow] = []
     @Published var ownerNotice: InviteNotice?
     @Published var pinList: [PeerPin] = []
     var ownerSeen: [String: InviteRow] = [:]
-    var sentTo: [String: String] = [:]    // invite id -> the address it was typed for (the server keeps none)
+    var sentTo: [String: String] = KeyStore().sentTo { didSet { if sentTo != oldValue { KeyStore().saveSentTo(sentTo) } } }    // invite id -> the address it was typed for (the server keeps none)
     var pendingEmail: String?
 
     init() {
@@ -109,13 +110,15 @@ final class ShareModel: ObservableObject {
     func inviteToVault(app: AppModel, vault: String, email: String, role: String) async -> ShareOutcome {
         let s = app.session
         pendingEmail = email.trimmingCharacters(in: .whitespaces).lowercased()
-        return await Task.detached {
+        let out: ShareOutcome = await Task.detached {
             do { try s.invite(vaultId: vault, email: email, roleName: role); return .done }
             catch {
                 let m = AppModel.message(error)
                 return CompareCodec.outcome(for: m, pin: nil) ?? .failed(m)
             }
         }.value
+        app.savePeersIfDirty()
+        return out
     }
 
     func share(app: AppModel, vault: String, item: String, email: String, role: String,
@@ -133,6 +136,7 @@ final class ShareModel: ObservableObject {
                 return CompareCodec.outcome(for: m, pin: pin) ?? .failed(m)
             }
         }.value
+        app.savePeersIfDirty()
         if case .done = out, !(sharedOut[item] ?? []).contains(where: { $0.caseInsensitiveCompare(email) == .orderedSame }) { sharedOut[item, default: []].append(email) }
         return out
     }
@@ -579,12 +583,12 @@ struct SharedWithMeView: View {
 
     private func inviteRow(_ r: InviteRow) -> some View {
         let st = InviteMap.stage(r)
-        let sub = [senderLabel(r.inviterEmail), InviteMap.shortDate(r.created)].compactMap { $0 }.joined(separator: " · ")
+        let sub = InviteMap.rowSub(r, sender: senderLabel(r.inviterEmail))
         let head = HStack(spacing: 12) {
             Image(systemName: "person.2").font(.system(size: 15)).foregroundStyle(t.textSecondary)
                 .frame(width: 32, height: 32).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
             VStack(alignment: .leading, spacing: 2) {
-                Text(r.vaultName ?? "Shared vault").font(.system(size: 17)).accessibilityIdentifier("invite-name")
+                Text(InviteMap.rowTitle(r, sender: senderLabel(r.inviterEmail))).font(.system(size: 17)).accessibilityIdentifier("invite-name")
                 Text(sub).font(.system(size: 15)).foregroundStyle(t.textSecondary).lineLimit(2).accessibilityIdentifier("invite-sub")
             }
             Spacer(minLength: 8)
@@ -681,6 +685,7 @@ struct SharedWithMeView: View {
         }
         .background(t.surface).navigationTitle("Shared with me").navigationBarTitleDisplayMode(.large)
         .sheet(item: $declining) { r in DeclineSheet(invite: r).environmentObject(app).environmentObject(shares).environment(\.theme, t) }
+        .refreshable { shares.finishFailed = [:]; shares.inviteNotice = nil; await app.loadVaults(); await shares.refresh(app: app) }
         .sheet(item: $leaving) { target in
             LeaveSheet(target: target, run: {
                 switch target {
@@ -775,10 +780,21 @@ extension ShareModel {
         let j: String? = await Task.detached { try? s.invites() }.value
         guard let j, let rows = try? Decode.invites(j) else { return }
         var finished: InviteRow?
-        for r in rows where InviteMap.stage(r) == .ready && r.acceptedHere {
-            let ok: Bool = await Task.detached { (try? s.finishInvite(inviteId: r.id)) != nil }.value
-            if ok { finished = r; waitingSeen[r.id] = nil }
+        for r in InviteMap.toFinish(rows, skipping: Set(finishFailed.keys)) {
+            let err: String? = await Task.detached { do { try s.finishInvite(inviteId: r.id); return nil } catch { return AppModel.message(error) + " \(error)" } }.value
+            if let err {
+                if let m = InviteMap.finishFailure(err, sender: senderLabel(r.inviterEmail)) {
+                    finishFailed[r.id] = m.text
+                    inviteNotice = InviteNotice(kind: .warn, title: m.title, text: m.text, id: "invite-notice")
+                } else if Self.isOffline(err) {
+                    inviteNotice = InviteNotice(kind: .err, title: "Couldn't open the shared vault", text: Self.acceptOffline, id: "invite-notice")
+                } else {
+                    finishFailed[r.id] = err
+                    inviteNotice = InviteNotice(kind: .err, title: "Couldn't open the shared vault", text: err, id: "invite-notice")
+                }
+            } else { finished = r; waitingSeen[r.id] = nil; finishFailed[r.id] = nil }
         }
+        app.savePeersIfDirty()
         if let f = finished {
             await app.loadVaults()
             await refresh(app: app)
@@ -793,7 +809,7 @@ extension ShareModel {
             inviteNotice = InviteNotice(kind: .info, title: "\(who) cancelled the invite", text: "Nothing was shared. \(name) is no longer in your invitations; only they can invite you again.", id: "invite-notice")
             for c in cancelled { waitingSeen[c.id] = nil }
         }
-        let open = InviteMap.recipientList(rows)
+        let open = InviteMap.recipientList(rows, finishFailed: Set(finishFailed.keys))
         for r in open where r.acceptedHere && InviteMap.stage(r) == .accepted { waitingSeen[r.id] = r }
         invites = open
         SharedGate.invites = open.count
@@ -817,6 +833,7 @@ extension ShareModel {
             return
         }
         acceptFailed.remove(id); inviteNotice = nil
+        app.savePeersIfDirty()
         await refreshInvites(app: app)
     }
 
@@ -834,6 +851,7 @@ extension ShareModel {
         if let st = InviteDebug.ownerStage { stageOwner(st, vault: vault, app: app); return }
         #endif
         let r: (String?, String?, String?) = await Task.detached { (try? s.vaultInvites(vaultId: vault), try? s.members(vaultId: vault), try? s.peersList()) }.value
+        app.savePeersIfDirty()
         if let j = r.1, let m = try? Decode.members(j) { members = m }
         pinList = CompareCodec.pins(r.2)
         guard let j = r.0, let rows = try? Decode.invites(j) else { return }
@@ -1420,6 +1438,23 @@ extension InviteMap {
         // The owner's view: an open invite that vanished without the invitee joining was declined.
         eq(gone(before: ["1": row("1", "pending")], now: [], memberIds: []).map(\.id), ["1"], "declined is seen")
         eq(gone(before: ["1": row("1", "accepted", invitee: "u")], now: [], memberIds: ["u"]).map(\.id), [], "joined is not declined")
+        // pia-109: approved -> finish; a failed finish stays listed and is not retried silently.
+        let appr = row("a", "approved", here: true), other = row("b", "approved", here: false)
+        eq(toFinish([appr, other, row("c", "accepted", here: true)]).map(\.id), ["a"], "approved here is finished")
+        eq(toFinish([appr], skipping: ["a"]).map(\.id), [], "no silent retry")
+        eq(recipientList([appr], finishFailed: ["a"]).map(\.id), ["a"], "failed finish stays listed")
+        eq(finishFailure("x invite_not_accepted y", sender: "n@k.io")?.title, "This invite wasn't accepted on this iPhone", "not accepted text")
+        eq(finishFailure("bad format: peer_key_changed:{}", sender: "n@k.io")?.title, "n@k.io's key changed", "key changed text")
+        eq(finishFailure("boom", sender: "n") == nil, true, "other errors fall through")
+        eq(rowTitle(row("p", "pending"), sender: "n@k.io"), "Shared vault from n@k.io", "unnamed row title")
+        // pia-109: the pin is saved after accept (only when dirty) and loaded on unlock.
+        var disk: String?, dirty = true, marked = 0
+        eq(PeerPersist.save(dirty: { dirty }, blob: { "BLOB" }, write: { disk = $0 }, saved: { dirty = false; marked += 1 }), true, "pin saved when dirty")
+        eq(disk, "BLOB", "blob written"); eq(marked, 1, "marked saved after write")
+        eq(PeerPersist.save(dirty: { dirty }, blob: { "X" }, write: { disk = $0 }, saved: { marked += 1 }), false, "clean store is not rewritten")
+        var loaded: String?
+        eq(PeerPersist.load(blob: disk, into: { loaded = $0 }), true, "pin loaded on unlock"); eq(loaded, "BLOB", "loaded the saved blob")
+        eq(PeerPersist.load(blob: nil, into: { _ in loaded = "bad" }), false, "no blob, nothing loaded")
         eq(SharedGate.showRow(items: 0, vaults: 0), false, "no row without anything")
         SharedGate.invites = 1
         eq(SharedGate.showRow(items: 0, vaults: 0), true, "an invite makes the row reachable")
