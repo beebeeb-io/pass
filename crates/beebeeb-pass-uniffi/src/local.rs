@@ -74,6 +74,15 @@ pub fn local_check_master_key(storage: Arc<dyn LocalStorage>, words: String) -> 
     Ok(LocalRoot::check_master_key(&file, &words)?)
 }
 
+/// Remove this local vault from the device after checking the 12 words (`wrong_words` if wrong,
+/// nothing touched). Deletes the vault file, attachments, device unlock secrets and snapshot.
+#[uniffi::export]
+pub fn remove_local_vault_from_device(storage: Arc<dyn LocalStorage>, words: String) -> R<()> {
+    let b = StorageBackend(storage);
+    let file = load_file(&b)?;
+    Ok(block_on(LocalRoot::remove_from_device(&file, &words, &b))?)
+}
+
 /// BIP39 word suggestions for a typed prefix (case-insensitive), at most `limit`.
 #[uniffi::export]
 pub fn local_word_suggestions(prefix: String, limit: u32) -> Vec<String> {
