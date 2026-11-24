@@ -274,11 +274,9 @@ impl PassSession {
         let mut g = self.g();
         let g = &mut *g;
         block_on(share::leave_vault(&g.auth, &vid))?;
-        let cache = g.client.cache_mut();
-        for (id, _) in cache.list_items(&vid)? {
-            cache.remove_item(&vid, &id)?;
-        }
-        cache.set_vault_revision(&vid, 0)?;
+        // Forget the key and cached items at once; a later join starts from revision 0.
+        g.client.drop_vault(&vid)?;
+        g.client.cache_mut().set_vault_revision(&vid, 0)?;
         Ok(())
     }
 
@@ -323,10 +321,12 @@ impl PassSession {
     }
 
     pub fn leave_vault(&self, vault_id: String) -> R<()> {
-        Ok(block_on(share::leave_vault(
-            &self.g().auth,
-            &uuid(&vault_id)?,
-        ))?)
+        let vid = uuid(&vault_id)?;
+        let mut g = self.g();
+        let g = &mut *g;
+        block_on(share::leave_vault(&g.auth, &vid))?;
+        g.client.drop_vault(&vid)?;
+        Ok(())
     }
 
     pub fn share_item(
