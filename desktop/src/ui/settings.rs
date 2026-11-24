@@ -26,12 +26,22 @@ pub(super) fn value(key: &str, words: &str, t: &Theme) -> El {
 
 /// One white card holding rows.
 pub(super) fn group(rows: Vec<El>, t: &Theme) -> El {
-    col()
+    let mut c = col()
         .w_full()
         .radius(10.0)
         .fill(t.paper)
-        .border(1.0, t.card_border)
-        .children(rows)
+        .border(1.0, t.card_border);
+    for (i, r) in rows.into_iter().enumerate() {
+        if i > 0 {
+            c = c.child(
+                row()
+                    .px(14.0)
+                    .child(el().grow(1.0).h(1.0).fill(t.card_border)),
+            );
+        }
+        c = c.child(r);
+    }
+    c
 }
 
 /// A row in a card: the title (and an optional second line) on the left, whatever `trailing` is on the right.
@@ -43,11 +53,20 @@ pub(super) fn item_row(
     red: bool,
     t: &Theme,
 ) -> El {
-    let color = if red {
-        crate::tokens::red_text(t.dark)
-    } else {
-        t.text
-    };
+    item_row_ic(key, title, sub, None, trailing, red, t)
+}
+
+/// `item_row` with an icon before the words (PW-O70).
+pub(super) fn item_row_ic(
+    key: &str,
+    title: &str,
+    sub: Option<&str>,
+    icon: Option<El>,
+    trailing: El,
+    red: bool,
+    t: &Theme,
+) -> El {
+    let color = if red { t.red } else { t.text };
     let mut words = col().gap(1.0).justify_center().child(label(
         &format!("{key}-title"),
         title,
@@ -74,6 +93,7 @@ pub(super) fn item_row(
         .items_center()
         .hover(t.hover)
         .focusable(true)
+        .children(icon)
         .child(words)
         .child(spacer())
         .child(trailing)
@@ -328,31 +348,60 @@ fn auto_lock(s: &State, t: &Theme) -> El {
 }
 
 fn data(s: &State, t: &Theme) -> El {
-    let go = |key: &str, words: &str| {
-        item_row(
+    let go = |key: &str, words: &str, ic: Ic| go_ic(key, words, Some(ic), t);
+    fn go_ic(key: &str, words: &str, ic: Option<Ic>, t: &Theme) -> El {
+        item_row_ic(
             key,
             words,
             None,
+            ic.map(|i| icon(i, t.text)),
             chevron(&format!("{key}-chev"), t),
             false,
             t,
         )
-    };
+    }
     let mut page = col()
         .gap(10.0)
-        .child(page_title(
-            "data-title",
-            "Data",
-            s.is_local()
-                .then_some("Everything here stays on this PC. Nothing is sent anywhere."),
-            t,
-        ))
+        .child(
+            col()
+                .gap(10.0)
+                .child(
+                    row()
+                        .gap(10.0)
+                        .items_center()
+                        .child(label("data-title", "Data", H1, t.text))
+                        .children(s.is_local().then(|| {
+                            row()
+                                .key("data-offline")
+                                .px(10.0)
+                                .h(22.0)
+                                .center()
+                                .radius(11.0)
+                                .fill(t.hover)
+                                .child(label(
+                                    "data-offline-label",
+                                    "Offline",
+                                    type_::BUTTON,
+                                    t.text_secondary,
+                                ))
+                        })),
+                )
+                .children(s.is_local().then(|| {
+                    label(
+                        "data-title-lede",
+                        "Everything here stays on this PC. Nothing is sent anywhere.",
+                        type_::BODY,
+                        t.text_secondary,
+                    )
+                    .wrap()
+                })),
+        )
         .child(section_label("data-label", "Data", t))
         .child(group(
             vec![
-                go("data-import", "Import from another manager")
+                go("data-import", "Import from another manager", Ic::Import)
                     .on_press(|s: &mut State| s.data_import()),
-                go("data-export", "Export a vault")
+                go("data-export", "Export a vault", Ic::Export)
                     .on_press(|s: &mut State| s.data_go(Screen::Export)),
             ],
             t,
@@ -360,13 +409,12 @@ fn data(s: &State, t: &Theme) -> El {
         .child(section_label("tools-label", "Vault tools", t))
         .child(group(
             {
-                let mut rows =
-                    vec![go("data-health", "Health")
-                        .on_press(|s: &mut State| s.data_go(Screen::Health))];
+                let mut rows = vec![go("data-health", "Health", Ic::Health)
+                    .on_press(|s: &mut State| s.data_go(Screen::Health))];
                 // Travel mode needs an account: a local vault (PW-O70) shows Health only.
                 if !s.is_local() {
                     rows.push(
-                        go("data-travel", "Travel mode")
+                        go("data-travel", "Travel mode", Ic::Travel)
                             .on_press(|s: &mut State| s.data_go(Screen::Travel)),
                     );
                 }
@@ -377,10 +425,11 @@ fn data(s: &State, t: &Theme) -> El {
     if show_remove_row(s.is_local()) {
         page = page
             .child(group(
-                vec![item_row(
+                vec![item_row_ic(
                     "data-remove",
                     "Remove this vault from this PC",
                     None,
+                    Some(icon(Ic::Trash, t.red)),
                     chevron("data-remove-chev", t),
                     true,
                     t,
@@ -389,19 +438,24 @@ fn data(s: &State, t: &Theme) -> El {
                 t,
             ))
             .child(
-                label(
-                    "data-remove-note",
-                    "Asks for your master key first. Backup files in your folder are not touched.",
-                    type_::BODY,
-                    t.text_secondary,
-                )
-                .wrap(),
+                col().px(16.0).child(
+                    label(
+                        "data-remove-note",
+                        "Asks for your master key first. Backup files in your folder are not touched.",
+                        type_::BODY,
+                        t.text_tertiary,
+                    )
+                    .wrap(),
+                ),
             );
     }
     page
 }
 
 const BOX_H: f32 = 34.0;
+const MONO13: rune::TextStyle = rune::TextStyle::new(13.0, 400.0)
+    .family(rune::tok::Family::Mono)
+    .lh(17.0);
 
 /// PW-O70b / PW-O70c: the 12 master key boxes over one text input (`State::phrase`), like the code boxes.
 fn remove_boxes(s: &State, wrong: bool, t: &Theme) -> El {
@@ -414,7 +468,8 @@ fn remove_boxes(s: &State, wrong: bool, t: &Theme) -> El {
     }
     .min(11);
     let red = crate::tokens::red_text(t.dark);
-    let (bw, gap) = (108.0, 6.0);
+    let gap = 6.0;
+    let bw = (344.0 - 2.0 * gap) / 3.0;
     let mut grid = col().gap(gap);
     for r in 0..4 {
         let mut line = row().gap(gap);
@@ -443,15 +498,10 @@ fn remove_boxes(s: &State, wrong: bool, t: &Theme) -> El {
                     &format!("remove-n-{i}"),
                     &(i + 1).to_string(),
                     type_::CAPTION_MONO_SM,
-                    t.text_tertiary,
+                    t.text_tertiary.alpha(0.7),
                 ));
             if !shown.is_empty() {
-                b = b.child(label(
-                    &format!("remove-word-{i}"),
-                    &shown,
-                    type_::META_MONO,
-                    t.text,
-                ));
+                b = b.child(label(&format!("remove-word-{i}"), &shown, MONO13, t.text));
             } else if on {
                 b = b.child(el().w(1.5).h(16.0).fill(crate::tokens::amber_deep()));
             }
@@ -463,6 +513,10 @@ fn remove_boxes(s: &State, wrong: bool, t: &Theme) -> El {
     let h = BOX_H * 4.0 + gap * 3.0;
     let _ = red;
     let capture = text_input(&s.phrase, type_::META_MONO)
+        .caret(
+            rune::oklch(0.0, 0.0, 0.0).alpha(0.0),
+            rune::oklch(0.0, 0.0, 0.0).alpha(0.0),
+        )
         .on_edit(|s: &mut State| &mut s.phrase)
         .on_submit(|s: &mut State, _| {
             if s.remove_key_ok() {
@@ -478,6 +532,11 @@ fn remove_boxes(s: &State, wrong: bool, t: &Theme) -> El {
         .w(w)
         .h(h);
     col().w(w).h(h).child(grid).child(capture)
+}
+
+/// A key glyph: the bow, the shaft.
+fn ring_key(c: rune::Color) -> El {
+    el().w(7.0).h(7.0).radius(3.5).border(1.5, c)
 }
 
 fn trust(key: &str, icon: usize, words: &str, t: &Theme) -> El {
@@ -516,12 +575,30 @@ fn remove_view(s: &State, t: &Theme) -> El {
                     "Stays on this PC. Nothing is sent anywhere.",
                     t,
                 ))
-                .child(trust(
-                    "trust-2",
-                    1,
-                    "No account needed. Your password or master key opens it.",
-                    t,
-                )),
+                .child(
+                    row()
+                        .gap(14.0)
+                        .child(
+                            col().w(24.0).child(el().h(2.0)).child(
+                                row().w(24.0).items_center().child(
+                                    row()
+                                        .items_center()
+                                        .child(ring_key(t.text_secondary))
+                                        .child(el().w(7.0).h(1.5).fill(t.text_secondary)),
+                                ),
+                            ),
+                        )
+                        .child(
+                            label(
+                                "trust-2",
+                                "No account needed. Your password or master key opens it.",
+                                type_::BODY,
+                                t.text_secondary,
+                            )
+                            .wrap()
+                            .grow(1.0),
+                        ),
+                ),
         )
         .child(el().w(1.0).h_full().fill(t.card_border));
     let mut c = col()
@@ -533,7 +610,7 @@ fn remove_view(s: &State, t: &Theme) -> El {
                 .role("button")
                 .label("Data".to_string())
                 .focusable(true)
-                .child(label("remove-back-label", "‹  Data", type_::CAPTION, t.text_secondary))
+                .child(label("remove-back-label", "‹  Data", type_::BUTTON, t.text_secondary))
                 .on_press(|s: &mut State| s.remove_back()),
         )
         .child(label("remove-title", "Remove this vault", H1, t.text))
@@ -556,7 +633,19 @@ fn remove_view(s: &State, t: &Theme) -> El {
                 .gap(8.0)
                 .radius(10.0)
                 .fill(red.alpha(0.12))
-                .child(label("remove-wrong-mark", "!", type_::LIST_ITEM, red))
+                .child(
+                    el().w(16.0)
+                        .h(16.0)
+                        .radius(8.0)
+                        .border(1.5, red)
+                        .center()
+                        .child(label(
+                            "remove-wrong-mark",
+                            "!",
+                            TextStyle::new(10.0, 700.0).lh(12.0),
+                            red,
+                        )),
+                )
                 .child(
                     col()
                         .gap(2.0)
@@ -564,14 +653,14 @@ fn remove_view(s: &State, t: &Theme) -> El {
                         .child(label(
                             "remove-wrong-title",
                             "That master key doesn't open this vault",
-                            type_::LIST_ITEM,
+                            type_::LABEL,
                             t.text,
                         ))
                         .child(
                             label(
                                 "remove-wrong-body",
                                 "Check the words against what you wrote down. Nothing was removed.",
-                                type_::BODY,
+                                type_::BUTTON,
                                 t.text_secondary,
                             )
                             .wrap(),
@@ -589,7 +678,7 @@ fn remove_view(s: &State, t: &Theme) -> El {
             .wrap(),
         );
     }
-    c = c.child(remove_boxes(s, wrong, t));
+    c = c.child(remove_boxes(s, wrong, t)).child(el().h(5.0));
     let go = row()
         .key("remove-go")
         .role("button")
@@ -602,13 +691,14 @@ fn remove_view(s: &State, t: &Theme) -> El {
         .fill(if ok {
             crate::tokens::red_fill()
         } else {
-            crate::tokens::red_fill().alpha(0.45)
+            rune::oklch(0.80, 0.09, 20.0)
         })
+        .child(icon(Ic::Trash, rune::oklch(1.0, 0.0, 0.0)))
         .child(label(
             "remove-go-label",
             "Remove vault",
             type_::BUTTON,
-            rune::oklch(1.0, 0.0, 0.0).alpha(if ok { 1.0 } else { 0.8 }),
+            rune::oklch(1.0, 0.0, 0.0),
         ));
     c = c.child(if ok {
         go.focusable(true)
