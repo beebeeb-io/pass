@@ -139,3 +139,30 @@ fn set_password_replaces_the_old_one() {
     let r = LocalRoot::open_password(&file, "Another-Pass-77-Words").unwrap();
     assert_eq!(r.pass_root().as_bytes(), root.pass_root().as_bytes());
 }
+
+#[test]
+fn check_master_key_verifies_without_password_or_write() {
+    use beebeeb_pass::local::master_key_word_suggestions;
+    let (root, file) = LocalRoot::create(PW, 1).unwrap();
+    let phrase = root.phrase(&file).unwrap();
+    let before = serde_json::to_string(&file).unwrap();
+    LocalRoot::check_master_key(&file, &phrase).unwrap();
+    LocalRoot::check_master_key(&file, &phrase.to_uppercase()).unwrap();
+    let (_, other) = LocalRoot::create(PW, 1).unwrap();
+    let other_phrase = LocalRoot::open_password(&other, PW)
+        .unwrap()
+        .phrase(&other)
+        .unwrap();
+    for bad in [other_phrase.as_str(), "not a phrase", ""] {
+        assert!(matches!(
+            LocalRoot::check_master_key(&file, bad),
+            Err(PassError::Auth(c)) if c == "wrong_words"
+        ));
+    }
+    assert_eq!(serde_json::to_string(&file).unwrap(), before);
+
+    assert_eq!(master_key_word_suggestions("ABAN", 5), vec!["abandon"]);
+    assert_eq!(master_key_word_suggestions("ab", 3).len(), 3);
+    assert!(master_key_word_suggestions("", 3).is_empty());
+    assert!(master_key_word_suggestions("zzz", 3).is_empty());
+}

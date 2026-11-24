@@ -252,6 +252,21 @@ pub struct LocalRoot {
     store_id: Uuid,
 }
 
+/// BIP39 English words starting with `prefix` (case-insensitive, outer spaces ignored), in list
+/// order, at most `limit`. An empty prefix gives none.
+pub fn master_key_word_suggestions(prefix: &str, limit: usize) -> Vec<String> {
+    let p = prefix.trim().to_ascii_lowercase();
+    if p.is_empty() {
+        return Vec::new();
+    }
+    bip39::Language::English
+        .words_by_prefix(&p)
+        .iter()
+        .take(limit)
+        .map(|w| w.to_string())
+        .collect()
+}
+
 impl LocalRoot {
     pub fn password_check(password: &str) -> beebeeb_core::onboarding::PasswordEvaluation {
         beebeeb_core::onboarding::evaluate_password(
@@ -337,7 +352,18 @@ impl LocalRoot {
     }
 
     pub fn open_phrase(f: &LocalRootFile, phrase: &str) -> Result<LocalRoot, PassError> {
-        let wrong = || PassError::Auth("wrong_phrase".into());
+        let master = Self::phrase_master(f, phrase, "wrong_phrase")?;
+        Self::from_master(master, f.store_id)
+    }
+
+    /// Verify-only: do these 12 words belong to this store? No password, no write. Wrong or
+    /// malformed words are `Auth("wrong_words")`.
+    pub fn check_master_key(f: &LocalRootFile, words: &str) -> Result<(), PassError> {
+        Self::phrase_master(f, words, "wrong_words").map(|_| ())
+    }
+
+    fn phrase_master(f: &LocalRootFile, phrase: &str, code: &str) -> Result<MasterKey, PassError> {
+        let wrong = || PassError::Auth(code.into());
         let master = master_from_phrase(phrase).map_err(|_| wrong())?;
         open_raw_with_aad(
             &phrase_key(&master),
@@ -345,7 +371,7 @@ impl LocalRoot {
             f.store_id.as_bytes(),
         )
         .map_err(|_| wrong())?;
-        Self::from_master(master, f.store_id)
+        Ok(master)
     }
 
     pub fn set_password(&self, f: &mut LocalRootFile, password: &str) -> Result<(), PassError> {

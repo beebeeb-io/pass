@@ -605,6 +605,7 @@ dependencies = [
  "base64 0.23.1",
  "beebeeb-api",
  "beebeeb-core",
+ "bip39",
  "csv",
  "hkdf 0.12.4",
  "hmac 0.12.1",
