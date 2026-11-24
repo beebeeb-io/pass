@@ -27,23 +27,31 @@ final class ShareModel: ObservableObject {
         return o.item
     }
 
-    /// Returns nil on success, else a message.
-    func share(app: AppModel, vault: String, item: String, email: String, role: String) async -> String? {
+    /// The pins this device holds (core's peers store), to tell a person compared before.
+    func pins(app: AppModel) async -> [PeerPin] {
         let s = app.session
-        let err: String? = await Task.detached {
-            // The safety-number compare screen is not drawn yet: core refuses a first share to an address
-            // (compare_required) unless the recipient was compared before, so show that instead of a raw code.
-            do { try s.shareItem(vaultId: vault, itemId: item, email: email, roleName: role, compared: false, keyFp: ""); return nil }
-            catch {
+        let j: String? = await Task.detached { try? s.peersList() }.value
+        return CompareCodec.pins(j)
+    }
+
+    /// `repinKey`: after a changed key was compared, pin the new key first (core refuses to seal otherwise).
+    func share(app: AppModel, vault: String, item: String, email: String, role: String,
+               compared: Bool = false, keyFp: String = "", repinUser: String? = nil) async -> ShareOutcome {
+        let s = app.session
+        let pins = await pins(app: app)
+        let pin = pins.first { $0.email.caseInsensitiveCompare(email) == .orderedSame }
+        let out: ShareOutcome = await Task.detached {
+            do {
+                if let u = repinUser { try s.peerRepin(email: email, userId: u, compared: true, keyFp: keyFp) }
+                try s.shareItem(vaultId: vault, itemId: item, email: email, roleName: role, compared: compared, keyFp: keyFp)
+                return .done
+            } catch {
                 let m = AppModel.message(error)
-                if m.contains("compare_required") { return "Sharing with a new contact needs a safety-number check first. That check isn't available in this version of the app yet." }
-                if m.contains("peer_key_changed") { return "This contact's security key changed. Sharing is paused until you compare safety numbers." }
-                if m.contains("unknown_recipient") { return "No Beebeeb account uses that address. Nothing was shared." }
-                return m
+                return CompareCodec.outcome(for: m, pin: pin) ?? .failed(m)
             }
         }.value
-        if err == nil, !(sharedOut[item] ?? []).contains(where: { $0.caseInsensitiveCompare(email) == .orderedSame }) { sharedOut[item, default: []].append(email) }
-        return err
+        if case .done = out, !(sharedOut[item] ?? []).contains(where: { $0.caseInsensitiveCompare(email) == .orderedSame }) { sharedOut[item, default: []].append(email) }
+        return out
     }
 }
 
@@ -78,8 +86,16 @@ struct ShareSheet: View {
     @State private var working = false
     @State private var error: String?
     @State private var done: String?
+    @State private var compare: CompareInfo?
+    @State private var phase: ComparePhase = .ask
+    @State private var unknown = false
+    @State private var pins: [PeerPin] = []
 
     private var valid: Bool { email.contains("@") && email.contains(".") }
+    private var typed: String { email.trimmingCharacters(in: .whitespaces).lowercased() }
+    private var verifiedPin: PeerPin? { pins.first { $0.compared && $0.email == typed } }
+    /// Share stays off while a compare is open and not confirmed.
+    private var canShare: Bool { valid && !working && (compare == nil || phase == .matched) }
 
     var body: some View {
         NavigationStack {
@@ -94,7 +110,23 @@ struct ShareSheet: View {
                         }.frame(maxWidth: .infinity).padding(.top, 40).accessibilityIdentifier("share-done")
                     } else {
                         BBField(label: "Beebeeb address", icon: "envelope", text: $email, id: "share-email") {
-                            EmptyView()
+                            if compare?.changed == true { StatusPill(text: "Key changed", icon: "shield", kind: .red, id: "share-pill-changed") }
+                            else if compare != nil { StatusPill(text: "Found", icon: "checkmark", id: "share-pill-found") }
+                            else if verifiedPin != nil { StatusPill(text: "Verified", icon: "shield", id: "share-pill-verified") }
+                        }
+                        .overlay(alignment: .bottom) {
+                            if unknown { RoundedRectangle(cornerRadius: Radius.xl).stroke(t.redText, lineWidth: 1.5).frame(height: 46).allowsHitTesting(false) }
+                        }
+                        .onChange(of: email) { _, _ in
+                            if compare != nil || unknown || error != nil { compare = nil; phase = .ask; unknown = false; error = nil }
+                        }
+                        if unknown { UnknownRecipientNote() }
+                        if let compare {
+                            CompareCard(info: compare, email: typed, phase: phase,
+                                        onMatch: { phase = .matched }, onMismatch: { phase = .mismatch },
+                                        onUndo: { phase = .ask }, onAgain: { phase = .ask })
+                        } else if let p = verifiedPin {
+                            VerifiedCard(email: typed, date: p.date)
                         }
                         HStack {
                             Text("Permission").font(.system(size: 17))
@@ -103,21 +135,22 @@ struct ShareSheet: View {
                                 Text("Can view").tag(false); Text("Can edit").tag(true)
                             }.pickerStyle(.segmented).frame(width: 190).accessibilityIdentifier("share-permission")
                         }.padding(.top, 6)
-                        Label("The recipient needs a Beebeeb account. They get \(row.item.title) re-encrypted for them; Beebeeb can't read it.",
+                        if !unknown { Label("The recipient needs a Beebeeb account. They get \(row.item.title) re-encrypted for them; Beebeeb can't read it.",
                               systemImage: "info.circle")
                             .font(.system(size: 13)).foregroundStyle(t.textSecondary).padding(12)
-                            .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
+                            .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl)) }
                         if let error {
                             Text(error).font(.system(size: 13)).foregroundStyle(t.redText).accessibilityIdentifier("share-error")
                         }
-                        Button { Task { await send() } } label: {
+                        if !unknown { Button { Task { await send() } } label: {
                             Text(working ? "Sharing." : "Share").font(.system(size: 17, weight: .semibold)).frame(maxWidth: .infinity).frame(height: 50)
                                 .background(t.accent, in: RoundedRectangle(cornerRadius: Radius.xl)).foregroundStyle(t.accentTextOn)
-                        }.disabled(!valid || working).opacity(valid ? 1 : 0.5).accessibilityIdentifier("share-submit")
+                        }.disabled(!canShare).opacity(canShare ? 1 : 0.5).accessibilityIdentifier("share-submit") }
                     }
                 }.padding(16)
             }
             .background(t.surface)
+            .task { pins = await shares.pins(app: app) }
             .navigationTitle("Share \(row.item.title)").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button(done == nil ? "Cancel" : "Close") { dismiss() }.accessibilityIdentifier("share-cancel") }
@@ -128,10 +161,17 @@ struct ShareSheet: View {
 
     private func send() async {
         working = true; error = nil; defer { working = false }
-        let e = email.trimmingCharacters(in: .whitespaces).lowercased()
-        if let m = await shares.share(app: app, vault: row.vaultId, item: row.id, email: e, role: canEdit ? "editor" : "viewer") {
-            error = m
-        } else { done = e }
+        let e = typed
+        let matched = phase == .matched ? compare : nil
+        let r = await shares.share(app: app, vault: row.vaultId, item: row.id, email: e, role: canEdit ? "editor" : "viewer",
+                                   compared: matched != nil, keyFp: matched?.keyFp ?? "",
+                                   repinUser: matched?.changed == true ? matched?.userId : nil)
+        switch r {
+        case .done: done = e
+        case .compare(let info): compare = info; phase = .ask; pins = await shares.pins(app: app)
+        case .unknownRecipient: unknown = true
+        case .failed(let m): error = m
+        }
     }
 }
 
