@@ -218,6 +218,7 @@ struct ItemView: View {
     @State private var editing: Draft?
     @State private var confirmDelete = false
     @State private var sharing = false
+    @State var deletingPasskey: PassPasskey?
     @EnvironmentObject var shares: ShareModel
     @State private var now = Date()
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -275,6 +276,7 @@ struct ItemView: View {
                         }
                     }
                 }
+                ForEach(item.passkeys, id: \.id) { passkeyBlock($0) }
                 if !item.notes.isEmpty { fieldRow("Notes", item.notes, id: "field-notes", copy: item.notes) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Created \(date(item.created))")
@@ -312,12 +314,20 @@ struct ItemView: View {
             Button("Delete", role: .destructive) { Task { if await app.delete(row) { dismiss() } } }.accessibilityIdentifier("confirm-delete")
             Button("Cancel", role: .cancel) {}
         } message: { Text("This removes it from every device.") }
+        .confirmationDialog("Delete this passkey?", isPresented: Binding(get: { deletingPasskey != nil }, set: { if !$0 { deletingPasskey = nil } }),
+                            titleVisibility: .visible) {
+            Button("Delete passkey", role: .destructive) {
+                if let p = deletingPasskey { Task { _ = await app.deletePasskey(row, passkeyId: p.id) } }
+                deletingPasskey = nil
+            }.accessibilityIdentifier("confirm-delete-passkey")
+            Button("Cancel", role: .cancel) { deletingPasskey = nil }
+        } message: { Text("You will not be able to sign in with it on \(deletingPasskey?.rpId ?? "this site") any more. The login stays.") }
     }
 
     private func spaced(_ c: String) -> String {
         c.count == 6 ? "\(c.prefix(3)) \(c.suffix(3))" : c
     }
-    private func date(_ ms: Int64) -> String {
+    func date(_ ms: Int64) -> String {
         let f = DateFormatter(); f.dateFormat = "d MMM yyyy, HH:mm"
         return f.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
     }
@@ -348,6 +358,37 @@ struct ItemView: View {
 }
 
 extension ItemView {
+    /// PI-18: a saved passkey. Website, user, created, and whether it is backed up. The offline vault is on this iPhone
+    /// only, so it is "Not backed up"; an account vault syncs, so it is "Backed up".
+    func passkeyBlock(_ p: PassPasskey) -> some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            HStack(spacing: 8) {
+                Image(systemName: "person.badge.key").foregroundStyle(t.textSecondary)
+                Text("Passkey").font(.system(size: 17, weight: .semibold))
+            }.padding(.top, 6)
+            fieldRow("Website", p.rpId, mono: true, id: "passkey-rp", copy: p.rpId)
+            fieldRow("Username", p.userName, id: "passkey-user", copy: p.userName, icon: p.userName.contains("@") ? "envelope" : "person")
+            fieldRow("Created", date(p.created), mono: true, id: "passkey-created", icon: "calendar")
+            fieldRow("Backed up", app.localUnlocked ? "Not backed up" : "Backed up", id: "passkey-backed-up", icon: "icloud")
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "shield").foregroundStyle(t.accentDeep)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Stored encrypted").font(.system(size: 14, weight: .semibold))
+                    Text("The passkey's private key is encrypted with your vault key. Beebeeb can't use it or read it.")
+                        .font(.system(size: 13)).foregroundStyle(t.textSecondary)
+                }
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(t.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: Radius.xl))
+            Button(role: .destructive) { deletingPasskey = p } label: {
+                Label("Delete passkey", systemImage: "trash").frame(maxWidth: .infinity).padding(.vertical, 12)
+                    .foregroundStyle(t.redText)
+                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+            }.accessibilityIdentifier("delete-passkey")
+        }
+    }
+
     @ViewBuilder func copyButton(_ copy: String?) -> some View {
         if let copy {
             Button { UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: copy]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true]) }
