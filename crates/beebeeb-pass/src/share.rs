@@ -38,6 +38,9 @@ pub struct Member {
     #[serde(default)]
     pub email: String,
     pub role: Role,
+    /// When the member joined, as the server sent it (ISO 8601 UTC); empty when missing.
+    #[serde(default)]
+    pub joined_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,6 +176,7 @@ pub async fn members<D: HttpDriver>(
                 user_id: s(m, "user_id"),
                 email: s(m, "email"),
                 role: role_of(m)?,
+                joined_at: s(m, "joined_at"),
             })
         })
         .collect()
