@@ -518,7 +518,10 @@ enum ImportScreen {
 @MainActor
 final class ImportModel: ObservableObject {
     @Published var screen: ImportScreen = .offer
-    @Published var picking: ImportSource?
+    /// Presents the picker. SwiftUI clears it when the picker dismisses, before the completion runs,
+    /// so the source the completion needs is kept apart in `pickedSource`.
+    @Published var picking: ImportSource? { didSet { if let p = picking { pickedSource = p } } }
+    private(set) var pickedSource: ImportSource?
     private var lastSource: ImportSource = .onePassword
 
     static func sizeText(_ n: Int) -> String {
@@ -545,6 +548,13 @@ final class ImportModel: ObservableObject {
                 screen = .failed(source, "That file has no items to import. Choose the file \(source.name) saved when you exported, or pick another source.")
             } else { screen = .preview(ImportPending(source: source, fileName: name, size: data.count, data: data, preview: p)) }
         }
+    }
+
+    /// The picker's completion: loads with the source captured when the picker opened.
+    func finishPick(_ result: Result<URL, Error>) {
+        guard let s = pickedSource else { return }
+        pickedSource = nil
+        if case .success(let u) = result { Task { await load(u, source: s) } }
     }
 
     func chooseAnother() { picking = lastSource }
@@ -619,12 +629,7 @@ struct LocalImportView: View {
         }
         .fileImporter(isPresented: Binding(get: { model.picking != nil }, set: { if !$0 { model.picking = nil } }),
                       allowedContentTypes: [.item]) { result in
-            let s = model.picking; model.picking = nil
-            guard let s else { return }
-            switch result {
-            case .success(let u): Task { await model.load(u, source: s) }
-            case .failure: break
-            }
+            model.finishPick(result)
         }
         .sheet(item: $shared) { f in ShareFileSheet(url: f.url) { try? FileManager.default.removeItem(at: f.url); shared = nil } }
         .onAppear {
