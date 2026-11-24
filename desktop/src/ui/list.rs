@@ -4,13 +4,17 @@
 use super::*;
 use crate::app::{actions_for, counts, groups, tags, View};
 
-pub(super) const FILTERS: [(&str, Option<ItemType>); 5] = [
+pub(super) const FILTERS: [(&str, Option<ItemType>); 6] = [
     ("All items", None),
     ("Logins", Some(ItemType::Login)),
-    ("Secure notes", Some(ItemType::Note)),
+    ("Notes", Some(ItemType::Note)),
+    ("Servers", Some(ItemType::Ssh)),
     ("Cards", Some(ItemType::Card)),
     ("Identities", Some(ItemType::Identity)),
 ];
+
+/// The chips above the list: the first five filters (PM-03).
+const CHIPS: usize = 5;
 
 pub(super) fn nav(key: &str, words: &str, on: bool, t: &Theme) -> El {
     row()
@@ -32,167 +36,238 @@ pub(super) fn nav(key: &str, words: &str, on: bool, t: &Theme) -> El {
         ))
 }
 
-pub(super) fn lock_label(s: &State) -> String {
+fn lock_label(s: &State) -> String {
     match s.auto_lock_secs() {
         Some(secs) => format!("Auto-lock: {} min", (secs / 60.0).round()),
         None => "Auto-lock: never".to_string(),
     }
 }
 
+/// Outline icons for the sidebar, the list rows and the top bar, drawn from boxes (PM-03).
+#[derive(Clone, Copy)]
+pub(super) enum Ic {
+    All,
+    Login,
+    Note,
+    Server,
+    Card,
+    Ident,
+    Fav,
+    Archive,
+    Trash,
+    Tag,
+    Gen,
+    Import,
+    Send,
+    Shared,
+    Health,
+    Emerg,
+    Travel,
+    Export,
+    Gear,
+    Search,
+    SignOut,
+}
+
+fn ring(d: f32, c: rune::Color) -> El {
+    el().w(d).h(d).radius(d / 2.0).border(1.5, c)
+}
+
+fn boxr(w: f32, h: f32, r: f32, c: rune::Color) -> El {
+    col()
+        .w(w)
+        .h(h)
+        .radius(r)
+        .border(1.5, c)
+        .items_center()
+        .justify_center()
+}
+
+fn bar(w: f32, c: rune::Color) -> El {
+    el().w(w).h(1.5).radius(1.0).fill(c)
+}
+
+fn glyph(s: &str, c: rune::Color) -> El {
+    text(s.to_string()).font(type_::LIST_ITEM).color(c)
+}
+
+pub(super) fn icon(k: Ic, c: rune::Color) -> El {
+    let b = col().w(16.0).h(16.0).items_center().justify_center();
+    match k {
+        Ic::All => b.child(row().items_center().child(ring(8.0, c)).child(bar(6.0, c))),
+        Ic::Login => b
+            .child(boxr(7.0, 7.0, 3.5, c))
+            .child(boxr(12.0, 8.0, 2.0, c)),
+        Ic::Note => b.child(
+            boxr(11.0, 14.0, 2.0, c)
+                .gap(2.0)
+                .child(bar(5.0, c))
+                .child(bar(5.0, c)),
+        ),
+        Ic::Server => b.child(text(">_".to_string()).font(type_::KBD).color(c)),
+        Ic::Card => b.child(boxr(14.0, 10.0, 2.0, c).gap(2.0).child(bar(9.0, c))),
+        Ic::Ident => b.child(
+            row()
+                .w(14.0)
+                .h(10.0)
+                .radius(2.0)
+                .border(1.5, c)
+                .items_center()
+                .px(2.0)
+                .gap(2.0)
+                .child(ring(4.0, c))
+                .child(bar(4.0, c)),
+        ),
+        Ic::Fav => b.child(glyph("\u{2605}", c)),
+        Ic::Archive => b
+            .child(boxr(14.0, 4.0, 1.0, c))
+            .child(boxr(12.0, 7.0, 1.0, c)),
+        Ic::Trash => b.child(bar(12.0, c)).child(boxr(9.0, 10.0, 2.0, c)),
+        Ic::Tag => b.child(glyph("#", c)),
+        Ic::Gen => b.child(glyph("\u{2735}", c)),
+        Ic::Import => b.child(glyph("\u{2193}", c)),
+        Ic::Send => b.child(glyph("\u{2197}", c)),
+        Ic::Shared => b.child(glyph("\u{2199}", c)),
+        Ic::Health => b.child(
+            ring(12.0, c)
+                .center()
+                .child(el().w(4.0).h(4.0).radius(2.0).fill(c)),
+        ),
+        Ic::Emerg => b.child(boxr(10.0, 13.0, 2.0, c).child(bar(4.0, c))),
+        Ic::Travel => b.child(ring(13.0, c).center().child(bar(9.0, c))),
+        Ic::Export => b.child(glyph("\u{2191}", c)),
+        Ic::Gear => b.child(ring(13.0, c).center().child(ring(4.0, c))),
+        Ic::Search => b.child(ring(11.0, c)),
+        Ic::SignOut => b.child(glyph("\u{2192}", c)),
+    }
+}
+
+/// Two letters from the account address, for the round avatar.
+fn initials_of(email: &str) -> String {
+    let local = email.split('@').next().unwrap_or("");
+    let mut parts = local
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|p| !p.is_empty());
+    let a = parts.next().unwrap_or("");
+    let s: String = match parts.next() {
+        Some(b) => a.chars().take(1).chain(b.chars().take(1)).collect(),
+        None => a.chars().take(2).collect(),
+    };
+    if s.is_empty() {
+        "?".to_string()
+    } else {
+        s.to_uppercase()
+    }
+}
+
+fn round_avatar(key: &str, email: &str, size: f32, t: &Theme) -> El {
+    row()
+        .w(size)
+        .h(size)
+        .radius(size / 2.0)
+        .center()
+        .fill(t.accent_wash)
+        .child(label(
+            key,
+            &initials_of(email),
+            type_::AVATAR_INITIALS,
+            t.text,
+        ))
+}
+
+fn icon_btn(key: &str, words: &str, ic: Ic, t: &Theme) -> El {
+    row()
+        .key(key.to_string())
+        .role("button")
+        .label(words.to_string())
+        .w(24.0)
+        .h(24.0)
+        .center()
+        .radius(6.0)
+        .hover(t.hover)
+        .press(t.press)
+        .focusable(true)
+        .child(icon(ic, t.text_secondary))
+}
+
+/// A sidebar item: icon, name, count muted at the right (PM-03).
+fn side_nav(key: &str, ic: Ic, words: &str, n: Option<usize>, on: bool, t: &Theme) -> El {
+    let mut r = row()
+        .key(key.to_string())
+        .role("button")
+        .label(words.to_string())
+        .h(25.0)
+        .px(8.0)
+        .gap(10.0)
+        .items_center()
+        .radius(7.0)
+        .fill(if on { t.selection_row } else { t.sidebar_bg })
+        .hover(t.hover)
+        .focusable(true)
+        .child(icon(ic, t.text_secondary))
+        .child(label(
+            &format!("{key}-label"),
+            words,
+            type_::LIST_ITEM,
+            t.text,
+        ))
+        .child(spacer());
+    if let Some(n) = n {
+        r = r.child(label(
+            &format!("{key}-count"),
+            &n.to_string(),
+            type_::BADGE,
+            t.text_tertiary,
+        ));
+    }
+    r
+}
+
+fn section(key: &str, words: &str, t: &Theme) -> El {
+    row()
+        .px(8.0)
+        .py(2.0)
+        .child(label(key, words, type_::SECTION_LABEL, t.text_tertiary))
+}
+
+fn sidebar_brand(t: &Theme) -> El {
+    row()
+        .px(8.0)
+        .gap(8.0)
+        .items_center()
+        .child(super::auth::logo_mark(24.0))
+        .child(
+            col()
+                .gap(1.0)
+                .child(
+                    row()
+                        .child(label("wordmark", "beebeeb", type_::WORDMARK, t.text))
+                        .child(label(
+                            "wordmark-io",
+                            ".io",
+                            type_::WORDMARK,
+                            crate::tokens::amber(),
+                        )),
+                )
+                .child(label(
+                    "product",
+                    "PASS",
+                    type_::CAPTION_MONO_SM,
+                    t.text_secondary,
+                )),
+        )
+}
+
 pub(super) fn vault(s: &State, t: &Theme) -> El {
-    #[cfg(target_os = "macos")]
-    let sidebar = sidebar_mac(s, t);
-    #[cfg(not(target_os = "macos"))]
-    let Some(open) = &s.open
-    else {
+    let Some(open) = &s.open else {
         return el();
     };
-    #[cfg(not(target_os = "macos"))]
-    // Fixed top to bottom: lockup, vault (switcher, offline label), the tools, the footer. The vault's views
-    // (filters, favourites, tags) take the space left and scroll, so Health to Settings and Lock now / Sign
-    // out stay in a 962x672 window (po-19).
-    let views_list = col()
-        .w_full()
-        .h(0.0)
-        .grow(1.0)
-        .gap(2.0)
-        .scroll(rune::ScrollSpec {
-            stick_bottom: false,
-        })
-        .children(FILTERS.iter().enumerate().map(|(i, (name, kind))| {
-            let kind = *kind;
-            nav(
-                &format!("filter-{i}"),
-                name,
-                s.pane == Pane::Detail && s.list.view == View::All && s.filter == kind,
-                t,
-            )
-            .h(26.0)
-            .on_press(move |s: &mut State| s.set_filter(kind))
-        }))
-        .child(el().h(6.0))
-        .children(views(s, t).into_iter().map(|e| e.h(26.0)));
-    #[cfg(not(target_os = "macos"))]
-    let tools = col()
-        .w_full()
-        .gap(1.0)
-        .child(
-            nav("nav-new", "New item", s.pane == Pane::Edit, t)
-                .h(24.0)
-                .on_press(|s: &mut State| s.new_item()),
-        )
-        .child(
-            nav("nav-generator", "Generator", s.pane == Pane::Generator, t)
-                .h(24.0)
-                .on_press(|s: &mut State| s.open_generator()),
-        )
-        .child(
-            nav("nav-import", "Import", s.pane == Pane::Import, t)
-                .h(24.0)
-                .on_press(|s: &mut State| s.open_import()),
-        )
-        .child(
-            nav("nav-send", "Send links", false, t)
-                .h(24.0)
-                .on_press(|s: &mut State| s.open_send()),
-        )
-        .child(
-            nav("nav-incoming", "Shared with me", false, t)
-                .h(24.0)
-                .on_press(|s: &mut State| s.open_incoming()),
-        )
-        .child(
-            nav("nav-health", "Health", false, t)
-                .h(24.0)
-                .on_press(|s: &mut State| s.open_health()),
-        )
-        .child(
-            nav("nav-emergency", "Emergency access", false, t)
-                .h(24.0)
-                .on_press(|s: &mut State| s.open_emergency()),
-        )
-        .child(
-            nav("nav-travel", "Travel mode", false, t)
-                .h(24.0)
-                .on_press(|s: &mut State| s.open_travel()),
-        )
-        .child(
-            nav("nav-export", "Export", false, t)
-                .h(24.0)
-                .on_press(|s: &mut State| s.open_export()),
-        )
-        .child(
-            nav("nav-settings", "Settings", false, t)
-                .h(24.0)
-                .on_press(|s: &mut State| s.open_settings()),
-        );
-    #[cfg(not(target_os = "macos"))]
-    let sidebar = col()
-        .w(200.0)
-        .h_full()
-        .px(8.0)
-        .py(12.0)
-        .gap(2.0)
-        .fill(t.sidebar_bg)
-        .child(lockup(t))
-        .child(el().h(8.0))
-        .child(col().w_full().gap(2.0).children(vault_section(s, t)))
-        .child(el().h(4.0))
-        .child(views_list)
-        .child(el().h(4.0))
-        .child(tools)
-        .child(el().h(4.0))
-        .child(el().h(1.0).w_full().fill(t.card_border))
-        .child(match &s.note {
-            // Offline, the banner above the list carries the reason.
-            Some(words) if open.online => {
-                label("side-note", words, type_::STATUS, t.text_secondary)
-            }
-            _ => el().h(0.0),
-        })
-        .child(
-            nav("auto-lock", &lock_label(s), false, t)
-                .on_press(|s: &mut State| s.cycle_auto_lock()),
-        )
-        .child(
-            row()
-                .gap(6.0)
-                .child(
-                    outline("lock-now", "Lock now", t)
-                        .h(28.0)
-                        .px(8.0)
-                        .w(0.0)
-                        .grow(1.0)
-                        .on_press(|s: &mut State| s.lock()),
-                )
-                .child(
-                    outline("sign-out", "Sign out", t)
-                        .h(28.0)
-                        .px(8.0)
-                        .w(0.0)
-                        .grow(1.0)
-                        .on_press(|s: &mut State| s.sign_out()),
-                ),
-        );
-
-    if s.open.is_none() {
-        return el();
-    }
+    let sidebar = sidebar(s, t);
     let visible = s.visible();
     let list = col()
-        .w(250.0)
+        .w(262.0)
         .h_full()
         .fill(t.bg)
-        .child(row().h(44.0).px(14.0).items_center().child(label(
-            "list-title",
-            &format!(
-                "{} {}",
-                visible.len(),
-                if visible.len() == 1 { "item" } else { "items" }
-            ),
-            type_::TITLE,
-            t.text,
-        )))
         .child(chips(s, t))
         .child(match s.list.menu {
             Some(i) => menu(s, i, t),
@@ -218,21 +293,23 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         Pane::Generator => generator(s, t),
         Pane::Import => import(s, t),
     };
+    let email = s.account_email().to_string();
     let top = row()
         .h(52.0)
-        .px(14.0)
-        .gap(12.0)
+        .px(18.0)
+        .gap(10.0)
         .items_center()
         .fill(t.bg)
         .child(
             row()
-                .w(0.0)
-                .grow(1.0)
-                .h(32.0)
+                .w(420.0)
+                .h(30.0)
                 .px(10.0)
+                .gap(8.0)
                 .items_center()
                 .radius(8.0)
                 .fill(t.field)
+                .child(icon(Ic::Search, t.text_tertiary))
                 .child(
                     text_input(&s.search, type_::SEARCH)
                         .key("vault-search".to_string())
@@ -245,82 +322,82 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                 )
                 .children(search_hint(t)),
         )
-        .child(primary("top-new", "New item", t).on_press(|s: &mut State| s.new_item()));
-    row().w_full().h_full().child(sidebar).child(
-        col()
-            .w(0.0)
-            .grow(1.0)
-            .h_full()
-            .child(top)
-            .child(offline_banner(s, t))
-            .child(content_row(
-                row().w_full().grow(1.0).child(list).child(pane),
-            )),
-    )
+        .child(spacer())
+        .child(
+            row()
+                .key("top-new".to_string())
+                .role("button")
+                .label("New item".to_string())
+                .h(28.0)
+                .px(12.0)
+                .gap(6.0)
+                .items_center()
+                .radius(6.0)
+                .fill(t.accent)
+                .focusable(true)
+                .child(
+                    text("+".to_string())
+                        .font(type_::BUTTON)
+                        .color(t.accent_text_on),
+                )
+                .child(label(
+                    "top-new-label",
+                    "New item",
+                    type_::BUTTON,
+                    t.accent_text_on,
+                ))
+                .on_press(|s: &mut State| s.new_item()),
+        )
+        .child(round_avatar("top-avatar", &email, 28.0, t));
+    let _ = open;
+    row()
+        .w_full()
+        .h_full()
+        .child(sidebar)
+        .child(el().w(1.0).h_full().fill(t.card_border))
+        .child(
+            col()
+                .w(0.0)
+                .grow(1.0)
+                .h_full()
+                .child(top)
+                .child(el().h(1.0).w_full().fill(t.card_border))
+                .child(offline_banner(s, t))
+                .child(content_row(
+                    row()
+                        .w_full()
+                        .grow(1.0)
+                        .child(list)
+                        .child(el().w(1.0).h_full().fill(t.card_border))
+                        .child(pane),
+                )),
+        )
 }
 
 /// The vault part of the sidebar. One owned vault: its name, as before. More than one: the vaults with their item
 /// counts, the open one marked; a press opens that vault. Local mode adds the offline label, "Turn on sync" and,
 /// from 10 items while the phrase is not saved, the phrase reminder.
 fn vault_section(s: &State, t: &Theme) -> Vec<El> {
-    let mac = cfg!(target_os = "macos");
     let Some(open) = &s.open else { return vec![] };
     let vaults = s.vault_list();
     let mut out = vec![];
     if vaults.len() > 1 {
-        if !mac {
-            out.push(label(
-                "side-vault",
-                "VAULTS",
-                type_::SECTION_LABEL,
-                t.text_secondary,
-            ));
-        }
         for (i, (id, name, n)) in vaults.into_iter().enumerate() {
             let key = format!("side-vault-{i}");
             let on = id == open.vault_id;
             out.push(
-                row()
-                    .key(key.clone())
-                    .role("button")
-                    .label(name.clone())
-                    .h(26.0)
-                    .px(8.0)
-                    .gap(8.0)
-                    .items_center()
-                    .radius(7.0)
-                    .fill(if on { t.selection_row } else { t.sidebar_bg })
-                    .hover(t.hover)
-                    .focusable(true)
-                    .child(label(
-                        &format!("{key}-label"),
-                        &name,
-                        type_::LIST_ITEM,
-                        t.text,
-                    ))
-                    .child(spacer())
-                    .child(label(
-                        &format!("{key}-count"),
-                        &n.to_string(),
-                        type_::BADGE,
-                        t.text_tertiary,
-                    ))
+                side_nav(&key, Ic::Login, &name, Some(n), on, t)
                     .on_press(move |s: &mut State| s.switch_vault(id)),
             );
         }
-    } else if mac {
-        out.push(label(
-            "side-vault-name",
-            &open.name,
-            type_::LIST_ITEM,
-            t.text,
-        ));
     } else {
-        out.push(label(
-            "side-vault",
+        out.push(side_nav(
+            "side-vault-name",
+            Ic::Login,
             &open.name,
-            type_::SECTION_LABEL,
-            t.text_secondary,
+            Some(open.items.len()),
+            false,
+            t,
         ));
     }
     if s.is_local() {
@@ -352,7 +429,7 @@ fn vault_section(s: &State, t: &Theme) -> Vec<El> {
     out
 }
 
-/// macOS: the list and pane row takes the space left (h 0 + grow), so a tall editor scrolls inside its pane
+/// The list and pane row takes the space left (h 0 + grow), so a tall editor scrolls inside its pane
 /// instead of pushing the sidebar footer (Lock now, Sign out) out of the window.
 fn content_row(r: El) -> El {
     r.h(0.0)
@@ -374,11 +451,42 @@ pub(super) fn avatar(key: &str, title: &str, size: f32, t: &Theme) -> El {
         .child(label(key, &initial, type_::LABEL, t.text_secondary))
 }
 
+/// The list row's tile: a type icon for servers, cards, notes and identities, else the initial (PM-03).
+fn item_tile(i: usize, item: &beebeeb_pass::model::Item, t: &Theme) -> El {
+    let ic = match item.item_type {
+        ItemType::Ssh => Some(Ic::Server),
+        ItemType::Card => Some(Ic::Card),
+        ItemType::Note | ItemType::Document => Some(Ic::Note),
+        ItemType::Identity => Some(Ic::Ident),
+        _ => None,
+    };
+    match ic {
+        Some(ic) => row()
+            .w(28.0)
+            .h(28.0)
+            .center()
+            .radius(8.0)
+            .fill(t.selection_row)
+            .child(icon(ic, t.text_secondary)),
+        None => avatar(&format!("row-{i}-initial"), &item.title, 28.0, t),
+    }
+}
+
 /// The list's second line: the first plain field, never a secret.
 pub(super) fn subtitle(item: &beebeeb_pass::model::Item) -> String {
+    let plain =
+        |f: &&beebeeb_pass::model::Field| f.kind != FieldKind::Hidden && !f.value.is_empty();
+    let named = |f: &&beebeeb_pass::model::Field| {
+        let n = f.name.to_lowercase();
+        ["username", "user", "email", "host", "url", "website"]
+            .iter()
+            .any(|k| n.contains(k))
+    };
     item.fields
         .iter()
-        .find(|f| f.kind != FieldKind::Hidden && !f.value.is_empty())
+        .filter(plain)
+        .find(named)
+        .or_else(|| item.fields.iter().find(plain))
         .map_or_else(
             || type_name(item.item_type).to_string(),
             |f| f.value.clone(),
@@ -396,79 +504,36 @@ pub(super) fn pane_frame(t: &Theme) -> El {
         .gap(12.0)
 }
 
-/// The type chips above the list (the board's filter row).
+/// The type chips above the list (the board's filter row): the selected one a black pill.
 fn chips(s: &State, t: &Theme) -> El {
-    row()
-        .px(10.0)
-        .h(34.0)
-        .gap(4.0)
-        .items_center()
-        .children(FILTERS.iter().enumerate().map(|(i, (name, kind))| {
-            let kind = *kind;
-            let on = s.filter == kind;
-            row()
-                .key(format!("chip-{i}"))
-                .role("button")
-                .label(name.to_string())
-                .h(24.0)
-                .px(7.0)
-                .radius(12.0)
-                .fill(if on { t.selection_row } else { t.field })
-                .hover(t.hover)
-                .focusable(true)
-                .items_center()
-                .child(label(
-                    &format!("chip-{i}-label"),
-                    chip_name(i, name),
-                    type_::STATUS,
-                    if on { t.text } else { t.text_secondary },
-                ))
-                .on_press(move |s: &mut State| s.set_filter(kind))
-        }))
-}
-
-fn chip_name(i: usize, name: &'static str) -> &'static str {
-    ["All", "Logins", "Notes", "Cards", "IDs"]
-        .get(i)
-        .copied()
-        .unwrap_or(name)
-}
-
-/// Sidebar: favourites, archive, trash and the tags in use.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-fn views(s: &State, t: &Theme) -> Vec<El> {
-    let Some(open) = &s.open else { return vec![] };
-    let (all, fav, arc, bin) = counts(&open.items);
-    let mut out = vec![];
-    let entries: [(&str, String, View); 4] = [
-        ("view-all", format!("All ({all})"), View::All),
-        ("view-fav", format!("Favourites ({fav})"), View::Favorites),
-        ("view-archive", format!("Archive ({arc})"), View::Archive),
-        ("view-trash", format!("Trash ({bin})"), View::Trash),
-    ];
-    for (key, words, view) in entries {
-        // "All" is already the highlighted "All items" filter row above.
-        let on = view != View::All && s.list.view == view && s.pane == Pane::Detail;
-        out.push(nav(key, &words, on, t).on_press(move |s: &mut State| s.set_view(view.clone())));
-    }
-    let tags = tags(&open.items);
-    if !tags.is_empty() {
-        out.push(label(
-            "side-tags",
-            "Tags",
-            type_::SECTION_LABEL,
-            t.text_secondary,
-        ));
-        for (i, (name, n)) in tags.into_iter().enumerate() {
-            let view = View::Tag(name.clone());
-            let on = s.list.view == view && s.pane == Pane::Detail;
-            out.push(
-                nav(&format!("tag-{i}"), &format!("{name} ({n})"), on, t)
-                    .on_press(move |s: &mut State| s.set_view(view.clone())),
-            );
-        }
-    }
-    out
+    row().px(12.0).h(40.0).gap(6.0).items_center().children(
+        FILTERS
+            .iter()
+            .take(CHIPS)
+            .enumerate()
+            .map(|(i, (name, kind))| {
+                let kind = *kind;
+                let on = s.filter == kind;
+                row()
+                    .key(format!("chip-{i}"))
+                    .role("button")
+                    .label(name.to_string())
+                    .h(24.0)
+                    .px(11.0)
+                    .radius(12.0)
+                    .fill(if on { t.text } else { t.selection_row })
+                    .hover(t.hover)
+                    .focusable(true)
+                    .items_center()
+                    .child(label(
+                        &format!("chip-{i}-label"),
+                        if i == 0 { "All" } else { name },
+                        type_::STATUS_STRONG,
+                        if on { t.bg } else { t.text_secondary },
+                    ))
+                    .on_press(move |s: &mut State| s.set_filter(kind))
+            }),
+    )
 }
 
 /// Letter headers and rows; the board's empty and no-result states when there is nothing to show.
@@ -526,25 +591,19 @@ fn rows(s: &State, visible: &[usize], t: &Theme) -> Vec<El> {
                     t.text_tertiary,
                 )),
         );
-        if cfg!(target_os = "macos") {
-            let mut card = col()
-                .mx(14.0)
-                .radius(10.0)
-                .fill(t.field)
-                .border(1.0, t.card_border);
-            for (k, i) in idx.into_iter().enumerate() {
-                if k > 0 {
-                    card = card.child(el().h(1.0).w_full().fill(t.card_border));
-                }
-                card = card.child(item_row(s, i, t));
+        let mut card = col()
+            .mx(14.0)
+            .radius(10.0)
+            .fill(t.field)
+            .border(1.0, t.card_border);
+        for (k, i) in idx.into_iter().enumerate() {
+            if k > 0 {
+                card = card.child(el().h(1.0).w_full().fill(t.card_border));
             }
-            out.push(card);
-            out.push(el().h(6.0));
-        } else {
-            for i in idx {
-                out.push(item_row(s, i, t));
-            }
+            card = card.child(item_row(s, i, t));
         }
+        out.push(card);
+        out.push(el().h(6.0));
     }
     out
 }
@@ -556,20 +615,14 @@ fn item_row(s: &State, i: usize, t: &Theme) -> El {
         .key(format!("row-{i}"))
         .role("button")
         .label(item.title.clone())
-        .h(48.0)
+        .h(46.0)
         .px(14.0)
-        .fill(if on {
-            t.selection_row
-        } else if cfg!(target_os = "macos") {
-            t.field
-        } else {
-            t.bg
-        })
+        .fill(if on { t.selection_row } else { t.field })
         .hover(t.hover)
         .focusable(true)
         .gap(10.0)
         .items_center()
-        .child(avatar(&format!("row-{i}-initial"), &item.title, 28.0, t))
+        .child(item_tile(i, item, t))
         .child(
             col()
                 .grow(1.0)
@@ -662,82 +715,11 @@ fn rail(s: &State, visible: &[usize], t: &Theme) -> El {
         }))
 }
 
-/// Row chevron: macOS only (the Windows list keeps its plain rows).
-fn chevron(i: usize, t: &Theme) -> Vec<El> {
-    if cfg!(target_os = "macos") {
-        vec![label(
-            &format!("row-{i}-chevron"),
-            "\u{203a}",
-            type_::LABEL,
-            t.text_tertiary,
-        )]
-    } else {
-        vec![]
-    }
-}
-
-/// The "/" keyboard hint at the end of the search bar: macOS only.
-fn search_hint(t: &Theme) -> Vec<El> {
-    if cfg!(target_os = "macos") {
-        vec![row()
-            .h(20.0)
-            .px(6.0)
-            .radius(5.0)
-            .center()
-            .fill(t.field)
-            .child(label(
-                "search-kbd",
-                "\u{2318}K",
-                type_::KBD,
-                t.text_tertiary,
-            ))]
-    } else {
-        vec![]
-    }
-}
-
-/// macOS sidebar: VAULTS and TOOLS sections with glyphs and counts, a scrolling middle so
-/// nothing is cut off at 640px, and an account footer.
-#[cfg(target_os = "macos")]
-fn sidebar_mac(s: &State, t: &Theme) -> El {
+/// The sidebar (PM-03): brand, the item filters, VAULTS and TOOLS with icons and counts in a scrolling middle,
+/// and one account row (avatar, address, Lock now, Sign out, Settings).
+fn sidebar(s: &State, t: &Theme) -> El {
     let Some(open) = &s.open else { return el() };
     let (all, fav, arc, bin) = counts(&open.items);
-    let mac_nav = |key: &str, glyph: &str, words: &str, n: Option<usize>, on: bool| {
-        let mut r = row()
-            .key(key.to_string())
-            .role("button")
-            .label(words.to_string())
-            .h(28.0)
-            .px(8.0)
-            .gap(8.0)
-            .items_center()
-            .radius(7.0)
-            .fill(if on { t.selection_row } else { t.sidebar_bg })
-            .hover(t.hover)
-            .focusable(true)
-            .child(label(
-                &format!("{key}-glyph"),
-                glyph,
-                type_::LIST_ITEM,
-                t.text_secondary,
-            ))
-            .child(label(
-                &format!("{key}-label"),
-                words,
-                type_::LIST_ITEM,
-                t.text,
-            ))
-            .child(spacer());
-        if let Some(n) = n {
-            r = r.child(label(
-                &format!("{key}-count"),
-                &n.to_string(),
-                type_::BADGE,
-                t.text_tertiary,
-            ));
-        }
-        r
-    };
     let on_detail = s.pane == Pane::Detail;
     let mut scroll = col()
         .w_full()
@@ -747,14 +729,14 @@ fn sidebar_mac(s: &State, t: &Theme) -> El {
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         });
-    scroll = scroll.child(label(
-        "side-vault",
-        "VAULTS",
-        type_::SECTION_LABEL,
-        t.text_tertiary,
-    ));
-    scroll = scroll.children(vault_section(s, t)).child(el().h(6.0));
-    let glyphs = ["\u{25a4}", "\u{25cf}", "\u{25a0}", "\u{25c6}", "\u{25b2}"];
+    let ics = [
+        Ic::All,
+        Ic::Login,
+        Ic::Note,
+        Ic::Server,
+        Ic::Card,
+        Ic::Ident,
+    ];
     for (i, (name, kind)) in FILTERS.iter().enumerate() {
         let kind = *kind;
         let n = match kind {
@@ -766,115 +748,88 @@ fn sidebar_mac(s: &State, t: &Theme) -> El {
                 .count(),
         };
         scroll = scroll.child(
-            mac_nav(
+            side_nav(
                 &format!("filter-{i}"),
-                glyphs[i],
+                ics[i],
                 name,
                 Some(n),
                 on_detail && s.list.view == View::All && s.filter == kind,
+                t,
             )
             .on_press(move |s: &mut State| s.set_filter(kind)),
         );
     }
-    let entries: [(&str, &str, &str, usize, View); 3] = [
-        ("view-fav", "\u{2605}", "Favourites", fav, View::Favorites),
-        ("view-archive", "\u{25a3}", "Archive", arc, View::Archive),
-        ("view-trash", "\u{2715}", "Trash", bin, View::Trash),
+    let entries: [(&str, Ic, &str, usize, View); 3] = [
+        ("view-fav", Ic::Fav, "Favourites", fav, View::Favorites),
+        ("view-archive", Ic::Archive, "Archive", arc, View::Archive),
+        ("view-trash", Ic::Trash, "Trash", bin, View::Trash),
     ];
-    for (key, g, words, n, view) in entries {
+    for (key, ic, words, n, view) in entries {
         let on = s.list.view == view && on_detail;
         scroll = scroll.child(
-            mac_nav(key, g, words, Some(n), on)
+            side_nav(key, ic, words, Some(n), on, t)
                 .on_press(move |s: &mut State| s.set_view(view.clone())),
         );
     }
+    scroll = scroll
+        .child(el().h(3.0))
+        .child(section("side-vault", "VAULTS", t));
+    scroll = scroll.children(vault_section(s, t));
     let tags = tags(&open.items);
     if !tags.is_empty() {
-        scroll = scroll.child(label(
-            "side-tags",
-            "TAGS",
-            type_::SECTION_LABEL,
-            t.text_tertiary,
-        ));
+        scroll = scroll
+            .child(el().h(3.0))
+            .child(section("side-tags", "TAGS", t));
         for (i, (name, n)) in tags.into_iter().enumerate() {
             let view = View::Tag(name.clone());
             let on = s.list.view == view;
             scroll = scroll.child(
-                mac_nav(&format!("tag-{i}"), "#", &name, Some(n), on)
+                side_nav(&format!("tag-{i}"), Ic::Tag, &name, Some(n), on, t)
                     .on_press(move |s: &mut State| s.set_view(view.clone())),
             );
         }
     }
-    scroll = scroll.child(el().h(6.0)).child(label(
-        "side-tools",
-        "TOOLS",
-        type_::SECTION_LABEL,
-        t.text_tertiary,
-    ));
     scroll = scroll
-        .child(
-            mac_nav("nav-new", "+", "New item", None, s.pane == Pane::Edit)
-                .on_press(|s: &mut State| s.new_item()),
-        )
-        .child(
-            mac_nav(
-                "nav-generator",
-                "\u{2735}",
-                "Generator",
-                None,
-                s.pane == Pane::Generator,
-            )
-            .on_press(|s: &mut State| s.open_generator()),
-        )
-        .child(
-            mac_nav(
-                "nav-import",
-                "\u{2193}",
-                "Import",
-                None,
-                s.pane == Pane::Import,
-            )
-            .on_press(|s: &mut State| s.open_import()),
-        )
-        .child(
-            mac_nav("nav-send", "\u{2197}", "Send links", None, false)
-                .on_press(|s: &mut State| s.open_send()),
-        )
-        .child(
-            mac_nav("nav-incoming", "\u{2199}", "Shared with me", None, false)
-                .on_press(|s: &mut State| s.open_incoming()),
-        )
-        .child(
-            mac_nav("nav-health", "\u{2665}", "Health", None, false)
-                .on_press(|s: &mut State| s.open_health()),
-        )
-        .child(
-            mac_nav("nav-emergency", "\u{2691}", "Emergency access", None, false)
-                .on_press(|s: &mut State| s.open_emergency()),
-        )
-        .child(
-            mac_nav("nav-travel", "\u{2708}", "Travel mode", None, false)
-                .on_press(|s: &mut State| s.open_travel()),
-        )
-        .child(
-            mac_nav("nav-export", "\u{2191}", "Export", None, false)
-                .on_press(|s: &mut State| s.open_export()),
-        )
-        .child(
-            mac_nav("nav-settings", "\u{2699}", "Settings", None, false)
-                .on_press(|s: &mut State| s.open_settings()),
-        );
-
-    let small = |key: &str, words: &str| outline(key, words, t).h(28.0).px(8.0).w(0.0).grow(1.0);
+        .child(el().h(3.0))
+        .child(section("side-tools", "TOOLS", t));
+    let tools: [(&str, Ic, &str, bool); 8] = [
+        (
+            "nav-generator",
+            Ic::Gen,
+            "Generator",
+            s.pane == Pane::Generator,
+        ),
+        ("nav-import", Ic::Import, "Import", s.pane == Pane::Import),
+        ("nav-send", Ic::Send, "Send links", false),
+        ("nav-incoming", Ic::Shared, "Shared with me", false),
+        ("nav-health", Ic::Health, "Health", false),
+        ("nav-emergency", Ic::Emerg, "Emergency access", false),
+        ("nav-travel", Ic::Travel, "Travel mode", false),
+        ("nav-export", Ic::Export, "Export", false),
+    ];
+    for (key, ic, words, on) in tools {
+        let r = side_nav(key, ic, words, None, on, t);
+        scroll = scroll.child(match key {
+            "nav-generator" => r.on_press(|s: &mut State| s.open_generator()),
+            "nav-import" => r.on_press(|s: &mut State| s.open_import()),
+            "nav-send" => r.on_press(|s: &mut State| s.open_send()),
+            "nav-incoming" => r.on_press(|s: &mut State| s.open_incoming()),
+            "nav-health" => r.on_press(|s: &mut State| s.open_health()),
+            "nav-emergency" => r.on_press(|s: &mut State| s.open_emergency()),
+            "nav-travel" => r.on_press(|s: &mut State| s.open_travel()),
+            _ => r.on_press(|s: &mut State| s.open_export()),
+        });
+    }
+    let email = s.account_email().to_string();
     col()
-        .w(200.0)
+        .w(232.0)
         .h_full()
-        .px(8.0)
-        .py(12.0)
-        .gap(2.0)
+        .px(10.0)
+        .py(14.0)
+        .gap(6.0)
         .fill(t.sidebar_bg)
-        .child(lockup(t))
-        .child(el().h(8.0))
+        .child(sidebar_brand(t))
+        .child(el().h(2.0))
         .child(scroll)
         .child(match &s.note {
             Some(words) if open.online => {
@@ -882,15 +837,71 @@ fn sidebar_mac(s: &State, t: &Theme) -> El {
             }
             _ => el().h(0.0),
         })
-        .child(el().h(1.0).w_full().fill(t.card_border))
-        .child(
-            nav("auto-lock", &lock_label(s), false, t)
-                .on_press(|s: &mut State| s.cycle_auto_lock()),
-        )
         .child(
             row()
-                .gap(6.0)
-                .child(small("lock-now", "Lock now").on_press(|s: &mut State| s.lock()))
-                .child(small("sign-out", "Sign out").on_press(|s: &mut State| s.sign_out())),
+                .h(34.0)
+                .px(6.0)
+                .gap(8.0)
+                .items_center()
+                .child(
+                    // The account area: the avatar and address; a press cycles the auto-lock time (its
+                    // accessible name is the current setting).
+                    row()
+                        .key("auto-lock".to_string())
+                        .role("button")
+                        .label(lock_label(s))
+                        .w(0.0)
+                        .grow(1.0)
+                        .h(28.0)
+                        .gap(8.0)
+                        .items_center()
+                        .focusable(true)
+                        .child(round_avatar("side-avatar", &email, 24.0, t))
+                        .child(label(
+                            "side-email",
+                            &email,
+                            type_::BODY_SM,
+                            t.text_secondary,
+                        ))
+                        .on_press(|s: &mut State| s.cycle_auto_lock()),
+                )
+                .child(
+                    icon_btn("lock-now", "Lock now", Ic::Login, t)
+                        .on_press(|s: &mut State| s.lock()),
+                )
+                .child(
+                    icon_btn("sign-out", "Sign out", Ic::SignOut, t)
+                        .on_press(|s: &mut State| s.sign_out()),
+                )
+                .child(
+                    icon_btn("nav-settings", "Settings", Ic::Gear, t)
+                        .on_press(|s: &mut State| s.open_settings()),
+                ),
         )
+}
+
+/// Row chevron.
+fn chevron(i: usize, t: &Theme) -> Vec<El> {
+    vec![label(
+        &format!("row-{i}-chevron"),
+        "\u{203a}",
+        type_::LABEL,
+        t.text_tertiary,
+    )]
+}
+
+/// The shortcut hint at the end of the search bar: ⌘K on macOS, Ctrl K elsewhere.
+fn search_hint(t: &Theme) -> Vec<El> {
+    let words = if cfg!(target_os = "macos") {
+        "\u{2318}K"
+    } else {
+        "Ctrl K"
+    };
+    vec![row()
+        .h(20.0)
+        .px(6.0)
+        .radius(5.0)
+        .center()
+        .fill(t.selection_row)
+        .child(label("search-kbd", words, type_::KBD, t.text_tertiary))]
 }

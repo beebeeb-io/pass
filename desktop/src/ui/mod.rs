@@ -211,13 +211,7 @@ fn field(input: El, key: &str, name: &str, hint: &str, t: &Theme) -> El {
 
 fn problem(s: &State, t: &Theme) -> El {
     match s.problem {
-        Some(words) => label(
-            "problem",
-            words,
-            type_::STATUS,
-            t.red,
-        )
-        .wrap(),
+        Some(words) => label("problem", words, type_::STATUS, t.red).wrap(),
         None => el().h(0.0),
     }
 }
@@ -274,18 +268,29 @@ fn trust_icon(kind: usize, t: &Theme) -> El {
     let c = t.text_tertiary;
     match kind {
         0 => local::lock_icon(t),
-        1 => row()
-            .gap(2.0)
-            .items_end()
-            .child(el().w(8.0).h(8.0).radius(4.0).border(1.5, c))
-            .child(el().w(8.0).h(8.0).radius(4.0).border(1.5, c)),
+        1 => {
+            // Two people: a head over shoulders, twice.
+            let person = |w: f32| {
+                col()
+                    .items_center()
+                    .gap(1.0)
+                    .child(el().w(5.0).h(5.0).radius(2.5).border(1.5, c))
+                    .child(el().w(w).h(5.0).radius(3.0).border(1.5, c))
+            };
+            row()
+                .gap(1.0)
+                .items_end()
+                .child(person(9.0))
+                .child(person(7.0))
+        }
         _ => row()
-            .w(14.0)
-            .h(14.0)
-            .radius(7.0)
+            .w(15.0)
+            .h(15.0)
+            .radius(7.5)
             .border(1.5, c)
             .center()
-            .child(el().w(5.0).h(12.0).radius(3.0).border(1.0, c)),
+            .child(el().w(6.0).h(15.0).radius(3.0).border(1.0, c))
+            .child(el().w(0.0).h(0.0)),
     }
 }
 
