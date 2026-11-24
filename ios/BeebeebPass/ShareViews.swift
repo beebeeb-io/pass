@@ -438,10 +438,10 @@ private struct LeaveSheet: View {
     }
 }
 
-/// Buttons whose core call is not exported yet. TODO(po-73): flip both to true when decline_invite / cancel_invite land in uniffi.
+/// The recipient Decline and owner Cancel-the-invite buttons (core decline_invite / cancel_invite, po-73).
 enum InviteWired {
-    static let decline = false
-    static let cancel = false
+    static let decline = true
+    static let cancel = true
 }
 
 /// The two rules of PI-22 on the Vault tab, kept pure so a DEBUG check can run them.
@@ -615,7 +615,6 @@ struct SharedWithMeView: View {
             if st == .invited {
                 Divider().overlay(t.separator).padding(.leading, 58)
                 HStack(spacing: 12) {
-                    // TODO(po-73): show Decline again once decline_invite is exported by uniffi (the confirm sheet is built).
                     if InviteWired.decline {
                     Button { declining = r } label: {
                         Text("Decline").font(.system(size: 17, weight: .semibold)).frame(maxWidth: .infinity).frame(height: 34).foregroundStyle(t.text)
@@ -852,10 +851,17 @@ extension ShareModel {
         await refreshInvites(app: app)
     }
 
-    /// Parked: core's `decline_invite(store, invite_id)` exists in the pass crate but the uniffi crate does not export it yet
-    /// (crates/beebeeb-pass-uniffi/src/share.rs needs `pub fn decline_invite(&self, invite_id: String)`).
+    /// Declines an invitation (core also forgets this client's record). Nothing changes locally unless the call worked.
     func decline(_ r: InviteRow, app: AppModel) async -> LeaveOutcome {
-        .failed("Declining isn't available in this version yet.")
+        #if DEBUG
+        if InviteDebug.recipientStage != nil { invites.removeAll { $0.id == r.id }; SharedGate.invites = invites.count; return .done }
+        #endif
+        let s = app.session, id = r.id
+        let err: String? = await Task.detached { do { try s.declineInvite(id: id); return nil } catch { return AppModel.message(error) } }.value
+        if let err { return .failed(Self.isOffline(err) ? Self.acceptOffline : err) }
+        app.savePeersIfDirty()
+        acceptFailed.remove(id); waitingSeen[id] = nil; inviteNotice = nil
+        return .done
     }
 
     // MARK: owner
@@ -934,10 +940,16 @@ extension ShareModel {
         }.value
     }
 
-    /// Parked: no owner-side cancel is exported. The pass crate has `decline_invite` (`DELETE /v1/pass/invites/{id}`, "allowed for
-    /// the invitee"); an owner `cancel_invite(vault_id, invite_id)` needs core + uniffi (and the server route for the owner).
+    /// The owner cancels a pending or accepted invite; the invitee's row goes away on their next refresh.
     func cancelInvite(_ r: InviteRow, app: AppModel) async -> LeaveOutcome {
-        .failed("Cancelling an invite isn't available in this version yet.")
+        #if DEBUG
+        if InviteDebug.ownerStage != nil { vaultInvites.removeAll { $0.id == r.id }; return .done }
+        #endif
+        let s = app.session, vault = r.vaultId, id = r.id
+        let err: String? = await Task.detached { do { try s.cancelInvite(vaultId: vault, inviteId: id); return nil } catch { return AppModel.message(error) } }.value
+        if let err { return .failed(Self.isOffline(err) ? "You're offline. Nothing changed: the invite is still there. Try again when you're online." : err) }
+        sentTo[id] = nil; ownerSeen[id] = nil; ownerNotice = nil
+        return .done
     }
 
     #if DEBUG
@@ -1171,7 +1183,6 @@ struct VaultSharingBody: View {
                 HStack(spacing: 8) { Image(systemName: "shield").font(.system(size: 15, weight: .semibold)); Text("Compare and approve").font(.system(size: 17, weight: .semibold)) }
                     .frame(maxWidth: .infinity).frame(height: 50).background(t.accent, in: RoundedRectangle(cornerRadius: Radius.xl)).foregroundStyle(t.accentTextOn)
             }.buttonStyle(.plain).accessibilityIdentifier("invite-compare-approve")
-            // TODO(po-73): show "Cancel the invite" again once cancel_invite is exported by uniffi (the confirm sheet is built).
             if InviteWired.cancel {
             Button { cancelling = a } label: {
                 Text("Cancel the invite").font(.system(size: 17, weight: .semibold)).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity).frame(height: 44)
