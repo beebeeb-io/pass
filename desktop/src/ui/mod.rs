@@ -115,7 +115,7 @@ fn primary(key: &str, words: &str, t: &Theme) -> El {
         .child(label(
             &format!("{key}-label"),
             words,
-            type_::LABEL,
+            type_::BUTTON,
             t.accent_text_on,
         ))
 }
@@ -180,8 +180,7 @@ fn input_submit(
 }
 
 fn field(input: El, key: &str, name: &str, hint: &str, t: &Theme) -> El {
-    let field_row = row().h(36.0).px(10.0);
-    #[cfg(target_os = "macos")]
+    let field_row = row().h(28.0).px(10.0);
     let field_row = field_row.center_y();
     col()
         .gap(4.0)
@@ -216,7 +215,7 @@ fn problem(s: &State, t: &Theme) -> El {
             "problem",
             words,
             type_::STATUS,
-            crate::tokens::red_text(t.dark),
+            t.red,
         )
         .wrap(),
         None => el().h(0.0),
