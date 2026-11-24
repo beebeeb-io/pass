@@ -205,7 +205,7 @@ impl Fake {
             }
             ("GET", ["v1", "pass", "shared-items"]) => {
                 let l: Vec<_> = s.shares.iter().filter(|x| x.to == me).map(|x| json!({
-                    "share_id": x.id, "vault_id": x.vault, "item_id": x.item, "role": "viewer", "from_id": x.from})).collect();
+                    "share_id": x.id, "vault_id": x.vault, "item_id": x.item, "role": "viewer", "from_id": x.from, "from_email": format!("sender-{}@x.eu", x.from)})).collect();
                 let out: Vec<_> = s.shares.iter().filter(|x| x.from == me).map(|x| json!({
                     "share_id": x.id, "vault_id": x.vault, "item_id": x.item, "recipient_id": x.to, "role": "viewer",
                     "status": if x.wrapped.is_some() { "active" } else { "pending" }})).collect();
@@ -1129,6 +1129,7 @@ fn item_shares_list_revoke_and_show_the_sender_mark() {
             (got[0].from_id.clone(), got[0].from_compared),
             (alice.id.to_string(), false)
         );
+        assert_eq!(got[0].from_email, format!("sender-{}@x.eu", alice.id));
         let alice_info = safety(&carol.auth, &alice.id.to_string()).await.unwrap();
         // The receiver compares the sender's number, then pins the sender as compared.
         repin(
