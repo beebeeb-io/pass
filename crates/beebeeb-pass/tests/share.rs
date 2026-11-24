@@ -146,6 +146,15 @@ impl Fake {
                 ok(json!({"invites": inv}))
             }
             ("DELETE", ["v1", "pass", "invites", id]) => {
+                // The invitee, or an owner/admin of the invite's vault; anyone else is refused.
+                let inv = s.invites.iter().find(|i| i.id == u(id)).unwrap();
+                let may = inv.invitee == me
+                    || s.members.iter().any(|m| {
+                        m.0 == inv.vault && m.1 == me && (m.2 == "owner" || m.2 == "admin")
+                    });
+                if !may {
+                    return (403, r#"{"error":"forbidden"}"#.into());
+                }
                 s.invites.retain(|i| i.id != u(id));
                 (204, String::new())
             }
@@ -1435,5 +1444,45 @@ fn an_invite_never_replaces_a_compared_pin_that_holds_the_same_address() {
         assert_eq!(old.user_id, other.to_string());
         assert!(old.compared, "the compared pin survives");
         assert_eq!(bstore.by_user_id(&alice.id.to_string()).unwrap().email, "");
+    });
+}
+
+#[test]
+fn owner_cancel_removes_a_pending_invite_and_a_plain_member_is_forbidden() {
+    let server = Rc::new(RefCell::new(Server::default()));
+    let alice = user(&server, 1, "alice@x.eu");
+    let bob = user(&server, 2, "bob@x.eu");
+    let carol = user(&server, 3, "carol@x.eu");
+    let vault = Uuid::new_v4();
+    {
+        let mut s = server.borrow_mut();
+        s.members.push((vault, alice.id, "owner".into()));
+        s.members.push((vault, carol.id, "viewer".into()));
+    }
+    block_on(async {
+        invite(&alice.auth, &vault, "bob@x.eu", Role::Viewer)
+            .await
+            .unwrap();
+        let iid = vault_invites(&alice.auth, &vault).await.unwrap()[0]
+            .id
+            .clone();
+        // A plain member may not cancel; the invite stays.
+        let e = cancel_invite(&carol.auth, &vault, &iid).await.unwrap_err();
+        assert!(matches!(
+            e,
+            PassError::Transport(TransportError::Http { status: 403, .. })
+        ));
+        assert_eq!(vault_invites(&alice.auth, &vault).await.unwrap().len(), 1);
+        // An id of another vault is refused client-side.
+        assert!(cancel_invite(&alice.auth, &Uuid::new_v4(), &iid)
+            .await
+            .is_err());
+        // The owner cancels.
+        cancel_invite(&alice.auth, &vault, &iid).await.unwrap();
+        assert!(vault_invites(&alice.auth, &vault).await.unwrap().is_empty());
+        assert!(invites(&bob.auth, &PeerStore::new())
+            .await
+            .unwrap()
+            .is_empty());
     });
 }

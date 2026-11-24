@@ -84,6 +84,25 @@ impl PassSession {
         Ok(r?)
     }
 
+    /// Invitee declines: the invite is removed on the server and the record this client kept for it is dropped.
+    pub fn decline_invite(&self, id: String) -> R<()> {
+        let g = self.g();
+        let mut store = peers_copy();
+        let r = block_on(share::decline_invite(&g.auth, &mut store, &id));
+        peers_put(store);
+        Ok(r?)
+    }
+
+    /// Owner/manager cancels a pending invite of the vault.
+    pub fn cancel_invite(&self, vault_id: String, invite_id: String) -> R<()> {
+        let g = self.g();
+        Ok(block_on(share::cancel_invite(
+            &g.auth,
+            &uuid(&vault_id)?,
+            &invite_id,
+        ))?)
+    }
+
     /// `email`: the address the invite was typed for (may be empty); `compared` + `key_fp`: the user's "numbers match" for
     /// the digits of `safety(invitee_id)`.
     pub fn approve_invite(

@@ -14,6 +14,8 @@ struct VaultListView: View {
     #endif
     @StateObject private var shares = ShareModel()
     @State private var sharedOpen = false
+    @Environment(\.scenePhase) private var phase
+    @State private var sharingVault = false
     @State private var chip = "All"
     private static let chips = ["All", "Logins", "Notes", "Servers", "Cards"]
     private func matches(_ i: VaultItem) -> Bool {
@@ -29,6 +31,25 @@ struct VaultListView: View {
     private var reusedCount: Int {
         let pw = app.items.compactMap { $0.item.password }.filter { !$0.isEmpty }
         return Dictionary(grouping: pw, by: { $0 }).values.filter { $0.count > 1 }.reduce(0) { $0 + $1.count }
+    }
+
+    /// DEBUG stage for PI-22r: SIMCTL_CHILD_BB_DEBUG_LEFT_VAULT=1 shows the left-vault state without a real leave.
+    private var debugLeft: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["BB_DEBUG_LEFT_VAULT"] == "1"
+        #else
+        return false
+        #endif
+    }
+
+    /// PI-21m: the header share button shows for a vault the user owns (not one shared with me), also when it is empty.
+    /// DEBUG: SIMCTL_CHILD_BB_DEBUG_SHARED_HEADER=1 treats the selected vault as shared with me.
+    private var canShareVault: Bool {
+        guard let v = app.selected, shares.sharedLoaded else { return false }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["BB_DEBUG_SHARED_HEADER"] == "1" { return false }
+        #endif
+        return !shares.sharedVaults.contains { $0.vaultId == v.id }
     }
 
     private var filtered: [VaultItem] {
@@ -49,6 +70,13 @@ struct VaultListView: View {
                     HStack {
                         Text("Vault").font(.system(size: 34, weight: .bold)).tracking(-0.8)
                         Spacer()
+                        if canShareVault {
+                            Button { sharingVault = true } label: {
+                                Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 18, weight: .regular)).frame(width: 40, height: 40)
+                                    .background(t.card, in: Circle()).overlay(Circle().stroke(t.cardBorder, lineWidth: 1))
+                                    .foregroundStyle(t.text)
+                            }.accessibilityIdentifier("share-vault").accessibilityLabel("Share vault")
+                        }
                         Button { adding = true } label: {
                             Image(systemName: "plus").font(.system(size: 18, weight: .regular)).frame(width: 40, height: 40)
                                 .background(t.card, in: Circle()).overlay(Circle().stroke(t.cardBorder, lineWidth: 1))
@@ -103,14 +131,14 @@ struct VaultListView: View {
                         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                         .accessibilityIdentifier("health-row")
                     }
-                    if !shares.shared.isEmpty && chip == "All" && query.isEmpty {
+                    if SharedGate.showRow(items: shares.shared.count, vaults: shares.sharedVaults.count) && chip == "All" && query.isEmpty {
                         Button { sharedOpen = true } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "person.2").foregroundStyle(t.accentDeep).frame(width: 34, height: 34)
                                     .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Shared with me").font(.system(size: 17, weight: .medium))
-                                    Text("\(shares.shared.count) item\(shares.shared.count == 1 ? "" : "s")").font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                                    Text(SharedGate.rowSubtitle(items: shares.shared.count, vaults: shares.sharedVaults.count)).font(.system(size: 15)).foregroundStyle(t.textSecondary)
                                 }
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
@@ -120,7 +148,9 @@ struct VaultListView: View {
                             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                         }.buttonStyle(.plain).accessibilityIdentifier("shared-with-me-row")
                     }
-                    if app.items.isEmpty && !app.busy {
+                    if (SharedGate.isLeftVault(app.error) && app.selected.map { app.sharedVaultIds.contains($0.id) } == true) || shares.leftVault != nil || (app.leftMarker != nil && app.selected == nil) || debugLeft {
+                        LeftVaultView(from: shares.leftVault?.fromEmail ?? "").frame(height: 360)
+                    } else if app.items.isEmpty && !app.busy {
                         Text("No items yet.").foregroundStyle(t.textTertiary).padding(.top, 40).frame(maxWidth: .infinity)
                     }
                     ForEach(groups, id: \.0) { letter, rows in
@@ -148,11 +178,15 @@ struct VaultListView: View {
                 }.padding(.trailing, 1).accessibilityIdentifier("az-index")
             }
             }
-            .refreshable { await app.loadItems(); await shares.refresh(app: app) }
-            .task(id: app.selected?.id) { await shares.refresh(app: app) }
+            .refreshable { await app.loadVaults(); await shares.refresh(app: app) }
+            .onChange(of: phase) { _, p in if p == .active, app.stage == .unlocked { Task { await app.loadVaults(); await shares.refresh(app: app) } } }
+            .task(id: app.selected?.id) { if app.selected != nil { shares.leftVault = nil }; await shares.refresh(app: app) }
             .navigationDestination(isPresented: $sharedOpen) { SharedWithMeView().environmentObject(shares) }
             .background(t.surface)
             .navigationDestination(item: $openItem) { ItemView(row: $0).environmentObject(shares) }
+            .sheet(isPresented: $sharingVault) {
+                if let row = app.items.first ?? app.selected.flatMap({ VaultItem.anchor(vault: $0.id) }) { ShareSheet(row: row, startWhole: true).environmentObject(app).environmentObject(shares) }
+            }
             .fullScreenCover(isPresented: $adding) { NewItemFlow().background(t.surface.ignoresSafeArea()) }
             .overlay { if tab == 1 { ActivityView().transition(.opacity) } }
             .overlay { if tab == 2 { SettingsView().transition(.opacity) } }
