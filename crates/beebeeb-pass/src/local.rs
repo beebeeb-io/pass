@@ -163,6 +163,89 @@ impl LocalRootFile {
     }
 }
 
+/// How many words the confirm step asks for (core's sign-up floor).
+const CONFIRM_WORDS: usize = 3;
+
+/// A local create in progress, master key first: the 12 words exist before any password does, the
+/// user confirms them, then `finish` seals the root under the password. Errors carry a code:
+/// `wrong_words` (answers do not match), `phrase_not_confirmed` (finish before confirm).
+pub struct LocalCreate {
+    phrase: Zeroizing<String>,
+    master: Option<MasterKey>,
+    positions: Vec<usize>,
+    confirmed: bool,
+}
+
+impl LocalCreate {
+    pub fn begin() -> Result<Self, PassError> {
+        let (phrase, master) = generate_recovery_phrase().map_err(core_err)?;
+        let phrase = Zeroizing::new(phrase);
+        let count = phrase.split_whitespace().count();
+        let mut picked =
+            rand::seq::index::sample(&mut rand::rngs::OsRng, count, CONFIRM_WORDS.min(count))
+                .into_vec();
+        picked.sort_unstable();
+        Ok(Self {
+            phrase,
+            master: Some(master),
+            positions: picked,
+            confirmed: false,
+        })
+    }
+
+    /// The recovery words, in order.
+    pub fn words(&self) -> Vec<Zeroizing<String>> {
+        self.phrase
+            .split_whitespace()
+            .map(|w| Zeroizing::new(w.to_string()))
+            .collect()
+    }
+
+    /// 1-based positions of the words to re-type, ascending.
+    pub fn challenge_positions(&self) -> Vec<usize> {
+        self.positions.iter().map(|i| i + 1).collect()
+    }
+
+    /// The re-typed words, in the order of `challenge_positions()`; case and outer spaces ignored.
+    /// A wrong answer changes nothing and may be retried.
+    pub fn confirm_words<S: AsRef<str>>(&mut self, answers: &[S]) -> Result<(), PassError> {
+        let wrong = || PassError::Auth("wrong_words".into());
+        if answers.len() != self.positions.len() {
+            return Err(wrong());
+        }
+        let words: Vec<&str> = self.phrase.split_whitespace().collect();
+        let ok = self.positions.iter().zip(answers).fold(true, |ok, (i, a)| {
+            ok & words[*i].eq_ignore_ascii_case(a.as_ref().trim())
+        });
+        if !ok {
+            return Err(wrong());
+        }
+        self.confirmed = true;
+        Ok(())
+    }
+
+    pub fn is_confirmed(&self) -> bool {
+        self.confirmed
+    }
+
+    /// Seals the root under `password`. Refused until the words are confirmed; the words are gone after.
+    pub fn finish(
+        mut self,
+        password: &str,
+        now_ms: i64,
+    ) -> Result<(LocalRoot, LocalRootFile), PassError> {
+        if !self.confirmed {
+            return Err(PassError::Auth("phrase_not_confirmed".into()));
+        }
+        let master = self
+            .master
+            .take()
+            .ok_or_else(|| PassError::Auth("wrong_state".into()))?;
+        let phrase = std::mem::take(&mut self.phrase);
+        LocalRoot::create_from(phrase, master, password, now_ms)
+    }
+}
+
 pub struct LocalRoot {
     master: MasterKey,
     pass_root: ProductKey,
@@ -186,10 +269,20 @@ impl LocalRoot {
         })
     }
 
+    /// Generates the phrase itself, with no confirm step. Prefer [`LocalCreate`] (master key first).
     pub fn create(password: &str, now_ms: i64) -> Result<(LocalRoot, LocalRootFile), PassError> {
         check_password(password)?;
         let (phrase, master) = generate_recovery_phrase().map_err(core_err)?;
-        let phrase = Zeroizing::new(phrase);
+        Self::create_from(Zeroizing::new(phrase), master, password, now_ms)
+    }
+
+    fn create_from(
+        phrase: Zeroizing<String>,
+        master: MasterKey,
+        password: &str,
+        now_ms: i64,
+    ) -> Result<(LocalRoot, LocalRootFile), PassError> {
+        check_password(password)?;
         let store_id = Uuid::new_v4();
         let salt = random_salt();
         let secret = password_secret(password, &salt)?;
@@ -301,5 +394,49 @@ impl LocalRoot {
     }
     pub fn store_id(&self) -> Uuid {
         self.store_id
+    }
+}
+
+#[cfg(test)]
+mod create_tests {
+    use super::*;
+
+    const PW: &str = "correct horse battery staple 42!";
+
+    fn answers(c: &LocalCreate) -> Vec<String> {
+        let w = c.words();
+        c.challenge_positions()
+            .iter()
+            .map(|p| w[p - 1].to_string())
+            .collect()
+    }
+
+    #[test]
+    fn finish_refused_before_confirm_and_wrong_words_coded() {
+        let mut c = LocalCreate::begin().unwrap();
+        assert_eq!(c.words().len(), 12);
+        assert_eq!(c.challenge_positions().len(), 3);
+        let bad = vec!["nope".to_string(); 3];
+        assert!(matches!(c.confirm_words(&bad), Err(PassError::Auth(s)) if s == "wrong_words"));
+        assert!(matches!(c.finish(PW, 1), Err(PassError::Auth(s)) if s == "phrase_not_confirmed"));
+    }
+
+    #[test]
+    fn confirmed_create_opens_with_password_and_phrase() {
+        let mut c = LocalCreate::begin().unwrap();
+        let phrase = c
+            .words()
+            .iter()
+            .map(|w| w.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let a: Vec<String> = answers(&c)
+            .into_iter()
+            .map(|w| format!(" {} ", w.to_uppercase()))
+            .collect();
+        c.confirm_words(&a).unwrap();
+        let (_root, file) = c.finish(PW, 5).unwrap();
+        LocalRoot::open_password(&file, PW).unwrap();
+        LocalRoot::open_phrase(&file, &phrase).unwrap();
     }
 }

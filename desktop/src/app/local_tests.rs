@@ -47,6 +47,57 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_import_shows_its_result_not_importing() {
+        let root = std::env::temp_dir().join(format!("bbpass-po43-{}", Uuid::new_v4()));
+        let mut s = State::with(
+            root.join("data"),
+            Net::new(Server::default()),
+            "http://127.0.0.1:9".into(),
+            false,
+        );
+        s.start_local();
+        s.local.password.text = PASSWORD.into();
+        s.local.confirm.text = PASSWORD.into();
+        s.local_password_next();
+        settle(&mut s);
+        s.local_phrase_later();
+        s.local_finish();
+        assert_eq!(s.screen, Screen::Vault);
+
+        let items: Vec<String> = (0..3)
+            .map(|i| {
+                format!(r#"{{"type":1,"name":"t{i}","login":{{"username":"u","password":"p"}}}}"#)
+            })
+            .collect();
+        let bw = root.join("bw.json");
+        std::fs::write(
+            &bw,
+            format!(
+                r#"{{"encrypted":false,"folders":[],"items":[{}]}}"#,
+                items.join(",")
+            ),
+        )
+        .unwrap();
+        s.open_import();
+        s.import_format = Format::BitwardenJson;
+        s.import_path
+            .replace_text(bw.to_string_lossy().into_owned());
+        s.preview_import();
+        s.confirm_import();
+        assert_eq!(s.import_note.as_deref(), Some("Importing 3 items…"));
+        settle(&mut s);
+        assert_eq!(s.pane, Pane::Import);
+        assert_eq!(s.import_note.as_deref(), Some("Imported 3 items."));
+
+        // A failed import ends on the reason too.
+        s.import_note = Some("Importing 3 items…".into());
+        s.changed(Err(Fail::NotSaved), None, None, false);
+        let note = s.import_note.clone().unwrap();
+        assert!(!note.starts_with("Importing"), "{note}");
+        assert_eq!(Some(note), s.note);
+    }
+
+    #[test]
     fn an_offline_journey_makes_no_request_and_writes_no_plaintext() {
         let server = Server::default();
         let root = std::env::temp_dir().join(format!("bbpass-po26-{}", Uuid::new_v4()));

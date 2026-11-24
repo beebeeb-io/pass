@@ -14,6 +14,21 @@ const PATH_HINT: &str = "~/Downloads/export.json";
 #[cfg(not(target_os = "macos"))]
 const PATH_HINT: &str = "C:\\Users\\you\\Downloads\\export.json";
 
+/// Whether the file password shows its characters; the view's alone, reset on every open of the pane.
+static SHOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The eye of the other password fields (the local vault's), drawn from boxes; `off` strikes it.
+fn eye_icon(shown: bool, t: &Theme) -> El {
+    let c = if shown { t.text } else { t.text_secondary };
+    row()
+        .w(16.0)
+        .h(10.0)
+        .radius(5.0)
+        .border(1.5, c)
+        .center()
+        .child(el().w(4.0).h(4.0).radius(2.0).fill(c))
+}
+
 pub(super) fn import(s: &State, t: &Theme) -> El {
     let mut body = pane_frame(t)
         .child(label("imp-title", "Import", type_::TITLE, t.text))
@@ -22,7 +37,7 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
             &format!("Choose the file and its source. It is read on {} and nothing is sent anywhere.", crate::platform::device_name()),
             type_::BODY,
             t.text_secondary,
-        ).wrap())
+        ).wrap().w_full())
         .child(
             col().gap(6.0).children(FORMATS.chunks(PER_ROW).enumerate().map(|(r, fs)| {
                 row().gap(8.0).children(fs.iter().enumerate().map(move |(c, f)| {
@@ -55,14 +70,41 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
                 })),
         );
     if s.import_format.needs_password() {
-        body = body.child(input_submit(
+        use std::sync::atomic::Ordering::Relaxed;
+        let shown = SHOW.load(Relaxed);
+        // The reveal is the view's alone: the copy shows the characters, the state's edit stays masked.
+        let mut pw = s.data.import_password.clone().secure();
+        pw.set_revealed(shown);
+        let eye = row()
+            .key("imp-eye")
+            .role("button")
+            .label(
+                if shown {
+                    "Hide password"
+                } else {
+                    "Show password"
+                }
+                .to_string(),
+            )
+            .w(24.0)
+            .h(24.0)
+            .center()
+            .radius(4.0)
+            .hover(t.hover)
+            .focusable(true)
+            .child(eye_icon(shown, t))
+            .on_press(|_: &mut State| {
+                SHOW.fetch_xor(true, Relaxed);
+            });
+        body = body.child(super::local::icon_field(
             "imp-password",
             "File password",
             "The password of this file",
-            &s.data.import_password,
+            &pw,
             t,
             |s: &mut State| &mut s.data.import_password,
             |s: &mut State, _| s.preview_import(),
+            Some(eye),
         ));
     }
     body = body.child(
@@ -74,7 +116,11 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
         .on_press(|s: &mut State| s.preview_import()),
     );
     if let Some(note) = &s.import_note {
-        body = body.child(label("imp-note", note, type_::STATUS, t.text_secondary).wrap());
+        body = body.child(
+            label("imp-note", note, type_::STATUS, t.text_secondary)
+                .wrap()
+                .w_full(),
+        );
     }
     if let Some(p) = &s.import_preview {
         let pv = &p.preview;

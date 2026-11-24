@@ -63,6 +63,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
         );
     };
     let online = s.open.as_ref().is_some_and(|o| o.online);
+    let local = s.is_local();
     let total: u64 = item.attachments.iter().map(|a| a.size).sum();
     let count = match item.attachments.len() {
         1 => format!("1 file · {}", human_size(total)),
@@ -150,13 +151,17 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
         pane = pane.child(list);
     }
     if !online {
-        pane = pane.child(label("files-offline", "You're offline. Files can be downloaded again once Beebeeb is reachable; adding and removing need a connection.", type_::STATUS, t.text_secondary).wrap());
+        pane = pane.child(label("files-offline", "You're offline. Files can be downloaded again once Beebeeb is reachable; adding and removing need a connection.", type_::STATUS, t.text_secondary).wrap().w_full());
     } else if s.files.uploading {
         let w = (BAR_W * s.files.fraction()).max(6.0);
         pane = pane
             .child(label(
                 "files-uploading",
-                "Encrypting and uploading…",
+                if local {
+                    "Encrypting and saving…"
+                } else {
+                    "Encrypting and uploading…"
+                },
                 type_::BODY,
                 t.text,
             ))
@@ -191,19 +196,40 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
         } else {
             t.text_secondary
         };
-        pane = pane.child(label("files-status", words, type_::STATUS, color).wrap());
+        // The add flow words its success for an account; a local vault uploads nothing.
+        let words = if local && words.starts_with("Added. The file was encrypted") {
+            format!(
+                "Added. The file was encrypted and saved on {}.",
+                crate::platform::device_name()
+            )
+        } else {
+            words.clone()
+        };
+        pane = pane.child(
+            label("files-status", &words, type_::STATUS, color)
+                .wrap()
+                .w_full(),
+        );
     }
     pane = pane.child(
         label(
             "files-note",
-            &format!(
-                "Files are encrypted on {} before they upload. Beebeeb can't read them.",
-                crate::platform::device_name()
-            ),
+            &if local {
+                format!(
+                    "Files are encrypted and saved on {}. Nothing is uploaded.",
+                    crate::platform::device_name()
+                )
+            } else {
+                format!(
+                    "Files are encrypted on {} before they upload. Beebeeb can't read them.",
+                    crate::platform::device_name()
+                )
+            },
             type_::CAPTION,
             t.text_secondary,
         )
-        .wrap(),
+        .wrap()
+        .w_full(),
     );
     if let Some((used, quota)) = s.files.usage {
         let frac = if quota == 0 {

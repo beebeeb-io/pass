@@ -114,32 +114,46 @@ pub async fn run<R: PassTransport, RC: PassCache, B: LocalBackend>(
     let mut done = 0u64;
     progress(Progress { done, total });
 
-    for (id, row, wrapped, items) in &work {
-        local
-            .create_vault(&CreateVault {
-                id: *id,
-                wrapped_key: b64(wrapped),
-                encrypted_meta: row.encrypted_meta.clone(),
-            })
-            .await?;
-        for (item_id, ct, atts) in items {
+    // One store write for the whole copy; on an error the previous store stays intact.
+    local.begin_batch()?;
+    let copied: Result<(), PassError> = async {
+        for (id, row, wrapped, items) in &work {
             local
-                .put_item(
-                    id,
-                    item_id,
-                    &PutItem {
-                        ciphertext: ct.clone(),
-                        base_revision: 0,
-                    },
-                )
+                .create_vault(&CreateVault {
+                    id: *id,
+                    wrapped_key: b64(wrapped),
+                    encrypted_meta: row.encrypted_meta.clone(),
+                })
                 .await?;
-            done += 1;
-            progress(Progress { done, total });
-            for att in atts {
-                copy_frames(remote.transport(), (id, item_id), local, (id, item_id), att).await?;
+            for (item_id, ct, atts) in items {
+                local
+                    .put_item(
+                        id,
+                        item_id,
+                        &PutItem {
+                            ciphertext: ct.clone(),
+                            base_revision: 0,
+                        },
+                    )
+                    .await?;
                 done += 1;
                 progress(Progress { done, total });
+                for att in atts {
+                    copy_frames(remote.transport(), (id, item_id), local, (id, item_id), att)
+                        .await?;
+                    done += 1;
+                    progress(Progress { done, total });
+                }
             }
+        }
+        Ok(())
+    }
+    .await;
+    match copied {
+        Ok(()) => local.commit_batch().await?,
+        Err(e) => {
+            local.abort_batch().await;
+            return Err(e);
         }
     }
 

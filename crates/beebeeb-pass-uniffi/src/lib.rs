@@ -33,7 +33,7 @@ pub use attach::AttachProgress;
 pub use devices::revoke_with_secret;
 pub use driver::{FetchError, HttpBytesReply, HttpFetch, HttpReply};
 pub use health::strength;
-pub use local::{LocalStorage, PasswordCheckFfi, local_exists, local_password_check};
+pub use local::{LocalCreate, LocalStorage, PasswordCheckFfi, local_exists, local_password_check};
 pub use lock::{AttemptState, pin_valid};
 pub use send::send_open;
 pub use session::{

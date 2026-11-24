@@ -382,11 +382,7 @@ fn field_view(key: &str, f: &beebeeb_pass::model::Field, s: &State, t: &Theme) -
 
 /// "12 KB" style size for the attachments list.
 pub(super) fn size_words(bytes: u64) -> String {
-    match bytes {
-        b if b < 1024 => format!("{b} B"),
-        b if b < 1024 * 1024 => format!("{} KB", b / 1024),
-        b => format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)),
-    }
+    super::attachments::human_size(bytes)
 }
 
 #[cfg(test)]
@@ -396,7 +392,8 @@ mod tests {
     #[test]
     fn sizes_read_in_plain_units() {
         assert_eq!(size_words(10), "10 B");
-        assert_eq!(size_words(2048), "2 KB");
-        assert_eq!(size_words(3 * 1024 * 1024), "3.0 MB");
+        assert_eq!(size_words(2000), "2 KB");
+        assert_eq!(size_words(307_200), "307 KB");
+        assert_eq!(size_words(3_000_000), "3.0 MB");
     }
 }

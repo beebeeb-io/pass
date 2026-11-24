@@ -532,6 +532,10 @@ impl State {
                 self.selected =
                     select.and_then(|id| vault.items.iter().position(|(i, _)| *i == id));
                 self.open = Some(vault);
+                if self.pane == Pane::Import {
+                    // The import pane shows its own line ("Importing N items…"); it must end on the result too.
+                    self.import_note = note.clone();
+                }
                 self.note = note;
                 self.problem = None;
                 self.confirm_delete = false;
@@ -549,6 +553,9 @@ impl State {
                 if self.pane == Pane::Edit {
                     self.problem = Some(f.words());
                 } else {
+                    if self.pane == Pane::Import {
+                        self.import_note = Some(f.words().to_string());
+                    }
                     self.note = Some(f.words().to_string());
                 }
                 self.confirm_delete = false;

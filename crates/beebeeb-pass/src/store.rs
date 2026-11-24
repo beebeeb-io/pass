@@ -90,6 +90,9 @@ struct State {
     vaults: BTreeMap<Uuid, StoredVault>,
     /// Bumped by every mutation; `persist` re-writes if it moved while a write was in flight.
     seq: u64,
+    /// Open batches: while above zero, mutations stay in memory and `dirty` records that a flush is owed.
+    batch: u32,
+    dirty: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -160,7 +163,12 @@ impl<B: LocalBackend> LocalTransport<B> {
         };
         Ok(Self {
             backend,
-            state: Mutex::new(State { vaults, seq: 0 }),
+            state: Mutex::new(State {
+                vaults,
+                seq: 0,
+                batch: 0,
+                dirty: false,
+            }),
         })
     }
     pub fn backend(&self) -> &B {
@@ -230,17 +238,58 @@ impl<B: LocalBackend> LocalTransport<B> {
         &self,
         f: impl FnOnce(&mut BTreeMap<Uuid, StoredVault>) -> Result<T, TransportError>,
     ) -> Result<T, TransportError> {
-        let out = {
+        let (out, deferred) = {
             let mut st = self.st()?;
             let out = f(&mut st.vaults)?;
             st.seq += 1;
-            out
+            let deferred = st.batch > 0;
+            if deferred {
+                st.dirty = true;
+            }
+            (out, deferred)
         };
+        if deferred {
+            return Ok(out);
+        }
         if let Err(e) = self.persist().await {
             self.reload().await;
             return Err(e);
         }
         Ok(out)
+    }
+
+    /// Starts a batch: writes are applied in memory and the store is written once by `commit_batch`.
+    /// Nests; only the outermost commit writes. Until then the disk keeps the previous store, so a crash
+    /// mid-batch loses the batch and nothing else.
+    pub fn begin_batch(&self) -> Result<(), TransportError> {
+        self.st()?.batch += 1;
+        Ok(())
+    }
+
+    /// Ends a batch; the outermost call writes the store once (atomic replace) if anything changed.
+    /// A failed write rolls memory back to the disk state.
+    pub async fn commit_batch(&self) -> Result<(), TransportError> {
+        let owed = {
+            let mut st = self.st()?;
+            st.batch = st.batch.saturating_sub(1);
+            st.batch == 0 && std::mem::take(&mut st.dirty)
+        };
+        if owed {
+            if let Err(e) = self.persist().await {
+                self.reload().await;
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops every open batch and restores the on-disk state.
+    pub async fn abort_batch(&self) {
+        if let Ok(mut st) = self.st() {
+            st.batch = 0;
+            st.dirty = false;
+        }
+        self.reload().await;
     }
 
     /// Removes the store and `att/*`, never `root.json`.
