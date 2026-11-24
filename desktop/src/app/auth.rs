@@ -550,6 +550,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// po-67: sign-out on a local vault erases keybag, PINs and snapshot only; the vault files under local/
+    /// stay, so the vault opens again with its password or master key. The sidebar no longer offers it.
+    #[test]
+    fn sign_out_keeps_the_local_vault_files() {
+        let dir = std::env::temp_dir().join(format!("bb-pass-so-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let server = crate::net::fake::Server::default();
+        let mut s = State::with(
+            dir.clone(),
+            Net::new(server),
+            "http://test/api".into(),
+            false,
+        );
+        s.test_make_local("a long local test password 42");
+        assert!(
+            s.is_local() && crate::local::has_local(&dir),
+            "{:?}",
+            s.problem
+        );
+        s.sign_out();
+        assert!(crate::local::has_local(&dir));
+        assert!(s.is_local());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn sign_out_leaves_no_pin_file() {
         let dir = std::env::temp_dir().join(format!("bb-pass-pin-{}", Uuid::new_v4()));

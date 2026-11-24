@@ -935,10 +935,11 @@ fn sidebar(s: &State, t: &Theme) -> El {
                     icon_btn("lock-now", "Lock now", Ic::Login, t)
                         .on_press(|s: &mut State| s.lock()),
                 )
-                .child(
+                // A local vault has no account to sign out of: Lock now only (as iOS).
+                .children((!s.is_local()).then(|| {
                     icon_btn("sign-out", "Sign out", Ic::SignOut, t)
-                        .on_press(|s: &mut State| s.sign_out()),
-                )
+                        .on_press(|s: &mut State| s.sign_out())
+                }))
                 .child(
                     icon_btn("nav-settings", "Settings", Ic::Gear, t)
                         .on_press(|s: &mut State| s.open_settings()),

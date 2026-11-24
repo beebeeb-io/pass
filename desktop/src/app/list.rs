@@ -483,7 +483,6 @@ mod tests {
             "nav-settings",
             "auto-lock",
             "lock-now",
-            "sign-out",
         ] {
             let (_, top, bottom) = at(keys, k).unwrap_or_else(|| panic!("{k} is not drawn"));
             assert!(
@@ -510,6 +509,7 @@ mod tests {
         let (mut rt, keys) = layout(s);
         assert!(at(&keys, "side-vault-0").is_some() && at(&keys, "side-vault-1").is_some());
         fits(&keys);
+        assert!(at(&keys, "sign-out").is_some());
         // A sync shows the session's first vault; `keep_vault` puts the choice back.
         rt.state.resync();
         settle(&mut rt.state);
@@ -541,6 +541,7 @@ mod tests {
         assert!(at(&keys, "side-vault").is_some());
         assert!(at(&keys, "side-local-label").is_none());
         fits(&keys);
+        assert!(at(&keys, "sign-out").is_some());
     }
 
     #[test]
@@ -563,6 +564,11 @@ mod tests {
             "no reminder under 10 items"
         );
         fits(&keys);
+        assert!(at(&keys, "lock-now").is_some());
+        assert!(
+            at(&keys, "sign-out").is_none(),
+            "a local vault has Lock now only"
+        );
     }
 
     fn it(title: &str) -> Item {
