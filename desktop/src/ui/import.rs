@@ -3,12 +3,6 @@
 #[allow(unused_imports)]
 use super::*;
 
-/// Format chips per row: the Mac font is wider, so two keep Proton Pass inside the pane.
-#[cfg(target_os = "macos")]
-const PER_ROW: usize = 2;
-#[cfg(not(target_os = "macos"))]
-const PER_ROW: usize = 3;
-
 #[cfg(target_os = "macos")]
 const PATH_HINT: &str = "~/Downloads/export.json";
 #[cfg(not(target_os = "macos"))]
@@ -17,16 +11,41 @@ const PATH_HINT: &str = "C:\\Users\\you\\Downloads\\export.json";
 /// Whether the file password shows its characters; the view's alone, reset on every open of the pane.
 static SHOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The eye of the other password fields (the local vault's), drawn from boxes; `off` strikes it.
+/// The eye of the other password fields (the local vault's), drawn from boxes; shown, it is struck through.
 fn eye_icon(shown: bool, t: &Theme) -> El {
     let c = if shown { t.text } else { t.text_secondary };
-    row()
+    let eye = row()
         .w(16.0)
         .h(10.0)
         .radius(5.0)
         .border(1.5, c)
         .center()
-        .child(el().w(4.0).h(4.0).radius(2.0).fill(c))
+        .child(el().w(4.0).h(4.0).radius(2.0).fill(c));
+    if shown {
+        eye.child(el().w(1.5).h(16.0).fill(c).rotate(0.8))
+    } else {
+        eye
+    }
+}
+
+/// A source chip: the board's dark filled pill when chosen, so the amber Preview stays the one primary.
+fn chip(key: &str, words: &str, on: bool, t: &Theme) -> El {
+    row()
+        .key(key.to_string())
+        .role("button")
+        .label(format!("{words}: {}", if on { "on" } else { "off" }))
+        .focusable(true)
+        .h(28.0)
+        .px(12.0)
+        .center()
+        .radius(14.0)
+        .fill(if on { t.text } else { t.field })
+        .child(label(
+            &format!("{key}-label"),
+            words,
+            type_::LABEL,
+            if on { t.paper } else { t.text },
+        ))
 }
 
 pub(super) fn import(s: &State, t: &Theme) -> El {
@@ -39,16 +58,14 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
             t.text_secondary,
         ).wrap().w_full())
         .child(
-            col().gap(6.0).children(FORMATS.chunks(PER_ROW).enumerate().map(|(r, fs)| {
-                row().gap(8.0).children(fs.iter().enumerate().map(move |(c, f)| {
-                    let f = *f;
-                    toggle(&format!("imp-fmt-{}", r * PER_ROW + c), f.label(), s.import_format == f, t).on_press(move |s: &mut State| {
-                        s.touch();
-                        s.import_format = f;
-                        s.import_preview = None;
-                        s.import_note = None;
-                    })
-                }))
+            row().gap(6.0).flex_wrap().w_full().children(FORMATS.iter().enumerate().map(|(n, f)| {
+                let f = *f;
+                chip(&format!("imp-fmt-{n}"), f.label(), s.import_format == f, t).on_press(move |s: &mut State| {
+                    s.touch();
+                    s.import_format = f;
+                    s.import_preview = None;
+                    s.import_note = None;
+                })
             })),
         )
         .child(
