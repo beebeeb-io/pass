@@ -46,7 +46,41 @@ final class UpgradeModel: ObservableObject {
     var hasAccountVaults: Bool { !(plan?.accountVaults.isEmpty ?? true) }
     var canCancel: Bool { step != .progress && step != .done }
 
-    private func fail(_ e: Error) { error = AppModel.message(e) }
+    private func fail(_ e: Error) { error = Self.calm(e) }
+
+    /// Calm copy for every raw code the upgrade calls can return; no code text is ever shown.
+    nonisolated static func calm(_ e: Error) -> String {
+        let raw: String
+        switch e {
+        case PassFfiError.Failed(let m): raw = m
+        case PassFfiError.Conflict: raw = "conflict"
+        default: raw = "\(e)"
+        }
+        return calm(code: raw) ?? AppModel.message(e)
+    }
+
+    nonisolated static func calm(code raw: String) -> String? {
+        let table: [(String, String)] = [
+            ("needs_account", "Sign-in for sync isn't available yet. Your local vault is untouched."),
+            ("not_local", "This vault is already using an account."),
+            ("not_proven", "Confirm your master key first, then try again."),
+            ("wrong_key", "That master key doesn't match this account."),
+            ("verify_failed", "The copy didn't check out. Nothing was removed. Try again."),
+            ("sign_in_required", "Your sign-in ended. Sign in again to continue."),
+            ("no_session_token", "Your sign-in ended. Sign in again to continue."),
+            ("locked", "Unlock your vault and try again."),
+            ("unauthorized", "Your sign-in ended. Sign in again to continue."),
+            ("pass_not_enabled", "Beebeeb Pass isn't turned on for this account."),
+            ("quota", "Your account is out of storage. Free some space and try again."),
+            ("account_vault_empty", "That vault has nothing to merge into. Choose Separate instead."),
+        ]
+        for (k, v) in table where raw.contains(k) { return v }
+        let l = raw.lowercased()
+        if l.contains("500") || l.contains("502") || l.contains("503") || l.contains("server") {
+            return "Beebeeb couldn't be reached right now. Try again in a moment."
+        }
+        return nil
+    }
 
     private func work<T>(_ body: @escaping @Sendable () throws -> T) async -> T? {
         busy = true; error = nil
