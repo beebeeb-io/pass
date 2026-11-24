@@ -250,7 +250,7 @@ pub(super) fn second_factor(s: &State, t: &Theme) -> El {
     )
 }
 
-/// The master key never leaves your devices: the recovery phrase opens it once, on this device.
+/// The master key never leaves your devices: the 12 words of your master key open it once, on this device.
 pub(super) fn recovery(s: &State, t: &Theme) -> El {
     let hello_line = if s.hello_ok {
         format!(
@@ -268,15 +268,15 @@ pub(super) fn recovery(s: &State, t: &Theme) -> El {
         t,
         col()
             .gap(12.0)
-            .child(label("title", "Your recovery phrase", H1, t.text))
+            .child(label("title", "Your master key", H1, t.text))
             .child(label(
                 "lede",
-                "Beebeeb can't read your vault, so it can't unlock it for you either. Enter your 12-word recovery phrase once.",
+                "Beebeeb can't read your vault, so it can't unlock it for you either. Enter your master key (12 words) once.",
                 type_::BODY,
                 t.text_secondary,
             ).wrap())
             .child(
-                input_submit("recovery-input", "Recovery phrase", "twelve words separated by spaces", &s.phrase, t, |s: &mut State| &mut s.phrase, |s: &mut State, _| s.submit_recovery()),
+                input_submit("recovery-input", "Master key", "twelve words separated by spaces", &s.phrase, t, |s: &mut State| &mut s.phrase, |s: &mut State, _| s.submit_recovery()),
             )
             .child(label("recovery-hello", &hello_line, type_::BODY, t.text_secondary).wrap())
             .child(problem(s, t))

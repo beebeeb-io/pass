@@ -49,7 +49,7 @@ impl State {
     }
 
     /// Sign-in: email and password go to the server (OPAQUE, through core); the password never leaves this call
-    /// except to be sealed into the keybag once the recovery step finishes.
+    /// except to be sealed into the keybag once the master key step finishes.
     pub fn sign_in(&mut self) {
         if self.busy {
             return;
@@ -71,10 +71,10 @@ impl State {
     }
 
     /// Welcome > "Sign in with another device". The link needs the account password first (it seals the keybag), so
-    /// this goes to the password step; once signed in, the recovery step offers "Ask another device instead".
+    /// this goes to the password step; once signed in, the master key step offers "Ask another device instead".
     pub fn go_link_sign_in(&mut self) {
         self.problem = Some(
-            "Sign in with your password, then choose another device instead of the recovery phrase.",
+            "Sign in with your password, then choose another device instead of your master key.",
         );
         self.screen = Screen::SignIn;
     }
@@ -138,7 +138,7 @@ impl State {
     }
 
     /// The back link on the second step: the attempt is over, also when its answer is still on the way. The
-    /// password kept for the recovery step goes, and so does the session.
+    /// password kept for the master key step goes, and so does the session.
     pub fn leave_second_step(&mut self) {
         CODE_ATTEMPT.with(|a| a.set(a.get().wrapping_add(1)));
         Self::set_code_backup(false);
@@ -184,7 +184,7 @@ impl State {
         self.screen = Screen::NotEnabled;
     }
 
-    /// Pass is on: continue where the sign-in left off (the recovery step, or the lock screen on a known PC).
+    /// Pass is on: continue where the sign-in left off (the master key step, or the lock screen on a known PC).
     pub(crate) fn pass_on(&mut self) {
         if self.upgrade.active && self.is_local() {
             return self.upgrade_signed_in();
@@ -197,7 +197,7 @@ impl State {
         };
     }
 
-    /// The recovery phrase opens the master key; the vault loads; the keybag is written.
+    /// The 12 words of the master key are entered; the vault loads; the keybag is written.
     pub fn submit_recovery(&mut self) {
         if self.busy {
             return;
@@ -209,7 +209,7 @@ impl State {
         };
         let phrase = Zeroizing::new(self.phrase.text.clone());
         if phrase.trim().is_empty() {
-            self.problem = Some("Enter your recovery phrase.");
+            self.problem = Some("Enter your master key.");
             return;
         }
         // The field empties while the attempt runs; a failed attempt puts the words back (see below).
@@ -245,7 +245,7 @@ impl State {
 
     /// A failed recovery attempt: the error shows next to the field and the words are back in it, so the person
     /// can fix one word or retry (disk, network) without retyping. Gone when the person leaves the screen.
-    /// Pass being off for the account is not the phrase's fault: that goes to the not-enabled screen.
+    /// Pass being off for the account is not the master key's fault: that goes to the not-enabled screen.
     fn recovery_failed(&mut self, problem: &'static str, not_enabled: bool, words: &str) {
         if not_enabled {
             return self.not_enabled();
@@ -540,7 +540,7 @@ mod tests {
         assert_eq!(
             s.screen,
             Screen::SignIn,
-            "a late answer must not open the recovery step"
+            "a late answer must not open the master key step"
         );
         assert!(!signed_in(&s));
         // A current answer still moves on.

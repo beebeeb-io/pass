@@ -66,7 +66,7 @@ pub enum Fail {
     /// Sign-in refused because the account was deleted (PM-A63).
     AccountDeleted,
     BadPhrase,
-    /// The phrase is valid but does not open this account's vault.
+    /// The master key is valid but does not open this account's vault.
     WrongKey,
     NoNetwork,
     /// A change could not reach the server.
@@ -79,7 +79,7 @@ pub enum Fail {
     PinGone,
     Disk,
     Failed,
-    /// The server answered 404/405/501 to a Pass call: it has no Pass API (yet). The phrase is not at fault.
+    /// The server answered 404/405/501 to a Pass call: it has no Pass API (yet). The master key is not at fault.
     NoPassApi,
     /// The server call exists but this app cannot make it yet.
     Unavailable,
@@ -127,8 +127,8 @@ impl Fail {
             Fail::WrongCode => "That code isn't right.",
             Fail::RateLimited => "Too many attempts. Wait a minute, then try again.",
             Fail::AccountDeleted => "This Beebeeb account was deleted.",
-            Fail::BadPhrase => "That isn't a valid recovery phrase. Check the 12 words.",
-            Fail::WrongKey => "That recovery phrase doesn't open this account's vault.",
+            Fail::BadPhrase => "That is not a valid master key. Check the 12 words and their order.",
+            Fail::WrongKey => "These words don't match your master key. Check them against what you saved.",
             Fail::NoNetwork => "Beebeeb can't be reached. Check your connection.",
             Fail::NotSaved => "You're offline. That change wasn't saved.",
             Fail::Hello(HelloError::Cancelled) => interned(format!(
@@ -148,7 +148,7 @@ impl Fail {
             Fail::Failed => "Beebeeb couldn't open the vault. Nothing was unlocked.",
             Fail::NotEnabled => "Pass isn't enabled for your account yet.",
             Fail::NoPassApi => {
-                "This Beebeeb server has no Pass API yet, so the vault can't be opened. Your recovery phrase was not the problem."
+                "This Beebeeb server has no Pass API yet, so the vault can't be opened. Your master key was not the problem."
             }
             Fail::Unavailable => {
                 "Deleting your account isn't available in this app yet. Nothing was deleted."
