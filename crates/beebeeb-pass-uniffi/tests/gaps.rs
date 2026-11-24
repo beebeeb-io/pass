@@ -789,3 +789,136 @@ fn peers_blob_keeps_dirty_until_saved_and_lock_drops_the_store() {
     s.lock();
     assert_eq!(json(&s.peers_list().unwrap()), serde_json::json!([]));
 }
+
+// ---- shared with me (pass-apple-95) ----
+
+#[test]
+fn shared_items_pass_created_at_and_from_email() {
+    let (s, host, _v, _g) = setup();
+    let (sid, vid, iid) = (new_id(), new_id(), new_id());
+    host.route(
+        "GET /v1/pass/shared-items",
+        200,
+        &format!(
+            r#"{{"items":[{{"share_id":"{sid}","vault_id":"{vid}","item_id":"{iid}","role":"viewer","from_id":"u-a","from_email":"a@beebeeb.io","created_at":1767225600}}]}}"#
+        ),
+    );
+    let rows = json(&s.shared_items().unwrap());
+    assert_eq!(rows[0]["created_at"], 1767225600);
+    assert_eq!(rows[0]["from_email"], "a@beebeeb.io");
+    assert_eq!(rows[0]["role"], "viewer");
+}
+
+/// Creates a vault and returns (id, the row the server would list for it with `role`).
+fn listed_vault(s: &PassSession, host: &Host, name: &str, role: &str) -> (String, String) {
+    host.route("POST /v1/pass/vaults", 201, r#"{"id":"x","revision":1}"#);
+    s.create_vault(name.into(), "key".into()).unwrap();
+    let b = json(
+        assert_req(host, "POST", "/v1/pass/vaults")
+            .body
+            .unwrap()
+            .as_str(),
+    );
+    host.clear();
+    let id = b["id"].as_str().unwrap().to_string();
+    let row = format!(
+        r#"{{"id":"{id}","role":"{role}","wrapped_key":{},"encrypted_meta":{},"revision":4}}"#,
+        b["wrapped_key"], b["encrypted_meta"]
+    );
+    (id, row)
+}
+
+#[test]
+fn shared_vaults_lists_non_owner_with_joined_at() {
+    let (s, host, _v, _g) = setup();
+    let (_own, own_row) = listed_vault(&s, &host, "Mine", "owner");
+    let (shared, shared_row) = listed_vault(&s, &host, "Theirs", "editor");
+    host.route("/v1/auth/me", 200, r#"{"user_id":"u-b"}"#);
+    host.route(
+        &format!("/vaults/{shared}/members"),
+        200,
+        r#"{"members":[{"user_id":"u-a","role":"owner","joined_at":"2026-01-01T00:00:00Z"},{"user_id":"u-b","role":"editor","joined_at":"2026-03-05T10:00:00Z"}]}"#,
+    );
+    host.route(
+        "GET /v1/pass/vaults",
+        200,
+        &format!(r#"{{"vaults":[{own_row},{shared_row}]}}"#),
+    );
+    let rows = json(&s.shared_vaults().unwrap());
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["vault_id"], shared.as_str());
+    assert_eq!(rows[0]["name"], "Theirs");
+    assert_eq!(rows[0]["role"], "editor");
+    assert_eq!(rows[0]["joined_at"], "2026-03-05T10:00:00Z");
+    assert_eq!(rows[0]["from_id"], "u-a");
+    assert_eq!(rows[0]["from_email"], "");
+    assert_eq!(rows[0]["from_compared"], false);
+
+    // A failing members call keeps the row with empty fields.
+    host.routes
+        .lock()
+        .unwrap()
+        .insert(0, (format!("/vaults/{shared}/members"), 500, "{}".into()));
+    let rows = json(&s.shared_vaults().unwrap());
+    assert_eq!(rows[0]["name"], "Theirs");
+    assert_eq!(rows[0]["joined_at"], "");
+    assert_eq!(rows[0]["from_id"], "");
+}
+
+#[test]
+fn shared_vaults_empty_skips_auth_me() {
+    let (s, host, _v, _g) = setup();
+    let (_own, own_row) = listed_vault(&s, &host, "Mine", "owner");
+    host.route(
+        "GET /v1/pass/vaults",
+        200,
+        &format!(r#"{{"vaults":[{own_row}]}}"#),
+    );
+    assert_eq!(json(&s.shared_vaults().unwrap()), serde_json::json!([]));
+    assert!(host.reqs().iter().all(|r| !r.path.contains("/v1/auth/me")));
+}
+
+#[test]
+fn leave_item_share_sends_delete() {
+    let (s, host, _v, _g) = setup();
+    let id = new_id();
+    s.leave_item_share(id.clone()).unwrap();
+    assert_req(&host, "DELETE", &format!("/v1/pass/shared-items/{id}"));
+}
+
+#[test]
+fn leave_shared_vault_clears_that_vault_cache_only() {
+    let (s, host, v1, _g) = setup();
+    let v2 = new_id();
+    s.new_local_vault(v2.clone()).unwrap();
+    stored_item(&s, &host, &v1);
+    s.sync_vault(v1.clone()).unwrap();
+    stored_item(&s, &host, &v2);
+    s.sync_vault(v2.clone()).unwrap();
+    host.routes.lock().unwrap().clear();
+    host.route("/items?since", 200, r#"{"revision":1,"items":[]}"#);
+    let since = |host: &Host, v: &str| -> String {
+        s.sync_vault(v.to_string()).unwrap();
+        let p = host.last().path;
+        assert!(p.contains(v), "{p}");
+        p
+    };
+    // Refused leave: cache stays (the next pull starts at revision 1).
+    host.route(&format!("/vaults/{v1}/leave"), 400, r#"{"error":"owner"}"#);
+    assert!(s.leave_shared_vault(v1.clone()).is_err());
+    assert_req(&host, "POST", &format!("/vaults/{v1}/leave"));
+    assert!(since(&host, &v1).ends_with("since=1"));
+    // Leave: v1 is back to revision 0, v2 untouched.
+    host.routes
+        .lock()
+        .unwrap()
+        .insert(0, (format!("/vaults/{v1}/leave"), 200, "{}".into()));
+    s.leave_shared_vault(v1.clone()).unwrap();
+    // The key is gone: v1 reads fail with the no-access error, v2 still syncs.
+    let err = s
+        .open_item(v1.clone(), new_id(), vec![0u8; 64])
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("unknown vault"), "{err}");
+    assert!(since(&host, &v2).ends_with("since=1"));
+}

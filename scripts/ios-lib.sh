@@ -41,7 +41,12 @@ ios_build() {
     echo "stale bindings: target/apple is older than these sources; run scripts/build-apple.sh" >&2; echo "$stale" >&2; return 1
   fi
   command -v xcodegen >/dev/null || { echo "xcodegen not installed" >&2; return 1; }
+  # Log to a file so the exit status is xcodebuild's own (a pipe through grep hides it), then show the errors.
+  local log rc; log="$(mktemp -t ios_build)"
   (cd "$ROOT/ios" && xcodegen >/dev/null && xcodebuild -scheme BeebeebPass \
-    -destination "platform=iOS Simulator,id=$IOS_SIM_UDID" -derivedDataPath build build "API_BASE=$IOS_API/api" 2>&1 \
-    | grep -E "error:|BUILD (SUCCEEDED|FAILED)" ; exit "${PIPESTATUS[0]}")
+    -destination "platform=iOS Simulator,id=$IOS_SIM_UDID" -derivedDataPath build build "API_BASE=$IOS_API/api" >"$log" 2>&1)
+  rc=$?
+  grep -E "error:|BUILD (SUCCEEDED|FAILED)" "$log"
+  [ "$rc" -eq 0 ] || { echo "ios_build failed (exit $rc); full log: $log" >&2; return "$rc"; }
+  rm -f "$log"
 }

@@ -19,6 +19,7 @@ mod export;
 mod health;
 mod history;
 mod local;
+mod link;
 mod lock;
 mod passkey_provider;
 mod send;

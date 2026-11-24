@@ -34,10 +34,13 @@ use crate::sync::SyncClient;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Member {
     pub user_id: String,
-    /// The server is blind to member addresses: empty unless a host fills it.
+    /// Empty unless the server sent one: only the owner row gets `from_email`; other members stay blind.
     #[serde(default)]
     pub email: String,
     pub role: Role,
+    /// When the member joined, as the server sent it (ISO 8601 UTC); empty when missing.
+    #[serde(default)]
+    pub joined_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,7 +77,7 @@ pub struct SharedItem {
     pub item_id: Uuid,
     pub role: Role,
     pub from_email: String,
-    /// The sender's user id (`from_email` holds the same: the server keeps no address).
+    /// The sender's user id. `from_email` is the sender's address when the server sent one, else this id.
     #[serde(default)]
     pub from_id: String,
     /// True when the sender's key was compared on this client. Item shares open without it (they stay automatic):
@@ -163,16 +166,28 @@ pub async fn members<D: HttpDriver>(
         None,
     )
     .await?;
+    // The server may name the vault owner's address as `from_email` (top level, or on the member row); it fills the
+    // owner row's `email` when that row has none. Older servers omit it: the email stays empty.
+    let from_email = s(&v, "from_email");
     v.get("members")
         .and_then(Value::as_array)
         .map(|a| a.as_slice())
         .unwrap_or(&[])
         .iter()
         .map(|m| {
+            let role = role_of(m)?;
+            let mut email = s(m, "email");
+            if email.is_empty() {
+                email = s(m, "from_email");
+            }
+            if email.is_empty() && role == Role::Owner {
+                email = from_email.clone();
+            }
             Ok(Member {
                 user_id: s(m, "user_id"),
-                email: s(m, "email"),
-                role: role_of(m)?,
+                email,
+                role,
+                joined_at: s(m, "joined_at"),
             })
         })
         .collect()
@@ -959,8 +974,13 @@ pub async fn shared_items<D: HttpDriver>(
                 item_id: id(&s(i, "item_id"))?,
                 role: role_of(i)?,
                 from_compared: store.by_user_id(&from).is_some_and(|p| p.compared),
-                from_id: from.clone(),
-                from_email: from,
+                from_email: i
+                    .get("from_email")
+                    .and_then(Value::as_str)
+                    .filter(|e| !e.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| from.clone()),
+                from_id: from,
                 created_at: i.get("created_at").and_then(Value::as_i64).unwrap_or(0),
             })
         })

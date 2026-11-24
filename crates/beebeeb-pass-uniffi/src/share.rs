@@ -47,7 +47,7 @@ fn role(s: &str) -> R<Role> {
 
 #[uniffi::export]
 impl PassSession {
-    /// JSON `[{user_id, email, role}]`.
+    /// JSON `[{user_id, email, role, joined_at}]` (`joined_at`: ISO 8601 UTC, empty when the server sent none).
     pub fn members(&self, vault_id: String) -> R<String> {
         json(&block_on(share::members(
             &self.ga()?.auth,
@@ -210,6 +210,81 @@ impl PassSession {
         ))?)
     }
 
+    /// Recipient: leaves an item that was shared with me (`DELETE /v1/pass/shared-items/{id}`; the server lets sharer or
+    /// recipient do it). Same call as `revoke_item_share`, under the recipient's name. Nothing is cached locally.
+    pub fn leave_item_share(&self, share_id: String) -> R<()> {
+        self.revoke_item_share(share_id)
+    }
+
+    /// The vaults shared with me (every listed vault whose role is not owner). JSON
+    /// `[{vault_id, name, icon, color, role, from_id, from_email, from_compared, joined_at}]`.
+    /// `joined_at`: my member row's `joined_at` (ISO 8601 UTC, empty when missing). `from_id`: the owner's user id.
+    /// `from_email` / `from_compared` come from the pin store: `from_email` is empty when this client never pinned the
+    /// owner. A failed members call for one vault keeps its row with empty `joined_at` / `from_*`. No shared vault
+    /// gives `[]` without asking who I am. The item count is not here (the host pulls each vault).
+    pub fn shared_vaults(&self) -> R<String> {
+        let mut g = self.g();
+        let g = &mut *g;
+        let root = g.auth.pass_root()?;
+        let shared: Vec<_> = block_on(g.client.list_vaults(root))?
+            .into_iter()
+            .filter(|v| v.role != Role::Owner)
+            .collect();
+        if shared.is_empty() {
+            return Ok("[]".to_string());
+        }
+        let me = block_on(share::own_user_id(&g.auth)).unwrap_or_default();
+        let store = peers_copy();
+        let rows: Vec<serde_json::Value> = shared
+            .iter()
+            .map(|v| {
+                let members = block_on(share::members(&g.auth, &v.id)).unwrap_or_default();
+                let joined_at = members
+                    .iter()
+                    .find(|m| !me.is_empty() && m.user_id == me)
+                    .map(|m| m.joined_at.clone())
+                    .unwrap_or_default();
+                let from_id = members
+                    .iter()
+                    .find(|m| m.role == Role::Owner)
+                    .map(|m| m.user_id.clone())
+                    .unwrap_or_default();
+                let peer = store.by_user_id(&from_id).filter(|_| !from_id.is_empty());
+                serde_json::json!({
+                    "vault_id": v.id,
+                    "name": v.name,
+                    "icon": v.icon,
+                    "color": v.color,
+                    "role": v.role,
+                    "from_id": from_id,
+                    "from_email": members
+                        .iter()
+                        .find(|m| m.role == Role::Owner && !m.email.is_empty())
+                        .map(|m| m.email.clone())
+                        .or_else(|| peer.map(|p| p.email.clone()))
+                        .unwrap_or_default(),
+                    "from_compared": peer.is_some_and(|p| p.compared),
+                    "joined_at": joined_at,
+                })
+            })
+            .collect();
+        json(&rows)
+    }
+
+    /// Leaves a vault shared with me (`POST /v1/pass/vaults/{id}/leave`; the owner is refused), then drops that vault's
+    /// cached items so they are gone from this device. The vault key stays in memory until lock (a `SyncClient`
+    /// change, not done here); a refused leave keeps the cache.
+    pub fn leave_shared_vault(&self, vault_id: String) -> R<()> {
+        let vid = uuid(&vault_id)?;
+        let mut g = self.g();
+        let g = &mut *g;
+        block_on(share::leave_vault(&g.auth, &vid))?;
+        // Forget the key and cached items at once; a later join starts from revision 0.
+        g.client.drop_vault(&vid)?;
+        g.client.cache_mut().set_vault_revision(&vid, 0)?;
+        Ok(())
+    }
+
     /// The item shares I made in a vault to one member (offer to revoke them after removing the member).
     pub fn member_item_shares(&self, vault_id: String, user_id: String) -> R<String> {
         json(&block_on(share::member_item_shares(
@@ -251,10 +326,12 @@ impl PassSession {
     }
 
     pub fn leave_vault(&self, vault_id: String) -> R<()> {
-        Ok(block_on(share::leave_vault(
-            &self.ga()?.auth,
-            &uuid(&vault_id)?,
-        ))?)
+        let vid = uuid(&vault_id)?;
+        let mut g = self.ga()?;
+        let g = &mut *g;
+        block_on(share::leave_vault(&g.auth, &vid))?;
+        g.client.drop_vault(&vid)?;
+        Ok(())
     }
 
     pub fn share_item(

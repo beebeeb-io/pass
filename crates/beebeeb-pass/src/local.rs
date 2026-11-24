@@ -252,6 +252,21 @@ pub struct LocalRoot {
     store_id: Uuid,
 }
 
+/// BIP39 English words starting with `prefix` (case-insensitive, outer spaces ignored), in list
+/// order, at most `limit`. An empty prefix gives none.
+pub fn master_key_word_suggestions(prefix: &str, limit: usize) -> Vec<String> {
+    let p = prefix.trim().to_ascii_lowercase();
+    if p.is_empty() {
+        return Vec::new();
+    }
+    bip39::Language::English
+        .words_by_prefix(&p)
+        .iter()
+        .take(limit)
+        .map(|w| w.to_string())
+        .collect()
+}
+
 impl LocalRoot {
     pub fn password_check(password: &str) -> beebeeb_core::onboarding::PasswordEvaluation {
         beebeeb_core::onboarding::evaluate_password(
@@ -337,7 +352,18 @@ impl LocalRoot {
     }
 
     pub fn open_phrase(f: &LocalRootFile, phrase: &str) -> Result<LocalRoot, PassError> {
-        let wrong = || PassError::Auth("wrong_phrase".into());
+        let master = Self::phrase_master(f, phrase, "wrong_phrase")?;
+        Self::from_master(master, f.store_id)
+    }
+
+    /// Verify-only: do these 12 words belong to this store? No password, no write. Wrong or
+    /// malformed words are `Auth("wrong_words")`.
+    pub fn check_master_key(f: &LocalRootFile, words: &str) -> Result<(), PassError> {
+        Self::phrase_master(f, words, "wrong_words").map(|_| ())
+    }
+
+    fn phrase_master(f: &LocalRootFile, phrase: &str, code: &str) -> Result<MasterKey, PassError> {
+        let wrong = || PassError::Auth(code.into());
         let master = master_from_phrase(phrase).map_err(|_| wrong())?;
         open_raw_with_aad(
             &phrase_key(&master),
@@ -345,7 +371,7 @@ impl LocalRoot {
             f.store_id.as_bytes(),
         )
         .map_err(|_| wrong())?;
-        Self::from_master(master, f.store_id)
+        Ok(master)
     }
 
     pub fn set_password(&self, f: &mut LocalRootFile, password: &str) -> Result<(), PassError> {
@@ -419,6 +445,52 @@ mod create_tests {
         let bad = vec!["nope".to_string(); 3];
         assert!(matches!(c.confirm_words(&bad), Err(PassError::Auth(s)) if s == "wrong_words"));
         assert!(matches!(c.finish(PW, 1), Err(PassError::Auth(s)) if s == "phrase_not_confirmed"));
+    }
+
+    fn assert_zeroizing<T: zeroize::Zeroize>(_: &Zeroizing<T>) {}
+
+    #[test]
+    fn words_are_held_in_zeroizing_buffers() {
+        let c = LocalCreate::begin().unwrap();
+        // Type-level: the stored phrase and every handed-out word are Zeroizing.
+        assert_zeroizing(&c.phrase);
+        let words: Vec<Zeroizing<String>> = c.words();
+        assert_eq!(words.len(), 12);
+        words.iter().for_each(assert_zeroizing);
+        // A Zeroizing<String> wipes its buffer in place (len and bytes) when zeroized.
+        let mut w = Zeroizing::new(String::from("abandon"));
+        zeroize::Zeroize::zeroize(&mut *w);
+        assert!(w.is_empty());
+    }
+
+    #[test]
+    fn wrong_words_keep_state_and_allow_retry() {
+        let mut c = LocalCreate::begin().unwrap();
+        let before = c.words();
+        let pos = c.challenge_positions();
+        assert!(c.confirm_words(&["x", "y", "z"]).is_err());
+        assert!(c.confirm_words(&["x"]).is_err());
+        assert!(!c.is_confirmed());
+        assert_eq!(c.words(), before);
+        assert_eq!(c.challenge_positions(), pos);
+        let a = answers(&c);
+        c.confirm_words(&a).unwrap();
+        assert!(c.is_confirmed());
+    }
+
+    #[test]
+    fn finish_consumes_words_and_master() {
+        let mut c = LocalCreate::begin().unwrap();
+        let a = answers(&c);
+        c.confirm_words(&a).unwrap();
+        // finish takes self by value, so the words cannot be read afterwards (compile-time);
+        // it moves the Zeroizing phrase into the root file and leaves an empty one behind.
+        let mut c2 = LocalCreate::begin().unwrap();
+        let taken = std::mem::take(&mut c2.phrase);
+        assert!(c2.phrase.is_empty() && c2.words().is_empty());
+        assert!(!taken.is_empty());
+        let (root, file) = c.finish(PW, 1).unwrap();
+        assert_eq!(root.phrase(&file).unwrap().split_whitespace().count(), 12);
     }
 
     #[test]

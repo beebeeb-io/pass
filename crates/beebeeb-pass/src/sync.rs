@@ -7,14 +7,14 @@ use uuid::Uuid;
 
 use beebeeb_core::product_keys::ProductKey;
 
-use crate::api::{CreateVault, PassTransport, PutItem, Role, UpdateVault, VaultRow, b64, unb64};
+use crate::api::{b64, unb64, CreateVault, PassTransport, PutItem, Role, UpdateVault, VaultRow};
 use crate::cache::{CachedItem, PassCache};
 use crate::envelope::{
-    self, ItemKey, VaultKey, decrypt_item_keyed, decrypt_vault_meta, encrypt_item_with_key,
-    encrypt_vault_meta,
+    self, decrypt_item_keyed, decrypt_vault_meta, encrypt_item_with_key, encrypt_vault_meta,
+    ItemKey, VaultKey,
 };
 use crate::error::{PassError, TransportError};
-use crate::merge::{MergePolicy, merge_items};
+use crate::merge::{merge_items, MergePolicy};
 use crate::model::{Item, VaultMeta};
 
 use serde::Serialize;
@@ -93,6 +93,19 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     pub fn lock(&mut self) {
         self.keys.clear();
         self.item_keys.clear();
+    }
+
+    /// Forgets one vault at once (left it, or access revoked): its key (zeroised on drop), item keys,
+    /// tombstones and cached items. Later calls for it fail with `UnknownVault` ("no access").
+    pub fn drop_vault(&mut self, vault_id: &Uuid) -> Result<(), PassError> {
+        self.keys.remove(vault_id);
+        self.item_keys.retain(|(v, _), _| v != vault_id);
+        self.tombstones.retain(|(v, _), _| v != vault_id);
+        self.rows.retain(|r| &r.id != vault_id);
+        for (id, _) in self.cache.list_items(vault_id)? {
+            self.cache.remove_item(vault_id, &id)?;
+        }
+        Ok(())
     }
 
     /// The vault key, if unwrapped.
@@ -226,6 +239,16 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             Err(e) => return Err(e.into()),
         };
         let mut out = Vec::with_capacity(list.vaults.len());
+        // A vault we knew that the listing no longer has: membership is gone, drop its key now.
+        let gone: Vec<Uuid> = self
+            .rows
+            .iter()
+            .map(|r| r.id)
+            .filter(|id| !list.vaults.iter().any(|r| r.id == *id))
+            .collect();
+        for id in gone {
+            self.drop_vault(&id)?;
+        }
         self.rows = list.vaults.clone();
         for row in list.vaults {
             let key = envelope::unwrap_vault_key(pass_root, &row.id, &unb64(&row.wrapped_key)?)?;

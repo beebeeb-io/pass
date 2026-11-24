@@ -308,6 +308,8 @@ pub fn guess(file_name: &str, first_bytes: &[u8]) -> Option<Format> {
     if first_bytes.starts_with(b"PK") {
         return Some(if has("beebeeb") || has("bbpass") {
             Format::Beebeeb
+        } else if has("proton") {
+            Format::ProtonJson // Proton Pass export zip holds Data.json
         } else {
             Format::OnePux
         });
