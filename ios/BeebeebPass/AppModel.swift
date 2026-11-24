@@ -29,7 +29,12 @@ final class AppModel: ObservableObject {
     @Published var email = ""
     @Published var items: [VaultItem] = []
     @Published var vaults: [VaultInfo] = []
-    @Published var selected: VaultInfo?
+    @Published var selected: VaultInfo? {
+        // A selected vault dropped without a pick (left, removed) keeps a marker; picking a vault clears it.
+        didSet { if let s = selected { leftMarker = nil } else if let o = oldValue { leftMarker = o } }
+    }
+    /// The vault that was selected and is gone: the Vault tab shows LeftVaultView (PI-22r) until another is picked.
+    @Published var leftMarker: VaultInfo?
     @Published var unlockWait: Date?
     @Published var faceIdEnabled = false
     @Published var faceIdFailed = false
@@ -340,7 +345,7 @@ final class AppModel: ObservableObject {
     // MARK: lock
 
     func lock() {
-        session.lock(); items = []; vaults = []; selected = nil
+        session.lock(); items = []; vaults = []; selected = nil; leftMarker = nil
         faceIdFailed = false
         stage = .locked
     }
@@ -384,7 +389,8 @@ final class AppModel: ObservableObject {
             }
         }
         vaults = list2
-        if selected == nil { selected = list2.first }
+        if let sel = selected, !list2.contains(where: { $0.id == sel.id }) { selected = nil; items = [] }
+        if selected == nil && leftMarker == nil { selected = list2.first }
         await loadItems()
     }
 
@@ -408,7 +414,7 @@ final class AppModel: ObservableObject {
         _ = await run({ f.revoke(); return true })
         session.signOut()
         store.wipe()
-        items = []; vaults = []; selected = nil; password = ""; email = ""
+        items = []; vaults = []; selected = nil; leftMarker = nil; password = ""; email = ""
         faceIdEnabled = false; faceIdFailed = false
         stage = .signedOut
     }

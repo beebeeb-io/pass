@@ -119,7 +119,7 @@ struct VaultListView: View {
                             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                         }.buttonStyle(.plain).accessibilityIdentifier("shared-with-me-row")
                     }
-                    if SharedGate.isLeftVault(app.error) || shares.leftVault != nil || debugLeft {
+                    if SharedGate.isLeftVault(app.error) || shares.leftVault != nil || (app.leftMarker != nil && app.selected == nil) || debugLeft {
                         LeftVaultView(from: shares.leftVault?.fromEmail ?? "").frame(height: 360)
                     } else if app.items.isEmpty && !app.busy {
                         Text("No items yet.").foregroundStyle(t.textTertiary).padding(.top, 40).frame(maxWidth: .infinity)
