@@ -567,6 +567,15 @@ extension AppModel {
         await finishOffer()
     }
 
+    /// po-i13: the local vault was removed from this device (core call + Face ID Keychain item done): back to Welcome (PI-O01).
+    func didRemoveLocalVault() {
+        session.lock()
+        session = PassSession.signedOut(fetch: fetch)
+        items = []; vaults = []; selected = nil
+        localUnlocked = false; upgradeResume = false; faceIdFailed = false; error = nil
+        stage = .signedOut
+    }
+
     /// PI-O04 / PI-O51: Face ID unlock. Returns the alert to show on a miss; nil when unlocked or not applicable.
     func localUnlockFaceID() async -> LocalLockAlert? {
         guard !busy else { return nil }
@@ -624,6 +633,7 @@ extension AppModel {
         case "faceid", "faceid-unavailable": stage = .localSetup(.faceId)
         case "import": stage = .localSetup(.importFiles)
         case _ where n.hasPrefix("import-"): stage = .localSetup(.importFiles)
+        case "unlock-local": Task { _ = await localUnlockPassword("debug-pw-1234") }   // po-i13 real check: opens the seeded vault
         case _ where n.hasPrefix("lock-"): stage = .localLocked
         default: break
         }
