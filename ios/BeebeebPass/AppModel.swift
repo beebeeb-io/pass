@@ -284,7 +284,11 @@ final class AppModel: ObservableObject {
         if list2.isEmpty {
             // A new account owns no vault: create "Personal" (as desktop does). Never over an empty list caused
             // by travel mode, and never when the travel state is unknown.
-            if let travelling = await run({ try s.travelState() }), !travelling,
+            // A server without the settings route (404) has no travel mode; any other failure stops here.
+            let travelling: Bool? = await Task.detached {
+                do { return try s.travelState() } catch { return "\(error)".contains("404") ? false : nil }
+            }.value
+            if travelling == false,
                await run({ try s.createVault(name: "Personal", icon: "") }) != nil,
                let json2 = await run({ try s.listVaults() }), let l2 = try? Decode.vaults(json2) {
                 list2 = l2
