@@ -434,7 +434,7 @@ fn hello_btn_glyph() -> El {
         let _ = image.wait();
         (cache, image)
     });
-    el().w(15.0).h(15.0).pixels(image.pixels())
+    el().w(14.0).h(14.0).pixels(image.pixels())
 }
 
 /// The amber primary with the Hello glyph before its words (PW-K13).
@@ -506,42 +506,59 @@ fn platform(s: &State, t: &Theme) -> El {
         } else {
             "your fingerprint"
         };
-        c.child(title("title", &format!("Turn on {name}"), t).mt(7.0))
-            .child(lede(
-                "lede",
-                &format!(
-                    "Unlock Pass with {how} instead of typing your password. It only unlocks Pass on {device}."
-                ),
-                t,
-            ))
-            .child(problem(s, t))
-            .child(
-                primary_hello("local-hello-on", &use_words, t)
-                    .on_press(|s: &mut State| s.local_create(true)),
-            )
-            .child(
-                link_center("local-hello-off", "Not now, I'll use my password", t)
-                    .on_press(|s: &mut State| s.local_create(false)),
-            )
-    } else {
         c = c
-            .child(title("title", &format!("{name} isn't available"), t).mt(7.0))
-            .child(lede(
-                "lede",
-                &format!(
-                    "{name} isn't set up on {device}, or Pass isn't allowed to use it. Unlock with your password. You can turn it on later in Settings."
-                ),
-                t,
-            ))
-            .child(problem(s, t))
+            .child(title("title", &format!("Turn on {name}"), t).mt(4.0))
             .child(
-                primary(
-                    "local-hello-off",
-                    if s.busy { "Creating…" } else { "Continue with password" },
+                lede(
+                    "lede",
+                    &format!(
+                        "Unlock Pass with {how} instead of typing your password. It only unlocks Pass on {device}."
+                    ),
                     t,
                 )
-                .on_press(|s: &mut State| s.local_create(false)),
+                .mt(-6.0),
             );
+        if s.problem.is_some() {
+            c = c.child(problem(s, t));
+        }
+        c.child(
+            primary_hello("local-hello-on", &use_words, t)
+                .mt(4.0)
+                .on_press(|s: &mut State| s.local_create(true)),
+        )
+        .child(
+            link_center("local-hello-off", "Not now, I'll use my password", t)
+                .on_press(|s: &mut State| s.local_create(false)),
+        )
+    } else {
+        c = c
+            .child(title("title", &format!("{name} isn't available"), t).mt(4.0))
+            .child(
+                lede(
+                    "lede",
+                    &format!(
+                        "{name} isn't set up on {device}, or Pass isn't allowed to use it. Unlock with your password. You can turn it on later in Settings."
+                    ),
+                    t,
+                )
+                .mt(-6.0),
+            );
+        if s.problem.is_some() {
+            c = c.child(problem(s, t));
+        }
+        c = c.child(
+            primary(
+                "local-hello-off",
+                if s.busy {
+                    "Creating…"
+                } else {
+                    "Continue with password"
+                },
+                t,
+            )
+            .mt(4.0)
+            .on_press(|s: &mut State| s.local_create(false)),
+        );
         c.child(
             link_center(
                 "local-open-settings",
@@ -558,6 +575,11 @@ fn platform(s: &State, t: &Theme) -> El {
 }
 
 /// Twelve numbered words, three per row.
+/// The index in a word cell: 11 px regular mono, light grey (PW-K10).
+const INDEX: TextStyle = TextStyle::new(11.0, 400.0)
+    .family(rune::tok::Family::Mono)
+    .lh(14.0);
+
 fn word_grid(words: &[String], t: &Theme) -> El {
     let mut g = col().key("local-words").gap(6.0);
     for (r, chunk) in words.chunks(3).enumerate() {
@@ -570,15 +592,15 @@ fn word_grid(words: &[String], t: &Theme) -> El {
                     .px(10.0)
                     .py(9.0)
                     .gap(6.0)
-                    .radius(6.0)
+                    .radius(10.0)
                     .fill(t.field)
                     .border(1.0, t.card_border)
-                    .child(label(
+                    .child(row().w(17.0).child(label(
                         &format!("local-word-{n}-n"),
                         &n.to_string(),
-                        type_::CAPTION_MONO_SM,
-                        t.text_tertiary,
-                    ))
+                        INDEX,
+                        t.text_quaternary,
+                    )))
                     .child(label(
                         &format!("local-word-{n}"),
                         w,
@@ -594,12 +616,14 @@ fn word_grid(words: &[String], t: &Theme) -> El {
 
 /// The box and its words, as in the frames.
 fn saved_box(on: bool, t: &Theme) -> El {
-    let mut b = row()
-        .w(16.0)
-        .h(16.0)
-        .radius(4.0)
-        .center()
-        .border(1.5, t.accent);
+    let mut b = row().w(16.0).h(16.0).radius(4.0).center().border(
+        1.5,
+        if on {
+            crate::tokens::amber_deep()
+        } else {
+            t.accent
+        },
+    );
     if on {
         // A tick drawn from two bars: the short stroke down-right, the long one up-right.
         let tick = row()
@@ -693,9 +717,11 @@ fn phrase(s: &State, t: &Theme) -> El {
         .wrap(),
     );
     if creating {
-        c = c.child(saved_box(s.local.saved_ack, t).mb(6.0));
+        c = c.child(saved_box(s.local.saved_ack, t).mb(4.0));
     }
-    c = c.child(problem(s, t));
+    if s.problem.is_some() {
+        c = c.child(problem(s, t));
+    }
     c = if creating && !s.local.saved_ack {
         c.child(primary_off("local-wrote", "I saved it, verify", t))
     } else {
