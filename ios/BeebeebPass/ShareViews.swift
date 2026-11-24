@@ -31,8 +31,16 @@ final class ShareModel: ObservableObject {
     func share(app: AppModel, vault: String, item: String, email: String, role: String) async -> String? {
         let s = app.session
         let err: String? = await Task.detached {
-            do { try s.shareItem(vaultId: vault, itemId: item, email: email, roleName: role); return nil }
-            catch { return AppModel.message(error) }
+            // The safety-number compare screen is not drawn yet: core refuses a first share to an address
+            // (compare_required) unless the recipient was compared before, so show that instead of a raw code.
+            do { try s.shareItem(vaultId: vault, itemId: item, email: email, roleName: role, compared: false, keyFp: ""); return nil }
+            catch {
+                let m = AppModel.message(error)
+                if m.contains("compare_required") { return "Sharing with a new contact needs a safety-number check first. That check isn't available in this version of the app yet." }
+                if m.contains("peer_key_changed") { return "This contact's security key changed. Sharing is paused until you compare safety numbers." }
+                if m.contains("unknown_recipient") { return "No Beebeeb account uses that address. Nothing was shared." }
+                return m
+            }
         }.value
         if err == nil, !(sharedOut[item] ?? []).contains(where: { $0.caseInsensitiveCompare(email) == .orderedSame }) { sharedOut[item, default: []].append(email) }
         return err
