@@ -5,6 +5,8 @@ import SwiftUI
 final class ShareModel: ObservableObject {
     @Published var members: [VaultMember] = []
     @Published var shared: [SharedItemRow] = []
+    @Published var sharedVaults: [SharedVaultRow] = []
+    @Published var vaultCounts: [String: Int] = [:]   // shared vault id -> live items (not deleted, not trashed)
     @Published var titles: [String: String] = [:]   // shareId -> item title (opened, decrypted on device)
     @Published var error: String?
     /// Item ids shared out from this device's session (the server has no per-item "shared with" list in the exports).
@@ -12,11 +14,46 @@ final class ShareModel: ObservableObject {
 
     func refresh(app: AppModel) async {
         let s = app.session, vid = app.selected?.id
-        let r: (String?, String?) = await Task.detached {
-            (vid.flatMap { try? s.members(vaultId: $0) }, try? s.sharedItems())
+        let r: (String?, String?, [SharedVaultRow], [String: Int]?) = await Task.detached {
+            var rows: [SharedVaultRow] = [], counts: [String: Int] = [:]
+            var sv: [SharedVaultRow]?
+            if let j = try? s.sharedVaults(), let list = try? Decode.sharedVaults(j) {
+                sv = list; rows = list
+                for v in list {
+                    if let pj = try? s.pullItems(vaultId: v.vaultId, since: 0), let live = try? Decode.items(pj, vault: v.vaultId) { counts[v.vaultId] = live.count }
+                }
+            }
+            return (vid.flatMap { try? s.members(vaultId: $0) }, try? s.sharedItems(), rows, sv == nil ? nil : counts)
         }.value
         if let j = r.0, let m = try? Decode.members(j) { members = m }
         if let j = r.1, let list = try? Decode.shared(j) { shared = list }
+        if let c = r.3 { sharedVaults = r.2; vaultCounts = c }
+    }
+
+    enum LeaveOutcome { case done, failed(String) }
+
+    /// Leaves one shared item (PI-22l). Nothing changes locally unless the server call worked.
+    func leaveItem(_ row: SharedItemRow, app: AppModel) async -> LeaveOutcome {
+        let s = app.session, id = row.shareId
+        let err: String? = await Task.detached { do { try s.leaveItemShare(shareId: id); return nil } catch { return AppModel.message(error) } }.value
+        if let err { return .failed(err) }
+        shared.removeAll { $0.shareId == id }
+        titles[id] = nil
+        return .done
+    }
+
+    /// Leaves a shared vault (PI-22n): core drops the vault's key and cached items. Then the app's vault list is reloaded.
+    func leaveVault(_ v: SharedVaultRow, app: AppModel) async -> LeaveOutcome {
+        let s = app.session, id = v.vaultId
+        let err: String? = await Task.detached { do { try s.leaveSharedVault(vaultId: id); return nil } catch { return AppModel.message(error) } }.value
+        if let err { return .failed(err) }
+        sharedVaults.removeAll { $0.vaultId == id }
+        vaultCounts[id] = nil
+        shared.removeAll { $0.vaultId == id }
+        if app.selected?.id == id { app.selected = nil; app.items = [] }
+        await app.loadVaults()
+        await refresh(app: app)
+        return .done
     }
 
     func openTitle(_ row: SharedItemRow, app: AppModel) async -> PassItem? {
@@ -199,55 +236,325 @@ struct ShareSheet: View {
     }
 }
 
-/// PI-22: items other people shared with this account.
+/// "3 Mar 2026"; nil for no date (0).
+private func sinceDate(_ unix: Int64) -> String? {
+    guard unix > 0 else { return nil }
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "d MMM yyyy"
+    return "since " + f.string(from: Date(timeIntervalSince1970: TimeInterval(unix)))
+}
+
+/// The sender is always an address, never a name.
+private func senderLabel(_ email: String) -> String { email.contains("@") ? email : "Another Beebeeb account" }
+
+private func itemsWord(_ n: Int) -> String { "\(n) item\(n == 1 ? "" : "s")" }
+
+private enum LeaveTarget: Identifiable {
+    case item(SharedItemRow, title: String)
+    case vault(SharedVaultRow, count: Int?)
+    var id: String {
+        switch self { case .item(let r, _): return "i-" + r.shareId; case .vault(let v, _): return "v-" + v.vaultId }
+    }
+}
+
+/// Green (done) or red (error) notice, PI-22m / PI-22o / PI-22p.
+private struct NoticeBanner: View {
+    @Environment(\.theme) private var t
+    let ok: Bool
+    let title: String
+    let text: String
+    let id: String
+    var body: some View {
+        let c = ok ? t.green : t.redText
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: ok ? "checkmark" : "exclamationmark.circle").font(.system(size: 15, weight: .semibold)).foregroundStyle(c).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(t.text)
+                Text(text).font(.system(size: 15)).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background((ok ? t.green : t.red).opacity(0.16), in: RoundedRectangle(cornerRadius: Radius.xl))
+        .accessibilityElement(children: .combine).accessibilityIdentifier(id)
+    }
+}
+
+/// PI-22l / PI-22n / PI-22p / PI-22q: the leave sheet for one shared item or vault.
+private struct LeaveSheet: View {
+    @Environment(\.theme) private var t
+    @Environment(\.dismiss) private var dismiss
+    let target: LeaveTarget
+    let run: () async -> ShareModel.LeaveOutcome
+    let onDone: (_ title: String, _ text: String) -> Void
+    @State private var working = false
+    @State private var error: String?
+
+    private var isVault: Bool { if case .vault = target { return true }; return false }
+    private var name: String {
+        switch target { case .item(_, let t): return t; case .vault(let v, _): return v.name }
+    }
+    private var from: String {
+        switch target { case .item(let r, _): return senderLabel(r.fromEmail); case .vault(let v, _): return senderLabel(v.fromEmail) }
+    }
+    private var count: Int? { if case .vault(_, let n) = target { return n }; return nil }
+    private var rows: [(String, String, String)] {
+        if isVault {
+            let n = count
+            return [("lock", "You lose access", n.map { "You can't open its \(itemsWord($0)) anywhere." } ?? "You can't open its items anywhere."),
+                    ("person.2", "\(from) keeps it", "Items you added stay with them."),
+                    ("trash", "Removed from this iPhone", n.map { "The \(itemsWord($0)) cached here \($0 == 1 ? "is" : "are") deleted." } ?? "The items cached here are deleted.")]
+        }
+        return [("lock", "You lose access", "You can't open it on any device."),
+                ("person.2", "\(from) keeps it", "Only they can share it with you again."),
+                ("trash", "Removed from this iPhone", "The copy cached here is deleted now.")]
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.md) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Leave \(name)?").font(.system(size: 28, weight: .bold)).accessibilityIdentifier("leave-sheet-heading")
+                        Text("\(from) shared this \(isVault ? "vault" : "item") with you.").font(.system(size: 17)).foregroundStyle(t.textSecondary)
+                    }
+                    if let error {
+                        NoticeBanner(ok: false, title: "Couldn't leave \(name)",
+                                     text: error.hasPrefix("You're offline")
+                                        ? "Pass couldn't reach Beebeeb. Nothing changed: you still have access and nothing was removed. Try again when you're online."
+                                        : error,
+                                     id: "leave-sheet-error")
+                    }
+                    VStack(spacing: 0) {
+                        ForEach(Array(rows.enumerated()), id: \.offset) { i, r in
+                            HStack(spacing: 14) {
+                                Image(systemName: r.0).font(.system(size: 17)).foregroundStyle(t.textSecondary).frame(width: 28)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(r.1).font(.system(size: 17))
+                                    Text(r.2).font(.system(size: 15)).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 0)
+                            }.padding(.horizontal, 14).padding(.vertical, 10).accessibilityElement(children: .combine).accessibilityIdentifier("leave-sheet-row-\(i)")
+                            if i < rows.count - 1 { Divider().overlay(t.separator).padding(.leading, 56) }
+                        }
+                    }
+                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                    Button { Task { await leave() } } label: {
+                        ZStack {
+                            if working { ProgressView().tint(.white) }
+                            else { Text(error == nil ? "Leave \(name)" : "Try again").font(.system(size: 17, weight: .semibold)) }
+                        }
+                        .frame(maxWidth: .infinity).frame(height: 50).foregroundStyle(.white)
+                        .background(t.red, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    }.disabled(working).accessibilityIdentifier("leave-sheet-confirm")
+                }.padding(16)
+            }
+            .background(t.surface)
+            .navigationTitle(isVault ? "Leave vault" : "Leave item").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() }.foregroundStyle(t.textSecondary).accessibilityIdentifier("leave-sheet-cancel") } }
+        }
+        .presentationDetents([.height(error == nil ? 470 : 580)])
+        .interactiveDismissDisabled(working)
+    }
+
+    private func leave() async {
+        working = true; defer { working = false }
+        switch await run() {
+        case .done:
+            if isVault {
+                onDone("You left \(name)", "\(count.map { "Its \(itemsWord($0)) \($0 == 1 ? "was" : "were") removed" } ?? "Its items were removed") from this iPhone. \(from) still has it and can share it with you again.")
+            } else {
+                onDone("You left \(name)", "It was removed from this iPhone. \(from) still has it and can share it with you again.")
+            }
+            dismiss()
+        case .failed(let m): error = m
+        }
+    }
+}
+
+/// PI-22r: what a vault shows after you left it and open it again.
+struct LeftVaultView: View {
+    @Environment(\.theme) private var t
+    var from: String = ""
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "person.2").font(.system(size: 26)).foregroundStyle(t.textSecondary).frame(width: 52, height: 52)
+                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
+            Text("You left this vault.").font(.system(size: 22, weight: .bold)).accessibilityIdentifier("left-vault-title")
+            Text("Its items were removed from this iPhone. \(senderLabel(from)) still has it and can share it with you again.")
+                .font(.system(size: 17)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 28).frame(maxWidth: .infinity, maxHeight: .infinity).background(t.surface)
+    }
+}
+
+/// Swipe left on a row to leave: reveals a red label and opens the leave sheet past 70 pt.
+private struct SwipeToLeave: ViewModifier {
+    @Environment(\.theme) private var t
+    let action: () -> Void
+    @State private var dx: CGFloat = 0
+    func body(content: Content) -> some View {
+        ZStack(alignment: .trailing) {
+            Text("Leave").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: max(0, -dx), alignment: .center).frame(maxHeight: .infinity).background(t.red).clipped().opacity(dx < -4 ? 1 : 0)
+            content.background(t.card).offset(x: dx)
+        }
+        .simultaneousGesture(DragGesture(minimumDistance: 16)
+            .onChanged { g in
+                if abs(g.translation.width) > abs(g.translation.height) { dx = min(0, max(-110, g.translation.width)) }
+            }
+            .onEnded { g in
+                let hit = g.translation.width < -70 && abs(g.translation.width) > abs(g.translation.height)
+                withAnimation(.easeOut(duration: 0.15)) { dx = 0 }
+                if hit { action() }
+            })
+    }
+}
+
+/// PI-22: vaults and items other people shared with this account, with Leave.
 struct SharedWithMeView: View {
     @EnvironmentObject var app: AppModel
     @EnvironmentObject var shares: ShareModel
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
     @State private var opened: [String: PassItem] = [:]
+    @State private var leaving: LeaveTarget?
+    @State private var done: (title: String, text: String)?
+
+    private let footnote = "Leaving a shared vault removes it from your devices. It stays with the people who still share it."
+
+    private func header(_ s: String, _ id: String) -> some View {
+        Text(s).font(.system(size: 13)).tracking(0.4).foregroundStyle(t.textTertiary).padding(.leading, 16).accessibilityIdentifier(id)
+    }
+
+    private func card<C: View>(@ViewBuilder _ c: () -> C) -> some View {
+        VStack(spacing: 0, content: c)
+            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+            .clipShape(RoundedRectangle(cornerRadius: Radius.xl))
+            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+    }
+
+    private func pill(_ role: String) -> some View {
+        Text(role == "viewer" ? "Can view" : "Can edit").font(.system(size: 12, weight: .medium))
+            .foregroundStyle(t.textSecondary).padding(.horizontal, 8).padding(.vertical, 3)
+            .background(t.badge, in: Capsule()).accessibilityIdentifier("shared-role")
+    }
+
+    private func chevron() -> some View {
+        Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
+    }
+
+    private func vaultRow(_ v: SharedVaultRow) -> some View {
+        let sub = ([senderLabel(v.fromEmail), sinceDate(v.joinedAt)] + [shares.vaultCounts[v.vaultId].map(itemsWord)]).compactMap { $0 }.joined(separator: " · ")
+        return HStack(spacing: 12) {
+            Image(systemName: "person.2").font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                .frame(width: 32, height: 32).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(v.name).font(.system(size: 17)).accessibilityIdentifier("shared-vault-name")
+                Text(sub).font(.system(size: 15)).foregroundStyle(t.textSecondary).lineLimit(5).truncationMode(.tail)
+                    .accessibilityIdentifier("shared-vault-sub")
+            }
+            Spacer(minLength: 8)
+            pill(v.role)
+            chevron()
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 60)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("shared-vault-row-\(v.name)")
+    }
+
+    private func leaveVaultRow(_ v: SharedVaultRow) -> some View {
+        Button { leaving = .vault(v, count: shares.vaultCounts[v.vaultId]) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "minus.circle").font(.system(size: 17)).frame(width: 32)
+                Text("Leave \(v.name)").font(.system(size: 17))
+                Spacer()
+            }.foregroundStyle(t.red).padding(.horizontal, 14).padding(.vertical, 12)
+        }.buttonStyle(.plain).accessibilityIdentifier("shared-leave-vault-\(v.name)")
+    }
+
+    private func itemRow(_ s: SharedItemRow) -> some View {
+        let item = opened[s.id]
+        let sub = [senderLabel(s.fromEmail), sinceDate(s.createdAt)].compactMap { $0 }.joined(separator: " · ")
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 12) {
+                Text(String((item?.title ?? s.fromEmail).prefix(1)).uppercased()).font(.system(size: 15, weight: .semibold))
+                    .frame(width: 32, height: 32).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item?.title ?? "Shared item").font(.system(size: 17)).accessibilityIdentifier("shared-title")
+                    Text(sub).font(.system(size: 15)).foregroundStyle(t.textSecondary).lineLimit(5).truncationMode(.tail)
+                        .accessibilityIdentifier("shared-item-sub")
+                }
+                Spacer(minLength: 8)
+                pill(s.role)
+                chevron()
+            }
+            if let item {
+                ForEach(item.fields.filter { $0.kind != "hidden" && $0.kind != "pin" && !$0.value.isEmpty }) { f in
+                    Text("\(f.name): \(f.value)").font(.bbMono).foregroundStyle(t.textSecondary).padding(.leading, 44)
+                }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 60).frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("shared-row-\(s.fromEmail)")
+    }
+
+    private func itemTarget(_ s: SharedItemRow) -> LeaveTarget { .item(s, title: opened[s.id]?.title ?? "Shared item") }
 
     var body: some View {
+        let vaults = shares.sharedVaults
+        let several = vaults.count > 1
         ScrollView {
             VStack(alignment: .leading, spacing: Space.md) {
-                if shares.shared.isEmpty {
+                if let done {
+                    NoticeBanner(ok: true, title: done.title, text: done.text, id: "shared-banner")
+                }
+                if shares.shared.isEmpty && vaults.isEmpty {
                     Text("Nothing shared with you yet.").foregroundStyle(t.textTertiary).frame(maxWidth: .infinity).padding(.top, 60)
                         .accessibilityIdentifier("shared-empty")
                 }
-                if !shares.shared.isEmpty {
-                    Text("ITEMS").font(.system(size: 13)).tracking(0.4).foregroundStyle(t.textTertiary).padding(.leading, 16).accessibilityIdentifier("shared-section-items")
-                }
-                VStack(spacing: 0) {
-                    ForEach(Array(shares.shared.enumerated()), id: \.element.id) { i, s in
-                        let item = opened[s.id]
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 12) {
-                                Text(String((item?.title ?? s.fromEmail).prefix(1)).uppercased()).font(.system(size: 15, weight: .semibold))
-                                    .frame(width: 32, height: 32).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item?.title ?? "Shared item").font(.system(size: 17)).accessibilityIdentifier("shared-title")
-                                    Text(s.fromEmail.contains("@") ? s.fromEmail : "Another Beebeeb account")
-                                        .font(.system(size: 15)).foregroundStyle(t.textSecondary).lineLimit(1).truncationMode(.tail)
-                                }
-                                Spacer(minLength: 8)
-                                Text(s.role == "viewer" ? "Can view" : "Can edit").font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(t.textSecondary).padding(.horizontal, 8).padding(.vertical, 3)
-                                    .background(t.badge, in: Capsule()).accessibilityIdentifier("shared-role")
-                            }
-                            if let item {
-                                ForEach(item.fields.filter { $0.kind != "hidden" && $0.kind != "pin" && !$0.value.isEmpty }) { f in
-                                    Text("\(f.name): \(f.value)").font(.bbMono).foregroundStyle(t.textSecondary).padding(.leading, 44)
-                                }
-                            }
-                        }.padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 60).accessibilityElement(children: .contain).accessibilityIdentifier("shared-row-\(s.fromEmail)")
-                        if i < shares.shared.count - 1 { Divider().overlay(t.separator).padding(.leading, 58) }
+                if !vaults.isEmpty {
+                    header("VAULTS", "shared-section-vaults")
+                    if several {
+                        ForEach(vaults) { v in
+                            card { vaultRow(v); Divider().overlay(t.separator).padding(.leading, 58); leaveVaultRow(v) }
+                        }
+                        Text(footnote).font(.system(size: 13)).foregroundStyle(t.textSecondary).padding(.horizontal, 4).accessibilityIdentifier("shared-footnote")
+                    } else {
+                        card { vaultRow(vaults[0]) }
                     }
                 }
-                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                if !shares.shared.isEmpty {
+                    header("ITEMS", "shared-section-items")
+                    card {
+                        ForEach(Array(shares.shared.enumerated()), id: \.element.id) { i, s in
+                            itemRow(s)
+                                .modifier(SwipeToLeave { leaving = itemTarget(s) })
+                                .contextMenu { Button(role: .destructive) { leaving = itemTarget(s) } label: { Label("Leave", systemImage: "minus.circle") } }
+                                .accessibilityAction(named: "Leave") { leaving = itemTarget(s) }
+                            if i < shares.shared.count - 1 { Divider().overlay(t.separator).padding(.leading, 58) }
+                        }
+                    }
+                }
+                if vaults.count == 1 {
+                    Text(footnote).font(.system(size: 13)).foregroundStyle(t.textSecondary).padding(.horizontal, 4).accessibilityIdentifier("shared-footnote")
+                    Button { leaving = .vault(vaults[0], count: shares.vaultCounts[vaults[0].vaultId]) } label: {
+                        Text("Leave \(vaults[0].name)").font(.system(size: 17, weight: .semibold)).foregroundStyle(t.red)
+                            .frame(maxWidth: .infinity).frame(height: 44)
+                    }.buttonStyle(.plain).accessibilityIdentifier("shared-leave-vault-\(vaults[0].name)")
+                }
             }.padding(.horizontal, 16).padding(.bottom, 40)
         }
         .background(t.surface).navigationTitle("Shared with me").navigationBarTitleDisplayMode(.large)
+        .sheet(item: $leaving) { target in
+            LeaveSheet(target: target, run: {
+                switch target {
+                case .item(let r, _): return await shares.leaveItem(r, app: app)
+                case .vault(let v, _): return await shares.leaveVault(v, app: app)
+                }
+            }, onDone: { title, text in done = (title, text) })
+            .environment(\.theme, t)
+        }
         .task {
             await shares.refresh(app: app)
             for s in shares.shared where opened[s.id] == nil {

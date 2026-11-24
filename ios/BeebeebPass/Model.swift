@@ -113,8 +113,42 @@ struct SharedItemRow: Decodable, Hashable, Identifiable {
     let itemId: String
     let role: String
     let fromEmail: String
+    /// Unix seconds the item was shared; 0 means no date.
+    let createdAt: Int64
     var id: String { shareId }
-    enum CodingKeys: String, CodingKey { case shareId = "share_id", vaultId = "vault_id", itemId = "item_id", role, fromEmail = "from_email" }
+    enum CodingKeys: String, CodingKey { case shareId = "share_id", vaultId = "vault_id", itemId = "item_id", role, fromEmail = "from_email", createdAt = "created_at" }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        shareId = try c.decode(String.self, forKey: .shareId)
+        vaultId = try c.decode(String.self, forKey: .vaultId)
+        itemId = try c.decode(String.self, forKey: .itemId)
+        role = try c.decode(String.self, forKey: .role)
+        fromEmail = try c.decodeIfPresent(String.self, forKey: .fromEmail) ?? ""
+        createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
+    }
+}
+
+/// A vault another account shared with this one (uniffi `sharedVaults()`).
+struct SharedVaultRow: Decodable, Hashable, Identifiable {
+    let vaultId: String
+    let name: String
+    let role: String
+    let fromEmail: String
+    /// Unix seconds this account joined the vault (parsed from ISO 8601); 0 means no date.
+    let joinedAt: Int64
+    var id: String { vaultId }
+    enum CodingKeys: String, CodingKey { case vaultId = "vault_id", name, role, fromEmail = "from_email", joinedAt = "joined_at" }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        vaultId = try c.decode(String.self, forKey: .vaultId)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? "viewer"
+        fromEmail = try c.decodeIfPresent(String.self, forKey: .fromEmail) ?? ""
+        // The crate sends ISO 8601 UTC text ("2026-11-24T13:26:24Z"); a Unix number is accepted too.
+        if let n = try? c.decodeIfPresent(Int64.self, forKey: .joinedAt) { joinedAt = n }
+        else if let t = try? c.decodeIfPresent(String.self, forKey: .joinedAt), let d = ISO8601DateFormatter().date(from: t) { joinedAt = Int64(d.timeIntervalSince1970) }
+        else { joinedAt = 0 }
+    }
 }
 
 struct SharedOpened: Decodable { let id: String; let item: PassItem }
@@ -123,5 +157,6 @@ extension Decode {
     static func revisions(_ json: String) throws -> [Revision] { try JSONDecoder().decode([Revision].self, from: Data(json.utf8)) }
     static func members(_ json: String) throws -> [VaultMember] { try JSONDecoder().decode([VaultMember].self, from: Data(json.utf8)) }
     static func shared(_ json: String) throws -> [SharedItemRow] { try JSONDecoder().decode([SharedItemRow].self, from: Data(json.utf8)) }
+    static func sharedVaults(_ json: String) throws -> [SharedVaultRow] { try JSONDecoder().decode([SharedVaultRow].self, from: Data(json.utf8)) }
     static func sharedOpened(_ json: String) throws -> SharedOpened { try JSONDecoder().decode(SharedOpened.self, from: Data(json.utf8)) }
 }
