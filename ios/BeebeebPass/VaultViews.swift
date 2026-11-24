@@ -10,6 +10,7 @@ struct VaultListView: View {
     @State private var tab = 0
     @StateObject private var shares = ShareModel()
     @State private var sharedOpen = false
+    @State private var sharingVault = false
     @State private var chip = "All"
     private static let chips = ["All", "Logins", "Notes", "Servers", "Cards"]
     private func matches(_ i: VaultItem) -> Bool {
@@ -36,6 +37,16 @@ struct VaultListView: View {
         #endif
     }
 
+    /// PI-21m: the header share button shows for a vault the user owns (not one shared with me), and needs a row to anchor the sheet.
+    /// DEBUG: SIMCTL_CHILD_BB_DEBUG_SHARED_HEADER=1 treats the selected vault as shared with me.
+    private var canShareVault: Bool {
+        guard let v = app.selected, !app.items.isEmpty else { return false }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["BB_DEBUG_SHARED_HEADER"] == "1" { return false }
+        #endif
+        return !shares.sharedVaults.contains { $0.vaultId == v.id }
+    }
+
     private var filtered: [VaultItem] {
         app.items.filter(matches).filter {
             query.isEmpty || $0.item.title.localizedCaseInsensitiveContains(query) || $0.subtitle.localizedCaseInsensitiveContains(query)
@@ -54,6 +65,13 @@ struct VaultListView: View {
                     HStack {
                         Text("Vault").font(.system(size: 34, weight: .bold)).tracking(-0.8)
                         Spacer()
+                        if canShareVault {
+                            Button { sharingVault = true } label: {
+                                Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 18, weight: .regular)).frame(width: 40, height: 40)
+                                    .background(t.card, in: Circle()).overlay(Circle().stroke(t.cardBorder, lineWidth: 1))
+                                    .foregroundStyle(t.text)
+                            }.accessibilityIdentifier("share-vault").accessibilityLabel("Share vault")
+                        }
                         Button { adding = true } label: {
                             Image(systemName: "plus").font(.system(size: 18, weight: .regular)).frame(width: 40, height: 40)
                                 .background(t.card, in: Circle()).overlay(Circle().stroke(t.cardBorder, lineWidth: 1))
@@ -154,6 +172,9 @@ struct VaultListView: View {
             .navigationDestination(isPresented: $sharedOpen) { SharedWithMeView().environmentObject(shares) }
             .background(t.surface)
             .navigationDestination(item: $openItem) { ItemView(row: $0).environmentObject(shares) }
+            .sheet(isPresented: $sharingVault) {
+                if let row = app.items.first { ShareSheet(row: row).environmentObject(app).environmentObject(shares) }
+            }
             .fullScreenCover(isPresented: $adding) { NewItemFlow().background(t.surface.ignoresSafeArea()) }
             .overlay { if tab == 1 { ActivityView().transition(.opacity) } }
             .overlay { if tab == 2 { SettingsView().transition(.opacity) } }
