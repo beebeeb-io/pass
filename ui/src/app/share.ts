@@ -4,11 +4,24 @@ import type { Ctx, Panel } from './ctx.ts'
 import type { Invite, Member, OutgoingShare, PeerError, Role, SharedItem } from '../pass.ts'
 import { peerError } from '../pass/share.ts'
 import { h, icon, toast } from './dom.ts'
-import { avatar, callout, pill, segmented } from './ui.ts'
+import { avatar, callout, confirmDialog, field, pill, segmented } from './ui.ts'
 import { t } from '../i18n.ts'
 import { fmtDate } from './format.ts'
+import { copyText } from './clipboard.ts'
+import { createSendLink, revokeSendLink, OPENS } from './send.ts'
+import { toggleSwitch } from './ui.ts'
+
+const LINK_EXP = [{ k: '1h', secs: 3600 }, { k: '1d', secs: 86400 }, { k: '7d', secs: 7 * 86400 }, { k: '30d', secs: 30 * 86400 }]
 
 type SharePanel = Extract<Panel, { k: 'share' }>
+/** The link as shown: no scheme, a short id and a short key. The copy button still copies the whole link. */
+export function shortLink(url: string): string {
+  const m = /^https?:\/\/([^/]+)\/s\/([^#?/]+)(?:#(k=)?(.*))?$/.exec(url)
+  if (!m) return url
+  return `${m[1]}/s/${m[2]!.slice(0, 8)}${m[4] ? '#k=' + m[4].slice(0, 16) : ''}`
+}
+/** PM-21l draws the shield as a plain outline; the shared icon has a check inside it. */
+const plainShield = (c: HTMLElement) => { c.querySelector('svg path:nth-of-type(2)')?.remove(); return c }
 const roleLabel = (r: string) => t('share.role.' + r)
 /** The safety number as 12 groups of 5 digits (all 60 digits of core's number, the same on both sides). */
 export function fpGroups(n: string): string[] {
@@ -113,6 +126,13 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   /** The person to compare with: a first contact (`compare_required`) or a changed key (`peer_key_changed`). Share stays off until ticked. */
   let cmp: { e: PeerError; email: string; ok: boolean } | undefined
   const people = h('div', { class: 'shr-people' })
+  const modeBox = h('div', { class: 'shr-segbox' })
+  const linkBox = h('div', { class: 'shr-form shr-link', hidden: true })
+  /** The Link tab's footer sits under the body (full width, hairline above), like the frame. */
+  const linkFoot = h('div', { class: 'dlg-foot shr-lfoot', hidden: true })
+  let mode: 'person' | 'link' = 'person'
+  /** A link made in this dialog: switching tabs keeps its ready state instead of redrawing the options. */
+  let linkMade = false
   const nameOf = () => (scope === 'item' && row ? row.item.title : vault.name) || t('share.vault')
 
   const segs = (box: HTMLElement, label: string, items: { id: string; label: string }[], cur: string, set: (id: string) => void) =>
@@ -121,6 +141,11 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   function drawForm() {
     const roles: Role[] = scope === 'item' ? ['viewer', 'editor'] : ['viewer', 'editor', 'manager']
     if (!roles.includes(role)) role = 'viewer'
+    if (row) {
+      const ms = segmented({ label: t('share.scope'), options: [{ value: 'person', label: t('share.mode.person') }, { value: 'link', label: t('share.mode.link') }], value: mode, onChange: (v) => { mode = v as typeof mode; showMode() } })
+      ms.classList.add('full')
+      modeBox.replaceChildren(ms)
+    }
     if (row) segs(scopeBox, t('share.scope'), [{ id: 'item', label: t('share.scope.item') }, { id: 'vault', label: t('share.scope.vault') }], scope, (id) => { scope = id as typeof scope })
     segs(roleBox, t('share.permission'), roles.map((r) => ({ id: r, label: roleLabel(r) })), role, (id) => { role = id as Role })
     note.replaceChildren(callout({ tone: 'info', icon: 'info', body: t('share.note', { name: nameOf() }) }))
@@ -129,6 +154,62 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
     ovEl?.querySelector('.dlg')?.setAttribute('aria-label', ttl)
   }
   drawForm()
+  function showMode() {
+    form.hidden = mode === 'link'; linkBox.hidden = mode !== 'link'; linkFoot.hidden = mode !== 'link'; people.hidden = mode === 'link'
+    ovEl?.classList.toggle('shr-linkmode', mode === 'link')
+    if (mode === 'link' && !linkMade) drawLink()
+  }
+  /** The Link tab: options, then the ready state. The link is made by the Send create path; the key is only in the URL fragment. */
+  function drawLink() {
+    if (!row) return
+    let exp = LINK_EXP[2]!, max = OPENS[1]!
+    const seg = (label: string, options: { value: string; label: string }[], value: string, onChange: (v: string) => void) =>
+      h('div', { class: 'field sd-opt' }, h('span', { class: 't-label' }, label), segmented({ label, options, value, onChange }))
+    const pw = h('input', { type: 'password', class: 'sd-pw', autocomplete: 'new-password', 'aria-label': t('share.link.pwLabel') }) as HTMLInputElement
+    const pwField = field({ label: t('share.link.pwLabel'), icon: 'lock', input: pw, hint: t('share.link.pwHelp') }).el
+    pwField.hidden = true
+    const sw = toggleSwitch({ label: t('share.link.pwTitle'), checked: false, onChange: (v) => { pwField.hidden = !v; if (v) pw.focus(); drawInfo() } })
+    const info = h('div', {})
+    const lerr = h('p', { class: 'sd-err', role: 'alert', hidden: true })
+    const drawInfo = () => info.replaceChildren(callout({ tone: 'info', icon: 'info', body: t('share.link.info', { pw: sw.checked ? t('share.link.infoPw') : '', name: nameOf(), n: t(`send.max.${max}`) }) }))
+    drawInfo()
+    const create = h('button', { class: 'primary sm', type: 'button' }, t('send.form.create')) as HTMLButtonElement
+    create.addEventListener('click', async () => {
+      if (sw.checked && !pw.value) { pw.focus(); return }
+      create.disabled = true; create.textContent = t('send.form.creating'); lerr.hidden = true
+      try {
+        const r = await createSendLink(ctx, row.id, exp.secs, max, sw.checked ? pw.value : undefined)
+        linkMade = true
+        ready(r.id, r.url, exp.secs, max, sw.checked, exp.k)
+      } catch (x) { lerr.textContent = ctx.fail(x) || t('share.error'); lerr.hidden = false; create.disabled = false; create.textContent = t('send.form.create') }
+    })
+    linkBox.replaceChildren(
+      seg(t('send.form.expires'), LINK_EXP.map((e) => ({ value: e.k, label: e.k === '30d' ? t('share.link.exp30d') : t(`send.exp.${e.k}`) })), exp.k, (v) => { exp = LINK_EXP.find((e) => e.k === v)! }),
+      seg(t('send.form.opens'), OPENS.map((n) => ({ value: String(n), label: t(`send.max.${n}`) })), String(max), (v) => { max = Number(v); drawInfo() }),
+      h('div', { class: 'sd-pwbox' }, icon('lock', 16), h('div', { class: 'sd-pwt' }, h('b', {}, t('share.link.pwTitle')), h('small', {}, t('share.link.pwSub'))), sw),
+      pwField, info, lerr)
+    linkFoot.replaceChildren(h('button', { class: 'ghost sm', type: 'button', onclick: close }, t('share.cancel')), create)
+  }
+  function ready(id: string, url: string, secs: number, max: number, hasPw: boolean, expK: string) {
+    const span = expK === '30d' ? t('share.link.exp30d') : t(`send.exp.${expK}`)
+    const doCopy = () => void copyText(ctx.pass, url, t('send.ready.copyLabel'))
+    const copyBtn = h('button', { class: 'primary sm', type: 'button', onclick: doCopy }, icon('copy', 14), t('share.link.copy')) as HTMLButtonElement
+    const revokeBtn = h('button', { class: 'ghost sm shr-rv', type: 'button' }, t('share.link.revoke')) as HTMLButtonElement
+    revokeBtn.addEventListener('click', async () => {
+      if (!await confirmDialog({ title: t('send.revokeTitle'), body: t('send.revokeConfirm'), confirm: t('send.revoke'), danger: true })) return
+      revokeBtn.disabled = true
+      try { await revokeSendLink(ctx, id); linkMade = false; toast(t('send.revoked')); mode = 'person'; drawForm(); showMode() } catch (x) { revokeBtn.disabled = false; toast(ctx.fail(x) || t('share.error')) }
+    })
+    linkBox.replaceChildren(
+      h('div', { class: 'shr-ok', role: 'status' }, icon('check', 16), t('share.link.created', { span })),
+      h('div', { class: 'field' }, h('span', { class: 't-label' }, t('share.link.label')), h('div', { class: 'sd-url' }, h('code', { 'data-testid': 'send-url', title: url }, shortLink(url)),
+        h('button', { class: 'ghost shr-cp', type: 'button', title: t('share.link.copyIcon'), 'aria-label': t('share.link.copyIcon'), onclick: doCopy }, icon('copy', 14)))),
+      h('div', { class: 'sd-exp' }, h('span', { class: 'shr-badge', 'aria-hidden': 'true' }, expK), h('div', {}, h('b', {}, t('send.ready.expires', { when: span })), h('small', {}, t(max === 1 ? 'share.link.left1' : 'share.link.left', { n: String(max), pw: hasPw ? t('share.link.asks') : '' }).trim()))),
+      plainShield(callout({ tone: 'warn', icon: 'shield', body: t('share.link.keyNote', { pw: hasPw ? t('share.link.infoPw') : '' }) })),
+      )
+    linkFoot.replaceChildren(revokeBtn, copyBtn)
+    copyBtn.focus()
+  }
 
   // "Found": the address belongs to a contact this device already pinned (the server has no address lookup).
   const found = h('span', { class: 'shr-chip', hidden: true }, t('share.found'))
@@ -356,7 +437,7 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   }
 
   const title = titleFor()
-  const body: Node[] = canShare ? [form, people] : [h('p', { class: 'sub' }, t('share.noRights')), people]
+  const body: Node[] = canShare ? [...(row ? [modeBox] : []), form, linkBox, people] : [h('p', { class: 'sub' }, t('share.noRights')), people]
   void drawPeople()
   // the other side accepts while this dialog is open: refresh the pending / people lists until the dialog is gone
   let mounted = false
@@ -364,6 +445,7 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
     if (people.isConnected) { mounted = true; void drawPeople() } else if (mounted) clearInterval(poll)
   }, 2500)
   ovEl = dialog(title, body, close, canShare ? go : undefined)
+  if (canShare && row) ovEl.querySelector('.dlg')?.append(linkFoot)
   return ovEl
 }
 
