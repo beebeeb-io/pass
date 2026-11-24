@@ -506,7 +506,7 @@ fn platform(s: &State, t: &Theme) -> El {
         } else {
             "your fingerprint"
         };
-        c.child(title("title", &format!("Turn on {name}"), t))
+        c.child(title("title", &format!("Turn on {name}"), t).mt(7.0))
             .child(lede(
                 "lede",
                 &format!(
@@ -525,7 +525,7 @@ fn platform(s: &State, t: &Theme) -> El {
             )
     } else {
         c = c
-            .child(title("title", &format!("{name} isn't available"), t))
+            .child(title("title", &format!("{name} isn't available"), t).mt(7.0))
             .child(lede(
                 "lede",
                 &format!(
@@ -567,8 +567,8 @@ fn word_grid(words: &[String], t: &Theme) -> El {
             line = line.child(
                 row()
                     .grow(1.0)
-                    .px(8.0)
-                    .py(6.0)
+                    .px(10.0)
+                    .py(9.0)
                     .gap(6.0)
                     .radius(6.0)
                     .fill(t.field)
@@ -610,7 +610,7 @@ fn saved_box(on: bool, t: &Theme) -> El {
                 el().w(2.0)
                     .h(5.0)
                     .radius(1.0)
-                    .fill(t.accent_text_on)
+                    .fill(t.white)
                     .rotate(-0.78)
                     .ml(1.0),
             )
@@ -618,7 +618,7 @@ fn saved_box(on: bool, t: &Theme) -> El {
                 el().w(2.0)
                     .h(9.0)
                     .radius(1.0)
-                    .fill(t.accent_text_on)
+                    .fill(t.white)
                     .rotate(0.78)
                     .ml(2.0),
             );
@@ -693,7 +693,7 @@ fn phrase(s: &State, t: &Theme) -> El {
         .wrap(),
     );
     if creating {
-        c = c.child(saved_box(s.local.saved_ack, t));
+        c = c.child(saved_box(s.local.saved_ack, t).mb(6.0));
     }
     c = c.child(problem(s, t));
     c = if creating && !s.local.saved_ack {
@@ -747,31 +747,34 @@ fn chip(key: &str, words: &str, t: &Theme) -> El {
         .child(label(&format!("{key}-label"), words, type_::LABEL, t.text))
 }
 
-/// A small icon drawn from boxes: 0 copy, 1 download, 2 print.
-fn button_icon(kind: usize, c: rune::Color) -> El {
-    match kind {
-        0 => row()
-            .w(14.0)
-            .h(14.0)
-            .radius(3.0)
-            .border(1.5, c)
-            .center()
-            .child(el().w(6.0).h(6.0).radius(1.0).border(1.5, c)),
-        1 => col()
-            .w(14.0)
-            .h(14.0)
-            .items_center()
-            .gap(2.0)
-            .child(el().w(2.0).h(8.0).fill(c))
-            .child(el().w(12.0).h(4.0).radius(1.0).border(1.5, c)),
-        _ => col()
-            .w(14.0)
-            .h(14.0)
-            .items_center()
-            .gap(1.0)
-            .child(el().w(8.0).h(4.0).radius(1.0).border(1.5, c))
-            .child(el().w(14.0).h(7.0).radius(2.0).border(1.5, c)),
-    }
+/// The button icons (copy, download, file-text), exported from PW-K10 / PW-K10-dark: 0 copy, 1 download, 2 print.
+fn button_icon(kind: usize, dark: bool) -> El {
+    use std::sync::OnceLock;
+    type Slot = OnceLock<(rune::ImageCache, rune::Image)>;
+    static SLOTS: [Slot; 6] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+    ];
+    let bytes: [&[u8]; 6] = [
+        include_bytes!("../../assets/btn-copy.png"),
+        include_bytes!("../../assets/btn-copy-dark.png"),
+        include_bytes!("../../assets/btn-save.png"),
+        include_bytes!("../../assets/btn-save-dark.png"),
+        include_bytes!("../../assets/btn-file.png"),
+        include_bytes!("../../assets/btn-file-dark.png"),
+    ];
+    let n = kind.min(2) * 2 + usize::from(dark);
+    let (_, image) = SLOTS[n].get_or_init(|| {
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let image = cache.load(bytes[n]);
+        let _ = image.wait();
+        (cache, image)
+    });
+    el().w(16.0).h(16.0).pixels(image.pixels())
 }
 
 /// An outline button with a leading icon (Copy, Save as file, Print). `on` false: drawn, washed out, no press.
@@ -782,16 +785,16 @@ fn icon_button(key: &str, icon: usize, words: &str, on: bool, t: &Theme) -> El {
         .key(key.to_string())
         .role("button")
         .label(words.to_string())
-        .h(32.0)
-        .px(12.0)
-        .gap(8.0)
+        .h(22.0)
+        .px(10.0)
+        .gap(6.0)
         .center()
         .radius(6.0)
         .fill(t.paper)
         .border(1.0, t.card_border)
         .hover(if on { t.hover } else { t.paper })
         .focusable(on)
-        .child(button_icon(icon, c))
+        .child(button_icon(icon, t.dark))
         .child(label(&format!("{key}-label"), words, type_::LIST_ITEM, c))
 }
 
