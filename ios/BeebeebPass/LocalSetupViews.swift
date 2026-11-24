@@ -883,6 +883,7 @@ struct LocalLockedView: View {
         .onAppear {
             faceOn = app.localFaceIdOn()
             #if DEBUG
+            NSLog("BB-FACEID-SELFCHECK %@", KeyStore.faceIdSelfCheck())
             if let n = app.debugStageName { applyDebug(n); return }
             #endif
             if !faceOn { mode = .password }

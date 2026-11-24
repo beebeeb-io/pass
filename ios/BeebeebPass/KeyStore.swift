@@ -12,6 +12,58 @@ struct KeyStore {
 
     enum BioError: Error { case cancelled, failed, gone }
 
+    /// Outcome of a Face ID prompt, from LAContext's own error code (PI-O51 / PI-O51b).
+    /// `cancelled` = the user (or system/app) dismissed the prompt: neutral alert. `failed` = the face did not
+    /// match: red alert. `unavailable` = no biometry, not enrolled, locked out, passcode unset: existing copy.
+    enum FaceIdOutcome: Equatable { case matched, cancelled, failed, unavailable }
+
+    static func faceIdOutcome(_ code: LAError.Code) -> FaceIdOutcome {
+        switch code {
+        case .userCancel, .systemCancel, .appCancel: return .cancelled
+        case .authenticationFailed: return .failed
+        default: return .unavailable
+        }
+    }
+
+    /// Typed result of `localFaceIdSecretResult`.
+    enum LocalFaceIdResult { case secret(Data), cancelled, failed, unavailable }
+
+    /// Evaluates Face ID itself (so cancel and mismatch are told apart), then reads the local secret with the
+    /// authenticated context. A changed biometric set or a missing item reads as `unavailable`.
+    func localFaceIdSecretResult(reason: String) async -> LocalFaceIdResult {
+        let q0 = base(Self.localBioAccount)
+        return await Task.detached { () -> LocalFaceIdResult in
+            let ctx = LAContext()
+            do {
+                try await ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
+            } catch let e as LAError {
+                switch Self.faceIdOutcome(e.code) {
+                case .cancelled: return .cancelled
+                case .failed: return .failed
+                default: return .unavailable
+                }
+            } catch { return .unavailable }
+            var q = q0
+            q[kSecReturnData as String] = true
+            q[kSecMatchLimit as String] = kSecMatchLimitOne
+            q[kSecUseAuthenticationContext as String] = ctx
+            var out: AnyObject?
+            guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return .unavailable }
+            return .secret(d)
+        }.value
+    }
+
+    #if DEBUG
+    /// DEBUG self-check: each LAError code maps to the right outcome. Returns "5/5" style text.
+    static func faceIdSelfCheck() -> String {
+        let cases: [(LAError.Code, FaceIdOutcome)] = [
+            (.userCancel, .cancelled), (.systemCancel, .cancelled), (.appCancel, .cancelled),
+            (.authenticationFailed, .failed), (.biometryLockout, .unavailable)]
+        let ok = cases.filter { faceIdOutcome($0.0) == $0.1 }.count
+        return "\(ok)/\(cases.count)"
+    }
+    #endif
+
     private func base(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: Self.service,
