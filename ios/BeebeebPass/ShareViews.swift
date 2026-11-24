@@ -161,6 +161,7 @@ struct ShareSheet: View {
 
     private func send() async {
         working = true; error = nil; defer { working = false }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         let e = typed
         let matched = phase == .matched ? compare : nil
         let r = await shares.share(app: app, vault: row.vaultId, item: row.id, email: e, role: canEdit ? "editor" : "viewer",
