@@ -10,7 +10,7 @@ impl State {
         self.touch();
         self.import_preview = None;
         self.import_note = None;
-        crate::ui::import::hide_password();
+        self.lock_ui.show_import_password = false;
         self.pane = Pane::Import;
     }
 

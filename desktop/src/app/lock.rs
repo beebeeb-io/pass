@@ -32,6 +32,8 @@ pub struct LockUi {
     pub forgot: bool,
     pub phrase: TextEdit,
     pub new_password: TextEdit,
+    /// The import pane shows the file password in clear (reset on open and on lock).
+    pub show_import_password: bool,
 }
 
 impl Default for LockUi {
@@ -46,6 +48,7 @@ impl Default for LockUi {
             forgot: false,
             phrase: TextEdit::default(),
             new_password: TextEdit::default().secure(),
+            show_import_password: false,
         }
     }
 }
@@ -370,7 +373,7 @@ impl State {
         self.backup.phrase.clear();
         self.phrase.clear();
         self.remove_back();
-        crate::ui::import::hide_password();
+        self.lock_ui.show_import_password = false;
     }
 
     // -- auto-lock and the frame clock --------------------------------------------------------------------
