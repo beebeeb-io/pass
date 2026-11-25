@@ -21,7 +21,7 @@ struct ContinueButton: View {
             .frame(maxWidth: .infinity).frame(height: 50)
             .foregroundStyle(t.accentTextOn)
             .background(t.accent, in: RoundedRectangle(cornerRadius: Radius.xl))
-            .opacity(dimmed ? 0.5 : 1)
+            .compositingGroup().opacity(dimmed ? 0.5 : 1)
         }
         .allowsHitTesting(!dimmed).disabled(busy).accessibilityIdentifier(id)
     }
@@ -108,7 +108,7 @@ struct ContinueAsView: View {
                         .stroke(state == .failed ? t.red : (state == .offline || state == .notEnabled) ? t.textSecondary : t.text, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                     Image(systemName: state == .notEnabled ? "info.circle" : faceID ? "faceid" : "lock").font(.system(size: 46, weight: .light)).foregroundStyle(t.text)
-                }.frame(width: 104, height: 104).accessibilityHidden(true)
+                }.frame(width: 104, height: 104).accessibilityHidden(true).padding(.bottom, 6)
                 VStack(spacing: 6) {
                 Text("Continue as \(email)").font(.system(size: 34, weight: .bold)).tracking(-0.8)
                     .multilineTextAlignment(.center).minimumScaleFactor(0.5).lineLimit(2)
@@ -120,7 +120,7 @@ struct ContinueAsView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 }
                 banner
-            }.frame(maxWidth: .infinity)
+            }.frame(maxWidth: .infinity).padding(.top, Space.xl - Space.md)
             Spacer()
             if state == .notEnabled {
                 ContinueButton(title: "Use another way to sign in", id: "continue-other-way") { app.cancelContinue() }
@@ -136,7 +136,7 @@ struct ContinueAsView: View {
             }
         }
         .padding(.horizontal, 20).padding(.bottom, 12)
-        .background(t.bg.ignoresSafeArea())
+        .background(t.surface.ignoresSafeArea())
         .accessibilityElement(children: .contain).accessibilityIdentifier("continue-as-screen")
     }
 

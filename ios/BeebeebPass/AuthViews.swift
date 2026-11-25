@@ -92,7 +92,7 @@ struct SignInView: View {
                 VStack(alignment: .leading, spacing: Space.md) {
                     Button { app.error = nil; app.showSignIn = false } label: { Label("Welcome", systemImage: "chevron.left").font(.system(size: 17)) }
                         .foregroundStyle(t.text).padding(.top, Space.lg).accessibilityIdentifier("signin-back")
-                    Wordmark()
+                    Wordmark(size: 30)
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Sign in to Pass").font(.system(size: 34, weight: .bold)).tracking(-0.8)
                         Text("One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
@@ -120,7 +120,7 @@ struct SignInView: View {
                     }
                 }
                 .padding(.horizontal, 20).padding(.bottom, 12)
-                .frame(minHeight: geo.size.height)
+                .frame(minHeight: geo.size.height, alignment: .top)
             }.scrollDismissesKeyboard(.interactively)
         }
     }
@@ -266,7 +266,7 @@ struct UnlockView: View {
     var body: some View {
         VStack(spacing: Space.lg) {
             VStack(spacing: 0) {
-                Wordmark().scaleEffect(1.25).padding(.bottom, 4)
+                Wordmark(size: 44)
                 Text("Pass is locked").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, Self.logoToTitle)
                 Text("Your vault is encrypted on this iPhone.").font(.system(size: 15)).foregroundStyle(t.textSecondary)
                     .multilineTextAlignment(.center).padding(.top, Self.titleToSub)
