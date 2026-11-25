@@ -4,6 +4,7 @@ import SwiftUI
 struct BeebeebPassApp: App {
     @StateObject private var model = AppModel()
     @Environment(\.scenePhase) private var phase
+    init() { SecretFile.sweepLeftovers() }
     var body: some Scene {
         WindowGroup {
             Themed {
