@@ -1,64 +1,42 @@
 appId: io.beebeeb.pass.ios
-# I4: in a local vault each account-only area shows the "needs sync" card and never a raw error.
+# I4 / PI-O70: in a local vault the Sharing rows show "Needs sync" and open the needs-sync card, never a raw error.
 # Start: the local vault just created (or unlocked) and open on the Vault tab.
 ---
 - tapOn: { id: tab-vault, optional: true }
-- extendedWaitUntil: { visible: "On this iPhone only", timeout: 20000 }
+- extendedWaitUntil: { visible: { id: settings }, timeout: 20000 }
 - tapOn: { id: settings }
+- assertVisible: { id: settings-local-title }
+- assertVisible: "Master key"
 - assertVisible: { id: settings-recovery-phrase }
 - assertVisible: { id: settings-export-backup }
 - assertVisible: { id: settings-turn-on-sync }
 - assertNotVisible: { text: "PIN.*" }
 - scrollUntilVisible: { element: { id: "locked-Share" }, centerElement: true }
+- assertVisible: "Shared with me"
 - tapOn: { id: "locked-Share" }
 - assertVisible: { id: needs-sync-card }
-- assertVisible: "Share needs sync."
-- assertVisible: "Your vault stays encrypted; we still can't read it."
+- assertVisible: "Sharing needs sync"
+- assertVisible: "Items and vaults others share with you live in a Beebeeb account. Your vault stays encrypted; we still can't read it."
 - assertVisible: "Turn on sync"
 - assertNotVisible: { text: ".*needs_account.*" }
 - assertNotVisible: { id: error }
 - tapOn: { id: back }
 - scrollUntilVisible: { element: { id: "locked-Send" }, centerElement: true }
+- assertVisible: "Send links"
 - tapOn: { id: "locked-Send" }
 - assertVisible: { id: needs-sync-card }
-- assertVisible: "Send needs sync."
-- assertVisible: "Your vault stays encrypted; we still can't read it."
+- assertVisible: "Send links need sync"
+- assertVisible: "Send links are made and kept in a Beebeeb account. Your vault stays encrypted; we still can't read it."
 - assertVisible: "Turn on sync"
 - assertNotVisible: { text: ".*needs_account.*" }
 - assertNotVisible: { id: error }
 - tapOn: { id: back }
 - scrollUntilVisible: { element: { id: "locked-Emergency" }, centerElement: true }
+- assertVisible: "Emergency access"
 - tapOn: { id: "locked-Emergency" }
 - assertVisible: { id: needs-sync-card }
-- assertVisible: "Emergency needs sync."
-- assertVisible: "Your vault stays encrypted; we still can't read it."
-- assertVisible: "Turn on sync"
-- assertNotVisible: { text: ".*needs_account.*" }
-- assertNotVisible: { id: error }
-- tapOn: { id: back }
-- scrollUntilVisible: { element: { id: "locked-Devices" }, centerElement: true }
-- tapOn: { id: "locked-Devices" }
-- assertVisible: { id: needs-sync-card }
-- assertVisible: "Devices needs sync."
-- assertVisible: "Your vault stays encrypted; we still can't read it."
-- assertVisible: "Turn on sync"
-- assertNotVisible: { text: ".*needs_account.*" }
-- assertNotVisible: { id: error }
-- tapOn: { id: back }
-- scrollUntilVisible: { element: { id: "locked-Account" }, centerElement: true }
-- tapOn: { id: "locked-Account" }
-- assertVisible: { id: needs-sync-card }
-- assertVisible: "Account needs sync."
-- assertVisible: "Your vault stays encrypted; we still can't read it."
-- assertVisible: "Turn on sync"
-- assertNotVisible: { text: ".*needs_account.*" }
-- assertNotVisible: { id: error }
-- tapOn: { id: back }
-- scrollUntilVisible: { element: { id: "locked-Breach checks" }, centerElement: true }
-- tapOn: { id: "locked-Breach checks" }
-- assertVisible: { id: needs-sync-card }
-- assertVisible: "Breach checks needs sync."
-- assertVisible: "Your vault stays encrypted; we still can't read it."
+- assertVisible: "Emergency access needs sync"
+- assertVisible: "Emergency contacts are kept in a Beebeeb account. Your vault stays encrypted; we still can't read it."
 - assertVisible: "Turn on sync"
 - assertNotVisible: { text: ".*needs_account.*" }
 - assertNotVisible: { id: error }

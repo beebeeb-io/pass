@@ -148,40 +148,21 @@ struct SettingsView: View {
 
     // MARK: local vault (po-i4): Settings without an account. Nearest frame PI-15; no PIN row, no sign-out.
 
-    private static let syncAreas = ["Share", "Send", "Emergency", "Devices", "Account", "Breach checks"]
+    /// PI-O70 Sharing group: (identifier suffix, row title, icon, card title, card message).
+    private static let syncAreas: [(id: String, title: String, icon: String, card: String, message: String)] = [
+        ("Share", "Shared with me", "person.2", "Sharing needs sync",
+         "Items and vaults others share with you live in a Beebeeb account. Your vault stays encrypted; we still can't read it."),
+        ("Send", "Send links", "paperplane", "Send links need sync",
+         "Send links are made and kept in a Beebeeb account. Your vault stays encrypted; we still can't read it."),
+        ("Emergency", "Emergency access", "person.badge.key", "Emergency access needs sync",
+         "Emergency contacts are kept in a Beebeeb account. Your vault stays encrypted; we still can't read it."),
+    ]
 
     private var localBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.md) {
                 Text("Settings").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, 6)
-                group {
-                    HStack(spacing: 12) {
-                        Image(systemName: "iphone").frame(width: 34, height: 34).background(t.tile, in: Circle())
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("On this iPhone only").font(.system(size: 17, weight: .medium)).accessibilityIdentifier("settings-local-title")
-                            Text("No account. Your vault stays encrypted on this device.").font(.system(size: 13)).foregroundStyle(t.textSecondary)
-                        }
-                        Spacer()
-                        OfflinePill()
-                    }.padding(14)
-                }
-                header("Recovery and backup")
-                group {
-                    Button { phraseGate = true } label: { row("key", "Recovery phrase", nil, chevron: true) }
-                        .buttonStyle(.plain).accessibilityIdentifier("settings-recovery-phrase")
-                    divider
-                    Button { exportBackup() } label: { row("square.and.arrow.up", "Export a backup", nil, chevron: true) }
-                        .buttonStyle(.plain).accessibilityIdentifier("settings-export-backup")
-                    divider
-                    Button { syncSheet = true } label: { row("arrow.triangle.2.circlepath", "Turn on sync", nil, chevron: true) }
-                        .buttonStyle(.plain).accessibilityIdentifier("settings-turn-on-sync")
-                }
-                ErrorLine(text: backupErr).padding(.horizontal, 16)
-                header("Vaults")
-                group {
-                    Button { vaultsSheet = true } label: { row("lock", "Vaults", "\(app.vaults.count)", chevron: true) }
-                        .buttonStyle(.plain).accessibilityIdentifier("settings-vaults")
-                }
+                    .accessibilityIdentifier("settings-local-title")
                 header("Security")
                 group {
                     row("clock", "Auto-lock", nil) {
@@ -190,17 +171,36 @@ struct SettingsView: View {
                         }.labelsHidden().pickerStyle(.menu).tint(t.textSecondary).accessibilityIdentifier("autolock-picker")
                     }
                     divider
+                    row("faceid", "Face ID", app.localFaceIdOn() ? "On" : "Off")
+                    divider
                     Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
+                    divider
+                    Button { phraseGate = true } label: { row("key", "Master key", "Show", chevron: true) }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-recovery-phrase")
                     divider
                     NavigationLink { HealthView() } label: { row("heart", "Health", weak.map { $0 == 0 ? "All good" : "\($0) weak" }, chevron: true) }
                         .buttonStyle(.plain).accessibilityIdentifier("settings-health")
                 }
-                header("Needs sync")
+                header("Data")
                 group {
-                    ForEach(Array(Self.syncAreas.enumerated()), id: \.element) { i, a in
+                    Button { exportBackup() } label: { row("square.and.arrow.up", "Export a backup", nil, chevron: true) }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-export-backup")
+                    divider
+                    Button { syncSheet = true } label: { row("arrow.triangle.2.circlepath", "Turn on sync", nil, chevron: true) }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-turn-on-sync")
+                    divider
+                    Button { vaultsSheet = true } label: { row("lock", "Vaults", "\(app.vaults.count)", chevron: true) }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-vaults")
+                }
+                ErrorLine(text: backupErr).padding(.horizontal, 16)
+                header("Sharing")
+                group {
+                    ForEach(Array(Self.syncAreas.enumerated()), id: \.element.id) { i, a in
                         if i > 0 { divider }
-                        NavigationLink { NeedsSyncCard(area: a).pushedBack("Settings") } label: { row("lock.icloud", a, nil, chevron: true) }
-                            .buttonStyle(.plain).accessibilityIdentifier("locked-\(a)")
+                        NavigationLink {
+                            NeedsSyncCard(area: a.title, title: a.card, icon: a.icon, message: a.message).pushedBack("Settings")
+                        } label: { row(a.icon, a.title, "Needs sync", chevron: true) }
+                            .buttonStyle(.plain).accessibilityIdentifier("locked-\(a.id)")
                     }
                 }
                 NavigationLink { RemoveVaultView() } label: {
@@ -564,14 +564,22 @@ struct SettingsShareFile: UIViewControllerRepresentable {
 struct NeedsSyncCard: View {
     @Environment(\.theme) private var t
     let area: String
+    var title: String? = nil
+    var icon: String = "lock.icloud"
+    var message: String = "Your vault stays encrypted; we still can't read it."
     @State private var sheet = false
     var body: some View {
         VStack(spacing: 14) {
             Spacer(minLength: 0)
-            Image(systemName: "lock.icloud").font(.system(size: 30)).foregroundStyle(t.textTertiary)
-            Text("\(area) needs sync.").font(.system(size: 20, weight: .bold)).multilineTextAlignment(.center)
+            if icon == "lock.icloud" {
+                Image(systemName: icon).font(.system(size: 30)).foregroundStyle(t.textTertiary)
+            } else {
+                Image(systemName: icon).font(.system(size: 24)).foregroundStyle(t.textSecondary)
+                    .frame(width: 52, height: 52).background(t.tile, in: RoundedRectangle(cornerRadius: 14))
+            }
+            Text(title ?? "\(area) needs sync.").font(.system(size: 20, weight: .bold)).multilineTextAlignment(.center)
                 .accessibilityIdentifier("needs-sync-title")
-            Text("Your vault stays encrypted; we still can't read it.").font(.system(size: 15)).foregroundStyle(t.textSecondary)
+            Text(message).font(.system(size: 15)).foregroundStyle(t.textSecondary)
                 .multilineTextAlignment(.center).accessibilityIdentifier("needs-sync-body")
             PrimaryButton(title: "Turn on sync", id: "turn-on-sync") { sheet = true }.padding(.top, 6)
             Spacer(minLength: 0)
