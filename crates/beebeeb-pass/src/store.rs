@@ -221,11 +221,11 @@ impl<B: LocalBackend> LocalTransport<B> {
     /// Re-reads the store after a failed write so memory never runs ahead of the disk.
     async fn reload(&self) {
         if let Ok(Some(bytes)) = self.backend.read(STORE_FILE).await {
-            if let Ok(f) = serde_json::from_slice::<StoreFile>(&bytes) {
-                if let Ok(mut st) = self.st() {
-                    st.vaults = f.vaults.into_iter().map(|v| (v.row.id, v)).collect();
-                    st.seq += 1;
-                }
+            if let Ok(f) = serde_json::from_slice::<StoreFile>(&bytes)
+                && let Ok(mut st) = self.st()
+            {
+                st.vaults = f.vaults.into_iter().map(|v| (v.row.id, v)).collect();
+                st.seq += 1;
             }
         } else if let Ok(mut st) = self.st() {
             st.vaults.clear();
@@ -274,11 +274,9 @@ impl<B: LocalBackend> LocalTransport<B> {
             st.batch = st.batch.saturating_sub(1);
             st.batch == 0 && std::mem::take(&mut st.dirty)
         };
-        if owed {
-            if let Err(e) = self.persist().await {
-                self.reload().await;
-                return Err(e);
-            }
+        if owed && let Err(e) = self.persist().await {
+            self.reload().await;
+            return Err(e);
         }
         Ok(())
     }
@@ -586,11 +584,11 @@ impl<B: LocalBackend> PassTransport for LocalTransport<B> {
             let Some(bytes) = self.backend.read(&name).await.map_err(io)? else {
                 continue;
             };
-            if let Ok(m) = serde_json::from_slice::<AttMeta>(&bytes) {
-                if m.vault == *vault_id {
-                    let aid = name[ATT_PREFIX.len()..name.len() - "/meta".len()].to_string();
-                    self.remove_att(&aid).await?;
-                }
+            if let Ok(m) = serde_json::from_slice::<AttMeta>(&bytes)
+                && m.vault == *vault_id
+            {
+                let aid = name[ATT_PREFIX.len()..name.len() - "/meta".len()].to_string();
+                self.remove_att(&aid).await?;
             }
         }
         Ok(())
@@ -608,7 +606,7 @@ impl<B: LocalBackend> PassTransport for LocalTransport<B> {
         if !self.st()?.vaults.contains_key(vault_id) {
             return Err(not_found());
         }
-        if chunks < 1 || chunks > MAX_CHUNKS || stored_size < 1 {
+        if !(1..=MAX_CHUNKS).contains(&chunks) || stored_size < 1 {
             return Err(http(400, "size and chunks do not agree"));
         }
         if self
