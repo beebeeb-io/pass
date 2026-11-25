@@ -290,9 +290,7 @@ impl State {
         self.lock_ui.new_password.clear();
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || {
-            local_opened(&dir, flow::local::recover(&session, &dir, &phrase, pw))
-        });
+        self.spawn(move || local_opened(&dir, flow::local::recover(&session, &dir, &phrase, pw)));
     }
 
     /// Lock now: the plaintext goes from the window and, on a worker, from the session; the keybag stays.
