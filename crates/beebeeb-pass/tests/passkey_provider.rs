@@ -3,7 +3,9 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use beebeeb_core::webauthn_cred::{self, CredentialKey};
 use beebeeb_pass::model::Passkey;
-use beebeeb_pass::passkey_provider::{create, get, rp_id_allowed, AAGUID};
+use beebeeb_pass::passkey_provider::{
+    create, get, get_with_client_data_hash, rp_id_allowed, sign_assertion, AAGUID,
+};
 use beebeeb_pass::PassError;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -300,4 +302,71 @@ fn bs_flag_follows_backed_up_be_always() {
         assert_eq!(f & 0x08, 0x08);
         assert_eq!(f & 0x10, if bs { 0x10 } else { 0 });
     }
+}
+
+fn made() -> (Passkey, Vec<u8>) {
+    let c = create(
+        &create_req(Some("example.com"), &[-7]),
+        ORIGIN,
+        1,
+        true,
+        true,
+    )
+    .unwrap();
+    let auth = u(s(&c.credential, &["response", "authenticatorData"]));
+    let cose = auth[87..].to_vec();
+    (c.record, cose)
+}
+
+#[test]
+fn get_with_client_data_hash_builds_and_signs() {
+    let (rec, cose) = made();
+    let hash = [7u8; 32];
+    let a = get_with_client_data_hash(&rec, "example.com", &hash, true, false).unwrap();
+    assert_eq!(a.authenticator_data.len(), 37);
+    assert_eq!(
+        a.authenticator_data[..32],
+        Sha256::digest(b"example.com")[..]
+    );
+    assert_eq!(a.authenticator_data[32], 0x01 | 0x04 | 0x08, "UP|UV|BE");
+    assert!(webauthn_cred::verify(&cose, &a.authenticator_data, &hash, &a.signature).unwrap());
+    assert_eq!(
+        code(get_with_client_data_hash(
+            &rec, "evil.com", &hash, true, false
+        )),
+        "passkey_rp_mismatch"
+    );
+    assert_eq!(
+        code(get_with_client_data_hash(
+            &rec,
+            "example.com",
+            &[1; 31],
+            true,
+            false
+        )),
+        "passkey_malformed"
+    );
+}
+
+#[test]
+fn sign_assertion_checks_rp_hash_and_lengths() {
+    let (rec, cose) = made();
+    let mut ad = Sha256::digest(b"example.com").to_vec();
+    ad.extend_from_slice(&[0x01, 0, 0, 0, 0]);
+    let sig = sign_assertion(&rec, &ad, &[3; 32]).unwrap();
+    assert!(webauthn_cred::verify(&cose, &ad, &[3; 32], &sig).unwrap());
+    let mut other = Sha256::digest(b"evil.com").to_vec();
+    other.extend_from_slice(&[0x01, 0, 0, 0, 0]);
+    assert_eq!(
+        code(sign_assertion(&rec, &other, &[3; 32])),
+        "passkey_rp_mismatch"
+    );
+    assert_eq!(
+        code(sign_assertion(&rec, &ad[..36], &[3; 32])),
+        "passkey_malformed"
+    );
+    assert_eq!(
+        code(sign_assertion(&rec, &ad, &[3; 33])),
+        "passkey_malformed"
+    );
 }
