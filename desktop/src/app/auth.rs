@@ -156,8 +156,14 @@ impl State {
     /// just been accepted). A job like any other, so nothing else uses the session until it is gone.
     fn end_half_session(&mut self) {
         let session = self.session.clone();
+        // Mid-upgrade the local vault is open: only the account sign-in ends.
+        let upgrading = self.upgrade.active;
         self.spawn(move || {
-            flow::sign_out_session(&session);
+            if upgrading {
+                flow::upgrade::end_account(&session);
+            } else {
+                flow::sign_out_session(&session);
+            }
             Done::Apply(Box::new(|_: &mut State| {}))
         });
     }

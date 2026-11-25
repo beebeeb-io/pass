@@ -165,7 +165,8 @@ impl State {
     fn ending_session(&mut self) {
         let session = self.session.clone();
         self.spawn(move || {
-            flow::sign_out_session(&session);
+            // Only the account sign-in ends; the local vault keeps its client and its keys.
+            flow::upgrade::end_account(&session);
             Done::Apply(Box::new(|_: &mut State| {}))
         });
     }
@@ -188,6 +189,35 @@ impl State {
         } else {
             Screen::Locked
         };
+    }
+
+    /// Failed > "Start over": the unverified journal goes (and the account vaults this run made), the local vault
+    /// is untouched, and the choices start again from the preview.
+    pub fn up_start_over(&mut self) {
+        if self.busy || self.upgrade.step != UpStep::Failed {
+            return;
+        }
+        let keep = self.upgrade.plan.as_ref().map(|p| p.already_in_account.clone());
+        let (session, dir) = (self.session.clone(), self.dir.clone());
+        self.problem = None;
+        self.spawn(move || {
+            let result = flow::upgrade::start_over(&session, &dir, keep.as_deref());
+            Done::Apply(Box::new(move |s: &mut State| match result {
+                Ok(()) => {
+                    s.check_pending_upgrade();
+                    s.upgrade.resume = false;
+                    s.upgrade.pick = None;
+                    s.upgrade.merge_into = None;
+                    s.upgrade.report = None;
+                    s.upgrade.step = if s.upgrade.plan.is_some() {
+                        UpStep::Preview
+                    } else {
+                        UpStep::Prove
+                    };
+                }
+                Err(f) => s.problem = Some(f.words()),
+            }))
+        });
     }
 
     /// Pass is off for the account being used to upgrade: back to the local vault, with a line saying why.
@@ -228,13 +258,13 @@ impl State {
         });
     }
 
-    pub(crate) fn prove_done(&mut self, result: Result<bool, Fail>) {
+    pub(crate) fn prove_done(&mut self, result: Result<(), Fail>) {
         if !self.upgrade.active {
             return;
         }
         match result {
-            // `Ok(false)`: the account's own phrase, a different root than this vault's; the plan re-wraps the keys.
-            Ok(_) => self.plan_for(None),
+            // Core's plan says whether the roots are the same; a different root re-wraps the keys.
+            Ok(()) => self.plan_for(None),
             Err(Fail::WrongKey) => self.problem = Some(WRONG_PHRASE),
             Err(f) => self.problem = Some(f.words()),
         }
@@ -424,6 +454,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use beebeeb_pass::model::{Item, ItemType};
     use beebeeb_pass::sync::VaultInfo;
     use beebeeb_pass::upgrade::PlanVault;
 
@@ -649,7 +680,7 @@ mod tests {
     fn the_account_phrase_of_another_root_goes_on_to_the_plan() {
         let (mut s, dir) = fresh();
         s.upgrade.active = true;
-        s.prove_done(Ok(false));
+        s.prove_done(Ok(()));
         assert_eq!(s.problem, None);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -670,5 +701,70 @@ mod tests {
         assert_eq!(s.upgrade.step, UpStep::Prove);
         assert!(s.is_local());
         let _ = std::fs::remove_dir_all(&s.dir);
+    }
+
+    fn settle(s: &mut State) {
+        for _ in 0..1200 {
+            s.drain();
+            if !s.busy {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the worker never finished");
+    }
+
+    #[test]
+    fn cancel_and_leaving_the_second_step_keep_the_local_vault_working() {
+        for second_step in [false, true] {
+            let mut s = local_vault();
+            let dir = s.dir.clone();
+            s.upgrade.active = true;
+            s.upgrade.step = UpStep::Prove;
+            s.screen = Screen::Upgrade;
+            if second_step {
+                s.leave_second_step();
+            } else {
+                s.up_cancel();
+            }
+            settle(&mut s);
+            let mut g = s.session.lock().unwrap();
+            assert!(g.is_local(), "po-91 #3 (2fa: {second_step})");
+            let v = g.vaults()[0].0;
+            g.put(&v, Uuid::new_v4(), Item::new(ItemType::Note, "x", 1))
+                .unwrap();
+            drop(g);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn start_over_on_the_failed_screen_deletes_the_journal() {
+        let mut s = local_vault();
+        let dir = s.dir.clone();
+        write_journal(&dir);
+        s.check_pending_upgrade();
+        s.upgrade.active = true;
+        s.upgrade.plan = Some(plan(vec![]));
+        s.upgrade.step = UpStep::Failed;
+        s.screen = Screen::Upgrade;
+        s.up_start_over();
+        settle(&mut s);
+        assert!(crate::flow::upgrade::pending(&dir).is_none());
+        assert!(s.upgrade.pending(&dir).is_none());
+        assert_eq!(s.upgrade.step, UpStep::Preview);
+        assert!(s.is_local());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn start_over_is_only_on_the_failed_step() {
+        let mut s = local_vault();
+        let dir = s.dir.clone();
+        write_journal(&dir);
+        s.upgrade.step = UpStep::Preview;
+        s.up_start_over();
+        assert!(!s.busy && crate::flow::upgrade::pending(&dir).is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
