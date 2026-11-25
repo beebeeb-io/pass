@@ -1,6 +1,22 @@
 import SwiftUI
 
 /// PI-A03 (sign in), PI-A18..20 states (working, wrong password, offline) and the second-factor step.
+/// The board's `laptop` glyph (board-drive-signin.html GL.laptop): two paths in a 24-unit box, drawn as Btn's 16 pt icon.
+private struct LaptopGlyph: Shape {
+    func path(in r: CGRect) -> Path {
+        let k = r.width / 24
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: r.minX + x * k, y: r.minY + y * k) }
+        var p = Path()
+        p.move(to: pt(5.5, 5)); p.addLine(to: pt(18.5, 5))
+        p.addArc(tangent1End: pt(20, 5), tangent2End: pt(20, 6.5), radius: 1.5 * k)
+        p.addLine(to: pt(20, 15)); p.addLine(to: pt(4, 15)); p.addLine(to: pt(4, 6.5))
+        p.addArc(tangent1End: pt(4, 5), tangent2End: pt(5.5, 5), radius: 1.5 * k)
+        p.closeSubpath()
+        p.move(to: pt(2.5, 19)); p.addLine(to: pt(21.5, 19))
+        return p
+    }
+}
+
 struct SignInView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
@@ -32,9 +48,9 @@ struct SignInView: View {
 
     private var otherDeviceButton: some View {
         Button(action: viaDevice) {
-            Label { Text("Sign in with another device") } icon: { Image(systemName: "laptopcomputer").font(.system(size: 16)) }
+            Label { Text("Sign in with another device") } icon: { LaptopGlyph().stroke(style: StrokeStyle(lineWidth: 1.6 * 16 / 24, lineCap: .round, lineJoin: .round)).frame(width: 16, height: 16) }
                 .font(.system(size: 17, weight: .semibold)).frame(maxWidth: .infinity).frame(height: 34)
-                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.lg))
+                .background(t.dark ? t.surface : t.card, in: RoundedRectangle(cornerRadius: Radius.lg))
                 .overlay(RoundedRectangle(cornerRadius: Radius.lg).stroke(t.cardBorder, lineWidth: 0.5))
         }.foregroundStyle(t.text).disabled(app.busy).accessibilityIdentifier("sign-in-other-device")
     }
@@ -54,7 +70,7 @@ struct SignInView: View {
                 if app.busy { ProgressView() } else { Text("Sign in").font(.system(size: 17, weight: .semibold)) }
             }
             .frame(maxWidth: .infinity).frame(height: 50).foregroundStyle(t.text)
-            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+            .background(t.dark ? t.surface : t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
         }.disabled(app.busy || email.isEmpty || password.isEmpty).accessibilityIdentifier("sign-in")
     }
@@ -114,8 +130,11 @@ struct SignInView: View {
                         Spacer(minLength: 0)
                         PrimaryButton(title: "Sign in", busy: app.busy, id: "sign-in", action: submit)
                             .disabled(email.isEmpty || password.isEmpty)
+                            .padding(.bottom, -6.7)
                         divider("or")
+                            .padding(.bottom, -4.7)
                         otherDeviceButton
+                            .padding(.bottom, -2)
                         createAccount
                     }
                 }

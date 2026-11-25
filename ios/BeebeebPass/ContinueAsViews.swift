@@ -103,11 +103,11 @@ struct ContinueAsView: View {
                 .foregroundStyle(t.text).padding(.top, Space.lg).accessibilityIdentifier("continue-back")
             VStack(spacing: Space.md) {
                 ZStack {
-                    Circle().stroke(t.cardBorder, lineWidth: 3)
-                    Circle().trim(from: 0, to: state == .failed ? 0.01 : (state == .offline || state == .notEnabled) ? 1 : 0.7)
+                    Circle().inset(by: 1.5).stroke(t.cardBorder, lineWidth: 3)
+                    Circle().inset(by: 1.5).trim(from: 0, to: state == .failed ? 0.01 : (state == .offline || state == .notEnabled) ? 1 : 0.7)
                         .stroke(state == .failed ? t.red : (state == .offline || state == .notEnabled) ? t.textSecondary : t.text, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                         .rotationEffect(.degrees(-90))
-                    Image(systemName: state == .notEnabled ? "info.circle" : faceID ? "faceid" : "lock").font(.system(size: 46, weight: .light)).foregroundStyle(t.text)
+                    Image(systemName: state == .notEnabled ? "info.circle" : faceID ? "faceid" : "lock").font(.system(size: state == .notEnabled ? 42 : faceID ? 36.5 : 46, weight: .light)).foregroundStyle(t.text)
                 }.frame(width: 104, height: 104).accessibilityHidden(true).padding(.bottom, 6)
                 VStack(spacing: 6) {
                 Text("Continue as \(email)").font(.system(size: 34, weight: .bold)).tracking(-0.8)
