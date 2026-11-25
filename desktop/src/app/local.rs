@@ -20,6 +20,14 @@ pub enum LocalStep {
     Shown,
 }
 
+// Tests only, per test thread: what `platform_unlock_available` answers (None: ask the platform), so both drawings of the
+// platform step can be pressed, and how often `open_unlock_settings` ran (a test never starts the system's settings app).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_UNLOCK_AVAILABLE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(crate) static TEST_SETTINGS_OPENED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// The phrase reminder shows from this many items on while the phrase is not saved.
 pub const PHRASE_REMINDER_ITEMS: usize = 10;
 
@@ -202,7 +210,9 @@ impl State {
     /// "Open System Settings" on the unavailable platform step.
     pub fn open_unlock_settings(&mut self) {
         self.touch();
-        #[cfg(windows)]
+        #[cfg(test)]
+        TEST_SETTINGS_OPENED.with(|n| n.set(n.get() + 1));
+        #[cfg(all(windows, not(test)))]
         {
             use std::os::windows::process::CommandExt;
             let _ = std::process::Command::new("cmd")
@@ -210,7 +220,7 @@ impl State {
                 .creation_flags(0x0800_0000)
                 .spawn();
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", not(test)))]
         let _ = std::process::Command::new("open")
             .arg("x-apple.systempreferences:com.apple.preference.security")
             .spawn();
@@ -245,6 +255,10 @@ impl State {
 
     /// Whether the platform unlock can be offered on this PC.
     pub fn platform_unlock_available(&self) -> bool {
+        #[cfg(test)]
+        if let Some(answer) = TEST_UNLOCK_AVAILABLE.with(|a| a.get()) {
+            return answer;
+        }
         // Debug builds only: BB_FORCE_NO_UNLOCK=1 shows the "isn't available" state for the design check.
         if cfg!(debug_assertions) && std::env::var_os("BB_FORCE_NO_UNLOCK").is_some() {
             return false;

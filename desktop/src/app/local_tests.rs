@@ -295,3 +295,216 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+/// po-76: the platform step (3 of 4) pressed the way a person or the probe's uia-click presses it: a pointer press and
+/// release in the middle of the keyed element, through the real view in a headless runtime. po-74's bug (the handler on
+/// the wrapper row, none on the keyed button) passed every state test; these press the drawn element.
+#[cfg(test)]
+mod platform_step {
+    use super::super::local::{TEST_SETTINGS_OPENED, TEST_UNLOCK_AVAILABLE};
+    use super::super::*;
+    use crate::net::fake::Server;
+    use rune::accesskit::Action;
+    use rune::{Env, Runtime};
+
+    const PASSWORD: &str = "a long local test password 42";
+
+    /// The create journey up to the platform step, by the state's own actions; `hello` picks the drawing
+    /// (true: PW-K13 with the "Not now" link, false: PW-K13b with "Continue with password").
+    fn at_the_platform_step(hello: bool) -> (Runtime<State>, PathBuf) {
+        TEST_UNLOCK_AVAILABLE.with(|a| a.set(Some(hello)));
+        let root = std::env::temp_dir().join(format!("bbpass-po76-{}", Uuid::new_v4()));
+        let mut s = State::with(
+            root.join("data"),
+            Net::new(Server::default()),
+            "http://127.0.0.1:9".into(),
+            false,
+        );
+        s.start_local();
+        let words: Vec<String> = s.local.words.iter().cloned().collect();
+        s.local_toggle_saved();
+        s.local_phrase_written();
+        for i in 0..3 {
+            let w = words[s.local.check_at[i]].clone();
+            s.local.check[i].replace_text(w);
+        }
+        s.local_confirm();
+        s.local.password.replace_text(PASSWORD.to_string());
+        s.local.confirm.replace_text(PASSWORD.to_string());
+        s.local_password_next();
+        assert_eq!(s.local.step, LocalStep::Platform, "{:?}", s.problem);
+        let mut rt = Runtime::new(
+            s,
+            crate::ui::view,
+            MAIN_SIZE,
+            Env {
+                system_dark: false,
+                scale: 1.0,
+            },
+        );
+        frames(&mut rt);
+        (rt, root)
+    }
+
+    fn frames(rt: &mut Runtime<State>) {
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// Where the accessibility tree (what UIA reads) says the element keyed `key` is: x, y, w, h in window points.
+    fn bounds(rt: &Runtime<State>, key: &str) -> Option<[f32; 4]> {
+        fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+            if v["key"] == key {
+                return Some(v);
+            }
+            v["children"].as_array()?.iter().find_map(|c| find(c, key))
+        }
+        let tree = rt.accessibility_json();
+        let b = find(&tree, key)?["bounds"].as_array()?;
+        let n = |i: usize| b.get(i).and_then(|v| v.as_f64()).map(|v| v as f32);
+        Some([n(0)?, n(1)?, n(2)?, n(3)?])
+    }
+
+    /// A pointer press and release in the middle of the element keyed `key`.
+    fn tap(rt: &mut Runtime<State>, key: &str) {
+        let b = bounds(rt, key).unwrap_or_else(|| panic!("no element keyed {key} on the screen"));
+        assert!(b[2] > 0.0 && b[3] > 0.0, "{key} has no size: {b:?}");
+        let (x, y) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(rt);
+    }
+
+    /// Lets the worker (Argon2, the vault files) finish, then draws again.
+    fn settle(rt: &mut Runtime<State>) {
+        for _ in 0..1200 {
+            rt.state.drain();
+            if !rt.state.busy {
+                frames(rt);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the worker never finished");
+    }
+
+    /// The vault exists, is open behind the card, and the card shows the last step with "Open my vault".
+    fn assert_finish_step(rt: &Runtime<State>, how: &str) {
+        let s = &rt.state;
+        assert_eq!(s.local.step, LocalStep::Import, "{how}: {:?}", s.problem);
+        assert_eq!(s.screen, Screen::Local, "{how}");
+        assert!(s.problem.is_none(), "{how}: {:?}", s.problem);
+        assert!(
+            s.is_local() && s.open.is_some(),
+            "{how}: no open local vault"
+        );
+        assert!(
+            bounds(rt, "local-skip").is_some(),
+            "{how}: no local-skip on the screen"
+        );
+        assert!(
+            bounds(rt, "local-hello-off").is_none(),
+            "{how}: still on the platform step"
+        );
+    }
+
+    #[test]
+    fn hello_off_pressed_where_it_is_drawn_moves_to_the_finish_step() {
+        // Both drawings carry the id local-hello-off: the link under "Turn on …" and the primary of "isn't available".
+        for hello in [true, false] {
+            let how = if hello {
+                "Not now link (Hello available)"
+            } else {
+                "Continue with password (Hello unavailable)"
+            };
+            let (mut rt, root) = at_the_platform_step(hello);
+            assert_eq!(bounds(&rt, "local-hello-on").is_some(), hello, "{how}");
+            assert_eq!(
+                bounds(&rt, "local-open-settings").is_some(),
+                !hello,
+                "{how}"
+            );
+            tap(&mut rt, "local-hello-off");
+            assert!(
+                rt.state.busy || rt.state.local.step == LocalStep::Import,
+                "{how}: the press did nothing"
+            );
+            settle(&mut rt);
+            assert_finish_step(&rt, how);
+            // No platform unlock was set up, and the last step opens the vault.
+            tap(&mut rt, "local-skip");
+            assert_eq!(rt.state.screen, Screen::Vault, "{how}");
+            let _ = std::fs::remove_dir_all(root);
+        }
+        TEST_UNLOCK_AVAILABLE.with(|a| a.set(None));
+    }
+
+    #[test]
+    fn hello_off_invoked_by_an_assistive_client_moves_to_the_finish_step() {
+        // UIA Invoke (a screen reader, or the probe when the element has no rectangle) goes through the same handler.
+        for hello in [true, false] {
+            let (mut rt, root) = at_the_platform_step(hello);
+            assert!(
+                rt.accessibility_action("local-hello-off", Action::Click, None),
+                "local-hello-off takes no Click (hello {hello})"
+            );
+            frames(&mut rt);
+            settle(&mut rt);
+            assert_finish_step(
+                &rt,
+                if hello {
+                    "invoke, link"
+                } else {
+                    "invoke, primary"
+                },
+            );
+            let _ = std::fs::remove_dir_all(root);
+        }
+        TEST_UNLOCK_AVAILABLE.with(|a| a.set(None));
+    }
+
+    #[test]
+    fn a_second_press_while_the_vault_is_made_changes_nothing() {
+        // The probe's uia-go and an impatient person press twice: one vault, one finish step.
+        let (mut rt, root) = at_the_platform_step(true);
+        tap(&mut rt, "local-hello-off");
+        if bounds(&rt, "local-hello-off").is_some() {
+            tap(&mut rt, "local-hello-off");
+        }
+        settle(&mut rt);
+        assert_finish_step(&rt, "pressed twice");
+        TEST_UNLOCK_AVAILABLE.with(|a| a.set(None));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn open_settings_pressed_where_it_is_drawn_reaches_its_action() {
+        // The other link_center caller (PW-K13b): pressed and invoked, it runs open_unlock_settings and stays on the step.
+        let (mut rt, root) = at_the_platform_step(false);
+        TEST_SETTINGS_OPENED.with(|n| n.set(0));
+        tap(&mut rt, "local-open-settings");
+        assert_eq!(
+            TEST_SETTINGS_OPENED.with(|n| n.get()),
+            1,
+            "the press did nothing"
+        );
+        assert!(rt.accessibility_action("local-open-settings", Action::Click, None));
+        frames(&mut rt);
+        assert_eq!(
+            TEST_SETTINGS_OPENED.with(|n| n.get()),
+            2,
+            "the invoke did nothing"
+        );
+        assert_eq!(rt.state.local.step, LocalStep::Platform);
+        assert!(!rt.state.busy);
+        // The password still waits: "Continue with password" finishes the create afterwards.
+        tap(&mut rt, "local-hello-off");
+        settle(&mut rt);
+        assert_finish_step(&rt, "after Open settings");
+        TEST_UNLOCK_AVAILABLE.with(|a| a.set(None));
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
