@@ -1,5 +1,5 @@
 import XCTest
-@testable import BeebeebPass
+@testable import Beebeeb_Pass
 
 /// pass-apple-129: the app side of L27/L28 that is testable without the crate.
 final class AdoptL28Tests: XCTestCase {

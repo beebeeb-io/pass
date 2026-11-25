@@ -34,21 +34,21 @@ final class UpgradeModel: ObservableObject {
     private var password = ""
     private var finalized = false
     private var touched = false   // sign_in locks the session's local vault; cancel then re-locks the app
-    private static let saved = "upgrade-choice"   // "separate" | "merge:<id>" | "…|newer"
+    private nonisolated static let saved = "upgrade-choice"   // "separate" | "merge:<id>" | "…|newer"
     /// The Keep/Merge choice survives a lost UserDefaults: it is also written next to the offline vault (Application Support).
-    private static var choiceFile: URL {
+    private nonisolated static var choiceFile: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("upgrade-choice.txt")
     }
-    static func saveChoice(_ tag: String, defaults: UserDefaults = .standard, file: URL? = nil) {
+    nonisolated static func saveChoice(_ tag: String, defaults: UserDefaults = .standard, file: URL? = nil) {
         defaults.set(tag, forKey: saved)
         let f = file ?? choiceFile
         try? FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? tag.write(to: f, atomically: true, encoding: .utf8)
     }
-    static func savedChoice(defaults: UserDefaults = .standard, file: URL? = nil) -> String? {
+    nonisolated static func savedChoice(defaults: UserDefaults = .standard, file: URL? = nil) -> String? {
         defaults.string(forKey: saved) ?? (try? String(contentsOf: file ?? choiceFile, encoding: .utf8))
     }
-    static func clearChoice(defaults: UserDefaults = .standard, file: URL? = nil) {
+    nonisolated static func clearChoice(defaults: UserDefaults = .standard, file: URL? = nil) {
         defaults.removeObject(forKey: saved)
         try? FileManager.default.removeItem(at: file ?? choiceFile)
     }
