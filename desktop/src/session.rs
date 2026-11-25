@@ -198,6 +198,13 @@ impl Session {
         ))
     }
 
+    /// End the account session only: keys dropped and the session revoked, while the sync client and the local
+    /// vault stay as they are (an upgrade that is cancelled while local mode is open).
+    pub fn end_account(&mut self) {
+        beebeeb_pass::lock::lock(&mut self.auth);
+        block_on(self.auth.sign_out_remote());
+    }
+
     pub fn sign_out(&mut self) {
         self.lock();
         // Revokes the session on the server (best effort), then forgets it here.
@@ -528,6 +535,33 @@ mod local_tests {
             [("Personal".to_string(), 1), ("Work".to_string(), 1)]
         );
         assert_eq!(server.calls(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn po90_end_account_leaves_the_local_vault_alone() {
+        let dir = std::env::temp_dir().join(format!("bbpass-sess-{}", Uuid::new_v4()));
+        let server = Server::default();
+        let (mut sess, v) = open(&dir, &server, true);
+        sess.adopt_session("tok");
+        sess.put(
+            &v.vault_id,
+            Uuid::new_v4(),
+            Item::new(ItemType::Note, "kept", 1),
+        )
+        .unwrap();
+        assert!(sess.auth().is_signed_in());
+        sess.end_account();
+        assert!(!sess.auth().is_signed_in() && !sess.is_unlocked());
+        assert!(sess.is_local(), "local mode stays");
+        let (cur, _) = sess.current(true).unwrap();
+        assert_eq!(titles(&cur), ["kept"]);
+        sess.put(
+            &v.vault_id,
+            Uuid::new_v4(),
+            Item::new(ItemType::Note, "more", 2),
+        )
+        .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

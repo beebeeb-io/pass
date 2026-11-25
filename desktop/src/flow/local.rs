@@ -19,6 +19,13 @@ pub fn load_file(dir: &Path) -> Option<LocalRootFile> {
         .flatten()
 }
 
+/// Files without a saved root (a crash, an unused copy) are wrapped under a lost root: clear them first.
+pub(super) fn stray(dir: &Path) {
+    if !crate::local::has_local(dir) {
+        crate::local::erase_local(dir);
+    }
+}
+
 fn open(s: &Shared, dir: &Path, root: LocalRoot) -> Result<Opened, Fail> {
     let store = block_on(LocalTransport::open(FsBackend::new(dir))).map_err(|_| Fail::Disk)?;
     let vault = lock(s).open_local(root, store).map_err(|_| Fail::Failed)?;
@@ -44,6 +51,7 @@ pub fn create(
     } else {
         None
     };
+    stray(dir);
     let (root, mut file) = LocalRoot::create(&password, now_ms).map_err(|_| Fail::Failed)?;
     if let Some(secret) = &secret {
         root.add_secret(&mut file, LOCAL_PLATFORM, secret)
@@ -72,6 +80,7 @@ pub fn create_master_first(
     } else {
         None
     };
+    stray(dir);
     let (root, mut file) = create
         .finish(&password, now_ms)
         .map_err(|_| (Fail::Failed, None))?;
