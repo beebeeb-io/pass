@@ -20,6 +20,7 @@ pub struct Copied {
     pub root: LocalRoot,
     pub file: LocalRootFile,
     pub report: VerifyReport,
+    #[allow(dead_code)] // read by tests; the delete goes by `revisions`
     pub vaults: Vec<Uuid>,
     /// Each copied vault's account revision at copy time; the delete goes in at exactly these.
     pub revisions: Vec<CopiedRevision>,

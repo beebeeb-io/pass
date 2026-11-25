@@ -200,6 +200,7 @@ impl Session {
 
     /// End the account session only: keys dropped and the session revoked, while the sync client and the local
     /// vault stay as they are (an upgrade that is cancelled while local mode is open).
+    #[allow(dead_code)] // po-90: not wired into a screen yet (tests only)
     pub fn end_account(&mut self) {
         beebeeb_pass::lock::lock(&mut self.auth);
         block_on(self.auth.sign_out_remote());
