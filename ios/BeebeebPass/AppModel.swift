@@ -750,15 +750,20 @@ extension AppModel {
         switch n {
         case "drive-card", "drive-card-passcode": stage = .signedOut; showSignIn = true; driveCard = card
         case "drive-first-launch": stage = .signedOut; showSignIn = true; driveCard = card   // sign-in with the card instead of Welcome
-        case "continue-prompting": driveCard = card; continueState = .prompting
-        case "continue-failed": driveCard = card; continueState = .failed
-        case "continue-cancelled": driveCard = card; continueState = .cancelled
-        case "continue-offline": driveCard = card; continueState = .offline
-        case "continue-not-enabled": driveCard = card; continueState = .notEnabled
+        case "continue-prompting": stage = .signedOut; showSignIn = true; driveCard = card; continueState = .prompting
+        case "continue-prompting-passcode": stage = .signedOut; showSignIn = true; driveCard = DriveCard(email: card.email, initial: card.initial, faceID: false); continueState = .prompting
+        case "continue-failed": stage = .signedOut; showSignIn = true; driveCard = card; continueState = .failed
+        case "continue-cancelled": stage = .signedOut; showSignIn = true; driveCard = card; continueState = .cancelled
+        case "continue-offline": stage = .signedOut; showSignIn = true; driveCard = card; continueState = .offline
+        case "continue-not-enabled": stage = .signedOut; showSignIn = true; driveCard = card; continueState = .notEnabled
         case "linked-lock": email = card.email; stage = .locked
         case "linked-lock-failed": email = card.email; stage = .locked; faceIdFailed = true
         case "linked-gone": stage = .signedOut; showSignIn = true; error = "Sign in again to open Pass"
         default: break
+        }
+        // detectDrive() (App.swift .task) clears the card when no Drive is installed (simulator); put it back.
+        if n.hasPrefix("drive-") || n.hasPrefix("continue-") {
+            Task { @MainActor in try? await Task.sleep(nanoseconds: 1_000_000_000); self.driveCard = self.driveCard ?? card }
         }
     }
 }
