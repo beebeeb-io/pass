@@ -126,6 +126,12 @@ fn open_session(
 }
 
 impl PassSession {
+    fn require_unlocked_local(&self) -> R<()> {
+        let g = self.g();
+        g.local.as_ref().ok_or(PassError::Locked)?;
+        Ok(())
+    }
+
     /// The local root file, or `needs_account`-free `no_local_vault` outside local mode.
     fn local_file(&self) -> R<(StorageBackend, LocalRootFile)> {
         let g = self.g();
@@ -303,6 +309,9 @@ impl PassSession {
     }
 
     pub fn local_add_secret(&self, credential: String, secret: Vec<u8>) -> R<()> {
+        if credential == PASSWORD_CREDENTIAL {
+            return Err(PassFfiError::msg("reserved credential name"));
+        }
         let secret = secret32(secret)?;
         let (b, mut file) = self.local_file()?;
         {
@@ -318,6 +327,7 @@ impl PassSession {
             return Err(PassFfiError::msg("reserved credential name"));
         }
         let (b, mut file) = self.local_file()?;
+        self.require_unlocked_local()?;
         file.remove_secret(&credential);
         Ok(block_on(file.save(&b))?)
     }
@@ -333,6 +343,7 @@ impl PassSession {
 
     pub fn local_mark_phrase_saved(&self) -> R<()> {
         let (b, mut file) = self.local_file()?;
+        self.require_unlocked_local()?;
         file.phrase_saved = true;
         Ok(block_on(file.save(&b))?)
     }
