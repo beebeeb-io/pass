@@ -79,6 +79,21 @@ targets:
       configs:
         Debug:
           API_BASE: "http://localhost:3001/api"
+  BeebeebPassTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: BeebeebPassTests
+    dependencies:
+      - target: BeebeebPass
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.beebeeb.pass.ios.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Beebeeb Pass.app/Beebeeb Pass"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_STYLE: Automatic
 schemes:
   BeebeebPass:
     build:
@@ -86,3 +101,7 @@ schemes:
         BeebeebPass: all
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - BeebeebPassTests
