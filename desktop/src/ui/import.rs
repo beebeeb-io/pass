@@ -114,9 +114,7 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
                 SHOW.fetch_xor(true, Relaxed);
             });
         body = body.child(super::local::icon_field(
-            "imp-password",
-            "File password",
-            "The password of this file",
+            ("imp-password", "File password", "The password of this file"),
             &pw,
             t,
             |s: &mut State| &mut s.data.import_password,

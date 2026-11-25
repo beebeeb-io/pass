@@ -207,7 +207,7 @@ mod tests {
             sess.put(
                 &v.vault_id,
                 Uuid::new_v4(),
-                Item::new(ItemType::Note, &format!("item {i}"), 1),
+                Item::new(ItemType::Note, format!("item {i}"), 1),
             )
             .unwrap();
         }

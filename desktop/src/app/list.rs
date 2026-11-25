@@ -46,12 +46,12 @@ impl State {
         };
         let key = Some((open.vault_id, open.items.len()));
         let mut cache = self.list.vaults.borrow_mut();
-        if cache.0 != key {
-            if let Ok(sess) = self.session.try_lock() {
-                let mut vaults = sess.vaults();
-                sort_vaults(&mut vaults);
-                *cache = (key, vaults);
-            }
+        if cache.0 != key
+            && let Ok(sess) = self.session.try_lock()
+        {
+            let mut vaults = sess.vaults();
+            sort_vaults(&mut vaults);
+            *cache = (key, vaults);
         }
         cache.1.clone()
     }
@@ -215,6 +215,9 @@ pub enum View {
     Tag(String),
 }
 
+/// (open vault, its item count) the rows were read for, then the rows: id, name, item count.
+type VaultCache = (Option<(Uuid, usize)>, Vec<(Uuid, String, usize)>);
+
 /// The list area's own window state.
 #[derive(Debug, Default)]
 pub struct ListState {
@@ -222,7 +225,7 @@ pub struct ListState {
     /// The vault the person chose in the sidebar (None: the session's first). Kept over sync and lock.
     pub vault: Option<Uuid>,
     /// The sidebar's vault rows, with the (open vault, its item count) they were read for.
-    vaults: RefCell<(Option<(Uuid, usize)>, Vec<(Uuid, String, usize)>)>,
+    vaults: RefCell<VaultCache>,
     /// The row whose context menu is open.
     pub menu: Option<usize>,
 }

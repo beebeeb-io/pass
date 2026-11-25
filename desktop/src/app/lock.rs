@@ -153,7 +153,7 @@ impl State {
     /// Turn Hello on: the password opens the vault and binds the key to this device.
     pub fn turn_on_hello(&mut self) {
         if self.is_local() {
-            return self.local_unlock(|pw| How::PasswordTurnOnHello(pw));
+            return self.local_unlock(How::PasswordTurnOnHello);
         }
         let Some(bag) = self.keybag.clone() else {
             return;

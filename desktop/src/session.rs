@@ -500,7 +500,7 @@ mod local_tests {
         let (mut sess, v) = open(&dir, &server, true);
         let root = sess.local.as_ref().unwrap().pass_root();
         let (second, _) = block_on(sess.sync.create_new_vault(
-            &root,
+            root,
             &VaultMeta {
                 name: "Work".into(),
                 icon: String::new(),
@@ -508,7 +508,7 @@ mod local_tests {
             },
         ))
         .unwrap();
-        let infos = block_on(sess.sync.list_vaults(&root)).unwrap();
+        let infos = block_on(sess.sync.list_vaults(root)).unwrap();
         sess.rows = sess.sync.vault_rows().to_vec();
         assert_eq!(infos.len(), 2);
         sess.put(

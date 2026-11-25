@@ -4,9 +4,11 @@ use std::sync::{Arc, Mutex};
 
 use beebeeb_pass_uniffi::*;
 
+type LogRow = (String, String, Option<String>);
+
 #[derive(Clone, Default)]
 struct Host {
-    log: Arc<Mutex<Vec<(String, String, Option<String>)>>>,
+    log: Arc<Mutex<Vec<LogRow>>>,
     result: Arc<Mutex<String>>,
 }
 
