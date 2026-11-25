@@ -108,7 +108,7 @@ pub fn run(
                 &mut |j| save_journal(&b, j),
                 progress,
             ))?;
-            let r = block_on(up::verify(local, &mut remote, &mut journal));
+            let r = block_on(up::verify(local, &mut remote, account_root, &mut journal));
             save_journal(&b, &journal)?;
             r
         })

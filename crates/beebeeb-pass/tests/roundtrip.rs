@@ -449,7 +449,10 @@ async fn seed_local(
 async fn trip(same_root: bool, merge: bool) {
     let lr = LocalRoot::create(PW, 1).unwrap().0;
     let (lroot, aroot) = if same_root {
-        (derive_product_key(lr.master(), Product::Pass).unwrap(), derive_product_key(lr.master(), Product::Pass).unwrap())
+        (
+            derive_product_key(lr.master(), Product::Pass).unwrap(),
+            derive_product_key(lr.master(), Product::Pass).unwrap(),
+        )
     } else {
         (pass_root_of(1), pass_root_of(2))
     };
@@ -503,7 +506,9 @@ async fn trip(same_root: bool, merge: bool) {
         l.list_vaults(&lroot).await.unwrap();
         let mut r = rc(&fake);
         r.list_vaults(&aroot).await.unwrap();
-        let rep = upgrade::verify(&mut l, &mut r, &mut j).await.unwrap();
+        let rep = upgrade::verify(&mut l, &mut r, &aroot, &mut j)
+            .await
+            .unwrap();
         assert!(rep.mismatches.is_empty() && j.verified);
     }
     if !same_root {
