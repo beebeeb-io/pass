@@ -328,8 +328,22 @@ fn done(s: &State, t: &Theme) -> El {
         .child(lede(
             "up-verified",
             &format!(
-                "Checked after upload: {} of {} items, {} of {} attachments match.",
-                r.items_ok, r.items_total, r.attachments_ok, r.attachments_total
+                "Checked after upload: {} of {} items, {} of {} attachments match.{}",
+                r.items_ok,
+                r.items_total,
+                r.attachments_ok,
+                r.attachments_total,
+                if r.expected_items > 0 {
+                    format!(
+                        " The vault holds {} of {} expected items and {} of {} attachments.",
+                        r.vault_items,
+                        r.expected_items,
+                        r.vault_attachments,
+                        r.expected_attachments
+                    )
+                } else {
+                    String::new()
+                }
             ),
             t,
         ))

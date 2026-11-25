@@ -78,6 +78,9 @@ pub struct Journal {
     pub placeholder: Option<Uuid>,
     #[serde(default)]
     pub verified: bool,
+    /// Merge: the target vault's live items when the merge began, item id -> attachment count.
+    #[serde(default)]
+    pub before: BTreeMap<String, usize>,
 }
 
 pub struct Progress {
@@ -91,6 +94,11 @@ pub struct VerifyReport {
     pub attachments_ok: usize,
     pub attachments_total: usize,
     pub mismatches: Vec<Uuid>,
+    /// Merge: what the target vault holds now, and what it must hold (account's own plus the merged ones).
+    pub vault_items: usize,
+    pub vault_attachments: usize,
+    pub expected_items: usize,
+    pub expected_attachments: usize,
 }
 pub const JOURNAL_FILE: &str = "upgrade.json";
 
@@ -149,10 +157,10 @@ fn find_duplicates(locals: &[LocalItem], account: &RemoteMap) -> HashMap<(Uuid, 
     }
     let mut out = HashMap::new();
     for l in locals {
-        if let Some(ids) = dup_key(&l.item).and_then(|k| index.get_mut(&k)) {
-            if !ids.is_empty() {
-                out.insert((l.vault, l.id), ids.remove(0));
-            }
+        if let Some(ids) = dup_key(&l.item).and_then(|k| index.get_mut(&k))
+            && !ids.is_empty()
+        {
+            out.insert((l.vault, l.id), ids.remove(0));
         }
     }
     out
@@ -369,10 +377,10 @@ pub async fn run<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCach
     save: Save<'_>,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<(), PassError> {
-    if let Some(t) = &journal.target {
-        if t != target || journal.rule != Some(rule) {
-            return Err(fmt("the journal belongs to another upgrade"));
-        }
+    if let Some(t) = &journal.target
+        && (t != target || journal.rule != Some(rule))
+    {
+        return Err(fmt("the journal belongs to another upgrade"));
     }
     let fresh = journal.target.is_none();
     journal.target = Some(target.clone());
@@ -552,6 +560,13 @@ async fn run_merge<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCa
     tk: &mut Ticker<'_>,
 ) -> Result<(), PassError> {
     let mut map = remote_items(remote, into).await?;
+    if journal.before.is_empty() && journal.done.is_empty() {
+        journal.before = map
+            .iter()
+            .filter_map(|(id, (_, it))| Some((id.to_string(), it.as_ref()?.attachments.len())))
+            .collect();
+        save(journal)?;
+    }
     let dups = find_duplicates(items, &map);
     let mut used: HashSet<Uuid> = map.keys().copied().collect();
     used.extend(journal.ids.values().filter_map(|s| s.parse::<Uuid>().ok()));
@@ -689,6 +704,7 @@ pub async fn verify<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassC
         .clone()
         .ok_or_else(|| fmt("nothing was upgraded"))?;
     let mut rep = VerifyReport::default();
+    let mut expect: BTreeMap<String, usize> = BTreeMap::new();
     let vaults: Vec<Uuid> = local
         .transport()
         .list_vaults()
@@ -738,6 +754,10 @@ pub async fn verify<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassC
         Target::Merge { into } => {
             remote.pull(into).await?;
             let map = remote_items(remote, into).await?;
+            let live: Vec<&Item> = map.values().filter_map(|(_, it)| it.as_ref()).collect();
+            rep.vault_items = live.len();
+            rep.vault_attachments = live.iter().map(|i| i.attachments.len()).sum();
+            expect = journal.before.clone();
             for v in &vaults {
                 for (id, c) in local.cache().list_items(v)? {
                     let lk = format!("{v}:{id}");
@@ -749,6 +769,7 @@ pub async fn verify<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassC
                         None => id,
                     };
                     rep.items_total += 1;
+                    expect.insert(tid.to_string(), c.item.attachments.len());
                     let mut want = c.item.clone();
                     let mut resealed = Vec::new();
                     for a in &mut want.attachments {
@@ -784,24 +805,33 @@ pub async fn verify<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassC
             }
         }
     }
-    journal.verified = rep.mismatches.is_empty();
-    if journal.verified {
-        if let Some(ph) = journal.placeholder {
-            let rows = remote.transport().list_vaults().await?;
-            if let Some(row) = rows.vaults.iter().find(|r| r.id == ph) {
-                let empty = remote
-                    .transport()
-                    .list_items(&ph, 0)
-                    .await?
-                    .items
-                    .iter()
-                    .all(|r| r.deleted);
-                if empty {
-                    remote.delete_vault(&ph, row.revision).await?;
-                }
-            }
-            journal.placeholder = None;
+    if matches!(target, Target::Merge { .. }) {
+        rep.expected_items = expect.len();
+        rep.expected_attachments = expect.values().sum();
+        if rep.vault_items != rep.expected_items
+            || rep.vault_attachments != rep.expected_attachments
+        {
+            rep.mismatches.push(Uuid::nil());
         }
+    }
+    journal.verified = rep.mismatches.is_empty();
+    if journal.verified
+        && let Some(ph) = journal.placeholder
+    {
+        let rows = remote.transport().list_vaults().await?;
+        if let Some(row) = rows.vaults.iter().find(|r| r.id == ph) {
+            let empty = remote
+                .transport()
+                .list_items(&ph, 0)
+                .await?
+                .items
+                .iter()
+                .all(|r| r.deleted);
+            if empty {
+                remote.delete_vault(&ph, row.revision).await?;
+            }
+        }
+        journal.placeholder = None;
     }
     Ok(rep)
 }

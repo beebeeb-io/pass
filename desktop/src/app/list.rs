@@ -48,7 +48,9 @@ impl State {
         let mut cache = self.list.vaults.borrow_mut();
         if cache.0 != key {
             if let Ok(sess) = self.session.try_lock() {
-                *cache = (key, sess.vaults());
+                let mut vaults = sess.vaults();
+                sort_vaults(&mut vaults);
+                *cache = (key, vaults);
             }
         }
         cache.1.clone()
@@ -194,6 +196,12 @@ impl State {
         self.pane = Pane::Detail;
         self.revealed.clear();
     }
+}
+
+/// The sidebar's vault order: by name, then id, so it does not follow the order the store happens to return
+/// (before and after Go offline, or across restarts).
+pub(super) fn sort_vaults(v: &mut [(Uuid, String, usize)]) {
+    v.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
 }
 
 /// What the sidebar shows in the list: the vault's items by state.
@@ -530,6 +538,23 @@ mod tests {
         rt.state.switch_vault(personal);
         settle(&mut rt.state);
         assert_eq!(titles(&rt.state), ["GitHub"]);
+    }
+
+    #[test]
+    fn vault_order_is_by_name_then_id_whatever_the_storage_order() {
+        let (a, b, c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let first = vec![
+            (c, "Personal".to_string(), 303),
+            (a, "Personal".to_string(), 300),
+            (b, "Archive".to_string(), 1),
+        ];
+        let mut second = vec![first[1].clone(), first[2].clone(), first[0].clone()];
+        let mut first = first;
+        sort_vaults(&mut first);
+        sort_vaults(&mut second);
+        assert_eq!(first, second);
+        let ids: Vec<_> = first.iter().map(|v| v.0).collect();
+        assert_eq!(ids, [b, a, c]);
     }
 
     #[test]

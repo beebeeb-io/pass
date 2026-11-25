@@ -73,10 +73,10 @@ pub fn ssh_inspect(public: &str, private: &str) -> Result<SshInspect, PassError>
     } else {
         let p = PublicKey::from_openssh(public.trim())
             .map_err(|_| bad("not a valid OpenSSH public key"))?;
-        if let Some(k) = &privkey {
-            if k.public_key().key_data() != p.key_data() {
-                return Err(bad("the public key does not match the private key"));
-            }
+        if let Some(k) = &privkey
+            && k.public_key().key_data() != p.key_data()
+        {
+            return Err(bad("the public key does not match the private key"));
         }
         p
     };

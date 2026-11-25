@@ -239,8 +239,12 @@ impl PassTransport for Fake {
         }
         Ok(v.revision)
     }
-    async fn delete_item(&self, _: &Uuid, _: &Uuid, _: u64) -> Result<u64, TransportError> {
-        unimplemented!()
+    async fn delete_item(&self, id: &Uuid, item: &Uuid, _: u64) -> Result<u64, TransportError> {
+        let mut s = self.0.borrow_mut();
+        let v = s.vaults.get_mut(id).unwrap();
+        v.revision += 1;
+        v.items.insert(*item, (v.revision, None));
+        Ok(v.revision)
     }
     async fn delete_vault(&self, id: &Uuid, _: u64) -> Result<(), TransportError> {
         self.0.borrow_mut().vaults.remove(id);
@@ -815,6 +819,34 @@ fn merge_keep_newer_local_wins_or_account_wins() {
             rep.items_total, 14,
             "the skipped local duplicate is not counted"
         );
+    });
+}
+
+#[test]
+fn merge_keep_newer_vault_holds_account_items_plus_local_minus_duplicates() {
+    block_on(async {
+        let (seed, fake, into, acc, lroot, aroot, saved) =
+            merge_fixture(DuplicateRule::KeepNewer).await;
+        let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
+        // 3 account items (1 replaced by L1, 1 kept, 1 untouched) + 13 typed local items; 2 local attachments
+        assert_eq!((rep.vault_items, rep.expected_items), (16, 16));
+        assert_eq!((rep.vault_attachments, rep.expected_attachments), (2, 2));
+        assert!(rep.mismatches.is_empty() && j.verified);
+        // none of the account's items is lost
+        let mut r = rc(&fake);
+        r.list_vaults(&aroot).await.unwrap();
+        r.pull(&into).await.unwrap();
+        for a in &acc {
+            assert!(r.cache().get_item(&into, a).unwrap().is_some());
+        }
+        // an item lost from the vault after the merge is caught by the count
+        let mut k = rc(&fake);
+        k.list_vaults(&aroot).await.unwrap();
+        k.pull(&into).await.unwrap();
+        k.delete_item(&into, &acc[2]).await.unwrap();
+        let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
+        assert_eq!((rep.vault_items, rep.expected_items), (15, 16));
+        assert!(!rep.mismatches.is_empty() && !j.verified);
     });
 }
 
