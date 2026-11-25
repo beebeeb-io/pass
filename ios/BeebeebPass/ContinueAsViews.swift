@@ -63,7 +63,7 @@ struct DriveContinueCard: View {
                     .frame(width: 40, height: 40)
                     .background(scheme == .dark ? Color.oklch(0.65, 0.06, 250) : Color.oklch(0.88, 0.05, 250), in: Circle())
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Continue as \(card.email)").font(.system(size: 17, weight: .semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    (Text("Continue as\n") + Text(card.email)).font(.system(size: 17, weight: .semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     Text("Signed in to Drive on this iPhone").font(.system(size: 12)).foregroundStyle(t.textTertiary)
                 }
                 Spacer(minLength: 0)
