@@ -8,9 +8,6 @@ const PATH_HINT: &str = "~/Downloads/export.json";
 #[cfg(not(target_os = "macos"))]
 const PATH_HINT: &str = "C:\\Users\\you\\Downloads\\export.json";
 
-/// Whether the file password shows its characters; the view's alone, reset on every open of the pane.
-static SHOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// The eye of the other password fields (the local vault's), drawn from boxes; shown, it is struck through.
 fn eye_icon(shown: bool, t: &Theme) -> El {
     let c = if shown { t.text } else { t.text_secondary };
@@ -87,8 +84,8 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
                 })),
         );
     if s.import_format.needs_password() {
-        use std::sync::atomic::Ordering::Relaxed;
-        let shown = SHOW.load(Relaxed);
+        // Whether the file password shows its characters: `LockUi::show_import_password`, reset on open and on lock.
+        let shown = s.lock_ui.show_import_password;
         // The reveal is the view's alone: the copy shows the characters, the state's edit stays masked.
         let mut pw = s.data.import_password.clone().secure();
         pw.set_revealed(shown);
@@ -110,8 +107,8 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
             .hover(t.hover)
             .focusable(true)
             .child(eye_icon(shown, t))
-            .on_press(|_: &mut State| {
-                SHOW.fetch_xor(true, Relaxed);
+            .on_press(|s: &mut State| {
+                s.lock_ui.show_import_password = !s.lock_ui.show_import_password;
             });
         body = body.child(super::local::icon_field(
             ("imp-password", "File password", "The password of this file"),
