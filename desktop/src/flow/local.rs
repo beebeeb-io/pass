@@ -81,6 +81,7 @@ pub fn create_master_first(
         None
     };
     stray(dir);
+    let mut create = create;
     let (root, mut file) = create
         .finish(&password, now_ms)
         .map_err(|_| (Fail::Failed, None))?;

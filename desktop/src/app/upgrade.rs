@@ -478,6 +478,7 @@ mod tests {
             }],
             account_vaults: account,
             same_root: true,
+            already_in_account: vec![],
             duplicates: vec![],
         }
     }

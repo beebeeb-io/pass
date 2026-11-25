@@ -230,7 +230,7 @@ impl LocalCreate {
             return Err(PassFfiError::msg("already_exists"));
         }
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let c = g.take().ok_or_else(|| PassFfiError::msg("wrong_state"))?;
+        let mut c = g.take().ok_or_else(|| PassFfiError::msg("wrong_state"))?;
         if !c.is_confirmed() {
             *g = Some(c);
             return Err(PassError::Auth("phrase_not_confirmed".into()).into());

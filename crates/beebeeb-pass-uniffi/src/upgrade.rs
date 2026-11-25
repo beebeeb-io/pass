@@ -726,6 +726,7 @@ mod tests {
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         let p = plan_out(up::UpgradePlan {
             vaults: vec![],
+            already_in_account: vec![],
             account_vaults: vec![beebeeb_pass::sync::VaultInfo {
                 id,
                 role: beebeeb_pass::api::Role::Editor,
