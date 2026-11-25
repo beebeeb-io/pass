@@ -200,7 +200,6 @@ impl Session {
 
     /// End the account session only: keys dropped and the session revoked, while the sync client and the local
     /// vault stay as they are (an upgrade that is cancelled while local mode is open).
-    #[allow(dead_code)] // po-90: not wired into a screen yet (tests only)
     pub fn end_account(&mut self) {
         beebeeb_pass::lock::lock(&mut self.auth);
         block_on(self.auth.sign_out_remote());
@@ -291,11 +290,28 @@ impl Session {
     }
 
     /// Leave local mode: drop the local client and root, then load the account (the upgrade unlocked the auth).
+    /// The local vault is put back when the account cannot be loaded (po-91), so a failed switch changes nothing.
     pub fn switch_to_account(&mut self) -> Result<(OpenVault, Snapshot), PassError> {
-        self.sync = new_client(&self.net);
-        self.local = None;
-        self.rows.clear();
-        self.load_online()
+        let old_sync = std::mem::replace(&mut self.sync, new_client(&self.net));
+        let old_local = self.local.take();
+        let old_rows = std::mem::take(&mut self.rows);
+        let r = self.load_online();
+        if r.is_err() {
+            self.sync = old_sync;
+            self.local = old_local;
+            self.rows = old_rows;
+        }
+        r
+    }
+
+    /// The local root, the account's sign-in and the local sync client together (the upgrade reads the local
+    /// root while it writes through the client). `None` outside local mode.
+    pub fn with_upgrade_parts<R>(
+        &mut self,
+        f: impl FnOnce(&LocalRoot, &AuthSession<Net>, &mut Client) -> R,
+    ) -> Option<R> {
+        let root = self.local.as_ref()?;
+        Some(f(root, &self.auth, &mut self.sync))
     }
 
     /// Pull the server's vaults (creating "Personal" on a new account) and show the first one you own.

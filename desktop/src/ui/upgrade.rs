@@ -364,5 +364,9 @@ fn failed(s: &State, t: &Theme) -> El {
             "Your vault on this computer is unchanged. You can finish later from the vault's settings.",
             t,
         ))
+        .child(
+            outline("up-start-over", "Start over", t)
+                .on_press(|s: &mut State| s.up_start_over()),
+        )
         .child(cancel("up-back", "Back to my vault", t))
 }
