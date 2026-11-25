@@ -32,10 +32,10 @@ struct SignInView: View {
 
     private var otherDeviceButton: some View {
         Button(action: viaDevice) {
-            Label("Sign in with another device", systemImage: "laptopcomputer")
-                .font(.system(size: 17, weight: .medium)).frame(maxWidth: .infinity).frame(height: 36)
-                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+            Label { Text("Sign in with another device") } icon: { Image(systemName: "laptopcomputer").font(.system(size: 16)) }
+                .font(.system(size: 17, weight: .semibold)).frame(maxWidth: .infinity).frame(height: 34)
+                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.lg))
+                .overlay(RoundedRectangle(cornerRadius: Radius.lg).stroke(t.cardBorder, lineWidth: 0.5))
         }.foregroundStyle(t.text).disabled(app.busy).accessibilityIdentifier("sign-in-other-device")
     }
 
@@ -60,11 +60,11 @@ struct SignInView: View {
     }
 
     private var fields: some View {
-        VStack(alignment: .leading, spacing: Space.lg) {
+        VStack(alignment: .leading, spacing: Space.md) {
             BBField(label: "Email", icon: "envelope", text: $email, id: "email") { EmptyView() }
                 .keyboardType(.emailAddress).textContentType(.username)
             BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "password", onSubmit: submit) {
-                Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
+                Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").font(.system(size: 16)).foregroundStyle(t.textTertiary) }
             }.textContentType(.password)
             HStack {
                 if let u = URL(string: Self.web + "/forgot-password") {
@@ -89,14 +89,16 @@ struct SignInView: View {
     private var form: some View {
         GeometryReader { geo in
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.lg) {
+                VStack(alignment: .leading, spacing: Space.md) {
                     Button { app.error = nil; app.showSignIn = false } label: { Label("Welcome", systemImage: "chevron.left").font(.system(size: 17)) }
                         .foregroundStyle(t.text).padding(.top, Space.lg).accessibilityIdentifier("signin-back")
                     Wordmark()
-                    Text("Sign in to Pass").font(.system(size: 34, weight: .bold)).tracking(-0.8)
-                    Text("One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
-                        .font(.system(size: 17)).foregroundStyle(t.textSecondary)
-                        .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Sign in to Pass").font(.system(size: 34, weight: .bold)).tracking(-0.8)
+                        Text("One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
+                            .font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                            .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                    }
                     if let notice = app.error, notice.hasPrefix(Self.endedNotice) {
                         ContinueNotice(title: notice, text: "Your iPhone passcode was turned off. Nothing in your vault was lost.", id: "session-ended")
                     }
@@ -260,18 +262,20 @@ struct UnlockView: View {
         let pw = password; password = ""
         Task { await app.unlock(password: pw) }
     }
+    private static let headerTop: CGFloat = 92, logoToTitle: CGFloat = 2, titleToSub: CGFloat = 0
     var body: some View {
         VStack(spacing: Space.lg) {
-            Spacer()
-            Wordmark().scaleEffect(1.25).padding(.bottom, 4)
-            Text("Pass is locked").font(.system(size: 34, weight: .bold)).tracking(-0.8)
-            Text("Your vault is encrypted on this iPhone.").font(.system(size: 17)).foregroundStyle(t.textSecondary)
-                .multilineTextAlignment(.center)
-            if app.isLinked && app.faceIdFailed {
-                ContinueNotice(title: "Face ID didn't recognize you",
-                               text: "Nothing was unlocked. Try again; your iPhone then asks for its passcode.",
-                               red: true, id: "faceid-failed").padding(.top, Space.md)
-            }
+            VStack(spacing: 0) {
+                Wordmark().scaleEffect(1.25).padding(.bottom, 4)
+                Text("Pass is locked").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, Self.logoToTitle)
+                Text("Your vault is encrypted on this iPhone.").font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                    .multilineTextAlignment(.center).padding(.top, Self.titleToSub)
+                if app.isLinked && app.faceIdFailed {
+                    ContinueNotice(title: "Face ID didn't recognize you",
+                                   text: "Nothing was unlocked. Try again; your iPhone then asks for its passcode.",
+                                   red: true, id: "faceid-failed").padding(.top, 28)
+                }
+            }.padding(.top, Self.headerTop)
             Spacer()
             if !app.isLinked && app.faceIdFailed {
                 ContinueNotice(title: "Face ID didn't recognize you",
@@ -405,7 +409,7 @@ struct SignUpView: View {
         case .password:
             title("Set a password", "At least \(app.minPassword) characters. It unlocks Pass on this iPhone.")
             BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "signup-password", onSubmit: setPassword) {
-                Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
+                Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").font(.system(size: 16)).foregroundStyle(t.textTertiary) }
             }.textContentType(.newPassword)
             if !password.isEmpty && password.count < app.minPassword {
                 Text("Too short. Use at least \(app.minPassword) characters.").font(.system(size: 14)).foregroundStyle(t.redText)

@@ -23,7 +23,7 @@ struct ContinueButton: View {
             .background(t.accent, in: RoundedRectangle(cornerRadius: Radius.xl))
             .opacity(dimmed ? 0.5 : 1)
         }
-        .disabled(busy).accessibilityIdentifier(id)
+        .allowsHitTesting(!dimmed).disabled(busy).accessibilityIdentifier(id)
     }
 }
 
@@ -37,14 +37,14 @@ struct ContinueNotice: View {
     var id = "notice"
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon).font(.system(size: 15)).foregroundStyle(red ? t.red : t.textSecondary).padding(.top, 1)
+            Image(systemName: icon).font(.system(size: 16)).foregroundStyle(red ? t.red : t.textSecondary).padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 14, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
-                Text(text).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true)
-            }.foregroundStyle(t.text)
+                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(t.text).fixedSize(horizontal: false, vertical: true)
+                Text(text).font(.system(size: 12.5)).lineSpacing(2).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+            }
             Spacer(minLength: 0)
         }
-        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 11).padding(.horizontal, 13).frame(maxWidth: .infinity, alignment: .leading)
         .background(red ? t.red.opacity(0.14) : t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
         .accessibilityElement(children: .combine).accessibilityIdentifier(id)
     }
@@ -98,10 +98,10 @@ struct ContinueAsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.lg) {
+        VStack(alignment: .leading, spacing: Space.md) {
             Button { app.cancelContinue() } label: { Label("Sign in", systemImage: "chevron.left").font(.system(size: 17)) }
                 .foregroundStyle(t.text).padding(.top, Space.lg).accessibilityIdentifier("continue-back")
-            VStack(spacing: Space.lg) {
+            VStack(spacing: Space.md) {
                 ZStack {
                     Circle().stroke(t.cardBorder, lineWidth: 3)
                     Circle().trim(from: 0, to: state == .failed ? 0.01 : (state == .offline || state == .notEnabled) ? 1 : 0.7)
@@ -109,26 +109,30 @@ struct ContinueAsView: View {
                         .rotationEffect(.degrees(-90))
                     Image(systemName: state == .notEnabled ? "info.circle" : faceID ? "faceid" : "lock").font(.system(size: 46, weight: .light)).foregroundStyle(t.text)
                 }.frame(width: 104, height: 104).accessibilityHidden(true)
+                VStack(spacing: 6) {
                 Text("Continue as \(email)").font(.system(size: 34, weight: .bold)).tracking(-0.8)
                     .multilineTextAlignment(.center).minimumScaleFactor(0.5).lineLimit(2)
                     .accessibilityIdentifier("continue-title")
                 Text(state == .notEnabled ? "Pass joins your Beebeeb account on this iPhone."
                      : faceID ? "Pass joins your Beebeeb account on this iPhone. Confirm with Face ID first: it never happens silently."
                               : "Pass joins your Beebeeb account on this iPhone. Confirm with your iPhone passcode first: it never happens silently.")
-                    .font(.system(size: 17)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                    .font(.system(size: 15)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                }
                 banner
             }.frame(maxWidth: .infinity)
             Spacer()
             if state == .notEnabled {
                 ContinueButton(title: "Use another way to sign in", id: "continue-other-way") { app.cancelContinue() }
             } else {
-                ContinueButton(title: buttonTitle, icon: faceID ? "faceid" : nil, busy: state == .working,
-                               dimmed: state == .offline, id: "continue-retry") { Task { await app.continueAsDrive() } }
-                    .disabled(state == .offline)
-                Button { app.cancelContinue() } label: {
-                    Text("Use another way to sign in").font(.system(size: 17, weight: .medium)).frame(maxWidth: .infinity).frame(height: 36)
-                }.foregroundStyle(t.textSecondary).accessibilityIdentifier("continue-other-way")
+                VStack(spacing: 6) {
+                    ContinueButton(title: buttonTitle, icon: faceID ? "faceid" : nil, busy: state == .working,
+                                   dimmed: state == .offline, id: "continue-retry") { Task { await app.continueAsDrive() } }
+                    Button { app.cancelContinue() } label: {
+                        Text("Use another way to sign in").font(.system(size: 17, weight: .semibold)).frame(maxWidth: .infinity).frame(height: 34)
+                            .contentShape(RoundedRectangle(cornerRadius: Radius.lg))
+                    }.foregroundStyle(t.textSecondary).accessibilityIdentifier("continue-other-way")
+                }
             }
         }
         .padding(.horizontal, 20).padding(.bottom, 12)
