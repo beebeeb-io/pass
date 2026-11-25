@@ -62,7 +62,7 @@ pub fn local_password_check(password: String) -> PasswordCheckFfi {
     PasswordCheckFfi {
         ok: e.meets_minimum,
         score: e.strength.level(),
-        min_length: e.min_length as u32,
+        min_length: e.min_length,
     }
 }
 
@@ -126,6 +126,12 @@ fn open_session(
 }
 
 impl PassSession {
+    fn require_unlocked_local(&self) -> R<()> {
+        let g = self.g();
+        g.local.as_ref().ok_or(PassError::Locked)?;
+        Ok(())
+    }
+
     /// The local root file, or `needs_account`-free `no_local_vault` outside local mode.
     fn local_file(&self) -> R<(StorageBackend, LocalRootFile)> {
         let g = self.g();
@@ -224,7 +230,7 @@ impl LocalCreate {
             return Err(PassFfiError::msg("already_exists"));
         }
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let c = g.take().ok_or_else(|| PassFfiError::msg("wrong_state"))?;
+        let mut c = g.take().ok_or_else(|| PassFfiError::msg("wrong_state"))?;
         if !c.is_confirmed() {
             *g = Some(c);
             return Err(PassError::Auth("phrase_not_confirmed".into()).into());
@@ -303,6 +309,9 @@ impl PassSession {
     }
 
     pub fn local_add_secret(&self, credential: String, secret: Vec<u8>) -> R<()> {
+        if credential == PASSWORD_CREDENTIAL {
+            return Err(PassFfiError::msg("reserved credential name"));
+        }
         let secret = secret32(secret)?;
         let (b, mut file) = self.local_file()?;
         {
@@ -318,6 +327,7 @@ impl PassSession {
             return Err(PassFfiError::msg("reserved credential name"));
         }
         let (b, mut file) = self.local_file()?;
+        self.require_unlocked_local()?;
         file.remove_secret(&credential);
         Ok(block_on(file.save(&b))?)
     }
@@ -333,6 +343,7 @@ impl PassSession {
 
     pub fn local_mark_phrase_saved(&self) -> R<()> {
         let (b, mut file) = self.local_file()?;
+        self.require_unlocked_local()?;
         file.phrase_saved = true;
         Ok(block_on(file.save(&b))?)
     }

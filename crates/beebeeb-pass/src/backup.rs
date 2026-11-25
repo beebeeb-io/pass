@@ -195,9 +195,10 @@ pub async fn backup_restore<B: LocalBackend>(
     }
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut total = 0u64;
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for i in 0..z.len() {
         let (name, buf) = read_entry(&mut z, i)?;
-        if !name_ok(&name) || files.iter().any(|(n, _)| *n == name) {
+        if !name_ok(&name) || !seen.insert(name.clone()) {
             return Err(bad("unexpected file name"));
         }
         total += buf.len() as u64;

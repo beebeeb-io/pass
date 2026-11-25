@@ -96,9 +96,7 @@ fn eye_icon(off: bool, t: &Theme) -> El {
 
 /// A labelled field with a padlock in front and an optional control behind (the frames' password fields).
 pub(super) fn icon_field(
-    key: &str,
-    name: &str,
-    hint: &str,
+    (key, name, hint): (&str, &str, &str),
     edit: &TextEdit,
     t: &Theme,
     access: impl super::Access,
@@ -354,9 +352,7 @@ fn password(s: &State, t: &Theme) -> El {
             t,
         ))
         .child(icon_field(
-            "local-password",
-            "Password",
-            "At least 12 characters",
+            ("local-password", "Password", "At least 12 characters"),
             &pw,
             t,
             |s: &mut State| &mut s.local.password,
@@ -365,9 +361,7 @@ fn password(s: &State, t: &Theme) -> El {
         ))
         .child(meter(&u.password.text, check.meets_minimum, t))
         .child(icon_field(
-            "local-confirm",
-            "Confirm password",
-            "Type it again",
+            ("local-confirm", "Confirm password", "Type it again"),
             &cf,
             t,
             |s: &mut State| &mut s.local.confirm,
@@ -467,13 +461,20 @@ fn unlock_ring(off: bool, t: &Theme) -> El {
 }
 
 /// A centred, dark link under a button ("Not now, I'll use my password").
-fn link_center(key: &str, words: &str, t: &Theme) -> El {
+fn link_center(
+    key: &str,
+    words: &str,
+    t: &Theme,
+    on: impl Fn(&mut State) + 'static,
+) -> El {
+    // The press goes on the keyed, focusable row (the one UIA clicks), not on the full-width wrapper.
     row().center().child(
         row()
             .key(key.to_string())
             .role("button")
             .label(words.to_string())
             .focusable(true)
+            .on_press(on)
             .child(label(
                 &format!("{key}-label"),
                 words,
@@ -527,8 +528,9 @@ fn platform(s: &State, t: &Theme) -> El {
                 .on_press(|s: &mut State| s.local_create(true)),
         )
         .child(
-            link_center("local-hello-off", "Not now, I'll use my password", t)
-                .on_press(|s: &mut State| s.local_create(false)),
+            link_center("local-hello-off", "Not now, I'll use my password", t, |s: &mut State| {
+                s.local_create(false)
+            }),
         )
     } else {
         c = c
@@ -568,8 +570,8 @@ fn platform(s: &State, t: &Theme) -> El {
                     "Open System Settings"
                 },
                 t,
-            )
-            .on_press(|s: &mut State| s.open_unlock_settings()),
+                |s: &mut State| s.open_unlock_settings(),
+            ),
         )
     }
 }
@@ -889,8 +891,8 @@ fn confirm(s: &State, t: &Theme) -> El {
             t,
         ));
     let first_bad = u.wrong.iter().position(|b| *b);
-    for i in 0..3 {
-        let name = format!("Word {}", at[i]);
+    for (i, at_i) in at.iter().enumerate().take(3) {
+        let name = format!("Word {at_i}");
         let key = format!("local-check-{i}");
         let field = match i {
             0 => word_field(

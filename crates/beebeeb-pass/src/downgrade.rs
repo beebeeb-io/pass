@@ -14,6 +14,15 @@ use crate::store::{LocalBackend, LocalTransport};
 use crate::sync::SyncClient;
 use crate::upgrade::{PlanVault, Progress, VerifyReport};
 
+/// What a copied account vault held at copy time: the vault row's revision (what a delete must send) and the
+/// items revision (rises on every item write). If either has moved, something changed after the copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopiedRevision {
+    pub id: Uuid,
+    pub vault: u64,
+    pub items: u64,
+}
+
 pub struct DowngradePlan {
     pub vaults: Vec<PlanVault>,
     pub skipped_shared: Vec<(Uuid, String)>,
@@ -55,9 +64,6 @@ pub async fn plan<R: PassTransport, RC: PassCache>(
             }
             pv.attachments += item.attachments.len();
             pv.attachment_bytes += item.attachments.iter().map(|a| a.size).sum::<u64>();
-            if let Ok(h) = remote.transport().item_history(&info.id, &row.id).await {
-                pv.history_dropped += h.revisions.len();
-            }
         }
         out.vaults.push(pv);
     }
@@ -72,6 +78,21 @@ pub async fn run<R: PassTransport, RC: PassCache, B: LocalBackend>(
     vaults: &[Uuid],
     progress: &mut dyn FnMut(Progress),
 ) -> Result<VerifyReport, PassError> {
+    run_with_revisions(remote, account_root, local, new_root, vaults, progress)
+        .await
+        .map(|(rep, _)| rep)
+}
+
+/// Like `run`, and also returns each copied vault's revision as listed before its items were read. Deleting
+/// the account vault at that revision fails with a conflict if anything changed after the copy.
+pub async fn run_with_revisions<R: PassTransport, RC: PassCache, B: LocalBackend>(
+    remote: &mut SyncClient<R, RC>,
+    account_root: &ProductKey,
+    local: &LocalTransport<B>,
+    new_root: &LocalRoot,
+    vaults: &[Uuid],
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(VerifyReport, Vec<CopiedRevision>), PassError> {
     let list = remote.list_vaults(account_root).await?;
     // Validate the whole choice before writing anything locally.
     for id in vaults {
@@ -88,6 +109,7 @@ pub async fn run<R: PassTransport, RC: PassCache, B: LocalBackend>(
     let rows = remote.vault_rows().to_vec();
     // (vault, item, ciphertext b64, attachments)
     let mut work = Vec::new();
+    let mut revisions: Vec<CopiedRevision> = Vec::new();
     for id in vaults {
         let row = rows
             .iter()
@@ -105,6 +127,11 @@ pub async fn run<R: PassTransport, RC: PassCache, B: LocalBackend>(
             let item = remote.open_item(id, &r.id, &unb64(&ct)?)?;
             items.push((r.id, ct, item.attachments));
         }
+        revisions.push(CopiedRevision {
+            id: *id,
+            vault: row.revision,
+            items: resp.revision,
+        });
         work.push((*id, row, wrapped, items));
     }
     let total: u64 = work
@@ -164,6 +191,7 @@ pub async fn run<R: PassTransport, RC: PassCache, B: LocalBackend>(
         attachments_ok: 0,
         attachments_total: 0,
         mismatches: vec![],
+        ..Default::default()
     };
     for (id, _, _, items) in &work {
         let back = local.list_items(id, 0).await?;
@@ -200,5 +228,5 @@ pub async fn run<R: PassTransport, RC: PassCache, B: LocalBackend>(
             }
         }
     }
-    Ok(rep)
+    Ok((rep, revisions))
 }

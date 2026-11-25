@@ -53,7 +53,7 @@ impl State {
     pub fn health_run(&mut self) {
         let Some(open) = &self.open else { return };
         self.health.problem = None;
-        if !self.health.breach_on {
+        if !self.health.breach_on && !self.is_local() {
             return;
         }
         let total = open
@@ -62,7 +62,8 @@ impl State {
             .filter(|(_, i)| i.trashed.is_none())
             .count();
         let vaults = vec![open.vault_id];
-        self.tools_job(move |s| match fh::run(s, vaults, now_ms()) {
+        // Not `tools_job`: that one refuses in local mode, and Health runs on this device.
+        self.tools_job_any(move |s| match fh::run(s, vaults, now_ms()) {
             Ok(report) => Box::new(move |st| {
                 st.health.report = Some(report);
                 st.health.total = total;

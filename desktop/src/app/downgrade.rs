@@ -107,6 +107,10 @@ impl DowngradeUi {
 impl State {
     /// Entered from Settings "Go offline": load the plan.
     pub(super) fn begin_downgrade(&mut self) {
+        if self.downgrade.copied.is_some() {
+            // An unused verified copy: its files are strays without a saved root.
+            flow::downgrade::discard(&self.dir);
+        }
         self.downgrade.reset();
         self.load_downgrade_plan();
     }
@@ -210,19 +214,24 @@ impl State {
             return;
         };
         self.problem = None;
-        let delete = self.downgrade.delete.then(|| copied.vaults.clone());
+        let delete = self.downgrade.delete.then(|| copied.revisions.clone());
         let session = self.session.clone();
         let dir = self.dir.clone();
         self.spawn(move || {
-            let step = (|| {
-                if let Some(ids) = &delete {
-                    flow::downgrade::delete_vaults(&session, ids)?;
-                }
-                flow::downgrade::save_root(&dir, &copied.file)
-            })();
+            let step = flow::downgrade::finish(&session, &dir, &copied.file, delete.as_deref());
             Done::Apply(Box::new(move |s: &mut State| match step {
                 Ok(()) => s.downgrade_go_local(copied.root),
-                Err(f) => {
+                Err(flow::downgrade::Finish::Changed) => {
+                    // The account changed after the copy; nothing was deleted. Copy again.
+                    flow::downgrade::discard(&s.dir);
+                    s.downgrade.step = DownStep::Password;
+                    s.downgrade.delete = false;
+                    s.downgrade.typed.clear();
+                    s.problem = Some(
+                        "A vault changed while it was copied. Nothing was deleted; copy it again.",
+                    );
+                }
+                Err(flow::downgrade::Finish::Fail(f)) => {
                     s.downgrade.copied = Some(copied);
                     s.problem = Some(f.words());
                 }
@@ -537,5 +546,78 @@ mod tests {
         assert!(!s.dir.join("local").exists());
         assert_eq!(s.screen, Screen::Vault);
         assert!(Keybag::load(&s.dir).is_some());
+    }
+
+    #[test]
+    fn po90_the_root_is_saved_before_any_vault_is_deleted() {
+        let (s, fx, _) = account();
+        let dir = std::env::temp_dir().join(format!("bbpass-po90-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A file where the local folder must go: the root cannot be saved.
+        std::fs::write(dir.join("local"), b"x").unwrap();
+        let (_root, file) = LocalRoot::create(PW, 0).unwrap();
+        let revs = vec![beebeeb_pass::downgrade::CopiedRevision {
+            id: Uuid::new_v4(),
+            vault: 1,
+            items: 1,
+        }];
+        let out = flow::downgrade::finish(&s.session, &dir, &file, Some(&revs));
+        assert_eq!(out, Err(flow::downgrade::Finish::Fail(Fail::Disk)));
+        assert!(fx.deleted.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn po90_a_vault_changed_after_the_copy_is_not_deleted() {
+        let (mut s, fx, _) = account();
+        to_verified(&mut s);
+        assert_eq!(s.downgrade.step, DownStep::Verified, "{:?}", s.problem);
+        let personal = s.downgrade.copied.as_ref().unwrap().vaults[0];
+        flow::save(
+            &s.session,
+            &s.dir,
+            personal,
+            Uuid::new_v4(),
+            Item::new(ItemType::Login, "added later", 9),
+        )
+        .unwrap();
+        s.downgrade_toggle_delete();
+        s.downgrade.typed.replace_text(DELETE_WORD.to_string());
+        s.downgrade_finish();
+        settle(&mut s);
+        assert!(fx.deleted.lock().unwrap().is_empty(), "nothing deleted");
+        assert_eq!(s.downgrade.step, DownStep::Password);
+        assert!(s.downgrade.copied.is_none() && s.problem.is_some());
+        assert!(!crate::local::has_local(&s.dir) && !s.dir.join("local").exists());
+        assert!(s.session.lock().unwrap().auth().is_signed_in());
+        // and the new copy takes the change along
+        s.downgrade.password.replace_text(PW.to_string());
+        s.downgrade.confirm.replace_text(PW.to_string());
+        s.downgrade_start();
+        settle(&mut s);
+        let rep = &s.downgrade.copied.as_ref().unwrap().report;
+        assert_eq!(rep.items_total, 4);
+    }
+
+    #[test]
+    fn po90_stray_local_files_do_not_survive_a_downgrade() {
+        let (mut s, _fx, _) = account();
+        let stray = s.dir.join("local").join("stray.bin");
+        std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+        std::fs::write(&stray, b"orphan").unwrap();
+        to_verified(&mut s);
+        assert_eq!(s.downgrade.step, DownStep::Verified, "{:?}", s.problem);
+        assert!(!stray.exists());
+    }
+
+    #[test]
+    fn po90_starting_over_discards_an_unused_copy() {
+        let (mut s, _fx, _) = account();
+        to_verified(&mut s);
+        assert!(s.dir.join("local").exists());
+        s.begin_downgrade();
+        assert!(s.downgrade.copied.is_none());
+        assert!(!s.dir.join("local").exists());
+        settle(&mut s);
     }
 }

@@ -10,6 +10,7 @@ impl State {
         self.touch();
         self.import_preview = None;
         self.import_note = None;
+        self.lock_ui.show_import_password = false;
         self.pane = Pane::Import;
     }
 

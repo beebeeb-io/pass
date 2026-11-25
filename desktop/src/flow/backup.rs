@@ -186,6 +186,7 @@ pub fn restore(dir: &Path, file: &Path, secret: Secret) -> Result<LocalRootFile,
     if crate::local::has_local(dir) {
         return Err(Fail::Failed);
     }
+    super::local::stray(dir);
     let bytes = std::fs::read(file).map_err(|_| Fail::Disk)?;
     let trial = MemoryBackend::default();
     let root_file = block_on(backup_restore(&bytes, &trial)).map_err(|_| Fail::Failed)?;
@@ -325,6 +326,36 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn po90_create_and_restore_clear_stray_local_files() {
+        let (dir, out) = (tmp(), tmp());
+        let stray = dir.join("local").join("stray.bin");
+        std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+        std::fs::write(&stray, b"orphan").unwrap();
+        let (s, _) = {
+            let s = shared();
+            local::create(&s, &dir, Zeroizing::new(PW.to_string()), false, 1_000).unwrap();
+            (s, ())
+        };
+        assert!(!stray.exists(), "create cleared it");
+        let path = write_now(&s, &dir, &out, 1_700_000_000_000).unwrap();
+        // restore into a fresh dir that holds only strays
+        let dir2 = tmp();
+        let stray2 = dir2.join("local").join("stray.bin");
+        std::fs::create_dir_all(stray2.parent().unwrap()).unwrap();
+        std::fs::write(&stray2, b"orphan").unwrap();
+        restore(
+            &dir2,
+            &path,
+            Secret::Password(Zeroizing::new(PW.to_string())),
+        )
+        .unwrap();
+        assert!(!stray2.exists() && crate::local::has_local(&dir2));
+        for d in [&dir, &dir2, &out] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     #[test]

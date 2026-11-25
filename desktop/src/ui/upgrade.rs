@@ -328,8 +328,22 @@ fn done(s: &State, t: &Theme) -> El {
         .child(lede(
             "up-verified",
             &format!(
-                "Checked after upload: {} of {} items, {} of {} attachments match.",
-                r.items_ok, r.items_total, r.attachments_ok, r.attachments_total
+                "Checked after upload: {} of {} items, {} of {} attachments match.{}",
+                r.items_ok,
+                r.items_total,
+                r.attachments_ok,
+                r.attachments_total,
+                if r.expected_items > 0 {
+                    format!(
+                        " The vault holds {} of {} expected items and {} of {} attachments.",
+                        r.vault_items,
+                        r.expected_items,
+                        r.vault_attachments,
+                        r.expected_attachments
+                    )
+                } else {
+                    String::new()
+                }
             ),
             t,
         ))
@@ -350,5 +364,9 @@ fn failed(s: &State, t: &Theme) -> El {
             "Your vault on this computer is unchanged. You can finish later from the vault's settings.",
             t,
         ))
+        .child(
+            outline("up-start-over", "Start over", t)
+                .on_press(|s: &mut State| s.up_start_over()),
+        )
         .child(cancel("up-back", "Back to my vault", t))
 }

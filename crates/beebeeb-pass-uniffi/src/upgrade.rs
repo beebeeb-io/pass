@@ -318,8 +318,13 @@ impl PassSession {
             &mut |p| progress.on_progress(p.done, p.total),
         ))
         .map_err(code)?;
-        let report =
-            block_on(up::verify(&mut g.client, &mut remote, &mut journal)).map_err(code)?;
+        let report = block_on(up::verify(
+            &mut g.client,
+            &mut remote,
+            account_root,
+            &mut journal,
+        ))
+        .map_err(code)?;
         save_journal(&b, &journal)?;
         if !verified(&report) {
             return Err(verify_failed());
@@ -347,14 +352,22 @@ impl PassSession {
         if !g.auth.is_unlocked() {
             return Err(not_proven());
         }
+        // Root first: a crash later leaves no root (the account has the data), never a root over an empty store.
         let store = block_on(LocalTransport::open(b.clone()))?;
-        block_on(store.wipe())?;
-        block_on(b.remove(up::JOURNAL_FILE))?;
         block_on(b.remove(ROOT_FILE))?;
+        block_on(b.remove(up::JOURNAL_FILE))?;
+        block_on(store.wipe())?;
         g.client = new_client(&g.driver);
         g.local = None;
         g.storage = None;
         Ok(())
+    }
+
+    /// Deletes an upgrade journal that is not verified, so the upgrade can start over (another account or choice).
+    /// `true` when one was removed; a verified journal is refused. Local data is never touched.
+    pub fn upgrade_abort(&self) -> R<bool> {
+        let (_g, b) = self.gl()?;
+        Ok(block_on(up::abort(&b))?)
     }
 
     /// What leaving the account for a local vault would copy (account mode, unlocked).
@@ -647,6 +660,42 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_abort_removes_an_unverified_journal_only() {
+        let (s, st) = local_session(Arc::default());
+        assert!(!s.upgrade_abort().unwrap(), "nothing to abort");
+        st.write(
+            up::JOURNAL_FILE.into(),
+            serde_json::to_vec(&Journal::default()).unwrap(),
+        )
+        .unwrap();
+        assert!(s.upgrade_pending());
+        assert!(s.upgrade_abort().unwrap());
+        assert!(!s.upgrade_pending());
+        assert!(s.is_local() && local_exists(st.clone()));
+        let j = Journal {
+            verified: true,
+            ..Default::default()
+        };
+        st.write(up::JOURNAL_FILE.into(), serde_json::to_vec(&j).unwrap())
+            .unwrap();
+        assert!(s.upgrade_abort().is_err());
+        assert!(s.upgrade_pending());
+    }
+
+    #[test]
+    fn health_report_in_local_mode_needs_no_account() {
+        let (s, _) = local_session(Arc::default());
+        let v = first_vault(&s);
+        s.save_item(v.clone(), Uuid::new_v4().to_string(), item("a"), 0)
+            .unwrap();
+        let out = s.health_report(vec![v.clone()]).unwrap();
+        let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(j["breached"].as_array().unwrap().is_empty());
+        s.lock();
+        assert!(s.health_report(vec![v]).is_err());
+    }
+
+    #[test]
     fn upgrade_prove_refused_uploads_nothing() {
         let server = Arc::new(Server {
             refuse_finish: true,
@@ -721,6 +770,7 @@ mod tests {
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         let p = plan_out(up::UpgradePlan {
             vaults: vec![],
+            already_in_account: vec![],
             account_vaults: vec![beebeeb_pass::sync::VaultInfo {
                 id,
                 role: beebeeb_pass::api::Role::Editor,
@@ -756,6 +806,7 @@ mod tests {
             attachments_ok: 1,
             attachments_total: 1,
             mismatches: vec![a],
+            ..Default::default()
         };
         assert_eq!(
             report_out(&r),
@@ -772,7 +823,8 @@ mod tests {
             items_total: 5,
             attachments_ok: 1,
             attachments_total: 1,
-            mismatches: vec![]
+            mismatches: vec![],
+            ..Default::default()
         }));
         assert_eq!(
             code(PassError::Auth("wrong_password".into())).to_string(),

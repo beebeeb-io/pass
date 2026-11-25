@@ -107,6 +107,8 @@ struct VaultState {
 }
 #[derive(Default)]
 struct Att {
+    /// (vault, item) the attachment was created in; ids are global, a delete only reaches its own slot.
+    slot: (Uuid, Uuid),
     complete: bool,
     chunks: BTreeMap<u32, Vec<u8>>,
 }
@@ -239,8 +241,12 @@ impl PassTransport for Fake {
         }
         Ok(v.revision)
     }
-    async fn delete_item(&self, _: &Uuid, _: &Uuid, _: u64) -> Result<u64, TransportError> {
-        unimplemented!()
+    async fn delete_item(&self, id: &Uuid, item: &Uuid, _: u64) -> Result<u64, TransportError> {
+        let mut s = self.0.borrow_mut();
+        let v = s.vaults.get_mut(id).unwrap();
+        v.revision += 1;
+        v.items.insert(*item, (v.revision, None));
+        Ok(v.revision)
     }
     async fn delete_vault(&self, id: &Uuid, _: u64) -> Result<(), TransportError> {
         self.0.borrow_mut().vaults.remove(id);
@@ -248,8 +254,8 @@ impl PassTransport for Fake {
     }
     async fn attachment_create(
         &self,
-        _: &Uuid,
-        _: &Uuid,
+        v: &Uuid,
+        i: &Uuid,
         a: &str,
         _: u64,
         _: u32,
@@ -262,7 +268,13 @@ impl PassTransport for Fake {
                 body: "attachment id already exists".into(),
             });
         }
-        s.atts.insert(a.into(), Att::default());
+        s.atts.insert(
+            a.into(),
+            Att {
+                slot: (*v, *i),
+                ..Att::default()
+            },
+        );
         Ok(())
     }
     async fn attachment_put_chunk(
@@ -301,8 +313,11 @@ impl PassTransport for Fake {
                 body: "{}".into(),
             })
     }
-    async fn attachment_delete(&self, _: &Uuid, _: &Uuid, a: &str) -> Result<(), TransportError> {
-        self.0.borrow_mut().atts.remove(a);
+    async fn attachment_delete(&self, v: &Uuid, i: &Uuid, a: &str) -> Result<(), TransportError> {
+        let mut s = self.0.borrow_mut();
+        if s.atts.get(a).is_some_and(|x| x.slot == (*v, *i)) {
+            s.atts.remove(a);
+        }
         Ok(())
     }
 }
@@ -485,7 +500,9 @@ async fn check(
     l.list_vaults(lroot).await.unwrap();
     let mut r = rc(fake);
     r.list_vaults(aroot).await.unwrap();
-    let rep = upgrade::verify(&mut l, &mut r, &mut j).await.unwrap();
+    let rep = upgrade::verify(&mut l, &mut r, aroot, &mut j)
+        .await
+        .unwrap();
     (rep, j)
 }
 
@@ -793,7 +810,7 @@ fn merge_keep_newer_local_wins_or_account_wins() {
         r.pull(&into).await.unwrap();
         let a1 = r.cache().get_item(&into, &acc[0]).unwrap().unwrap();
         assert_eq!(a1.item.title, "L1");
-        assert_eq!(a1.revision > 1, true, "written over the account revision");
+        assert!(a1.revision > 1, "written over the account revision");
         assert_eq!(
             r.cache()
                 .get_item(&into, &acc[1])
@@ -815,6 +832,34 @@ fn merge_keep_newer_local_wins_or_account_wins() {
             rep.items_total, 14,
             "the skipped local duplicate is not counted"
         );
+    });
+}
+
+#[test]
+fn merge_keep_newer_vault_holds_account_items_plus_local_minus_duplicates() {
+    block_on(async {
+        let (seed, fake, into, acc, lroot, aroot, saved) =
+            merge_fixture(DuplicateRule::KeepNewer).await;
+        let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
+        // 3 account items (1 replaced by L1, 1 kept, 1 untouched) + 13 typed local items; 2 local attachments
+        assert_eq!((rep.vault_items, rep.expected_items), (16, 16));
+        assert_eq!((rep.vault_attachments, rep.expected_attachments), (2, 2));
+        assert!(rep.mismatches.is_empty() && j.verified);
+        // none of the account's items is lost
+        let mut r = rc(&fake);
+        r.list_vaults(&aroot).await.unwrap();
+        r.pull(&into).await.unwrap();
+        for a in &acc {
+            assert!(r.cache().get_item(&into, a).unwrap().is_some());
+        }
+        // an item lost from the vault after the merge is caught by the count
+        let mut k = rc(&fake);
+        k.list_vaults(&aroot).await.unwrap();
+        k.pull(&into).await.unwrap();
+        k.delete_item(&into, &acc[2]).await.unwrap();
+        let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
+        assert_eq!((rep.vault_items, rep.expected_items), (15, 16));
+        assert!(!rep.mismatches.is_empty() && !j.verified);
     });
 }
 
@@ -957,6 +1002,7 @@ fn interrupted_attachment_is_deleted_and_copied_again() {
                 .clone();
             let mut s = fake.0.borrow_mut();
             let e = s.atts.entry(a.id).or_default();
+            e.slot = (seed.vault, id);
             e.chunks.insert(0, b"stale".to_vec());
         }
         go(
@@ -1119,5 +1165,221 @@ fn an_empty_only_account_vault_is_removed_after_a_passing_verify() {
         assert!(rep.mismatches.is_empty() && j.verified);
         assert!(!fake.0.borrow().vaults.contains_key(&empty));
         assert!(fake.0.borrow().vaults.contains_key(&seed.vault));
+    });
+}
+
+// ---- po-87: upgrade after Go offline with the account copy kept, resume edge cases --------------------
+
+async fn separate_run(
+    seed: &Seed,
+    fake: &Fake,
+    lroot: &ProductKey,
+    aroot: &ProductKey,
+    saved: &RefCell<String>,
+) -> Result<(), PassError> {
+    go(
+        seed,
+        fake,
+        lroot,
+        aroot,
+        &Target::Separate,
+        DuplicateRule::KeepBoth,
+        saved,
+    )
+    .await
+}
+
+/// Edits the local item `id` (changes its notes) the way the user would offline.
+async fn edit_local(seed: &Seed, lroot: &ProductKey, id: &Uuid) {
+    let mut c = lc(&seed.shared);
+    c.list_vaults(lroot).await.unwrap();
+    c.pull(&seed.vault).await.unwrap();
+    let mut it = c.cache().get_item(&seed.vault, id).unwrap().unwrap().item;
+    it.notes = "edited offline".into();
+    it.updated += 1;
+    c.save_item(&seed.vault, id, it).await.unwrap();
+}
+
+#[test]
+fn separate_over_a_kept_account_copy_puts_at_the_current_revision() {
+    block_on(async {
+        let lroot = root(1);
+        let seed = seed_local(&lroot, false).await;
+        let fake = Fake::default();
+        separate_run(&seed, &fake, &lroot, &lroot, &st())
+            .await
+            .unwrap();
+        // Go offline kept the account copy; an item is edited offline; turning sync on again starts a new run
+        edit_local(&seed, &lroot, &seed.att_items.0).await;
+        let mut l = lc(&seed.shared);
+        let mut r = rc(&fake);
+        let plan = upgrade::plan(&mut l, &lroot, &mut r, &lroot, Some(&Target::Separate))
+            .await
+            .unwrap();
+        assert_eq!(plan.already_in_account, vec![seed.vault]);
+        let saved = st();
+        separate_run(&seed, &fake, &lroot, &lroot, &saved)
+            .await
+            .unwrap();
+        let (rep, j) = check(&seed, &fake, &lroot, &lroot, &saved).await;
+        assert!(rep.mismatches.is_empty() && j.verified, "{rep:?}");
+        assert_eq!(fake.live(&seed.vault), 13);
+        assert_separate_complete(&seed, &fake, &lroot, &lroot).await;
+    });
+}
+
+#[test]
+fn merge_over_a_kept_account_copy_reseals_under_fresh_attachment_ids() {
+    block_on(async {
+        let lroot = root(1);
+        let seed = seed_local(&lroot, false).await;
+        let fake = Fake::default();
+        separate_run(&seed, &fake, &lroot, &lroot, &st())
+            .await
+            .unwrap();
+        // the kept copy holds both attachment ids; merge the local vault into another account vault
+        let into = account_vault(&fake, &lroot, vec![]).await;
+        let saved = st();
+        go(
+            &seed,
+            &fake,
+            &lroot,
+            &lroot,
+            &Target::Merge { into },
+            DuplicateRule::KeepBoth,
+            &saved,
+        )
+        .await
+        .unwrap();
+        let (rep, j) = check(&seed, &fake, &lroot, &lroot, &saved).await;
+        assert!(rep.mismatches.is_empty() && j.verified, "{rep:?}");
+        assert_eq!(rep.attachments_ok, 2);
+        let jr: Journal = serde_json::from_str(&saved.borrow()).unwrap();
+        assert_eq!(jr.ids.keys().filter(|k| k.starts_with("att:")).count(), 2);
+        assert_eq!(
+            fake.att_count(),
+            4,
+            "the kept copy's attachments are untouched"
+        );
+        // the merged note opens with its new attachment id, the kept copy with the old one
+        let mut l = lc(&seed.shared);
+        l.list_vaults(&lroot).await.unwrap();
+        l.pull(&seed.vault).await.unwrap();
+        let old = l
+            .cache()
+            .get_item(&seed.vault, &seed.att_items.0)
+            .unwrap()
+            .unwrap()
+            .item
+            .attachments[0]
+            .id
+            .clone();
+        let new = jr.ids[&format!("att:{old}")].clone();
+        let mut r = rc(&fake);
+        r.list_vaults(&lroot).await.unwrap();
+        assert_eq!(dl(&mut r, &into, &seed.att_items.0, &new).await, big());
+        assert_eq!(
+            dl(&mut r, &seed.vault, &seed.att_items.0, &old).await,
+            big()
+        );
+    });
+}
+
+#[test]
+fn an_item_edited_between_a_failed_run_and_its_resume_is_copied_again() {
+    block_on(async {
+        let (lroot, aroot) = (root(1), root(2));
+        let seed = seed_local(&lroot, false).await;
+        let fake = Fake::default();
+        let saved = st();
+        fake.0.borrow_mut().budget = Some(5);
+        separate_run(&seed, &fake, &lroot, &aroot, &saved)
+            .await
+            .unwrap_err();
+        let partial: Journal = serde_json::from_str(&saved.borrow()).unwrap();
+        let done_item = partial
+            .done
+            .iter()
+            .find_map(|s| s.strip_prefix(&format!("i:{}:", seed.vault)))
+            .expect("an item was copied")
+            .parse::<Uuid>()
+            .unwrap();
+        edit_local(&seed, &lroot, &done_item).await;
+        separate_run(&seed, &fake, &lroot, &aroot, &saved)
+            .await
+            .unwrap();
+        let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
+        assert!(rep.mismatches.is_empty() && j.verified, "{rep:?}");
+    });
+}
+
+#[test]
+fn a_journal_from_another_account_starts_over() {
+    block_on(async {
+        let (lroot, a1, a2) = (root(1), root(2), root(3));
+        let seed = seed_local(&lroot, false).await;
+        let (first, second) = (Fake::default(), Fake::default());
+        let saved = st();
+        first.0.borrow_mut().budget = Some(5);
+        separate_run(&seed, &first, &lroot, &a1, &saved)
+            .await
+            .unwrap_err();
+        // resume signed into another account: nothing of the old run is in it
+        separate_run(&seed, &second, &lroot, &a2, &saved)
+            .await
+            .unwrap();
+        assert_eq!(second.live(&seed.vault), 13);
+        let (rep, j) = check(&seed, &second, &lroot, &a2, &saved).await;
+        assert!(rep.mismatches.is_empty() && j.verified, "{rep:?}");
+    });
+}
+
+#[test]
+fn abort_deletes_an_unverified_journal_only() {
+    block_on(async {
+        use beebeeb_pass::store::LocalBackend;
+        let b = MemoryBackend::default();
+        assert!(!upgrade::abort(&b).await.unwrap(), "nothing to abort");
+        let mut j = Journal::default();
+        b.write(upgrade::JOURNAL_FILE, &serde_json::to_vec(&j).unwrap())
+            .await
+            .unwrap();
+        assert!(upgrade::abort(&b).await.unwrap());
+        assert!(b.read(upgrade::JOURNAL_FILE).await.unwrap().is_none());
+        j.verified = true;
+        b.write(upgrade::JOURNAL_FILE, &serde_json::to_vec(&j).unwrap())
+            .await
+            .unwrap();
+        assert!(upgrade::abort(&b).await.is_err());
+        assert!(b.read(upgrade::JOURNAL_FILE).await.unwrap().is_some());
+    });
+}
+
+#[test]
+fn verify_fails_when_the_account_vault_key_does_not_open_with_the_account_root() {
+    block_on(async {
+        let (lroot, aroot) = (root(1), root(2));
+        let seed = seed_local(&lroot, false).await;
+        let fake = Fake::default();
+        let saved = st();
+        separate_run(&seed, &fake, &lroot, &aroot, &saved)
+            .await
+            .unwrap();
+        // the vault key left wrapped under the local root
+        let lrow = seed.shared.0.list_vaults().await.unwrap().vaults[0].clone();
+        fake.0
+            .borrow_mut()
+            .vaults
+            .get_mut(&seed.vault)
+            .unwrap()
+            .wrapped_key = lrow.wrapped_key;
+        let mut j: Journal = serde_json::from_str(&saved.borrow()).unwrap();
+        let mut l = lc(&seed.shared);
+        l.list_vaults(&lroot).await.unwrap();
+        let mut r = rc(&fake);
+        let rep = upgrade::verify(&mut l, &mut r, &aroot, &mut j)
+            .await
+            .unwrap();
+        assert!(rep.mismatches.contains(&seed.vault) && !j.verified);
     });
 }

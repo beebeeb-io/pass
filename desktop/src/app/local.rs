@@ -20,6 +20,14 @@ pub enum LocalStep {
     Shown,
 }
 
+// Tests only, per test thread: what `platform_unlock_available` answers (None: ask the platform), so both drawings of the
+// platform step can be pressed, and how often `open_unlock_settings` ran (a test never starts the system's settings app).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TEST_UNLOCK_AVAILABLE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(crate) static TEST_SETTINGS_OPENED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// The phrase reminder shows from this many items on while the phrase is not saved.
 pub const PHRASE_REMINDER_ITEMS: usize = 10;
 
@@ -43,6 +51,20 @@ pub struct LocalUi {
     pub wrong: [bool; 3],
     /// "Saved to …" after Save as file.
     pub save_note: Option<String>,
+}
+
+/// `YYYY-MM-DD` (UTC) of a time in milliseconds.
+fn ymd(ms: i64) -> String {
+    let z = ms.div_euclid(86_400_000) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 impl Default for LocalUi {
@@ -77,7 +99,7 @@ impl LocalUi {
         }
     }
 
-    fn reset(&mut self, step: LocalStep) {
+    pub(super) fn reset(&mut self, step: LocalStep) {
         self.clear_words();
         self.pending = None;
         self.create = None;
@@ -184,10 +206,35 @@ impl State {
 
     /// Save as file: the words as a plain text file in the Downloads folder.
     pub fn local_save_key(&mut self) {
-        let path = flow::downloads_dir().join("beebeeb-master-key.txt");
-        let body = format!("Beebeeb master key\n\n{}\n", self.local.words.join(" "));
-        self.local.save_note = Some(match std::fs::write(&path, body) {
-            Ok(()) => format!("Saved to {}", path.display()),
+        self.local_save_key_in(&flow::downloads_dir());
+    }
+
+    /// The file is a secret: a name of its own (store id and date, never over an earlier file), mode 0600 on Unix,
+    /// written through `write_atomic`.
+    pub(crate) fn local_save_key_in(&mut self, dir: &std::path::Path) {
+        let id = self
+            .local
+            .file
+            .as_ref()
+            .map(|f| f.store_id)
+            .unwrap_or_else(Uuid::new_v4);
+        let id = id.simple().to_string();
+        let base = format!("beebeeb-master-key-{}-{}", &id[..8], ymd(now_ms()));
+        let body = format!(
+            "Beebeeb master key\n\nThis is a secret file. Anyone with these 12 words and your vault files can open your vault. Keep it private.\n\n{}\n",
+            self.local.words.join(" ")
+        );
+        let mut path = dir.join(format!("{base}.txt"));
+        let mut n = 1;
+        while path.exists() {
+            n += 1;
+            path = dir.join(format!("{base}-{n}.txt"));
+        }
+        self.local.save_note = Some(match crate::keybag::write_atomic(&path, body.as_bytes()) {
+            Ok(()) => format!(
+                "Saved to {}. This file is a secret: keep it private.",
+                path.display()
+            ),
             Err(_) => "Couldn't save the file. Write the words on paper instead.".to_string(),
         });
     }
@@ -202,7 +249,9 @@ impl State {
     /// "Open System Settings" on the unavailable platform step.
     pub fn open_unlock_settings(&mut self) {
         self.touch();
-        #[cfg(windows)]
+        #[cfg(test)]
+        TEST_SETTINGS_OPENED.with(|n| n.set(n.get() + 1));
+        #[cfg(all(windows, not(test)))]
         {
             use std::os::windows::process::CommandExt;
             let _ = std::process::Command::new("cmd")
@@ -210,7 +259,7 @@ impl State {
                 .creation_flags(0x0800_0000)
                 .spawn();
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", not(test)))]
         let _ = std::process::Command::new("open")
             .arg("x-apple.systempreferences:com.apple.preference.security")
             .spawn();
@@ -245,6 +294,10 @@ impl State {
 
     /// Whether the platform unlock can be offered on this PC.
     pub fn platform_unlock_available(&self) -> bool {
+        #[cfg(test)]
+        if let Some(answer) = TEST_UNLOCK_AVAILABLE.with(|a| a.get()) {
+            return answer;
+        }
         // Debug builds only: BB_FORCE_NO_UNLOCK=1 shows the "isn't available" state for the design check.
         if cfg!(debug_assertions) && std::env::var_os("BB_FORCE_NO_UNLOCK").is_some() {
             return false;

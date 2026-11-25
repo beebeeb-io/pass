@@ -15,6 +15,22 @@ impl PassSession {
             .iter()
             .map(|s| uuid(s))
             .collect::<Result<Vec<_>, _>>()?;
+        if self.g().is_local() {
+            // Offline vault: no network, no breach check (`breached` stays empty).
+            let mut g = self.g();
+            let g = &mut *g;
+            if g.local.is_none() {
+                return Err(beebeeb_pass::PassError::Locked.into());
+            }
+            for id in &ids {
+                block_on(g.client.pull(id))?;
+            }
+            return json(&core::local_report_from_cache(
+                g.client.cache(),
+                &ids,
+                now_ms(),
+            )?);
+        }
         let mut g = self.ga()?;
         let g = &mut *g;
         for id in &ids {
