@@ -2,10 +2,12 @@
 //! vault. The account is only read until `delete_vaults`, and sign-out happens in the app after `save_root`.
 use std::path::Path;
 
-use beebeeb_pass::downgrade::{self, DowngradePlan};
+use beebeeb_pass::api::PassTransport;
+use beebeeb_pass::downgrade::{self, CopiedRevision, DowngradePlan};
 use beebeeb_pass::local::{LocalRoot, LocalRootFile};
 use beebeeb_pass::store::LocalTransport;
 use beebeeb_pass::upgrade::{Progress, VerifyReport};
+use beebeeb_pass::TransportError;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -19,6 +21,22 @@ pub struct Copied {
     pub file: LocalRootFile,
     pub report: VerifyReport,
     pub vaults: Vec<Uuid>,
+    /// Each copied vault's account revision at copy time; the delete goes in at exactly these.
+    pub revisions: Vec<CopiedRevision>,
+}
+
+/// Why going offline stopped.
+#[derive(Debug, PartialEq)]
+pub enum Finish {
+    /// A vault changed in the account after the copy. Nothing was deleted; copy again.
+    Changed,
+    Fail(Fail),
+}
+
+impl From<Fail> for Finish {
+    fn from(f: Fail) -> Self {
+        Finish::Fail(f)
+    }
 }
 
 fn fail_copy(e: &PassError) -> Fail {
@@ -49,6 +67,8 @@ pub fn run(
         // A local vault is already here; never mix the copy into it.
         return Err(Fail::Failed);
     }
+    // Files without a root are strays of a crash or an unused copy; they would be wrapped under a lost root.
+    erase_local(dir);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
@@ -58,7 +78,7 @@ pub fn run(
         let sess = lock(s);
         let account_root = sess.auth().pass_root().map_err(|e| fail(&e))?;
         let mut client = sess.account_client();
-        block_on(downgrade::run(
+        block_on(downgrade::run_with_revisions(
             &mut client,
             account_root,
             &store,
@@ -69,7 +89,7 @@ pub fn run(
         .map_err(|e| fail_copy(&e))
     })();
     match result {
-        Ok(report)
+        Ok((report, revisions))
             if report.mismatches.is_empty()
                 && report.items_ok == report.items_total
                 && report.attachments_ok == report.attachments_total =>
@@ -79,6 +99,7 @@ pub fn run(
                 file,
                 report,
                 vaults: vaults.to_vec(),
+                revisions,
             })
         }
         Ok(_) => {
@@ -99,18 +120,54 @@ pub fn discard(dir: &Path) {
     }
 }
 
-/// Delete the chosen vaults from the account (still signed in). A vault already gone is not an error, so a
-/// retry after a half-done delete finishes the rest.
-pub fn delete_vaults(s: &Shared, ids: &[Uuid]) -> Result<(), Fail> {
+/// Go offline: the root is saved first (a saved root beside an intact account is harmless; deleting first and
+/// failing to save would lose the only key to the copy), then the account vaults go if chosen.
+pub fn finish(
+    s: &Shared,
+    dir: &Path,
+    file: &LocalRootFile,
+    delete: Option<&[CopiedRevision]>,
+) -> Result<(), Finish> {
+    save_root(dir, file)?;
+    if let Some(revs) = delete {
+        delete_vaults(s, dir, revs)?;
+    }
+    Ok(())
+}
+
+/// Delete the chosen vaults from the account (still signed in), each at the revision that was copied. A vault
+/// already gone is not an error, so a retry after a half-done delete finishes the rest. If a vault changed since
+/// the copy nothing is deleted: that change was never copied.
+fn delete_vaults(s: &Shared, dir: &Path, revs: &[CopiedRevision]) -> Result<(), Finish> {
     let sess = lock(s);
     let root = sess.auth().pass_root().map_err(|e| fail(&e))?;
     let mut client = sess.account_client();
     block_on(client.list_vaults(root)).map_err(|e| fail(&e))?;
-    for id in ids {
-        let Some(row) = client.vault_rows().iter().find(|r| r.id == *id).cloned() else {
-            continue;
-        };
-        block_on(client.delete_vault(id, row.revision)).map_err(|e| fail_write(&e))?;
+    let rows = client.vault_rows().to_vec();
+    let present: Vec<&CopiedRevision> = revs
+        .iter()
+        .filter(|c| rows.iter().any(|r| r.id == c.id))
+        .collect();
+    let mut changed = false;
+    for c in &present {
+        let row = rows.iter().find(|r| r.id == c.id);
+        let items =
+            block_on(client.transport().list_items(&c.id, 0)).map_err(|e| fail(&e.into()))?;
+        changed |= row.is_some_and(|r| r.revision != c.vault) || items.revision != c.items;
+    }
+    if changed {
+        if present.len() == revs.len() {
+            // Nothing deleted yet: undo the saved root so the next copy starts clean.
+            erase_local(dir);
+            return Err(Finish::Changed);
+        }
+        return Err(Fail::Failed.into());
+    }
+    for c in present {
+        block_on(client.delete_vault(&c.id, c.vault)).map_err(|e| match e {
+            PassError::Transport(TransportError::Conflict { .. }) => Finish::Changed,
+            e => Finish::Fail(fail_write(&e)),
+        })?;
     }
     Ok(())
 }
