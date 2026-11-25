@@ -55,7 +55,7 @@ impl State {
         &mut self,
         work: impl FnOnce(&Shared) -> Box<dyn FnOnce(&mut State) + Send> + Send + 'static,
     ) {
-        if self.busy {
+        if self.busy || self.is_local() {
             return;
         }
         self.send.problem = None;
