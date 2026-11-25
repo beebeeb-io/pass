@@ -364,6 +364,17 @@ mod tests {
     }
 
     #[test]
+    fn the_account_phrase_of_another_root_proves_and_plans_with_same_root_false() {
+        let r = rig(2, false);
+        let (phrase, _) = beebeeb_core::recovery::generate_recovery_phrase().unwrap();
+        let master = beebeeb_pass::auth::master_from_phrase(&phrase).unwrap();
+        r.server.seed_proof(&master);
+        assert_eq!(prove(&r.shared, Some(&phrase)), Ok(false));
+        let p = plan(&r.shared, Some(&Target::Separate)).unwrap();
+        assert!(!p.same_root);
+    }
+
+    #[test]
     fn same_root_separate_runs_end_to_end() {
         let r = rig(4, true);
         assert_eq!(prove(&r.shared, None), Ok(true));

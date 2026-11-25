@@ -234,8 +234,9 @@ impl State {
             return;
         }
         match result {
-            Ok(true) => self.plan_for(None),
-            Ok(false) | Err(Fail::WrongKey) => self.problem = Some(WRONG_PHRASE),
+            // `Ok(false)`: the account's own phrase, a different root than this vault's; the plan re-wraps the keys.
+            Ok(_) => self.plan_for(None),
+            Err(Fail::WrongKey) => self.problem = Some(WRONG_PHRASE),
             Err(f) => self.problem = Some(f.words()),
         }
     }
@@ -641,6 +642,15 @@ mod tests {
         s.upgrade.active = true;
         s.prove_done(Err(Fail::WrongKey));
         assert_eq!(s.problem, Some(WRONG_PHRASE));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_account_phrase_of_another_root_goes_on_to_the_plan() {
+        let (mut s, dir) = fresh();
+        s.upgrade.active = true;
+        s.prove_done(Ok(false));
+        assert_eq!(s.problem, None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
