@@ -37,7 +37,7 @@ targets:
         # The module map inside the xcframework exposes beebeeb_pass_uniffiFFI to the generated Swift.
         OTHER_LDFLAGS: ["-lc++"]
         API_BASE: "https://api.beebeeb.io/api"
-        DEVELOPMENT_TEAM: ""
+        DEVELOPMENT_TEAM: R8352WDJJR
         CODE_SIGN_STYLE: Automatic
       configs:
         Debug:
@@ -73,7 +73,7 @@ targets:
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         OTHER_LDFLAGS: ["-lc++"]
         API_BASE: "https://api.beebeeb.io/api"
-        DEVELOPMENT_TEAM: ""
+        DEVELOPMENT_TEAM: R8352WDJJR
         CODE_SIGN_STYLE: Automatic
         APPLICATION_EXTENSION_API_ONLY: YES
       configs:
@@ -92,7 +92,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: io.beebeeb.pass.ios.tests
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Beebeeb Pass.app/Beebeeb Pass"
         BUNDLE_LOADER: "$(TEST_HOST)"
-        DEVELOPMENT_TEAM: ""
+        DEVELOPMENT_TEAM: R8352WDJJR
         CODE_SIGN_STYLE: Automatic
 schemes:
   BeebeebPass:

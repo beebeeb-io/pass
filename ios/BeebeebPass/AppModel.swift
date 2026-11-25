@@ -48,6 +48,8 @@ final class AppModel: ObservableObject {
     @Published var faceIdFailed = false
     @Published var biometryAvailable = KeyStore.biometryAvailable
     @Published var showSignIn = false
+    @Published var driveCard: DriveCard?
+    @Published var continueState: ContinueState = .idle
     @Published var localWords: [String] = []
     @Published var localChallenge: [Int] = []
     @Published var wrongWords = false
@@ -724,7 +726,29 @@ extension AppModel {
             Task { let n = await PasskeyIdentities.debugLockRaceCheck(broken: n.hasSuffix("broken")); NSLog("pa112-lock-race identities=%d", n) }
         case "passkey-register": Task { await debugRegisterPasskey() }   // po-i16 real check (PasskeyIdentities.swift)
         case "unlock-local": Task { _ = await localUnlockPassword("debug-pw-1234") }   // po-i13 real check: opens the seeded vault
+        case _ where n.hasPrefix("drive-") || n.hasPrefix("continue-") || n.hasPrefix("linked-"):
+            applyDriveDebugStage(n)
         case _ where n.hasPrefix("lock-"): stage = .localLocked
+        default: break
+        }
+    }
+}
+
+extension AppModel {
+    /// pass-drive-signin stages (06 captures with these; 05 keeps them). Demo card for demo@beebeeb.io.
+    fileprivate func applyDriveDebugStage(_ n: String) {
+        let card = DriveCard(email: "demo@beebeeb.io", initial: "D", faceID: n != "drive-card-passcode")
+        switch n {
+        case "drive-card", "drive-card-passcode": stage = .signedOut; showSignIn = true; driveCard = card
+        case "drive-first-launch": stage = .signedOut; showSignIn = true; driveCard = card   // sign-in with the card instead of Welcome
+        case "continue-prompting": driveCard = card; continueState = .prompting
+        case "continue-failed": driveCard = card; continueState = .failed
+        case "continue-cancelled": driveCard = card; continueState = .cancelled
+        case "continue-offline": driveCard = card; continueState = .offline
+        case "continue-not-enabled": driveCard = card; continueState = .notEnabled
+        case "linked-lock": email = card.email; stage = .locked
+        case "linked-lock-failed": email = card.email; stage = .locked; faceIdFailed = true
+        case "linked-gone": stage = .signedOut; showSignIn = true; error = "Sign in again to open Pass"
         default: break
         }
     }

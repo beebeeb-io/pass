@@ -220,3 +220,17 @@ struct KeyStore {
 
     func localFaceIdDisable() { del(Self.localBioAccount) }
 }
+
+// pass-drive-signin linked: 04 fills
+// Wave-0 stubs: compile-only, no behaviour, nothing is written.
+extension KeyStore {
+    enum SignInKind { case password, drive }
+    enum LinkedSecretResult { case secret(String), cancelled, failed, gone }
+
+    var signInKind: SignInKind { .password }
+    var sealedLinked: Data? { nil }
+    func linkedEnable(seal: (String) throws -> Data) throws {}
+    func linkedSecret(reason: String) async -> LinkedSecretResult { .gone }
+    func saveLinked(session: Data, email: String) {}
+    var hasAccount: Bool { sealed != nil }
+}
