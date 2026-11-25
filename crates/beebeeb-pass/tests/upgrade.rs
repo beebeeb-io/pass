@@ -797,7 +797,7 @@ fn merge_keep_newer_local_wins_or_account_wins() {
         r.pull(&into).await.unwrap();
         let a1 = r.cache().get_item(&into, &acc[0]).unwrap().unwrap();
         assert_eq!(a1.item.title, "L1");
-        assert_eq!(a1.revision > 1, true, "written over the account revision");
+        assert!(a1.revision > 1, "written over the account revision");
         assert_eq!(
             r.cache()
                 .get_item(&into, &acc[1])

@@ -47,7 +47,6 @@ pub struct UpgradeUi {
     pub only_empty: bool,
     pub step: UpStep,
     pub account_phrase: TextEdit,
-    pub own_phrase: bool,
     pub plan: Option<UpgradePlan>,
     pub pick: Option<Pick>,
     pub merge_into: Option<Uuid>,
@@ -314,12 +313,12 @@ impl State {
     pub fn up_pick(&mut self, pick: Pick) {
         self.upgrade.pick = Some(pick);
         // One vault in the account: the card names it, and choosing the card is choosing it.
-        if pick == Pick::Merge && self.upgrade.merge_into.is_none() {
-            if let Some(p) = &self.upgrade.plan {
-                if let [only] = p.account_vaults.as_slice() {
-                    self.upgrade.merge_into = Some(only.id);
-                }
-            }
+        if pick == Pick::Merge
+            && self.upgrade.merge_into.is_none()
+            && let Some(p) = &self.upgrade.plan
+            && let [only] = p.account_vaults.as_slice()
+        {
+            self.upgrade.merge_into = Some(only.id);
         }
     }
 
