@@ -7,6 +7,16 @@
 .shr-segbox .seg > button { white-space: nowrap; }
 .shr-line .shr-segbox { flex: none; }
 .shr-foot { padding: 0; border-top: 0; }
+.shr-link .field .t-label { text-transform: none; letter-spacing: 0; font-weight: 500; font-size: var(--fs-sub); color: var(--ink-2); }
+.shr-link .sd-opt { flex-direction: row; align-items: center; justify-content: space-between; }
+.shr-link .sd-opt .t-label { font-size: var(--fs-body); font-weight: 400; color: var(--ink); }
+.shr-link .sd-url { min-height: 26px; padding: 0 4px 0 8px; }
+.shr-lfoot[hidden] { display: none; }
+.shr-rv { margin-right: auto; }
+.shr-ok { display: flex; align-items: center; gap: 8px; min-height: var(--field); padding: 0 14px; border-radius: 999px; background: var(--card); box-shadow: 0 0 0 .5px var(--hair); color: var(--ink); font-size: var(--fs-body); }
+.shr-ok svg { color: var(--green); flex: none; }
+.shr-cp { flex: none; padding: 2px 4px; color: var(--ink-3); }
+.shr-badge { width: 34px; height: 34px; flex: none; border-radius: 50%; border: 2px solid var(--ink); display: grid; place-items: center; font-size: 11px; font-weight: 700; }
 .shr-who small.mono { font-family: var(--mono); }
 .shr-people .shr-member + .shr-member, .shr-people .shr-pend + .shr-member, .shr-people .shr-member + .shr-pend, .shr-people .shr-pend + .shr-pend { border-top: 1px solid var(--hair); }
 .shr-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -42,7 +52,22 @@ button.wide { width: 100%; padding: 12px; }
   .shr-hcancel { display: inline-flex; justify-self: start; }
   .shr-hshare { display: inline-flex; justify-self: end; }
   .shr-dlg .dlg-x, .shr-dlg .shr-foot { display: none; }
+  .shr-linkmode .shr-hshare { display: none; }
 }
 
 .shr-leave { display: flex; justify-content: center; margin-top: 10px; }
 .shr-leave .danger-text { font-size: var(--fs-body); padding: 6px 12px; cursor: pointer; }
+
+/* Link tab, round 2: sizes from PM-21k / PM-21l */
+.shr-link .sd-pwbox { padding: 4px 12px; min-height: 41px; }
+.shr-link .sd-pwbox > svg { width: 16px; height: 16px; flex: none; }
+.shr-link .sd-pwt b { font-weight: 500; }
+.shr-link .field > .hint, .shr-link .field .hint { font-size: 12px; padding-left: 4px; }
+.shr-link .sd-opt .seg > button { height: 28px; }
+.shr-link .sd-opt .seg { padding: 0; }
+.shr-link .sd-pw, .shr-link .inp { border-color: var(--line); }
+.shr-link .shr-ok { min-height: 37px; font-weight: 500; box-shadow: 0 1px 3px color-mix(in oklch, var(--ink) 8%, transparent), 0 0 0 1px light-dark(var(--hair), var(--line)); }
+.shr-link .sd-url { border: 1px solid var(--hair); }
+.shr-link .shr-cp svg { width: 16px; height: 16px; }
+.shr-link .callout { font-size: 13px; }
+.shr-link .shr-badge { border-width: 3px; }

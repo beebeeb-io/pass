@@ -42,6 +42,18 @@ let pending: string | undefined // set by the item's "Send link" action: the ite
 /** The item's "Send link" action calls this before `ctx.go({ k: 'send' })`; entering the page any other way opens no dialog. */
 export const openSendFor = (itemId: string) => { pending = itemId }
 
+/** Create a Send link and remember where it came from on this device (ids only). The key stays in the returned URL's fragment; the server never gets it. */
+export async function createSendLink(ctx: Ctx, itemId: string, secs: number, max: number, password?: string) {
+  const r = await ctx.pass.sendCreate(ctx.vault.id, itemId, secs, max, password || undefined)
+  put(KEY, { ...store(KEY), [r.id]: { vaultId: ctx.vault.id, itemId } })
+  return r
+}
+/** Revoke a Send link and mark it revoked in this device's list. */
+export async function revokeSendLink(ctx: Ctx, id: string) {
+  await ctx.pass.sendRevoke(id)
+  put(REVOKED, { ...store(REVOKED), [id]: 1 })
+}
+
 export function sendPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   const list = h('div', { class: 'sd-lists' }, h('p', { class: 'sd-muted' }, t('send.loading')))
   const root = h('section', { class: 'panel send', 'aria-label': t('send.title') },
@@ -88,7 +100,7 @@ export function sendPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   }
   async function revoke(r: SendInfo) {
     if (!await confirmDialog({ title: t('send.revokeTitle'), body: t('send.revokeConfirm'), confirm: t('send.revoke'), danger: true })) return
-    try { await ctx.pass.sendRevoke(r.id); put(REVOKED, { ...store(REVOKED), [r.id]: 1 }); toast(t('send.revoked')); await draw() } catch (e) { toast(ctx.fail(e)) }
+    try { await revokeSendLink(ctx, r.id); toast(t('send.revoked')); await draw() } catch (e) { toast(ctx.fail(e)) }
   }
 
   function openForm(itemId?: string) {
@@ -111,8 +123,7 @@ export function sendPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       if (sw.checked && !pw.value) { pw.focus(); return }
       go.disabled = true; go.textContent = t('send.form.creating'); err.hidden = true
       try {
-        const r = await ctx.pass.sendCreate(ctx.vault.id, row.id, exp.secs, max, sw.checked ? pw.value : undefined)
-        put(KEY, { ...store(KEY), [r.id]: { vaultId: ctx.vault.id, itemId: row.id } })
+        const r = await createSendLink(ctx, row.id, exp.secs, max, sw.checked ? pw.value : undefined)
         ready(r.url, exp.secs, max)
         void draw()
       } catch (e) { err.textContent = ctx.fail(e); err.hidden = false; go.disabled = false; go.textContent = t('send.form.create') }
