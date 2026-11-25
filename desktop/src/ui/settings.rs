@@ -186,7 +186,7 @@ pub(super) fn shell(s: &State, t: &Theme, page: El) -> El {
             "set-general",
             "General",
             cur == Section::General,
-            gear_icon(c),
+            gear_icon(t),
             Section::General,
             t,
         ));
@@ -205,7 +205,7 @@ pub(super) fn shell(s: &State, t: &Theme, page: El) -> El {
         "set-security",
         "Security",
         security,
-        shield_icon(c),
+        shield_icon(t),
         if local {
             Section::General
         } else {
@@ -434,7 +434,7 @@ fn data(s: &State, t: &Theme) -> El {
         let glyph_el = match ic {
             Ic::Export => tray(true, c),
             Ic::Import => tray(false, c),
-            Ic::Health => heart_icon(c),
+            Ic::Health => heart_icon(t),
             other => icon(other, c),
         };
         item_row_ic(
@@ -580,29 +580,47 @@ fn chev_left_icon(c: rune::Color) -> El {
         .child(stroke(0.7, 7.7, 6.5, 1.4, QUARTER, c))
 }
 
-fn gear_icon(c: rune::Color) -> El {
-    frame(16.0, 16.0)
-        .child(outline(2.5, 2.5, 11.0, 11.0, 5.5, c))
-        .child(outline(5.8, 5.8, 4.4, 4.4, 2.2, c))
-        .child(stroke(7.25, 0.0, 1.5, 2.5, 0.0, c))
-        .child(stroke(7.25, 13.5, 1.5, 2.5, 0.0, c))
-        .child(stroke(0.0, 7.25, 2.5, 1.5, 0.0, c))
-        .child(stroke(13.5, 7.25, 2.5, 1.5, 0.0, c))
+/// A drawn outline icon (PNG at 3x, light and dark): 0 gear, 1 shield, 2 heart. Loaded once per variant.
+fn png_icon(kind: usize, dark: bool, w: f32, h: f32) -> El {
+    use std::sync::OnceLock;
+    type Slot = OnceLock<(rune::ImageCache, rune::Image)>;
+    static SLOTS: [Slot; 6] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+    ];
+    let bytes: [&[u8]; 6] = [
+        include_bytes!("../../assets/nav-gear.png"),
+        include_bytes!("../../assets/nav-gear-dark.png"),
+        include_bytes!("../../assets/nav-shield.png"),
+        include_bytes!("../../assets/nav-shield-dark.png"),
+        include_bytes!("../../assets/row-heart.png"),
+        include_bytes!("../../assets/row-heart-dark.png"),
+    ];
+    let n = kind * 2 + usize::from(dark);
+    let (_, image) = SLOTS[n].get_or_init(|| {
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let image = cache.load(bytes[n]);
+        let _ = image.wait();
+        (cache, image)
+    });
+    el().w(w).h(h).pixels(image.pixels())
 }
 
-fn shield_icon(c: rune::Color) -> El {
-    frame(16.0, 16.0).child(outline(2.0, 1.0, 12.0, 14.0, 6.0, c))
+fn gear_icon(t: &Theme) -> El {
+    png_icon(0, t.dark, 16.0, 16.0)
 }
 
-/// Outline heart: two rounded lobes over a turned square, about 17 px.
-fn heart_icon(c: rune::Color) -> El {
-    frame(18.0, 16.0)
-        .child(stroke(2.0, 8.0, 9.5, 1.5, QUARTER, c))
-        .child(stroke(6.5, 8.0, 9.5, 1.5, -QUARTER, c))
-        .child(outline(1.5, 1.5, 7.5, 7.5, 3.75, c))
-        .child(outline(9.0, 1.5, 7.5, 7.5, 3.75, c))
-        .child(stroke(2.0, 11.0, 7.0, 1.5, QUARTER, c))
-        .child(stroke(9.0, 11.0, 7.0, 1.5, -QUARTER, c))
+fn shield_icon(t: &Theme) -> El {
+    png_icon(1, t.dark, 16.0, 16.0)
+}
+
+/// Outline heart, about 18 px.
+fn heart_icon(t: &Theme) -> El {
+    png_icon(2, t.dark, 18.0, 16.0)
 }
 
 /// Outline trash can with a handle, about 12 x 14.
