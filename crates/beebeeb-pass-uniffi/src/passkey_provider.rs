@@ -47,12 +47,11 @@ pub fn passkey_sign_assertion(
 ) -> Result<Vec<u8>, PassFfiError> {
     let rec: Passkey = serde_json::from_str(&record_json)
         .map_err(|_| PassFfiError::msg("auth: passkey_malformed"))?;
-    let hash: [u8; 32] = client_data_hash
-        .try_into()
-        .map_err(|_| PassFfiError::msg("auth: passkey_malformed"))?;
-    let key = beebeeb_core::webauthn_cred::CredentialKey::from_pkcs8_base64(&rec.key)
-        .map_err(|_| PassFfiError::msg("auth: passkey_malformed"))?;
-    Ok(key.sign(&authenticator_data, &hash))
+    Ok(pk::sign_assertion(
+        &rec,
+        &authenticator_data,
+        &client_data_hash,
+    )?)
 }
 
 /// Whether a page at `origin` may use `rp_id` (https or localhost, own host or parent, never a public suffix).
@@ -128,8 +127,15 @@ mod tests {
         let out = passkey_create(create_req(), ORIGIN.into(), 1, true, false).unwrap();
         let v: Value = serde_json::from_str(&out).unwrap();
         let rec = v["record"].to_string();
-        assert!(passkey_sign_assertion(rec.clone(), vec![0; 37], vec![1; 31]).is_err());
-        let sig = passkey_sign_assertion(rec, vec![0; 37], vec![1; 32]).unwrap();
+        let r: Passkey = serde_json::from_str(&rec).unwrap();
+        let auth = pk::get_with_client_data_hash(&r, "localhost", &[1; 32], true, false)
+            .unwrap()
+            .authenticator_data;
+        assert!(passkey_sign_assertion(rec.clone(), auth.clone(), vec![1; 31]).is_err());
+        // authenticatorData for another rp (or too short) is refused by core, nothing is signed.
+        assert!(passkey_sign_assertion(rec.clone(), vec![0; 37], vec![1; 32]).is_err());
+        assert!(passkey_sign_assertion(rec.clone(), auth[..36].to_vec(), vec![1; 32]).is_err());
+        let sig = passkey_sign_assertion(rec, auth, vec![1; 32]).unwrap();
         assert!(sig.len() >= 68 && sig[0] == 0x30, "DER ECDSA signature");
     }
 
