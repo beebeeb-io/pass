@@ -108,107 +108,178 @@ pub(super) fn page_title(key: &str, words: &str, lede: Option<&str>, t: &Theme) 
     c
 }
 
-fn side(key: &str, words: &str, on: bool, to: Section, t: &Theme) -> El {
-    nav(key, words, on, t).on_press(move |s: &mut State| s.open_section(to))
+/// One settings-menu row (PW-O70): a 16 px slot with an icon or a chevron, then the words.
+fn snav(key: &str, words: &str, on: bool, lead: El, t: &Theme) -> El {
+    row()
+        .key(key.to_string())
+        .role("button")
+        .label(words.to_string())
+        .h(30.0)
+        .px(10.0)
+        .gap(10.0)
+        .items_center()
+        .radius(8.0)
+        .fill(if on { t.selection_row } else { t.sidebar_bg })
+        .hover(t.hover)
+        .focusable(true)
+        .child(el().w(16.0).h(16.0).center().child(lead))
+        .child(label(
+            &format!("{key}-label"),
+            words,
+            type_::LIST_ITEM,
+            t.text,
+        ))
+}
+
+fn side(key: &str, words: &str, on: bool, lead: El, to: Section, t: &Theme) -> El {
+    snav(key, words, on, lead, t).on_press(move |s: &mut State| s.open_section(to))
+}
+
+fn side_head(key: &str, words: &str, t: &Theme) -> El {
+    el().px(10.0)
+        .pt(14.0)
+        .pb(4.0)
+        .child(label(key, words, type_::SECTION_LABEL, t.text_tertiary))
 }
 
 /// The settings window: its sidebar on the left, one page on the right.
 pub(super) fn shell(s: &State, t: &Theme, page: El) -> El {
     let cur = s.acct.section;
+    let local = s.is_local();
     let security = matches!(
         cur,
         Section::Security | Section::DeleteWarn | Section::DeleteType
     );
-    let sidebar = col()
-        .w(200.0)
+    let c = t.text_secondary;
+    let go =
+        |key: &str, words: &str, on: bool, to: Section| side(key, words, on, chev_icon(c), to, t);
+    let mut sidebar = col()
+        .w(225.0)
         .h_full()
-        .px(8.0)
+        .px(11.0)
         .py(12.0)
-        .gap(2.0)
+        .gap(1.0)
         .fill(t.sidebar_bg)
         .child(
-            nav("settings-back", "‹  Back to Pass", false, t)
+            row()
+                .key("settings-back")
+                .role("button")
+                .label("Back to Pass".to_string())
+                .h(30.0)
+                .px(10.0)
+                .gap(10.0)
+                .items_center()
+                .radius(8.0)
+                .hover(t.hover)
+                .focusable(true)
+                .child(el().w(16.0).h(16.0).center().child(chev_left_icon(c)))
+                .child(label(
+                    "settings-back-label",
+                    "Back to Pass",
+                    type_::LIST_ITEM,
+                    t.text,
+                ))
                 .on_press(|s: &mut State| s.leave_settings()),
         )
-        .child(el().h(8.0))
-        .child(label(
-            "side-settings",
-            "SETTINGS",
-            type_::SECTION_LABEL,
-            t.text_secondary,
-        ))
+        .child(side_head("side-settings", "SETTINGS", t))
         .child(side(
             "set-general",
             "General",
             cur == Section::General,
+            gear_icon(c),
             Section::General,
             t,
-        ))
-        .children((!s.is_local()).then(|| {
-            col()
-                .gap(2.0)
-                .child(side(
-                    "set-account",
-                    "Account",
-                    cur == Section::Account,
-                    Section::Account,
-                    t,
-                ))
-                .child(side(
-                    "set-security",
-                    "Security",
-                    security,
-                    Section::Security,
-                    t,
-                ))
-                .child(side(
-                    "set-devices",
-                    "Devices and sessions",
-                    cur == Section::Devices,
-                    Section::Devices,
-                    t,
-                ))
-        }))
-        .child(side(
-            "set-browsers",
-            "Browsers",
-            cur == Section::Browsers,
-            Section::Browsers,
+        ));
+    if !local {
+        sidebar = sidebar.child(side(
+            "set-account",
+            "Account",
+            cur == Section::Account,
+            el(),
+            Section::Account,
             t,
-        ))
-        .child(el().h(8.0))
-        .child(label(
-            "side-pass",
-            "PASS",
-            type_::SECTION_LABEL,
-            t.text_secondary,
-        ))
-        .child(side(
+        ));
+    }
+    // A vault on this PC has no account page behind Security: the row goes to General.
+    sidebar = sidebar.child(side(
+        "set-security",
+        "Security",
+        security,
+        shield_icon(c),
+        if local {
+            Section::General
+        } else {
+            Section::Security
+        },
+        t,
+    ));
+    if !local {
+        sidebar = sidebar.child(side(
+            "set-devices",
+            "Devices and sessions",
+            cur == Section::Devices,
+            el(),
+            Section::Devices,
+            t,
+        ));
+    }
+    sidebar = sidebar
+        .child(side_head("side-pass", "PASS", t))
+        .child(go(
             "set-autolock",
             "Auto-lock",
             cur == Section::AutoLock,
             Section::AutoLock,
-            t,
         ))
-        .child(side(
-            "set-data",
-            "Data",
-            cur == Section::Data,
-            Section::Data,
-            t,
-        ));
-    row().w_full().h_full().child(sidebar).child(
-        col()
-            .grow(1.0)
-            .h_full()
-            .fill(t.surface)
-            .px(30.0)
-            .py(24.0)
-            .scroll(rune::ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(col().w(520.0).gap(10.0).child(page)),
-    )
+        .child(go(
+            "set-browsers",
+            "Autofill",
+            cur == Section::Browsers,
+            Section::Browsers,
+        ))
+        .child(go("set-data", "Data", cur == Section::Data, Section::Data));
+    if local {
+        sidebar = sidebar
+            .child(
+                snav("set-backups", "Backups", false, chev_icon(c), t)
+                    .on_press(|s: &mut State| s.open_backups()),
+            )
+            .child(
+                snav("set-sync", "Turn on sync", false, chev_icon(c), t)
+                    .on_press(|s: &mut State| s.start_upgrade()),
+            );
+    }
+    let sidebar = sidebar
+        .child(spacer())
+        .child(el().h(1.0).fill(t.card_border))
+        .child(
+            col().px(12.0).pt(10.0).pb(4.0).child(
+                label(
+                    "side-note",
+                    "Settings open inside the app. Esc goes back.",
+                    type_::BODY,
+                    t.text_secondary,
+                )
+                .wrap(),
+            ),
+        );
+    row()
+        .w_full()
+        .h_full()
+        .child(sidebar)
+        .child(el().w(1.0).h_full().fill(t.card_border))
+        .child(
+            col()
+                .grow(1.0)
+                .h_full()
+                .fill(t.surface)
+                .px(30.0)
+                .py(24.0)
+                .scroll(rune::ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(col().w(520.0).gap(10.0).child(page)),
+        )
 }
 
 pub(super) fn view(s: &State, t: &Theme) -> El {
@@ -349,13 +420,21 @@ fn auto_lock(s: &State, t: &Theme) -> El {
 }
 
 fn data(s: &State, t: &Theme) -> El {
-    let go = |key: &str, words: &str, ic: Ic| go_ic(key, words, ic, t);
-    fn go_ic(key: &str, words: &str, ic: Ic, t: &Theme) -> El {
+    let weak = if s.is_local() { weak_count(s) } else { None };
+    let go = |key: &str, words: &str, ic: Ic| {
+        let val = if matches!(ic, Ic::Health) {
+            weak.map(|n| format!("{n} weak"))
+        } else {
+            None
+        };
+        go_ic(key, words, ic, val, t)
+    };
+    fn go_ic(key: &str, words: &str, ic: Ic, val: Option<String>, t: &Theme) -> El {
         let c = t.text;
         let glyph_el = match ic {
             Ic::Export => tray(true, c),
             Ic::Import => tray(false, c),
-            Ic::Health => glyph("health-heart", "♡", c),
+            Ic::Health => heart_icon(c),
             other => icon(other, c),
         };
         item_row_ic(
@@ -363,7 +442,11 @@ fn data(s: &State, t: &Theme) -> El {
             words,
             None,
             Some(glyph_el),
-            chevron(&format!("{key}-chev"), t),
+            row()
+                .gap(10.0)
+                .items_center()
+                .children(val.map(|v| value(&format!("{key}-value"), &v, t)))
+                .child(chevron(&format!("{key}-chev"), t)),
             false,
             t,
         )
@@ -387,12 +470,7 @@ fn data(s: &State, t: &Theme) -> El {
                                 .radius(11.0)
                                 .fill(t.hover)
                                 .gap(5.0)
-                                .child(label(
-                                    "data-offline-cloud",
-                                    "☁",
-                                    TextStyle::new(12.0, 400.0).lh(14.0),
-                                    t.text_secondary,
-                                ))
+                                .child(cloud_off_icon(t.text_secondary, t.hover))
                                 .child(label(
                                     "data-offline-label",
                                     "Offline",
@@ -444,7 +522,7 @@ fn data(s: &State, t: &Theme) -> El {
                     "data-remove",
                     "Remove this vault from this PC",
                     None,
-                    Some(icon(Ic::Trash, t.text)),
+                    Some(trash_icon(t.red)),
                     chevron("data-remove-chev", t),
                     true,
                     t,
@@ -467,29 +545,155 @@ fn data(s: &State, t: &Theme) -> El {
     page
 }
 
-/// Upload (`up`) or download tray: the arrow over an open tray.
-fn tray(up: bool, c: rune::Color) -> El {
-    let arrow = label(
-        "tray-arrow",
-        if up { "↑" } else { "↓" },
-        TextStyle::new(11.0, 500.0).lh(11.0),
-        c,
-    );
-    let base = el().w(12.0).h(4.0).radius(1.0).border(1.5, c);
-    let b = col().w(16.0).h(16.0).items_center().justify_center();
-    if up {
-        b.child(arrow).child(base)
-    } else {
-        b.child(base).child(arrow)
-    }
+/// A solid stroke of `w` x `h` at (`x`, `y`) inside a 16 px icon box, turned by `rot` radians.
+fn stroke(x: f32, y: f32, w: f32, h: f32, rot: f32, c: rune::Color) -> El {
+    el().w(w)
+        .h(h)
+        .radius(0.75)
+        .fill(c)
+        .rotate(rot)
+        .absolute(x, y)
 }
 
-fn glyph(key: &str, g: &str, c: rune::Color) -> El {
-    row()
-        .w(16.0)
-        .h(16.0)
-        .center()
-        .child(label(key, g, TextStyle::new(15.0, 400.0).lh(16.0), c))
+fn frame(w: f32, h: f32) -> El {
+    el().w(w).h(h)
+}
+
+/// An outlined box of the icon, `x`, `y` from the top left of its frame.
+fn outline(x: f32, y: f32, w: f32, h: f32, r: f32, c: rune::Color) -> El {
+    el().w(w).h(h).radius(r).border(1.5, c).absolute(x, y)
+}
+
+const QUARTER: f32 = 0.785;
+
+/// Thin right chevron, about 6 x 12.
+fn chev_icon(c: rune::Color) -> El {
+    frame(8.0, 12.0)
+        .child(stroke(0.8, 2.9, 6.5, 1.4, QUARTER, c))
+        .child(stroke(0.8, 7.7, 6.5, 1.4, -QUARTER, c))
+}
+
+/// Thin left chevron.
+fn chev_left_icon(c: rune::Color) -> El {
+    frame(8.0, 12.0)
+        .child(stroke(0.7, 2.9, 6.5, 1.4, -QUARTER, c))
+        .child(stroke(0.7, 7.7, 6.5, 1.4, QUARTER, c))
+}
+
+fn gear_icon(c: rune::Color) -> El {
+    frame(16.0, 16.0)
+        .child(outline(2.5, 2.5, 11.0, 11.0, 5.5, c))
+        .child(outline(5.8, 5.8, 4.4, 4.4, 2.2, c))
+        .child(stroke(7.25, 0.0, 1.5, 2.5, 0.0, c))
+        .child(stroke(7.25, 13.5, 1.5, 2.5, 0.0, c))
+        .child(stroke(0.0, 7.25, 2.5, 1.5, 0.0, c))
+        .child(stroke(13.5, 7.25, 2.5, 1.5, 0.0, c))
+}
+
+fn shield_icon(c: rune::Color) -> El {
+    frame(16.0, 16.0).child(outline(2.0, 1.0, 12.0, 14.0, 6.0, c))
+}
+
+/// Outline heart: two rounded lobes over a turned square, about 17 px.
+fn heart_icon(c: rune::Color) -> El {
+    frame(18.0, 16.0)
+        .child(stroke(2.0, 8.0, 9.5, 1.5, QUARTER, c))
+        .child(stroke(6.5, 8.0, 9.5, 1.5, -QUARTER, c))
+        .child(outline(1.5, 1.5, 7.5, 7.5, 3.75, c))
+        .child(outline(9.0, 1.5, 7.5, 7.5, 3.75, c))
+        .child(stroke(2.0, 11.0, 7.0, 1.5, QUARTER, c))
+        .child(stroke(9.0, 11.0, 7.0, 1.5, -QUARTER, c))
+}
+
+/// Outline trash can with a handle, about 12 x 14.
+fn trash_icon(c: rune::Color) -> El {
+    frame(16.0, 16.0)
+        .child(outline(5.5, 0.5, 5.0, 3.0, 1.0, c))
+        .child(stroke(1.5, 3.0, 13.0, 1.5, 0.0, c))
+        .child(outline(3.0, 4.5, 10.0, 11.0, 2.0, c))
+}
+
+/// Upload (`up`) or download: an arrow going out of / into an open tray.
+fn tray(up: bool, c: rune::Color) -> El {
+    let (stem_y, head_y, left, right) = if up {
+        (2.0, 3.75, -QUARTER, QUARTER)
+    } else {
+        (1.5, 9.25, QUARTER, -QUARTER)
+    };
+    let stem_h = 9.0;
+    frame(16.0, 16.0)
+        .child(stroke(1.0, 9.5, 1.5, 6.0, 0.0, c))
+        .child(stroke(13.5, 9.5, 1.5, 6.0, 0.0, c))
+        .child(stroke(1.0, 14.0, 13.5, 1.5, 0.0, c))
+        .child(stroke(7.25, stem_y, 1.5, stem_h, 0.0, c))
+        .child(stroke(3.75, head_y - 0.75, 5.0, 1.5, left, c))
+        .child(stroke(7.25, head_y - 0.75, 5.0, 1.5, right, c))
+}
+
+/// Outline lock: the shackle over a body that hides its lower half.
+fn lock_icon(c: rune::Color, bg: rune::Color) -> El {
+    frame(16.0, 16.0)
+        .child(outline(3.5, 0.5, 9.0, 10.0, 4.5, c))
+        .child(
+            el().w(14.0)
+                .h(9.0)
+                .radius(2.0)
+                .border(1.5, c)
+                .fill(bg)
+                .absolute(1.0, 6.5),
+        )
+}
+
+/// Outline key: a round bow and a slanted shaft with one tooth.
+fn key_icon(c: rune::Color) -> El {
+    frame(16.0, 16.0)
+        .child(outline(1.0, 7.5, 7.0, 7.0, 3.5, c))
+        .child(stroke(5.0, 6.2, 10.0, 1.5, -QUARTER, c))
+        .child(stroke(11.2, 3.0, 1.5, 3.0, -QUARTER, c))
+}
+
+/// The "Offline" pill's cloud: an outline cloud with a slash through it.
+fn cloud_off_icon(c: rune::Color, bg: rune::Color) -> El {
+    frame(16.0, 14.0)
+        .child(outline(3.5, 1.5, 7.0, 7.0, 3.5, c))
+        .child(
+            el().w(14.0)
+                .h(7.5)
+                .radius(3.75)
+                .border(1.5, c)
+                .fill(bg)
+                .absolute(1.0, 5.0),
+        )
+        .child(stroke(-1.5, 6.25, 19.0, 1.5, QUARTER, c))
+}
+
+thread_local! {
+    static WEAK: std::cell::RefCell<Option<((uuid::Uuid, usize, i64), usize)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Weak passwords in the open local vault, for the Health row (PW-O70). Worked out once per change of the
+/// items, not on every frame.
+fn weak_count(s: &State) -> Option<usize> {
+    let open = s.open.as_ref()?;
+    let key = (
+        open.vault_id,
+        open.items.len(),
+        open.items.iter().map(|(_, i)| i.updated).sum::<i64>(),
+    );
+    WEAK.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((k, n)) = &*c {
+            if *k == key {
+                return Some(*n);
+            }
+        }
+        let n = crate::flow::health::local_report(open.vault_id, &open.items, 0)
+            .weak
+            .len();
+        *c = Some((key, n));
+        Some(n)
+    })
 }
 
 const NUM10: rune::TextStyle = rune::TextStyle::new(10.0, 400.0)
@@ -510,7 +714,7 @@ fn remove_boxes(s: &State, wrong: bool, t: &Theme) -> El {
         words.len().saturating_sub(1)
     }
     .min(11);
-    let red = crate::tokens::red_text(t.dark);
+    let red = t.red;
     // Only when the 12 words were refused: a word that is not in the list is the likely typo.
     let bad_word =
         |w: &str| wrong && !w.is_empty() && bip39::Language::English.find_word(w).is_none();
@@ -582,20 +786,34 @@ fn remove_boxes(s: &State, wrong: bool, t: &Theme) -> El {
     col().w(w).h(h).child(grid).child(capture)
 }
 
-/// A key glyph: the bow, the shaft.
-fn ring_key(c: rune::Color) -> El {
-    el().w(7.0).h(7.0).radius(3.5).border(1.5, c)
-}
-
+/// A line of the left-pane footer: an outline lock (0) or key (1), then the words.
 fn trust(key: &str, icon: usize, words: &str, t: &Theme) -> El {
-    trust_line(key, icon, words, t)
+    let c = t.text_secondary;
+    let glyph = if icon == 0 {
+        lock_icon(c, t.card)
+    } else {
+        key_icon(c)
+    };
+    row()
+        .gap(14.0)
+        .child(
+            col()
+                .w(24.0)
+                .child(el().h(2.0))
+                .child(row().w(24.0).items_center().child(glyph)),
+        )
+        .child(
+            label(key, words, type_::BODY, t.text_secondary)
+                .wrap()
+                .grow(1.0),
+        )
 }
 
 /// The "Remove this vault" screen (PW-O70b, and PW-O70c when the 12 words are wrong).
 fn remove_view(s: &State, t: &Theme) -> El {
     let wrong = s.remove_key_wrong();
     let ok = s.remove_key_ok();
-    let red = crate::tokens::red_text(t.dark);
+    let red = t.red;
     let left = row()
         .h_full()
         .child(
@@ -623,30 +841,12 @@ fn remove_view(s: &State, t: &Theme) -> El {
                     "Stays on this PC. Nothing is sent anywhere.",
                     t,
                 ))
-                .child(
-                    row()
-                        .gap(14.0)
-                        .child(
-                            col().w(24.0).child(el().h(2.0)).child(
-                                row().w(24.0).items_center().child(
-                                    row()
-                                        .items_center()
-                                        .child(ring_key(t.text_secondary))
-                                        .child(el().w(7.0).h(1.5).fill(t.text_secondary)),
-                                ),
-                            ),
-                        )
-                        .child(
-                            label(
-                                "trust-2",
-                                "No account needed. Your password or master key opens it.",
-                                type_::BODY,
-                                t.text_secondary,
-                            )
-                            .wrap()
-                            .grow(1.0),
-                        ),
-                ),
+                .child(trust(
+                    "trust-2",
+                    1,
+                    "No account needed. Your password or master key opens it.",
+                    t,
+                )),
         )
         .child(el().w(1.0).h_full().fill(t.card_border));
     let mut c = col()
@@ -741,7 +941,7 @@ fn remove_view(s: &State, t: &Theme) -> El {
         } else {
             rune::oklch(0.76, 0.11, 20.0)
         })
-        .child(icon(Ic::Trash, rune::oklch(1.0, 0.0, 0.0)))
+        .child(trash_icon(rune::oklch(1.0, 0.0, 0.0)))
         .child(label(
             "remove-go-label",
             "Remove vault",
