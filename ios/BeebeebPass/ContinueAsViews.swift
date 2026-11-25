@@ -39,9 +39,9 @@ struct ContinueNotice: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: icon).font(.system(size: 15)).foregroundStyle(red ? t.red : t.textSecondary).padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 14, weight: .semibold))
-                Text(text).font(.system(size: 14))
-            }.foregroundStyle(red ? t.redText : t.text)
+                Text(title).font(.system(size: 14, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+                Text(text).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true)
+            }.foregroundStyle(t.text)
             Spacer(minLength: 0)
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
@@ -54,14 +54,16 @@ struct ContinueNotice: View {
 struct DriveContinueCard: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
+    @Environment(\.colorScheme) private var scheme
     let card: DriveCard
     var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
             HStack(spacing: 12) {
-                Text(card.initial).font(.system(size: 15, weight: .semibold)).foregroundStyle(t.text)
-                    .frame(width: 40, height: 40).background(Color.oklch(0.88, 0.05, 250), in: Circle())
+                Text(card.initial).font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.oklch(0.18, 0.010, 70))
+                    .frame(width: 40, height: 40)
+                    .background(scheme == .dark ? Color.oklch(0.65, 0.06, 250) : Color.oklch(0.88, 0.05, 250), in: Circle())
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Continue as \(card.email)").font(.system(size: 17, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+                    Text("Continue as \(card.email)").font(.system(size: 17, weight: .semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     Text("Signed in to Drive on this iPhone").font(.system(size: 12)).foregroundStyle(t.textTertiary)
                 }
                 Spacer(minLength: 0)
@@ -102,28 +104,32 @@ struct ContinueAsView: View {
             VStack(spacing: Space.lg) {
                 ZStack {
                     Circle().stroke(t.cardBorder, lineWidth: 3)
-                    Circle().trim(from: 0, to: state == .failed ? 0.01 : 0.7)
-                        .stroke(state == .failed ? t.red : t.text, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    Circle().trim(from: 0, to: state == .failed ? 0.01 : (state == .offline || state == .notEnabled) ? 1 : 0.7)
+                        .stroke(state == .failed ? t.red : (state == .offline || state == .notEnabled) ? t.textSecondary : t.text, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                         .rotationEffect(.degrees(-90))
-                    Image(systemName: faceID ? "faceid" : "lock").font(.system(size: 46, weight: .light)).foregroundStyle(t.text)
+                    Image(systemName: state == .notEnabled ? "info.circle" : faceID ? "faceid" : "lock").font(.system(size: 46, weight: .light)).foregroundStyle(t.text)
                 }.frame(width: 104, height: 104).accessibilityHidden(true)
                 Text("Continue as \(email)").font(.system(size: 34, weight: .bold)).tracking(-0.8)
                     .multilineTextAlignment(.center).minimumScaleFactor(0.5).lineLimit(2)
                     .accessibilityIdentifier("continue-title")
-                Text(faceID ? "Pass joins your Beebeeb account on this iPhone. Confirm with Face ID first: it never happens silently."
-                            : "Pass joins your Beebeeb account on this iPhone. Confirm with your passcode first: it never happens silently.")
+                Text(state == .notEnabled ? "Pass joins your Beebeeb account on this iPhone."
+                     : faceID ? "Pass joins your Beebeeb account on this iPhone. Confirm with Face ID first: it never happens silently."
+                              : "Pass joins your Beebeeb account on this iPhone. Confirm with your iPhone passcode first: it never happens silently.")
                     .font(.system(size: 17)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                 banner
             }.frame(maxWidth: .infinity)
             Spacer()
-            if state != .notEnabled {
+            if state == .notEnabled {
+                ContinueButton(title: "Use another way to sign in", id: "continue-other-way") { app.cancelContinue() }
+            } else {
                 ContinueButton(title: buttonTitle, icon: faceID ? "faceid" : nil, busy: state == .working,
                                dimmed: state == .offline, id: "continue-retry") { Task { await app.continueAsDrive() } }
                     .disabled(state == .offline)
+                Button { app.cancelContinue() } label: {
+                    Text("Use another way to sign in").font(.system(size: 17, weight: .medium)).frame(maxWidth: .infinity).frame(height: 36)
+                }.foregroundStyle(t.textSecondary).accessibilityIdentifier("continue-other-way")
             }
-            Button { app.cancelContinue() } label: {
-                Text("Use another way to sign in").font(.system(size: 17, weight: .medium)).frame(maxWidth: .infinity).frame(height: 36)
-            }.foregroundStyle(t.textSecondary).accessibilityIdentifier("continue-other-way")
         }
         .padding(.horizontal, 20).padding(.bottom, 12)
         .background(t.bg.ignoresSafeArea())
@@ -139,7 +145,7 @@ struct ContinueAsView: View {
         case .offline:
             ContinueNotice(title: "You're offline", text: "Connect to sign in. Nothing was sent.", icon: "icloud.slash", id: "continue-notice")
         case .notEnabled:
-            ContinueNotice(title: "Not turned on for Pass", text: "Sign in with your email and password. Pass joins your account from there.", id: "continue-notice")
+            ContinueNotice(title: "Beebeeb Pass isn't turned on for this account", text: "Nothing was signed in.", id: "continue-notice")
         default: EmptyView()
         }
     }

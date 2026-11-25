@@ -747,6 +747,7 @@ extension AppModel {
     /// pass-drive-signin stages (06 captures with these; 05 keeps them). Demo card for demo@beebeeb.io.
     fileprivate func applyDriveDebugStage(_ n: String) {
         let card = DriveCard(email: "demo@beebeeb.io", initial: "D", faceID: n != "drive-card-passcode")
+        let stageCard = n == "continue-prompting-passcode" ? DriveCard(email: card.email, initial: card.initial, faceID: false) : card
         switch n {
         case "drive-card", "drive-card-passcode": stage = .signedOut; showSignIn = true; driveCard = card
         case "drive-first-launch": stage = .signedOut; showSignIn = true; driveCard = card   // sign-in with the card instead of Welcome
@@ -763,7 +764,7 @@ extension AppModel {
         }
         // detectDrive() (App.swift .task) clears the card when no Drive is installed (simulator); put it back.
         if n.hasPrefix("drive-") || n.hasPrefix("continue-") {
-            Task { @MainActor in try? await Task.sleep(nanoseconds: 1_000_000_000); self.driveCard = self.driveCard ?? card }
+            Task { @MainActor in try? await Task.sleep(nanoseconds: 1_000_000_000); self.driveCard = self.driveCard ?? stageCard }
         }
     }
 }
