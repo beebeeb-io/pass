@@ -234,9 +234,9 @@ private struct DowngradePhraseView: View {
                 }
             }.buttonStyle(.plain).accessibilityIdentifier("downgrade-phrase-saved")
             Spacer()
+            ErrorLine(text: model.error)
             PrimaryButton(title: "Continue", id: "downgrade-phrase-continue") {
-                try? model.markPhraseSaved()
-                model.step = .faceId
+                if model.continueFromPhrase() { model.step = .faceId }
             }.disabled(!saved).opacity(saved ? 1 : 0.5)
         }
     }

@@ -35,6 +35,25 @@ final class UpgradeModel: ObservableObject {
     private var finalized = false
     private var touched = false   // sign_in locks the session's local vault; cancel then re-locks the app
     private static let saved = "upgrade-choice"   // "separate" | "merge:<id>" | "…|newer"
+    /// The Keep/Merge choice survives a lost UserDefaults: it is also written next to the offline vault (Application Support).
+    private static var choiceFile: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("upgrade-choice.txt")
+    }
+    static func saveChoice(_ tag: String, defaults: UserDefaults = .standard, file: URL? = nil) {
+        defaults.set(tag, forKey: saved)
+        let f = file ?? choiceFile
+        try? FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? tag.write(to: f, atomically: true, encoding: .utf8)
+    }
+    static func savedChoice(defaults: UserDefaults = .standard, file: URL? = nil) -> String? {
+        defaults.string(forKey: saved) ?? (try? String(contentsOf: file ?? choiceFile, encoding: .utf8))
+    }
+    static func clearChoice(defaults: UserDefaults = .standard, file: URL? = nil) {
+        defaults.removeObject(forKey: saved)
+        try? FileManager.default.removeItem(at: file ?? choiceFile)
+    }
+    /// Cancel aborts the journal only before a verified run (the crate refuses a verified one) and never after finalize.
+    nonisolated static func shouldAbortOnCancel(touched: Bool, finalized: Bool, verified: Bool) -> Bool { touched && !finalized && !verified }
 
     init(app: AppModel, resuming: Bool = false) {
         self.app = app; self.session = app.session; self.resuming = resuming
@@ -116,7 +135,7 @@ final class UpgradeModel: ObservableObject {
         guard ok else { wrongPhrase = true; return }
         guard let pl = await work({ try s.upgradePlan(target: nil) }) else { return }
         plan = pl
-        if resuming, let saved = UserDefaults.standard.string(forKey: Self.saved) {
+        if resuming, let saved = Self.savedChoice() {
             // The journal fixes the target and the rule: run again with the same ones.
             let parts = saved.split(separator: "|").map(String.init)
             choice = parts[0] == "separate" ? .separate : .merge(String(parts[0].dropFirst(6)))
@@ -151,7 +170,7 @@ final class UpgradeModel: ObservableObject {
         var tag: String
         switch c { case .separate: tag = "separate"; case .merge(let id): tag = "merge:\(id)" }
         if r == .keepNewer { tag += "|newer" }
-        UserDefaults.standard.set(tag, forKey: Self.saved)
+        Self.saveChoice(tag)
         done = 0; total = 0; step = .progress
         let s = session
         let bridge = ProgressBridge { [weak self] d, t in Task { @MainActor in self?.done = d; self?.total = t } }
@@ -171,7 +190,7 @@ final class UpgradeModel: ObservableObject {
         }
         guard await app.sealAfterUpgrade(email: email, password: password) else { step = .failed; return }
         password = ""
-        UserDefaults.standard.removeObject(forKey: Self.saved)
+        Self.clearChoice()
         step = .done
     }
 
@@ -188,6 +207,10 @@ extension UpgradeModel {
     /// Before the run: the local vault stays as it was. A sign-in locked the session, so the app goes back to its lock screen.
     func cancel() {
         guard canCancel else { return }
+        if Self.shouldAbortOnCancel(touched: touched, finalized: finalized, verified: report != nil) {
+            _ = try? session.upgradeAbort()   // a relaunch must not offer Resume for a run the user cancelled
+            Self.clearChoice()
+        }
         if touched && !finalized { app.lock() }
     }
 }

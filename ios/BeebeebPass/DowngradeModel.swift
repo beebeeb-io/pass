@@ -64,7 +64,14 @@ final class DowngradeModel: ObservableObject {
         }
     }
 
+    /// Phrase step Continue: the crate needs the unlocked local session. A refusal shows here and the step stays.
     func markPhraseSaved() throws { try session.localMarkPhraseSaved() }
+
+    /// Returns true when the flow may move on to Face ID.
+    func continueFromPhrase() -> Bool {
+        do { try markPhraseSaved(); error = nil; return true }
+        catch { self.error = AppModel.message(error); return false }
+    }
 
     /// The end: the local vault is already open (handed off after the copy); turn Face ID on if asked.
     /// Returns when done, so the flow can close.
