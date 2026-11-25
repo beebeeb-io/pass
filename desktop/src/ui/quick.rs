@@ -142,15 +142,14 @@ pub(super) fn quick(s: &State, t: &Theme) -> El {
                     .on_edit(|s: &mut State| &mut s.quick_query)
                     .on_submit(|s: &mut State, tx: &mut rune::Tx| {
                         #[cfg(target_os = "macos")]
-                        if let Some(&i) = s.quick_matches().first() {
-                            if s.open
+                        if let Some(&i) = s.quick_matches().first()
+                            && s.open
                                 .as_ref()
                                 .and_then(|o| o.items.get(i))
                                 .is_some_and(|(_, it)| matches!(it.item_type, ItemType::Login))
-                                && s.quick_fill(i, tx)
-                            {
-                                return;
-                            }
+                            && s.quick_fill(i, tx)
+                        {
+                            return;
                         }
                         let first = s
                             .quick_matches()

@@ -147,10 +147,10 @@ fn items() -> Vec<(Uuid, Item)> {
                 FieldKind::Pin,
             ][i % 5],
             value: format!("custom-value-{i}"),
-            requestable: i % 3 == 0,
+            requestable: i.is_multiple_of(3),
         });
         it.notes = format!("Notes for {}\nline two {i}", it.title);
-        it.favorite = i % 11 == 0;
+        it.favorite = i.is_multiple_of(11);
     };
     // 200 logins: 001-040 with TOTP, 041-043 with a passkey, every 7th with custom fields and notes.
     for i in 1..=200usize {

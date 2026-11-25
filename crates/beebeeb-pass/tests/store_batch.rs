@@ -47,19 +47,17 @@ impl LocalBackend for Counting {
     }
 }
 
-fn item(t: &LocalTransport<Counting>, v: Uuid) -> impl std::future::Future<Output = ()> + '_ {
-    async move {
-        t.put_item(
-            &v,
-            &Uuid::new_v4(),
-            &PutItem {
-                ciphertext: "AAAA".into(),
-                base_revision: 0,
-            },
-        )
-        .await
-        .unwrap();
-    }
+async fn item(t: &LocalTransport<Counting>, v: Uuid) {
+    t.put_item(
+        &v,
+        &Uuid::new_v4(),
+        &PutItem {
+            ciphertext: "AAAA".into(),
+            base_revision: 0,
+        },
+    )
+    .await
+    .unwrap();
 }
 
 async fn setup(b: Counting) -> (LocalTransport<Counting>, Uuid) {

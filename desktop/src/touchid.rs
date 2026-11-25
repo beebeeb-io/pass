@@ -100,10 +100,10 @@ fn create(service: &str) -> Result<Zeroizing<[u8; 32]>, HelloError> {
         .copy_bytes(&mut fresh[..])
         .map_err(|_| HelloError::Failed)?;
     // A new enrolment replaces any old secret; a missing one is fine.
-    if let Err(e) = delete_generic_password_options(options(service)) {
-        if e.code() != ERR_ITEM_NOT_FOUND {
-            return Err(failed(e));
-        }
+    if let Err(e) = delete_generic_password_options(options(service))
+        && e.code() != ERR_ITEM_NOT_FOUND
+    {
+        return Err(failed(e));
     }
     let mut o = options(service);
     o.set_access_control_options(AccessControlOptions::BIOMETRY_CURRENT_SET);
