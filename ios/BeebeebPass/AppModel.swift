@@ -76,7 +76,10 @@ final class AppModel: ObservableObject {
     private var termsDone = false
     private let fetch: URLSessionFetch
     private var password = ""
-    private let store = KeyStore()
+    let store = KeyStore()
+    var seam = ContinueSeam.live
+    var openedWithCard = false
+    var appFetch: URLSessionFetch { fetch }
 
     nonisolated static var apiBase: String {
         ProcessInfo.processInfo.environment["BB_API_BASE"]
@@ -86,7 +89,7 @@ final class AppModel: ObservableObject {
     init() {
         fetch = URLSessionFetch(base: Self.apiBase)
         session = PassSession.signedOut(fetch: fetch)
-        if store.sealed != nil { email = store.email ?? ""; stage = .locked; faceIdEnabled = store.faceIdEnabled }
+        if store.hasAccount { email = store.email ?? ""; stage = .locked; faceIdEnabled = store.faceIdEnabled }
         else if localExists(storage: GroupStorage.shared) { stage = .localLocked }
         #if DEBUG
         applyDebugStage()
@@ -107,7 +110,13 @@ final class AppModel: ObservableObject {
         #endif
     }
 
-    private func run<T>(_ work: @escaping @Sendable () throws -> T) async -> T? {
+    func persistLinked(_ s: PassSession, email: String) throws {
+        let device = store.deviceId
+        try store.linkedEnable { try s.sealMasterKey(password: $0) }
+        store.saveLinked(session: try s.sealSession(deviceId: device), email: email)
+    }
+
+    func run<T>(_ work: @escaping @Sendable () throws -> T) async -> T? {
         busy = true; error = nil
         defer { busy = false }
         do { return try await Task.detached(priority: .userInitiated, operation: work).value }
