@@ -507,4 +507,103 @@ mod platform_step {
         TEST_UNLOCK_AVAILABLE.with(|a| a.set(None));
         let _ = std::fs::remove_dir_all(root);
     }
+
+    fn fresh() -> State {
+        let dir = std::env::temp_dir().join(format!("bbpass-hyg-{}", Uuid::new_v4()));
+        State::with(dir, Net::new(Server::default()), "http://t/api".into(), false)
+    }
+
+    #[test]
+    fn lock_clears_every_offline_secret() {
+        let mut s = fresh();
+        s.local.words = zeroize::Zeroizing::new(vec!["word".to_string(); 12]);
+        s.local.pending = Some(zeroize::Zeroizing::new("pending-pw".into()));
+        s.local.password.text = "pw".into();
+        s.local.confirm.text = "pw".into();
+        s.local.check[0].text = "word".into();
+        s.upgrade.account_phrase.text = "account words".into();
+        s.backup.password.text = "bp".into();
+        s.backup.phrase.text = "bph".into();
+        s.downgrade.password.text = "dp".into();
+        s.downgrade.confirm.text = "dp".into();
+        s.downgrade.typed.text = "DELETE".into();
+        s.phrase.text = "typed remove words".into();
+        crate::ui::import::hide_password();
+        s.lock();
+        assert!(s.local.words.is_empty() && s.local.pending.is_none() && s.local.create.is_none());
+        assert!(s.local.password.text.is_empty() && s.local.check[0].text.is_empty());
+        assert!(s.upgrade.account_phrase.text.is_empty());
+        assert!(s.backup.password.text.is_empty() && s.backup.phrase.text.is_empty());
+        assert!(s.downgrade.password.text.is_empty() && s.downgrade.confirm.text.is_empty());
+        assert!(s.downgrade.typed.text.is_empty() && s.downgrade.copied.is_none());
+        assert!(s.phrase.text.is_empty() && !s.remove_is_open());
+    }
+
+    #[test]
+    fn lock_and_open_import_hide_the_file_password_again() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _ = Relaxed;
+        let mut s = fresh();
+        s.open_import();
+        assert!(!crate::ui::import::password_shown());
+        crate::ui::import::show_password(true);
+        s.open_import();
+        assert!(!crate::ui::import::password_shown(), "open resets it");
+        crate::ui::import::show_password(true);
+        s.lock();
+        assert!(!crate::ui::import::password_shown(), "lock resets it");
+    }
+
+    #[test]
+    fn save_as_file_is_unique_private_and_marked_secret() {
+        let mut s = fresh();
+        s.start_local();
+        let words = s.local.words.join(" ");
+        let out = std::env::temp_dir().join(format!("bbpass-key-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&out).unwrap();
+        s.local_save_key_in(&out);
+        s.local_save_key_in(&out);
+        let mut names: Vec<_> = std::fs::read_dir(&out)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 2, "the second save never replaces the first: {names:?}");
+        for p in &names {
+            let n = p.file_name().unwrap().to_str().unwrap();
+            assert!(n.starts_with("beebeeb-master-key-") && n.ends_with(".txt"), "{n}");
+            let body = std::fs::read_to_string(p).unwrap();
+            assert!(body.contains(&words) && body.contains("secret file"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(p).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+        }
+        assert!(s.local.save_note.as_deref().unwrap().contains("secret"));
+        let _ = std::fs::remove_dir_all(out);
+    }
+
+    #[test]
+    fn turning_on_hello_or_recovering_reloads_the_vault_file() {
+        let mut s = fresh();
+        let words = s.test_make_local(PASSWORD);
+        s.lock();
+        settle(&mut s);
+        // The file in the window is stale; the unlock must read root.json again.
+        let before = s.local.file.as_ref().unwrap().created_ms;
+        s.local.file.as_mut().unwrap().created_ms = before + 1;
+        s.lock_ui.forgot = true;
+        s.lock_ui.phrase.text = words.join(" ");
+        s.lock_ui.new_password.text = "another long password 77".into();
+        s.submit_recover();
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        assert_eq!(
+            s.local.file.as_ref().unwrap().created_ms,
+            before,
+            "the window's copy was read again from disk"
+        );
+    }
 }

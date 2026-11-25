@@ -11,6 +11,21 @@ const PATH_HINT: &str = "C:\\Users\\you\\Downloads\\export.json";
 /// Whether the file password shows its characters; the view's alone, reset on every open of the pane.
 static SHOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The file password is hidden again (opening the pane, locking).
+pub(crate) fn hide_password() {
+    SHOW.store(false, Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn password_shown() -> bool {
+    SHOW.load(Relaxed)
+}
+
+#[cfg(test)]
+pub(crate) fn show_password(on: bool) {
+    SHOW.store(on, Relaxed);
+}
+
 /// The eye of the other password fields (the local vault's), drawn from boxes; shown, it is struck through.
 fn eye_icon(shown: bool, t: &Theme) -> El {
     let c = if shown { t.text } else { t.text_secondary };

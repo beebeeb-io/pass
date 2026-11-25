@@ -90,6 +90,21 @@ impl LockUi {
     }
 }
 
+/// An offline vault opened (or not): `root.json` may have changed on disk (platform unlock added, password
+/// replaced), so the window's copy is read again with the result.
+fn local_opened(dir: &Path, r: Result<Opened, Fail>) -> Done {
+    let file = r.is_ok().then(|| flow::local::load_file(dir)).flatten();
+    Done::Apply(Box::new(move |s: &mut State| match r {
+        Ok(o) => {
+            if file.is_some() {
+                s.local.file = file;
+            }
+            s.opened(o);
+        }
+        Err(f) => s.unlock_failed(&f),
+    }))
+}
+
 /// The picker's words for each `AUTO_LOCK` preset.
 pub fn auto_lock_words(i: usize) -> String {
     match AUTO_LOCK[i % AUTO_LOCK.len()] {
@@ -208,7 +223,7 @@ impl State {
             }
             self.problem = None;
             let (session, dir) = (self.session.clone(), self.dir.clone());
-            self.spawn(move || Done::Opened(flow::unlock_local(&session, &dir, How::Hello)));
+            self.spawn(move || local_opened(&dir, flow::unlock_local(&session, &dir, How::Hello)));
             return;
         }
         let Some(bag) = self.keybag.clone() else {
@@ -247,7 +262,7 @@ impl State {
         self.password.clear();
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || Done::Opened(flow::unlock_local(&session, &dir, how(pw))));
+        self.spawn(move || local_opened(&dir, flow::unlock_local(&session, &dir, how(pw))));
     }
 
     pub fn toggle_forgot(&mut self) {
@@ -275,7 +290,9 @@ impl State {
         self.lock_ui.new_password.clear();
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || Done::Opened(flow::local::recover(&session, &dir, &phrase, pw)));
+        self.spawn(move || {
+            local_opened(&dir, flow::local::recover(&session, &dir, &phrase, pw))
+        });
     }
 
     /// Lock now: the plaintext goes from the window and, on a worker, from the session; the keybag stays.
@@ -342,6 +359,20 @@ impl State {
         self.link.code.clear();
         self.link.password.clear();
         self.link.problem = None;
+        // The offline-mode secrets: the words and the create in progress, the password waiting for the platform step.
+        self.local.reset(LocalStep::Password);
+        if self.downgrade.copied.is_some() {
+            flow::downgrade::discard(&self.dir);
+        }
+        let keep_copy = self.downgrade.keep_copy;
+        self.downgrade = downgrade::DowngradeUi::default();
+        self.downgrade.keep_copy = keep_copy;
+        self.upgrade.account_phrase.clear();
+        self.backup.password.clear();
+        self.backup.phrase.clear();
+        self.phrase.clear();
+        self.remove_back();
+        crate::ui::import::hide_password();
     }
 
     // -- auto-lock and the frame clock --------------------------------------------------------------------
