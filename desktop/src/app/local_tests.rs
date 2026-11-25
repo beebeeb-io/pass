@@ -617,4 +617,90 @@ mod platform_step {
         TEST_UNLOCK_AVAILABLE.with(|a| a.set(None));
         let _ = std::fs::remove_dir_all(root);
     }
+
+    /// The name the accessibility tree gives the element keyed `key` (UIA's Name: what the probe's read-secret and
+    /// uia-words read).
+    fn name(rt: &Runtime<State>, key: &str) -> Option<String> {
+        fn find<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+            if v["key"] == key {
+                return Some(v);
+            }
+            v["children"].as_array()?.iter().find_map(|c| find(c, key))
+        }
+        let tree = rt.accessibility_json();
+        let v = find(&tree, key)?;
+        v["name"]
+            .as_str()
+            .or_else(|| v["value"].as_str())
+            .map(str::to_string)
+    }
+
+    /// po-95: the first steps of the real check's step A (offline-probe-final-a.txt), pressed where they are drawn on a
+    /// fresh data dir: welcome-offline, the twelve local-word-N, local-saved, local-wrote, then local-check-0..2 named
+    /// "Word N" and local-confirm-go. A step-A run that stops before local-check-0 while this passes is not the app
+    /// (11-25: a Windows Security prompt left on the VM's desktop took the clicks).
+    #[test]
+    fn step_a_first_steps_pressed_where_they_are_drawn_reach_the_confirm_fields() {
+        let root = std::env::temp_dir().join(format!("bbpass-po95-{}", Uuid::new_v4()));
+        let s = State::with(
+            root.join("data"),
+            Net::new(Server::default()),
+            "http://127.0.0.1:9".into(),
+            false,
+        );
+        assert_eq!(s.screen, Screen::Welcome);
+        let mut rt = Runtime::new(
+            s,
+            crate::ui::view,
+            MAIN_SIZE,
+            Env {
+                system_dark: false,
+                scale: 1.0,
+            },
+        );
+        frames(&mut rt);
+        tap(&mut rt, "welcome-offline");
+        assert_eq!(rt.state.screen, Screen::Local, "{:?}", rt.state.problem);
+        assert_eq!(rt.state.local.step, LocalStep::Phrase);
+        // read-secret:local-word- reads the twelve words by their ids.
+        let words: Vec<String> = (1..=12)
+            .map(|n| {
+                name(&rt, &format!("local-word-{n}"))
+                    .unwrap_or_else(|| panic!("no local-word-{n} on the screen"))
+            })
+            .collect();
+        assert_eq!(words, *rt.state.local.words, "the ids are not the words");
+        // The box comes first: unticked, "I saved it, verify" is drawn off and a press changes nothing.
+        tap(&mut rt, "local-wrote");
+        assert_eq!(rt.state.local.step, LocalStep::Phrase);
+        tap(&mut rt, "local-saved");
+        assert!(
+            rt.state.local.saved_ack,
+            "the press on local-saved did nothing"
+        );
+        tap(&mut rt, "local-wrote");
+        assert_eq!(rt.state.local.step, LocalStep::Confirm);
+        // uia-words:local-check-:local-word- reads "Word N" from each field and types word N.
+        for i in 0..3 {
+            let key = format!("local-check-{i}");
+            assert!(bounds(&rt, &key).is_some(), "no {key} on the screen");
+            let label = name(&rt, &key).unwrap_or_else(|| panic!("{key} has no name"));
+            let n: usize = label
+                .strip_prefix("Word ")
+                .and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("{key} is named {label:?}, not \"Word N\""));
+            assert_eq!(n, rt.state.local.check_at[i] + 1, "{key}");
+            rt.state.local.check[i].replace_text(words[n - 1].clone());
+        }
+        frames(&mut rt);
+        tap(&mut rt, "local-confirm-go");
+        assert_eq!(
+            rt.state.local.step,
+            LocalStep::Password,
+            "{:?}",
+            rt.state.problem
+        );
+        assert!(bounds(&rt, "local-password").is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
