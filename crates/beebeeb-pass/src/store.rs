@@ -1,7 +1,10 @@
 //! On-device store: a `PassTransport` on a `LocalBackend` with the server's revision, tombstone, history and
 //! attachment rules, so `SyncClient` behaves the same. Only ciphertext is ever stored.
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -93,6 +96,47 @@ struct State {
     /// Open batches: while above zero, mutations stay in memory and `dirty` records that a flush is owed.
     batch: u32,
     dirty: bool,
+    /// Set when a re-read after a failed write could not read the file: memory may differ from the disk,
+    /// so every later write fails until the store is reopened.
+    broken: bool,
+}
+
+/// Minimal async mutex (no runtime dependency): serialises the write-then-reload sequences.
+#[derive(Default)]
+struct Gate(Mutex<(bool, Vec<Waker>)>);
+
+struct GateGuard<'a>(&'a Gate);
+
+struct Acquire<'a>(&'a Gate);
+
+impl<'a> Future for Acquire<'a> {
+    type Output = GateGuard<'a>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut g = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        if g.0 {
+            g.1.push(cx.waker().clone());
+            Poll::Pending
+        } else {
+            g.0 = true;
+            Poll::Ready(GateGuard(self.0))
+        }
+    }
+}
+
+impl Gate {
+    fn lock(&self) -> Acquire<'_> {
+        Acquire(self)
+    }
+}
+
+impl Drop for GateGuard<'_> {
+    fn drop(&mut self) {
+        let mut g = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        g.0 = false;
+        for w in g.1.drain(..) {
+            w.wake();
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,6 +151,7 @@ struct AttMeta {
 pub struct LocalTransport<B: LocalBackend> {
     backend: B,
     state: Mutex<State>,
+    gate: Gate,
 }
 
 fn http(status: u16, body: &str) -> TransportError {
@@ -168,7 +213,9 @@ impl<B: LocalBackend> LocalTransport<B> {
                 seq: 0,
                 batch: 0,
                 dirty: false,
+                broken: false,
             }),
+            gate: Gate::default(),
         })
     }
     pub fn backend(&self) -> &B {
@@ -198,10 +245,24 @@ impl<B: LocalBackend> LocalTransport<B> {
 
     /// Writes the current state through the backend. The lock is never held across the await; if another
     /// mutation landed meanwhile the newest state is written again, so an older write never wins.
-    async fn persist(&self) -> Result<(), TransportError> {
+    /// Persist, and on failure restore the disk state, all under one gate hold so no other write can
+    /// land between the failed write and the re-read.
+    async fn persist_or_reload(&self) -> Result<(), TransportError> {
+        let _gate = self.gate.lock().await;
+        if let Err(e) = self.persist_locked().await {
+            self.reload().await;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    async fn persist_locked(&self) -> Result<(), TransportError> {
         loop {
             let (bytes, g) = {
                 let st = self.st()?;
+                if st.broken {
+                    return Err(http(500, "local store: unreadable after a failed write, reopen"));
+                }
                 let f = StoreFile {
                     v: STORE_V,
                     vaults: st.vaults.values().map(clone_vault).collect(),
@@ -220,16 +281,31 @@ impl<B: LocalBackend> LocalTransport<B> {
 
     /// Re-reads the store after a failed write so memory never runs ahead of the disk.
     async fn reload(&self) {
-        if let Ok(Some(bytes)) = self.backend.read(STORE_FILE).await {
-            if let Ok(f) = serde_json::from_slice::<StoreFile>(&bytes)
-                && let Ok(mut st) = self.st()
-            {
-                st.vaults = f.vaults.into_iter().map(|v| (v.row.id, v)).collect();
-                st.seq += 1;
+        match self.backend.read(STORE_FILE).await {
+            Ok(Some(bytes)) => match serde_json::from_slice::<StoreFile>(&bytes) {
+                Ok(f) => {
+                    if let Ok(mut st) = self.st() {
+                        st.vaults = f.vaults.into_iter().map(|v| (v.row.id, v)).collect();
+                        st.seq += 1;
+                    }
+                }
+                Err(_) => self.mark_broken(),
+            },
+            // The file is gone: the disk holds nothing.
+            Ok(None) => {
+                if let Ok(mut st) = self.st() {
+                    st.vaults.clear();
+                    st.seq += 1;
+                }
             }
-        } else if let Ok(mut st) = self.st() {
-            st.vaults.clear();
-            st.seq += 1;
+            // Unreadable: keep memory (the disk file is intact), refuse writes until reopened.
+            Err(_) => self.mark_broken(),
+        }
+    }
+
+    fn mark_broken(&self) {
+        if let Ok(mut st) = self.st() {
+            st.broken = true;
         }
     }
 
@@ -240,6 +316,9 @@ impl<B: LocalBackend> LocalTransport<B> {
     ) -> Result<T, TransportError> {
         let (out, deferred) = {
             let mut st = self.st()?;
+            if st.broken {
+                return Err(http(500, "local store: unreadable after a failed write, reopen"));
+            }
             let out = f(&mut st.vaults)?;
             st.seq += 1;
             let deferred = st.batch > 0;
@@ -251,10 +330,7 @@ impl<B: LocalBackend> LocalTransport<B> {
         if deferred {
             return Ok(out);
         }
-        if let Err(e) = self.persist().await {
-            self.reload().await;
-            return Err(e);
-        }
+        self.persist_or_reload().await?;
         Ok(out)
     }
 
@@ -274,9 +350,8 @@ impl<B: LocalBackend> LocalTransport<B> {
             st.batch = st.batch.saturating_sub(1);
             st.batch == 0 && std::mem::take(&mut st.dirty)
         };
-        if owed && let Err(e) = self.persist().await {
-            self.reload().await;
-            return Err(e);
+        if owed {
+            self.persist_or_reload().await?;
         }
         Ok(())
     }
@@ -287,6 +362,7 @@ impl<B: LocalBackend> LocalTransport<B> {
             st.batch = 0;
             st.dirty = false;
         }
+        let _gate = self.gate.lock().await;
         self.reload().await;
     }
 
