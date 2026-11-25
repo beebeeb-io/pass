@@ -1002,6 +1002,7 @@ fn interrupted_attachment_is_deleted_and_copied_again() {
                 .clone();
             let mut s = fake.0.borrow_mut();
             let e = s.atts.entry(a.id).or_default();
+            e.slot = (seed.vault, id);
             e.chunks.insert(0, b"stale".to_vec());
         }
         go(
@@ -1374,6 +1375,7 @@ fn verify_fails_when_the_account_vault_key_does_not_open_with_the_account_root()
             .wrapped_key = lrow.wrapped_key;
         let mut j: Journal = serde_json::from_str(&saved.borrow()).unwrap();
         let mut l = lc(&seed.shared);
+        l.list_vaults(&lroot).await.unwrap();
         let mut r = rc(&fake);
         let rep = upgrade::verify(&mut l, &mut r, &aroot, &mut j)
             .await
