@@ -104,6 +104,16 @@ impl PassSession {
         g.auth.adopt_session(&token);
 
         let g = &mut *g;
+        // Both known states prove the key before any other call; anything else is not trusted.
+        if !matches!(
+            field(&text, "key_state").as_deref(),
+            Some("locked" | "legacy")
+        ) {
+            block_on(g.auth.sign_out_remote());
+            g.client.lock();
+            g.client = new_client(&g.driver);
+            return Err(err("app_session_bad_key_state"));
+        }
         let proven = match g.auth.unlock(&master) {
             Ok(()) => block_on(prove_key(g.auth.driver(), &master)),
             Err(e) => Err(e),
@@ -158,6 +168,10 @@ mod tests {
         host_status: u16,
         app_session: u16,
         refuse_proof: bool,
+        /// `key_state` in the 201; None = field missing.
+        key_state: Option<&'static str>,
+        /// Locked: every non-proof path is 403 until key-proof/finish.
+        proven: Mutex<bool>,
         products: &'static str,
         log: Mutex<Vec<(String, String, Option<String>)>>,
     }
@@ -168,6 +182,8 @@ mod tests {
                 host_status: 200,
                 app_session: 201,
                 refuse_proof: false,
+                key_state: Some("locked"),
+                proven: Mutex::new(false),
                 products: r#"["drive","pass"]"#,
                 log: Mutex::default(),
             }
@@ -190,19 +206,37 @@ mod tests {
                 status: 200,
                 body: v,
             };
+            let gated = self.key_state == Some("locked")
+                && t.as_deref() == Some(NEW)
+                && !*self.proven.lock().unwrap()
+                && !p.starts_with("/v1/auth/key-proof/")
+                && p != "/v1/auth/logout";
             let (status, body) = match (m.as_str(), p.as_str(), t.as_deref()) {
+                _ if gated => (403, r#"{"error":"caller_not_proven"}"#.to_string()),
                 ("GET", "/v1/auth/me", Some(HOST)) if self.host_status != 200 => {
                     (self.host_status, "{}".to_string())
                 }
                 ("GET", "/v1/auth/me", Some(HOST)) => {
                     (200, r#"{"email":"a@beebeeb.io"}"#.to_string())
                 }
-                ("POST", "/v1/auth/app-session", Some(HOST)) if self.host_status != 200 => {
-                    (self.host_status, "{}".to_string())
-                }
+                ("POST", "/v1/auth/app-session", Some(HOST)) if self.host_status != 200 => (
+                    self.host_status,
+                    match self.host_status {
+                        403 => r#"{"error":"caller_not_proven"}"#.to_string(),
+                        429 => r#"{"error":"rate_limited"}"#.to_string(),
+                        _ => "{}".to_string(),
+                    },
+                ),
                 ("POST", "/v1/auth/app-session", Some(HOST)) => (
                     self.app_session,
-                    format!(r#"{{"session_id":"s","session_token":"{NEW}","expires_at":1}}"#),
+                    match self.key_state {
+                        Some(k) => format!(
+                            r#"{{"session_id":"s","session_token":"{NEW}","expires_at":1,"key_state":"{k}"}}"#
+                        ),
+                        None => format!(
+                            r#"{{"session_id":"s","session_token":"{NEW}","expires_at":1}}"#
+                        ),
+                    },
                 ),
                 ("POST", "/v1/auth/key-proof/start", Some(NEW)) => (
                     200,
@@ -218,6 +252,7 @@ mod tests {
                     if self.refuse_proof {
                         (401, r#"{"error":"bad_proof"}"#.to_string())
                     } else {
+                        *self.proven.lock().unwrap() = true;
                         (200, "{}".to_string())
                     }
                 }
@@ -324,6 +359,80 @@ mod tests {
         srv.host_status = 404;
         let (r, s) = run(Arc::new(srv));
         assert_eq!(msg(r), "app_session_off");
+        assert!(!s.is_signed_in());
+    }
+
+    #[test]
+    fn locked_session_calls_only_proof_before_the_proof() {
+        let srv = Arc::new(Server::new());
+        let (r, s) = run(srv.clone());
+        assert_eq!(r.unwrap(), ContinueResult::SignedIn);
+        assert!(s.is_signed_in() && s.is_unlocked());
+        let log = srv.log.lock().unwrap();
+        let fin = log
+            .iter()
+            .position(|(_, p, _)| p == "/v1/auth/key-proof/finish")
+            .unwrap();
+        for (_, p, t) in &log[..fin] {
+            assert!(
+                t.as_deref() != Some(NEW) || p.starts_with("/v1/auth/key-proof/"),
+                "{p} before the proof"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_key_state_signs_in() {
+        let mut srv = Server::new();
+        srv.key_state = Some("legacy");
+        let (r, s) = run(Arc::new(srv));
+        assert_eq!(r.unwrap(), ContinueResult::SignedIn);
+        assert!(s.is_signed_in());
+    }
+
+    fn bad_key_state(srv: Server) {
+        let srv = Arc::new(srv);
+        let (r, s) = run(srv.clone());
+        assert_eq!(msg(r), "app_session_bad_key_state");
+        assert!(!s.is_signed_in() && !s.is_unlocked());
+        let log = srv.log.lock().unwrap();
+        assert!(log
+            .iter()
+            .any(|(m, p, t)| m == "POST" && p == "/v1/auth/logout" && t.as_deref() == Some(NEW)));
+        assert!(!log
+            .iter()
+            .any(|(_, p, _)| p.starts_with("/v1/auth/key-proof/")));
+    }
+
+    #[test]
+    fn missing_key_state_revokes_and_signs_out() {
+        let mut srv = Server::new();
+        srv.key_state = None;
+        bad_key_state(srv);
+    }
+
+    #[test]
+    fn unknown_key_state_revokes_and_signs_out() {
+        let mut srv = Server::new();
+        srv.key_state = Some("weird");
+        bad_key_state(srv);
+    }
+
+    #[test]
+    fn caller_not_proven_403_keeps_its_code() {
+        let mut srv = Server::new();
+        srv.host_status = 403;
+        let (r, s) = run(Arc::new(srv));
+        assert_eq!(msg(r), "caller_not_proven");
+        assert!(!s.is_signed_in());
+    }
+
+    #[test]
+    fn rate_limited_429_keeps_its_code() {
+        let mut srv = Server::new();
+        srv.host_status = 429;
+        let (r, s) = run(Arc::new(srv));
+        assert_eq!(msg(r), "rate_limited");
         assert!(!s.is_signed_in());
     }
 

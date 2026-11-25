@@ -66,7 +66,7 @@ extension AppModel {
         switch result {
         case .failure(let e):
             let raw = Self.message(e).lowercased() + " \(e)".lowercased()
-            if raw.contains("host_signed_out") { driveCard = nil; continueState = .idle }
+            if raw.contains("host_signed_out") || raw.contains("caller_not_proven") || raw.contains("app_session_off") { driveCard = nil; continueState = .idle }
             else if raw.contains("offline") || raw.contains("network") { continueState = .offline }
             else { continueState = .failed }
         case .success(.notEnabled): continueState = .notEnabled

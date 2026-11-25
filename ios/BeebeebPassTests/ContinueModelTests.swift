@@ -86,6 +86,26 @@ final class ContinueModelTests: XCTestCase {
         XCTAssertNotEqual(m.stage, .unlocked)
     }
 
+    func testCallerNotProvenAndAppSessionOffClearCardAndGoIdle() async {
+        for code in ["caller_not_proven", "app_session_off"] {
+            let m = AppModel(); m.seam = seam(result: .failure(PassFfiError.Failed(message: code)))
+            await m.detectDrive()
+            XCTAssertNotNil(m.driveCard)
+            await m.continueAsDrive()
+            XCTAssertNil(m.driveCard, code)
+            XCTAssertEqual(m.continueState, .idle, code)
+            XCTAssertNotEqual(m.stage, .unlocked)
+        }
+    }
+
+    func testRateLimitedIsFailed() async {
+        let m = AppModel(); m.seam = seam(result: .failure(PassFfiError.Failed(message: "rate_limited")))
+        await m.detectDrive()
+        await m.continueAsDrive()
+        XCTAssertEqual(m.continueState, .failed)
+        XCTAssertNotNil(m.driveCard)
+    }
+
     /// Drive's token goes to the host side only; Pass's app fetch (the one `signOut` revokes with) is not used for it.
     func testHostSideNeverUsesAppFetch() async {
         let m = AppModel()
