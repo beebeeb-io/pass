@@ -3,7 +3,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use beebeeb_pass::TransportError;
 use beebeeb_pass::api::*;
 use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::cache::{CachedItem, MemoryCache, PassCache};
@@ -12,6 +11,7 @@ use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType};
 use beebeeb_pass::sync::SyncClient;
+use beebeeb_pass::TransportError;
 use sha1::{Digest, Sha1};
 use uuid::Uuid;
 
@@ -182,6 +182,31 @@ fn breach_check_compares_the_suffix_locally() {
         0
     );
     assert!(!drv.paths.borrow().iter().any(|p| p.contains("hunter2")));
+}
+
+#[test]
+fn local_report_has_every_category_but_breached_and_no_network() {
+    let (v, a, b) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let now = 2_000_000_000_000;
+    let items = vec![
+        (v, a, login("a", "http://x.example", "password1", now)),
+        (
+            v,
+            b,
+            login(
+                "b",
+                "https://y.example",
+                "password1",
+                now - 400 * 24 * 3600 * 1000,
+            ),
+        ),
+    ];
+    let r = health::local_report(&items, now);
+    assert_eq!(r.weak.len(), 2);
+    assert_eq!(r.reused, vec![vec![flag(v, a), flag(v, b)]]);
+    assert_eq!(r.http, vec![flag(v, a)]);
+    assert_eq!(r.old, vec![flag(v, b)]);
+    assert!(r.breached.is_empty());
 }
 
 #[test]
