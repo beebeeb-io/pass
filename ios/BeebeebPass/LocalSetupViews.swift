@@ -239,11 +239,23 @@ private struct ShareFileSheet: UIViewControllerRepresentable {
 
 private struct SharedFile: Identifiable { let id = UUID(); let url: URL }
 
-/// Writes `text` to a temp file, returns its URL (the caller deletes it after the share sheet).
-private func tempFile(_ name: String, _ text: String) -> URL? {
-    let u = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-    do { try text.write(to: u, atomically: true, encoding: .utf8); return u } catch { return nil }
+/// Files that hold secrets and are handed to the share sheet; swept from the temp folder at every launch.
+enum SecretFile {
+    static let leftoverNames = ["beebeeb-master-key.txt", "import-report.csv", "beebeeb-pass.bbpass-backup"]
+
+    /// Writes `text` into `dir` (default: the temp folder) with complete file protection; returns its URL.
+    static func write(_ name: String, _ text: String, in dir: URL = FileManager.default.temporaryDirectory) -> URL? {
+        let u = dir.appendingPathComponent(name)
+        do { try Data(text.utf8).write(to: u, options: [.atomic, .completeFileProtection]); return u } catch { return nil }
+    }
+
+    /// Deletes the known leftovers from `dir`. Called once at launch, before the first screen.
+    static func sweepLeftovers(in dir: URL = FileManager.default.temporaryDirectory) {
+        for n in leftoverNames { try? FileManager.default.removeItem(at: dir.appendingPathComponent(n)) }
+    }
 }
+
+private func tempFile(_ name: String, _ text: String) -> URL? { SecretFile.write(name, text) }
 
 // MARK: Welcome (PI-O01)
 
