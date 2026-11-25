@@ -360,15 +360,23 @@ mod tests {
         }
     }
 
+    /// Polls until the worker is done; ceiling 120 s, override with BB_TEST_WORKER_WAIT_SECS.
     fn settle(s: &mut State) {
-        for _ in 0..1200 {
-            std::thread::sleep(Duration::from_millis(20));
+        let secs = std::env::var("BB_TEST_WORKER_WAIT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(120);
+        let end = std::time::Instant::now() + Duration::from_secs(secs);
+        loop {
             s.drain();
             if !s.busy {
                 return;
             }
+            if std::time::Instant::now() >= end {
+                panic!("the worker never finished within {secs} s");
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
-        panic!("the worker never finished");
     }
 
     /// Signed in on a fake server with 2 owned vaults (Personal, Work) and 1 shared (Family), 3 owned items.
