@@ -13,6 +13,7 @@ struct SignInView: View {
         Task { await app.signIn(email: email.trimmingCharacters(in: .whitespaces), password: password) }
     }
 
+    private static let endedNotice = "Sign in again"
     private static let web = "https://app.beebeeb.io"
 
     private func viaDevice() {
@@ -22,7 +23,11 @@ struct SignInView: View {
     }
 
     var body: some View {
-        if app.link != nil { DeviceLinkView() } else { form }
+        if app.link != nil { DeviceLinkView() } else {
+            form.fullScreenCover(isPresented: Binding(get: { app.continueState != .idle }, set: { if !$0 { app.cancelContinue() } })) {
+                ContinueAsView()
+            }
+        }
     }
 
     private var form: some View {
@@ -33,6 +38,10 @@ struct SignInView: View {
             Text("Sign in to Pass").font(.system(size: 34, weight: .bold)).tracking(-0.8)
             Text("One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
                 .font(.system(size: 17)).foregroundStyle(t.textSecondary)
+            if let notice = app.error, notice.hasPrefix(Self.endedNotice) {
+                ContinueNotice(title: notice, text: "Your session ended. Enter your email and password to continue.", id: "session-ended")
+            }
+            if let card = app.driveCard { DriveContinueCard(card: card) }
             BBField(label: "Email", icon: "envelope", text: $email, id: "email") { EmptyView() }
                 .keyboardType(.emailAddress).textContentType(.username)
             BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "password", onSubmit: submit) {
@@ -46,7 +55,7 @@ struct SignInView: View {
                 Button {} label: { Label("Use a passkey", systemImage: "person.badge.key").underline() }
                     .accessibilityIdentifier("use-passkey")
             }.font(.system(size: 15)).foregroundStyle(t.textSecondary)
-            ErrorLine(text: app.error)
+            ErrorLine(text: (app.error ?? "").hasPrefix(Self.endedNotice) ? nil : app.error)
             Spacer()
             PrimaryButton(title: "Sign in", busy: app.busy, id: "sign-in", action: submit)
             .disabled(email.isEmpty || password.isEmpty)
@@ -218,13 +227,16 @@ struct UnlockView: View {
             Text(app.email).font(.system(size: 15)).foregroundStyle(t.textTertiary)
             Spacer()
             if app.faceIdFailed {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Face ID didn't recognize you").font(.system(size: 14, weight: .semibold))
-                    Text("Nothing was unlocked. Try again, or use your password.").font(.system(size: 14))
-                }.foregroundStyle(t.redText).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("faceid-failed")
+                ContinueNotice(title: "Face ID didn't recognize you",
+                             text: app.isLinked ? "Nothing was unlocked. Try again." : "Nothing was unlocked. Try again, or use your password.",
+                             red: true, id: "faceid-failed")
             }
             ErrorLine(text: app.error)
-            if app.faceIdEnabled && !usePassword {
+            if app.isLinked {
+                ContinueButton(title: app.faceIdFailed ? "Try Face ID again" : "Unlock with Face ID", icon: "faceid", busy: app.busy, id: "unlock-linked") {
+                    Task { await app.unlockLinked() }
+                }
+            } else if app.faceIdEnabled && !usePassword {
                 PrimaryButton(title: app.faceIdFailed ? "Try Face ID again" : "Unlock with Face ID", busy: app.busy, id: "faceid-unlock") {
                     Task { await app.unlockWithFaceID() }
                 }
@@ -236,7 +248,10 @@ struct UnlockView: View {
             }
             Button("Sign out") { Task { await app.signOut() } }.foregroundStyle(t.textTertiary).accessibilityIdentifier("unlock-sign-out")
         }.padding(.horizontal, 20).padding(.bottom, 12)
-        .task { if app.faceIdEnabled { await app.unlockWithFaceID() } }
+        .task {
+            if app.isLinked { if app.debugStageName == nil { await app.unlockLinked() } }
+            else if app.faceIdEnabled { await app.unlockWithFaceID() }
+        }
     }
 }
 
