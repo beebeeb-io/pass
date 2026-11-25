@@ -405,6 +405,7 @@ final class AppModel: ObservableObject {
     // MARK: lock
 
     func lock() {
+        PasskeyIdentities.invalidate()   // pa-112: a sync in flight must not write after this lock
         Task { await PasskeyIdentities.clear() }   // po-i16
         session.lock(); items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []
         faceIdFailed = false
@@ -719,6 +720,8 @@ extension AppModel {
         case "faceid", "faceid-unavailable": stage = .localSetup(.faceId)
         case "import": stage = .localSetup(.importFiles)
         case _ where n.hasPrefix("import-"): stage = .localSetup(.importFiles)
+        case "lock-race-check", "lock-race-check-broken":   // pa-112 proof: logs the identity count after a lock during a sync
+            Task { let n = await PasskeyIdentities.debugLockRaceCheck(broken: n.hasSuffix("broken")); NSLog("pa112-lock-race identities=%d", n) }
         case "passkey-register": Task { await debugRegisterPasskey() }   // po-i16 real check (PasskeyIdentities.swift)
         case "unlock-local": Task { _ = await localUnlockPassword("debug-pw-1234") }   // po-i13 real check: opens the seeded vault
         case _ where n.hasPrefix("lock-"): stage = .localLocked
