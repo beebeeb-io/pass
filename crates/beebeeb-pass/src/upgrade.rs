@@ -11,6 +11,7 @@ use beebeeb_core::product_keys::ProductKey;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::api::{b64, unb64, CreateVault, PassTransport, PutItem};
 use crate::attach::{self, copy_frames, CHUNK_SIZE};
@@ -18,6 +19,7 @@ use crate::cache::PassCache;
 use crate::envelope::{unwrap_vault_key, wrap_vault_key, ItemKey, VaultKey};
 use crate::error::{PassError, TransportError};
 use crate::model::{Attachment, Item, ItemType};
+use crate::store::LocalBackend;
 use crate::sync::{SyncClient, VaultInfo};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -55,6 +57,9 @@ pub struct UpgradePlan {
     pub account_vaults: Vec<VaultInfo>,
     pub same_root: bool,
     pub duplicates: Vec<Duplicate>,
+    /// Local vault ids that already exist in the account (a downgrade kept the account copy): a Separate
+    /// copy puts over them at the current revision; Merge into one of them is the other way.
+    pub already_in_account: Vec<Uuid>,
 }
 
 /// What `run` has done. Step keys: `v:{vault}`, `i:{vault}:{item}`, `a:{vault}:{item}:{attachment}`.
@@ -81,6 +86,14 @@ pub struct Journal {
     /// Merge: the target vault's live items when the merge began, item id -> attachment count.
     #[serde(default)]
     pub before: BTreeMap<String, usize>,
+    /// Item step key -> SHA-256 (hex) of the local ciphertext it copied: an item edited after its step
+    /// is copied again on resume.
+    #[serde(default)]
+    pub hashes: BTreeMap<String, String>,
+    /// Tag of the account the journal belongs to (a hash of the account root, never the key); a run
+    /// signed into another account starts over.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 pub struct Progress {
@@ -109,7 +122,36 @@ struct LocalItem {
     vault: Uuid,
     id: Uuid,
     item: Item,
-    key: Option<[u8; 32]>,
+    key: Option<ItemKey>,
+    /// SHA-256 (hex) of the stored local ciphertext.
+    ct_hash: String,
+}
+
+fn hash_hex(ct: &str) -> String {
+    Sha256::digest(ct.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn account_tag(root: &ProductKey) -> String {
+    let mut h = Sha256::new();
+    h.update(b"beebeeb-pass-upgrade-account-v1");
+    h.update(root.as_bytes());
+    h.finalize()[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Deletes an upgrade journal that is not verified (start over). `Ok(true)` when one was removed; a
+/// verified journal is refused, since finalizing it is what is left to do. Local data is never touched.
+pub async fn abort<B: LocalBackend>(storage: &B) -> Result<bool, PassError> {
+    let Some(bytes) = storage.read(JOURNAL_FILE).await? else {
+        return Ok(false);
+    };
+    if serde_json::from_slice::<Journal>(&bytes).is_ok_and(|j| j.verified) {
+        return Err(fmt("the upgrade is verified; finish it"));
+    }
+    storage.remove(JOURNAL_FILE).await?;
+    Ok(true)
 }
 
 type RemoteMap = BTreeMap<Uuid, (u64, Option<Item>)>;
@@ -176,13 +218,23 @@ async fn load_local<L: PassTransport, LC: PassCache>(
         local.pull(&v.id).await?;
         let mut rows = local.cache().list_items(&v.id)?;
         rows.sort_by_key(|(id, _)| *id);
+        let raw = local.transport().list_items(&v.id, 0).await?;
+        let hashes: HashMap<Uuid, String> = raw
+            .items
+            .iter()
+            .filter(|r| !r.deleted)
+            .filter_map(|r| Some((r.id, hash_hex(r.ciphertext.as_deref()?))))
+            .collect();
         for (id, c) in rows {
-            let key = local.item_key(&v.id, &id).map(|k| *k.as_bytes());
+            let key = local
+                .item_key(&v.id, &id)
+                .map(|k| ItemKey::from_bytes(*k.as_bytes()));
             items.push(LocalItem {
                 vault: v.id,
                 id,
                 item: c.item,
                 key,
+                ct_hash: hashes.get(&id).cloned().unwrap_or_default(),
             });
         }
     }
@@ -253,12 +305,47 @@ pub async fn plan<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCac
             }
         }
     }
+    let already_in_account = vaults
+        .iter()
+        .filter(|v| account_vaults.iter().any(|a| a.id == v.id))
+        .map(|v| v.id)
+        .collect();
     Ok(UpgradePlan {
         vaults: out,
+        already_in_account,
         account_vaults,
         same_root: ct_eq(local_root.as_bytes(), account_root.as_bytes()),
         duplicates,
     })
+}
+
+/// Puts a local item's ciphertext into the account's vault: at revision 0, or, when the item is already
+/// there (kept by a downgrade, or copied by an earlier run), at the revision it has now.
+async fn put_separate<R: PassTransport>(
+    t: &R,
+    vault: &Uuid,
+    id: &Uuid,
+    ct: &str,
+) -> Result<(), PassError> {
+    let body = |base_revision| PutItem {
+        ciphertext: ct.to_string(),
+        base_revision,
+    };
+    match t.put_item(vault, id, &body(0)).await {
+        Ok(_) => Ok(()),
+        Err(TransportError::Conflict { .. }) => {
+            let resp = t.list_items(vault, 0).await?;
+            match resp.items.iter().find(|r| r.id == *id) {
+                Some(r) if !r.deleted && r.ciphertext.as_deref() == Some(ct) => Ok(()),
+                Some(r) => {
+                    t.put_item(vault, id, &body(r.revision)).await?;
+                    Ok(())
+                }
+                None => Err(fmt(format!("item {id} already exists differently"))),
+            }
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn is_exists(e: &PassError) -> bool {
@@ -279,7 +366,8 @@ async fn copy_att<S: PassTransport, D: PassTransport>(
 ) -> Result<(), PassError> {
     match copy_frames(from, from_at, to, to_at, att).await {
         Err(e) if is_exists(&e) => {
-            to.attachment_delete(to_at.0, to_at.1, &att.id).await?;
+            // the id may belong to another vault or item (ids are global): the delete then finds nothing
+            let _ = to.attachment_delete(to_at.0, to_at.1, &att.id).await;
             copy_frames(from, from_at, to, to_at, att).await
         }
         r => r,
@@ -294,12 +382,15 @@ async fn put_resealed<D: PassTransport>(
     new_id: &str,
     plain: &[u8],
 ) -> Result<(), PassError> {
-    let kb: [u8; 32] = unb64(&att.key)?
-        .try_into()
-        .map_err(|_| PassError::Decrypt)?;
+    let raw = Zeroizing::new(unb64(&att.key)?);
+    let kb: Zeroizing<[u8; 32]> = Zeroizing::new(
+        raw.as_slice()
+            .try_into()
+            .map_err(|_| PassError::Decrypt)?,
+    );
     let enc_err = |e: &dyn std::fmt::Display| PassError::Encrypt(e.to_string());
     let mut enc = ChunkEncryptor::for_push_with_file_key(
-        FileKey::from_bytes(kb),
+        FileKey::from_bytes(*kb),
         new_id,
         plain.len() as u64,
         CHUNK_SIZE as u64,
@@ -377,6 +468,11 @@ pub async fn run<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCach
     save: Save<'_>,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<(), PassError> {
+    let tag = account_tag(account_root);
+    if journal.account.as_deref().is_some_and(|a| a != tag) {
+        *journal = Journal::default();
+    }
+    journal.account = Some(tag);
     if let Some(t) = &journal.target
         && (t != target || journal.rule != Some(rule))
     {
@@ -470,12 +566,12 @@ async fn run_separate<L: PassTransport, LC: PassCache, R: PassTransport, RC: Pas
                 Ok(_) => {}
                 Err(TransportError::Conflict { .. }) => {
                     let rows = remote.transport().list_vaults().await?;
+                    // the same vault (same key) already in the account, e.g. kept by a downgrade
                     let same = rows.vaults.iter().find(|r| r.id == v.id).is_some_and(|r| {
-                        r.encrypted_meta == row.encrypted_meta
-                            && unb64(&r.wrapped_key)
-                                .ok()
-                                .and_then(|w| unwrap_vault_key(account_root, &v.id, &w).ok())
-                                .is_some_and(|k| ct_eq(k.as_bytes(), key.as_bytes()))
+                        unb64(&r.wrapped_key)
+                            .ok()
+                            .and_then(|w| unwrap_vault_key(account_root, &v.id, &w).ok())
+                            .is_some_and(|k| ct_eq(k.as_bytes(), key.as_bytes()))
                     });
                     if !same {
                         return Err(fmt(format!("vault {} already exists differently", v.id)));
@@ -498,29 +594,15 @@ async fn run_separate<L: PassTransport, LC: PassCache, R: PassTransport, RC: Pas
             .collect();
         for l in items.iter().filter(|l| l.vault == v.id) {
             let step = format!("i:{}:{}", v.id, l.id);
-            if journal.done.contains(&step) {
+            let hash = stored.get(&l.id).map(|ct| hash_hex(ct));
+            if journal.done.contains(&step) && hash.is_some() && journal.hashes.get(&step) == hash.as_ref() {
                 tk.tick(1);
             } else {
                 let ct = stored
                     .get(&l.id)
                     .ok_or_else(|| fmt("local item has no stored row"))?;
-                let body = PutItem {
-                    ciphertext: (*ct).to_string(),
-                    base_revision: 0,
-                };
-                match remote.transport().put_item(&v.id, &l.id, &body).await {
-                    Ok(_) => {}
-                    Err(TransportError::Conflict { .. }) => {
-                        let resp = remote.transport().list_items(&v.id, 0).await?;
-                        let same = resp.items.iter().any(|r| {
-                            r.id == l.id && !r.deleted && r.ciphertext.as_deref() == Some(*ct)
-                        });
-                        if !same {
-                            return Err(fmt(format!("item {} already exists differently", l.id)));
-                        }
-                    }
-                    Err(e) => return Err(e.into()),
-                }
+                put_separate(remote.transport(), &v.id, &l.id, ct).await?;
+                journal.hashes.insert(step.clone(), hash.unwrap_or_default());
                 journal.done.insert(step);
                 save(journal)?;
                 tk.tick(1);
@@ -616,55 +698,91 @@ async fn run_merge<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCa
             }
         }
         let step = format!("i:{}:{}", l.vault, l.id);
-        if journal.done.contains(&step) {
+        if journal.done.contains(&step) && journal.hashes.get(&step) == Some(&l.ct_hash) {
             tk.tick(1);
         } else {
-            let existing = map.get(&target_id).cloned();
-            let base = match &existing {
-                Some((_, Some(it))) if *it == want => None,
-                Some((rev, Some(it))) => {
-                    if dup_key(it).is_none() || dup_key(it) != dup_key(&want) {
-                        return Err(fmt(format!("item {target_id} exists in the target")));
-                    }
-                    Some(*rev)
-                }
-                Some((rev, None)) => Some(*rev),
-                None => Some(0),
-            };
-            if let Some(base) = base {
-                if let Some(k) = l.key {
-                    remote.set_item_key(*into, target_id, ItemKey::from_bytes(k));
-                }
-                let rev = remote.put_at(into, &target_id, &want, base).await?;
-                map.insert(target_id, (rev, Some(want.clone())));
-            }
+            let own = journal.done.contains(&step);
+            put_want(remote, into, &target_id, &want, l.key.as_ref(), own, &mut map).await?;
+            journal.hashes.insert(step.clone(), l.ct_hash.clone());
             journal.done.insert(step);
             save(journal)?;
             tk.tick(1);
         }
-        for (a, w) in l.item.attachments.iter().zip(&want.attachments) {
+        for (i, a) in l.item.attachments.iter().enumerate() {
             let step = format!("a:{}:{}:{}", l.vault, l.id, a.id);
             if journal.done.contains(&step) {
                 tk.tick(1);
                 continue;
             }
-            if w.id != a.id {
-                let plain = attach::download(local, &l.vault, &l.id, &a.id).await?;
-                put_resealed(remote.transport(), (into, &target_id), a, &w.id, &plain).await?;
-            } else {
-                copy_att(
+            let mut reseal = (want.attachments[i].id != a.id).then(|| want.attachments[i].id.clone());
+            if reseal.is_none() {
+                let copied = copy_att(
                     local.transport(),
                     (&l.vault, &l.id),
                     remote.transport(),
                     (into, &target_id),
                     a,
                 )
-                .await?;
+                .await;
+                match copied {
+                    Ok(()) => {}
+                    // the id is taken in another vault or item (ids are global): seal under a fresh one,
+                    // and put the item again with it
+                    Err(e) if is_exists(&e) => {
+                        let n = Uuid::new_v4().to_string();
+                        journal.ids.insert(format!("att:{}", a.id), n.clone());
+                        journal.done.remove(&format!("i:{}:{}", l.vault, l.id));
+                        save(journal)?;
+                        want.attachments[i].id = n.clone();
+                        reseal = Some(n);
+                        let item_step = format!("i:{}:{}", l.vault, l.id);
+                        put_want(remote, into, &target_id, &want, l.key.as_ref(), true, &mut map)
+                            .await?;
+                        journal.done.insert(item_step);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            if let Some(n) = reseal {
+                let plain = attach::download(local, &l.vault, &l.id, &a.id).await?;
+                put_resealed(remote.transport(), (into, &target_id), a, &n, &plain).await?;
             }
             journal.done.insert(step);
             save(journal)?;
             tk.tick(1);
         }
+    }
+    Ok(())
+}
+
+/// Puts the merged item into the target at its current revision. An existing item that is not ours and
+/// not a duplicate of this one is an error (`own` is true for an item this upgrade already put).
+async fn put_want<R: PassTransport, RC: PassCache>(
+    remote: &mut SyncClient<R, RC>,
+    into: &Uuid,
+    target_id: &Uuid,
+    want: &Item,
+    key: Option<&ItemKey>,
+    own: bool,
+    map: &mut RemoteMap,
+) -> Result<(), PassError> {
+    let base = match map.get(target_id) {
+        Some((_, Some(it))) if it == want => None,
+        Some((rev, Some(it))) => {
+            if !own && (dup_key(it).is_none() || dup_key(it) != dup_key(want)) {
+                return Err(fmt(format!("item {target_id} exists in the target")));
+            }
+            Some(*rev)
+        }
+        Some((rev, None)) => Some(*rev),
+        None => Some(0),
+    };
+    if let Some(base) = base {
+        if let Some(k) = key {
+            remote.set_item_key(*into, *target_id, ItemKey::from_bytes(*k.as_bytes()));
+        }
+        let rev = remote.put_at(into, target_id, want, base).await?;
+        map.insert(*target_id, (rev, Some(want.clone())));
     }
     Ok(())
 }
@@ -697,6 +815,7 @@ async fn frames_of<T: PassTransport>(
 pub async fn verify<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCache>(
     local: &mut SyncClient<L, LC>,
     remote: &mut SyncClient<R, RC>,
+    account_root: &ProductKey,
     journal: &mut Journal,
 ) -> Result<VerifyReport, PassError> {
     let target = journal
@@ -718,7 +837,18 @@ pub async fn verify<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassC
     }
     match &target {
         Target::Separate => {
+            let rows = remote.transport().list_vaults().await?;
             for v in &vaults {
+                // the account's copy of the vault key must open with the account root
+                let opens = rows.vaults.iter().find(|r| r.id == *v).is_some_and(|r| {
+                    unb64(&r.wrapped_key)
+                        .ok()
+                        .and_then(|w| unwrap_vault_key(account_root, v, &w).ok())
+                        .is_some()
+                });
+                if !opens {
+                    rep.mismatches.push(*v);
+                }
                 let lraw = local.transport().list_items(v, 0).await?;
                 let rraw = remote.transport().list_items(v, 0).await?;
                 let theirs: HashMap<Uuid, Vec<u8>> = rraw

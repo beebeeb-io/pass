@@ -318,8 +318,13 @@ impl PassSession {
             &mut |p| progress.on_progress(p.done, p.total),
         ))
         .map_err(code)?;
-        let report =
-            block_on(up::verify(&mut g.client, &mut remote, &mut journal)).map_err(code)?;
+        let report = block_on(up::verify(
+            &mut g.client,
+            &mut remote,
+            account_root,
+            &mut journal,
+        ))
+        .map_err(code)?;
         save_journal(&b, &journal)?;
         if !verified(&report) {
             return Err(verify_failed());
