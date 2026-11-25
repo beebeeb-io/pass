@@ -515,6 +515,7 @@ final class AppModel: ObservableObject {
         faceIdEnabled = false; faceIdFailed = false
         showSignIn = true
         stage = .signedOut
+        await detectDrive()   // Drive may still be signed in: show the "Continue as" card without a relaunch
     }
 }
 
