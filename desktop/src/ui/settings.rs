@@ -685,8 +685,10 @@ fn cloud_off_icon(c: rune::Color, bg: rune::Color) -> El {
         .child(stroke(-1.5, 6.25, 19.0, 1.5, QUARTER, c))
 }
 
+type WeakKey = (uuid::Uuid, usize, i64);
+
 thread_local! {
-    static WEAK: std::cell::RefCell<Option<((uuid::Uuid, usize, i64), usize)>> =
+    static WEAK: std::cell::RefCell<Option<(WeakKey, usize)>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -701,10 +703,10 @@ fn weak_count(s: &State) -> Option<usize> {
     );
     WEAK.with(|c| {
         let mut c = c.borrow_mut();
-        if let Some((k, n)) = &*c {
-            if *k == key {
-                return Some(*n);
-            }
+        if let Some((k, n)) = &*c
+            && *k == key
+        {
+            return Some(*n);
         }
         let n = crate::flow::health::local_report(open.vault_id, &open.items, 0)
             .weak
