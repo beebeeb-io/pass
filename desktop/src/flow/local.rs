@@ -31,6 +31,7 @@ fn open(s: &Shared, dir: &Path, root: LocalRoot) -> Result<Opened, Fail> {
 
 /// Make the offline vault: root, optional platform unlock, saved through `FsBackend`, then opened.
 /// Nothing is written when the platform unlock was asked for and fails.
+#[cfg(test)]
 pub fn create(
     s: &Shared,
     dir: &Path,

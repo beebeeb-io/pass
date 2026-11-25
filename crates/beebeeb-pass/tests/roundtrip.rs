@@ -11,7 +11,7 @@ use beebeeb_core::kdf::MasterKey;
 use beebeeb_core::product_keys::{derive_product_key, Product, ProductKey};
 use beebeeb_pass::api::*;
 use beebeeb_pass::attach::{self, CHUNK_SIZE};
-use beebeeb_pass::cache::{MemoryCache, PassCache};
+use beebeeb_pass::cache::MemoryCache;
 use beebeeb_pass::local::LocalRoot;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, VaultMeta};
@@ -19,7 +19,7 @@ use beebeeb_pass::passkey_provider;
 use beebeeb_pass::store::{LocalTransport, MemoryBackend};
 use beebeeb_pass::sync::SyncClient;
 use beebeeb_pass::upgrade::{self, DuplicateRule, Journal, Target};
-use beebeeb_pass::{downgrade, PassError, TransportError};
+use beebeeb_pass::{downgrade, TransportError};
 use uuid::Uuid;
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {

@@ -62,7 +62,7 @@ pub fn local_password_check(password: String) -> PasswordCheckFfi {
     PasswordCheckFfi {
         ok: e.meets_minimum,
         score: e.strength.level(),
-        min_length: e.min_length as u32,
+        min_length: e.min_length,
     }
 }
 

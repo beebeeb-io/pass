@@ -119,13 +119,15 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
         let go = if u.ended { "Sign in" } else { "Unlock" };
         c = c
             .child(super::local::icon_field(
-                "unlock-password",
-                "Password",
-                if u.ended {
-                    "Password"
-                } else {
-                    "Your Beebeeb password"
-                },
+                (
+                    "unlock-password",
+                    "Password",
+                    if u.ended {
+                        "Password"
+                    } else {
+                        "Your Beebeeb password"
+                    },
+                ),
                 &s.password,
                 t,
                 |s: &mut State| &mut s.password,
@@ -225,9 +227,7 @@ fn local_locked(s: &State, t: &Theme) -> El {
     }
     c = c
         .child(super::local::icon_field(
-            "unlock-password",
-            "Password",
-            "Your vault password",
+            ("unlock-password", "Password", "Your vault password"),
             &s.password,
             t,
             |s: &mut State| &mut s.password,
