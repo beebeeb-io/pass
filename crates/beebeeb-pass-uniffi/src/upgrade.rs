@@ -756,6 +756,7 @@ mod tests {
             attachments_ok: 1,
             attachments_total: 1,
             mismatches: vec![a],
+            ..Default::default()
         };
         assert_eq!(
             report_out(&r),
@@ -772,7 +773,8 @@ mod tests {
             items_total: 5,
             attachments_ok: 1,
             attachments_total: 1,
-            mismatches: vec![]
+            mismatches: vec![],
+            ..Default::default()
         }));
         assert_eq!(
             code(PassError::Auth("wrong_password".into())).to_string(),
