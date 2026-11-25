@@ -1,6 +1,6 @@
 import XCTest
 import Security
-@testable import BeebeebPass
+@testable import Beebeeb_Pass
 
 /// Simulator only: writes Drive-shaped items into the shared group and removes them again.
 final class DriveKeychainTests: XCTestCase {
