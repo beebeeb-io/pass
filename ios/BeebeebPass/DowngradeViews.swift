@@ -21,7 +21,7 @@ struct DowngradeFlow: View {
             case .faceId: DowngradeFaceIdView(model: model) { start in
                 model.wantFaceId = start
                 let m = model, a = app
-                Task { await m.finish(a) }
+                Task { await m.finish(a); dismiss() }
             }
             }
         }
@@ -105,6 +105,7 @@ private struct DowngradePlanView: View {
 // MARK: 2 password
 
 private struct DowngradePasswordView: View {
+    @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @ObservedObject var model: DowngradeModel
     let back: () -> Void
@@ -133,7 +134,7 @@ private struct DowngradePasswordView: View {
                 Text("Beebeeb can't reset it: there is no account behind this copy. If you forget it, only the new 12-word master key opens it.")
                     .font(.system(size: 15)).foregroundStyle(t.textTertiary)
                 ErrorLine(text: model.error)
-                PrimaryButton(title: "Copy my vaults", busy: false, id: "downgrade-copy") { let p = pw; Task { await model.run(password: p) } }
+                PrimaryButton(title: "Copy my vaults", busy: false, id: "downgrade-copy") { let p = pw; Task { await model.run(password: p, app: app) } }
                     .disabled(!valid).opacity(valid ? 1 : 0.5)
             }
         }.scrollDismissesKeyboard(.interactively)

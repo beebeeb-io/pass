@@ -645,6 +645,35 @@ extension AppModel {
         return true
     }
 
+    /// pass-apple-127, Go offline / Keep a copy: called the moment `downgradeRun` returns. The session is the new local vault
+    /// now, so the account sign-out happens here (server revoke while the token is there, passkey identities, KeyStore wipe,
+    /// account Face ID) WITHOUT `session.signOut()` and without leaving the full-screen flow. A kill or lock after this
+    /// leaves a normal offline vault: relaunch shows PI-O04. Safe to call twice.
+    func handOffToLocal() async {
+        linkTask?.cancel(); wantsLink = false; link = nil
+        if !localUnlocked {
+            let f = fetch
+            _ = await run({ f.revoke(); return true })
+        }
+        await PasskeyIdentities.clear()
+        store.wipe()
+        password = ""; email = ""
+        SharedGate.invites = 0
+        faceIdEnabled = false; faceIdFailed = false
+        localUnlocked = true
+        error = nil
+        objectWillChange.send()
+        selected = nil; items = []; vaults = []; leftMarker = nil; sharedVaultIds = []
+        await loadVaults()
+    }
+
+    /// pass-apple-127, Turn on sync: called right after `upgradeFinalize` succeeded. The offline vault file is wiped, so a
+    /// lock from here (done step, or after a failed seal) goes to the account lock, never to PI-O04. Safe to call twice.
+    func handOffToAccount() {
+        localUnlocked = false
+        objectWillChange.send()
+    }
+
     /// po-i6 "Open Pass" on the done step: the account vaults open.
     func finishUpgrade() async {
         localUnlocked = false; upgradeResume = false

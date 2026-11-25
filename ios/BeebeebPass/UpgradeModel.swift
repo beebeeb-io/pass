@@ -167,6 +167,7 @@ final class UpgradeModel: ObservableObject {
         if !finalized {
             guard await work({ try s.upgradeFinalize() }) != nil else { step = .failed; return }
             finalized = true
+            app.handOffToAccount()   // the offline vault file is gone: a lock from here is the account lock
         }
         guard await app.sealAfterUpgrade(email: email, password: password) else { step = .failed; return }
         password = ""
