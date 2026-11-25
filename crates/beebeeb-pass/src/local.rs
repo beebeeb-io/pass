@@ -124,7 +124,8 @@ fn password_secret(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, P
 }
 
 fn phrase_key(master: &MasterKey) -> FileKey {
-    let root = FileKey::from_bytes(*master.to_bytes());
+    let bytes = Zeroizing::new(*master.to_bytes());
+    let root = FileKey::from_bytes(*bytes);
     derive_file_subkey(&root, PHRASE_INFO)
 }
 
@@ -229,14 +230,16 @@ impl LocalCreate {
     }
 
     /// Seals the root under `password`. Refused until the words are confirmed; the words are gone after.
+    /// A refused call (words not confirmed, weak password) leaves `self` intact for a retry.
     pub fn finish(
-        mut self,
+        &mut self,
         password: &str,
         now_ms: i64,
     ) -> Result<(LocalRoot, LocalRootFile), PassError> {
         if !self.confirmed {
             return Err(PassError::Auth("phrase_not_confirmed".into()));
         }
+        check_password(password)?;
         let master = self
             .master
             .take()
@@ -508,6 +511,19 @@ mod create_tests {
         let taken = std::mem::take(&mut c2.phrase);
         assert!(c2.phrase.is_empty() && c2.words().is_empty());
         assert!(!taken.is_empty());
+        let (root, file) = c.finish(PW, 1).unwrap();
+        assert_eq!(root.phrase(&file).unwrap().split_whitespace().count(), 12);
+    }
+
+    #[test]
+    fn weak_password_keeps_the_confirmed_words_for_a_retry() {
+        let mut c = LocalCreate::begin().unwrap();
+        let a = answers(&c);
+        c.confirm_words(&a).unwrap();
+        let words = c.words();
+        assert!(matches!(c.finish("short", 1), Err(PassError::Limit(_))));
+        assert!(c.is_confirmed());
+        assert_eq!(c.words(), words);
         let (root, file) = c.finish(PW, 1).unwrap();
         assert_eq!(root.phrase(&file).unwrap().split_whitespace().count(), 12);
     }

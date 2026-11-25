@@ -145,3 +145,18 @@ fn bad_archives_fail() {
         assert!(dst.list("").await.unwrap().is_empty());
     });
 }
+
+#[test]
+fn restore_with_many_entries_is_fast() {
+    // 30,000 unique tiny entries: the duplicate-name check must be linear (HashSet), not quadratic.
+    let names: Vec<String> = (0..30_000).map(|i| format!("att/{i}/0")).collect();
+    let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+    let zip = zip_of(&entries);
+    let t = std::time::Instant::now();
+    let r = block_on(backup_restore(&zip, &MemoryBackend::default()));
+    assert!(
+        matches!(r, Err(PassError::Format(_)) | Err(_)),
+        "no manifest: refused"
+    );
+    assert!(t.elapsed().as_secs() < 5, "took {:?}", t.elapsed());
+}
