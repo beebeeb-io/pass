@@ -165,6 +165,21 @@ pub fn finalize(
     password: Zeroizing<String>,
     want_hello: bool,
 ) -> Result<Opened, Fail> {
+    finalize_with(s, dir, api, email, password, want_hello, &mut || {
+        hello::secret(true).ok()
+    })
+}
+
+/// `finalize` with the Hello prompt injected (tests never reach a real platform prompt).
+fn finalize_with(
+    s: &Shared,
+    dir: &Path,
+    api: &str,
+    email: &str,
+    password: Zeroizing<String>,
+    want_hello: bool,
+    ask_hello: &mut dyn FnMut() -> Option<Zeroizing<[u8; 32]>>,
+) -> Result<Opened, Fail> {
     if !pending(dir).is_some_and(|j| j.verified) {
         return Err(Fail::Failed);
     }
@@ -172,7 +187,7 @@ pub fn finalize(
     let token = sess.token().ok_or(Fail::Failed)?;
     // Hello is asked here (its own prompt); a cancelled or failed prompt means no Hello, never a stuck upgrade.
     let hello = if want_hello {
-        hello::secret(true).ok()
+        ask_hello()
     } else {
         None
     };
@@ -607,17 +622,22 @@ mod tests {
     fn a_hello_that_cannot_be_given_still_finishes_without_hello() {
         let r = rig(2, true);
         verified(&r);
-        let o = finalize(
+        let mut asked = 0;
+        let o = finalize_with(
             &r.shared,
             &r.dir,
             "http://localhost:3001",
             "a@b.c",
             Zeroizing::new(PW.to_string()),
             true,
+            &mut || {
+                asked += 1;
+                None // the person cancelled the prompt
+            },
         )
         .unwrap();
-        // No Hello in the test host: the prompt cannot be answered, and that never blocks the upgrade.
-        assert!(o.keybag.is_some());
+        assert_eq!(asked, 1, "Hello is asked once");
+        assert!(o.keybag.is_some_and(|k| !k.has_hello()));
         assert!(!lock(&r.shared).is_local());
     }
 }
