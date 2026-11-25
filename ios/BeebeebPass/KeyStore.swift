@@ -8,7 +8,7 @@ import Security
 /// The secret is only ever the "password" of a second sealed master-key blob (`sealedBio`); the crypto
 /// stays in the crates.
 struct KeyStore {
-    private static let service = "io.beebeeb.pass.vault"
+    fileprivate static let service = "io.beebeeb.pass.vault"
 
     enum BioError: Error { case cancelled, failed, gone }
 
@@ -64,14 +64,14 @@ struct KeyStore {
     }
     #endif
 
-    private func base(_ account: String) -> [String: Any] {
+    fileprivate func base(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: Self.service,
          kSecAttrAccount as String: account,
          kSecUseDataProtectionKeychain as String: true]
     }
 
-    private func read(_ account: String) -> Data? {
+    fileprivate func read(_ account: String) -> Data? {
         var q = base(account)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -79,7 +79,7 @@ struct KeyStore {
         return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess ? out as? Data : nil
     }
 
-    private func put(_ account: String, _ data: Data) {
+    fileprivate func put(_ account: String, _ data: Data) {
         SecItemDelete(base(account) as CFDictionary)
         var q = base(account)
         q[kSecValueData as String] = data
@@ -87,7 +87,7 @@ struct KeyStore {
         SecItemAdd(q as CFDictionary, nil)
     }
 
-    private func del(_ account: String) { SecItemDelete(base(account) as CFDictionary) }
+    fileprivate func del(_ account: String) { SecItemDelete(base(account) as CFDictionary) }
 
     var sealed: Data? { read("sealed") }
     var sealedSession: Data? { read("sealed-session") }
@@ -171,7 +171,7 @@ struct KeyStore {
     func disableFaceID() { del("bio-secret"); del("sealed-bio") }
 
     func wipe() {
-        for a in ["sealed", "sealed-session", "email", "bio-secret", "sealed-bio", "peers", "sent-to", Self.localBioAccount] { del(a) }
+        for a in ["sealed", "sealed-session", "email", "bio-secret", "sealed-bio", "peers", "sent-to", Self.localBioAccount, Self.linkedSecretAccount, Self.linkedBlobAccount] { del(a) }
     }
 
     // MARK: Offline vault (local root) Face ID secret
@@ -221,16 +221,71 @@ struct KeyStore {
     func localFaceIdDisable() { del(Self.localBioAccount) }
 }
 
-// pass-drive-signin linked: 04 fills
-// Wave-0 stubs: compile-only, no behaviour, nothing is written.
+// MARK: Drive-linked sign-in (Pass's own unlock copy)
+// Items live under the same service, in Pass's own group (the first in the entitlements, so the default
+// group); this file never names or touches `io.beebeeb.shared`.
 extension KeyStore {
     enum SignInKind { case password, drive }
     enum LinkedSecretResult { case secret(String), cancelled, failed, gone }
 
-    var signInKind: SignInKind { .password }
-    var sealedLinked: Data? { nil }
-    func linkedEnable(seal: (String) throws -> Data) throws {}
-    func linkedSecret(reason: String) async -> LinkedSecretResult { .gone }
-    func saveLinked(session: Data, email: String) {}
-    var hasAccount: Bool { sealed != nil }
+    fileprivate static let linkedSecretAccount = "linked-secret"
+    fileprivate static let linkedBlobAccount = "sealed-linked"
+
+    var signInKind: SignInKind { sealedLinked != nil ? .drive : .password }
+    var sealedLinked: Data? { read(Self.linkedBlobAccount) }
+
+    /// Fresh 32-byte secret behind `.userPresence` (Face ID or the device passcode), this-device-only, plus
+    /// the matching sealed blob. `seal` gets the base64 secret while the session is unlocked.
+    func linkedEnable(seal: (String) throws -> Data) throws {
+        var rnd = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, rnd.count, &rnd) == errSecSuccess else { throw BioError.failed }
+        let secret = Data(rnd)
+        let blob = try seal(secret.base64EncodedString())
+        var cfErr: Unmanaged<CFError>?
+        guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+                                                       .userPresence, &cfErr) else { throw BioError.failed }
+        del(Self.linkedSecretAccount); del(Self.linkedBlobAccount)
+        var q = base(Self.linkedSecretAccount)
+        q[kSecValueData as String] = secret
+        q[kSecAttrAccessControl as String] = ac
+        guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else { throw BioError.failed }
+        put(Self.linkedBlobAccount, blob)
+    }
+
+    /// Prompts Face ID or the passcode and returns the base64 secret. `.cancelled` = dismissed, `.failed` =
+    /// no match / unreadable, `.gone` = not set or invalidated.
+    func linkedSecret(reason: String) async -> LinkedSecretResult {
+        let q0 = base(Self.linkedSecretAccount)
+        return await Task.detached { () -> LinkedSecretResult in
+            let ctx = LAContext()
+            do {
+                try await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            } catch let e as LAError {
+                switch Self.faceIdOutcome(e.code) {
+                case .cancelled: return .cancelled
+                case .failed: return .failed
+                default: return .failed
+                }
+            } catch { return .failed }
+            var q = q0
+            q[kSecReturnData as String] = true
+            q[kSecMatchLimit as String] = kSecMatchLimitOne
+            q[kSecUseAuthenticationContext as String] = ctx
+            var out: AnyObject?
+            switch SecItemCopyMatching(q as CFDictionary, &out) {
+            case errSecSuccess:
+                guard let d = out as? Data else { return .failed }
+                return .secret(d.base64EncodedString())
+            case errSecItemNotFound: return .gone
+            case errSecUserCanceled: return .cancelled
+            default: return .failed
+            }
+        }.value
+    }
+
+    func saveLinked(session: Data, email: String) {
+        put("sealed-session", session); put("email", Data(email.utf8))
+    }
+
+    var hasAccount: Bool { sealed != nil || sealedLinked != nil }
 }
