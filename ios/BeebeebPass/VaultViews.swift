@@ -254,62 +254,66 @@ struct ItemView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.md) {
+        List {
+            Section {
                 HStack(spacing: 14) {
-                    Text(String(item.title.prefix(1)).uppercased()).font(.system(size: 26, weight: .semibold))
+                    Text(String(item.title.prefix(1)).uppercased()).font(.title.weight(.semibold))
                         .frame(width: 52, height: 52).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(item.title).font(.system(size: 30, weight: .bold)).tracking(-0.6).lineLimit(2)
+                        Text(item.title).font(.largeTitle.weight(.bold)).minimumScaleFactor(0.6).lineLimit(2)
                         HStack(spacing: 6) {
                             pill(item.typeLabel)
                             pill(app.selected?.name ?? "Personal", icon: "lock")
                         }
                     }
+                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+            }
+            if let u = item.username { fieldRow("Username", u, id: "field-username", copy: u, icon: u.contains("@") ? "envelope" : "person") }
+            if let p = item.password {
+                fieldRow("Password", reveal ? p : String(repeating: "•", count: min(max(p.count, 8), 16)),
+                         mono: true, id: "field-password", copy: p) {
+                    Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye") }
+                        .buttonStyle(.borderless).accessibilityIdentifier("reveal")
                 }
-                if let u = item.username { fieldRow("Username", u, id: "field-username", copy: u, icon: u.contains("@") ? "envelope" : "person") }
-                if let p = item.password {
-                    fieldRow("Password", reveal ? p : String(repeating: "•", count: min(max(p.count, 8), 16)),
-                             mono: true, id: "field-password", copy: p) {
-                        Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye") }
-                            .accessibilityIdentifier("reveal")
+            }
+            if let secret = item.totp, let st = app.totp(secret) {
+                let _ = now
+                fieldRow("One-time code", spaced(st.code), mono: true, id: "field-totp", copy: st.code, copyFirst: true) {
+                    Text("\(st.remaining)").font(.caption.weight(.semibold)).frame(width: 30, height: 30)
+                        .overlay(Circle().trim(from: 0, to: Double(st.remaining) / Double(max(st.period, 1)))
+                            .stroke(t.text, lineWidth: 2).rotationEffect(.degrees(-90)))
+                }
+            }
+            ForEach(shownFields) { f in
+                let hide = (f.kind == "hidden" || f.kind == "pin") && !revealed.contains(f.id)
+                fieldRow(f.name, hide ? String(repeating: "•", count: min(max(f.value.count, 8), 16)) : f.value,
+                         mono: f.kind == "hidden" || f.kind == "pin", id: "field-\(f.name)", copy: f.value) {
+                    if f.kind == "hidden" || f.kind == "pin" {
+                        Button { if revealed.contains(f.id) { revealed.remove(f.id) } else { revealed.insert(f.id) } }
+                        label: { Image(systemName: hide ? "eye" : "eye.slash") }.buttonStyle(.borderless)
                     }
                 }
-                if let secret = item.totp, let st = app.totp(secret) {
-                    let _ = now
-                    fieldRow("One-time code", spaced(st.code), mono: true, id: "field-totp", copy: st.code, copyFirst: true) {
-                        Text("\(st.remaining)").font(.system(size: 12, weight: .semibold)).frame(width: 30, height: 30)
-                            .overlay(Circle().trim(from: 0, to: Double(st.remaining) / Double(max(st.period, 1)))
-                                .stroke(t.text, lineWidth: 2).rotationEffect(.degrees(-90)))
+            }
+            if let w = item.urls.first {
+                fieldRow("Website", w, mono: true, id: "field-url", copy: w) {
+                    if let url = URL(string: w.contains("://") ? w : "https://\(w)") {
+                        Link(destination: url) { Image(systemName: "link") }.buttonStyle(.borderless).accessibilityLabel("Open link")
                     }
                 }
-                ForEach(shownFields) { f in
-                    let hide = (f.kind == "hidden" || f.kind == "pin") && !revealed.contains(f.id)
-                    fieldRow(f.name, hide ? String(repeating: "•", count: min(max(f.value.count, 8), 16)) : f.value,
-                             mono: f.kind == "hidden" || f.kind == "pin", id: "field-\(f.name)", copy: f.value) {
-                        if f.kind == "hidden" || f.kind == "pin" {
-                            Button { if revealed.contains(f.id) { revealed.remove(f.id) } else { revealed.insert(f.id) } }
-                            label: { Image(systemName: hide ? "eye" : "eye.slash") }
-                        }
-                    }
-                }
-                if let w = item.urls.first {
-                    fieldRow("Website", w, mono: true, id: "field-url", copy: w) {
-                        if let url = URL(string: w.contains("://") ? w : "https://\(w)") {
-                            Link(destination: url) { Image(systemName: "link") }.accessibilityLabel("Open link")
-                        }
-                    }
-                }
-                ForEach(item.passkeys, id: \.id) { passkeyBlock($0) }
-                if !item.notes.isEmpty { fieldRow("Notes", item.notes, id: "field-notes", copy: item.notes) }
-                VStack(alignment: .leading, spacing: 2) {
+            }
+            ForEach(item.passkeys, id: \.id) { passkeyBlock($0) }
+            if !item.notes.isEmpty { fieldRow("Notes", item.notes, id: "field-notes", copy: item.notes) }
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
                     Text("Created \(date(item.created))")
                     Text("Changed \(date(item.updated))")
-                }.font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textTertiary).padding(.top, 6)
-                Label("Encrypted on this device. Beebeeb can't read this item.", systemImage: "shield")
-                    .font(.system(size: 13)).foregroundStyle(t.accentDeep)
-            }.padding(.horizontal, 16).padding(.bottom, 40)
+                    Label("Encrypted on this device. Beebeeb can't read this item.", systemImage: "shield")
+                        .font(.footnote).foregroundStyle(t.accentDeep).padding(.top, 4)
+                }.font(.caption.monospaced()).foregroundStyle(t.textTertiary)
+                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
+            }
         }
+        .listStyle(.insetGrouped).scrollContentBackground(.hidden)
         .background(t.surface).navigationBarTitleDisplayMode(.inline)   // system back button: keeps the edge-swipe pop
         .onReceive(tick) { now = $0 }
         .toolbar {
@@ -352,26 +356,22 @@ struct ItemView: View {
     }
     private func pill(_ s: String, icon: String? = nil) -> some View {
         HStack(spacing: 3) {
-            if let icon { Image(systemName: icon).font(.system(size: 9)) }
+            if let icon { Image(systemName: icon).font(.caption2) }
             Text(s)
-        }.font(.system(size: 12, weight: .medium)).padding(.horizontal, 8).padding(.vertical, 3)
+        }.font(.caption.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 3)
             .background(t.badge, in: Capsule())
     }
     private func fieldRow(_ label: String, _ value: String, mono: Bool = false, id: String, copy: String? = nil, icon: String? = nil, copyFirst: Bool = false,
                           @ViewBuilder extra: () -> some View = { EmptyView() }) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
+        Section(label) {
             HStack(spacing: 12) {
                 if let icon { Image(systemName: icon).foregroundStyle(t.textSecondary) }
-                Text(value).font(mono ? .bbMono : .system(size: 17)).frame(maxWidth: .infinity, alignment: .leading)
+                Text(value).font(mono ? .bbMono : .body).frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier(id)
                 if copyFirst { copyButton(copy) }
                 extra().foregroundStyle(t.textSecondary)
                 if !copyFirst { copyButton(copy) }
-            }
-            .padding(.horizontal, 14).padding(.vertical, 12)
-            .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
-            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+            }.listRowBackground(t.field)
         }
     }
 }
@@ -380,38 +380,39 @@ extension ItemView {
     /// PI-18: a saved passkey. Website, user, created, and whether it is backed up. The offline vault is on this iPhone
     /// only, so it is "Not backed up"; an account vault syncs, so it is "Backed up".
     func passkeyBlock(_ p: PassPasskey) -> some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            HStack(spacing: 8) {
-                Image(systemName: "person.badge.key").foregroundStyle(t.textSecondary)
-                Text("Passkey").font(.system(size: 17, weight: .semibold))
-            }.padding(.top, 6)
+        Group {
+            Section {
+                HStack(spacing: 8) {
+                    Image(systemName: "person.badge.key").foregroundStyle(t.textSecondary)
+                    Text("Passkey").font(.headline)
+                }.listRowBackground(Color.clear)
+            }
             fieldRow("Website", p.rpId, mono: true, id: "passkey-rp", copy: p.rpId)
             fieldRow("Username", p.userName, id: "passkey-user", copy: p.userName, icon: p.userName.contains("@") ? "envelope" : "person")
             fieldRow("Created", date(p.created), mono: true, id: "passkey-created", icon: "calendar")
             fieldRow("Backed up", app.localUnlocked ? "Not backed up" : "Backed up", id: "passkey-backed-up", icon: "icloud")
+            Section {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "shield").foregroundStyle(t.accentDeep)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Stored encrypted").font(.system(size: 14, weight: .semibold))
+                    Text("Stored encrypted").font(.subheadline.weight(.semibold))
                     Text("The passkey's private key is encrypted with your vault key. Beebeeb can't use it or read it.")
-                        .font(.system(size: 13)).foregroundStyle(t.textSecondary)
+                        .font(.footnote).foregroundStyle(t.textSecondary)
                 }
+            }.listRowBackground(t.accent.opacity(0.18))
             }
-            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(t.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: Radius.xl))
-            Button(role: .destructive) { deletingPasskey = p } label: {
-                Label("Delete passkey", systemImage: "trash").frame(maxWidth: .infinity).padding(.vertical, 12)
-                    .foregroundStyle(t.redText)
-                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-            }.accessibilityIdentifier("delete-passkey")
+            Section {
+                Button(role: .destructive) { deletingPasskey = p } label: {
+                    Label("Delete passkey", systemImage: "trash").frame(maxWidth: .infinity)
+                }.foregroundStyle(t.redText).listRowBackground(t.card).accessibilityIdentifier("delete-passkey")
+            }
         }
     }
 
     @ViewBuilder func copyButton(_ copy: String?) -> some View {
         if let copy {
             Button { UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: copy]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true]) }
-            label: { Image(systemName: "doc.on.doc") }.foregroundStyle(t.textSecondary)
+            label: { Image(systemName: "doc.on.doc") }.buttonStyle(.borderless).foregroundStyle(t.textSecondary)
         }
     }
 }
