@@ -18,7 +18,7 @@ struct MainTabs: View {
             }
             .accessibilityIdentifier("tab-activity")
             Tab("Settings", systemImage: "gearshape", value: 2) {
-                NavigationStack { SettingsView().toolbarVisibility(.hidden, for: .navigationBar) }
+                NavigationStack { SettingsView() }
             }
             .accessibilityIdentifier("settings")
         }

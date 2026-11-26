@@ -88,6 +88,7 @@ struct SettingsView: View {
             }
             Section("Vaults and sharing") {
                 Button { vaultsSheet = true } label: { row("lock", "Vaults", "\(app.vaults.count)", chevron: true) }
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-vaults")
             }
             Section("Security") {
@@ -99,15 +100,17 @@ struct SettingsView: View {
                     if on { Task { await app.enableFaceID() } } else { app.disableFaceID() }
                 })) { iconLabel("faceid", "Face ID") }
                     .disabled(!app.biometryAvailable && !app.faceIdEnabled).accessibilityIdentifier("faceid-toggle")
-                Button { app.lock() } label: { row("lock", "Lock now", nil) }.accessibilityIdentifier("lock")
+                Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
                 healthLink
                 NavigationLink { TravelView() } label: { row("airplane", "Travel mode", travel.map { $0 ? "On" : "Off" }) }
                     .accessibilityIdentifier("settings-travel")
                 Button { goOffline = true } label: { row("iphone", "Go offline", nil, chevron: true) }
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-go-offline")
             }
             Section("Autofill") {
                 Button { autofillHowTo = true } label: { row("key.viewfinder", "Turn on AutoFill", nil, chevron: true) }
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("autofill-setup")
                 NavigationLink { NeverOfferView() } label: { row("xmark", "Never offer on", "\(Prefs.neverOffer.count) sites") }
                     .accessibilityIdentifier("settings-never-offer")
@@ -149,23 +152,27 @@ struct SettingsView: View {
 
     private var localBody: some View {
         List {
-            Section("Security") {
+            Section {
                 Picker(selection: $autoLock) {
                     ForEach(Prefs.autoLockChoices, id: \.self) { Text(Prefs.label($0)).tag($0) }
                 } label: { iconLabel("clock", "Auto-lock") }
                     .pickerStyle(.menu).accessibilityIdentifier("autolock-picker")
                 row("faceid", "Face ID", app.localFaceIdOn() ? "On" : "Off")
-                Button { app.lock() } label: { row("lock", "Lock now", nil) }.accessibilityIdentifier("lock")
+                Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
                 Button { phraseGate = true } label: { row("key", "Master key", "Show", chevron: true) }
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-recovery-phrase")
                 healthLink
-            }
+            } header: { Text("Security").accessibilityIdentifier("settings-local-title") }
             Section("Data") {
                 Button { exportBackup() } label: { row("square.and.arrow.up", "Export a backup", nil, chevron: true) }
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-export-backup")
                 Button { syncSheet = true } label: { row("arrow.triangle.2.circlepath", "Turn on sync", nil, chevron: true) }
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-turn-on-sync")
                 Button { vaultsSheet = true } label: { row("lock", "Vaults", "\(app.vaults.count)", chevron: true) }
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-vaults")
                 if backupErr != nil { ErrorLine(text: backupErr) }
             }
@@ -184,7 +191,6 @@ struct SettingsView: View {
             } footer: { Text("Asks for your master key first. Exported backups are not touched.") }
         }
         .listStyle(.insetGrouped)
-        .overlay(alignment: .topLeading) { Color.clear.frame(width: 1, height: 1).accessibilityIdentifier("settings-local-title") }
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
         #if DEBUG
