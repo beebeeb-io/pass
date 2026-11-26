@@ -67,7 +67,9 @@ pub(super) enum Ic {
     Gear,
     Search,
     SignOut,
+    #[allow(dead_code)] // drawn, not placed yet
     People,
+    #[allow(dead_code)]
     Globe,
 }
 
