@@ -1,5 +1,6 @@
 appId: io.beebeeb.pass.ios
 # I4 / PI-O70: in a local vault the Sharing rows show "Needs sync" and open the needs-sync card, never a raw error.
+# The system back control pops with a left-edge swipe (its label "Settings" also matches the tab and the title).
 # Start: the local vault just created (or unlocked) and open on the Vault tab.
 ---
 - tapOn: { id: tab-vault, optional: true }
@@ -20,7 +21,7 @@ appId: io.beebeeb.pass.ios
 - assertVisible: "Turn on sync"
 - assertNotVisible: { text: ".*needs_account.*" }
 - assertNotVisible: { id: error }
-- tapOn: { id: back }
+- swipe: { start: "1%, 50%", end: "75%, 50%" }
 - scrollUntilVisible: { element: { id: "locked-Send" }, centerElement: true }
 - assertVisible: "Send links"
 - tapOn: { id: "locked-Send" }
@@ -30,7 +31,7 @@ appId: io.beebeeb.pass.ios
 - assertVisible: "Turn on sync"
 - assertNotVisible: { text: ".*needs_account.*" }
 - assertNotVisible: { id: error }
-- tapOn: { id: back }
+- swipe: { start: "1%, 50%", end: "75%, 50%" }
 - scrollUntilVisible: { element: { id: "locked-Emergency" }, centerElement: true }
 - assertVisible: "Emergency access"
 - tapOn: { id: "locked-Emergency" }
@@ -40,4 +41,4 @@ appId: io.beebeeb.pass.ios
 - assertVisible: "Turn on sync"
 - assertNotVisible: { text: ".*needs_account.*" }
 - assertNotVisible: { id: error }
-- tapOn: { id: back }
+- swipe: { start: "1%, 50%", end: "75%, 50%" }
