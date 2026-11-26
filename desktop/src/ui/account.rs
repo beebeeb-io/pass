@@ -4,7 +4,7 @@
 use super::*;
 
 use super::settings::{chevron, group, item_row, page_title, section_label, shell, value};
-use crate::app::account::{Confirm, Section, ago, delete_ready, initials};
+use crate::app::account::{ago, delete_ready, initials, Confirm, Section};
 use crate::app::{now_ms, settings::lock_words};
 use crate::tokens::red_fill;
 
@@ -131,6 +131,8 @@ fn confirm_card(s: &State, t: &Theme) -> El {
             "Sign out of all",
         ),
     };
+    let offer_copy = matches!(c, Confirm::ThisApp) && !s.is_local();
+    let keep_copy = offer_copy && s.downgrade.keep_copy;
     col()
         .w_full()
         .radius(10.0)
@@ -141,6 +143,28 @@ fn confirm_card(s: &State, t: &Theme) -> El {
         .gap(8.0)
         .child(label("confirm-title", &title, type_::LABEL, t.text))
         .child(label("confirm-lede", &lede, type_::BODY, t.text_secondary).wrap())
+        .child(if offer_copy {
+            row()
+                .gap(8.0)
+                .items_center()
+                .child(
+                    super::travel::toggle(
+                        "confirm-keep-copy",
+                        "Keep a copy on this PC as an offline vault",
+                        keep_copy,
+                        t,
+                    )
+                    .on_press(|s: &mut State| s.toggle_keep_copy()),
+                )
+                .child(label(
+                    "confirm-keep-copy-label",
+                    "Keep a copy on this PC as an offline vault",
+                    type_::BODY,
+                    t.text,
+                ))
+        } else {
+            el().h(0.0)
+        })
         .child(
             row()
                 .gap(8.0)
@@ -149,8 +173,13 @@ fn confirm_card(s: &State, t: &Theme) -> El {
                         .on_press(|s: &mut State| s.cancel_confirm()),
                 )
                 .child(
-                    destructive("confirm-yes", yes, true, t)
-                        .on_press(|s: &mut State| s.accept_confirm()),
+                    destructive("confirm-yes", yes, true, t).on_press(move |s: &mut State| {
+                        if keep_copy {
+                            s.sign_out_keeping_a_copy()
+                        } else {
+                            s.accept_confirm()
+                        }
+                    }),
                 ),
         )
 }

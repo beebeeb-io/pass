@@ -1,13 +1,36 @@
 import SwiftUI
 
-/// PI-01d (Turn on Face ID, step 2 of 2) and PI-01e (biometrics unavailable).
+/// PI-01d (Turn on Face ID, step 2 of 2) and PI-01e (biometrics unavailable); `local` is the offline create's
+/// step 3 of 4 (PI-K13 / PI-K13b), which turns the Face ID secret on for the local vault.
 struct FaceIdOfferView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
+    var local = false
     var body: some View {
+        #if DEBUG
+        let ok = app.biometryAvailable && app.debugStageName != "faceid-unavailable"
+        #else
         let ok = app.biometryAvailable
+        #endif
         VStack(spacing: 0) {
-            Wordmark().frame(maxWidth: .infinity, alignment: .leading).padding(.top, Space.xl)
+            if local {
+                // The vault exists now, so there is no step back; the bar shows 3 of 4.
+                VStack(alignment: .leading, spacing: 12) {
+                    Color.clear.frame(height: 22)
+                    HStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            ForEach(1...4, id: \.self) { i in
+                                Capsule().fill(i <= 3 ? t.text : t.cardBorder).frame(height: 2)
+                                    .accessibilityIdentifier(i <= 3 ? "step-seg-on" : "step-seg-off")
+                            }
+                        }
+                        Text("3 of 4").font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textTertiary).fixedSize()
+                        Text("Face ID").font(.system(size: 13, design: .monospaced)).foregroundStyle(t.textSecondary).fixedSize()
+                    }.accessibilityIdentifier("step-bar")
+                }.padding(.top, Space.xl)
+            } else {
+                Wordmark().frame(maxWidth: .infinity, alignment: .leading).padding(.top, Space.xl)
+            }
             VStack(spacing: Space.lg) {
                 ZStack {
                     Circle().stroke(t.separatorStrong, lineWidth: 3)
@@ -29,18 +52,24 @@ struct FaceIdOfferView: View {
             Spacer()
             VStack(spacing: 6) {
                 if ok {
-                    PrimaryButton(title: "Turn on Face ID", busy: app.busy, id: "faceid-enable") { Task { await app.enableFaceID() } }
-                    Button("Not now, I'll use my password") { Task { await app.finishOffer() } }
+                    PrimaryButton(title: "Turn on Face ID", busy: app.busy, id: "faceid-enable") {
+                        Task { if local { await app.localEnableFaceID() } else { await app.enableFaceID() } }
+                    }
+                    Button("Not now, I'll use my password") { if local { app.localSkipFaceID() } else { Task { await app.finishOffer() } } }
                         .font(.system(size: 17, weight: .semibold)).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-skip")
                 } else {
-                    PrimaryButton(title: "Continue with password", busy: app.busy, id: "faceid-skip") { Task { await app.finishOffer() } }
+                    PrimaryButton(title: "Continue with password", busy: app.busy, id: "faceid-skip") {
+                        if local { app.localSkipFaceID() } else { Task { await app.finishOffer() } }
+                    }
                     Button("Open iOS Settings") {
                         if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
                     }.font(.system(size: 17, weight: .semibold)).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-open-settings")
                 }
             }
-            Text("Step 2 of 2").font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textTertiary)
-                .padding(.top, 20)
+            if !local {
+                Text("Step 2 of 2").font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textTertiary)
+                    .padding(.top, 20)
+            }
         }.padding(.horizontal, 20).padding(.bottom, 4)
     }
 }

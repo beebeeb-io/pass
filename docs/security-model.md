@@ -53,9 +53,11 @@ Keys and the token live in wasm memory only while unlocked. Reload, a new tab or
 - **Key wraps and hashes (N10):** the server stores wrapped keys as opaque bytes, so a manager can approve an invite
   with a useless wrap (denial of service). Invite and emergency e-mail hashes are unsalted, so a database leak
   allows confirming a guessed address.
-- **Local files (N11):** the desktop keybag is written with default permissions and removed without wiping, and a
-  process that controls the app's environment can point it at another API or directory (sign-in still needs the
-  account record).
+- **Local files (N11):** the desktop keybag, snapshot and PIN file are written through a unique temp file, synced,
+  mode 0600 in a 0700 folder on unix, and erased by overwriting with zeros before removal. On Windows they stay
+  in the per-user %APPDATA% folder and rely on its access rules. Not fixed: wiping is best effort on SSDs and
+  copy-on-write file systems, which may keep old blocks, and a process that controls the app's environment
+  variables can still point it at another folder or API (sign-in still needs the account record).
 - **Native host (N12, N13):** the app and the host verify each other by path and, on release Windows, signature;
   same-user malware can replace both. Nothing forces the person to read the pairing code before clicking confirm,
   and one pairing at a time means a local process can hold the prompt open.
@@ -252,3 +254,120 @@ the current user only), another program impersonating the host or the app (path 
 publisher check), a man in the middle during pairing (commit/reveal and the on-screen code), and replay or
 tampering on the channel. A sign-out on one side locks the other and drops the handoff; it never deletes the other
 side's keybag. A session token revoked from the devices page stays revoked for the extension.
+
+## Local vaults
+
+A local vault is a Pass vault with no account: the files stay on the device and the app makes no request for it.
+Each claim below names the function that does it (`crates/beebeeb-pass/src` unless a path is given).
+
+### Keys
+
+- The hierarchy is phrase master, then `pass_root`, then vault keys. `LocalRoot::create` (`local.rs`) makes
+  the 12-word phrase and its master key with core's `generate_recovery_phrase`; `LocalRoot::from_master` derives
+  `pass_root` with core's `derive_product_key(master, Product::Pass)`; `envelope::wrap_vault_key` wraps each
+  vault key under `pass_root`, bound to the vault id. The vault key is what seals items.
+- Three seals open the master key. All are in `root.json` (`LocalRootFile`):
+  - Password: `LocalRoot::open_password`. The secret is core's `derive_master_key(password, salt)`
+    (`password_secret`): Argon2id, 256 MiB, 4 iterations, 2 lanes, with a random 16-byte salt per password
+    (`random_salt`, renewed by `set_password`). The master key is sealed with core's `seal_master_key`, bound to
+    the store id and the credential name `password`.
+  - Platform secret (Windows Hello, Face ID, Touch ID): `LocalRoot::add_secret` seals the same master key under a
+    32-byte secret the OS gives after the person's face, finger or PIN; opened by `LocalRoot::open_secret`.
+    The name `password` is reserved (`add_secret` refuses it). Desktop adds it in `desktop/src/flow/local.rs`
+    (`create`, credential `platform-unlock`); the app side is `local_add_secret` / `local_open_secret` in
+    `crates/beebeeb-pass-uniffi/src/local.rs`.
+  - Phrase seal: `LocalRoot::open_phrase`. `create` also stores the phrase text sealed with
+    `seal_raw_with_aad` under a key from `phrase_key`: `derive_file_subkey(master, "beebeeb/pass/local-phrase/v1")`,
+    with the store id as AAD. The master key is rebuilt from the typed words (`auth::master_from_phrase`) and
+    accepted only if it opens this seal. `LocalRoot::phrase` reads the phrase back once the vault is open, so
+    the words can be shown again.
+- The phrase is the account phrase. A local vault's phrase can become the account's: web "I already have a
+  recovery phrase" calls core's `SignupFlow::adopt_phrase` (`beebeeb-core/src/signup_flow.rs`). Then local master,
+  `pass_root` and vault keys equal the account's, which is what `UpgradePlan.same_root` reports.
+
+### Someone with a copy of the files
+
+- They hold `root.json`, `store.json` and `att/**` (`FsBackend`, `desktop/src/local.rs`). All of it is ciphertext
+  (`store.rs`: "Only ciphertext is ever stored"); no key and no plaintext is in a file. The files are mode 0600
+  on unix (`write_atomic`, `desktop/src/keybag.rs`).
+- They can guess the password offline, as fast as their hardware allows. No server sits in the way, so there is
+  no rate limit and no lockout: the only cost is one Argon2id run (256 MiB) per guess against `open_password`.
+  They can also try guessing phrases, but 12 random words are not guessable.
+- The platform secret does not help them: it is not in the files and is released only by the OS on this device.
+- The strength gate is the only protection against a weak password. `LocalRoot::password_check` runs core's
+  `evaluate_password` and `check_password` refuses a password below the minimum in `create` and `set_password`
+  (error `PassError::Limit`); the uniffi call `local_password_check` gives the app the same answer. The gate
+  is a minimum, not a guarantee: a password that passes can still be a bad one. There is no breach check offline.
+- Because the phrase is stored sealed under the master key, anyone who opens the vault with the password can
+  read the phrase (`LocalRoot::phrase`). The phrase is not a second secret against someone who has the password.
+
+### Upgrade to an account
+
+- `link::prove_key` runs first (`desktop/src/flow/upgrade.rs` `prove`): the session answers the server's key
+  challenge with the key the person gives (the local master, or the account phrase's). A wrong key is refused as
+  `wrong_key` (`Fail::WrongKey`) and nothing has been uploaded yet.
+- `upgrade::run` re-wraps only vault keys, and only when the roots differ (`run_separate`: `wrap_vault_key`
+  under the account root; with `same_root` the wrapped key is copied as is).
+  - Separate: items and attachment frames are copied byte for byte (the row ciphertext and `copy_frames`);
+    `upgrade::verify` compares a SHA-256 of every item ciphertext and every frame.
+  - Merge: items go into one existing account vault, so `run_merge` opens each item and re-seals it under that
+    vault's key (`put_resealed` for attachments, with new ids). Duplicates follow `DuplicateRule` (`dup_key`).
+    `verify` compares the opened items.
+  - Item history is dropped in both modes. `upgrade::plan` counts it in `PlanVault.history_dropped` so the
+    screen can say so first.
+- The journal is `local/upgrade.json` (`Journal`, saved through `flow::upgrade::save_journal` after each step;
+  ids only, no keys or plaintext). `run` skips steps already in `journal.done`, so a stop resumes without
+  duplicates and a journal of another target or rule is refused. `flow::upgrade::pending` finds an unfinished one.
+- Local files are wiped only after verify. `flow::upgrade::finalize` needs `journal.verified`, writes the keybag
+  (`Keybag::create`), switches the session (`switch_to_account`), saves the snapshot, and only then calls
+  `erase_local`, which overwrites every file with zeros and removes it (best effort on SSDs and copy-on-write
+  file systems). A failed run leaves the local files and session as they were.
+
+### Downgrade to local
+
+- `flow::downgrade::run` calls `LocalRoot::create`: a new phrase and a new root, not the account's. The account
+  key never moves.
+- `downgrade::plan` lists owned vaults and puts shared ones in `skipped_shared`; `downgrade::run` refuses a vault
+  the person does not own (`Role::Owner` check) and copies only the vaults passed in `vaults`. The vault key is
+  wrapped under the new `pass_root` and items and frames are copied byte for byte; nothing is written to the account.
+  Every envelope and frame is read back and compared; on any mismatch `erase_local` removes the copy.
+- Only then `flow::downgrade::delete_vaults` removes the chosen vaults from the account (a vault already gone is
+  not an error, so a retry finishes), and `save_root` writes `root.json`. The app signs out after verify and
+  `reopen` waits for the account session to end before opening the local vault.
+
+### Backups
+
+- `backup::backup_write` makes one ZIP (stored, not compressed): `manifest.json`, `root.json`, `store.json`,
+  `att/**`. Everything in it is already ciphertext; `LocalRootFile::without_device_secrets` keeps only the password
+  seal (and the phrase seal), so the platform seal is stripped. A backup opens with the password or the phrase and
+  not with Face ID or Windows Hello on another device (`flow::backup::restore` opens it with a `Secret`).
+- `backup::backup_restore` checks every entry name (`name_ok`) and size (`MAX_ENTRY`, `MAX_TOTAL`, `MAX_ENTRIES`) before
+  it writes anything, and refuses a non-empty destination.
+- A backup file is as strong as the password in it: it has the same offline-guessing exposure as the live files.
+
+### Passkeys
+
+- `passkey_provider` sets the flags in `flags(user_verified, backed_up)`: UP and BE (backup eligible) always,
+  BS (backed up) only when `backed_up` is true, UV only when the user was verified. Creation adds AT.
+- Account mode: the extension passes `backed_up = true` (`extension/src/passkeys-bg.ts`), so BE and BS are set:
+  the credential syncs, and the relying party may treat it as a multi-device one.
+- Local mode: a caller must pass `false`, which gives BE without BS: the passkey exists on this device and in
+  its backups only, and a site can see that. No merged desktop or uniffi path creates a passkey in local mode yet;
+  the test is `bs_flag_follows_backed_up_be_always` (`tests/passkey_provider.rs`).
+
+### No requests in local mode
+
+- Local sessions run on `LocalTransport` (`store.rs`), not on HTTP. The test is po-26's
+  `an_offline_journey_makes_no_request_and_writes_no_plaintext` (`desktop/src/app/local_tests.rs`): it creates a
+  vault, imports 20 items, edits one, attaches 1 MiB, restores a revision, exports CSV, locks and unlocks (with the
+  lock-time backup) and searches, with the API root set to a closed port, then scans the data folder for the
+  phrase and for plaintext. Local export needs no step-up and makes no request (`flow::export`).
+  The uniffi test host `NoNet` (`crates/beebeeb-pass-uniffi/src/local.rs`) panics on any call in local mode.
+
+### Not covered
+
+- Deleting the app, or its data folder, deletes the vault. Nothing is kept anywhere else. Only a backup the
+  person made and kept elsewhere brings it back.
+- A lost password and a lost phrase lose the vault. There is no server copy, no support reset and no recovery
+  key: the phrase seal and the password seal are the only ways in, and a backup does not change that.
+- Malware running as the person on an unlocked device, and a key logger, are out of scope, as for account vaults.

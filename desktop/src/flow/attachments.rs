@@ -100,7 +100,25 @@ pub fn downloads_dir() -> PathBuf {
 /// The storage meter: `(used, quota)` in bytes.
 pub fn usage(s: &Shared) -> Result<(u64, u64), String> {
     let sess = lock(s);
+    if sess.is_local() {
+        // On this computer: what the open vault's attachments add up to, no quota.
+        let (vault, _) = sess.current(true).map_err(|e| why(&e))?;
+        let used = vault
+            .items
+            .iter()
+            .flat_map(|(_, i)| i.attachments.iter())
+            .map(|a| a.size)
+            .sum();
+        return Ok((used, 0));
+    }
     block_on(attach::usage(&sess.auth)).map_err(|e| why(&e))
+}
+
+/// Keep the offline copy current. Local mode has none (`cache.json` is account-only).
+fn save_copy(snap: &Snapshot, dir: &Path) {
+    if !snap.is_empty() {
+        let _ = snap.save(dir);
+    }
 }
 
 /// Read the file at `path`, encrypt it and upload it as an attachment of `item`; then show the vault as the
@@ -132,8 +150,7 @@ pub fn upload(
     );
     let mut guard = lock(s);
     let sess = &mut *guard;
-    block_on(attach::attach_upload(
-        &sess.auth,
+    block_on(attach::upload(
         &mut sess.sync,
         &vault,
         &item,
@@ -144,7 +161,7 @@ pub fn upload(
     ))
     .map_err(|e| why(&e))?;
     let (vault, snap) = sess.current(true).map_err(|e| why(&e))?;
-    let _ = snap.save(dir);
+    save_copy(&snap, dir);
     Ok(vault)
 }
 
@@ -160,14 +177,7 @@ pub fn download(
     let bytes = {
         let mut guard = lock(s);
         let sess = &mut *guard;
-        block_on(attach::attach_download(
-            &sess.auth,
-            &mut sess.sync,
-            &vault,
-            &item,
-            att,
-        ))
-        .map_err(|e| why(&e))?
+        block_on(attach::download(&mut sess.sync, &vault, &item, att)).map_err(|e| why(&e))?
     };
     let target = free_path(into, name);
     std::fs::write(&target, bytes)
@@ -184,16 +194,9 @@ pub fn delete_attachment(
 ) -> Result<OpenVault, String> {
     let mut guard = lock(s);
     let sess = &mut *guard;
-    block_on(attach::attach_delete(
-        &sess.auth,
-        &mut sess.sync,
-        &vault,
-        &item,
-        att,
-    ))
-    .map_err(|e| why(&e))?;
+    block_on(attach::remove(&mut sess.sync, &vault, &item, att)).map_err(|e| why(&e))?;
     let (vault, snap) = sess.current(true).map_err(|e| why(&e))?;
-    let _ = snap.save(dir);
+    save_copy(&snap, dir);
     Ok(vault)
 }
 
@@ -248,6 +251,78 @@ mod tests {
             &mut |_, _| {},
         );
         assert!(r.err().unwrap().contains("at most 100 MiB"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn signed_in_attach_saves_its_copy_once() {
+        // The copy used to call itself and overflow the stack after an upload.
+        let src = std::env::temp_dir().join(format!("bbpass-att-{}", Uuid::new_v4()));
+        let dst = std::env::temp_dir().join(format!("bbpass-att-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let body = br#"{"v":1,"last_synced":0,"vaults":[]}"#;
+        std::fs::write(src.join("cache.json"), body).unwrap();
+        let snap = Snapshot::load(&src).unwrap();
+        save_copy(&snap, &dst);
+        assert_eq!(std::fs::read(dst.join("cache.json")).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&src);
+        let _ = std::fs::remove_dir_all(&dst);
+    }
+
+    fn local_shared(dir: &Path, server: &crate::net::fake::Server) -> (Shared, Uuid) {
+        use beebeeb_pass::local::LocalRoot;
+        use beebeeb_pass::store::LocalTransport;
+        let backend = || crate::local::FsBackend::new(dir);
+        let (root, file) = LocalRoot::create("correct horse battery staple 91!", 0).unwrap();
+        block_on(file.save(&backend())).unwrap();
+        let store = block_on(LocalTransport::open(backend())).unwrap();
+        let mut sess = Session::new(crate::net::Net::new(server.clone()));
+        let v = sess.open_local(root, store).unwrap();
+        (Arc::new(Mutex::new(sess)), v.vault_id)
+    }
+
+    #[test]
+    fn local_mode_attaches_without_a_request() {
+        use beebeeb_pass::model::ItemType;
+        let dir = std::env::temp_dir().join(format!("bbpass-att-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let server = crate::net::fake::Server::default();
+        let (shared, vault) = local_shared(&dir, &server);
+        let item = Uuid::new_v4();
+        lock(&shared)
+            .put(&vault, item, Item::new(ItemType::Note, "n", 1))
+            .unwrap();
+        let data: Vec<u8> = (0..9 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+        let f = dir.join("nine.bin");
+        std::fs::write(&f, &data).unwrap();
+        let v = upload(&shared, &dir, vault, item, &f, &mut |_, _| {}).unwrap();
+        let att = v
+            .items
+            .iter()
+            .find(|(i, _)| *i == item)
+            .unwrap()
+            .1
+            .attachments[0]
+            .clone();
+        assert_eq!(att.size, data.len() as u64);
+        assert_eq!(usage(&shared).unwrap(), (data.len() as u64, 0));
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let p = download(&shared, vault, item, &att.id, "nine.bin", &out).unwrap();
+        assert_eq!(std::fs::read(p).unwrap(), data);
+        let v = delete_attachment(&shared, &dir, vault, item, &att.id).unwrap();
+        assert!(v
+            .items
+            .iter()
+            .find(|(i, _)| *i == item)
+            .unwrap()
+            .1
+            .attachments
+            .is_empty());
+        assert_eq!(usage(&shared).unwrap(), (0, 0));
+        assert!(!dir.join("cache.json").exists());
+        assert_eq!(server.calls(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

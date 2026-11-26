@@ -35,8 +35,8 @@ pub struct PendingLink {
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use beebeeb_core::device_link::{
     AccountKeyMaterial, NewDeviceLink, PakeSealedAccountKeyMaterial, SealedAccountKeyMaterial,
     TypedCodeApprover, TypedCodeReceiver,
@@ -561,7 +561,7 @@ struct ProofStart {
 /// (the `link_approve_typed_with_master` path) can prove before approving.
 pub async fn prove_key<D: HttpDriver>(driver: &D, master: &MasterKey) -> Result<(), PassError> {
     use base64::engine::general_purpose::STANDARD_NO_PAD;
-    use beebeeb_core::key_proof::{KeyProofBinding, KeyProofChallenge, answer_challenge};
+    use beebeeb_core::key_proof::{answer_challenge, KeyProofBinding, KeyProofChallenge};
     let st: ProofStart = call(driver, "POST", "/v1/auth/key-proof/start", None).await?;
     let fixed = |v: &str| -> Result<[u8; 32], PassError> {
         STANDARD_NO_PAD
@@ -583,7 +583,14 @@ pub async fn prove_key<D: HttpDriver>(driver: &D, master: &MasterKey) -> Result<
     )
     .map_err(core_err)?;
     let body = serde_json::json!({ "response": STANDARD_NO_PAD.encode(resp.as_bytes()) });
-    call::<D, serde_json::Value>(driver, "POST", "/v1/auth/key-proof/finish", Some(body)).await?;
+    let (status, text) = driver
+        .request("POST", "/v1/auth/key-proof/finish", Some(body.to_string()))
+        .await?;
+    // The server answers a proof the account key did not make with 401: that is the wrong key, not the session.
+    if status == 401 {
+        return Err(PassError::Auth("wrong_key".into()));
+    }
+    crate::http::parse::<serde_json::Value>(status, &text)?;
     Ok(())
 }
 
@@ -593,4 +600,71 @@ pub async fn link_deny<D: HttpDriver>(driver: &D, link_id: &str) -> Result<(), P
     call::<D, serde_json::Value>(driver, "POST", &format!("/v1/devices/link/{id}/deny"), None)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod prove_tests {
+    use super::*;
+    use crate::error::TransportError;
+    use base64::engine::general_purpose::STANDARD_NO_PAD;
+
+    /// Answers the start with a challenge and the finish (or the start) with a fixed status.
+    struct Stub {
+        start: u16,
+        finish: u16,
+    }
+
+    impl HttpDriver for Stub {
+        async fn request(
+            &self,
+            _method: &str,
+            path: &str,
+            _body: Option<String>,
+        ) -> Result<(u16, String), TransportError> {
+            let enc = |b: [u8; 32]| STANDARD_NO_PAD.encode(b);
+            if path.ends_with("/start") {
+                let body = serde_json::json!({
+                    "session_id": Uuid::from_u128(1).to_string(),
+                    "account_id": Uuid::from_u128(2).to_string(),
+                    "nonce": enc([3; 32]),
+                    "server_public_key": enc([9; 32]),
+                });
+                Ok((self.start, body.to_string()))
+            } else {
+                Ok((self.finish, "{}".into()))
+            }
+        }
+    }
+
+    fn run(start: u16, finish: u16) -> Result<(), PassError> {
+        let master = MasterKey::from_bytes([7; 32]);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let stub = Stub { start, finish };
+        let mut f = std::pin::pin!(prove_key(&stub, &master));
+        loop {
+            if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+                return v;
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_proof_is_the_wrong_key_and_a_dead_session_is_not() {
+        assert!(run(200, 200).is_ok());
+        assert!(matches!(run(200, 401), Err(PassError::Auth(c)) if c == "wrong_key"));
+        assert!(matches!(
+            run(401, 200),
+            Err(PassError::Transport(TransportError::Http {
+                status: 401,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            run(200, 503),
+            Err(PassError::Transport(TransportError::Http {
+                status: 503,
+                ..
+            }))
+        ));
+    }
 }

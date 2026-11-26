@@ -7,8 +7,8 @@ use beebeeb_pass::lock::{self, LockState, Proof};
 use beebeeb_pass::pin::{PinFailure, PinRecord};
 use beebeeb_pass::snapshot;
 
-use crate::session::{PassSession, new_client};
-use crate::{PassFfiError, block_on, now_ms};
+use crate::session::{new_client, Inner, PassSession};
+use crate::{block_on, now_ms, PassFfiError};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -48,7 +48,7 @@ impl PassSession {
         sealed_session: Vec<u8>,
         device_id: String,
     ) -> R<()> {
-        let mut g = self.g();
+        let mut g = self.ga()?;
         let r = block_on(lock::unlock_password(
             &mut g.auth,
             &sealed,
@@ -78,7 +78,7 @@ impl PassSession {
     /// Seals the unlocked master key under `password` (`salt || nonce || ciphertext`) for the host's
     /// key store; `unlock_password` opens it.
     pub fn seal_master_key(&self, password: String) -> R<Vec<u8>> {
-        let g = self.g();
+        let g = self.ga()?;
         let master = g
             .auth
             .master_key()
@@ -89,7 +89,7 @@ impl PassSession {
     /// Seals the session token for this device (bound to `device_id`). Needs an unlocked session that
     /// holds its token.
     pub fn seal_session(&self, device_id: String) -> R<Vec<u8>> {
-        let g = self.g();
+        let g = self.ga()?;
         let master = g
             .auth
             .master_key()
@@ -106,7 +106,7 @@ impl PassSession {
     /// Gives a session that holds the master key its token back from a `seal_session` blob. Fails when
     /// the master key or `device_id` differ from the sealing ones.
     pub fn resume_sealed(&self, sealed_session: Vec<u8>, device_id: String) -> R<()> {
-        let mut g = self.g();
+        let mut g = self.ga()?;
         let master = g
             .auth
             .master_key()
@@ -118,7 +118,7 @@ impl PassSession {
 
     /// Sets the PIN while unlocked and online. Returns the record (JSON) the host stores.
     pub fn pin_set(&self, pin: String, device_id: String) -> R<String> {
-        let g = self.g();
+        let g = self.ga()?;
         let master = g
             .auth
             .master_key()
@@ -141,7 +141,7 @@ impl PassSession {
     ) -> R<()> {
         let rec: PinRecord =
             serde_json::from_str(&pin_record).map_err(|_| PassFfiError::msg("bad pin record"))?;
-        let mut g = self.g();
+        let mut g = self.ga()?;
         let master = match block_on(beebeeb_pass::pin::pin_unlock(
             &g.driver, &rec, &pin, &device_id,
         ))? {
@@ -162,7 +162,7 @@ impl PassSession {
     }
 
     pub fn pin_remove(&self, device_id: String) -> R<()> {
-        let g = self.g();
+        let g = self.ga()?;
         Ok(block_on(beebeeb_pass::pin::pin_remove(
             &g.driver, &device_id,
         ))?)
@@ -180,7 +180,7 @@ impl PassSession {
     pub fn snapshot_load(&self, bytes: Vec<u8>) -> R<()> {
         let mut g = self.g();
         let g = &mut *g;
-        let root = g.auth.pass_root()?;
+        let root = Inner::root_in(&g.auth, &g.local)?;
         Ok(snapshot::snapshot_load(&mut g.client, root, &bytes)?)
     }
 

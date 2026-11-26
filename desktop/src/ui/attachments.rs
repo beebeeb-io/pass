@@ -24,6 +24,10 @@ pub(super) fn human_size(bytes: u64) -> String {
 
 /// "1.2 of 5 GB used", from `(used, quota)`.
 pub(super) fn meter_words(used: u64, quota: u64) -> String {
+    if quota == 0 {
+        // Local mode: no account, no quota.
+        return format!("{} on this computer", human_size(used));
+    }
     let q = human_size(quota);
     let (num, unit) = q.split_once(' ').unwrap_or((&q, ""));
     let u = human_size(used);
@@ -51,14 +55,50 @@ pub(super) fn strip(s: &State, t: &Theme) -> El {
         .child(outline("item-history", "History", t).on_press(|s: &mut State| s.open_history()))
 }
 
+/// The path field: the text sits in the middle of the box (the shared `input` only centres on macOS).
+fn path_field(edit: &TextEdit, t: &Theme) -> El {
+    col()
+        .gap(4.0)
+        .child(label(
+            "files-path-name",
+            "Add a file",
+            type_::CAPTION,
+            t.text_secondary,
+        ))
+        .child(
+            row()
+                .h(36.0)
+                .px(10.0)
+                .center_y()
+                .radius(6.0)
+                .fill(t.field)
+                .border(1.0, t.card_border)
+                .child(
+                    text_input(edit, type_::LIST_ITEM)
+                        .on_edit(|s: &mut State| &mut s.files.path)
+                        .key("files-path".to_string())
+                        .label("Add a file".to_string())
+                        .single_line()
+                        .color(t.text)
+                        .placeholder(
+                            "C:\\Users\\you\\Documents\\lease.pdf".to_string(),
+                            t.text_tertiary,
+                        )
+                        .grow(1.0),
+                ),
+        )
+}
+
 pub(super) fn view(s: &State, t: &Theme) -> El {
-    let pane = pane_frame(t);
+    // This screen is a body of the page column, not a pane in a row: w(0) + grow would make it 0 wide.
+    let pane = pane_frame(t).w_full();
     let Some(item) = s.shown_item() else {
         return pane.child(
             outline("files-back", "Back", t).on_press(|s: &mut State| s.close_attachments()),
         );
     };
     let online = s.open.as_ref().is_some_and(|o| o.online);
+    let local = s.is_local();
     let total: u64 = item.attachments.iter().map(|a| a.size).sum();
     let count = match item.attachments.len() {
         1 => format!("1 file · {}", human_size(total)),
@@ -146,13 +186,17 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
         pane = pane.child(list);
     }
     if !online {
-        pane = pane.child(label("files-offline", "You're offline. Files can be downloaded again once Beebeeb is reachable; adding and removing need a connection.", type_::STATUS, t.text_secondary).wrap());
+        pane = pane.child(label("files-offline", "You're offline. Files can be downloaded again once Beebeeb is reachable; adding and removing need a connection.", type_::STATUS, t.text_secondary).wrap().w_full());
     } else if s.files.uploading {
         let w = (BAR_W * s.files.fraction()).max(6.0);
         pane = pane
             .child(label(
                 "files-uploading",
-                "Encrypting and uploading…",
+                if local {
+                    "Encrypting and saving…"
+                } else {
+                    "Encrypting and uploading…"
+                },
                 type_::BODY,
                 t.text,
             ))
@@ -166,39 +210,50 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                     .child(el().w(w).h(6.0).radius(3.0).fill(t.accent)),
             );
     } else {
-        pane = pane
-            .child(input(
-                "files-path",
-                "Add a file",
-                "C:\\Users\\you\\Documents\\lease.pdf",
-                &s.files.path,
-                t,
-                |s: &mut State| &mut s.files.path,
-            ))
-            .child(
-                primary("files-add", "Add attachment", t)
-                    .on_press(|s: &mut State| s.add_attachment()),
-            );
+        pane = pane.child(path_field(&s.files.path, t)).child(
+            primary("files-add", "Add attachment", t)
+                .w(180.0)
+                .on_press(|s: &mut State| s.add_attachment()),
+        );
     }
-    if let Some(words) = &s.files.status {
+    if let Some(words) = s
+        .files
+        .status
+        .as_ref()
+        .filter(|w| !w.starts_with("Added. The file was encrypted"))
+    {
         let color = if s.files.failed {
             crate::tokens::red_text(t.dark)
         } else {
             t.text_secondary
         };
-        pane = pane.child(label("files-status", words, type_::STATUS, color).wrap());
+        // The footnote below already says it (encrypted, saved or uploaded): no second line for the same thing.
+        let words = words.clone();
+        pane = pane.child(
+            label("files-status", &words, type_::STATUS, color)
+                .wrap()
+                .w_full(),
+        );
     }
     pane = pane.child(
         label(
             "files-note",
-            &format!(
-                "Files are encrypted on {} before they upload. Beebeeb can't read them.",
-                crate::platform::device_name()
-            ),
+            &if local {
+                format!(
+                    "Files are encrypted and saved on {}. Nothing is uploaded.",
+                    crate::platform::device_name()
+                )
+            } else {
+                format!(
+                    "Files are encrypted on {} before they upload. Beebeeb can't read them.",
+                    crate::platform::device_name()
+                )
+            },
             type_::CAPTION,
             t.text_secondary,
         )
-        .wrap(),
+        .wrap()
+        .w_full(),
     );
     if let Some((used, quota)) = s.files.usage {
         let frac = if quota == 0 {

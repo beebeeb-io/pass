@@ -207,6 +207,92 @@ impl<D: HttpDriver> PassTransport for HttpTransport<D> {
         )
         .map(|_| ())
     }
+    async fn attachment_create(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        attachment_id: &str,
+        stored_size: u64,
+        chunks: u32,
+    ) -> Result<(), TransportError> {
+        let init = serde_json::json!({"attachment_id": attachment_id, "size": stored_size, "chunks": chunks});
+        let (st, text) = self
+            .0
+            .request("POST", &att_root(vault_id, item_id), Some(init.to_string()))
+            .await?;
+        ok_status(st, text.as_bytes())
+    }
+    async fn attachment_put_chunk(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        attachment_id: &str,
+        index: u32,
+        frame: &[u8],
+    ) -> Result<(), TransportError> {
+        let path = format!(
+            "{}/{attachment_id}/chunks/{index}",
+            att_root(vault_id, item_id)
+        );
+        let (st, body) = self
+            .0
+            .request_bytes("PUT", &path, Some(frame.to_vec()), None)
+            .await?;
+        ok_status(st, &body)
+    }
+    async fn attachment_complete(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        attachment_id: &str,
+    ) -> Result<(), TransportError> {
+        let path = format!("{}/{attachment_id}/complete", att_root(vault_id, item_id));
+        let (st, text) = self.0.request("POST", &path, None).await?;
+        ok_status(st, text.as_bytes())
+    }
+    async fn attachment_get_chunk(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        attachment_id: &str,
+        index: u32,
+    ) -> Result<Vec<u8>, TransportError> {
+        let path = format!(
+            "{}/{attachment_id}/chunks/{index}",
+            att_root(vault_id, item_id)
+        );
+        let (st, body) = self.0.request_bytes("GET", &path, None, None).await?;
+        ok_status(st, &body)?;
+        Ok(body)
+    }
+    async fn attachment_delete(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        attachment_id: &str,
+    ) -> Result<(), TransportError> {
+        let path = format!("{}/{attachment_id}", att_root(vault_id, item_id));
+        let (st, text) = self.0.request("DELETE", &path, None).await?;
+        if st == 404 {
+            return Ok(());
+        }
+        ok_status(st, text.as_bytes())
+    }
+}
+
+fn att_root(vault_id: &Uuid, item_id: &Uuid) -> String {
+    format!("/v1/pass/vaults/{vault_id}/items/{item_id}/attachments")
+}
+
+fn ok_status(status: u16, body: &[u8]) -> Result<(), TransportError> {
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(TransportError::Http {
+            status,
+            body: String::from_utf8_lossy(body).into_owned(),
+        })
+    }
 }
 
 /// Blocking native driver (the future resolves immediately). Run it off the UI thread.
@@ -231,6 +317,15 @@ pub mod native {
                 token: std::sync::Mutex::new(session_token.into()),
                 agent,
             }
+        }
+    }
+
+    /// Adds `Authorization` only when there is a token: an empty header makes the server answer 401.
+    fn with_auth<B>(r: ureq::RequestBuilder<B>, auth: &str) -> ureq::RequestBuilder<B> {
+        if auth.is_empty() {
+            r
+        } else {
+            r.header("Authorization", auth)
         }
     }
 
@@ -262,14 +357,20 @@ pub mod native {
             };
             let mut resp = match (method, body) {
                 ("GET", _) => {
-                    let mut r = self.agent.get(&url).header("Authorization", &auth);
+                    let mut r = self.agent.get(&url);
+                    if !auth.is_empty() {
+                        r = r.header("Authorization", &auth);
+                    }
                     for (k, v) in headers {
                         r = r.header(*k, *v);
                     }
                     r.call()
                 }
                 ("DELETE", _) => {
-                    let mut r = self.agent.delete(&url).header("Authorization", &auth);
+                    let mut r = self.agent.delete(&url);
+                    if !auth.is_empty() {
+                        r = r.header("Authorization", &auth);
+                    }
                     for (k, v) in headers {
                         r = r.header(*k, *v);
                     }
@@ -282,9 +383,10 @@ pub mod native {
                     } else {
                         self.agent.put(&url)
                     };
-                    let mut r = req
-                        .header("Authorization", &auth)
-                        .header("Content-Type", "application/json");
+                    let mut r = req.header("Content-Type", "application/json");
+                    if !auth.is_empty() {
+                        r = r.header("Authorization", &auth);
+                    }
                     for (k, v) in headers {
                         r = r.header(*k, *v);
                     }
@@ -295,6 +397,48 @@ pub mod native {
             let status = resp.status().as_u16();
             let text = resp.body_mut().read_to_string().map_err(net)?;
             Ok((status, text))
+        }
+
+        async fn request_bytes(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<Vec<u8>>,
+            content_type: Option<&str>,
+        ) -> Result<(u16, Vec<u8>), TransportError> {
+            let net = |e: ureq::Error| TransportError::Network(e.to_string());
+            let url = format!("{}{path}", self.base_url.trim_end_matches('/'));
+            let token = self.token.lock().map(|t| t.clone()).unwrap_or_default();
+            let auth = if token.is_empty() {
+                String::new()
+            } else {
+                format!("Bearer {token}")
+            };
+            let ct = content_type.unwrap_or("application/octet-stream");
+            let mut resp = match (method, body) {
+                ("GET", _) => with_auth(self.agent.get(&url), &auth).call(),
+                ("DELETE", _) => with_auth(self.agent.delete(&url), &auth).call(),
+                (m, b) => {
+                    let b = b.unwrap_or_default();
+                    let req = if m == "POST" {
+                        self.agent.post(&url)
+                    } else {
+                        self.agent.put(&url)
+                    };
+                    with_auth(req, &auth)
+                        .header("Content-Type", ct)
+                        .send(&b[..])
+                }
+            }
+            .map_err(net)?;
+            let status = resp.status().as_u16();
+            let bytes = resp
+                .body_mut()
+                .with_config()
+                .limit(16 * 1024 * 1024)
+                .read_to_vec()
+                .map_err(net)?;
+            Ok((status, bytes))
         }
 
         fn set_session_token(&self, token: Option<&str>) {

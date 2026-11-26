@@ -2,8 +2,8 @@
 
 use beebeeb_pass::health as core;
 
-use crate::session::{PassSession, json, uuid};
-use crate::{PassFfiError, block_on, now_ms};
+use crate::session::{json, uuid, PassSession};
+use crate::{block_on, now_ms, PassFfiError};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -15,7 +15,23 @@ impl PassSession {
             .iter()
             .map(|s| uuid(s))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut g = self.g();
+        if self.g().is_local() {
+            // Offline vault: no network, no breach check (`breached` stays empty).
+            let mut g = self.g();
+            let g = &mut *g;
+            if g.local.is_none() {
+                return Err(beebeeb_pass::PassError::Locked.into());
+            }
+            for id in &ids {
+                block_on(g.client.pull(id))?;
+            }
+            return json(&core::local_report_from_cache(
+                g.client.cache(),
+                &ids,
+                now_ms(),
+            )?);
+        }
+        let mut g = self.ga()?;
         let g = &mut *g;
         for id in &ids {
             block_on(g.client.pull(id))?;
@@ -30,7 +46,7 @@ impl PassSession {
 
     /// How many times the password appears in known breaches (0 = none).
     pub fn breach_check(&self, password: String) -> R<u32> {
-        Ok(block_on(core::breach_check(&self.g().auth, &password))?)
+        Ok(block_on(core::breach_check(&self.ga()?.auth, &password))?)
     }
 }
 

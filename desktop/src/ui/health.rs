@@ -5,7 +5,7 @@ use super::travel::{callout, card, page, section, toggle};
 #[allow(unused_imports)]
 use super::*;
 use crate::flow::emergency::date_words;
-use crate::flow::health::{Kind, flagged, score, verdict};
+use crate::flow::health::{flagged, score, verdict, Kind};
 
 pub(super) fn view(s: &State, t: &Theme) -> El {
     match s.health.detail {
@@ -47,6 +47,7 @@ fn count_row(key: &str, kind: Kind, n: usize, t: &Theme) -> El {
 
 fn summary(s: &State, t: &Theme) -> El {
     let h = &s.health;
+    let local = s.is_local();
     let mut body = col().gap(12.0);
     match &h.report {
         Some(r) => {
@@ -76,7 +77,8 @@ fn summary(s: &State, t: &Theme) -> El {
                 ),
             );
             let mut fix = card(t);
-            for (i, kind) in Kind::TO_FIX.into_iter().enumerate() {
+            let kinds: &[Kind] = if local { &Kind::LOCAL } else { &Kind::TO_FIX };
+            for (i, kind) in kinds.iter().copied().enumerate() {
                 let n = if kind == Kind::Reused {
                     r.reused.len()
                 } else {
@@ -90,7 +92,7 @@ fn summary(s: &State, t: &Theme) -> El {
             body = body
                 .child(section("health-fix-head", "To fix", t))
                 .child(fix);
-            if h.breach_on {
+            if h.breach_on && !local {
                 let n = r.breached.len();
                 let (title, sub) = if n == 0 {
                     (
@@ -124,7 +126,7 @@ fn summary(s: &State, t: &Theme) -> El {
             }
         }
         None => {
-            let words = if !h.breach_on {
+            let words = if !h.breach_on && !local {
                 &format!(
                     "Turn on Check for breaches to check this vault. Only a short hash prefix of each password leaves {}.",
                     crate::platform::device_name()
@@ -137,7 +139,7 @@ fn summary(s: &State, t: &Theme) -> El {
             body = body.child(label("health-wait", words, type_::BODY, t.text_secondary).wrap());
         }
     }
-    if h.report.is_none() || !h.breach_on {
+    if !local && (h.report.is_none() || !h.breach_on) {
         body = body.child(card(t).child(breach_switch(s, t)));
     }
     if let Some(words) = &h.problem {
@@ -151,9 +153,21 @@ fn summary(s: &State, t: &Theme) -> El {
             .wrap(),
         );
     }
+    let foot = if local {
+        "Checks run on this device. Nothing leaves it. Breach checks need sync."
+    } else {
+        "Checks run on this device. Only a short hash prefix is sent to look up a breach list, never a password."
+    };
     body = body
-        .child(label("health-foot", "Checks run on this device. Only a short hash prefix is sent to look up a breach list, never a password.", type_::BODY, t.text_secondary).wrap())
-        .child(outline("health-rerun", if s.busy { "Checking…" } else { "Check again" }, t).on_press(|s: &mut State| s.health_run()));
+        .child(label("health-foot", foot, type_::BODY, t.text_secondary).wrap())
+        .child(
+            outline(
+                "health-rerun",
+                if s.busy { "Checking…" } else { "Check again" },
+                t,
+            )
+            .on_press(|s: &mut State| s.health_run()),
+        );
     page(
         "health",
         "Health",

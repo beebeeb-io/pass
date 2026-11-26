@@ -7,8 +7,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use beebeeb_pass::error::TransportError;
-use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::http::native::UreqDriver;
+use beebeeb_pass::http::HttpDriver;
 
 /// The production API root (core's request paths are `/api/v1/...`; the driver strips the `/api`).
 pub const DEFAULT_API: &str = "https://api.beebeeb.io";
@@ -48,6 +48,18 @@ pub trait Backend: Send + Sync {
         path: &str,
         body: Option<String>,
     ) -> Result<(u16, String), TransportError>;
+    /// A binary request (attachment chunks). Backends that only speak JSON refuse.
+    fn call_bytes(
+        &self,
+        _method: &str,
+        _path: &str,
+        _body: Option<Vec<u8>>,
+        _content_type: Option<&str>,
+    ) -> Result<(u16, Vec<u8>), TransportError> {
+        Err(TransportError::Network(
+            "binary requests are not supported by this backend".into(),
+        ))
+    }
     fn set_token(&self, token: Option<&str>);
 }
 
@@ -98,6 +110,16 @@ impl HttpDriver for Net {
         self.backend.call(method, path, body)
     }
 
+    async fn request_bytes(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        content_type: Option<&str>,
+    ) -> Result<(u16, Vec<u8>), TransportError> {
+        self.backend.call_bytes(method, path, body, content_type)
+    }
+
     fn set_session_token(&self, token: Option<&str>) {
         self.set_token(token);
     }
@@ -113,6 +135,16 @@ impl Backend for Live {
         body: Option<String>,
     ) -> Result<(u16, String), TransportError> {
         block_on(self.0.request(method, path, body))
+    }
+
+    fn call_bytes(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        content_type: Option<&str>,
+    ) -> Result<(u16, Vec<u8>), TransportError> {
+        block_on(self.0.request_bytes(method, path, body, content_type))
     }
 
     fn set_token(&self, token: Option<&str>) {
@@ -178,7 +210,26 @@ pub mod fake {
     struct Inner {
         vaults: Vec<Vault>,
         calls: u32,
+        puts: u32,
+        /// Go offline once this many item PUTs have landed.
+        offline_after_puts: Option<u32>,
+        /// The account master the key-proof route accepts (`None`: any proof is refused).
+        proof_master: Option<[u8; 32]>,
+        /// Attachments by (vault, item, attachment id).
+        atts: HashMap<(Uuid, Uuid, String), Att>,
     }
+
+    #[derive(Default)]
+    struct Att {
+        chunks: u32,
+        frames: HashMap<u32, Vec<u8>>,
+        complete: bool,
+    }
+
+    const PROOF_NONCE: [u8; 32] = [3; 32];
+    const PROOF_PUBLIC: [u8; 32] = [9; 32];
+    const PROOF_SESSION: Uuid = Uuid::from_u128(0x5e55);
+    const PROOF_ACCOUNT: Uuid = Uuid::from_u128(0xacc0);
 
     /// Cheap to clone: every clone is the same server.
     #[derive(Clone, Default)]
@@ -191,6 +242,50 @@ pub mod fake {
     impl Server {
         pub fn calls(&self) -> u32 {
             self.inner.lock().unwrap().calls
+        }
+
+        /// The key-proof route accepts only a proof made with this master.
+        pub fn seed_proof(&self, master: &beebeeb_core::kdf::MasterKey) {
+            self.inner.lock().unwrap().proof_master = Some(*master.to_bytes());
+        }
+
+        /// Item PUTs that reached the server.
+        pub fn puts(&self) -> u32 {
+            self.inner.lock().unwrap().puts
+        }
+
+        /// Set `offline` once `n` item PUTs have landed.
+        pub fn offline_after_puts(&self, n: u32) {
+            self.inner.lock().unwrap().offline_after_puts = Some(n);
+        }
+
+        /// Every attachment frame the server holds.
+        pub fn attachment_frames(&self) -> Vec<Vec<u8>> {
+            let g = self.inner.lock().unwrap();
+            g.atts
+                .values()
+                .flat_map(|a| a.frames.values().cloned())
+                .collect()
+        }
+
+        /// Live item rows across every vault.
+        pub fn item_rows(&self) -> usize {
+            let g = self.inner.lock().unwrap();
+            g.vaults
+                .iter()
+                .map(|v| v.items.values().filter(|(_, c)| c.is_some()).count())
+                .sum()
+        }
+
+        /// Overwrite one stored item's ciphertext (a corrupted server row).
+        pub fn corrupt_one_item(&self) {
+            let mut g = self.inner.lock().unwrap();
+            for v in &mut g.vaults {
+                if let Some((_, ct)) = v.items.values_mut().find(|(_, c)| c.is_some()) {
+                    *ct = Some("AAAA".into());
+                    return;
+                }
+            }
         }
 
         /// Every ciphertext the server holds, to prove it never sees a title.
@@ -237,6 +332,91 @@ pub mod fake {
             };
             let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
             match (method, parts.as_slice()) {
+                ("POST", ["v1", "auth", "key-proof", "start"]) => {
+                    use beebeeb_pass::api::b64;
+                    json(
+                        200,
+                        &serde_json::json!({
+                            "session_id": PROOF_SESSION.to_string(),
+                            "account_id": PROOF_ACCOUNT.to_string(),
+                            "nonce": b64(&PROOF_NONCE),
+                            "server_public_key": b64(&PROOF_PUBLIC),
+                        }),
+                    )
+                }
+                ("POST", ["v1", "auth", "key-proof", "finish"]) => {
+                    use beebeeb_core::key_proof::{
+                        answer_challenge, KeyProofBinding, KeyProofChallenge,
+                    };
+                    let Some(m) = g.proof_master else {
+                        return Ok((401, "{}".into()));
+                    };
+                    let master = beebeeb_core::kdf::MasterKey::from_bytes(m);
+                    let want = answer_challenge(
+                        &master,
+                        KeyProofBinding::Session {
+                            session_id: PROOF_SESSION.as_bytes(),
+                            account_id: PROOF_ACCOUNT.as_bytes(),
+                        },
+                        &KeyProofChallenge::from_parts(PROOF_NONCE, PROOF_PUBLIC),
+                    )
+                    .unwrap();
+                    let sent: serde_json::Value = serde_json::from_str(&body.unwrap()).unwrap();
+                    let mut r = sent["response"].as_str().unwrap_or("").to_string();
+                    while !r.len().is_multiple_of(4) {
+                        r.push('=');
+                    }
+                    if beebeeb_pass::api::unb64(&r).is_ok_and(|b| b == want.as_bytes()) {
+                        json(200, &serde_json::json!({}))
+                    } else {
+                        Ok((401, "{}".into()))
+                    }
+                }
+                ("POST", ["v1", "pass", "vaults", v, "items", i, "attachments"]) => {
+                    let key = |a: &str| (v.parse().unwrap(), i.parse().unwrap(), a.to_string());
+                    let b: serde_json::Value = serde_json::from_str(&body.unwrap()).unwrap();
+                    let aid = b["attachment_id"].as_str().unwrap_or("").to_string();
+                    let chunks = b["chunks"].as_u64().unwrap_or(0) as u32;
+                    let size = b["size"].as_u64().unwrap_or(0);
+                    if chunks < 1 || size < 1 || g.atts.contains_key(&key(&aid)) {
+                        return Ok((400, "{}".into()));
+                    }
+                    g.atts.insert(
+                        key(&aid),
+                        Att {
+                            chunks,
+                            ..Att::default()
+                        },
+                    );
+                    json(
+                        201,
+                        &serde_json::json!({"attachment_id": aid, "size": size, "chunks": chunks, "status": "pending"}),
+                    )
+                }
+                (
+                    "POST",
+                    ["v1", "pass", "vaults", v, "items", i, "attachments", aid, "complete"],
+                ) => {
+                    let k = (v.parse().unwrap(), i.parse().unwrap(), aid.to_string());
+                    let Some(a) = g.atts.get_mut(&k) else {
+                        return Ok((404, "{}".into()));
+                    };
+                    if (0..a.chunks).any(|n| !a.frames.contains_key(&n)) {
+                        return Ok((400, "{}".into()));
+                    }
+                    a.complete = true;
+                    json(
+                        200,
+                        &serde_json::json!({"attachment_id": aid, "status": "complete"}),
+                    )
+                }
+                ("DELETE", ["v1", "pass", "vaults", v, "items", i, "attachments", aid]) => {
+                    let k = (v.parse().unwrap(), i.parse().unwrap(), aid.to_string());
+                    if g.atts.remove(&k).is_none() {
+                        return Ok((404, "{}".into()));
+                    }
+                    Ok((204, String::new()))
+                }
                 ("GET", ["v1", "pass", "vaults"]) => {
                     let vaults = g
                         .vaults
@@ -296,6 +476,12 @@ pub mod fake {
                 ("PUT", ["v1", "pass", "vaults", id, "items", item]) => {
                     let (id, item): (Uuid, Uuid) = (id.parse().unwrap(), item.parse().unwrap());
                     let put: PutItem = serde_json::from_str(&body.unwrap()).unwrap();
+                    if g.offline_after_puts.is_some_and(|n| g.puts >= n) {
+                        self.offline.store(true, Ordering::SeqCst);
+                        g.offline_after_puts = None;
+                        return Err(TransportError::Network("connection refused".into()));
+                    }
+                    g.puts += 1;
                     let v = g
                         .vaults
                         .iter_mut()
@@ -321,6 +507,54 @@ pub mod fake {
                     json(200, &serde_json::json!({ "revision": v.revision }))
                 }
                 _ => Ok((404, "{}".into())),
+            }
+        }
+
+        fn call_bytes(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<Vec<u8>>,
+            _content_type: Option<&str>,
+        ) -> Result<(u16, Vec<u8>), TransportError> {
+            if self.offline.load(Ordering::SeqCst) {
+                return Err(TransportError::Network("connection refused".into()));
+            }
+            if self.session_gone.load(Ordering::SeqCst) {
+                return Ok((401, b"{}".to_vec()));
+            }
+            let mut g = self.inner.lock().unwrap();
+            g.calls += 1;
+            let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+            match (method, parts.as_slice()) {
+                (
+                    "PUT",
+                    ["v1", "pass", "vaults", v, "items", i, "attachments", aid, "chunks", n],
+                ) => {
+                    let k = (v.parse().unwrap(), i.parse().unwrap(), aid.to_string());
+                    let n: u32 = n.parse().unwrap();
+                    let body = body.unwrap_or_default();
+                    let Some(a) = g.atts.get_mut(&k) else {
+                        return Ok((404, b"{}".to_vec()));
+                    };
+                    if a.complete || n >= a.chunks || body.is_empty() {
+                        return Ok((400, b"{}".to_vec()));
+                    }
+                    a.frames.insert(n, body);
+                    Ok((204, Vec::new()))
+                }
+                (
+                    "GET",
+                    ["v1", "pass", "vaults", v, "items", i, "attachments", aid, "chunks", n],
+                ) => {
+                    let k = (v.parse().unwrap(), i.parse().unwrap(), aid.to_string());
+                    let n: u32 = n.parse().unwrap();
+                    match g.atts.get(&k).and_then(|a| a.frames.get(&n)) {
+                        Some(f) => Ok((200, f.clone())),
+                        None => Ok((404, b"{}".to_vec())),
+                    }
+                }
+                _ => Ok((404, b"{}".to_vec())),
             }
         }
 

@@ -7,27 +7,33 @@
 use std::path::Path;
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_pass::api::{PassTransport, Role, VaultRow, unb64};
+use beebeeb_core::product_keys::ProductKey;
+use beebeeb_pass::api::{unb64, PassTransport, Role, VaultRow};
 use beebeeb_pass::auth::{AuthSession, SignInOutcome};
 use beebeeb_pass::cache::{MemoryCache, PassCache};
 use beebeeb_pass::envelope::unwrap_vault_key;
 use beebeeb_pass::error::{PassError, TransportError};
 use beebeeb_pass::http::HttpTransport;
+use beebeeb_pass::local::LocalRoot;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, VaultMeta};
 use beebeeb_pass::snapshot::{last_synced, snapshot_export, snapshot_load};
+use beebeeb_pass::store::LocalTransport;
 use beebeeb_pass::sync::SyncClient;
+use beebeeb_pass::transport::AnyTransport;
 use beebeeb_pass::travel::travel_state;
 use uuid::Uuid;
 
 use crate::keybag::write_atomic;
-use crate::net::{Net, block_on};
+use crate::local::FsBackend;
+use crate::net::{block_on, Net};
 use crate::store::OpenVault;
 
 const SNAPSHOT: &str = "cache.json";
 const PERSONAL: &str = "Personal";
 
-type Client = SyncClient<HttpTransport<Net>, MemoryCache>;
+pub type Client =
+    SyncClient<AnyTransport<HttpTransport<Net>, LocalTransport<FsBackend>>, MemoryCache>;
 
 /// The offline copy: the crate's snapshot bytes (envelopes as the server holds them and the time of the last
 /// sync; no plaintext and no key).
@@ -35,6 +41,11 @@ type Client = SyncClient<HttpTransport<Net>, MemoryCache>;
 pub struct Snapshot(Vec<u8>);
 
 impl Snapshot {
+    /// Nothing to save (local mode: `cache.json` is account-only).
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn load(dir: &Path) -> Option<Self> {
         let bytes = std::fs::read(dir.join(SNAPSHOT)).ok()?;
         match upgrade(&bytes) {
@@ -52,7 +63,7 @@ impl Snapshot {
     }
 
     pub fn erase(dir: &Path) {
-        let _ = std::fs::remove_file(dir.join(SNAPSHOT));
+        let _ = crate::keybag::wipe_remove(&dir.join(SNAPSHOT));
     }
 }
 
@@ -74,11 +85,14 @@ pub struct Session {
     pub(crate) auth: AuthSession<Net>,
     pub(crate) sync: Client,
     rows: Vec<VaultRow>,
+    local: Option<LocalRoot>,
+    /// The `online` of the last load, for `view_vault`.
+    online: std::cell::Cell<bool>,
 }
 
 fn new_client(net: &Net) -> Client {
     SyncClient::new(
-        HttpTransport(net.clone()),
+        AnyTransport::Remote(HttpTransport(net.clone())),
         MemoryCache::new(),
         MergePolicy::LastWriterWins,
     )
@@ -110,6 +124,8 @@ impl Session {
             sync: new_client(&net),
             net,
             rows: Vec::new(),
+            local: None,
+            online: std::cell::Cell::new(true),
         }
     }
 
@@ -139,6 +155,9 @@ impl Session {
     /// What a paired browser extension needs to unlock beside this app: the live master key and session token,
     /// for `email`'s account. `None` while locked or without a session. Built at send time, never stored.
     pub fn handoff(&self, email: &str) -> Option<beebeeb_pass::pair::Handoff> {
+        if self.local.is_some() {
+            return None;
+        }
         let master = MasterKey::from_bytes(*self.auth.master_key()?.to_bytes());
         let token = zeroize::Zeroizing::new(self.token()?);
         Some(beebeeb_pass::pair::Handoff {
@@ -158,6 +177,7 @@ impl Session {
         self.sync.lock();
         self.sync = new_client(&self.net);
         self.rows.clear();
+        self.local = None;
     }
 
     /// Unlock with the PIN: the server counts the tries. `Ok(Err(..))` is a wrong or exhausted PIN.
@@ -167,6 +187,9 @@ impl Session {
         pin: &str,
         device_id: &str,
     ) -> Result<Result<MasterKey, beebeeb_pass::pin::PinFailure>, PassError> {
+        if self.local.is_some() {
+            return Err(PassError::Auth("no PIN in local mode".into()));
+        }
         block_on(beebeeb_pass::pin::pin_unlock(
             self.auth.driver(),
             record,
@@ -175,10 +198,120 @@ impl Session {
         ))
     }
 
+    /// End the account session only: keys dropped and the session revoked, while the sync client and the local
+    /// vault stay as they are (an upgrade that is cancelled while local mode is open).
+    pub fn end_account(&mut self) {
+        beebeeb_pass::lock::lock(&mut self.auth);
+        block_on(self.auth.sign_out_remote());
+    }
+
     pub fn sign_out(&mut self) {
         self.lock();
         // Revokes the session on the server (best effort), then forgets it here.
         block_on(self.auth.sign_out_remote());
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.local.is_some()
+    }
+
+    pub fn local_root(&self) -> Option<&LocalRoot> {
+        self.local.as_ref()
+    }
+
+    /// The key every vault key is wrapped under: the local root's in local mode, else the account's.
+    pub fn root(&self) -> Result<&ProductKey, PassError> {
+        match &self.local {
+            Some(l) => Ok(l.pass_root()),
+            None => self.auth.pass_root(),
+        }
+    }
+
+    /// Open the on-device vaults (creating "Personal" when there is none). No request, no `Net`.
+    pub fn open_local(
+        &mut self,
+        root: LocalRoot,
+        store: LocalTransport<FsBackend>,
+    ) -> Result<OpenVault, PassError> {
+        let mut client = SyncClient::new(
+            AnyTransport::Local(store),
+            MemoryCache::new(),
+            MergePolicy::LastWriterWins,
+        );
+        let mut infos = block_on(client.list_vaults(root.pass_root()))?;
+        if !infos.iter().any(|v| v.role == Role::Owner) {
+            block_on(client.create_new_vault(
+                root.pass_root(),
+                &VaultMeta {
+                    name: PERSONAL.into(),
+                    icon: String::new(),
+                    color: String::new(),
+                },
+            ))?;
+            infos = block_on(client.list_vaults(root.pass_root()))?;
+        }
+        for v in &infos {
+            block_on(client.pull(&v.id))?;
+        }
+        self.rows = client.vault_rows().to_vec();
+        client.set_last_synced(now_ms());
+        self.sync = client;
+        self.local = Some(root);
+        self.online.set(true);
+        self.view(true)
+    }
+
+    /// The owned vaults: id, name, item count.
+    pub fn vaults(&self) -> Vec<(Uuid, String, usize)> {
+        self.rows
+            .iter()
+            .filter(|r| r.role == Role::Owner)
+            .filter_map(|r| {
+                let meta = self.sync.open_vault_meta(&r.id, &r.encrypted_meta).ok()?;
+                let n = self.sync.cache().list_items(&r.id).ok()?.len();
+                Some((r.id, meta.name, n))
+            })
+            .collect()
+    }
+
+    /// One vault by id, as the screens show it.
+    pub fn view_vault(&self, id: &Uuid) -> Result<OpenVault, PassError> {
+        let row = self
+            .rows
+            .iter()
+            .find(|r| r.id == *id)
+            .ok_or(PassError::Format("no vault".into()))?;
+        self.view_row(row, self.online.get())
+    }
+
+    /// A fresh account client over this `Net`.
+    pub fn account_client(&self) -> Client {
+        new_client(&self.net)
+    }
+
+    /// Leave local mode: drop the local client and root, then load the account (the upgrade unlocked the auth).
+    /// The local vault is put back when the account cannot be loaded (po-91), so a failed switch changes nothing.
+    pub fn switch_to_account(&mut self) -> Result<(OpenVault, Snapshot), PassError> {
+        let old_sync = std::mem::replace(&mut self.sync, new_client(&self.net));
+        let old_local = self.local.take();
+        let old_rows = std::mem::take(&mut self.rows);
+        let r = self.load_online();
+        if r.is_err() {
+            self.sync = old_sync;
+            self.local = old_local;
+            self.rows = old_rows;
+        }
+        r
+    }
+
+    /// The local root, the account's sign-in and the local sync client together (the upgrade reads the local
+    /// root while it writes through the client). `None` outside local mode.
+    pub fn with_upgrade_parts<R>(
+        &mut self,
+        f: impl FnOnce(&LocalRoot, &AuthSession<Net>, &mut Client) -> R,
+    ) -> Option<R> {
+        let root = self.local.as_ref()?;
+        Some(f(root, &self.auth, &mut self.sync))
     }
 
     /// Pull the server's vaults (creating "Personal" on a new account) and show the first one you own.
@@ -195,7 +328,11 @@ impl Session {
             if travelling {
                 return self.travel_empty(list.vaults);
             }
-            let root = self.auth.pass_root()?;
+            // Field-wise, so `self.sync` stays free to borrow mutably.
+            let root = match &self.local {
+                Some(l) => l.pass_root(),
+                None => self.auth.pass_root()?,
+            };
             block_on(self.sync.create_new_vault(
                 root,
                 &VaultMeta {
@@ -207,7 +344,7 @@ impl Session {
             list = block_on(self.sync.transport().list_vaults())?;
         }
         for row in &list.vaults {
-            let key = unwrap_vault_key(self.auth.pass_root()?, &row.id, &unb64(&row.wrapped_key)?)?;
+            let key = unwrap_vault_key(self.root()?, &row.id, &unb64(&row.wrapped_key)?)?;
             self.sync.add_vault_key(row.id, key);
             block_on(self.sync.pull(&row.id))?;
         }
@@ -221,7 +358,7 @@ impl Session {
     /// server still lists (the safe vaults, if any).
     fn travel_empty(&mut self, rows: Vec<VaultRow>) -> Result<(OpenVault, Snapshot), PassError> {
         for row in &rows {
-            let key = unwrap_vault_key(self.auth.pass_root()?, &row.id, &unb64(&row.wrapped_key)?)?;
+            let key = unwrap_vault_key(self.root()?, &row.id, &unb64(&row.wrapped_key)?)?;
             self.sync.add_vault_key(row.id, key);
             block_on(self.sync.pull(&row.id))?;
         }
@@ -246,7 +383,7 @@ impl Session {
     /// from the copy, so a later online pull only fetches what changed since.
     pub fn load_offline(&mut self, snap: &Snapshot) -> Result<(OpenVault, Snapshot), PassError> {
         let mut client = new_client(&self.net);
-        snapshot_load(&mut client, self.auth.pass_root()?, &snap.0)?;
+        snapshot_load(&mut client, self.root()?, &snap.0)?;
         self.rows = client.vault_rows().to_vec();
         self.sync = client;
         self.current(false)
@@ -259,6 +396,10 @@ impl Session {
             .iter()
             .find(|r| r.role == Role::Owner)
             .ok_or(PassError::Format("no vault".into()))?;
+        self.view_row(row, online)
+    }
+
+    fn view_row(&self, row: &VaultRow, online: bool) -> Result<OpenVault, PassError> {
         let meta = self.sync.open_vault_meta(&row.id, &row.encrypted_meta)?;
         let items = self
             .sync
@@ -271,11 +412,15 @@ impl Session {
     }
 
     fn snapshot(&self) -> Result<Snapshot, PassError> {
+        if self.local.is_some() {
+            return Ok(Snapshot::default());
+        }
         snapshot_export(&self.sync).map(Snapshot)
     }
 
     /// The vault the screens show, and the offline copy of everything, from what is in memory now.
     pub fn current(&self, online: bool) -> Result<(OpenVault, Snapshot), PassError> {
+        self.online.set(online);
         Ok((self.view(online)?, self.snapshot()?))
     }
 
@@ -313,5 +458,127 @@ mod upgrade_tests {
         );
         assert!(upgrade(&new).is_none(), "a current copy is left alone");
         assert!(upgrade(b"not json").is_none());
+    }
+}
+
+#[cfg(test)]
+mod local_tests {
+    use beebeeb_pass::local::{LocalRoot, LocalRootFile};
+    use beebeeb_pass::model::{Item, ItemType};
+
+    use super::*;
+    use crate::net::fake::Server;
+
+    const PW: &str = "correct horse battery staple 91!";
+
+    fn titles(v: &OpenVault) -> Vec<String> {
+        let mut t: Vec<String> = v.items.iter().map(|(_, i)| i.title.clone()).collect();
+        t.sort();
+        t
+    }
+
+    fn open(dir: &Path, server: &Server, create: bool) -> (Session, OpenVault) {
+        let mut sess = Session::new(Net::new(server.clone()));
+        let backend = || FsBackend::new(dir);
+        let root = if create {
+            let (root, file) = LocalRoot::create(PW, 0).unwrap();
+            block_on(file.save(&backend())).unwrap();
+            root
+        } else {
+            let file: LocalRootFile = block_on(LocalRootFile::load(&backend())).unwrap().unwrap();
+            LocalRoot::open_password(&file, PW).unwrap()
+        };
+        let store = block_on(LocalTransport::open(backend())).unwrap();
+        let v = sess.open_local(root, store).unwrap();
+        (sess, v)
+    }
+
+    #[test]
+    fn local_vault_survives_lock_and_reopen_without_a_request() {
+        let dir = std::env::temp_dir().join(format!("bbpass-sess-{}", Uuid::new_v4()));
+        let server = Server::default();
+        let (mut sess, v) = open(&dir, &server, true);
+        assert!(sess.is_local() && v.name == "Personal");
+        for t in ["one", "two"] {
+            sess.put(&v.vault_id, Uuid::new_v4(), Item::new(ItemType::Note, t, 1))
+                .unwrap();
+        }
+        let (cur, snap) = sess.current(true).unwrap();
+        assert_eq!(titles(&cur), ["one", "two"]);
+        assert!(snap.is_empty(), "cache.json is account-only");
+        assert!(sess.handoff("a@b.c").is_none());
+        sess.lock();
+        assert!(!sess.is_local() && sess.local_root().is_none());
+
+        let (sess2, v2) = open(&dir, &server, false);
+        assert_eq!(titles(&v2), ["one", "two"]);
+        assert_eq!(sess2.vaults().len(), 1);
+        assert_eq!(server.calls(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn view_vault_shows_each_local_vaults_items() {
+        let dir = std::env::temp_dir().join(format!("bbpass-sess-{}", Uuid::new_v4()));
+        let server = Server::default();
+        let (mut sess, v) = open(&dir, &server, true);
+        let root = sess.local.as_ref().unwrap().pass_root();
+        let (second, _) = block_on(sess.sync.create_new_vault(
+            root,
+            &VaultMeta {
+                name: "Work".into(),
+                icon: String::new(),
+                color: String::new(),
+            },
+        ))
+        .unwrap();
+        let infos = block_on(sess.sync.list_vaults(root)).unwrap();
+        sess.rows = sess.sync.vault_rows().to_vec();
+        assert_eq!(infos.len(), 2);
+        sess.put(
+            &v.vault_id,
+            Uuid::new_v4(),
+            Item::new(ItemType::Note, "p", 1),
+        )
+        .unwrap();
+        sess.put(&second, Uuid::new_v4(), Item::new(ItemType::Note, "w", 1))
+            .unwrap();
+        assert_eq!(titles(&sess.view_vault(&v.vault_id).unwrap()), ["p"]);
+        assert_eq!(titles(&sess.view_vault(&second).unwrap()), ["w"]);
+        let mut names: Vec<_> = sess.vaults().into_iter().map(|(_, n, c)| (n, c)).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [("Personal".to_string(), 1), ("Work".to_string(), 1)]
+        );
+        assert_eq!(server.calls(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn po90_end_account_leaves_the_local_vault_alone() {
+        let dir = std::env::temp_dir().join(format!("bbpass-sess-{}", Uuid::new_v4()));
+        let server = Server::default();
+        let (mut sess, v) = open(&dir, &server, true);
+        sess.adopt_session("tok");
+        sess.put(
+            &v.vault_id,
+            Uuid::new_v4(),
+            Item::new(ItemType::Note, "kept", 1),
+        )
+        .unwrap();
+        assert!(sess.auth().is_signed_in());
+        sess.end_account();
+        assert!(!sess.auth().is_signed_in() && !sess.is_unlocked());
+        assert!(sess.is_local(), "local mode stays");
+        let (cur, _) = sess.current(true).unwrap();
+        assert_eq!(titles(&cur), ["kept"]);
+        sess.put(
+            &v.vault_id,
+            Uuid::new_v4(),
+            Item::new(ItemType::Note, "more", 2),
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

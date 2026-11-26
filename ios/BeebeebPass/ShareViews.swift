@@ -193,6 +193,10 @@ struct ShareSheet: View {
     private var vaultName: String { app.selected?.name ?? "the vault" }
 
     var body: some View {
+        if app.localUnlocked { NavigationStack { NeedsSyncCard(area: "Share") } } else { accountBody }
+    }
+
+    private var accountBody: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.md) {

@@ -28,6 +28,12 @@ pub struct LockUi {
     /// The PIN field is showing instead of the password.
     pub pin_mode: bool,
     pub pin: TextEdit,
+    /// Offline vault: "Forgot your password?" is showing (recovery phrase and a new password).
+    pub forgot: bool,
+    pub phrase: TextEdit,
+    pub new_password: TextEdit,
+    /// The import pane shows the file password in clear (reset on open and on lock).
+    pub show_import_password: bool,
 }
 
 impl Default for LockUi {
@@ -39,6 +45,10 @@ impl Default for LockUi {
             has_pin: false,
             pin_mode: false,
             pin: TextEdit::default().secure(),
+            forgot: false,
+            phrase: TextEdit::default(),
+            new_password: TextEdit::default().secure(),
+            show_import_password: false,
         }
     }
 }
@@ -81,6 +91,21 @@ impl LockUi {
             ..Self::default()
         };
     }
+}
+
+/// An offline vault opened (or not): `root.json` may have changed on disk (platform unlock added, password
+/// replaced), so the window's copy is read again with the result.
+fn local_opened(dir: &Path, r: Result<Opened, Fail>) -> Done {
+    let file = r.is_ok().then(|| flow::local::load_file(dir)).flatten();
+    Done::Apply(Box::new(move |s: &mut State| match r {
+        Ok(o) => {
+            if file.is_some() {
+                s.local.file = file;
+            }
+            s.opened(o);
+        }
+        Err(f) => s.unlock_failed(&f),
+    }))
 }
 
 /// The picker's words for each `AUTO_LOCK` preset.
@@ -145,6 +170,9 @@ impl State {
 
     /// Turn Hello on: the password opens the vault and binds the key to this device.
     pub fn turn_on_hello(&mut self) {
+        if self.is_local() {
+            return self.local_unlock(How::PasswordTurnOnHello);
+        }
         let Some(bag) = self.keybag.clone() else {
             return;
         };
@@ -174,6 +202,9 @@ impl State {
 
     /// Unlock: the typed password opens the keybag and is wiped at once.
     pub fn submit_unlock(&mut self) {
+        if self.is_local() {
+            return self.local_unlock(How::Password);
+        }
         let Some(bag) = self.keybag.clone() else {
             return;
         };
@@ -189,6 +220,15 @@ impl State {
 
     /// Unlock with the platform unlock: the prompt runs on the worker, the key is bound to the credential.
     pub fn unlock_hello(&mut self) {
+        if self.is_local() {
+            if self.busy || !self.local_hello_on() {
+                return;
+            }
+            self.problem = None;
+            let (session, dir) = (self.session.clone(), self.dir.clone());
+            self.spawn(move || local_opened(&dir, flow::unlock_local(&session, &dir, How::Hello)));
+            return;
+        }
         let Some(bag) = self.keybag.clone() else {
             return;
         };
@@ -206,9 +246,60 @@ impl State {
         self.spawn(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Hello)));
     }
 
+    /// The offline vault has a platform unlock sealed in `root.json`, and this device can use it.
+    pub fn local_hello_on(&self) -> bool {
+        self.hello_ok
+            && self
+                .local
+                .file
+                .as_ref()
+                .is_some_and(|f| f.has_secret(flow::local::LOCAL_PLATFORM))
+    }
+
+    /// Offline vault: the typed password opens `root.json` on a worker and is wiped at once.
+    fn local_unlock(&mut self, how: impl FnOnce(Zeroizing<String>) -> How + Send + 'static) {
+        if self.busy {
+            return;
+        }
+        let pw = Zeroizing::new(self.password.text.clone());
+        self.password.clear();
+        self.problem = None;
+        let (session, dir) = (self.session.clone(), self.dir.clone());
+        self.spawn(move || local_opened(&dir, flow::unlock_local(&session, &dir, how(pw))));
+    }
+
+    pub fn toggle_forgot(&mut self) {
+        self.lock_ui.forgot = !self.lock_ui.forgot;
+        self.lock_ui.phrase.clear();
+        self.lock_ui.new_password.clear();
+        self.password.clear();
+        self.problem = None;
+    }
+
+    /// Forgot the password: the recovery phrase and a new password open and re-seal the offline vault.
+    pub fn submit_recover(&mut self) {
+        if self.busy || !self.is_local() {
+            return;
+        }
+        if !beebeeb_pass::local::LocalRoot::password_check(&self.lock_ui.new_password.text)
+            .meets_minimum
+        {
+            self.problem = Some("Choose a longer password.");
+            return;
+        }
+        let phrase = Zeroizing::new(self.lock_ui.phrase.text.clone());
+        let pw = Zeroizing::new(self.lock_ui.new_password.text.clone());
+        self.lock_ui.phrase.clear();
+        self.lock_ui.new_password.clear();
+        self.problem = None;
+        let (session, dir) = (self.session.clone(), self.dir.clone());
+        self.spawn(move || local_opened(&dir, flow::local::recover(&session, &dir, &phrase, pw)));
+    }
+
     /// Lock now: the plaintext goes from the window and, on a worker, from the session; the keybag stays.
     pub fn lock(&mut self) {
         let was_open = self.open.is_some();
+        self.backup_if_due();
         self.acct.reset();
         // The window only shows "locked" once the session has really let go of its keys. A worker does it
         // (the session may be busy with the network); when none can start, try it here; when neither works the
@@ -240,6 +331,9 @@ impl State {
         self.clear_clip = true;
         self.lock_ui.pin.clear();
         self.lock_ui.pin_mode = false;
+        self.lock_ui.forgot = false;
+        self.lock_ui.phrase.clear();
+        self.lock_ui.new_password.clear();
         self.lock_ui.has_pin = flow::PinFile::load(&self.dir).is_some();
         self.wipe_sensitive();
         self.screen = Screen::Locked;
@@ -266,6 +360,20 @@ impl State {
         self.link.code.clear();
         self.link.password.clear();
         self.link.problem = None;
+        // The offline-mode secrets: the words and the create in progress, the password waiting for the platform step.
+        self.local.reset(LocalStep::Password);
+        if self.downgrade.copied.is_some() {
+            flow::downgrade::discard(&self.dir);
+        }
+        let keep_copy = self.downgrade.keep_copy;
+        self.downgrade = downgrade::DowngradeUi::default();
+        self.downgrade.keep_copy = keep_copy;
+        self.upgrade.account_phrase.clear();
+        self.backup.password.clear();
+        self.backup.phrase.clear();
+        self.phrase.clear();
+        self.remove_back();
+        self.lock_ui.show_import_password = false;
     }
 
     // -- auto-lock and the frame clock --------------------------------------------------------------------
@@ -316,6 +424,11 @@ impl State {
             self.print = print;
             self.touch();
         }
+        // A running worker job (import, export, upgrade, backup) counts as activity; the idle clock restarts
+        // when it ends (the clock runs every second meanwhile, see `next_due`).
+        if self.busy {
+            self.touch();
+        }
         if self.open.is_some()
             && self
                 .auto_lock_secs()
@@ -335,7 +448,7 @@ impl State {
         let lock = self
             .auto_lock_secs()
             .map(|l| (l - (self.now - self.last_activity)).max(0.1));
-        let code = self.totp_shown().then_some(1.0);
+        let code = (self.totp_shown() || (self.busy && lock.is_some())).then_some(1.0);
         [lock, code].into_iter().flatten().reduce(f64::min)
     }
 
@@ -429,8 +542,51 @@ mod tests {
     }
 
     #[test]
+    fn a_running_job_holds_off_the_auto_lock() {
+        use crate::net::{fake::Server, Net};
+        let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", uuid::Uuid::new_v4()));
+        let mut s = State::with(
+            dir,
+            Net::new(Server::default()),
+            "http://t/api".into(),
+            false,
+        );
+        s.open = Some(crate::store::OpenVault::new(
+            "T".into(),
+            uuid::Uuid::new_v4(),
+            vec![],
+            true,
+        ));
+        s.auto_lock = 0;
+        let limit = loop {
+            if let Some(l) = s.auto_lock_secs() {
+                break l;
+            }
+            s.cycle_auto_lock();
+        };
+        s.busy = true;
+        let mut t = 0.0;
+        while t < limit * 3.0 {
+            t += 1.0;
+            s.tick(t, t as u64);
+        }
+        assert!(
+            s.open.is_some(),
+            "a job past the auto-lock time keeps the vault open"
+        );
+        s.busy = false;
+        s.tick(t + 1.0, 0);
+        assert!(s.open.is_some());
+        s.tick(t + 1.0 + limit + 1.0, 0);
+        assert!(
+            s.open.is_none(),
+            "locks after the job ends plus the auto-lock time"
+        );
+    }
+
+    #[test]
     fn lock_empties_what_other_screens_hold() {
-        use crate::net::{Net, fake::Server};
+        use crate::net::{fake::Server, Net};
         let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", uuid::Uuid::new_v4()));
         let mut s = State::with(
             dir,
@@ -472,5 +628,87 @@ mod tests {
             "an open link's worker is told to stop"
         );
         assert_eq!(s.screen, Screen::Locked);
+    }
+
+    mod local {
+        use super::*;
+        use crate::net::fake::Server;
+
+        const PW: &str = "correct horse battery staple 42!";
+
+        fn settle(s: &mut State) {
+            for _ in 0..1200 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                s.drain();
+                if !s.busy {
+                    return;
+                }
+            }
+            panic!("the worker never finished");
+        }
+
+        /// A created offline vault with one item, locked.
+        fn locked(server: &Server) -> State {
+            let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", Uuid::new_v4()));
+            let mut s = State::with(
+                dir,
+                Net::new(server.clone()),
+                "http://test/api".into(),
+                false,
+            );
+            s.test_make_local(PW);
+            assert_eq!(s.screen, Screen::Local, "{:?}", s.problem);
+            s.new_item();
+            s.draft.title.text = "Kept".into();
+            s.save_item();
+            settle(&mut s);
+            s.lock();
+            for _ in 0..100 {
+                s.drain();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert_eq!(s.screen, Screen::Locked);
+            s
+        }
+
+        #[test]
+        fn right_password_unlocks_keeps_items_and_never_calls_the_server() {
+            let server = Server::default();
+            let mut s = locked(&server);
+            s.password.replace_text(PW.to_string());
+            s.submit_unlock();
+            settle(&mut s);
+            assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+            assert_eq!(s.visible().len(), 1);
+            assert_eq!(server.calls(), 0);
+        }
+
+        #[test]
+        fn wrong_password_shows_the_notice_and_stays_locked() {
+            let server = Server::default();
+            let mut s = locked(&server);
+            s.password.replace_text("nope nope nope nope".to_string());
+            s.submit_unlock();
+            settle(&mut s);
+            assert_eq!(s.screen, Screen::Locked);
+            assert_eq!(s.problem, Some(Fail::WrongPassword.words()));
+            assert_eq!(server.calls(), 0);
+        }
+
+        #[test]
+        fn no_platform_button_without_hello_and_a_pin_is_refused() {
+            let server = Server::default();
+            let mut s = locked(&server);
+            s.hello_ok = false;
+            assert!(!s.local_hello_on());
+            s.unlock_hello();
+            assert!(!s.busy);
+            let r = flow::unlock_local(
+                &s.session,
+                &s.dir,
+                How::Pin(Zeroizing::new("123456".into())),
+            );
+            assert!(r.is_err());
+        }
     }
 }

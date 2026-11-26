@@ -4,15 +4,15 @@
 //! attestation.
 //!
 //! `request_json` is the extension's `CreateRequest` / `GetRequest` (binary fields base64url); the result is its
-//! `CredentialJSON`. Flags are UP|BE|BS (+AT on create), and UV only when the caller says the user was verified;
+//! `CredentialJSON`. Flags are UP|BE (+BS when the vault is synced, +AT on create), and UV only when the caller says the user was verified;
 //! signCount 0, attestation "none".
-use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use beebeeb_core::webauthn_cred::{COSE_ALG_ES256, CredentialKey};
-use rand::RngCore;
+use base64::Engine;
+use beebeeb_core::webauthn_cred::{CredentialKey, COSE_ALG_ES256};
 use rand::rngs::OsRng;
+use rand::RngCore;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::error::PassError;
@@ -153,9 +153,9 @@ fn client_data(kind: &str, challenge: &str, origin: &str) -> Result<Vec<u8>, Pas
     .into_bytes())
 }
 
-/// UP|BE|BS, plus UV when the user was verified for this ceremony.
-fn flags(user_verified: bool) -> u8 {
-    UP | BE | BS | if user_verified { UV } else { 0 }
+/// UP|BE always; BS only when `backed_up` (the vault is synced); UV when the user was verified for this ceremony.
+fn flags(user_verified: bool, backed_up: bool) -> u8 {
+    UP | BE | if backed_up { BS } else { 0 } | if user_verified { UV } else { 0 }
 }
 
 fn rp_hash(rp_id: &str) -> [u8; 32] {
@@ -200,6 +200,7 @@ pub fn create(
     origin: &str,
     now_ms: i64,
     user_verified: bool,
+    backed_up: bool,
 ) -> Result<Created, PassError> {
     let req: CreateRequest = serde_json::from_str(request_json).map_err(|_| malformed())?;
     let rp_id = resolve_rp(req.rp.id.as_deref(), origin)?;
@@ -230,7 +231,7 @@ pub fn create(
 
     let cose = key.cose_public_key();
     let mut auth = rp_hash(&rp_id).to_vec();
-    auth.push(flags(user_verified) | AT);
+    auth.push(flags(user_verified, backed_up) | AT);
     auth.extend_from_slice(&[0, 0, 0, 0]);
     auth.extend_from_slice(&AAGUID);
     auth.extend_from_slice(&(cred_id.len() as u16).to_be_bytes());
@@ -262,6 +263,56 @@ pub fn create(
     Ok(Created { record, credential })
 }
 
+/// Signs an assertion whose authenticatorData the caller already has (iOS hands over a ready clientDataHash).
+/// Refuses unless the authenticatorData is at least 37 bytes, its rpIdHash is SHA-256 of the record's rpId, and the
+/// hash is 32 bytes. Returns the DER ES256 signature over `authenticator_data || client_data_hash`.
+pub fn sign_assertion(
+    record: &Passkey,
+    authenticator_data: &[u8],
+    client_data_hash: &[u8],
+) -> Result<Vec<u8>, PassError> {
+    if record.alg != COSE_ALG_ES256 {
+        return Err(err("passkey_alg_unsupported"));
+    }
+    let hash: [u8; 32] = client_data_hash.try_into().map_err(|_| malformed())?;
+    if authenticator_data.len() < 37 {
+        return Err(malformed());
+    }
+    if authenticator_data[..32] != rp_hash(&record.rp_id) {
+        return Err(err("passkey_rp_mismatch"));
+    }
+    let key = CredentialKey::from_pkcs8_base64(&record.key).map_err(|_| malformed())?;
+    Ok(key.sign(authenticator_data, &hash))
+}
+
+/// An assertion over a caller-supplied clientDataHash: core builds the authenticatorData.
+pub struct Assertion {
+    pub authenticator_data: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+/// Sign in when the system supplies `client_data_hash` (and `rp_id`): builds authenticatorData (no AT; flags as in
+/// [`get`]) and signs it. The rpId must equal the record's.
+pub fn get_with_client_data_hash(
+    record: &Passkey,
+    rp_id: &str,
+    client_data_hash: &[u8],
+    user_verified: bool,
+    backed_up: bool,
+) -> Result<Assertion, PassError> {
+    if record.rp_id != rp_id {
+        return Err(err("passkey_rp_mismatch"));
+    }
+    let mut auth = rp_hash(rp_id).to_vec();
+    auth.push(flags(user_verified, backed_up));
+    auth.extend_from_slice(&[0, 0, 0, 0]);
+    let signature = sign_assertion(record, &auth, client_data_hash)?;
+    Ok(Assertion {
+        authenticator_data: auth,
+        signature,
+    })
+}
+
 /// Sign in with a stored passkey: authenticatorData (no AT) and a DER ES256 signature over
 /// `authenticatorData || SHA-256(clientDataJSON)`. `user_verified` sets the UV flag, as in [`create`].
 pub fn get(
@@ -269,6 +320,7 @@ pub fn get(
     request_json: &str,
     origin: &str,
     user_verified: bool,
+    backed_up: bool,
 ) -> Result<Value, PassError> {
     let req: GetRequest = serde_json::from_str(request_json).map_err(|_| malformed())?;
     let rp_id = resolve_rp(req.rp_id.as_deref(), origin)?;
@@ -289,7 +341,7 @@ pub fn get(
     let key = CredentialKey::from_pkcs8_base64(&record.key).map_err(|_| malformed())?;
     let client_data = client_data("webauthn.get", &req.challenge, origin)?;
     let mut auth = rp_hash(&rp_id).to_vec();
-    auth.push(flags(user_verified));
+    auth.push(flags(user_verified, backed_up));
     auth.extend_from_slice(&[0, 0, 0, 0]);
     let hash: [u8; 32] = Sha256::digest(&client_data).into();
     let sig = key.sign(&auth, &hash);

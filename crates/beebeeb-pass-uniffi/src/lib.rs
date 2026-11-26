@@ -11,31 +11,40 @@
 
 mod account;
 mod attach;
+mod autofill;
 mod devices;
 mod driver;
 mod emergency;
 mod export;
 mod health;
 mod history;
+mod local;
 mod link;
 mod lock;
+mod passkey_provider;
 mod send;
 mod session;
 mod share;
 mod tools;
 mod travel;
+mod upgrade;
 
 pub use account::{PassSignUp, recover_finish, recover_start, sign_up_start};
 pub use attach::AttachProgress;
 pub use devices::revoke_with_secret;
 pub use driver::{FetchError, HttpBytesReply, HttpFetch, HttpReply};
 pub use health::strength;
+pub use local::{LocalCreate, LocalStorage, PasswordCheckFfi, local_exists, local_password_check};
 pub use lock::{AttemptState, pin_valid};
 pub use send::send_open;
 pub use session::{
     ImportOutcome, PassSession, SavedItem, SignInResult, SyncResult, VaultCreated, new_id,
 };
 pub use tools::*;
+pub use upgrade::{
+    AccountVaultFfi, DowngradePlanFfi, DuplicateFfi, DuplicateRuleFfi, PlanVaultFfi, ProgressSink,
+    SkippedVaultFfi, UpgradePlanFfi, UpgradeTargetFfi, VerifyReportFfi,
+};
 
 uniffi::setup_scaffolding!();
 

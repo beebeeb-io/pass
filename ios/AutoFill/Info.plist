@@ -21,7 +21,7 @@
     <key>NSExtensionAttributes</key>
     <dict>
       <key>ASCredentialProviderExtensionCapabilities</key>
-      <dict><key>ProvidesPasswords</key><true/></dict>
+      <dict><key>ProvidesPasswords</key><true/><key>ProvidesPasskeys</key><true/></dict>
     </dict>
   </dict>
 </dict>

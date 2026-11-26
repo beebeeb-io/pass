@@ -60,20 +60,65 @@ pub(super) fn welcome(t: &Theme) -> El {
             .child(
                 label(
                     "lede",
-                    "Sign in to your Beebeeb account. It works in every Beebeeb app.",
+                    "Keep your passwords on this computer, or sign in to your Beebeeb account.",
                     type_::BODY,
                     t.text_secondary,
                 )
                 .wrap(),
             )
             .child(
-                primary("welcome-sign-in", "Sign in", t).on_press(|s: &mut State| s.go_sign_in()),
+                col()
+                    .gap(4.0)
+                    .child(
+                        primary("welcome-offline", "Use offline", t)
+                            .on_press(|s: &mut State| s.start_local()),
+                    )
+                    .child(
+                        label(
+                            "welcome-offline-note",
+                            "Your vault stays on this computer. No account.",
+                            type_::CAPTION,
+                            t.text_secondary,
+                        )
+                        .wrap(),
+                    ),
+            )
+            .child(
+                outline("welcome-sign-in", "Sign in", t).on_press(|s: &mut State| s.go_sign_in()),
             )
             .child(
                 outline("welcome-link", "Sign in with another device", t)
                     .on_press(|s: &mut State| s.go_link_sign_in()),
-            ),
+            )
+            .child(
+                outline("welcome-backup", "Open a backup", t)
+                    .on_press(|s: &mut State| s.start_restore()),
+            )
+            .child(get_beebeeb_link(t)),
     )
+}
+
+/// The small "No Beebeeb account? Get Beebeeb" link.
+fn get_beebeeb_link(t: &Theme) -> El {
+    row()
+        .key("get-beebeeb")
+        .role("button")
+        .label("Get Beebeeb".to_string())
+        .focusable(true)
+        .gap(4.0)
+        .child(label(
+            "get-beebeeb-q",
+            "No Beebeeb account?",
+            type_::CAPTION,
+            t.text_secondary,
+        ))
+        .child(label(
+            "get-beebeeb-go",
+            "Get Beebeeb",
+            type_::CAPTION,
+            t.text,
+        ))
+        .on_press(|s: &mut State| s.open_get_beebeeb())
 }
 
 /// DW-A02: email and password.
@@ -257,6 +302,7 @@ pub(super) fn not_enabled(s: &State, t: &Theme) -> El {
             .child(label("not-enabled-email", s.account_email(), type_::BODY, t.text))
             .child(problem(s, t))
             .child(primary("not-enabled-check", if s.busy { "Checking…" } else { "Check again" }, t).on_press(|s: &mut State| s.check_pass()))
+            .child(outline("not-enabled-get", "Get Beebeeb", t).on_press(|s: &mut State| s.open_get_beebeeb()))
             .child(outline("not-enabled-sign-out", "Sign out", t).on_press(|s: &mut State| s.sign_out())),
     )
 }

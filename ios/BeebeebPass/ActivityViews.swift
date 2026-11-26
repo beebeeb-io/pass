@@ -73,6 +73,26 @@ struct ActivityView: View {
     }
 
     var body: some View {
+        if app.localUnlocked { localBody } else { accountBody }
+    }
+
+    /// PI-O07: a local vault has no feed; the title, the Offline pill and the needs-sync card.
+    private var localBody: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            Text("Activity").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, 6)
+                .accessibilityIdentifier("activity-local-title")
+            HStack(spacing: 8) {
+                OfflinePill()
+                Text("On this iPhone only").font(.system(size: 17)).foregroundStyle(t.textSecondary)
+                    .accessibilityIdentifier("local-only-label")
+            }
+            NeedsSyncCard(area: "Activity", title: "Activity needs sync", icon: "waveform.path.ecg",
+                          message: "Activity across your devices and agent approvals need a Beebeeb account. Your vault stays encrypted; we still can't read it.")
+        }
+        .padding(.horizontal, 16).background(t.surface).toolbar(.hidden, for: .navigationBar)
+    }
+
+    private var accountBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.md) {
                 Text("Activity").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, 6)

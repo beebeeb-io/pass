@@ -2,8 +2,8 @@
 
 use beebeeb_pass::export;
 
-use crate::session::{PassSession, uuid};
-use crate::{PassFfiError, block_on};
+use crate::session::{uuid, PassSession};
+use crate::{block_on, PassFfiError};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -15,7 +15,7 @@ impl PassSession {
             .iter()
             .map(|s| uuid(s))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut g = self.g();
+        let mut g = self.ga()?;
         let g = &mut *g;
         Ok(block_on(export::export_encrypted(
             &g.auth,
@@ -31,7 +31,7 @@ impl PassSession {
             .iter()
             .map(|s| uuid(s))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut g = self.g();
+        let mut g = self.ga()?;
         let g = &mut *g;
         Ok(block_on(export::export_csv(
             &g.auth,

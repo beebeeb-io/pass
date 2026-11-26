@@ -10,10 +10,10 @@
 
 use std::path::{Path, PathBuf};
 
-use beebeeb_core::kdf::{FileKey, MasterKey, derive_file_subkey, derive_master_key};
-use beebeeb_core::passkey_seal::{PasskeySealedMasterKey, open_master_key, seal_master_key};
+use beebeeb_core::kdf::{derive_file_subkey, derive_master_key, FileKey, MasterKey};
+use beebeeb_core::passkey_seal::{open_master_key, seal_master_key, PasskeySealedMasterKey};
 use beebeeb_pass::api::{b64, unb64};
-use beebeeb_pass::envelope::{VaultKey, decrypt_vault_meta, encrypt_vault_meta};
+use beebeeb_pass::envelope::{decrypt_vault_meta, encrypt_vault_meta, VaultKey};
 use beebeeb_pass::model::VaultMeta;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -52,14 +52,71 @@ pub fn data_dir() -> PathBuf {
     crate::platform::data_dir()
 }
 
-/// Write `bytes` to `path` through a temp file and a rename, so a crash never leaves half a file.
+/// Write `bytes` to `path` through a unique temp file and a rename, so a crash never leaves half a file.
+/// On unix the file is mode 0600 and a new directory 0700; on Windows it stays in the per-user %APPDATA% folder.
+/// The temp file is synced before the rename and removed when anything fails, so the previous file survives.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    use std::io::Write;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        create_private_dir(dir)?;
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = path.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        Uuid::new_v4().simple()
+    ));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let result = (|| {
+        let mut f = opts.open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(dir)
+}
+
+/// Overwrite `path` with zeros of the same length, sync, then remove it. Absent is Ok. Best effort: SSD wear
+/// levelling and copy-on-write file systems may keep old blocks.
+pub fn wipe_remove(path: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let len = match std::fs::metadata(path) {
+        Ok(m) => m.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let wiped = (|| {
+        let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+        let zeros = [0u8; 8192];
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(zeros.len() as u64) as usize;
+            f.write_all(&zeros[..n])?;
+            left -= n as u64;
+        }
+        f.sync_all()
+    })();
+    let removed = std::fs::remove_file(path);
+    match removed {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => wiped,
+        Err(e) => Err(e),
+        Ok(()) => wiped,
+    }
 }
 
 fn account_id(email: &str) -> Vec<u8> {
@@ -182,7 +239,7 @@ impl Keybag {
 
     /// Forget this account on this device (sign-out).
     pub fn erase(dir: &Path) {
-        let _ = std::fs::remove_file(dir.join(FILE));
+        let _ = wipe_remove(&dir.join(FILE));
     }
 }
 
@@ -248,5 +305,57 @@ mod tests {
         let mut bag = Keybag::create("a", "a@b.c", &master(), "old", "pw", None).unwrap();
         bag.replace_token(&master(), "new").unwrap();
         assert_eq!(bag.open_password("pw").unwrap().1, "new");
+    }
+
+    #[test]
+    fn write_atomic_and_wipe_remove() {
+        let dir = std::env::temp_dir().join(format!("bbpass-wa-{}", Uuid::new_v4()));
+        let f = dir.join("x.json");
+        write_atomic(&f, b"one").unwrap();
+        write_atomic(&f, b"two").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"two");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp left");
+        wipe_remove(&f).unwrap();
+        assert!(!f.exists());
+        wipe_remove(&f).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_previous_file_and_leaves_no_temp() {
+        let dir = std::env::temp_dir().join(format!("bbpass-wf-{}", Uuid::new_v4()));
+        let bag = Keybag::create("a", "a@b.c", &master(), "t", "pw", None).unwrap();
+        bag.save(&dir).unwrap();
+        let before = std::fs::read(dir.join(FILE)).unwrap();
+        // A directory in the way makes the rename fail after the temp was written.
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(blocked.join("inner")).unwrap();
+        assert!(write_atomic(&blocked, b"new").is_err());
+        assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), before);
+        assert!(blocked.join("inner").is_dir());
+        let temps = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".tmp")
+            })
+            .count();
+        assert_eq!(temps, 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

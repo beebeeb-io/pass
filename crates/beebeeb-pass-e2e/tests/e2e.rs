@@ -3,19 +3,19 @@
 //! `cargo test -p beebeeb-pass-e2e --locked -- --ignored --test-threads=1`.
 //!
 //! The server mounts Pass at `/api/v1/pass`, so the driver base URL is `<api>/api`. Start the dev API with
-//! `BB_SIGNUP_IN_APPS=1` so the OPAQUE helper may sign up.
+//! `BB_SIGNUP_IN_APPS=1` so the throwaway sign-up works.
 //!
-//! Env: `BB_E2E_API` (default `http://localhost:3001`, localhost only), `BB_E2E_WORKSPACE` (the beebeeb.io
-//! checkout, default `/home/example/code/beebeeb.io`; used to run `scripts/lib/bb-opaque.mjs` with bun to sign
-//! up a throwaway account), or `BB_E2E_TOKEN` to reuse an existing session token.
+//! Env: `BB_E2E_API` (from `offline-stack.sh env`, default `http://localhost:3012`, localhost only), `BB_MAILPIT_URL`, or `BB_E2E_TOKEN` to reuse an existing session token.
 
-use std::process::Command;
+mod common;
+
+use beebeeb_pass::account::SignUp;
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
+use beebeeb_core::product_keys::{derive_product_key, Product, ProductKey};
 use beebeeb_pass::api::PassTransport;
 use beebeeb_pass::cache::{MemoryCache, PassCache};
-use beebeeb_pass::http::{HttpTransport, native::UreqDriver};
+use beebeeb_pass::http::{native::UreqDriver, HttpTransport};
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, VaultMeta};
 use beebeeb_pass::sync::SyncClient;
@@ -36,7 +36,7 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 }
 
 fn api() -> String {
-    let url = std::env::var("BB_E2E_API").unwrap_or_else(|_| "http://localhost:3001".into());
+    let url = std::env::var("BB_E2E_API").unwrap_or_else(|_| "http://localhost:3012".into());
     let host = url
         .split("://")
         .nth(1)
@@ -62,21 +62,30 @@ fn sign_up() -> String {
     if let Ok(t) = std::env::var("BB_E2E_TOKEN") {
         return t;
     }
-    let ws =
-        std::env::var("BB_E2E_WORKSPACE").unwrap_or_else(|_| "/home/example/code/beebeeb.io".into());
+    // The same flow the apps use (SignUp: code mail from the stack's Mailpit, terms_version from the server).
+    let mailpit =
+        std::env::var("BB_MAILPIT_URL").expect("BB_MAILPIT_URL not set (offline-stack.sh env)");
     let email = format!("pass-e2e-{}@example.com", Uuid::new_v4().simple());
-    let out = Command::new("bun")
-        .arg(format!("{ws}/scripts/lib/bb-opaque.mjs"))
-        .args(["register", &api(), &email, "pass-e2e-password-1234"])
-        .output()
-        .expect("run bun scripts/lib/bb-opaque.mjs");
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
-        .unwrap_or_else(|_| panic!("bb-opaque output: {}", String::from_utf8_lossy(&out.stderr)));
-    assert_eq!(v["status"], 201, "signup refused: {v}");
-    v["session_token"]
-        .as_str()
-        .expect("session_token")
-        .to_string()
+    block_on(async {
+        let mut su = SignUp::start(UreqDriver::new(format!("{}/api", api()), ""), &email)
+            .await
+            .expect("start");
+        let code = common::mail_code(&mailpit, su.code_length() as usize);
+        su.verify_email(&code).await.expect("verify");
+        su.accept_terms();
+        su.set_password("pass-e2e-password-1234")
+            .await
+            .expect("password");
+        let words = su.phrase();
+        let answers: Vec<(usize, String)> = su
+            .challenge_positions()
+            .into_iter()
+            .map(|p| (p, words[p - 1].to_uppercase()))
+            .collect();
+        assert!(su.confirm_words(&answers));
+        let session = su.finish("e2e").await.expect("finish");
+        session.session_token().expect("session token").to_string()
+    })
 }
 
 fn root() -> ProductKey {
@@ -119,7 +128,7 @@ fn meta(name: &str) -> VaultMeta {
 }
 
 #[test]
-#[ignore = "needs the localhost dev server"]
+#[ignore = "needs the offline stack (offline-stack.sh up)"]
 fn vault_item_lifecycle_with_tombstone_recreate() {
     block_on(async {
         let token = session_token();
@@ -230,7 +239,7 @@ fn vault_item_lifecycle_with_tombstone_recreate() {
 }
 
 #[test]
-#[ignore = "needs the localhost dev server"]
+#[ignore = "needs the offline stack (offline-stack.sh up)"]
 fn stale_base_revision_is_409_with_current_revision() {
     block_on(async {
         let token = session_token();
@@ -284,7 +293,7 @@ fn stale_base_revision_is_409_with_current_revision() {
 }
 
 #[test]
-#[ignore = "needs the localhost dev server"]
+#[ignore = "needs the offline stack (offline-stack.sh up)"]
 fn two_clients_edit_different_fields_and_converge() {
     block_on(async {
         let token = session_token();

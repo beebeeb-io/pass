@@ -13,6 +13,7 @@ mod flow;
 mod hello;
 mod importer;
 mod keybag;
+mod local;
 mod net;
 mod pins;
 mod platform;
@@ -22,5 +23,7 @@ mod tokens;
 mod ui;
 
 fn main() {
+    // The title bar, taskbar and Alt+Tab show the Beebeeb "b" tile (PW frames), not the generic app icon.
+    let _ = rune::set_app_icon(include_bytes!("../assets/pass-logo.png").as_slice());
     app::run();
 }

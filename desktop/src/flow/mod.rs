@@ -32,6 +32,10 @@ mod item;
 pub mod link;
 mod list;
 mod lock;
+pub mod backup;
+pub mod downgrade;
+pub mod local;
+pub mod upgrade;
 mod quick;
 pub mod send;
 mod settings;
@@ -194,7 +198,9 @@ fn persist(
     result: Result<(OpenVault, Snapshot), PassError>,
 ) -> Result<OpenVault, Fail> {
     let (vault, snap) = result.map_err(|e| fail_write(&e))?;
-    let _ = snap.save(dir);
+    if !snap.is_empty() {
+        let _ = snap.save(dir);
+    }
     Ok(vault)
 }
 

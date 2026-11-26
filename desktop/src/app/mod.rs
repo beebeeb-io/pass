@@ -35,6 +35,8 @@ use crate::store::OpenVault;
 mod auth;
 mod browser;
 mod lock;
+pub use downgrade::{DELETE_WORD, DownStep};
+pub use local::{LocalStep, LocalUi};
 pub use lock::{LockUi, Step, auto_lock_words};
 mod list;
 pub use list::{View, actions_for, counts, groups, tags};
@@ -49,6 +51,12 @@ mod history;
 mod import;
 mod item;
 pub mod link;
+mod backup;
+mod downgrade;
+mod local;
+#[cfg(test)]
+mod local_tests;
+pub mod upgrade;
 #[cfg(target_os = "macos")]
 #[path = "../macos/menu.rs"]
 pub mod menu;
@@ -62,6 +70,9 @@ pub mod travel;
 pub mod window;
 
 pub use export::{ExportKind, GenMode};
+
+/// "Get Beebeeb": the pricing page, opened in the browser.
+pub const GET_BEEBEEB_URL: &str = "https://beebeeb.io/pricing";
 
 pub const FAMILIES: (&str, &str) = ("Inter", "JetBrains Mono");
 
@@ -123,6 +134,14 @@ pub enum Screen {
     Attachments,
     /// Link area (wave 2 fills it in).
     Link,
+    /// Set up or show the offline vault.
+    Local,
+    /// Move the offline vault into an account.
+    Upgrade,
+    /// Move an account vault offline.
+    Downgrade,
+    /// Backups of the offline vault.
+    Backups,
 }
 
 /// What the right-hand pane of the vault shows.
@@ -160,6 +179,9 @@ pub enum Done {
     /// A paired browser extension did something (lock, sign-out, asked for an unlock, a pairing waits).
     /// Not a worker job: it never clears `busy`.
     Browser(crate::browser::BrowserEvent),
+    /// A background task (the lock-time backup) reports in. Not a worker job: it never clears `busy`, or it would
+    /// end the wait for an unlock that is still running.
+    Quiet(Box<dyn FnOnce(&mut State) + Send>),
 }
 
 pub struct State {
@@ -240,6 +262,11 @@ pub struct State {
     print: u64,
     /// The lock screen's own state: notice, Hello tries, PIN.
     pub lock_ui: LockUi,
+    /// The offline vault on this PC, if any.
+    pub local: local::LocalUi,
+    pub upgrade: upgrade::UpgradeUi,
+    pub downgrade: downgrade::DowngradeUi,
+    pub backup: backup::BackupUi,
     /// Debug demo `hello`: the Hello keybag is made and opened against a sample vault, with no server.
     #[cfg(debug_assertions)]
     pub demo_hello: bool,
@@ -290,8 +317,19 @@ impl State {
             email.text = k.email.clone();
         }
         let lock_ui = LockUi::load(&dir);
+        let upgrade = upgrade::UpgradeUi::default();
+        let _ = upgrade.pending(&dir);
+        let local_file = if crate::local::has_local(&dir) {
+            crate::net::block_on(beebeeb_pass::local::LocalRootFile::load(
+                &crate::local::FsBackend::new(&dir),
+            ))
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
         State {
-            screen: if keybag.is_some() {
+            screen: if keybag.is_some() || local_file.is_some() {
                 Screen::Locked
             } else {
                 Screen::Welcome
@@ -355,6 +393,13 @@ impl State {
             clear_clip: false,
             print: 0,
             lock_ui,
+            local: local::LocalUi {
+                file: local_file,
+                ..Default::default()
+            },
+            upgrade,
+            downgrade: downgrade::DowngradeUi::default(),
+            backup: backup::BackupUi::default(),
             #[cfg(debug_assertions)]
             demo_hello: false,
         }
@@ -401,7 +446,7 @@ impl State {
         );
         let changed = !done.is_empty();
         for d in done {
-            if !matches!(d, Done::Browser(_)) {
+            if !matches!(d, Done::Browser(_) | Done::Quiet(_)) {
                 self.busy = false;
             }
             match d {
@@ -434,6 +479,7 @@ impl State {
                 Done::Account(a) => self.account_done(a),
                 Done::Apply(f) => f(self),
                 Done::Browser(e) => self.on_browser(e),
+                Done::Quiet(f) => f(self),
             }
         }
         changed
@@ -454,7 +500,10 @@ impl State {
         self.note = o.note.map(str::to_string);
         self.selected = None;
         self.filter = None;
+        let chosen = self.list.vault;
         self.list = list::ListState::default();
+        self.list.vault = chosen;
+        self.keep_vault();
         self.pane = Pane::Detail;
         self.problem = None;
         self.screen = Screen::Vault;
@@ -463,6 +512,7 @@ impl State {
         }
         self.touch();
         self.browsers_open();
+        self.land_pending_upgrade();
         if std::mem::take(&mut self.quick_pending) {
             self.quick = true;
             self.quick_query.clear();
@@ -485,6 +535,11 @@ impl State {
                 self.selected =
                     select.and_then(|id| vault.items.iter().position(|(i, _)| *i == id));
                 self.open = Some(vault);
+                self.keep_vault();
+                if self.pane == Pane::Import {
+                    // The import pane shows its own line ("Importing N items…"); it must end on the result too.
+                    self.import_note = note.clone();
+                }
                 self.note = note;
                 self.problem = None;
                 self.confirm_delete = false;
@@ -502,6 +557,9 @@ impl State {
                 if self.pane == Pane::Edit {
                     self.problem = Some(f.words());
                 } else {
+                    if self.pane == Pane::Import {
+                        self.import_note = Some(f.words().to_string());
+                    }
                     self.note = Some(f.words().to_string());
                 }
                 self.confirm_delete = false;
@@ -630,6 +688,86 @@ mod tests {
             "http://test/api".into(),
             false,
         )
+    }
+
+    #[test]
+    fn starts_at_welcome_on_an_empty_dir() {
+        let dir = temp_dir();
+        let s = app(&Server::default(), &dir);
+        assert_eq!(s.screen, Screen::Welcome);
+        assert!(!s.is_local());
+    }
+
+    /// Counts every request that reaches the transport.
+    #[derive(Clone)]
+    struct Counting(Server, Arc<std::sync::atomic::AtomicUsize>);
+
+    impl crate::net::Backend for Counting {
+        fn call(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<String>,
+        ) -> Result<(u16, String), beebeeb_pass::error::TransportError> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.call(method, path, body)
+        }
+        fn set_token(&self, t: Option<&str>) {
+            self.0.set_token(t)
+        }
+    }
+
+    #[test]
+    fn a_local_vault_starts_no_job_from_the_account_only_rows() {
+        let dir = temp_dir();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut s = State::with(
+            dir,
+            Net::new(Counting(Server::default(), calls.clone())),
+            "http://test/api".into(),
+            false,
+        );
+        s.test_make_local("correct horse battery staple 42!");
+        assert!(s.is_local() && s.open.is_some());
+        settle(&mut s);
+        calls.store(0, Ordering::SeqCst);
+        s.open_send();
+        assert_eq!(s.screen, Screen::Send);
+        s.open_incoming();
+        assert_eq!(s.screen, Screen::Share);
+        s.open_emergency();
+        assert_eq!(s.screen, Screen::Emergency);
+        s.open_travel();
+        assert_eq!(s.screen, Screen::Travel);
+        s.open_share();
+        assert_eq!(s.screen, Screen::Share);
+        assert!(!s.busy, "a job was started");
+        settle(&mut s);
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "a local vault made a call");
+    }
+
+    #[test]
+    fn local_health_runs_without_the_breach_switch() {
+        let dir = temp_dir();
+        let mut s = app(&Server::default(), &dir);
+        s.test_make_local("correct horse battery staple 42!");
+        s.health.breach_on = false;
+        s.health_run();
+        assert!(s.busy, "health did not start");
+        settle(&mut s);
+    }
+
+    #[test]
+    fn a_local_vault_starts_locked() {
+        use beebeeb_pass::local::LocalRoot;
+        let dir = temp_dir();
+        let (_root, file) = LocalRoot::create("correct horse battery staple 42!", 0).unwrap();
+        let b = crate::local::FsBackend::new(&dir);
+        crate::net::block_on(file.save(&b)).unwrap();
+        assert!(crate::local::has_local(&dir));
+        let s = app(&Server::default(), &dir);
+        assert_eq!(s.screen, Screen::Locked);
+        assert!(s.is_local());
     }
 
     fn field(name: &str, kind: FieldKind, value: &str) -> Field {

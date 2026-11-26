@@ -32,7 +32,9 @@ pub fn restore(
     ))
     .map_err(|e| why(&e))?;
     let (vault, snap) = sess.current(true).map_err(|e| why(&e))?;
-    let _ = snap.save(dir);
+    if !snap.is_empty() {
+        let _ = snap.save(dir);
+    }
     Ok(vault)
 }
 
@@ -96,5 +98,38 @@ mod tests {
         );
         live.fields.remove(0);
         assert!(changed_parts(&old, &live).contains(&"Username (removed)".to_string()));
+    }
+
+    #[test]
+    fn local_history_lists_and_restores() {
+        use crate::session::Session;
+        use beebeeb_pass::local::LocalRoot;
+        use beebeeb_pass::store::LocalTransport;
+        let dir = std::env::temp_dir().join(format!("bbpass-hist-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let server = crate::net::fake::Server::default();
+        let backend = || crate::local::FsBackend::new(&dir);
+        let (root, file) = LocalRoot::create("correct horse battery staple 91!", 0).unwrap();
+        block_on(file.save(&backend())).unwrap();
+        let store = block_on(LocalTransport::open(backend())).unwrap();
+        let mut sess = Session::new(crate::net::Net::new(server.clone()));
+        let vault = sess.open_local(root, store).unwrap().vault_id;
+        let shared: Shared = Arc::new(Mutex::new(sess));
+        let id = Uuid::new_v4();
+        for t in ["first", "second", "third"] {
+            lock(&shared)
+                .put(&vault, id, Item::new(ItemType::Note, t, 1))
+                .unwrap();
+        }
+        let revs = load_history(&shared, vault, id).unwrap();
+        assert_eq!(revs.len(), 2, "two past versions");
+        let first = revs.iter().find(|r| r.item.title == "first").unwrap();
+        let v = restore(&shared, &dir, vault, id, first.revision).unwrap();
+        assert_eq!(
+            v.items.iter().find(|(i, _)| *i == id).unwrap().1.title,
+            "first"
+        );
+        assert_eq!(server.calls(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

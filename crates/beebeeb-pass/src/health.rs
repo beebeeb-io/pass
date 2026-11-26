@@ -143,6 +143,27 @@ fn classify(items: &[(Uuid, Uuid, Item)], now_ms: i64) -> HealthReport {
     r
 }
 
+/// Health of already-opened items without the breach check (no network): weak, reused, http, missing 2FA, old.
+/// `breached` stays empty. For vaults that are local-only or offline.
+pub fn local_report(items: &[(Uuid, Uuid, Item)], now_ms: i64) -> HealthReport {
+    classify(items, now_ms)
+}
+
+/// [`local_report`] over the cache of the given vaults.
+pub fn local_report_from_cache<C: PassCache>(
+    cache: &C,
+    vault_ids: &[Uuid],
+    now_ms: i64,
+) -> Result<HealthReport, PassError> {
+    let mut items = Vec::new();
+    for vid in vault_ids {
+        for (iid, cached) in cache.list_items(vid)? {
+            items.push((*vid, iid, cached.item));
+        }
+    }
+    Ok(classify(&items, now_ms))
+}
+
 /// Reads the synced cache (sync the vaults first); only the 5-hex SHA-1 prefix of each distinct
 /// password goes to the server, the suffix is compared here.
 pub async fn health_report<D: HttpDriver, T: PassTransport, C: PassCache>(

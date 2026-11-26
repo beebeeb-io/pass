@@ -605,6 +605,7 @@ dependencies = [
  "base64 0.23.1",
  "beebeeb-api",
  "beebeeb-core",
+ "bip39",
  "csv",
  "hkdf 0.12.4",
  "hmac 0.12.1",
@@ -634,6 +635,7 @@ dependencies = [
  "beebeeb-pass",
  "beebeeb-pass-import",
  "beebeeb-pass-nm",
+ "bip39",
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -655,6 +657,7 @@ dependencies = [
  "beebeeb-core",
  "beebeeb-pass",
  "serde_json",
+ "sha2 0.10.9",
  "uuid",
 ]
 
