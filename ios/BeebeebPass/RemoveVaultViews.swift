@@ -19,11 +19,10 @@ struct RemoveVaultView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                Text("Remove this vault").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, 6)
-                Text("This deletes the only copy of this vault on this device. There is no account behind it, so nothing can bring it back.")
-                    .font(.system(size: 17)).foregroundStyle(t.textSecondary).accessibilityIdentifier("remove-vault-warning")
+                                Text("This deletes the only copy of this vault on this device. There is no account behind it, so nothing can bring it back.")
+                    .font(.body).foregroundStyle(t.textSecondary).accessibilityIdentifier("remove-vault-warning")
                 if wrong { wrongBanner } else {
-                    Text("Enter your master key to confirm. Paste all 12 into any box.").font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                    Text("Enter your master key to confirm. Paste all 12 into any box.").font(.subheadline).foregroundStyle(t.textSecondary)
                 }
                 VStack(spacing: 8) {
                     ForEach(0..<4, id: \.self) { r in
@@ -34,7 +33,7 @@ struct RemoveVaultView: View {
                 Button { Task { await remove() } } label: {
                     ZStack {
                         if working { ProgressView().tint(.white) } else {
-                            HStack(spacing: 8) { Image(systemName: "trash"); Text("Remove vault").font(.system(size: 17, weight: .semibold)) }
+                            HStack(spacing: 8) { Image(systemName: "trash"); Text("Remove vault").font(.headline) }
                         }
                     }
                     .frame(maxWidth: .infinity).frame(height: 50).foregroundStyle(.white)
@@ -43,7 +42,7 @@ struct RemoveVaultView: View {
             }.padding(.horizontal, 16).padding(.bottom, 30)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(t.surface).pushedBack("Settings")
+        .background(t.surface).navigationTitle("Remove this vault").navigationBarTitleDisplayMode(.large)
         .onAppear { if focus == nil { focus = 0 } }
         #if DEBUG
         .task { await debugFill() }
@@ -52,10 +51,10 @@ struct RemoveVaultView: View {
 
     private var wrongBanner: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "exclamationmark.circle").font(.system(size: 18)).foregroundStyle(t.red)
+            Image(systemName: "exclamationmark.circle").font(.title3).foregroundStyle(t.red)
             VStack(alignment: .leading, spacing: 2) {
-                Text("That master key doesn't open this vault").font(.system(size: 16, weight: .semibold))
-                Text("Check the words against what you wrote down. Nothing was removed.").font(.system(size: 16)).foregroundStyle(t.textSecondary)
+                Text("That master key doesn't open this vault").font(.callout.weight(.semibold))
+                Text("Check the words against what you wrote down. Nothing was removed.").font(.callout).foregroundStyle(t.textSecondary)
             }
             Spacer(minLength: 0)
         }
@@ -66,9 +65,9 @@ struct RemoveVaultView: View {
 
     private func box(_ i: Int) -> some View {
         return HStack(spacing: 8) {
-            Text("\(i + 1)").font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 18, alignment: .trailing)
+            Text("\(i + 1)").font(.caption.monospaced()).foregroundStyle(t.textQuaternary).frame(width: 18, alignment: .trailing)
             TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) }))
-                .font(.system(size: 16, design: .monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .font(.callout.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(i == 11 ? .go : .next).focused($focus, equals: i)
                 .onSubmit { if i < 11 { focus = i + 1 } else if complete { Task { await remove() } } }
                 .accessibilityIdentifier("remove-word-\(i + 1)")

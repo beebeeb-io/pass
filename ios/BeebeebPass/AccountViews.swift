@@ -1,70 +1,29 @@
 import SwiftUI
 
-/// Bottom confirm card shared by the destructive confirms (PI-A56, A57, A57a).
-struct ConfirmCard: View {
-    @Environment(\.theme) private var t
-    let title: String, message: String, action: String, id: String
-    let cancel: () -> Void, confirm: () -> Void
-    var body: some View {
-        ZStack(alignment: .bottom) {
-            Color.black.opacity(0.35).ignoresSafeArea().onTapGesture(perform: cancel)
-            VStack(alignment: .leading, spacing: 10) {
-                Text(title).font(.system(size: 20, weight: .bold))
-                Text(message).font(.system(size: 15)).foregroundStyle(t.textSecondary)
-                HStack(spacing: 12) {
-                    Button(action: cancel) {
-                        Text("Cancel").font(.system(size: 17, weight: .semibold)).foregroundStyle(t.text)
-                            .frame(maxWidth: .infinity).frame(height: 50)
-                            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-                    }.accessibilityIdentifier("\(id)-cancel")
-                    Button(action: confirm) {
-                        Text(action).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
-                            .frame(maxWidth: .infinity).frame(height: 50)
-                            .background(Color(red: 0.93, green: 0.25, blue: 0.27), in: RoundedRectangle(cornerRadius: Radius.xl))
-                    }.accessibilityIdentifier("\(id)-confirm")
-                }.padding(.top, 6)
-            }.padding(18).background(t.surface, in: RoundedRectangle(cornerRadius: 28)).padding(.horizontal, 12).padding(.bottom, 8)
-        }
-    }
-}
-
-private struct Card<C: View>: View {
-    @Environment(\.theme) private var t
-    @ViewBuilder let content: () -> C
-    var body: some View {
-        VStack(spacing: 0, content: content)
-            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-    }
-}
-
+/// List row content for the account screens: icon, title, optional second line and trailing value. The system
+/// List draws the chevron of a NavigationLink and the row separators.
 private struct AcctRow: View {
     @Environment(\.theme) private var t
     let icon: String, title: String
-    var sub: String?, value: String?, chevron = false, red = false
+    var sub: String?, value: String?, red = false
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: icon).frame(width: 22).foregroundStyle(red ? t.redText : t.textSecondary)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 17)).foregroundStyle(red ? t.redText : t.text)
-                if let sub { Text(sub).font(.system(size: 13)).foregroundStyle(t.textSecondary) }
+                Text(title).foregroundStyle(red ? t.redText : t.text)
+                if let sub { Text(sub).font(.footnote).foregroundStyle(t.textSecondary) }
             }
             Spacer()
-            if let value { Text(value).font(.system(size: 17)).foregroundStyle(t.textSecondary) }
-            if chevron { Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary) }
-        }.padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
+            if let value { Text(value).foregroundStyle(t.textSecondary) }
+        }.frame(minHeight: 44)
     }
 }
 
-private func sectionHeader(_ s: String, _ t: Theme) -> some View {
-    Text(s.uppercased()).font(.system(size: 13)).tracking(0.4).foregroundStyle(t.textTertiary).padding(.top, 8).padding(.leading, 16)
-}
-private func footnote(_ s: String, _ t: Theme) -> some View {
-    Text(s).font(.system(size: 13)).foregroundStyle(t.textTertiary).padding(.horizontal, 16)
-}
-private func screenTitle(_ s: String) -> some View {
-    Text(s).font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, 6)
+private extension View {
+    /// Inset-grouped list on the app surface, rows on the card colour.
+    func accountList(_ t: Theme) -> some View {
+        self.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(t.surface)
+    }
 }
 
 /// PI-A51: the account profile and the products it signs in to.
@@ -72,37 +31,34 @@ struct AccountView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.md) {
-                screenTitle("Account")
-                Card {
-                    HStack(spacing: 12) {
-                        Text(String(app.email.prefix(2)).uppercased()).font(.system(size: 20, weight: .semibold))
-                            .frame(width: 56, height: 56).background(t.tile, in: Circle())
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(app.email).font(.system(size: 14, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
-                                .accessibilityIdentifier("account-email")
-                            Text("Beebeeb account").font(.system(size: 13)).foregroundStyle(t.textSecondary)
-                        }
-                        Spacer()
-                    }.padding(14)
-                }
-                sectionHeader("Recovery", t)
-                Card { AcctRow(icon: "key", title: "Recovery phrase", sub: "Shown once at sign-up") }
-                footnote("We can't show it again. Keep your 12 words on paper or in a password manager.", t)
-                sectionHeader("This account uses", t)
-                Card {
-                    AcctRow(icon: "key", title: "Pass", value: "This app")
-                }
-                footnote("One account and one phrase for every product; each keeps its own encryption keys.", t)
-                sectionHeader("Pass", t)
-                Card {
-                    NavigationLink { SecurityView() } label: { AcctRow(icon: "lock.shield", title: "Sign-in and devices", chevron: true) }
-                        .buttonStyle(.plain).accessibilityIdentifier("account-security")
-                }
-            }.padding(.horizontal, 16).padding(.bottom, 150)
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    Text(String(app.email.prefix(2)).uppercased()).font(.title3.weight(.semibold))
+                        .frame(width: 56, height: 56).background(t.tile, in: Circle())
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(app.email).font(.subheadline.monospaced()).lineLimit(1).minimumScaleFactor(0.7)
+                            .accessibilityIdentifier("account-email")
+                        Text("Beebeeb account").font(.footnote).foregroundStyle(t.textSecondary)
+                    }
+                }.padding(.vertical, 4).listRowBackground(t.card)
+            }
+            Section {
+                AcctRow(icon: "key", title: "Recovery phrase", sub: "Shown once at sign-up").listRowBackground(t.card)
+            } header: { Text("Recovery") } footer: {
+                Text("We can't show it again. Keep your 12 words on paper or in a password manager.")
+            }
+            Section {
+                AcctRow(icon: "key", title: "Pass", value: "This app").listRowBackground(t.card)
+            } header: { Text("This account uses") } footer: {
+                Text("One account and one phrase for every product; each keeps its own encryption keys.")
+            }
+            Section {
+                NavigationLink { SecurityView() } label: { AcctRow(icon: "lock.shield", title: "Sign-in and devices") }
+                    .accessibilityIdentifier("account-security").listRowBackground(t.card)
+            } header: { Text("Pass") }
         }
-        .background(t.surface).navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
+        .accountList(t).navigationTitle("Account").navigationBarTitleDisplayMode(.large)
     }
 }
 
@@ -113,61 +69,54 @@ struct SecurityView: View {
     @State private var count: Int?
     @State private var confirm: Confirm?
     @State private var err: String?
-    @State private var deleting = false
-    enum Confirm { case pass, all }
+    enum Confirm: Identifiable { case pass, all; var id: Self { self } }
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.md) {
-                screenTitle("Sign-in and devices")
-                sectionHeader("Devices", t)
-                Card {
-                    NavigationLink { DevicesView() } label: {
-                        AcctRow(icon: "iphone", title: "Devices and sessions", value: count.map(String.init), chevron: true)
-                    }.buttonStyle(.plain).accessibilityIdentifier("security-devices")
+        List {
+            Section {
+                NavigationLink { DevicesView() } label: {
+                    AcctRow(icon: "iphone", title: "Devices and sessions", value: count.map(String.init))
+                }.accessibilityIdentifier("security-devices").listRowBackground(t.card)
+            } header: { Text("Devices") }
+            Section {
+                Button { confirm = .pass } label: { AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of Pass", red: true) }
+                    .accessibilityIdentifier("security-sign-out").listRowBackground(t.card)
+                Button { confirm = .all } label: {
+                    AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of all Beebeeb apps", sub: "On every device", red: true)
+                }.accessibilityIdentifier("security-sign-out-all").listRowBackground(t.card)
+            } header: { Text("Sign out") } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Signing out of Pass signs out Pass on this iPhone only. The other Beebeeb apps stay signed in.")
+                    ErrorLine(text: err)
                 }
-                sectionHeader("Sign out", t)
-                Card {
-                    Button { confirm = .pass } label: { AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of Pass", red: true) }
-                        .buttonStyle(.plain).accessibilityIdentifier("security-sign-out")
-                    Divider().overlay(t.separator).padding(.leading, 54)
-                    Button { confirm = .all } label: {
-                        AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of all Beebeeb apps", sub: "On every device", red: true)
-                    }.buttonStyle(.plain).accessibilityIdentifier("security-sign-out-all")
-                }
-                footnote("Signing out of Pass signs out Pass on this iPhone only. The other Beebeeb apps stay signed in.", t)
-                ErrorLine(text: err).padding(.horizontal, 16)
-                sectionHeader("Delete", t)
-                Card {
-                    NavigationLink { DeleteInfoView() } label: { AcctRow(icon: "trash", title: "Delete your Beebeeb account", chevron: true, red: true) }
-                        .buttonStyle(.plain).accessibilityIdentifier("security-delete")
-                }
-                footnote("Permanently destroys your encryption keys and all data. This cannot be undone.", t)
-            }.padding(.horizontal, 16).padding(.bottom, 150)
-        }
-        .background(t.surface).navigationTitle("Account").navigationBarTitleDisplayMode(.inline)
-        .overlay {
-            if let c = confirm {
-                ConfirmCard(
-                    title: c == .pass ? "Sign out of Pass?" : "Sign out of all Beebeeb apps?",
-                    message: c == .pass
-                        ? "Your vault and keys are removed from this iPhone. Your data stays encrypted on Beebeeb; signing in again opens it."
-                        : "This signs out every Beebeeb app on every device, this iPhone included. Your data stays encrypted on Beebeeb; signing in again opens it.",
-                    action: "Sign out", id: "security-confirm",
-                    cancel: { confirm = nil },
-                    confirm: {
-                        confirm = nil
-                        Task {
-                            if c == .all {
-                                let s = app.session
-                                do { try await Task.detached { try s.revokeAll() }.value }
-                                catch { err = AppModel.message(error); return }
-                            }
-                            await app.signOut()
-                        }
-                    })
+            }
+            Section {
+                NavigationLink { DeleteInfoView() } label: { AcctRow(icon: "trash", title: "Delete your Beebeeb account", red: true) }
+                    .accessibilityIdentifier("security-delete").listRowBackground(t.card)
+            } header: { Text("Delete") } footer: {
+                Text("Permanently destroys your encryption keys and all data. This cannot be undone.")
             }
         }
-        .animation(.easeOut(duration: 0.2), value: confirm)
+        .accountList(t).navigationTitle("Sign-in and devices").navigationBarTitleDisplayMode(.large)
+        .confirmationDialog(
+            confirm == .all ? "Sign out of all Beebeeb apps?" : "Sign out of Pass?",
+            isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible, presenting: confirm
+        ) { c in
+            Button("Sign out", role: .destructive) {
+                Task {
+                    if c == .all {
+                        let s = app.session
+                        do { try await Task.detached { try s.revokeAll() }.value }
+                        catch { err = AppModel.message(error); return }
+                    }
+                    await app.signOut()
+                }
+            }.accessibilityIdentifier("security-confirm-confirm")
+            Button("Cancel", role: .cancel) {}.accessibilityIdentifier("security-confirm-cancel")
+        } message: { c in
+            Text(c == .pass
+                 ? "Your vault and keys are removed from this iPhone. Your data stays encrypted on Beebeeb; signing in again opens it."
+                 : "This signs out every Beebeeb app on every device, this iPhone included. Your data stays encrypted on Beebeeb; signing in again opens it.")
+        }
         .task {
             let s = app.session
             if let j = try? await Task.detached(operation: { try s.sessions() }).value { count = SessionRow.parse(j).count }
@@ -199,54 +148,44 @@ struct DevicesView: View {
     @State private var target: SessionRow?
     @State private var err: String?
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.md) {
-                screenTitle("Devices and sessions")
-                Text("Every device signed in to your Beebeeb account.").font(.system(size: 15)).foregroundStyle(t.textSecondary)
-                if !loaded { ProgressView().frame(maxWidth: .infinity).padding(.top, 40) }
-                Card {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { i, r in
-                        if i > 0 { Divider().overlay(t.separator).padding(.leading, 54) }
-                        Button { if !r.current { target = r } } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: icon(r.client)).frame(width: 22).foregroundStyle(t.textSecondary)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(r.name).font(.system(size: 17)).lineLimit(1)
-                                    Text(r.current ? "\(r.client.isEmpty ? "Pass" : r.client) · now" : "\(r.client.isEmpty ? "Session" : r.client) · \(ago(r.lastSeen))")
-                                        .font(.system(size: 13)).foregroundStyle(t.textSecondary)
-                                }
-                                Spacer()
-                                if r.current {
-                                    Text("This iPhone").font(.system(size: 12, weight: .semibold)).foregroundStyle(t.green)
-                                        .padding(.horizontal, 8).padding(.vertical, 4).background(t.green.opacity(0.15), in: Capsule())
-                                } else {
-                                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
-                                }
-                            }.padding(.horizontal, 14).frame(minHeight: 56).contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityIdentifier("device-\(r.name)")
-                    }
+        List {
+            Section {
+                if !loaded { ProgressView().frame(maxWidth: .infinity).listRowBackground(t.card) }
+                ForEach(rows) { r in
+                    Button { if !r.current { target = r } } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: icon(r.client)).frame(width: 22).foregroundStyle(t.textSecondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(r.name).lineLimit(1).foregroundStyle(t.text)
+                                Text(r.current ? "\(r.client.isEmpty ? "Pass" : r.client) · now" : "\(r.client.isEmpty ? "Session" : r.client) · \(ago(r.lastSeen))")
+                                    .font(.footnote).foregroundStyle(t.textSecondary)
+                            }
+                            Spacer()
+                            if r.current {
+                                Text("This iPhone").font(.caption.weight(.semibold)).foregroundStyle(t.green)
+                                    .padding(.horizontal, 8).padding(.vertical, 4).background(t.green.opacity(0.15), in: Capsule())
+                            }
+                        }.frame(minHeight: 48)
+                    }.accessibilityIdentifier("device-\(r.name)").listRowBackground(t.card)
                 }
-                ErrorLine(text: err).padding(.horizontal, 16)
-            }.padding(.horizontal, 16).padding(.bottom, 150)
+            } header: { Text("Every device signed in to your Beebeeb account.").textCase(nil) } footer: { ErrorLine(text: err) }
         }
-        .background(t.surface).navigationTitle("Account").navigationBarTitleDisplayMode(.inline)
-        .overlay {
-            if let r = target {
-                ConfirmCard(title: "Sign out \(r.name)?",
-                            message: "Beebeeb on that device is signed out the next time it contacts Beebeeb. Its encrypted data stays on that device until it is removed there.",
-                            action: "Sign out", id: "device-confirm",
-                            cancel: { target = nil },
-                            confirm: {
-                                target = nil
-                                let s = app.session, id = r.id
-                                Task {
-                                    do { try await Task.detached { try s.revokeSession(id: id) }.value; await load() }
-                                    catch { err = AppModel.message(error) }
-                                }
-                            })
-            }
+        .accountList(t).navigationTitle("Devices and sessions").navigationBarTitleDisplayMode(.large)
+        .confirmationDialog(
+            target.map { "Sign out \($0.name)?" } ?? "",
+            isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }), titleVisibility: .visible, presenting: target
+        ) { r in
+            Button("Sign out", role: .destructive) {
+                let s = app.session, id = r.id
+                Task {
+                    do { try await Task.detached { try s.revokeSession(id: id) }.value; await load() }
+                    catch { err = AppModel.message(error) }
+                }
+            }.accessibilityIdentifier("device-confirm-confirm")
+            Button("Cancel", role: .cancel) {}.accessibilityIdentifier("device-confirm-cancel")
+        } message: { _ in
+            Text("Beebeeb on that device is signed out the next time it contacts Beebeeb. Its encrypted data stays on that device until it is removed there.")
         }
-        .animation(.easeOut(duration: 0.2), value: target)
         .task { await load() }
     }
     private func load() async {
@@ -266,112 +205,111 @@ struct DeleteInfoView: View {
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            screenTitle("Delete your Beebeeb account")
-            Text("This cannot be undone. Read carefully.").font(.system(size: 15)).foregroundStyle(t.textSecondary)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Nothing can be recovered afterwards").font(.system(size: 14, weight: .semibold))
-                Text("Within 30 days your encrypted data is permanently shredded. After that, not you, not us and not a court order can get it back.")
-                    .font(.system(size: 13))
-            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                .background(t.red.opacity(0.15), in: RoundedRectangle(cornerRadius: Radius.xl))
-            sectionHeader("What gets deleted", t)
-            Card {
-                AcctRow(icon: "folder", title: "Every product's data", sub: "Drive, Pass, VPN, Chat and Mail")
-                Divider().overlay(t.separator).padding(.leading, 54)
-                AcctRow(icon: "link", title: "Shared links", sub: "Stop working at once")
-                Divider().overlay(t.separator).padding(.leading, 54)
-                AcctRow(icon: "person.2", title: "Team access", sub: "Memberships revoked")
-                Divider().overlay(t.separator).padding(.leading, 54)
-                AcctRow(icon: "iphone", title: "Every device", sub: "Signed out at next contact")
-            }
-            footnote("Audit logs are kept for 12 months (GDPR Art. 17).", t)
-            Spacer()
-            NavigationLink { DeleteConfirmView() } label: {
-                Text("Continue").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
-                    .frame(maxWidth: .infinity).frame(height: 50)
-                    .background(Color(red: 0.93, green: 0.25, blue: 0.27), in: RoundedRectangle(cornerRadius: Radius.xl))
-            }.accessibilityIdentifier("delete-continue")
-            Button("Cancel") { dismiss() }.font(.system(size: 17, weight: .semibold)).foregroundStyle(t.text)
-                .frame(maxWidth: .infinity).accessibilityIdentifier("delete-cancel")
-        }.padding(.horizontal, 16).padding(.bottom, 12)
-        .background(t.surface).navigationTitle("Sign-in and devices").navigationBarTitleDisplayMode(.inline)
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Nothing can be recovered afterwards", systemImage: "exclamationmark.circle").font(.subheadline.weight(.semibold))
+                        .foregroundStyle(t.redText)
+                    Text("Within 30 days your encrypted data is permanently shredded. After that, not you, not us and not a court order can get it back.")
+                        .font(.footnote).foregroundStyle(t.text)
+                }.padding(.vertical, 4).listRowBackground(t.red.opacity(0.15))
+            } header: { Text("This cannot be undone. Read carefully.").textCase(nil).font(.subheadline) }
+            Section {
+                AcctRow(icon: "folder", title: "Every product's data", sub: "Drive, Pass, VPN, Chat and Mail").listRowBackground(t.card)
+                AcctRow(icon: "link", title: "Shared links", sub: "Stop working at once").listRowBackground(t.card)
+                AcctRow(icon: "person.2", title: "Team access", sub: "Memberships revoked").listRowBackground(t.card)
+                AcctRow(icon: "iphone", title: "Every device", sub: "Signed out at next contact").listRowBackground(t.card)
+            } header: { Text("What gets deleted") } footer: { Text("Audit logs are kept for 12 months (GDPR Art. 17).") }
+        }
+        .accountList(t).navigationTitle("Delete your Beebeeb account").navigationBarTitleDisplayMode(.large)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 8) {
+                NavigationLink { DeleteConfirmView() } label: {
+                    Text("Continue").font(.headline).frame(maxWidth: .infinity)
+                }.buttonStyle(.glassProminent).controlSize(.large).tint(t.red).accessibilityIdentifier("delete-continue")
+                GlassButton(title: "Cancel", id: "delete-cancel") { dismiss() }
+            }.padding(.horizontal, 16).padding(.bottom, 8)
+        }
     }
 }
 
-/// PI-A59: type DELETE, then PI-A60 / A61: password step-up, then PI-A62.
+/// PI-A59: type DELETE (a Form field), then the password step-up on the next pushed screen.
 struct DeleteConfirmView: View {
-    @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @State private var typed = ""
     @State private var understood = false
-    @State private var password = ""
     @State private var step2 = false
+    @FocusState private var focus: Bool
+    private var ready: Bool { typed == "DELETE" && understood }
+    var body: some View {
+        Form {
+            Section {
+                TextField("", text: $typed).font(.bbMono).textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled().focused($focus).accessibilityIdentifier("delete-typed")
+                    .listRowBackground(t.card)
+            } header: { Text("Type DELETE") } footer: { Text("Then you will confirm it is you.") }
+            Section {
+                Toggle("I understand my data is encrypted and cannot be recovered after deletion.", isOn: $understood)
+                    .font(.footnote).tint(t.accent).accessibilityIdentifier("delete-understood").listRowBackground(t.card)
+            }
+        }
+        .scrollContentBackground(.hidden).background(t.surface)
+        .navigationTitle("Type DELETE to confirm").navigationBarTitleDisplayMode(.large)
+        .navigationDestination(isPresented: $step2) { DeletePasswordView() }
+        .safeAreaInset(edge: .bottom) {
+            Button { focus = false; step2 = true } label: { Text("Delete account").font(.headline).frame(maxWidth: .infinity) }
+                .buttonStyle(.glassProminent).controlSize(.large).tint(t.red).disabled(!ready)
+                .accessibilityIdentifier("delete-account").padding(.horizontal, 16).padding(.bottom, 8)
+        }
+        .onAppear { focus = true }
+    }
+}
+
+/// PI-A60 / A61: password step-up (a Form field), then PI-A62 once the account is gone.
+struct DeletePasswordView: View {
+    @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
+    @State private var password = ""
     @State private var err: String?
     @State private var busy = false
     @State private var done = false
     @FocusState private var focus: Bool
-    private var ready: Bool { typed == "DELETE" && understood }
     var body: some View {
-        Group {
-            if done { deletedView } else if step2 { passwordStep } else { typeStep }
-        }
-        .background(t.surface.ignoresSafeArea())
-        .navigationBarBackButtonHidden(done)
-    }
-    private var typeStep: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            screenTitle("Type DELETE to confirm")
-            Text("Then you will confirm it is you.").font(.system(size: 15)).foregroundStyle(t.textSecondary)
-            Text("Type DELETE").font(.system(size: 13)).foregroundStyle(t.textSecondary)
-            TextField("", text: $typed).font(.system(size: 17, design: .monospaced)).textInputAutocapitalization(.characters)
-                .autocorrectionDisabled().focused($focus).padding(14)
-                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(focus ? t.accent : t.cardBorder, lineWidth: focus ? 1.5 : 0.5))
-                .accessibilityIdentifier("delete-typed")
-            Button { understood.toggle() } label: {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: understood ? "checkmark.square.fill" : "square").foregroundStyle(understood ? t.accent : t.textTertiary)
-                    Text("I understand my data is encrypted and cannot be recovered after deletion.").font(.system(size: 13))
-                        .foregroundStyle(t.text).multilineTextAlignment(.leading)
-                }
-            }.buttonStyle(.plain).accessibilityIdentifier("delete-understood")
-            Spacer()
-            redButton("Delete account", enabled: ready, id: "delete-account") { step2 = true; focus = false }
-        }.padding(.horizontal, 16).padding(.bottom, 12).onAppear { focus = true }
+        Group { if done { deletedView } else { passwordStep } }
+            .background(t.surface.ignoresSafeArea())
+            .navigationBarBackButtonHidden(done)
     }
     private var passwordStep: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            screenTitle("Confirm it's you")
-            Text("Enter your password to delete your account.").font(.system(size: 15)).foregroundStyle(t.textSecondary)
-            Text("Password").font(.system(size: 13)).foregroundStyle(t.textSecondary)
-            HStack {
-                Image(systemName: "lock").foregroundStyle(t.textTertiary)
-                SecureField("", text: $password).focused($focus).accessibilityIdentifier("delete-password")
-            }.padding(14).background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(err != nil ? t.red : (focus ? t.accent : t.cardBorder), lineWidth: 1))
-            if let err { Text(err).font(.system(size: 13)).foregroundStyle(t.redText).accessibilityIdentifier("delete-error") }
-            Spacer()
-            redButton("Delete account", enabled: !password.isEmpty && !busy, id: "delete-confirm-password") { Task { await go() } }
-        }.padding(.horizontal, 16).padding(.bottom, 12).onAppear { focus = true }
+        Form {
+            Section {
+                HStack {
+                    Image(systemName: "lock").foregroundStyle(t.textTertiary)
+                    SecureField("", text: $password).focused($focus).accessibilityIdentifier("delete-password")
+                }.listRowBackground(t.card)
+            } header: { Text("Password") } footer: {
+                if let err { Text(err).foregroundStyle(t.redText).accessibilityIdentifier("delete-error") }
+                else { Text("Enter your password to delete your account.") }
+            }
+        }
+        .scrollContentBackground(.hidden).background(t.surface)
+        .navigationTitle("Confirm it's you").navigationBarTitleDisplayMode(.large)
+        .safeAreaInset(edge: .bottom) {
+            Button { Task { await go() } } label: { Text("Delete account").font(.headline).frame(maxWidth: .infinity) }
+                .buttonStyle(.glassProminent).controlSize(.large).tint(t.red).disabled(password.isEmpty || busy)
+                .accessibilityIdentifier("delete-confirm-password").padding(.horizontal, 16).padding(.bottom, 8)
+        }
+        .onAppear { focus = true }
     }
     private var deletedView: some View {
         VStack(spacing: 14) {
             Spacer()
-            Image(systemName: "checkmark.circle").font(.system(size: 44)).foregroundStyle(t.textSecondary)
-            Text("Your account was deleted").font(.system(size: 26, weight: .bold)).accessibilityIdentifier("delete-done-title")
+            Image(systemName: "checkmark.circle").font(.largeTitle).imageScale(.large).foregroundStyle(t.textSecondary)
+            Text("Your account was deleted").font(.title.bold()).multilineTextAlignment(.center).accessibilityIdentifier("delete-done-title")
             Text("You're signed out on this iPhone. Within 30 days your encrypted data is permanently shredded.")
-                .font(.system(size: 15)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
             Spacer()
             PrimaryButton(title: "Done", id: "delete-done") { Task { await app.signOut() } }
         }.padding(.horizontal, 24).padding(.bottom, 12)
-    }
-    private func redButton(_ title: String, enabled: Bool, id: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
-                .frame(maxWidth: .infinity).frame(height: 50)
-                .background(Color(red: 0.93, green: 0.25, blue: 0.27).opacity(enabled ? 1 : 0.45), in: RoundedRectangle(cornerRadius: Radius.xl))
-        }.disabled(!enabled).accessibilityIdentifier(id)
     }
     private static func isWrongPassword(_ e: Error) -> Bool {
         if case PassFfiError.Failed(let m) = e { return m.contains("wrong_password") }
@@ -403,23 +341,21 @@ struct HealthItemsView: View {
     let ids: [String]
     var body: some View {
         let rows = ids.compactMap { id in app.items.first { $0.id == id } }
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.md) {
+        List {
+            Section {
                 VStack(alignment: .leading, spacing: 3) {
-                    Label(title, systemImage: "heart").font(.system(size: 14, weight: .semibold))
-                    Text(explain).font(.system(size: 13)).foregroundStyle(t.textSecondary)
-                }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(t.selection, in: RoundedRectangle(cornerRadius: Radius.xl))
-                if rows.isEmpty { Text("Nothing to fix here.").foregroundStyle(t.textTertiary).padding(.top, 20).frame(maxWidth: .infinity) }
-                Card {
-                    ForEach(Array(rows.enumerated()), id: \.element.id) { i, r in
-                        if i > 0 { Divider().overlay(t.separator).padding(.leading, 60) }
-                        NavigationLink { ItemView(row: r) } label: { ItemRow(row: r) }
-                            .buttonStyle(.plain).accessibilityIdentifier("health-item-\(r.item.title)")
-                    }
+                    Label(title, systemImage: "heart").font(.subheadline.weight(.semibold))
+                    Text(explain).font(.footnote).foregroundStyle(t.textSecondary)
+                }.padding(.vertical, 4).listRowBackground(t.selection)
+            }
+            Section {
+                if rows.isEmpty { Text("Nothing to fix here.").foregroundStyle(t.textTertiary).frame(maxWidth: .infinity).listRowBackground(t.card) }
+                ForEach(rows, id: \.id) { r in
+                    NavigationLink { ItemView(row: r) } label: { ItemRow(row: r) }
+                        .accessibilityIdentifier("health-item-\(r.item.title)").listRowBackground(t.card)
                 }
-            }.padding(.horizontal, 16)
+            }
         }
-        .background(t.surface).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .accountList(t).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
     }
 }

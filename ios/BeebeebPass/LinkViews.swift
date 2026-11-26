@@ -23,13 +23,13 @@ struct DeviceLinkView: View {
 
     private var back: some View {
         Button { Task { await app.leaveLink() } } label: {
-            Label("Sign in", systemImage: "chevron.left").font(.system(size: 17))
+            Label("Sign in", systemImage: "chevron.left").font(.body)
         }.foregroundStyle(t.text).padding(.top, Space.lg).accessibilityIdentifier("link-back")
     }
 
     private var instead: some View {
         Button { Task { await app.leaveLink() } } label: {
-            Text("Use email and password instead").font(.system(size: 17, weight: .medium))
+            Text("Use email and password instead").font(.body.weight(.medium))
                 .foregroundStyle(t.textSecondary).frame(maxWidth: .infinity).frame(height: 44)
         }.accessibilityIdentifier("link-instead")
     }
@@ -38,9 +38,9 @@ struct DeviceLinkView: View {
         let expired = l.phase == .expired
         return VStack(alignment: .leading, spacing: Space.lg) {
             back
-            Text("Sign in with another device").font(.system(size: 34, weight: .bold)).tracking(-0.8)
+            Text("Sign in with another device").font(.largeTitle.bold())
             Text("On a phone or Mac where you're signed in to any Beebeeb app, open Account, then Approve a sign-in. Scan this code, then type the code below.")
-                .font(.system(size: 17)).foregroundStyle(t.textSecondary)
+                .font(.body).foregroundStyle(t.textSecondary)
             if expired {
                 LinkBanner(tone: .red, icon: "exclamationmark.circle", title: "This code expired", text: "Nothing was signed in. Ask for a new code.")
             }
@@ -49,7 +49,7 @@ struct DeviceLinkView: View {
                     .padding(12).background(Color.white, in: RoundedRectangle(cornerRadius: 18))
                     .opacity(expired ? 0.35 : 1)
                     .accessibilityLabel("QR code to scan on the approving device")
-                Text(l.code).font(.system(size: 28, weight: .medium, design: .monospaced)).tracking(3)
+                Text(l.code).font(.title.weight(.medium).monospaced()).tracking(3)
                     .foregroundStyle(expired ? t.textQuaternary : t.text).accessibilityIdentifier("link-code")
                 if expired {
                     LinkPill(text: "Expired", dot: false)
@@ -62,9 +62,9 @@ struct DeviceLinkView: View {
             }.frame(maxWidth: .infinity)
             HStack {
                 Image(systemName: "iphone").frame(width: 18).foregroundStyle(t.textSecondary)
-                Text("Asking as").font(.system(size: 17))
+                Text("Asking as").font(.body)
                 Spacer()
-                Text(UIDevice.current.name).font(.system(size: 17)).foregroundStyle(t.textTertiary)
+                Text(UIDevice.current.name).font(.body).foregroundStyle(t.textTertiary)
             }
             .padding(.horizontal, 14).frame(height: 46)
             .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
@@ -73,7 +73,7 @@ struct DeviceLinkView: View {
             Spacer(minLength: Space.md)
             if expired {
                 Button { Task { await app.beginLink() } } label: {
-                    Label("Get a new code", systemImage: "arrow.clockwise").font(.system(size: 17, weight: .semibold))
+                    Label("Get a new code", systemImage: "arrow.clockwise").font(.headline)
                         .frame(maxWidth: .infinity).frame(height: 50).foregroundStyle(t.accentTextOn)
                         .background(t.accent, in: RoundedRectangle(cornerRadius: Radius.xl))
                 }.disabled(app.busy).accessibilityIdentifier("link-new-code")
@@ -87,9 +87,9 @@ struct DeviceLinkView: View {
         VStack(spacing: Space.lg) {
             Spacer().frame(height: 40)
             ResultTile(symbol: "checkmark", tint: t.green, fill: t.green.opacity(0.18))
-            Text("Approved").font(.system(size: 34, weight: .bold)).tracking(-0.8)
+            Text("Approved").font(.largeTitle.bold())
             Text("Your other device approved this iPhone. Pass is opening with your account. Nothing was typed, and your password stayed with you.")
-                .font(.system(size: 17)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
             LinkBanner(tone: .amber, icon: "lock", title: "Keys arrived encrypted for this device only",
                        text: "Beebeeb relayed them without being able to read them.")
             Spacer()
@@ -103,12 +103,12 @@ struct DeviceLinkView: View {
             HStack { back; Spacer() }
             Spacer().frame(height: 24)
             ResultTile(symbol: "xmark", tint: t.textSecondary, fill: t.tile)
-            Text("Denied").font(.system(size: 34, weight: .bold)).tracking(-0.8)
+            Text("Denied").font(.largeTitle.bold())
             Text("Your other device said no. Nothing was signed in on this iPhone, and no keys were shared.")
-                .font(.system(size: 17)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
             Spacer()
             Button { Task { await app.beginLink() } } label: {
-                Label("Ask again", systemImage: "arrow.clockwise").font(.system(size: 17, weight: .semibold))
+                Label("Ask again", systemImage: "arrow.clockwise").font(.headline)
                     .frame(maxWidth: .infinity).frame(height: 50).foregroundStyle(t.accentTextOn)
                     .background(t.accent, in: RoundedRectangle(cornerRadius: Radius.xl))
             }.disabled(app.busy).accessibilityIdentifier("link-ask-again")
@@ -121,7 +121,7 @@ struct DeviceLinkView: View {
 private struct ResultTile: View {
     let symbol: String, tint: Color, fill: Color
     var body: some View {
-        Image(systemName: symbol).font(.system(size: 30, weight: .regular)).foregroundStyle(tint)
+        Image(systemName: symbol).font(.largeTitle).foregroundStyle(tint)
             .frame(width: 72, height: 72).background(fill, in: RoundedRectangle(cornerRadius: 20))
     }
 }
@@ -132,7 +132,7 @@ private struct LinkPill: View {
     var body: some View {
         HStack(spacing: 5) {
             if dot { Circle().fill(t.textSecondary).frame(width: 6, height: 6) }
-            Text(text).font(.system(size: 12, weight: .medium))
+            Text(text).font(.caption.weight(.medium))
         }
         .foregroundStyle(t.textSecondary).padding(.horizontal, 8).padding(.vertical, 3)
         .background(t.badge, in: Capsule())
@@ -146,10 +146,10 @@ private struct LinkBanner: View {
     var body: some View {
         let c = tone == .red ? t.red : t.accentDeep
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon).foregroundStyle(c).font(.system(size: 14)).padding(.top, 1)
+            Image(systemName: icon).foregroundStyle(c).font(.subheadline).padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13, weight: .semibold))
-                Text(text).font(.system(size: 13)).foregroundStyle(t.textSecondary)
+                Text(title).font(.footnote.weight(.semibold))
+                Text(text).font(.footnote).foregroundStyle(t.textSecondary)
             }
             Spacer(minLength: 0)
         }
@@ -173,7 +173,7 @@ private struct Countdown: View {
                         .rotationEffect(.degrees(-90))
                 }.frame(width: 26, height: 26)
                 Text("Expires in \(s / 60):\(String(format: "%02d", s % 60))")
-                    .font(.system(size: 15)).foregroundStyle(t.textSecondary).monospacedDigit()
+                    .font(.subheadline).foregroundStyle(t.textSecondary).monospacedDigit()
                     .accessibilityIdentifier("link-countdown")
             }
         }
