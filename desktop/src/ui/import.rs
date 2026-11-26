@@ -3,16 +3,47 @@
 #[allow(unused_imports)]
 use super::*;
 
-/// Format chips per row: the Mac font is wider, so two keep Proton Pass inside the pane.
-#[cfg(target_os = "macos")]
-const PER_ROW: usize = 2;
-#[cfg(not(target_os = "macos"))]
-const PER_ROW: usize = 3;
-
 #[cfg(target_os = "macos")]
 const PATH_HINT: &str = "~/Downloads/export.json";
 #[cfg(not(target_os = "macos"))]
 const PATH_HINT: &str = "C:\\Users\\you\\Downloads\\export.json";
+
+/// The eye of the other password fields (the local vault's), drawn from boxes; shown, it is struck through.
+fn eye_icon(shown: bool, t: &Theme) -> El {
+    let c = if shown { t.text } else { t.text_secondary };
+    let eye = row()
+        .w(16.0)
+        .h(10.0)
+        .radius(5.0)
+        .border(1.5, c)
+        .center()
+        .child(el().w(4.0).h(4.0).radius(2.0).fill(c));
+    if shown {
+        eye.child(el().w(1.5).h(16.0).fill(c).rotate(0.8))
+    } else {
+        eye
+    }
+}
+
+/// A source chip: the board's dark filled pill when chosen, so the amber Preview stays the one primary.
+fn chip(key: &str, words: &str, on: bool, t: &Theme) -> El {
+    row()
+        .key(key.to_string())
+        .role("button")
+        .label(format!("{words}: {}", if on { "on" } else { "off" }))
+        .focusable(true)
+        .h(28.0)
+        .px(12.0)
+        .center()
+        .radius(14.0)
+        .fill(if on { t.text } else { t.field })
+        .child(label(
+            &format!("{key}-label"),
+            words,
+            type_::LABEL,
+            if on { t.paper } else { t.text },
+        ))
+}
 
 pub(super) fn import(s: &State, t: &Theme) -> El {
     let mut body = pane_frame(t)
@@ -22,18 +53,16 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
             &format!("Choose the file and its source. It is read on {} and nothing is sent anywhere.", crate::platform::device_name()),
             type_::BODY,
             t.text_secondary,
-        ).wrap())
+        ).wrap().w_full())
         .child(
-            col().gap(6.0).children(FORMATS.chunks(PER_ROW).enumerate().map(|(r, fs)| {
-                row().gap(8.0).children(fs.iter().enumerate().map(move |(c, f)| {
-                    let f = *f;
-                    toggle(&format!("imp-fmt-{}", r * PER_ROW + c), f.label(), s.import_format == f, t).on_press(move |s: &mut State| {
-                        s.touch();
-                        s.import_format = f;
-                        s.import_preview = None;
-                        s.import_note = None;
-                    })
-                }))
+            row().gap(6.0).flex_wrap().w_full().children(FORMATS.iter().enumerate().map(|(n, f)| {
+                let f = *f;
+                chip(&format!("imp-fmt-{n}"), f.label(), s.import_format == f, t).on_press(move |s: &mut State| {
+                    s.touch();
+                    s.import_format = f;
+                    s.import_preview = None;
+                    s.import_note = None;
+                })
             })),
         )
         .child(
@@ -55,14 +84,39 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
                 })),
         );
     if s.import_format.needs_password() {
-        body = body.child(input_submit(
-            "imp-password",
-            "File password",
-            "The password of this file",
-            &s.data.import_password,
+        // Whether the file password shows its characters: `LockUi::show_import_password`, reset on open and on lock.
+        let shown = s.lock_ui.show_import_password;
+        // The reveal is the view's alone: the copy shows the characters, the state's edit stays masked.
+        let mut pw = s.data.import_password.clone().secure();
+        pw.set_revealed(shown);
+        let eye = row()
+            .key("imp-eye")
+            .role("button")
+            .label(
+                if shown {
+                    "Hide password"
+                } else {
+                    "Show password"
+                }
+                .to_string(),
+            )
+            .w(24.0)
+            .h(24.0)
+            .center()
+            .radius(4.0)
+            .hover(t.hover)
+            .focusable(true)
+            .child(eye_icon(shown, t))
+            .on_press(|s: &mut State| {
+                s.lock_ui.show_import_password = !s.lock_ui.show_import_password;
+            });
+        body = body.child(super::local::icon_field(
+            ("imp-password", "File password", "The password of this file"),
+            &pw,
             t,
             |s: &mut State| &mut s.data.import_password,
             |s: &mut State, _| s.preview_import(),
+            Some(eye),
         ));
     }
     body = body.child(
@@ -74,7 +128,11 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
         .on_press(|s: &mut State| s.preview_import()),
     );
     if let Some(note) = &s.import_note {
-        body = body.child(label("imp-note", note, type_::STATUS, t.text_secondary).wrap());
+        body = body.child(
+            label("imp-note", note, type_::STATUS, t.text_secondary)
+                .wrap()
+                .w_full(),
+        );
     }
     if let Some(p) = &s.import_preview {
         let pv = &p.preview;

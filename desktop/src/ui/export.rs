@@ -114,7 +114,6 @@ mod tests {
     use crate::app::{ExportKind, Screen, State};
     use crate::net::Net;
     use rune::{Env, Runtime};
-    use std::time::Duration;
     use uuid::Uuid;
 
     fn state() -> State {
@@ -146,17 +145,7 @@ mod tests {
     fn local_mode_asks_no_account_password_account_mode_does() {
         assert!(has_account_field(state()), "account mode keeps the field");
         let mut s = state();
-        s.start_local();
-        s.local.password.text = "a long local test password 42".into();
-        s.local.confirm.text = "a long local test password 42".into();
-        s.local_password_next();
-        for _ in 0..1200 {
-            s.drain();
-            if !s.busy {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        s.test_make_local("a long local test password 42");
         assert!(s.is_local(), "{:?}", s.problem);
         assert!(!has_account_field(s), "local mode has no account field");
     }

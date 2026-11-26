@@ -1,7 +1,7 @@
 //! Local-vault jobs: create, show the phrase, mark it saved, recover with the phrase.
 use std::path::Path;
 
-use beebeeb_pass::local::{LocalRoot, LocalRootFile};
+use beebeeb_pass::local::{LocalCreate, LocalRoot, LocalRootFile};
 use beebeeb_pass::store::LocalTransport;
 use zeroize::Zeroizing;
 
@@ -19,6 +19,13 @@ pub fn load_file(dir: &Path) -> Option<LocalRootFile> {
         .flatten()
 }
 
+/// Files without a saved root (a crash, an unused copy) are wrapped under a lost root: clear them first.
+pub(super) fn stray(dir: &Path) {
+    if !crate::local::has_local(dir) {
+        crate::local::erase_local(dir);
+    }
+}
+
 fn open(s: &Shared, dir: &Path, root: LocalRoot) -> Result<Opened, Fail> {
     let store = block_on(LocalTransport::open(FsBackend::new(dir))).map_err(|_| Fail::Disk)?;
     let vault = lock(s).open_local(root, store).map_err(|_| Fail::Failed)?;
@@ -31,6 +38,7 @@ fn open(s: &Shared, dir: &Path, root: LocalRoot) -> Result<Opened, Fail> {
 
 /// Make the offline vault: root, optional platform unlock, saved through `FsBackend`, then opened.
 /// Nothing is written when the platform unlock was asked for and fails.
+#[cfg(test)]
 pub fn create(
     s: &Shared,
     dir: &Path,
@@ -43,6 +51,7 @@ pub fn create(
     } else {
         None
     };
+    stray(dir);
     let (root, mut file) = LocalRoot::create(&password, now_ms).map_err(|_| Fail::Failed)?;
     if let Some(secret) = &secret {
         root.add_secret(&mut file, LOCAL_PLATFORM, secret)
@@ -50,6 +59,40 @@ pub fn create(
     }
     block_on(file.save(&FsBackend::new(dir))).map_err(|_| Fail::Disk)?;
     open(s, dir, root)
+}
+
+/// Master key first: the words were made and confirmed in `create`; this seals them under the password, adds the
+/// optional platform unlock, saves through `FsBackend` and opens the vault. Nothing is written when the platform
+/// unlock fails; the `LocalCreate` comes back then, so the same words can go on. After `finish` it cannot.
+pub fn create_master_first(
+    s: &Shared,
+    dir: &Path,
+    create: LocalCreate,
+    password: Zeroizing<String>,
+    want_hello: bool,
+    now_ms: i64,
+) -> Result<Opened, (Fail, Option<LocalCreate>)> {
+    let secret = if want_hello {
+        match hello::secret(true) {
+            Ok(x) => Some(x),
+            Err(e) => return Err((Fail::Hello(e), Some(create))),
+        }
+    } else {
+        None
+    };
+    stray(dir);
+    let mut create = create;
+    let (root, mut file) = create
+        .finish(&password, now_ms)
+        .map_err(|_| (Fail::Failed, None))?;
+    if let Some(secret) = &secret {
+        root.add_secret(&mut file, LOCAL_PLATFORM, secret)
+            .map_err(|_| (Fail::Failed, None))?;
+    }
+    // The words were confirmed before `finish` would run.
+    file.phrase_saved = true;
+    block_on(file.save(&FsBackend::new(dir))).map_err(|_| (Fail::Disk, None))?;
+    open(s, dir, root).map_err(|f| (f, None))
 }
 
 /// The 12 words of the open local vault.

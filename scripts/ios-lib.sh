@@ -3,7 +3,8 @@
 # Only ever drives the one simulator below; never `killall`/`pkill` by name.
 IOS_SIM_UDID="${IOS_SIM_UDID:-E5687133-5645-48E3-86D0-1546B3DFBD33}"   # iPhone 16 Pro
 IOS_BUNDLE_ID=io.beebeeb.pass.ios
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+_IOS_LIB_SRC="${BASH_SOURCE[0]:-${(%):-%x}}"   # bash, or zsh when sourced
+ROOT="$(cd "$(dirname "$_IOS_LIB_SRC")/.." && pwd -P)"   # absolute, independent of the caller's cwd
 IOS_DERIVED="$ROOT/ios/build"
 IOS_APP="$IOS_DERIVED/Build/Products/Debug-iphonesimulator/Beebeeb Pass.app"
 IOS_API="${BB_API_BASE:-http://localhost:3001}"
@@ -19,7 +20,33 @@ ios_boot() {
     xcrun simctl boot "$IOS_SIM_UDID" && xcrun simctl bootstatus "$IOS_SIM_UDID" -b >/dev/null && echo booted-by-us; fi
 }
 
+# Picks an existing iPhone simulator when the default UDID is gone (Xcode updates delete them).
+ios_pick_sim() {
+  xcrun simctl list devices available | grep -q "$IOS_SIM_UDID" && return 0
+  local u; u="$(xcrun simctl list devices available | grep -E '^ +iPhone ' | head -1 | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}')"
+  [ -n "$u" ] || { echo "no iPhone simulator available" >&2; return 1; }
+  echo "simulator $IOS_SIM_UDID is gone; using $u" >&2; IOS_SIM_UDID="$u"
+}
+
 ios_build() {
+  ios_pick_sim || return 1
+  if [ ! -d "$ROOT/target/apple/BeebeebPassFFI.xcframework" ] || [ ! -f "$ROOT/target/apple/swift/beebeeb_pass_uniffi.swift" ]; then
+    echo "missing $ROOT/target/apple (xcframework + swift bindings): run scripts/build-apple.sh, or copy target/apple from another checkout (it is gitignored)" >&2
+    return 1
+  fi
+  # Stale-bindings guard: any Rust source of the uniffi crate or the core crate newer than the generated Swift means
+  # the bindings no longer match the API (a stale build once stayed green while share_item changed).
+  local stale; stale="$(find "$ROOT/crates/beebeeb-pass-uniffi/src" "$ROOT/crates/beebeeb-pass/src" -name '*.rs' -newer "$ROOT/target/apple/swift/beebeeb_pass_uniffi.swift" | head -3)"
+  if [ -n "$stale" ]; then
+    echo "stale bindings: target/apple is older than these sources; run scripts/build-apple.sh" >&2; echo "$stale" >&2; return 1
+  fi
+  command -v xcodegen >/dev/null || { echo "xcodegen not installed" >&2; return 1; }
+  # Log to a file so the exit status is xcodebuild's own (a pipe through grep hides it), then show the errors.
+  local log rc; log="$(mktemp -t ios_build)"
   (cd "$ROOT/ios" && xcodegen >/dev/null && xcodebuild -scheme BeebeebPass \
-    -destination "platform=iOS Simulator,id=$IOS_SIM_UDID" -derivedDataPath build build -quiet "API_BASE=$IOS_API/api")
+    -destination "platform=iOS Simulator,id=$IOS_SIM_UDID" -derivedDataPath build build "API_BASE=$IOS_API/api" >"$log" 2>&1)
+  rc=$?
+  grep -E "error:|BUILD (SUCCEEDED|FAILED)" "$log"
+  [ "$rc" -eq 0 ] || { echo "ios_build failed (exit $rc); full log: $log" >&2; return "$rc"; }
+  rm -f "$log"
 }

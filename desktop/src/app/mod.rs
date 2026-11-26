@@ -500,7 +500,10 @@ impl State {
         self.note = o.note.map(str::to_string);
         self.selected = None;
         self.filter = None;
+        let chosen = self.list.vault;
         self.list = list::ListState::default();
+        self.list.vault = chosen;
+        self.keep_vault();
         self.pane = Pane::Detail;
         self.problem = None;
         self.screen = Screen::Vault;
@@ -532,6 +535,7 @@ impl State {
                 self.selected =
                     select.and_then(|id| vault.items.iter().position(|(i, _)| *i == id));
                 self.open = Some(vault);
+                self.keep_vault();
                 if self.pane == Pane::Import {
                     // The import pane shows its own line ("Importing N items…"); it must end on the result too.
                     self.import_note = note.clone();
@@ -692,6 +696,65 @@ mod tests {
         let s = app(&Server::default(), &dir);
         assert_eq!(s.screen, Screen::Welcome);
         assert!(!s.is_local());
+    }
+
+    /// Counts every request that reaches the transport.
+    #[derive(Clone)]
+    struct Counting(Server, Arc<std::sync::atomic::AtomicUsize>);
+
+    impl crate::net::Backend for Counting {
+        fn call(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<String>,
+        ) -> Result<(u16, String), beebeeb_pass::error::TransportError> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.call(method, path, body)
+        }
+        fn set_token(&self, t: Option<&str>) {
+            self.0.set_token(t)
+        }
+    }
+
+    #[test]
+    fn a_local_vault_starts_no_job_from_the_account_only_rows() {
+        let dir = temp_dir();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut s = State::with(
+            dir,
+            Net::new(Counting(Server::default(), calls.clone())),
+            "http://test/api".into(),
+            false,
+        );
+        s.test_make_local("correct horse battery staple 42!");
+        assert!(s.is_local() && s.open.is_some());
+        settle(&mut s);
+        calls.store(0, Ordering::SeqCst);
+        s.open_send();
+        assert_eq!(s.screen, Screen::Send);
+        s.open_incoming();
+        assert_eq!(s.screen, Screen::Share);
+        s.open_emergency();
+        assert_eq!(s.screen, Screen::Emergency);
+        s.open_travel();
+        assert_eq!(s.screen, Screen::Travel);
+        s.open_share();
+        assert_eq!(s.screen, Screen::Share);
+        assert!(!s.busy, "a job was started");
+        settle(&mut s);
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "a local vault made a call");
+    }
+
+    #[test]
+    fn local_health_runs_without_the_breach_switch() {
+        let dir = temp_dir();
+        let mut s = app(&Server::default(), &dir);
+        s.test_make_local("correct horse battery staple 42!");
+        s.health.breach_on = false;
+        s.health_run();
+        assert!(s.busy, "health did not start");
+        settle(&mut s);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use beebeeb_pass::api::*;
 use beebeeb_pass::cache::{MemoryCache, PassCache};
-use beebeeb_pass::envelope::{VaultKey, wrap_vault_key};
+use beebeeb_pass::envelope::{wrap_vault_key, VaultKey};
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, VaultMeta};
 use beebeeb_pass::sync::SyncClient;
@@ -359,7 +359,7 @@ fn failed_pull_does_not_advance_revision() {
 fn personal_vault_key_roundtrip_through_the_server() {
     block_on(async {
         use beebeeb_core::kdf::MasterKey;
-        use beebeeb_core::product_keys::{Product, derive_product_key};
+        use beebeeb_core::product_keys::{derive_product_key, Product};
         let root = derive_product_key(&MasterKey::from_bytes([3u8; 32]), Product::Pass).unwrap();
         let server = Fake::default();
         let vid = Uuid::new_v4();
@@ -468,5 +468,97 @@ fn edit_keeps_item_key_across_saves_and_devices() {
         b.pull(&v).await.unwrap();
         assert_eq!(*b.item_key(&v, &id).unwrap().as_bytes(), k1);
         assert!(a.vault_key(&v).is_some());
+    })
+}
+
+#[test]
+fn drop_vault_forgets_key_and_items_but_keeps_others() {
+    block_on(async {
+        let (_s, mut a, _b, v1) = two_devices(MergePolicy::LastWriterWins).await;
+        let v2 = Uuid::new_v4();
+        a.create_vault(
+            v2,
+            VaultKey::from_bytes([5u8; 32]),
+            b"wrapped",
+            &VaultMeta {
+                name: "Q".into(),
+                icon: String::new(),
+                color: String::new(),
+            },
+        )
+        .await
+        .unwrap();
+        let (i1, i2) = (Uuid::new_v4(), Uuid::new_v4());
+        a.save_item(&v1, &i1, Item::new(ItemType::Note, "a", 1))
+            .await
+            .unwrap();
+        a.save_item(&v2, &i2, Item::new(ItemType::Note, "b", 1))
+            .await
+            .unwrap();
+
+        a.drop_vault(&v1).unwrap();
+        assert!(a.vault_key(&v1).is_none());
+        assert!(a.item_key(&v1, &i1).is_none());
+        assert!(a.cache().list_items(&v1).unwrap().is_empty());
+        assert!(matches!(
+            a.pull(&v1).await,
+            Err(PassError::UnknownVault(id)) if id == v1
+        ));
+        assert!(matches!(
+            a.save_item(&v1, &i1, Item::new(ItemType::Note, "x", 2))
+                .await,
+            Err(PassError::UnknownVault(_))
+        ));
+
+        // The other vault still works.
+        assert!(a.vault_key(&v2).is_some());
+        assert_eq!(a.cache().list_items(&v2).unwrap().len(), 1);
+        a.save_item(&v2, &i2, Item::new(ItemType::Note, "b2", 2))
+            .await
+            .unwrap();
+    })
+}
+
+#[test]
+fn list_vaults_drops_a_vault_the_listing_no_longer_has() {
+    block_on(async {
+        use beebeeb_core::kdf::MasterKey;
+        use beebeeb_core::product_keys::{derive_product_key, Product};
+        let root = derive_product_key(&MasterKey::from_bytes([3u8; 32]), Product::Pass).unwrap();
+        let server = Fake::default();
+        let mut a = SyncClient::new(server.clone(), MemoryCache::new(), MergePolicy::Surface);
+        let mut ids = Vec::new();
+        for n in ["One", "Two"] {
+            let vid = Uuid::new_v4();
+            let key = VaultKey::generate();
+            let wrapped = wrap_vault_key(&root, &vid, &key).unwrap();
+            a.create_vault(
+                vid,
+                key,
+                &wrapped,
+                &VaultMeta {
+                    name: n.into(),
+                    icon: String::new(),
+                    color: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+            a.save_item(&vid, &Uuid::new_v4(), Item::new(ItemType::Note, n, 1))
+                .await
+                .unwrap();
+            ids.push(vid);
+        }
+        assert_eq!(a.list_vaults(&root).await.unwrap().len(), 2);
+        let (gone, kept) = (ids[0], ids[1]);
+
+        // Membership of the first vault ends server-side.
+        server.0.borrow_mut().vaults.remove(&gone);
+        assert_eq!(a.list_vaults(&root).await.unwrap().len(), 1);
+        assert!(a.vault_key(&gone).is_none());
+        assert!(a.cache().list_items(&gone).unwrap().is_empty());
+        assert!(a.item_key(&gone, &Uuid::new_v4()).is_none());
+        assert!(a.vault_key(&kept).is_some());
+        assert_eq!(a.cache().list_items(&kept).unwrap().len(), 1);
     })
 }

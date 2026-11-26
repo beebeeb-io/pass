@@ -263,6 +263,56 @@ pub fn create(
     Ok(Created { record, credential })
 }
 
+/// Signs an assertion whose authenticatorData the caller already has (iOS hands over a ready clientDataHash).
+/// Refuses unless the authenticatorData is at least 37 bytes, its rpIdHash is SHA-256 of the record's rpId, and the
+/// hash is 32 bytes. Returns the DER ES256 signature over `authenticator_data || client_data_hash`.
+pub fn sign_assertion(
+    record: &Passkey,
+    authenticator_data: &[u8],
+    client_data_hash: &[u8],
+) -> Result<Vec<u8>, PassError> {
+    if record.alg != COSE_ALG_ES256 {
+        return Err(err("passkey_alg_unsupported"));
+    }
+    let hash: [u8; 32] = client_data_hash.try_into().map_err(|_| malformed())?;
+    if authenticator_data.len() < 37 {
+        return Err(malformed());
+    }
+    if authenticator_data[..32] != rp_hash(&record.rp_id) {
+        return Err(err("passkey_rp_mismatch"));
+    }
+    let key = CredentialKey::from_pkcs8_base64(&record.key).map_err(|_| malformed())?;
+    Ok(key.sign(authenticator_data, &hash))
+}
+
+/// An assertion over a caller-supplied clientDataHash: core builds the authenticatorData.
+pub struct Assertion {
+    pub authenticator_data: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+/// Sign in when the system supplies `client_data_hash` (and `rp_id`): builds authenticatorData (no AT; flags as in
+/// [`get`]) and signs it. The rpId must equal the record's.
+pub fn get_with_client_data_hash(
+    record: &Passkey,
+    rp_id: &str,
+    client_data_hash: &[u8],
+    user_verified: bool,
+    backed_up: bool,
+) -> Result<Assertion, PassError> {
+    if record.rp_id != rp_id {
+        return Err(err("passkey_rp_mismatch"));
+    }
+    let mut auth = rp_hash(rp_id).to_vec();
+    auth.push(flags(user_verified, backed_up));
+    auth.extend_from_slice(&[0, 0, 0, 0]);
+    let signature = sign_assertion(record, &auth, client_data_hash)?;
+    Ok(Assertion {
+        authenticator_data: auth,
+        signature,
+    })
+}
+
 /// Sign in with a stored passkey: authenticatorData (no AT) and a DER ES256 signature over
 /// `authenticatorData || SHA-256(clientDataJSON)`. `user_verified` sets the UV flag, as in [`create`].
 pub fn get(

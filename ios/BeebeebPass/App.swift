@@ -4,11 +4,14 @@ import SwiftUI
 struct BeebeebPassApp: App {
     @StateObject private var model = AppModel()
     @Environment(\.scenePhase) private var phase
+    init() { SecretFile.sweepLeftovers() }
     var body: some Scene {
         WindowGroup {
             Themed {
                 switch model.stage {
-                case .signedOut: SignInView()
+                case .signedOut: if model.showSignIn { SignInView() } else { WelcomeView() }
+                case .localSetup(let step): LocalSetupView(step: step)
+                case .localLocked: LocalLockedView()
                 case .signUp: SignUpView()
                 case .secondFactor: SecondFactorView()
                 case .recovery: RecoveryView()
@@ -17,6 +20,7 @@ struct BeebeebPassApp: App {
                 case .unlocked: VaultListView()
                 }
             }
+            .upgradeResumeHost()
             .environmentObject(model)
             .task { await DebugSeed.runIfRequested() }
         }

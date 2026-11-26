@@ -126,6 +126,8 @@ pub mod type_ {
     pub const LIST_ITEM: TextStyle = TextStyle::new(13.0, 500.0).lh(17.0);
     /// 13px/500, tracked -0.005em: a list item's title (`.kit-item-title`)
     pub const ITEM_TITLE: TextStyle = TextStyle::new(13.0, 500.0).lh(17.0).tracking(-0.065);
+    /// 13px/500: a primary button's label on the desktop (`.kit-btn { font-weight: 500 }`)
+    pub const BUTTON: TextStyle = TextStyle::new(13.0, 500.0).lh(17.0).tracking(-0.065);
     /// 13px/600: the "+ New" button
     pub const LABEL: TextStyle = TextStyle::new(13.0, 600.0).lh(17.0);
     /// 13px/600, tracked -0.006em: heading (`.t-head`), the file name in the details panel
@@ -282,7 +284,7 @@ pub fn theme(dark: bool) -> Theme {
             hover: ink.alpha(0.06),
             press: ink.alpha(0.11),
             selection: ink.alpha(0.09),
-            selection_row: ink.alpha(0.09),
+            selection_row: ink.alpha(0.06),
             tile: ink.alpha(0.07),
             well: ink.alpha(0.05),
             badge: ink.alpha(0.12),
@@ -338,7 +340,7 @@ pub fn theme(dark: bool) -> Theme {
             hover: ink.alpha(0.04),
             press: ink.alpha(0.11),
             selection: ink.alpha(0.09),
-            selection_row: ink.alpha(0.09),
+            selection_row: ink.alpha(0.06),
             tile: ink.alpha(0.07),
             well: ink.alpha(0.05),
             badge: ink.alpha(0.12),

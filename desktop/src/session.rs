@@ -198,6 +198,13 @@ impl Session {
         ))
     }
 
+    /// End the account session only: keys dropped and the session revoked, while the sync client and the local
+    /// vault stay as they are (an upgrade that is cancelled while local mode is open).
+    pub fn end_account(&mut self) {
+        beebeeb_pass::lock::lock(&mut self.auth);
+        block_on(self.auth.sign_out_remote());
+    }
+
     pub fn sign_out(&mut self) {
         self.lock();
         // Revokes the session on the server (best effort), then forgets it here.
@@ -283,11 +290,28 @@ impl Session {
     }
 
     /// Leave local mode: drop the local client and root, then load the account (the upgrade unlocked the auth).
+    /// The local vault is put back when the account cannot be loaded (po-91), so a failed switch changes nothing.
     pub fn switch_to_account(&mut self) -> Result<(OpenVault, Snapshot), PassError> {
-        self.sync = new_client(&self.net);
-        self.local = None;
-        self.rows.clear();
-        self.load_online()
+        let old_sync = std::mem::replace(&mut self.sync, new_client(&self.net));
+        let old_local = self.local.take();
+        let old_rows = std::mem::take(&mut self.rows);
+        let r = self.load_online();
+        if r.is_err() {
+            self.sync = old_sync;
+            self.local = old_local;
+            self.rows = old_rows;
+        }
+        r
+    }
+
+    /// The local root, the account's sign-in and the local sync client together (the upgrade reads the local
+    /// root while it writes through the client). `None` outside local mode.
+    pub fn with_upgrade_parts<R>(
+        &mut self,
+        f: impl FnOnce(&LocalRoot, &AuthSession<Net>, &mut Client) -> R,
+    ) -> Option<R> {
+        let root = self.local.as_ref()?;
+        Some(f(root, &self.auth, &mut self.sync))
     }
 
     /// Pull the server's vaults (creating "Personal" on a new account) and show the first one you own.
@@ -500,7 +524,7 @@ mod local_tests {
         let (mut sess, v) = open(&dir, &server, true);
         let root = sess.local.as_ref().unwrap().pass_root();
         let (second, _) = block_on(sess.sync.create_new_vault(
-            &root,
+            root,
             &VaultMeta {
                 name: "Work".into(),
                 icon: String::new(),
@@ -508,7 +532,7 @@ mod local_tests {
             },
         ))
         .unwrap();
-        let infos = block_on(sess.sync.list_vaults(&root)).unwrap();
+        let infos = block_on(sess.sync.list_vaults(root)).unwrap();
         sess.rows = sess.sync.vault_rows().to_vec();
         assert_eq!(infos.len(), 2);
         sess.put(
@@ -528,6 +552,33 @@ mod local_tests {
             [("Personal".to_string(), 1), ("Work".to_string(), 1)]
         );
         assert_eq!(server.calls(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn po90_end_account_leaves_the_local_vault_alone() {
+        let dir = std::env::temp_dir().join(format!("bbpass-sess-{}", Uuid::new_v4()));
+        let server = Server::default();
+        let (mut sess, v) = open(&dir, &server, true);
+        sess.adopt_session("tok");
+        sess.put(
+            &v.vault_id,
+            Uuid::new_v4(),
+            Item::new(ItemType::Note, "kept", 1),
+        )
+        .unwrap();
+        assert!(sess.auth().is_signed_in());
+        sess.end_account();
+        assert!(!sess.auth().is_signed_in() && !sess.is_unlocked());
+        assert!(sess.is_local(), "local mode stays");
+        let (cur, _) = sess.current(true).unwrap();
+        assert_eq!(titles(&cur), ["kept"]);
+        sess.put(
+            &v.vault_id,
+            Uuid::new_v4(),
+            Item::new(ItemType::Note, "more", 2),
+        )
+        .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

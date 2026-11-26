@@ -42,6 +42,14 @@ type Apply = Box<dyn FnOnce(&mut State) + Send>;
 impl State {
     /// Run `work` off the UI thread; what it returns is applied to the state when it is done.
     pub(crate) fn tools_job(&mut self, work: impl FnOnce(&Shared) -> Apply + Send + 'static) {
+        if self.is_local() {
+            return;
+        }
+        self.tools_job_any(work);
+    }
+
+    /// Like `tools_job`, also in local mode: only for work that makes no request.
+    pub(crate) fn tools_job_any(&mut self, work: impl FnOnce(&Shared) -> Apply + Send + 'static) {
         if self.busy {
             return;
         }

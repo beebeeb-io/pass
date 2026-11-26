@@ -13,6 +13,10 @@
 //! totp / passkeys: N matched items with TOTP / passkeys, over the manifest total. attachments N/K: K attachments
 //! K = the number of files in BB_VERIFY_ATT_FILES (from the manifest, not from the account), N = those files found
 //! on the account items with identical downloaded bytes (each file counted once). Missing attachments fail the run.
+//! BB_VERIFY_MODE=merge (step E, Merge into Personal + Keep newer): BB_VERIFY_EXPECT is the total (303). The vault must hold the fixture items
+//! except dup-a/dup-b matching the manifest (298), dup-a/dup-b with step B's values (the web seed: username dup@example.com, the fixture url,
+//! no password: Keep newer kept them), step B's 3 other items (`web-seed-*`), totp/passkeys as the manifest, and the attachments of
+//! BB_VERIFY_ATT_FILES (step E: att-1k.bin only). Line: `items 303/303 merge fixture 298/298 dups 2/2 seed 3/3 totp 40/40 passkeys 3/3 attachments 1/1`.
 //! `canon` and `item_hash` are the ones of offline_fixture.rs: keep the two in step.
 
 use std::collections::{BTreeMap, HashSet};
@@ -118,6 +122,102 @@ fn item_hash(item: &Item) -> String {
     sha(canon(&v).as_bytes())
 }
 
+/// What the merge check counts (step E).
+#[derive(Debug, Default, PartialEq)]
+struct MergeCounts {
+    found: usize,
+    fixture: usize,
+    dups: usize,
+    seed: usize,
+    totp: usize,
+    pk: u64,
+    bad: usize,
+}
+
+/// Step B's dup-a / dup-b as the web seed saved them (offline-web.mjs): the fixture's username and url, an empty password.
+fn is_step_b_dup(it: &Item) -> bool {
+    let url = match it.title.as_str() {
+        "dup-a" => "https://dup.example/a",
+        "dup-b" => "https://dup.example/b",
+        _ => return false,
+    };
+    it.urls == [url]
+        && it.fields.first().map(|f| f.value.as_str()) == Some("dup@example.com")
+        && it.fields.get(1).map(|f| f.value.as_str()) == Some("")
+        && it.totp.is_none()
+        && it.passkeys.is_empty()
+}
+
+fn merge_counts<'a>(
+    items: impl Iterator<Item = &'a Item>,
+    manifest_items: &serde_json::Map<String, Value>,
+) -> MergeCounts {
+    let mut c = MergeCounts::default();
+    for it in items {
+        c.found += 1;
+        if is_step_b_dup(it) {
+            c.dups += 1;
+        } else if it.title.starts_with("web-seed-") {
+            c.seed += 1;
+        } else if matches!(manifest_items.get(&it.title),
+            Some(m) if it.title != "dup-a" && it.title != "dup-b"
+                && m["sha256"] == item_hash(it).as_str()
+                && m["has_totp"] == it.totp.is_some()
+                && m["passkeys"].as_u64() == Some(it.passkeys.len() as u64))
+        {
+            c.fixture += 1;
+            c.totp += it.totp.is_some() as usize;
+            c.pk += it.passkeys.len() as u64;
+        } else {
+            c.bad += 1;
+        }
+    }
+    c
+}
+
+/// Err when the merged vault is not: every non-dup fixture item, both dups with step B's values, step B's 3 other items.
+fn merge_check(
+    c: &MergeCounts,
+    expect: usize,
+    manifest_items: &serde_json::Map<String, Value>,
+) -> Result<(), String> {
+    let want_fixture = manifest_items.len() - 2;
+    let want_totp = manifest_items
+        .iter()
+        .filter(|(k, v)| *k != "dup-a" && *k != "dup-b" && v["has_totp"] == true)
+        .count();
+    let want_pk: u64 = manifest_items
+        .iter()
+        .filter(|(k, _)| *k != "dup-a" && *k != "dup-b")
+        .map(|(_, v)| v["passkeys"].as_u64().unwrap())
+        .sum();
+    if c.found != expect {
+        return Err(format!("item count {} differs from {expect}", c.found));
+    }
+    if c.bad != 0 {
+        return Err(format!(
+            "{} items differ from the manifest or are not in it",
+            c.bad
+        ));
+    }
+    if c.fixture != want_fixture {
+        return Err(format!("fixture items {}/{want_fixture}", c.fixture));
+    }
+    if c.dups != 2 {
+        return Err(format!("dup-a/dup-b with step B's values {}/2", c.dups));
+    }
+    if c.seed != 3 {
+        return Err(format!("step B's other items {}/3", c.seed));
+    }
+    if c.totp != want_totp {
+        return Err(format!("totp {}/{want_totp}", c.totp));
+    }
+    if c.pk != want_pk {
+        return Err(format!("passkeys {}/{want_pk}", c.pk));
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore]
 fn verify_offline_account() {
@@ -181,6 +281,8 @@ fn verify_offline_account() {
     let vaults = block_on(client.list_vaults(auth.pass_root().unwrap())).expect("list vaults");
     let (mut found, mut matched, mut totp, mut pk) = (0usize, 0usize, 0usize, 0u64);
     let (mut att_total, mut att_found) = (0usize, HashSet::new());
+    let merge = std::env::var("BB_VERIFY_MODE").as_deref() == Ok("merge");
+    let mut all: Vec<Item> = Vec::new();
     let mut bad = 0usize;
     let mut extra = 0usize;
     // Several vaults of one name can share an account (the separate vault of a "Keep separate" and the web's Personal): of the
@@ -205,21 +307,25 @@ fn verify_offline_account() {
         for (item_id, c) in client.cache().list_items(&v.id).expect("list items") {
             found += 1;
             let it = &c.item;
-            if it.title.starts_with("web-seed-") {
-                extra += 1; // items the web seed (offline-web.mjs seed) adds to Personal: not in the manifest, counted apart
-                continue;
-            }
-            match items.get(&it.title) {
-                Some(m)
-                    if m["sha256"] == item_hash(it).as_str()
-                        && m["has_totp"] == it.totp.is_some()
-                        && m["passkeys"].as_u64() == Some(it.passkeys.len() as u64) =>
-                {
-                    matched += 1;
-                    totp += it.totp.is_some() as usize;
-                    pk += it.passkeys.len() as u64;
+            if merge {
+                all.push(it.clone());
+            } else {
+                if it.title.starts_with("web-seed-") {
+                    extra += 1; // items the web seed (offline-web.mjs seed) adds to Personal: not in the manifest, counted apart
+                    continue;
                 }
-                _ => bad += 1,
+                match items.get(&it.title) {
+                    Some(m)
+                        if m["sha256"] == item_hash(it).as_str()
+                            && m["has_totp"] == it.totp.is_some()
+                            && m["passkeys"].as_u64() == Some(it.passkeys.len() as u64) =>
+                    {
+                        matched += 1;
+                        totp += it.totp.is_some() as usize;
+                        pk += it.passkeys.len() as u64;
+                    }
+                    _ => bad += 1,
+                }
             }
             for a in &it.attachments {
                 att_total += 1;
@@ -233,6 +339,25 @@ fn verify_offline_account() {
         }
     }
     let (att_ok, att_want) = (att_found.len(), att_hashes.len());
+    if merge {
+        let c = merge_counts(all.iter(), items);
+        println!(
+            "items {}/{expect} merge fixture {}/{} dups {}/2 seed {}/3 totp {}/{} passkeys {}/{} attachments {att_ok}/{att_want}",
+            c.found, c.fixture, items.len() - 2, c.dups, c.seed, c.totp, want_totp, c.pk, want_pk
+        );
+        if let Err(e) = merge_check(&c, expect, items) {
+            panic!("merge check: {e}");
+        }
+        assert_eq!(
+            att_ok, att_want,
+            "expected attachments missing or their bytes differ"
+        );
+        assert_eq!(
+            att_total, att_want,
+            "the account holds other attachments than expected"
+        );
+        return;
+    }
     println!(
         "items {matched}/{} totp {totp}/{want_totp} passkeys {pk}/{want_pk} attachments {att_ok}/{att_want}",
         expect - extra
@@ -254,4 +379,117 @@ fn verify_offline_account() {
         att_total, att_want,
         "the account holds other attachments than expected"
     );
+}
+
+// --- the merge mode's own tests, on a synthetic vault (no account, no network): `cargo test -p beebeeb-pass-e2e --test offline_verify`
+
+use beebeeb_pass::model::ItemType;
+
+fn login(title: &str, user: &str, pw: &str, url: &str) -> Item {
+    let mut it = Item::from_template(ItemType::Login, title, 1_700_000_000_000);
+    it.fields[0].value = user.into();
+    it.fields[1].value = pw.into();
+    it.urls = vec![url.into()];
+    it
+}
+
+/// A synthetic fixture: 6 plain items (one with TOTP) + dup-a + dup-b, and the manifest of it.
+fn synthetic() -> (Vec<Item>, serde_json::Map<String, Value>) {
+    let mut fixture: Vec<Item> = (1..=6)
+        .map(|i| {
+            login(
+                &format!("login-{i:03}"),
+                &format!("u{i}@example.com"),
+                &format!("pw-{i}"),
+                &format!("https://x{i}.example"),
+            )
+        })
+        .collect();
+    fixture[0].totp = Some("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP".into());
+    for (t, u) in [
+        ("dup-a", "https://dup.example/a"),
+        ("dup-b", "https://dup.example/b"),
+    ] {
+        fixture.push(login(t, "dup@example.com", "dup-password-1", u));
+    }
+    let manifest = fixture
+        .iter()
+        .map(|it| {
+            (
+                it.title.clone(),
+                serde_json::json!({"sha256": item_hash(it), "has_totp": it.totp.is_some(), "passkeys": it.passkeys.len()}),
+            )
+        })
+        .collect();
+    (fixture, manifest)
+}
+
+/// The vault after step E: the fixture, but dup-a/dup-b as step B saved them (Keep newer), plus step B's 3 other items.
+fn merged_vault(fixture: &[Item]) -> Vec<Item> {
+    let mut v: Vec<Item> = fixture
+        .iter()
+        .filter(|i| !i.title.starts_with("dup-"))
+        .cloned()
+        .collect();
+    v.push(login(
+        "dup-a",
+        "dup@example.com",
+        "",
+        "https://dup.example/a",
+    ));
+    v.push(login(
+        "dup-b",
+        "dup@example.com",
+        "",
+        "https://dup.example/b",
+    ));
+    for n in 1..=3 {
+        v.push(login(
+            &format!("web-seed-x-{n}"),
+            "s@example.com",
+            "",
+            &format!("https://web-seed-{n}.example/login"),
+        ));
+    }
+    v
+}
+
+#[test]
+fn merge_mode_passes_on_a_merged_vault() {
+    let (fixture, manifest) = synthetic();
+    let v = merged_vault(&fixture);
+    let c = merge_counts(v.iter(), &manifest);
+    assert_eq!(
+        (c.found, c.fixture, c.dups, c.seed, c.bad),
+        (11, 6, 2, 3, 0)
+    );
+    merge_check(&c, 11, &manifest).expect("a merged vault passes");
+}
+
+#[test]
+fn merge_mode_fails_when_one_item_is_missing() {
+    let (fixture, manifest) = synthetic();
+    for drop in ["login-003", "dup-b", "web-seed-x-2"] {
+        let mut v = merged_vault(&fixture);
+        v.retain(|i| i.title != drop);
+        let c = merge_counts(v.iter(), &manifest);
+        assert!(
+            merge_check(&c, 11, &manifest).is_err(),
+            "missing {drop} must fail"
+        );
+    }
+}
+
+#[test]
+fn merge_mode_fails_on_the_wrong_dup_or_a_changed_item() {
+    let (fixture, manifest) = synthetic();
+    // the fixture's dup-a (Keep newer did not keep step B's) must fail
+    let mut v = merged_vault(&fixture);
+    v.retain(|i| i.title != "dup-a");
+    v.push(fixture.iter().find(|i| i.title == "dup-a").unwrap().clone());
+    assert!(merge_check(&merge_counts(v.iter(), &manifest), 11, &manifest).is_err());
+    // a fixture item with another password must fail
+    let mut v = merged_vault(&fixture);
+    v[1].fields[1].value = "changed".into();
+    assert!(merge_check(&merge_counts(v.iter(), &manifest), 11, &manifest).is_err());
 }

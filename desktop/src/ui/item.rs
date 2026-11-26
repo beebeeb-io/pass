@@ -57,6 +57,7 @@ pub(super) fn detail(s: &State, t: &Theme) -> El {
         };
         pane = pane.child(
             col()
+                .w_full()
                 .gap(2.0)
                 .child(label(
                     "totp-name",
@@ -66,7 +67,13 @@ pub(super) fn detail(s: &State, t: &Theme) -> El {
                 ))
                 .child(
                     row()
+                        .w_full()
                         .gap(12.0)
+                        .items_center()
+                        .px(10.0)
+                        .py(5.0)
+                        .radius(6.0)
+                        .fill(t.field)
                         .child(label("totp-code", &spaced, type_::TITLE, t.text))
                         .child(label(
                             "totp-left",
@@ -159,17 +166,16 @@ pub(super) fn detail(s: &State, t: &Theme) -> El {
             pane = pane.child(
                 row()
                     .gap(8.0)
-                    .child(label(
-                        &format!("attach-{n}"),
-                        &a.name,
-                        type_::LIST_ITEM,
-                        t.text,
-                    ))
-                    .child(spacer())
+                    .child(
+                        label(&format!("attach-{n}"), &a.name, type_::LIST_ITEM, t.text)
+                            .truncate()
+                            .w(0.0)
+                            .grow(1.0),
+                    )
                     .child(label(
                         &format!("attach-{n}-size"),
                         &size_words(a.size),
-                        type_::CAPTION,
+                        type_::META_MONO,
                         t.text_secondary,
                     )),
             );
@@ -382,11 +388,7 @@ fn field_view(key: &str, f: &beebeeb_pass::model::Field, s: &State, t: &Theme) -
 
 /// "12 KB" style size for the attachments list.
 pub(super) fn size_words(bytes: u64) -> String {
-    match bytes {
-        b if b < 1024 => format!("{b} B"),
-        b if b < 1024 * 1024 => format!("{} KB", b / 1024),
-        b => format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)),
-    }
+    super::attachments::human_size(bytes)
 }
 
 #[cfg(test)]
@@ -396,7 +398,8 @@ mod tests {
     #[test]
     fn sizes_read_in_plain_units() {
         assert_eq!(size_words(10), "10 B");
-        assert_eq!(size_words(2048), "2 KB");
-        assert_eq!(size_words(3 * 1024 * 1024), "3.0 MB");
+        assert_eq!(size_words(2000), "2 KB");
+        assert_eq!(size_words(307_200), "307 KB");
+        assert_eq!(size_words(3_000_000), "3.0 MB");
     }
 }

@@ -38,6 +38,71 @@ impl State {
         }
         Some(open.vault_id)
     }
+    /// The owned vaults for the sidebar: id, name, item count. Read from the session when the open vault or its
+    /// item count changed; while a worker holds the session the last read stays.
+    pub fn vault_list(&self) -> Vec<(Uuid, String, usize)> {
+        let Some(open) = &self.open else {
+            return vec![];
+        };
+        let key = Some((open.vault_id, open.items.len()));
+        let mut cache = self.list.vaults.borrow_mut();
+        if cache.0 != key
+            && let Ok(sess) = self.session.try_lock()
+        {
+            let mut vaults = sess.vaults();
+            sort_vaults(&mut vaults);
+            *cache = (key, vaults);
+        }
+        cache.1.clone()
+    }
+
+    /// Open another owned vault from the sidebar. The choice stays in `list.vault`.
+    pub fn switch_vault(&mut self, id: Uuid) {
+        self.touch();
+        if self.busy || self.open.as_ref().is_none_or(|o| o.vault_id == id) {
+            return;
+        }
+        self.list.vault = Some(id);
+        self.list.view = View::All;
+        self.list.menu = None;
+        self.filter = None;
+        self.selected = None;
+        self.pane = Pane::Detail;
+        self.revealed.clear();
+        self.confirm_delete = false;
+        let session = self.session.clone();
+        self.spawn(move || Done::Changed {
+            result: session
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .view_vault(&id)
+                .map_err(|_| Fail::Failed),
+            note: None,
+            select: None,
+            saved: false,
+        });
+    }
+
+    /// After a sync or a write the session shows its first vault: put the chosen one back. Nothing happens when
+    /// the choice is open already, gone, or the session is busy.
+    pub(super) fn keep_vault(&mut self) {
+        let Some(id) = self.list.vault else { return };
+        if self.open.as_ref().is_none_or(|o| o.vault_id == id) {
+            return;
+        }
+        let Ok(sess) = self.session.try_lock() else {
+            return;
+        };
+        if let Ok(v) = sess.view_vault(&id) {
+            drop(sess);
+            self.open = Some(v);
+            self.selected = None;
+        } else {
+            drop(sess);
+            self.list.vault = None;
+        }
+    }
+
     // -- list ---------------------------------------------------------------------------------------------
 
     /// Indices into the open vault's items that pass the view, the type filter and the search.
@@ -133,6 +198,12 @@ impl State {
     }
 }
 
+/// The sidebar's vault order: by name, then id, so it does not follow the order the store happens to return
+/// (before and after Go offline, or across restarts).
+pub(super) fn sort_vaults(v: &mut [(Uuid, String, usize)]) {
+    v.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+}
+
 /// What the sidebar shows in the list: the vault's items by state.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum View {
@@ -144,10 +215,17 @@ pub enum View {
     Tag(String),
 }
 
+/// (open vault, its item count) the rows were read for, then the rows: id, name, item count.
+type VaultCache = (Option<(Uuid, usize)>, Vec<(Uuid, String, usize)>);
+
 /// The list area's own window state.
 #[derive(Debug, Default)]
 pub struct ListState {
     pub view: View,
+    /// The vault the person chose in the sidebar (None: the session's first). Kept over sync and lock.
+    pub vault: Option<Uuid>,
+    /// The sidebar's vault rows, with the (open vault, its item count) they were read for.
+    vaults: RefCell<VaultCache>,
     /// The row whose context menu is open.
     pub menu: Option<usize>,
 }
@@ -302,6 +380,232 @@ pub fn counts(items: &[(Uuid, Item)]) -> (usize, usize, usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::fake::Server;
+    use beebeeb_core::recovery::generate_recovery_phrase;
+    use beebeeb_pass::model::VaultMeta;
+    use rune::{Env, Runtime};
+
+    /// Polls until the worker is done; ceiling 120 s, override with BB_TEST_WORKER_WAIT_SECS.
+    fn settle(s: &mut State) {
+        let secs = std::env::var("BB_TEST_WORKER_WAIT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(120);
+        let end = std::time::Instant::now() + Duration::from_secs(secs);
+        loop {
+            s.drain();
+            if !s.busy {
+                return;
+            }
+            if std::time::Instant::now() >= end {
+                panic!("the worker never finished within {secs} s");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Signed in on the fake server, with "Personal" (one item) and, when `second`, "Work" (one item).
+    fn account(second: bool) -> (State, Uuid, Uuid) {
+        let dir = std::env::temp_dir().join(format!("bbpass-po19-{}", Uuid::new_v4()));
+        let mut s = State::with(
+            dir,
+            Net::new(Server::default()),
+            "http://test/api".into(),
+            false,
+        );
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.email.text = "guus@beebeeb.io".into();
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::Recovery;
+        s.phrase.text = phrase;
+        s.submit_recovery();
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        let personal = s.open.as_ref().unwrap().vault_id;
+        flow::save(
+            &s.session,
+            &s.dir,
+            personal,
+            Uuid::new_v4(),
+            Item::new(ItemType::Login, "GitHub", 1),
+        )
+        .unwrap();
+        let mut work = personal;
+        if second {
+            work = s.session.lock().unwrap().with_parts(|auth, c| {
+                crate::net::block_on(c.create_new_vault(
+                    auth.pass_root().unwrap(),
+                    &VaultMeta {
+                        name: "Work".into(),
+                        icon: String::new(),
+                        color: String::new(),
+                    },
+                ))
+                .unwrap()
+                .0
+            });
+            flow::save(
+                &s.session,
+                &s.dir,
+                work,
+                Uuid::new_v4(),
+                Item::new(ItemType::Login, "Wiki", 1),
+            )
+            .unwrap();
+            s.resync();
+            settle(&mut s);
+        }
+        (s, personal, work)
+    }
+
+    fn titles(s: &State) -> Vec<String> {
+        s.open
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .map(|(_, i)| i.title.clone())
+            .collect()
+    }
+
+    /// Lay the window out at the VM size and return (key, top, bottom) of every keyed element.
+    fn layout(s: State) -> (Runtime<State>, Vec<(String, f32, f32)>) {
+        let mut rt = Runtime::new(
+            s,
+            crate::ui::view,
+            (962.0, 672.0),
+            Env {
+                system_dark: false,
+                scale: 1.0,
+            },
+        );
+        rt.frame(0.0);
+        let keys = rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| Some((e.key?, e.rect[1], e.rect[1] + e.rect[3])))
+            .collect();
+        (rt, keys)
+    }
+
+    fn at<'a>(keys: &'a [(String, f32, f32)], key: &str) -> Option<&'a (String, f32, f32)> {
+        keys.iter().find(|(k, ..)| k == key)
+    }
+
+    fn fits(keys: &[(String, f32, f32)]) {
+        for k in [
+            "nav-health",
+            "nav-emergency",
+            "nav-travel",
+            "nav-export",
+            "nav-settings",
+            "auto-lock",
+            "lock-now",
+        ] {
+            let (_, top, bottom) = at(keys, k).unwrap_or_else(|| panic!("{k} is not drawn"));
+            assert!(
+                *top >= 0.0 && *bottom <= 672.0,
+                "{k} is cut off: {top}..{bottom}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_vaults_are_listed_and_each_opens_its_items() {
+        let (mut s, personal, work) = account(true);
+        assert_eq!(titles(&s), ["GitHub"]);
+        let mut names: Vec<_> = s.vault_list().into_iter().map(|(_, n, c)| (n, c)).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [("Personal".to_string(), 1), ("Work".to_string(), 1)]
+        );
+        s.switch_vault(work);
+        settle(&mut s);
+        assert_eq!(titles(&s), ["Wiki"]);
+        assert_eq!(s.list.vault, Some(work));
+        let (mut rt, keys) = layout(s);
+        assert!(at(&keys, "side-vault-0").is_some() && at(&keys, "side-vault-1").is_some());
+        fits(&keys);
+        assert!(at(&keys, "sign-out").is_some());
+        // A sync shows the session's first vault; `keep_vault` puts the choice back.
+        rt.state.resync();
+        settle(&mut rt.state);
+        assert_eq!(titles(&rt.state), ["Wiki"]);
+        // A write in the chosen vault shows that vault again, not the first.
+        rt.state.row_action(0, RowAction::Favorite);
+        settle(&mut rt.state);
+        assert_eq!(titles(&rt.state), ["Wiki"]);
+        // Lock and unlock keep the choice.
+        rt.state.lock();
+        settle(&mut rt.state);
+        assert!(rt.state.open.is_none());
+        rt.state.password.text = "hunter2".into();
+        rt.state.submit_unlock();
+        settle(&mut rt.state);
+        assert!(rt.state.open.is_some(), "{:?}", rt.state.problem);
+        assert_eq!(titles(&rt.state), ["Wiki"]);
+        rt.state.switch_vault(personal);
+        settle(&mut rt.state);
+        assert_eq!(titles(&rt.state), ["GitHub"]);
+    }
+
+    #[test]
+    fn vault_order_is_by_name_then_id_whatever_the_storage_order() {
+        let (a, b, c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let first = vec![
+            (c, "Personal".to_string(), 303),
+            (a, "Personal".to_string(), 300),
+            (b, "Archive".to_string(), 1),
+        ];
+        let mut second = vec![first[1].clone(), first[2].clone(), first[0].clone()];
+        let mut first = first;
+        sort_vaults(&mut first);
+        sort_vaults(&mut second);
+        assert_eq!(first, second);
+        let ids: Vec<_> = first.iter().map(|v| v.0).collect();
+        assert_eq!(ids, [b, a, c]);
+    }
+
+    #[test]
+    fn one_vault_has_no_switcher_and_fits() {
+        let (s, ..) = account(false);
+        assert_eq!(s.vault_list().len(), 1);
+        let (_rt, keys) = layout(s);
+        assert!(at(&keys, "side-vault-0").is_none());
+        assert!(at(&keys, "side-vault").is_some());
+        assert!(at(&keys, "side-local-label").is_none());
+        fits(&keys);
+        assert!(at(&keys, "sign-out").is_some());
+    }
+
+    #[test]
+    fn local_mode_shows_the_offline_label_and_turn_on_sync() {
+        let dir = std::env::temp_dir().join(format!("bbpass-po19-{}", Uuid::new_v4()));
+        let mut s = State::with(
+            dir,
+            Net::new(Server::default()),
+            "http://127.0.0.1:9".into(),
+            false,
+        );
+        s.test_make_local("a long local test password 42");
+        s.local_finish();
+        assert_eq!(s.screen, Screen::Vault);
+        let (_rt, keys) = layout(s);
+        assert!(at(&keys, "side-local-label").is_some());
+        assert!(at(&keys, "side-sync").is_some());
+        assert!(
+            at(&keys, "side-phrase").is_none(),
+            "no reminder under 10 items"
+        );
+        fits(&keys);
+        assert!(at(&keys, "lock-now").is_some());
+        assert!(
+            at(&keys, "sign-out").is_none(),
+            "a local vault has Lock now only"
+        );
+    }
 
     fn it(title: &str) -> Item {
         Item::new(ItemType::Login, title, 1)
