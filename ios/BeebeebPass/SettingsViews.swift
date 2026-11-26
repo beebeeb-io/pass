@@ -61,7 +61,11 @@ struct SettingsView: View {
     #endif
 
     var body: some View {
-        if app.localUnlocked { localBody } else { accountBody }
+        // The Go offline cover hangs on the container, not on accountBody: the hand-off to the local vault (right after
+        // the copy) swaps accountBody for localBody, and a cover on accountBody closed there, before the report, the
+        // new master key and Face ID steps (pass-apple-129f1).
+        ZStack { if app.localUnlocked { localBody } else { accountBody } }
+            .fullScreenCover(isPresented: $goOffline) { DowngradeFlow(session: app.session) }
     }
 
     private var accountBody: some View {
@@ -135,7 +139,6 @@ struct SettingsView: View {
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
         .sheet(isPresented: $autofillHowTo) { AutoFillSetupView().presentationDetents([.medium, .large]) }
-        .fullScreenCover(isPresented: $goOffline) { DowngradeFlow(session: app.session) }
         .overlay(alignment: .bottom) { if confirmSignOut { signOutCard } }
         .animation(.easeOut(duration: 0.2), value: confirmSignOut)
         .task {
