@@ -67,7 +67,7 @@ struct SignInView: View {
                     .underline().foregroundStyle(t.text).accessibilityIdentifier("create-account")
             }.font(.system(size: 15)).frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 20).padding(.bottom, 12)
+        .padding(.horizontal, 20).padding(.bottom, 12).tint(t.accentDeep)
     }
 }
 
@@ -126,7 +126,7 @@ struct SecondFactorView: View {
                 .disabled(backup ? code.isEmpty : code.count < 6)
         }
         .padding(.horizontal, 20).padding(.bottom, 12)
-        .onChange(of: code) { _, v in change(v) }
+        .tint(t.accentDeep).onChange(of: code) { _, v in change(v) }
         .onAppear { focused = true }
     }
 }
@@ -171,7 +171,7 @@ struct RecoveryView: View {
         .padding(.horizontal, 8).frame(height: 37)
         .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
         .overlay(RoundedRectangle(cornerRadius: Radius.xl)
-            .stroke(wrong ? t.errorOutline : focus == i ? t.accent : t.cardBorder, lineWidth: wrong || focus == i ? 1.5 : 0.5))
+            .stroke(wrong ? t.errorOutline : focus == i ? t.accentDeep : t.cardBorder, lineWidth: wrong || focus == i ? 1.5 : 0.5))
     }
 
     private func go() { guard complete, !app.busy else { return }; Task { await app.finishWithPhrase(phrase) } }
@@ -206,7 +206,7 @@ struct RecoveryView: View {
                 }
             }
             .frame(maxWidth: .infinity).frame(height: 50)
-            .foregroundStyle(t.accentTextOn.opacity(complete ? 1 : 0.55))
+            .foregroundStyle(complete ? t.accentTextOn : t.dark ? Color(hex: 0x17130f) : t.accentTextOn.opacity(0.55))
             .background(complete ? t.accent : t.accentDim, in: RoundedRectangle(cornerRadius: Radius.xl))
         }.disabled(!complete || app.busy).accessibilityIdentifier("recover")
     }
@@ -223,7 +223,7 @@ struct RecoveryView: View {
                 .accessibilityIdentifier("recover-back")
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.lg) {
-                    VStack(alignment: .leading, spacing: 11) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text("Set up this device").font(.system(size: 34, weight: .bold)).tracking(-0.8)
                         Text("This iPhone doesn't have your encryption keys yet. Restore them to continue.")
                             .font(.system(size: 17)).foregroundStyle(t.textSecondary)
@@ -249,6 +249,7 @@ struct RecoveryView: View {
             }.scrollDismissesKeyboard(.interactively)
         }
         .onChange(of: words) { _, _ in if app.error != nil { app.error = nil } }
+        .tint(t.accentDeep).environment(\.colorScheme, t.dark ? .dark : .light)
     }
 }
 
@@ -292,7 +293,7 @@ struct UnlockView: View {
             }
             Button("Sign out") { Task { await app.signOut() } }.foregroundStyle(t.textTertiary).accessibilityIdentifier("unlock-sign-out")
         }.padding(.horizontal, 20).padding(.bottom, 12)
-        .task { if app.faceIdEnabled { await app.unlockWithFaceID() } }
+        .tint(t.accentDeep).task { if app.faceIdEnabled { await app.unlockWithFaceID() } }
     }
 }
 
@@ -361,6 +362,10 @@ struct SignUpView: View {
     }
 
     var body: some View {
+        Group { signUpBody }.tint(t.accentDeep).environment(\.colorScheme, t.dark ? .dark : .light)
+    }
+
+    @ViewBuilder private var signUpBody: some View {
         if app.signUpStep == .done { done } else if app.signUpStep == .creating { creating } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.lg) {
@@ -410,14 +415,14 @@ struct SignUpView: View {
             PwField(label: "Password", text: $password, id: "signup-password", reveal: $reveal)
                 .textContentType(.newPassword)
             StrengthBar(password: password, minLength: app.minPassword, score: Int(c.score))
-            PwField(label: "Confirm password", text: $again, id: "signup-password-again", reveal: $reveal, onSubmit: setPassword)
+            ConfirmPwField(text: $again, reveal: reveal, onSubmit: setPassword)
                 .textContentType(.newPassword)
             if !again.isEmpty && password != again {
                 Text("The two passwords don't match.").font(.system(size: 14)).foregroundStyle(t.redText)
                     .accessibilityIdentifier("password-mismatch")
             }
             Text("Checked against known breaches on Beebeeb's own servers. Only a short hash prefix leaves this iPhone, never the password.")
-                .font(.system(size: 14)).foregroundStyle(t.textTertiary)
+                .font(.system(size: 12)).foregroundStyle(t.textTertiary)
             ErrorLine(text: app.error)
             PrimaryButton(title: "Continue", busy: app.busy, id: "signup-set-password", action: setPassword)
                 .modifier(DimWhenDisabled()).disabled(!passwordValid)
@@ -551,5 +556,28 @@ struct CheckToggle: ToggleStyle {
                 configuration.label
             }
         }.buttonStyle(.plain)
+    }
+}
+
+/// PI-K03 "Confirm password": lock and dots, no eye (the Password field above reveals both).
+private struct ConfirmPwField: View {
+    @Environment(\.theme) private var t
+    @Binding var text: String
+    var reveal: Bool
+    var onSubmit: () -> Void
+    @FocusState private var focused: Bool
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Confirm password").font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
+            HStack(spacing: 10) {
+                Image(systemName: "lock").foregroundStyle(t.textTertiary).frame(width: 18)
+                Group { if reveal { TextField("", text: $text) } else { SecureField("", text: $text) } }
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .focused($focused).accessibilityIdentifier("signup-password-again").submitLabel(.go).onSubmit(onSubmit)
+            }
+            .font(.system(size: 17)).padding(.horizontal, 14).frame(height: 46)
+            .background(focused ? t.card : t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(focused ? t.accentDeep : t.cardBorder, lineWidth: focused ? 1.5 : 0.5))
+        }
     }
 }
