@@ -78,6 +78,12 @@ impl UpgradeUi {
         }
     }
 
+    /// (done, total) of the last run, if core reported a count.
+    pub fn progress(&self) -> Option<(u64, u64)> {
+        let total = self.bar.total.load(Ordering::Relaxed);
+        (total > 0).then(|| (self.bar.done.load(Ordering::Relaxed).min(total), total))
+    }
+
     pub fn fraction(&self) -> f32 {
         let total = self.bar.total.load(Ordering::Relaxed);
         if total == 0 {
@@ -189,6 +195,24 @@ impl State {
         } else {
             Screen::Locked
         };
+    }
+
+    /// Failed > "Try again": the run resumes through core with what the journal decided.
+    pub fn up_try_again(&mut self) {
+        if self.busy || self.upgrade.step != UpStep::Failed {
+            return;
+        }
+        let saved = self.upgrade.pending(&self.dir.clone()).cloned();
+        match saved {
+            Some(j) if j.target.is_some() => {
+                let t = j.target.unwrap_or(Target::Separate);
+                self.start_run(t, j.rule.unwrap_or(DuplicateRule::KeepBoth));
+            }
+            _ => {
+                self.problem = None;
+                self.upgrade.step = UpStep::Preview;
+            }
+        }
     }
 
     /// Failed > "Start over": the unverified journal goes (and the account vaults this run made), the local vault
@@ -736,6 +760,14 @@ mod tests {
             drop(g);
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn try_again_is_only_on_the_failed_step() {
+        let mut s = local_vault();
+        s.upgrade.step = UpStep::Preview;
+        s.up_try_again();
+        assert_eq!(s.upgrade.step, UpStep::Preview);
     }
 
     #[test]
