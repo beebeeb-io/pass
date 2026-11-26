@@ -29,7 +29,7 @@ struct GeneratorSheet: View {
                         .accessibilityIdentifier("generated")
                     ProgressView(value: min(1, entropy / 120)).tint(entropy >= 50 ? t.green : t.red)
                     HStack {
-                        Label("\(strength) · \(Int(entropy)) bits", systemImage: "shield").font(.subheadline).foregroundStyle(t.accentDeep)
+                        Label("\(strength) · \(Int(entropy)) bits", systemImage: "shield").font(.subheadline).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(t.accentDeep)
                             .accessibilityIdentifier("strength")
                         Spacer()
                         Button { regenerate() } label: { Label("New", systemImage: "arrow.triangle.2.circlepath") }
