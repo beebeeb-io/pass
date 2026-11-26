@@ -97,7 +97,7 @@ fn account(s: &State, t: &Theme) -> El {
         .child(note("recovery-note", "We can't show it again. Keep the 12 words of your master key on paper or in a password manager.", t))
         .child(section_label("uses-label", "This account uses", t))
         .child(group(vec![item_row("uses-pass", "Pass", None, badge("uses-pass-badge", "This app", t), false, t)], t))
-        .child(note("uses-note", "One account and one phrase for every Beebeeb product; each keeps its own encryption keys.", t))
+        .child(note("uses-note", "One account and one master key for every Beebeeb product; each keeps its own encryption keys.", t))
         .child(section_label("pass-label", "Pass", t))
         .child(group(
             vec![item_row("acct-autolock", "Auto-lock", None, row().gap(8.0).child(value("acct-autolock-value", &lock_words(s.auto_lock_secs()), t)).child(chevron("acct-autolock-chev", t)), false, t)

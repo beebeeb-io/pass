@@ -45,6 +45,7 @@ export const en: Record<string, string> = {
   'signup.pw.confirm': 'Confirm password',
   'signup.pw.show': 'Show password',
   'signup.pw.hide': 'Hide password',
+  'signup.pw.restart': 'Your master key was already confirmed, so sign-up restarts. Enter your email to begin again.',
   'signup.pw.note': 'Checked against known breaches on Beebeeb\'s own servers. Only a short hash prefix leaves this device, never the password.',
   'signup.pw.strength.0': 'Very weak.',
   'signup.pw.strength.1': 'Weak.',

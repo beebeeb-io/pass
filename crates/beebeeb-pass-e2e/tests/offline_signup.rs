@@ -1,4 +1,4 @@
-//! Makes a throwaway account (with a real recovery phrase) on the localhost dev stack for the offline pilot.
+//! Makes a throwaway account (with a real master key) on the localhost dev stack for the offline pilot.
 //! Env: BB_E2E_API (localhost only), BB_MAILPIT_URL (the dev Mailpit, localhost), BB_SIGNUP_OUT (a file that gets
 //! BB_VERIFY_EMAIL / BB_VERIFY_PASSWORD / BB_VERIFY_PHRASE lines, mode 0600). Prints nothing secret.
 

@@ -61,7 +61,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     return f
   }
 
-  const stepEmail = () => {
+  const stepEmail = (notice?: string) => {
     const em = h('input', { type: 'email', autocomplete: 'email', value: email, required: true })
     const out = txt({ label: t('signup.email.label'), icon: 'mail', input: em, hint: t('signup.email.hint', { n: codeLength || 8 }) })
     const go = h('button', { class: 'primary', type: 'submit' }, t('signup.email.go'))
@@ -73,6 +73,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
       stepVerify()
     }, (e) => (e as Error).message === t('signup.email.invalid') ? t('signup.email.invalid') : errMessage((e as Error).message) || t('signup.error'))
     draw(back(() => void done(), t('signup.welcome')), bar('email'), h('h1', {}, t('signup.title')), h('p', { class: 'sub' }, t('signup.email.sub')),
+      h('div', { class: 'hint', role: 'status', hidden: !notice }, notice ?? ''),
       form(run, out.el, go),
       h('button', { class: 'link', type: 'button', onclick: () => void done() }, t('signup.signin')))
     em.focus()
@@ -175,7 +176,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
       return errMessage((e as Error).message) || t('signup.error')
     })
     const pwf = txt({ label: t('signup.pw.label'), icon: 'lock', input: pw, actions: [eye] })
-    draw(back(() => void stepPhrase(), t('signup.name.phrase')), ...head('password', t('signup.pw.title'), t('signup.pw.sub')),
+    draw(back(() => stepEmail(t('signup.pw.restart')), t('signup.name.phrase')), ...head('password', t('signup.pw.title'), t('signup.pw.sub')),
       form(run, pwf.el, meter, weakMsg, out.el, h('p', { class: 'su-note' }, t('signup.pw.note')), go))
     pw.focus()
   }
