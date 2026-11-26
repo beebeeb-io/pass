@@ -22,11 +22,12 @@ enum DebugSeed {
                 }
                 try su.verifyEmail(code: code)
                 try su.acceptTerms()
-                try su.setPassword(password: password)
+                // The master key comes first: words, confirm 3, then the password.
                 let phrase = try su.phrase()
                 let positions = try su.challengePositions()
                 let words = phrase.split(separator: " ").map(String.init)
                 try su.confirmWords(words: positions.map { words[Int($0) - 1] })
+                try su.setPassword(password: password)
                 let s = try su.finish(deviceName: "iPhone simulator")
                 let vault = try s.createVault(name: "Personal", icon: "")
                 let now = Int64(Date().timeIntervalSince1970 * 1000)
