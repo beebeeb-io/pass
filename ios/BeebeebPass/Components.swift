@@ -8,8 +8,8 @@ struct Wordmark: View {
                 .clipShape(RoundedRectangle(cornerRadius: 7)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
                 (Text("beebeeb").foregroundStyle(t.text) + Text(".io").foregroundStyle(t.accent))
-                    .font(.system(size: 18, weight: .bold))
-                Text("PASS").font(.system(size: 8, weight: .medium, design: .monospaced)).tracking(1.6)
+                    .font(.headline.weight(.bold))
+                Text("PASS").font(.system(.caption2, design: .monospaced).weight(.medium)).tracking(1.6)
                     .foregroundStyle(t.textTertiary)
             }
         }
@@ -30,7 +30,7 @@ struct BBField<Trailing: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
+            Text(label).font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
                 .accessibilityIdentifier(labelId ?? "\(id)-label")
             HStack(spacing: 10) {
                 Image(systemName: icon).foregroundStyle(t.textTertiary).frame(width: 18)
@@ -42,8 +42,8 @@ struct BBField<Trailing: View>: View {
                 .submitLabel(.go).onSubmit(onSubmit)
                 trailing()
             }
-            .font(.system(size: 17))
-            .padding(.horizontal, 14).frame(height: 46)
+            .font(.body)
+            .padding(.horizontal, 14).frame(minHeight: 46)
             .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
         }
@@ -59,13 +59,48 @@ struct PrimaryButton: View {
     var body: some View {
         Button(action: action) {
             ZStack {
-                if busy { ProgressView().tint(t.accentTextOn) } else { Text(title).font(.system(size: 17, weight: .semibold)) }
+                if busy { ProgressView() } else { Text(title).font(.headline) }
             }
-            .frame(maxWidth: .infinity).frame(height: 50)
-            .foregroundStyle(t.accentTextOn)
-            .background(t.accent, in: RoundedRectangle(cornerRadius: Radius.xl))
+            .frame(maxWidth: .infinity)
         }
+        .buttonStyle(.glassProminent).controlSize(.large).tint(t.accent).foregroundStyle(t.accentTextOn)
         .disabled(busy).accessibilityIdentifier(id)
+    }
+}
+
+/// Secondary action: system glass button.
+struct GlassButton: View {
+    let title: String
+    var systemImage: String? = nil
+    var role: ButtonRole? = nil
+    var id: String
+    let action: () -> Void
+    var body: some View {
+        Button(role: role, action: action) {
+            Group {
+                if let systemImage { Label(title, systemImage: systemImage) } else { Text(title) }
+            }
+            .font(.headline).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glass).controlSize(.large).accessibilityIdentifier(id)
+    }
+}
+
+/// Content-only progress line of the step flows ("2 of 6  Name"), no back button.
+struct StepProgress: View {
+    @Environment(\.theme) private var t
+    let step: Int
+    let total: Int
+    let name: String
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(1...max(total, 1), id: \.self) { i in
+                Capsule().fill(i <= step ? t.text : t.cardBorder).frame(height: 2)
+            }
+            Text("\(step) of \(total)  \(name)").font(.system(.caption, design: .monospaced))
+                .foregroundStyle(t.textTertiary).fixedSize().padding(.leading, 6)
+        }
+        .accessibilityElement(children: .ignore).accessibilityLabel("Step \(step) of \(total), \(name)")
     }
 }
 
@@ -74,7 +109,7 @@ struct ErrorLine: View {
     let text: String?
     var body: some View {
         if let text {
-            Label(text, systemImage: "exclamationmark.circle").font(.system(size: 14)).foregroundStyle(t.redText)
+            Label(text, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(t.redText)
                 .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("error")
         }
     }
@@ -88,13 +123,13 @@ struct StepHeader: View {
     let back: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
-            Button(action: back) { Label("Back", systemImage: "chevron.left").font(.system(size: 17)) }
+            Button(action: back) { Label("Back", systemImage: "chevron.left").font(.body) }
                 .foregroundStyle(t.text).accessibilityIdentifier("signup-back")
             HStack(spacing: 4) {
                 ForEach(1...6, id: \.self) { i in
                     Capsule().fill(i <= step ? t.text : t.cardBorder).frame(height: 2)
                 }
-                Text("\(step) of 6  \(name)").font(.system(size: 12, design: .monospaced))
+                Text("\(step) of 6  \(name)").font(.system(.caption, design: .monospaced))
                     .foregroundStyle(t.textTertiary).fixedSize().padding(.leading, 6)
             }
         }

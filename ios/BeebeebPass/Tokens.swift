@@ -30,33 +30,22 @@ struct Theme {
     let accent, accentDeep, accentTextOn, red, redText, green: Color
 
     static func make(dark: Bool) -> Theme {
+        // Surfaces and text are system semantic colours; only amber, red and green are brand.
         let amber = Color.oklch(0.82, 0.17, 84)
-        let redFill = Color.oklch(0.55, 0.2, 25)
-        if dark {
-            let paper = Color.oklch(0.16, 0.010, 70), paper2 = Color.oklch(0.20, 0.012, 72)
-            let paper3 = Color.oklch(0.24, 0.014, 74)
-            let inkL = (0.92, 0.006, 85.0)
-            func ink(_ a: Double) -> Color { .oklch(inkL.0, inkL.1, inkL.2, a) }
-            return Theme(dark: true, bg: paper2, surface: paper, card: paper2,
-                         cardBorder: .oklch(0.30, 0.012, 72), field: paper3,
-                         text: ink(1), textSecondary: .oklch(0.78, 0.008, 82),
-                         textTertiary: .oklch(0.62, 0.008, 80), textQuaternary: .oklch(0.48, 0.008, 78),
-                         separator: ink(0.12), separatorStrong: .oklch(0.36, 0.014, 74),
-                         tile: ink(0.07), badge: ink(0.12), selection: ink(0.09),
-                         accent: amber, accentDeep: .oklch(0.76, 0.15, 72), accentTextOn: .oklch(0.22, 0.01, 70),
-                         red: .oklch(0.65, 0.21, 25), redText: .oklch(0.70, 0.19, 25), green: .oklch(0.72, 0.16, 155))
-        }
-        let paper = Color.oklch(0.985, 0.004, 85), paper2 = Color.oklch(0.968, 0.006, 85)
-        func ink(_ a: Double) -> Color { .oklch(0.18, 0.010, 70, a) }
-        _ = redFill
-        return Theme(dark: false, bg: paper2, surface: paper2, card: .oklch(0.99475, 0.0014, 85),
-                     cardBorder: .oklch(0.90, 0.008, 82), field: .oklch(0.9596, 0.0066, 84.1),
-                     text: ink(1), textSecondary: .oklch(0.38, 0.010, 72),
-                     textTertiary: .oklch(0.52, 0.010, 78), textQuaternary: .oklch(0.68, 0.008, 80),
-                     separator: ink(0.09), separatorStrong: .oklch(0.85, 0.010, 80),
-                     tile: ink(0.07), badge: ink(0.12), selection: ink(0.09),
-                     accent: amber, accentDeep: .oklch(0.52, 0.14, 72), accentTextOn: .oklch(0.22, 0.01, 70),
-                     red: .oklch(0.55, 0.2, 25), redText: .oklch(0.48, 0.19, 25), green: .oklch(0.55, 0.15, 155))
+        let on = Color.oklch(0.22, 0.01, 70)
+        return Theme(dark: dark, bg: Color(.systemGroupedBackground), surface: Color(.systemBackground),
+                     card: Color(.secondarySystemGroupedBackground), cardBorder: Color(.separator),
+                     field: Color(.tertiarySystemFill),
+                     text: Color(.label), textSecondary: Color(.secondaryLabel),
+                     textTertiary: Color(.tertiaryLabel), textQuaternary: Color(.quaternaryLabel),
+                     separator: Color(.separator), separatorStrong: Color(.opaqueSeparator),
+                     tile: Color(.quaternarySystemFill), badge: Color(.tertiarySystemFill),
+                     selection: Color(.secondarySystemFill),
+                     accent: amber, accentDeep: dark ? .oklch(0.76, 0.15, 72) : .oklch(0.52, 0.14, 72),
+                     accentTextOn: on,
+                     red: dark ? .oklch(0.65, 0.21, 25) : .oklch(0.55, 0.2, 25),
+                     redText: dark ? .oklch(0.70, 0.19, 25) : .oklch(0.48, 0.19, 25),
+                     green: dark ? .oklch(0.72, 0.16, 155) : .oklch(0.55, 0.15, 155))
     }
 }
 
@@ -69,7 +58,7 @@ struct Themed<Content: View>: View {
     @ViewBuilder var content: () -> Content
     var body: some View {
         let t = Theme.make(dark: scheme == .dark)
-        content().environment(\.theme, t).background(t.surface.ignoresSafeArea()).foregroundStyle(t.text)
+        content().environment(\.theme, t).tint(t.accent)
     }
 }
 
@@ -77,5 +66,5 @@ enum Space { static let xs: CGFloat = 4, sm: CGFloat = 8, md: CGFloat = 12, lg: 
 enum Radius { static let sm: CGFloat = 4, md: CGFloat = 6, control: CGFloat = 7, lg: CGFloat = 10, xl: CGFloat = 14 }
 
 extension Font {
-    static let bbMono = Font.system(size: 15, design: .monospaced)
+    static let bbMono = Font.body.monospaced()
 }
