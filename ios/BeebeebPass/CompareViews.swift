@@ -87,8 +87,8 @@ struct StatusPill: View {
     var body: some View {
         let c = kind == .green ? t.green : t.redText
         HStack(spacing: 4) {
-            Image(systemName: icon).font(.system(size: 9, weight: .bold))
-            Text(text).font(.system(size: 12, weight: .semibold))
+            Image(systemName: icon).font(.caption2.weight(.bold))
+            Text(text).font(.caption.weight(.semibold))
         }
         .padding(.horizontal, 8).padding(.vertical, 4)
         .foregroundStyle(c).background(c.opacity(0.16), in: Capsule())
@@ -103,7 +103,7 @@ struct FingerprintGroups: View {
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 4), alignment: .leading, spacing: 10) {
             ForEach(Array(groups.enumerated()), id: \.offset) { i, g in
-                Text(g).font(.system(size: 14, design: .monospaced)).foregroundStyle(t.text)
+                Text(g).font(.system(.callout, design: .monospaced)).foregroundStyle(t.text).lineLimit(1).minimumScaleFactor(0.6)
                     .accessibilityLabel("Group \(i + 1): " + g.map(String.init).joined(separator: " "))
             }
         }.accessibilityIdentifier("compare-groups")
@@ -125,26 +125,17 @@ struct CompareCard: View {
     /// Set for a whole-vault approve (PI-21q..s): the wording is about approving that vault, not sharing.
     var vaultName: String?
 
-    private func ghostButton(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) { Image(systemName: icon).font(.system(size: 14, weight: .semibold)); Text(title).font(.system(size: 17, weight: .semibold)) }
-                .frame(maxWidth: .infinity).frame(height: 46).foregroundStyle(t.text)
-                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.separatorStrong, lineWidth: 0.5))
-        }.buttonStyle(.plain).accessibilityIdentifier(id)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if info.changed && phase != .mismatch {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "shield").foregroundStyle(t.redText).padding(.top, 2)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Key changed for \(email)").font(.system(size: 15, weight: .semibold))
+                        Text("Key changed for \(email)").font(.subheadline.weight(.semibold))
                         Text(info.comparedOn.map { "It is not the key you compared on \(CompareCodec.day($0))." }
                              ?? "It is not the key you saw before.")
-                            .font(.system(size: 14)).foregroundStyle(t.textSecondary)
-                        Text("Compare the new groups before you share.").font(.system(size: 14)).foregroundStyle(t.textSecondary)
+                            .font(.subheadline).foregroundStyle(t.textSecondary)
+                        Text("Compare the new groups before you share.").font(.subheadline).foregroundStyle(t.textSecondary)
                     }
                     Spacer(minLength: 0)
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
@@ -155,9 +146,9 @@ struct CompareCard: View {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "shield").foregroundStyle(t.redText).padding(.top, 2)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(vaultName != nil ? "Don't approve this key" : "Don't share with this key").font(.system(size: 15, weight: .semibold))
+                        Text(vaultName != nil ? "Don't approve this key" : "Don't share with this key").font(.subheadline.weight(.semibold))
                         Text(vaultName != nil ? "The groups don't match, so this key may not be theirs. Nothing was shared. Check the address with them." : "The groups don't match, so this key may not be theirs. Nothing was shared. Check that the address is right.")
-                            .font(.system(size: 14)).foregroundStyle(t.textSecondary)
+                            .font(.subheadline).foregroundStyle(t.textSecondary)
                     }
                     Spacer(minLength: 0)
                 }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
@@ -167,7 +158,7 @@ struct CompareCard: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text(info.changed ? "New safety number" : "Safety number")
-                        .font(.system(size: 13)).foregroundStyle(t.textSecondary).lineLimit(2)
+                        .font(.footnote).foregroundStyle(t.textSecondary).lineLimit(2)
                     Spacer(minLength: 6)
                     if phase == .matched { StatusPill(text: "Groups match", icon: "checkmark", id: "compare-pill-match") }
                     if phase == .mismatch { StatusPill(text: "Didn't match", icon: "xmark", kind: .red, id: "compare-pill-mismatch") }
@@ -176,22 +167,21 @@ struct CompareCard: View {
                 switch phase {
                 case .ask:
                     Text(vaultName.map { "Ask them to read theirs out loud. If every group matches, only they can open \($0)." } ?? "Ask them to read theirs out loud. If every group matches, only they can open what you share.")
-                        .font(.system(size: 15)).foregroundStyle(t.textSecondary)
+                        .font(.subheadline).foregroundStyle(t.textSecondary)
                     VStack(spacing: 6) {
-                        ghostButton("The groups match", icon: "checkmark", id: "compare-match", action: onMatch)
+                        GlassButton(title: "The groups match", systemImage: "checkmark", id: "compare-match", action: onMatch)
                         Button(action: onMismatch) {
-                            HStack(spacing: 8) { Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)); Text("They don't match").font(.system(size: 17, weight: .semibold)) }
-                                .frame(maxWidth: .infinity).frame(height: 40).foregroundStyle(t.text)
-                        }.buttonStyle(.plain).accessibilityIdentifier("compare-nomatch")
+                            Label("They don't match", systemImage: "xmark").font(.headline).frame(maxWidth: .infinity, minHeight: 40)
+                        }.buttonStyle(.plain).foregroundStyle(t.text).accessibilityIdentifier("compare-nomatch")
                     }
                 case .matched:
                     Text(vaultName.map { "You compared these. Approve to share \($0) with them." } ?? "You compared these. Pass asks again only if their key changes.")
-                        .font(.system(size: 15)).foregroundStyle(t.textSecondary)
-                    ghostButton("Undo", icon: "arrow.uturn.backward", id: "compare-undo", action: onUndo)
+                        .font(.subheadline).foregroundStyle(t.textSecondary)
+                    GlassButton(title: "Undo", systemImage: "arrow.uturn.backward", id: "compare-undo", action: onUndo)
                 case .mismatch:
                     Text("Compare again only when you can hear them yourself: in person, or on a call you started.")
-                        .font(.system(size: 15)).foregroundStyle(t.textSecondary)
-                    ghostButton("Compare again", icon: "arrow.clockwise", id: "compare-again", action: onAgain)
+                        .font(.subheadline).foregroundStyle(t.textSecondary)
+                    GlassButton(title: "Compare again", systemImage: "arrow.clockwise", id: "compare-again", action: onAgain)
                 }
             }
             .padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -204,15 +194,16 @@ struct CompareCard: View {
 /// PI-21i: a person compared before.
 struct VerifiedCard: View {
     @Environment(\.theme) private var t
+    @ScaledMetric private var tile: CGFloat = 34
     let email: String
     let date: Date?
     var body: some View {
         HStack(spacing: 12) {
-            Text(String(email.prefix(1)).uppercased()).font(.system(size: 14, weight: .semibold)).frame(width: 34, height: 34)
+            Text(String(email.prefix(1)).uppercased()).font(.subheadline.weight(.semibold)).frame(width: tile, height: tile)
                 .background(t.tile, in: Circle())
             VStack(alignment: .leading, spacing: 2) {
-                Text(email).font(.system(size: 17, weight: .medium))
-                Text(date.map { "Key compared on \(CompareCodec.day($0))" } ?? "Key compared").font(.system(size: 14)).foregroundStyle(t.textSecondary)
+                Text(email).font(.body.weight(.medium))
+                Text(date.map { "Key compared on \(CompareCodec.day($0))" } ?? "Key compared").font(.subheadline).foregroundStyle(t.textSecondary)
             }
             Spacer(minLength: 0)
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
@@ -228,13 +219,10 @@ struct UnknownRecipientNote: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("No Beebeeb account for this address. They need one to receive shared items.")
-                .font(.system(size: 13)).foregroundStyle(t.redText).padding(.leading, 4).accessibilityIdentifier("share-unknown")
+                .font(.footnote).foregroundStyle(t.redText).padding(.leading, 4).accessibilityIdentifier("share-unknown")
             ShareLink(item: "Join me on Beebeeb so I can share with you: https://beebeeb.io") {
-                HStack(spacing: 8) { Image(systemName: "envelope"); Text("Send an invite to Beebeeb").font(.system(size: 17, weight: .semibold)) }
-                    .frame(maxWidth: .infinity).frame(height: 46).foregroundStyle(t.text)
-                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.separatorStrong, lineWidth: 0.5))
-            }.accessibilityIdentifier("share-send-invite")
+                Label("Send an invite to Beebeeb", systemImage: "envelope").font(.headline).frame(maxWidth: .infinity, minHeight: 34)
+            }.buttonStyle(.glass).controlSize(.large).accessibilityIdentifier("share-send-invite")
         }
     }
 }
