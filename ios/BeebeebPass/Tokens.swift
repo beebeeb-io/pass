@@ -22,12 +22,24 @@ extension Color {
     }
 }
 
+extension Color {
+    /// 0xRRGGBB, sRGB.
+    init(hex: UInt32) {
+        self.init(.sRGB, red: Double((hex >> 16) & 255) / 255, green: Double((hex >> 8) & 255) / 255, blue: Double(hex & 255) / 255)
+    }
+}
+
 struct Theme {
     let dark: Bool
     let bg, surface, card, cardBorder, field: Color
     let text, textSecondary, textTertiary, textQuaternary: Color
     let separator, separatorStrong, tile, badge, selection: Color
     let accent, accentDeep, accentTextOn, red, redText, green: Color
+
+    /// Accent for a disabled primary button (PI-K50), the error banner tint and the wrong-word outline (PI-K51).
+    var accentDim: Color { dark ? Color(hex: 0x846204) : Color(hex: 0xf6d677) }
+    var errorTint: Color { dark ? Color(hex: 0x2c1410) : Color(hex: 0xf4ddda) }
+    var errorOutline: Color { dark ? Color(hex: 0xf54748) : Color(hex: 0xea3c3f) }
 
     static func make(dark: Bool) -> Theme {
         let amber = Color.oklch(0.82, 0.17, 84)

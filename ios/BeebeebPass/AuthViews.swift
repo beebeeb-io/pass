@@ -67,7 +67,7 @@ struct SignInView: View {
                     .underline().foregroundStyle(t.text).accessibilityIdentifier("create-account")
             }.font(.system(size: 15)).frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 20).padding(.bottom, 12)
+        .padding(.horizontal, 20).padding(.bottom, 12).tint(t.accentDeep)
     }
 }
 
@@ -126,13 +126,13 @@ struct SecondFactorView: View {
                 .disabled(backup ? code.isEmpty : code.count < 6)
         }
         .padding(.horizontal, 20).padding(.bottom, 12)
-        .onChange(of: code) { _, v in change(v) }
+        .tint(t.accentDeep).onChange(of: code) { _, v in change(v) }
         .onAppear { focused = true }
     }
 }
 
-/// PI-A23/A24: first sign-in on this device, the 12 words bring the master key. One box per word; pasting
-/// the whole phrase into any box spreads it across the boxes.
+/// PI-K50/K51 (and PI-A23/A24): first sign-in on this device, the 12 words bring the master key. One box per word;
+/// pasting the whole phrase into any box spreads it across the boxes. "approve from another device" starts the link flow.
 struct RecoveryView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
@@ -141,6 +141,14 @@ struct RecoveryView: View {
 
     private var phrase: String { words.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ") }
     private var complete: Bool { !words.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
+    /// core's "invalid recovery phrase" arrives as this message (AppModel.message).
+    private var wrongWords: Bool { app.error?.hasPrefix("These words don't match") == true }
+
+    /// A box is wrong when its word is not a BIP39 word. When all 12 are list words core cannot say which is wrong.
+    private func isWrong(_ i: Int) -> Bool {
+        let w = words[i].trimmingCharacters(in: .whitespaces).lowercased()
+        return wrongWords && !w.isEmpty && !localWordSuggestions(prefix: w, limit: 20).contains(w)
+    }
 
     private func spread(_ i: Int, _ v: String) {
         let parts = v.lowercased().split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "," }).map(String.init)
@@ -151,48 +159,97 @@ struct RecoveryView: View {
     }
 
     private func box(_ i: Int) -> some View {
-        HStack(spacing: 8) {
-            Text("\(i + 1)").font(.system(size: 11, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 16, alignment: .trailing)
+        let wrong = isWrong(i)
+        return HStack(spacing: 6) {
+            Text("\(i + 1)").font(.system(size: 10, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 14, alignment: .trailing)
             TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) }))
-                .font(.bbMono).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(i == 11 ? .go : .next)
+                .font(.system(size: 13, design: .monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(i == 11 ? .go : .next)
                 .focused($focus, equals: i)
                 .onSubmit { if i < 11 { focus = i + 1 } else if complete { go() } }
                 .accessibilityIdentifier(i == 0 ? "phrase" : "word-\(i + 1)")
         }
-        .padding(.horizontal, 10).frame(height: 44)
+        .padding(.horizontal, 8).frame(height: 37)
         .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
-        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(focus == i ? t.accent : t.cardBorder, lineWidth: focus == i ? 2 : 0.5))
+        .overlay(RoundedRectangle(cornerRadius: Radius.xl)
+            .stroke(wrong ? t.errorOutline : focus == i ? t.accentDeep : t.cardBorder, lineWidth: wrong || focus == i ? 1.5 : 0.5))
     }
 
-    private func go() { Task { await app.finishWithPhrase(phrase) } }
+    private func go() { guard complete, !app.busy else { return }; Task { await app.finishWithPhrase(phrase) } }
+
+    private var helper: Text {
+        let a = AttributedString("Your password is right. Enter your master key (12 words; paste all 12 into any box), or ")
+        var l = AttributedString("approve from another device")
+        l.link = URL(string: "bb-link://approve")
+        l.underlineStyle = .single
+        return Text(a + l + AttributedString("."))
+    }
+
+    private var banner: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.circle").font(.system(size: 14)).foregroundStyle(t.errorOutline).padding(.top, 1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("These words don't match your master key").font(.system(size: 13, weight: .bold))
+                Text("Check them against what you saved. Nothing was restored.").font(.system(size: 13))
+            }.foregroundStyle(t.text)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(t.errorTint, in: RoundedRectangle(cornerRadius: Radius.xl))
+        .accessibilityElement(children: .combine).accessibilityIdentifier("wrong-words")
+    }
+
+    private var restore: some View {
+        Button(action: go) {
+            ZStack {
+                if app.busy { ProgressView().tint(t.accentTextOn) } else {
+                    Label("Restore keys", systemImage: "key").font(.system(size: 17, weight: .semibold))
+                }
+            }
+            .frame(maxWidth: .infinity).frame(height: 50)
+            .foregroundStyle(complete ? t.accentTextOn : t.dark ? Color(hex: 0x17130f) : t.accentTextOn.opacity(0.55))
+            .background(complete ? t.accent : t.accentDim, in: RoundedRectangle(cornerRadius: Radius.xl))
+        }.disabled(!complete || app.busy).accessibilityIdentifier("recover")
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.lg) {
-                Button { Task { await app.signOut() } } label: {
-                    Label("Sign in", systemImage: "chevron.left").font(.system(size: 17))
-                }.foregroundStyle(t.text).padding(.top, Space.lg).accessibilityIdentifier("recover-back")
-                Text("Set up this device").font(.system(size: 34, weight: .bold)).tracking(-0.8)
-                Text("This iPhone doesn't have your vault key yet. Enter your master key (12 words). Beebeeb never sees it.")
-                    .font(.system(size: 17)).foregroundStyle(t.textSecondary)
-                Text("Your master key, one word per box. Paste all 12 words into any box to fill them.")
-                    .font(.system(size: 13)).foregroundStyle(t.textTertiary)
-                VStack(spacing: 8) {
-                    ForEach(0..<4, id: \.self) { r in
-                        HStack(spacing: 8) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } }
+        if app.link != nil { DeviceLinkView() } else { form }
+    }
+
+    private var form: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { Task { await app.signOut() } } label: {
+                Label("Sign in", systemImage: "chevron.left").font(.system(size: 17))
+            }.foregroundStyle(t.text).padding(.top, Space.lg).padding(.horizontal, 20).padding(.bottom, Space.md)
+                .accessibilityIdentifier("recover-back")
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.lg) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Set up this device").font(.system(size: 34, weight: .bold)).tracking(-0.8)
+                        Text("This iPhone doesn't have your encryption keys yet. Restore them to continue.")
+                            .font(.system(size: 17)).foregroundStyle(t.textSecondary)
                     }
-                }
-            }.padding(.horizontal, 20).padding(.bottom, 12)
-        }.scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom) {
-            VStack(alignment: .leading, spacing: Space.md) {
-            ErrorLine(text: app.error)
-            PrimaryButton(title: "Unlock", busy: app.busy, id: "recover", action: go).disabled(!complete)
-            Button("I've lost my master key") { if let u = URL(string: "https://app.beebeeb.io/recover-with-phrase") { UIApplication.shared.open(u) } }
-                .underline().font(.system(size: 15)).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
-                .accessibilityIdentifier("lost-phrase")
-            }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
+                    if wrongWords {
+                        banner
+                    } else {
+                        helper.font(.system(size: 13)).foregroundStyle(t.textTertiary).tint(t.text)
+                            .environment(\.openURL, OpenURLAction { _ in Task { await app.beginLink() }; return .handled })
+                            .accessibilityIdentifier("approve-other-device")
+                    }
+                    VStack(spacing: 8) {
+                        ForEach(0..<4, id: \.self) { r in
+                            HStack(spacing: 8) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } }
+                        }
+                    }
+                    if !wrongWords { ErrorLine(text: app.error) }
+                    restore
+                    Button("I've lost my master key") { if let u = URL(string: "https://app.beebeeb.io/recover-with-phrase") { UIApplication.shared.open(u) } }
+                        .underline().font(.system(size: 15)).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("lost-phrase")
+                }.padding(.horizontal, 20).padding(.bottom, 12)
+            }.scrollDismissesKeyboard(.interactively)
         }
+        .onChange(of: words) { _, _ in if app.error != nil { app.error = nil } }
+        .tint(t.accentDeep).environment(\.colorScheme, t.dark ? .dark : .light)
     }
 }
 
@@ -236,7 +293,7 @@ struct UnlockView: View {
             }
             Button("Sign out") { Task { await app.signOut() } }.foregroundStyle(t.textTertiary).accessibilityIdentifier("unlock-sign-out")
         }.padding(.horizontal, 20).padding(.bottom, 12)
-        .task { if app.faceIdEnabled { await app.unlockWithFaceID() } }
+        .tint(t.accentDeep).task { if app.faceIdEnabled { await app.unlockWithFaceID() } }
     }
 }
 
@@ -252,6 +309,8 @@ struct SignUpView: View {
     @State private var saved = false
     @State private var confirming = false
     @State private var answers = ["", "", ""]
+    @State private var again = ""
+    @FocusState private var wordFocus: Int?
 
     /// The 4-step bar covers the master key (words, confirm 3) and the password; the account steps before it have none.
     private var step: Int { app.signUpStep == .phrase ? 1 : app.signUpStep == .password ? 2 : 0 }
@@ -277,11 +336,14 @@ struct SignUpView: View {
         }
     }
 
+    private var backLabel: String { app.signUpStep == .password || (app.signUpStep == .phrase && confirming) ? "Master key" : "Back" }
+
     /// Back, then the 4-step bar (1 Master key, 2 Password); the account steps before it show Back only.
     private var header: some View {
         VStack(alignment: .leading, spacing: Space.md) {
-            Button(action: back) { Label("Back", systemImage: "chevron.left").font(.system(size: 17)) }
-                .foregroundStyle(t.text).accessibilityIdentifier("signup-back")
+            Button(action: back) {
+                Label(backLabel, systemImage: "chevron.left").font(.system(size: 17, weight: backLabel == "Back" ? .regular : .medium))
+            }.foregroundStyle(t.text).accessibilityIdentifier("signup-back")
             if step > 0 {
                 HStack(spacing: 4) {
                     ForEach(1...4, id: \.self) { i in Capsule().fill(i <= step ? t.text : t.cardBorder).frame(height: 2) }
@@ -300,6 +362,10 @@ struct SignUpView: View {
     }
 
     var body: some View {
+        Group { signUpBody }.tint(t.accentDeep).environment(\.colorScheme, t.dark ? .dark : .light)
+    }
+
+    @ViewBuilder private var signUpBody: some View {
         if app.signUpStep == .done { done } else if app.signUpStep == .creating { creating } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.lg) {
@@ -307,15 +373,6 @@ struct SignUpView: View {
                     content
                 }.padding(.horizontal, 20).padding(.bottom, 12)
             }.scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom) {
-                if app.signUpStep == .phrase && confirming {
-                    VStack(alignment: .leading, spacing: Space.md) {
-                        ErrorLine(text: app.error)
-                        PrimaryButton(title: "Confirm", busy: app.busy, id: "signup-confirm") { Task { await app.signUpConfirm(answers) } }
-                            .disabled(answers.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty })
-                    }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
-                }
-            }
         }
     }
 
@@ -353,17 +410,22 @@ struct SignUpView: View {
         case .phrase:
             if confirming { confirm } else { phrase }
         case .password:
-            title("Choose a password for this device", "Your password only unlocks your master key on this device. At least \(app.minPassword) characters.")
-            BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "signup-password", onSubmit: setPassword) {
-                Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
-            }.textContentType(.newPassword)
-            if !password.isEmpty && password.count < app.minPassword {
-                Text("Too short. Use at least \(app.minPassword) characters.").font(.system(size: 14)).foregroundStyle(t.redText)
-                    .accessibilityIdentifier("password-short")
+            let c = localPasswordCheck(password: password)
+            title("Choose a password for this device", "Your password only unlocks your master key on this device.")
+            PwField(label: "Password", text: $password, id: "signup-password", reveal: $reveal)
+                .textContentType(.newPassword)
+            StrengthBar(password: password, minLength: app.minPassword, score: Int(c.score))
+            ConfirmPwField(text: $again, reveal: reveal, onSubmit: setPassword)
+                .textContentType(.newPassword)
+            if !again.isEmpty && password != again {
+                Text("The two passwords don't match.").font(.system(size: 14)).foregroundStyle(t.redText)
+                    .accessibilityIdentifier("password-mismatch")
             }
+            Text("Checked against known breaches on Beebeeb's own servers. Only a short hash prefix leaves this iPhone, never the password.")
+                .font(.system(size: 12)).foregroundStyle(t.textTertiary)
             ErrorLine(text: app.error)
-            PrimaryButton(title: "Create account", busy: app.busy, id: "signup-set-password", action: setPassword)
-                .disabled(password.count < app.minPassword)
+            PrimaryButton(title: "Continue", busy: app.busy, id: "signup-set-password", action: setPassword)
+                .modifier(DimWhenDisabled()).disabled(!passwordValid)
         default: EmptyView()
         }
     }
@@ -403,14 +465,47 @@ struct SignUpView: View {
     }
 
     private var confirm: some View {
-        VStack(alignment: .leading, spacing: Space.lg) {
-            title("Confirm your master key", "Type words \(app.challenge.map(String.init).joined(separator: ", ")) of your master key.")
+        let n = app.challenge.map(String.init)
+        let list = n.count == 3 ? "\(n[0]), \(n[1]) and \(n[2])" : n.joined(separator: ", ")
+        let prefix = wordFocus.map { answers[$0].trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
+        let hints = prefix.isEmpty ? [] : Array(localWordSuggestions(prefix: prefix, limit: 3))
+        return VStack(alignment: .leading, spacing: Space.lg) {
+            title("Confirm your master key", "Type words \(list) of your master key.")
             ForEach(0..<3, id: \.self) { i in
-                BBField(label: "Word \(i < app.challenge.count ? app.challenge[i] : 0)", icon: "textformat",
-                        text: Binding(get: { answers[i] }, set: { answers[i] = $0 }), id: "signup-word-\(i + 1)", labelId: "signup-word-label-\(i + 1)") { EmptyView() }
+                wordField(i)
             }
-            Button("Show the words again") { confirming = false }
-                .underline().font(.system(size: 14)).foregroundStyle(t.textSecondary).accessibilityIdentifier("signup-show-again")
+            HStack(spacing: 8) {
+                Text("Suggestions:").font(.system(size: 14)).foregroundStyle(t.textTertiary)
+                ForEach(hints, id: \.self) { w in
+                    Button { if let f = wordFocus { answers[f] = w; wordFocus = f < 2 ? f + 1 : nil } } label: {
+                        Text(w).font(.system(size: 14, weight: .medium)).padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(t.badge, in: Capsule())
+                    }.foregroundStyle(t.text).accessibilityIdentifier("suggestion-\(w)")
+                }
+                Spacer(minLength: 0)
+                Button("Show the words again") { confirming = false }
+                    .underline().font(.system(size: 14)).foregroundStyle(t.text).accessibilityIdentifier("signup-show-again")
+            }
+            ErrorLine(text: app.error)
+            PrimaryButton(title: "Confirm", busy: app.busy, id: "signup-confirm") { Task { await app.signUpConfirm(answers) } }
+                .modifier(DimWhenDisabled()).disabled(answers.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty })
+        }
+        .onAppear { wordFocus = 0 }
+    }
+
+    private func wordField(_ i: Int) -> some View {
+        let focused = wordFocus == i
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Word \(i < app.challenge.count ? app.challenge[i] : 0)").font(.system(size: 13, weight: .medium))
+                .foregroundStyle(t.textSecondary).padding(.leading, 4).accessibilityIdentifier("signup-word-label-\(i + 1)")
+            TextField("", text: Binding(get: { answers[i] }, set: { answers[i] = $0 }))
+                .font(.system(size: 17, design: .monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .focused($wordFocus, equals: i).submitLabel(i == 2 ? .done : .next)
+                .onSubmit { wordFocus = i < 2 ? i + 1 : nil }
+                .accessibilityIdentifier("signup-word-\(i + 1)")
+                .padding(.horizontal, 14).frame(height: 42)
+                .background(focused ? t.card : t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(focused ? t.accentDeep : t.cardBorder, lineWidth: focused ? 1.5 : 0.5))
         }
     }
 
@@ -446,8 +541,9 @@ struct SignUpView: View {
         guard code.count >= app.codeLength, !app.busy else { return }
         Task { await app.signUpVerify(code) }
     }
+    private var passwordValid: Bool { password.count >= app.minPassword && password == again }
     private func setPassword() {
-        guard password.count >= app.minPassword, !app.busy else { return }
+        guard passwordValid, !app.busy else { return }
         Task { await app.signUpPassword(password) }
     }
 }
@@ -460,5 +556,28 @@ struct CheckToggle: ToggleStyle {
                 configuration.label
             }
         }.buttonStyle(.plain)
+    }
+}
+
+/// PI-K03 "Confirm password": lock and dots, no eye (the Password field above reveals both).
+private struct ConfirmPwField: View {
+    @Environment(\.theme) private var t
+    @Binding var text: String
+    var reveal: Bool
+    var onSubmit: () -> Void
+    @FocusState private var focused: Bool
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Confirm password").font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
+            HStack(spacing: 10) {
+                Image(systemName: "lock").foregroundStyle(t.textTertiary).frame(width: 18)
+                Group { if reveal { TextField("", text: $text) } else { SecureField("", text: $text) } }
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .focused($focused).accessibilityIdentifier("signup-password-again").submitLabel(.go).onSubmit(onSubmit)
+            }
+            .font(.system(size: 17)).padding(.horizontal, 14).frame(height: 46)
+            .background(focused ? t.card : t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(focused ? t.accentDeep : t.cardBorder, lineWidth: focused ? 1.5 : 0.5))
+        }
     }
 }
