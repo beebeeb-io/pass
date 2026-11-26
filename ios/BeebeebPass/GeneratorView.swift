@@ -21,59 +21,45 @@ struct GeneratorSheet: View {
     private var strength: String { entropy >= 100 ? "Excellent" : entropy >= 75 ? "Strong" : entropy >= 50 ? "Fair" : "Weak" }
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Own header row: the title is centred between Cancel and an equal-width spacer, and the content
-            // starts below it (the inline nav bar of a detent sheet drew the title over the value field).
-            ZStack {
-                Text("Generate password").font(.system(size: 17, weight: .semibold)).foregroundStyle(t.text)
-                HStack {
-                    Button("Cancel") { dismiss() }.foregroundStyle(t.textSecondary).accessibilityIdentifier("close-generator")
-                    Spacer()
+        NavigationStack {
+            Form {
+                Section {
+                    Text(password).font(.title3.monospaced()).lineLimit(3).minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                        .accessibilityIdentifier("generated")
+                    ProgressView(value: min(1, entropy / 120)).tint(entropy >= 50 ? t.green : t.red)
+                    HStack {
+                        Label("\(strength) · \(Int(entropy)) bits", systemImage: "shield").font(.subheadline).foregroundStyle(t.accentDeep)
+                            .accessibilityIdentifier("strength")
+                        Spacer()
+                        Button { regenerate() } label: { Label("New", systemImage: "arrow.triangle.2.circlepath") }
+                            .buttonStyle(.borderless).accessibilityIdentifier("regenerate")
+                        Button {
+                            UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: password]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
+                            copied = true
+                        } label: { Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") }
+                            .buttonStyle(.borderless).accessibilityIdentifier("copy-generated")
+                    }
                 }
-            }
-            .font(.system(size: 17)).padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 12)
-            ScrollView {
-            VStack(alignment: .leading, spacing: Space.lg) {
-                Text(password).font(.system(size: 20, design: .monospaced)).lineLimit(3).minimumScaleFactor(0.7)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(14).textSelection(.enabled)
-                    .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
-                    .accessibilityIdentifier("generated")
-                Capsule().fill(t.field).frame(height: 4).overlay(alignment: .leading) {
-                    GeometryReader { g in Capsule().fill(entropy >= 50 ? t.green : t.red).frame(width: g.size.width * min(1, entropy / 120)) }
-                }
-                HStack {
-                    Label("\(strength) · \(Int(entropy)) bits", systemImage: "shield").font(.system(size: 14)).foregroundStyle(t.accentDeep)
-                        .accessibilityIdentifier("strength")
-                    Spacer()
-                    Button { regenerate() } label: { Label("New", systemImage: "arrow.triangle.2.circlepath") }.accessibilityIdentifier("regenerate")
-                    Button {
-                        UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: password]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
-                        copied = true
-                    } label: { Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") }.accessibilityIdentifier("copy-generated")
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack { Text("Length"); Spacer(); Text("\(Int(length))").font(.bbMono) }
-                    Slider(value: $length, in: 8...40, step: 1).tint(t.accent).accessibilityIdentifier("length")
-                }
-                VStack(spacing: 0) {
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack { Text("Length"); Spacer(); Text("\(Int(length))").font(.bbMono) }
+                        Slider(value: $length, in: 8...40, step: 1).tint(t.accent).accessibilityIdentifier("length")
+                    }
                     Toggle("Uppercase (A–Z)", isOn: $upper).accessibilityIdentifier("opt-upper")
-                    Divider().overlay(t.separator)
                     Toggle("Lowercase (a–z)", isOn: $lower).accessibilityIdentifier("opt-lower")
-                    Divider().overlay(t.separator)
                     Toggle("Numbers (0–9)", isOn: $digits).accessibilityIdentifier("opt-digits")
-                    Divider().overlay(t.separator)
                     Toggle("Symbols (!@#)", isOn: $symbols).accessibilityIdentifier("opt-symbols")
                 }
-                .padding(.horizontal, 14).padding(.vertical, 4)
-                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
             }
-            .padding(.horizontal, 16).padding(.bottom, 12)
+            .navigationTitle("Generate password").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("close-generator") } }
+            .safeAreaInset(edge: .bottom) {
+                PrimaryButton(title: "Use password", id: "use-password") { onUse(password); dismiss() }
+                    .padding(.horizontal, 16).padding(.bottom, 8)
             }
-            PrimaryButton(title: "Use password", id: "use-password") { onUse(password); dismiss() }
-                .padding(.horizontal, 16).padding(.bottom, 16)
         }
-        .tint(t.accent).background(t.surface)
+        .tint(t.accent)
         .onAppear { regenerate() }
         .onChange(of: length) { _, _ in regenerate() }
         .onChange(of: lower) { _, _ in fix() }
