@@ -251,7 +251,7 @@ struct ItemEditor: View {
                 if let i = draft.fields.firstIndex(where: { $0.name.lowercased() == "password" }) {
                     draft.fields[i].value = pw; reveal.insert(draft.fields[i].id)
                 }
-            }.presentationDetents([.medium, .large])
+            }.presentationDetents([.large])
         }
         .sheet(isPresented: $scanning) { ScanView { draft.totp = $0 }.presentationDetents([.large]) }
         .onAppear { app.error = nil; if original == nil { original = draft } }
@@ -308,7 +308,7 @@ struct ItemEditor: View {
             HStack(spacing: 10) {
                 if let ic = Self.icon(key) { Image(systemName: ic).font(.system(size: 15)).foregroundStyle(t.textTertiary) }
                 Group {
-                    if field.hidden && !reveal.contains(field.id) { SecureField(field.name, text: f.value) }
+                    if field.hidden && !reveal.contains(field.id) { SecureField(field.name, text: f.value).id("secure-\(field.id)") }
                     else if field.kind == "multiline" { TextField(field.name, text: f.value, axis: .vertical).lineLimit(2...6) }
                     else { TextField(field.name, text: f.value) }
                 }

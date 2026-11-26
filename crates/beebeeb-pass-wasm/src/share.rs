@@ -1,14 +1,14 @@
 //! Vault and item sharing (tasks 41, 78): thin wrappers over `beebeeb_pass::share`.
 
-use beebeeb_pass::PassError;
 use beebeeb_pass::api::Role;
 use beebeeb_pass::cache::PassCache;
 use beebeeb_pass::peers::{self, PeerStore};
 use beebeeb_pass::share;
+use beebeeb_pass::PassError;
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 
-use crate::session::{PassSession, err, now_ms, pe, to_js, uuid};
+use crate::session::{err, now_ms, pe, to_js, uuid, PassSession};
 
 // The pin store of this page (crypto-review H1.4/H1.5). The host persists it as the KV blob `peers`: `peersLoad` after
 // unlock, `peersBlob` whenever `peersDirty()` is true. One per page (wasm is single-threaded); an async call works on a
@@ -111,6 +111,15 @@ impl PassSession {
             .map_err(pe);
         peers_put(store);
         r
+    }
+
+    /// Owner/manager cancels a pending invite of the vault.
+    #[wasm_bindgen(js_name = cancelInvite)]
+    pub async fn cancel_invite(&self, vault_id: &str, invite_id: &str) -> Result<(), JsError> {
+        let vid = uuid(vault_id)?;
+        share::cancel_invite(&self.auth, &vid, invite_id)
+            .await
+            .map_err(pe)
     }
 
     /// This account's own user id (for the "You" row of a member list).

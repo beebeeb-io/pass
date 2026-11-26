@@ -35,6 +35,7 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 struct Fake {
     inner: Rc<LocalTransport<MemoryBackend>>,
     writes: Rc<Cell<u32>>,
+    history: Rc<Cell<u32>>,
     viewer: Rc<std::cell::RefCell<Vec<Uuid>>>,
 }
 
@@ -74,6 +75,7 @@ impl PassTransport for Fake {
         self.inner.delete_item(v, i, b).await
     }
     async fn item_history(&self, v: &Uuid, i: &Uuid) -> Result<HistoryResponse, TransportError> {
+        self.history.set(self.history.get() + 1);
         self.inner.item_history(v, i).await
     }
     async fn delete_vault(&self, v: &Uuid, b: u64) -> Result<(), TransportError> {
@@ -143,6 +145,7 @@ fn owned_vaults_copy_byte_for_byte_and_shared_is_skipped() {
                     .unwrap(),
             ),
             writes: Rc::new(Cell::new(0)),
+            history: Rc::new(Cell::new(0)),
             viewer: Default::default(),
         };
         let mut seed = SyncClient::new(
@@ -248,6 +251,9 @@ fn owned_vaults_copy_byte_for_byte_and_shared_is_skipped() {
         );
         assert_eq!(plan.vaults.iter().map(|v| v.passkeys).sum::<usize>(), 1);
         assert_eq!(plan.vaults.iter().map(|v| v.attachments).sum::<usize>(), 1);
+        // po-90: the plan makes no item_history request and reports none dropped.
+        assert_eq!(fake.history.get(), 0, "plan asked for item history");
+        assert!(plan.vaults.iter().all(|v| v.history_dropped == 0));
 
         let backend = MemoryBackend::default();
         let local = LocalTransport::open(backend.clone()).await.unwrap();
@@ -268,7 +274,7 @@ fn owned_vaults_copy_byte_for_byte_and_shared_is_skipped() {
         assert!(local.vault_ids().is_empty());
 
         let mut last = 0;
-        let rep = downgrade::run(
+        let (rep, revs) = downgrade::run_with_revisions(
             &mut remote,
             &account_root,
             &local,
@@ -278,6 +284,26 @@ fn owned_vaults_copy_byte_for_byte_and_shared_is_skipped() {
         )
         .await
         .unwrap();
+        // po-90: each copied vault's revision comes back, the one the account listed.
+        assert_eq!(revs.len(), 2);
+        for r in &revs {
+            let row = remote.vault_rows().iter().find(|x| x.id == r.id).unwrap();
+            assert_eq!(r.vault, row.revision);
+            let now = fake.inner.list_items(&r.id, 0).await.unwrap();
+            assert_eq!(r.items, now.revision);
+        }
+        // A change after the copy moves the items revision, so the desktop can tell and not delete.
+        seed.save_item(
+            &ids[0],
+            &Uuid::new_v4(),
+            Item::new(ItemType::Note, "late", 9),
+        )
+        .await
+        .unwrap();
+        fake.writes.set(0);
+        let old = revs.iter().find(|r| r.id == ids[0]).unwrap();
+        let now = fake.inner.list_items(&ids[0], 0).await.unwrap();
+        assert_ne!(old.items, now.revision);
         assert_eq!(rep.items_total, want.len());
         assert_eq!(rep.items_ok, want.len());
         assert_eq!((rep.attachments_ok, rep.attachments_total), (1, 1));

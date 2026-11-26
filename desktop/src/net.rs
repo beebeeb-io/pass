@@ -363,7 +363,7 @@ pub mod fake {
                     .unwrap();
                     let sent: serde_json::Value = serde_json::from_str(&body.unwrap()).unwrap();
                     let mut r = sent["response"].as_str().unwrap_or("").to_string();
-                    while r.len() % 4 != 0 {
+                    while !r.len().is_multiple_of(4) {
                         r.push('=');
                     }
                     if beebeeb_pass::api::unb64(&r).is_ok_and(|b| b == want.as_bytes()) {

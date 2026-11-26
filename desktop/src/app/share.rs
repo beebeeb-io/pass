@@ -98,7 +98,7 @@ type Apply = Box<dyn FnOnce(&mut State) + Send>;
 impl State {
     /// Run `work` off the UI thread; what it returns is applied to the state when it is done.
     fn share_job(&mut self, work: impl FnOnce(&Shared) -> Apply + Send + 'static) {
-        if self.busy {
+        if self.busy || self.is_local() {
             return;
         }
         self.share.problem = None;

@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use beebeeb_pass::local::{LocalRoot, LocalRootFile, PASSWORD_CREDENTIAL};
+use beebeeb_pass::local::{
+    master_key_word_suggestions, LocalCreate as CoreLocalCreate, LocalRoot, LocalRootFile,
+    PASSWORD_CREDENTIAL,
+};
 use beebeeb_pass::model::VaultMeta;
 use beebeeb_pass::store::{LocalBackend, LocalTransport};
 use beebeeb_pass::PassError;
@@ -59,8 +62,31 @@ pub fn local_password_check(password: String) -> PasswordCheckFfi {
     PasswordCheckFfi {
         ok: e.meets_minimum,
         score: e.strength.level(),
-        min_length: e.min_length as u32,
+        min_length: e.min_length,
     }
+}
+
+/// Verify-only: are these 12 words this store's? Err `wrong_words` if not; no password, no write.
+#[uniffi::export]
+pub fn local_check_master_key(storage: Arc<dyn LocalStorage>, words: String) -> R<()> {
+    let b = StorageBackend(storage);
+    let file = load_file(&b)?;
+    Ok(LocalRoot::check_master_key(&file, &words)?)
+}
+
+/// Remove this local vault from the device after checking the 12 words (`wrong_words` if wrong,
+/// nothing touched). Deletes the vault file, attachments, device unlock secrets and snapshot.
+#[uniffi::export]
+pub fn remove_local_vault_from_device(storage: Arc<dyn LocalStorage>, words: String) -> R<()> {
+    let b = StorageBackend(storage);
+    let file = load_file(&b)?;
+    Ok(block_on(LocalRoot::remove_from_device(&file, &words, &b))?)
+}
+
+/// BIP39 word suggestions for a typed prefix (case-insensitive), at most `limit`.
+#[uniffi::export]
+pub fn local_word_suggestions(prefix: String, limit: u32) -> Vec<String> {
+    master_key_word_suggestions(&prefix, limit as usize)
 }
 
 #[uniffi::export]
@@ -100,6 +126,12 @@ fn open_session(
 }
 
 impl PassSession {
+    fn require_unlocked_local(&self) -> R<()> {
+        let g = self.g();
+        g.local.as_ref().ok_or(PassError::Locked)?;
+        Ok(())
+    }
+
     /// The local root file, or `needs_account`-free `no_local_vault` outside local mode.
     fn local_file(&self) -> R<(StorageBackend, LocalRootFile)> {
         let g = self.g();
@@ -110,6 +142,103 @@ impl PassSession {
         let b = StorageBackend(st);
         let f = load_file(&b)?;
         Ok((b, f))
+    }
+}
+
+/// Opens the session over a freshly saved root and gives it the "Personal" vault.
+fn new_local_session(
+    storage: Arc<dyn LocalStorage>,
+    fetch: Arc<dyn HttpFetch>,
+    root: LocalRoot,
+) -> R<Arc<PassSession>> {
+    let s = open_session(storage, fetch, root)?;
+    {
+        let mut g = s.g();
+        let g = &mut *g;
+        let root = Inner::root_in(&g.auth, &g.local)?;
+        block_on(g.client.create_new_vault(
+            root,
+            &VaultMeta {
+                name: "Personal".into(),
+                icon: String::new(),
+                color: String::new(),
+            },
+        ))?;
+    }
+    Ok(s)
+}
+
+/// A local create in progress, master key first: `words`, `confirm_words`, then `finish` with the
+/// password. Errors: `wrong_words`, `phrase_not_confirmed`, `wrong_state` (spent).
+#[derive(uniffi::Object)]
+pub struct LocalCreate {
+    inner: std::sync::Mutex<Option<CoreLocalCreate>>,
+}
+
+impl LocalCreate {
+    fn with<T>(&self, f: impl FnOnce(&mut CoreLocalCreate) -> R<T>) -> R<T> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        f(g.as_mut().ok_or_else(|| PassFfiError::msg("wrong_state"))?)
+    }
+}
+
+#[uniffi::export]
+impl LocalCreate {
+    /// Generates the master key (12 words).
+    #[uniffi::constructor]
+    pub fn begin() -> R<Arc<Self>> {
+        Ok(Arc::new(Self {
+            inner: std::sync::Mutex::new(Some(CoreLocalCreate::begin()?)),
+        }))
+    }
+
+    /// The 12 recovery words, space separated; shown once.
+    pub fn words(&self) -> R<String> {
+        self.with(|c| {
+            let w: Vec<_> = c.words().iter().map(|w| w.to_string()).collect();
+            Ok(zeroize::Zeroizing::new(w.join(" ")).to_string())
+        })
+    }
+
+    /// The 1-based word positions `confirm_words` asks for.
+    pub fn challenge_positions(&self) -> R<Vec<u32>> {
+        self.with(|c| {
+            Ok(c.challenge_positions()
+                .into_iter()
+                .map(|p| p as u32)
+                .collect())
+        })
+    }
+
+    /// `answers` are in the order of `challenge_positions()`. Fails `wrong_words`.
+    pub fn confirm_words(&self, answers: Vec<String>) -> R<()> {
+        self.with(|c| Ok(c.confirm_words(&answers)?))
+    }
+
+    /// Seals the root under `password`, saves it and opens the unlocked session with a "Personal"
+    /// vault. Fails `phrase_not_confirmed` before the words are confirmed, `already_exists` if the
+    /// storage holds a vault. Spent after a successful call.
+    pub fn finish(
+        &self,
+        storage: Arc<dyn LocalStorage>,
+        fetch: Arc<dyn HttpFetch>,
+        password: String,
+        now_ms: i64,
+    ) -> R<Arc<PassSession>> {
+        let b = StorageBackend(storage.clone());
+        if block_on(LocalRootFile::load(&b))?.is_some() {
+            return Err(PassFfiError::msg("already_exists"));
+        }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = g.take().ok_or_else(|| PassFfiError::msg("wrong_state"))?;
+        if !c.is_confirmed() {
+            *g = Some(c);
+            return Err(PassError::Auth("phrase_not_confirmed".into()).into());
+        }
+        drop(g);
+        let (root, file) = c.finish(&password, now_ms)?;
+        block_on(file.save(&b))?;
+        new_local_session(storage, fetch, root)
     }
 }
 
@@ -130,21 +259,7 @@ impl PassSession {
         }
         let (root, file) = LocalRoot::create(&password, now_ms)?;
         block_on(file.save(&b))?;
-        let s = open_session(storage, fetch, root)?;
-        {
-            let mut g = s.g();
-            let g = &mut *g;
-            let root = Inner::root_in(&g.auth, &g.local)?;
-            block_on(g.client.create_new_vault(
-                root,
-                &VaultMeta {
-                    name: "Personal".into(),
-                    icon: String::new(),
-                    color: String::new(),
-                },
-            ))?;
-        }
-        Ok(s)
+        new_local_session(storage, fetch, root)
     }
 
     /// Opens with the password. Fails `wrong_password`.
@@ -194,6 +309,9 @@ impl PassSession {
     }
 
     pub fn local_add_secret(&self, credential: String, secret: Vec<u8>) -> R<()> {
+        if credential == PASSWORD_CREDENTIAL {
+            return Err(PassFfiError::msg("reserved credential name"));
+        }
         let secret = secret32(secret)?;
         let (b, mut file) = self.local_file()?;
         {
@@ -209,6 +327,7 @@ impl PassSession {
             return Err(PassFfiError::msg("reserved credential name"));
         }
         let (b, mut file) = self.local_file()?;
+        self.require_unlocked_local()?;
         file.remove_secret(&credential);
         Ok(block_on(file.save(&b))?)
     }
@@ -224,6 +343,7 @@ impl PassSession {
 
     pub fn local_mark_phrase_saved(&self) -> R<()> {
         let (b, mut file) = self.local_file()?;
+        self.require_unlocked_local()?;
         file.phrase_saved = true;
         Ok(block_on(file.save(&b))?)
     }

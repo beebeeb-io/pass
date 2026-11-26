@@ -135,7 +135,17 @@ impl Inner {
         beebeeb_pass::lock::lock(&mut self.auth);
         self.client.lock();
         self.local = None;
-        self.client = new_client(&self.driver);
+        // A locked local session must never reach HTTP: rebuild over the local store.
+        self.client = match self.storage.clone() {
+            Some(st) => {
+                match block_on(LocalTransport::open(crate::local::StorageBackend(st))) {
+                    Ok(store) => new_local_client(store),
+                    // Unreadable store: keep the old (already locked) local client.
+                    Err(_) => std::mem::replace(&mut self.client, new_client(&self.driver)),
+                }
+            }
+            None => new_client(&self.driver),
+        };
     }
 }
 

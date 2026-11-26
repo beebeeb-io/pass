@@ -156,8 +156,14 @@ impl State {
     /// just been accepted). A job like any other, so nothing else uses the session until it is gone.
     fn end_half_session(&mut self) {
         let session = self.session.clone();
+        // Mid-upgrade the local vault is open: only the account sign-in ends.
+        let upgrading = self.upgrade.active;
         self.spawn(move || {
-            flow::sign_out_session(&session);
+            if upgrading {
+                flow::upgrade::end_account(&session);
+            } else {
+                flow::sign_out_session(&session);
+            }
             Done::Apply(Box::new(|_: &mut State| {}))
         });
     }
@@ -548,6 +554,31 @@ mod tests {
         s.code_pass_done(State::code_attempt(), Ok(false));
         assert_eq!(s.screen, Screen::NotEnabled);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// po-67: sign-out on a local vault erases keybag, PINs and snapshot only; the vault files under local/
+    /// stay, so the vault opens again with its password or master key. The sidebar no longer offers it.
+    #[test]
+    fn sign_out_keeps_the_local_vault_files() {
+        let dir = std::env::temp_dir().join(format!("bb-pass-so-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let server = crate::net::fake::Server::default();
+        let mut s = State::with(
+            dir.clone(),
+            Net::new(server),
+            "http://test/api".into(),
+            false,
+        );
+        s.test_make_local("a long local test password 42");
+        assert!(
+            s.is_local() && crate::local::has_local(&dir),
+            "{:?}",
+            s.problem
+        );
+        s.sign_out();
+        assert!(crate::local::has_local(&dir));
+        assert!(s.is_local());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

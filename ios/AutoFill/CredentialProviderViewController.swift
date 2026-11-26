@@ -7,6 +7,7 @@ import UIKit
 /// All crypto stays in the crates (uniffi); this only holds screen state.
 final class CredentialProviderViewController: ASCredentialProviderViewController {
     private var model: AutoFillModel?
+    private var passkeyModel: PasskeyModel?
 
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         let host = serviceIdentifiers.compactMap { AutoFillModel.host(of: $0.identifier) }.first ?? ""
@@ -28,6 +29,54 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         view.addSubview(hosting.view)
         hosting.didMove(toParent: self)
         // Face ID first when it is set up; the sheet shows the locked frame while it runs (PI-09).
+        Task { await m.start() }
+    }
+
+    // MARK: passkeys (iOS 17+, Passkeys.swift)
+
+    override func prepareInterface(forPasskeyRegistration registrationRequest: ASCredentialRequest) {
+        guard let req = registrationRequest as? ASPasskeyCredentialRequest else {
+            extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.failed.rawValue))
+            return
+        }
+        presentPasskey(.register(req))
+    }
+
+    /// The user picked "Passwords" in the sign-in sheet and a passkey request is active.
+    override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier],
+                                        requestParameters: ASPasskeyCredentialRequestParameters) {
+        presentPasskey(.assert(rp: requestParameters.relyingPartyIdentifier, clientDataHash: requestParameters.clientDataHash,
+                               allowed: requestParameters.allowedCredentials, credentialID: nil))
+    }
+
+    /// The system already picked one passkey (QuickType); unlock, then sign.
+    override func prepareInterfaceToProvideCredential(for credentialRequest: ASCredentialRequest) {
+        guard let req = credentialRequest as? ASPasskeyCredentialRequest else { return }
+        guard let id = req.credentialIdentity as? ASPasskeyCredentialIdentity else { return }
+        presentPasskey(.assert(rp: id.relyingPartyIdentifier, clientDataHash: req.clientDataHash,
+                               allowed: [id.credentialID], credentialID: id.credentialID))
+    }
+
+    override func provideCredentialWithoutUserInteraction(for credentialRequest: ASCredentialRequest) {
+        extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain,
+                                                          code: ASExtensionError.userInteractionRequired.rawValue))
+    }
+
+    private func presentPasskey(_ op: PasskeyOp) {
+        let m = PasskeyModel(
+            op: op,
+            completeRegistration: { [weak self] c in self?.extensionContext.completeRegistrationRequest(using: c) },
+            completeAssertion: { [weak self] a in self?.extensionContext.completeAssertionRequest(using: a) },
+            done: { [weak self] r in
+                if case .failure(let e) = r { self?.extensionContext.cancelRequest(withError: e) }
+            })
+        passkeyModel = m
+        let hosting = UIHostingController(rootView: Themed { PasskeySheet().environmentObject(m) })
+        addChild(hosting)
+        hosting.view.frame = view.bounds
+        hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(hosting.view)
+        hosting.didMove(toParent: self)
         Task { await m.start() }
     }
 
@@ -55,7 +104,14 @@ final class AutoFillModel: ObservableObject {
     @Published var searching = false
     @Published var query = ""
     @Published var faceIdFailed = false
+    /// Face ID is offered for the offline vault until the first prompt says it is unavailable (no way to ask
+    /// the keychain without prompting).
+    @Published private var localFaceIdGone = false
+    /// A password unlock of the offline vault died with the extension (Argon2 256 MiB): do not run it again
+    /// unprompted, send the user to Face ID or the app.
+    @Published var killedBefore = false
 
+    let isLocal: Bool
     let host: String
     let pick: (String, String) -> Void
     let cancel: () -> Void
@@ -68,10 +124,15 @@ final class AutoFillModel: ObservableObject {
         let base = (Bundle.main.object(forInfoDictionaryKey: "BBApiBase") as? String) ?? "https://api.beebeeb.io/api"
         fetch = URLSessionFetch(base: base)
         session = PassSession.signedOut(fetch: fetch)
+        isLocal = localExists(storage: GroupStorage.shared)
     }
 
-    var hasFaceId: Bool { store.faceIdEnabled }
-    var signedIn: Bool { store.sealed != nil }
+    var hasFaceId: Bool { isLocal ? !localFaceIdGone : store.faceIdEnabled }
+    var signedIn: Bool { isLocal || store.sealed != nil }
+
+    private static let localFaceCredential = "face-id"
+    private static let openingKey = "autofill-local-password-open"
+    private static var flags: UserDefaults? { UserDefaults(suiteName: GroupStorage.groupId) }
 
     var matches: [AFItem] { all.filter { Self.matches($0.urls, host: host) } }
     var searchResults: [AFItem] {
@@ -103,11 +164,13 @@ final class AutoFillModel: ObservableObject {
     // MARK: unlock
 
     func start() async {
+        if isLocal { await startLocal(); return }
         if !signedIn { phase = .error("Open Beebeeb Pass and sign in first."); return }
         if hasFaceId { await unlockWithFaceId() } else { phase = .password }
     }
 
     func unlockWithFaceId() async {
+        if isLocal { await unlockLocalWithFaceId(); return }
         guard let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { phase = .password; return }
         phase = .locked; faceIdFailed = false
         let secret: String
@@ -117,8 +180,79 @@ final class AutoFillModel: ObservableObject {
     }
 
     func unlock(password: String) async {
+        if isLocal { await unlockLocal(password: password); return }
         guard let sealed = store.sealed, let sealedSession = store.sealedSession else { return }
         await open(sealed: sealed, password: password, sealedSession: sealedSession)
+    }
+
+    // MARK: offline vault (no network, no account)
+
+    private func startLocal() async {
+        if Self.flags?.bool(forKey: Self.openingKey) == true {
+            // The last password unlock never finished: the system most likely killed the extension for memory.
+            Self.flags?.removeObject(forKey: Self.openingKey)
+            killedBefore = true
+            phase = .error("Pass ran out of memory unlocking with your password. Use Face ID or open Beebeeb Pass.")
+            return
+        }
+        await unlockLocalWithFaceId()
+    }
+
+    private func unlockLocalWithFaceId() async {
+        phase = .locked; faceIdFailed = false; killedBefore = false
+        switch await store.localFaceIdSecretResult(reason: "Unlock Beebeeb Pass to fill a login") {
+        case .secret(let secret):
+            await openLocal(secret: secret, password: nil)
+        case .cancelled, .failed:
+            faceIdFailed = true
+        case .unavailable:
+            localFaceIdGone = true; phase = .password
+        }
+    }
+
+    private func unlockLocal(password: String) async {
+        Self.flags?.set(true, forKey: Self.openingKey)
+        await openLocal(secret: nil, password: password)
+        Self.flags?.removeObject(forKey: Self.openingKey)
+    }
+
+    private func openLocal(secret: Data?, password: String?) async {
+        let f = fetch
+        let wasPassword = phase == .password
+        wrongPassword = false
+        phase = .loading
+        let result: Result<[AFItem], Error> = await Task.detached(priority: .userInitiated) {
+            do {
+                let s: PassSession
+                if let secret {
+                    s = try PassSession.localOpenSecret(storage: GroupStorage.shared, fetch: f,
+                                                        credential: Self.localFaceCredential, secret: secret)
+                } else {
+                    s = try PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: password ?? "")
+                }
+                defer { s.lock() }
+                return .success(try Self.logins(s))
+            } catch { return .failure(error) }
+        }.value
+        switch result {
+        case .success(let list): all = list; phase = .ready
+        case .failure(let e):
+            let m = AppModelMessage.text(e)
+            if wasPassword && (m == "Wrong email or password." || m.contains("wrong_password")) { wrongPassword = true; phase = .password }
+            else if secret != nil { localFaceIdGone = true; phase = .password }   // the secret no longer opens the vault
+            else { phase = .error(m) }
+        }
+    }
+
+    nonisolated private static func logins(_ s: PassSession) throws -> [AFItem] {
+        var out: [AFItem] = []
+        for v in try Decode.vaults(try s.listVaults()) {
+            for row in try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id) where row.item.type == "login" {
+                out.append(AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
+                                  password: row.item.password ?? "", urls: row.item.urls))
+            }
+        }
+        return out.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
     private func open(sealed: Data, password: String, sealedSession: Data) async {
@@ -306,7 +440,9 @@ struct AutoFillSheet: View {
             Text(msg).font(.system(size: 15)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                 .accessibilityIdentifier("af-error")
             Spacer()
-            if m.signedIn {
+            if m.killedBefore && m.hasFaceId {
+                PrimaryButton(title: "Use Face ID", id: "af-retry") { Task { await m.unlockWithFaceId() } }
+            } else if m.signedIn {
                 PrimaryButton(title: "Try again", id: "af-retry") { Task { await m.start() } }
             }
             Button("Cancel") { m.cancel() }.font(.system(size: 17, weight: .semibold)).padding(.vertical, 12)
