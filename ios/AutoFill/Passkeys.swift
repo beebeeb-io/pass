@@ -323,7 +323,7 @@ final class PasskeyModel: ObservableObject {
     #endif
 }
 
-// MARK: views (PI-09i, nearest PI-09 for registration)
+// MARK: views (PI-09i, nearest PI-09 for registration, PI-O10 save)
 
 struct PasskeySheet: View {
     @EnvironmentObject var m: PasskeyModel
@@ -331,71 +331,65 @@ struct PasskeySheet: View {
     @State private var password = ""
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            switch m.phase {
-            case .locked, .loading: locked
-            case .password: passwordEntry
-            case .confirmRegister: confirm
-            case .pick: pick
-            case .error(let msg): errorView(msg)
-            }
+        NavigationStack {
+            content
+                .navigationTitle("Pass")
+                .navigationSubtitle(m.rp)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { m.cancel() }.accessibilityIdentifier("pk-cancel")
+                    }
+                }
         }
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(t.surface.ignoresSafeArea())
     }
 
-    private var header: some View {
-        VStack(spacing: 6) {
-            ZStack {
-                HStack {
-                    Button("Cancel") { m.cancel() }.font(.system(size: 17)).foregroundStyle(t.textSecondary)
-                        .accessibilityIdentifier("pk-cancel")
-                    Spacer()
-                }
-                HStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 5).fill(t.accent).frame(width: 20, height: 20)
-                        .overlay(Text("b").font(.system(size: 13, weight: .heavy)).foregroundStyle(t.accentTextOn))
-                    Text("Pass").font(.system(size: 17, weight: .semibold))
-                }
-            }
-            Text(m.rp).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textSecondary)
+    @ViewBuilder private var content: some View {
+        switch m.phase {
+        case .locked, .loading: locked
+        case .password: passwordEntry
+        case .confirmRegister: confirm
+        case .pick: pick
+        case .error(let msg): errorView(msg)
         }
-        .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 12)
     }
 
     private var title: String { m.isRegister ? "Create a passkey" : "Sign in with a passkey" }
 
-    private func tileIcon(_ name: String) -> some View {
-        Image(systemName: name).font(.system(size: 20)).frame(width: 44, height: 44)
-            .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
+    private func titleBlock(_ id: String) -> some View {
+        HStack(spacing: 12) {
+            AFTile(side: 44, radius: Radius.xl) { Image(systemName: "person.badge.key").font(.title3) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline).accessibilityIdentifier(id)
+                Text(m.rp).font(.subheadline).foregroundStyle(t.textSecondary)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 20).padding(.top, 8)
     }
 
-    // PI-09 shape: the locked sheet, in the words of a passkey.
+    // PI-09 shape / PI-O10: the locked sheet, in the words of a passkey.
     private var locked: some View {
-        VStack(spacing: 10) {
-            Spacer().frame(height: 24)
-            Image(systemName: "lock").font(.system(size: 26)).frame(width: 56, height: 56)
-                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
-            Text("Pass is locked").font(.system(size: 22, weight: .semibold)).padding(.top, 8)
-                .accessibilityIdentifier("pk-locked")
-            Text(m.isRegister ? "Unlock to save a new passkey for \(m.rp)." : "Unlock to sign in to \(m.rp) with a passkey.")
-                .font(.system(size: 15)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).padding(.horizontal, 28)
-            Spacer()
-            if m.hasFaceId {
-                PrimaryButton(title: "Unlock with Face ID", busy: m.phase == .loading, id: "pk-face-id") {
-                    Task { await m.unlockWithFaceId() }
+        AFMessage(symbol: "lock", title: "Pass is locked",
+                  text: m.isRegister ? "Unlock to save a new passkey for \(m.rp)." : "Unlock to sign in to \(m.rp) with a passkey.",
+                  titleId: "pk-locked")
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 8) {
+                    if m.hasFaceId {
+                        PrimaryButton(title: "Unlock with Face ID", busy: m.phase == .loading, id: "pk-face-id") {
+                            Task { await m.unlockWithFaceId() }
+                        }
+                    }
+                    Button("Use password") { m.phase = .password }.font(.headline)
+                        .padding(.vertical, 8).accessibilityIdentifier("pk-use-password")
                 }
+                .padding(.horizontal, 20).padding(.bottom, 8)
             }
-            Button("Use password") { m.phase = .password }.font(.system(size: 17, weight: .semibold))
-                .padding(.vertical, 12).accessibilityIdentifier("pk-use-password")
-        }
-        .padding(.horizontal, 20).padding(.bottom, 16)
     }
 
     private var passwordEntry: some View {
         VStack(spacing: 14) {
-            Text("Enter your password").font(.system(size: 22, weight: .semibold)).padding(.top, 20)
+            Text("Enter your password").font(.title2.weight(.semibold)).padding(.top, 20)
             BBField(label: "Password", icon: "lock", text: $password, secure: true, id: "pk-password",
                     onSubmit: { Task { await m.unlock(password: password) } }) { EmptyView() }
             if m.wrongPassword { ErrorLine(text: "Wrong password. Try again.") }
@@ -405,87 +399,62 @@ struct PasskeySheet: View {
         .padding(.horizontal, 20)
     }
 
-    // Not drawn: registration after unlock. Nearest PI-09i: same title block, the target login as the one row.
+    // Registration after unlock (PI-O10b): the target login as the one row.
     private var confirm: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                tileIcon("person.badge.key")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 17, weight: .semibold)).accessibilityIdentifier("pk-register-title")
-                    Text(m.rp).font(.system(size: 15)).foregroundStyle(t.textSecondary)
+        VStack(alignment: .leading, spacing: 0) {
+            titleBlock("pk-register-title")
+            List {
+                Section("Save into") { rowLabel(title: m.target, sub: "Saved in this login's encrypted vault").accessibilityIdentifier("pk-target") }
+                Section {
+                    PrimaryButton(title: "Create passkey", id: "pk-create") { Task { await m.createPasskey() } }
+                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                } footer: {
+                    Text(m.backedUp ? "This passkey syncs with your Beebeeb account. Its private key never leaves your encrypted vault."
+                                    : "This passkey stays on this iPhone. Its private key never leaves your encrypted vault.")
                 }
             }
-            row(title: m.target, sub: "Saved in this login's encrypted vault", id: "pk-target")
-            PrimaryButton(title: "Create passkey", id: "pk-create") { Task { await m.createPasskey() } }
-            Text(m.backedUp ? "This passkey syncs with your Beebeeb account. Its private key never leaves your encrypted vault."
-                            : "This passkey stays on this iPhone. Its private key never leaves your encrypted vault.")
-                .font(.system(size: 13)).foregroundStyle(t.textSecondary).padding(.horizontal, 4)
-            Spacer()
+            .listStyle(.insetGrouped)
         }
-        .padding(.horizontal, 16)
     }
 
     // PI-09i
     private var pick: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                tileIcon("person.badge.key")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 17, weight: .semibold)).accessibilityIdentifier("pk-sign-title")
-                    Text(m.rp).font(.system(size: 15)).foregroundStyle(t.textSecondary)
+        VStack(alignment: .leading, spacing: 0) {
+            titleBlock("pk-sign-title")
+            List {
+                Section {
+                    ForEach(m.candidates) { c in
+                        Button { Task { await m.sign(c) } } label: { rowLabel(title: c.title, sub: c.user) }
+                            .buttonStyle(.plain).accessibilityIdentifier("pk-row-\(c.title)")
+                    }
+                } footer: {
+                    Text(m.backedUp ? "The passkey signs in through your Beebeeb account. Its private key never leaves your encrypted vault."
+                                    : "The passkey signs in on this iPhone. Its private key never leaves your encrypted vault.")
                 }
             }
-            VStack(spacing: 0) {
-                ForEach(Array(m.candidates.enumerated()), id: \.element.id) { i, c in
-                    Button { Task { await m.sign(c) } } label: {
-                        rowLabel(title: c.title, sub: c.user)
-                    }.buttonStyle(.plain).accessibilityIdentifier("pk-row-\(c.title)")
-                    if i < m.candidates.count - 1 { Divider().padding(.leading, 60) }
-                }
-            }
-            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-            Text(m.backedUp ? "The passkey signs in through your Beebeeb account. Its private key never leaves your encrypted vault."
-                            : "The passkey signs in on this iPhone. Its private key never leaves your encrypted vault.")
-                .font(.system(size: 13)).foregroundStyle(t.textSecondary).padding(.horizontal, 4)
-            Spacer()
+            .listStyle(.insetGrouped)
         }
-        .padding(.horizontal, 16)
-    }
-
-    private func row(title: String, sub: String, id: String) -> some View {
-        rowLabel(title: title, sub: sub)
-            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-            .accessibilityIdentifier(id)
     }
 
     private func rowLabel(title: String, sub: String) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: "person.badge.key").font(.system(size: 15)).frame(width: 34, height: 34)
-                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+            AFTile(side: 34) { Image(systemName: "person.badge.key").font(.subheadline) }
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 17, weight: .medium)).lineLimit(1)
-                Text(sub).font(.system(size: 13, design: .monospaced)).foregroundStyle(t.textSecondary).lineLimit(1)
+                Text(title).font(.body.weight(.medium)).lineLimit(1)
+                Text(sub).font(.footnote.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
             }
             Spacer()
-            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
         }
-        .padding(.horizontal, 14).padding(.vertical, 10).contentShape(Rectangle())
+        .contentShape(Rectangle())
     }
 
     // PI-09f shape
     private func errorView(_ msg: String) -> some View {
-        VStack(spacing: 10) {
-            Spacer().frame(height: 24)
-            Image(systemName: "exclamationmark.triangle").font(.system(size: 24)).frame(width: 52, height: 52)
-                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
-            Text("Pass can't use a passkey right now").font(.system(size: 20, weight: .semibold)).multilineTextAlignment(.center)
-            Text(msg).font(.system(size: 15)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
-                .accessibilityIdentifier("pk-error")
-            Spacer()
-            Button("Cancel") { m.cancel() }.font(.system(size: 17, weight: .semibold)).padding(.vertical, 12)
-        }
-        .padding(.horizontal, 24).padding(.bottom, 16)
+        AFMessage(symbol: "exclamationmark.circle", title: "Pass can't use a passkey right now", text: msg, textId: "pk-error")
+            .safeAreaInset(edge: .bottom) {
+                GlassButton(title: "Cancel", id: "pk-error-cancel") { m.cancel() }
+                    .padding(.horizontal, 20).padding(.bottom, 8)
+            }
     }
 }

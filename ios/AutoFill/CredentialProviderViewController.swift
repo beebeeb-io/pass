@@ -301,6 +301,47 @@ enum AppModelMessage {
     }
 }
 
+// MARK: shared sheet pieces (also used by Passkeys.swift)
+
+/// Rounded icon tile; sized with the text, not a fixed point size.
+struct AFTile<Content: View>: View {
+    @Environment(\.theme) private var t
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 34
+    private let radius: CGFloat
+    private let content: Content
+    init(side: CGFloat, radius: CGFloat = Radius.lg, @ViewBuilder content: () -> Content) {
+        _side = ScaledMetric(wrappedValue: side, relativeTo: .body)
+        self.radius = radius
+        self.content = content()
+    }
+    var body: some View {
+        content.frame(width: side, height: side)
+            .background(t.tile, in: RoundedRectangle(cornerRadius: radius))
+            .accessibilityHidden(true)
+    }
+}
+
+/// The sheet's two-line title block: icon tile, big title, secondary line.
+struct AFMessage: View {
+    @Environment(\.theme) private var t
+    let symbol: String
+    let title: String
+    let text: String
+    var titleId: String? = nil
+    var textId: String? = nil
+    var body: some View {
+        VStack(spacing: 10) {
+            AFTile(side: 56, radius: Radius.xl) { Image(systemName: symbol).font(.title2) }
+            Text(title).font(.title2.weight(.semibold)).multilineTextAlignment(.center).padding(.top, 8)
+                .accessibilityIdentifier(titleId ?? "")
+            Text(text).font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                .accessibilityIdentifier(textId ?? "")
+        }
+        .padding(.horizontal, 28).padding(.top, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
 // MARK: views (PI-09 .. PI-09f)
 
 struct AutoFillSheet: View {
@@ -309,168 +350,134 @@ struct AutoFillSheet: View {
     @State private var password = ""
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            switch m.phase {
-            case .locked, .loading: locked
-            case .password: passwordEntry
-            case .ready: m.searching ? AnyView(search) : AnyView(list)
-            case .error(let msg): errorView(msg)
-            }
+        NavigationStack {
+            content
+                .navigationTitle("Pass")
+                .navigationSubtitle(m.host)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { m.cancel() }.accessibilityIdentifier("af-cancel")
+                    }
+                }
         }
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(t.surface.ignoresSafeArea())
     }
 
-    private var header: some View {
-        VStack(spacing: 6) {
-            ZStack {
-                HStack {
-                    Button("Cancel") { m.cancel() }.font(.system(size: 17)).foregroundStyle(t.textSecondary)
-                        .accessibilityIdentifier("af-cancel")
-                    Spacer()
-                }
-                HStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 5).fill(t.accent).frame(width: 20, height: 20)
-                        .overlay(Text("b").font(.system(size: 13, weight: .heavy)).foregroundStyle(t.accentTextOn))
-                    Text("Pass").font(.system(size: 17, weight: .semibold))
-                }
-            }
-            if !m.host.isEmpty { Text(m.host).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textSecondary) }
+    @ViewBuilder private var content: some View {
+        switch m.phase {
+        case .locked, .loading: locked
+        case .password: passwordEntry
+        case .ready: list
+        case .error(let msg): errorView(msg)
         }
-        .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 12)
     }
 
     // PI-09: locked
     private var locked: some View {
-        VStack(spacing: 10) {
-            Spacer().frame(height: 24)
-            Image(systemName: "lock").font(.system(size: 26)).frame(width: 56, height: 56)
-                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
-            Text("Pass is locked").font(.system(size: 22, weight: .semibold)).padding(.top, 8)
-                .accessibilityIdentifier("af-locked")
-            Text("Unlock to see the logins saved for this site. Nothing is filled until you pick one.")
-                .font(.system(size: 15)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
-                .padding(.horizontal, 28)
-            Spacer()
-            if m.hasFaceId {
-                PrimaryButton(title: "Unlock with Face ID", busy: m.phase == .loading, id: "af-face-id") {
-                    Task { await m.unlockWithFaceId() }
+        AFMessage(symbol: "lock", title: "Pass is locked",
+                  text: "Unlock to see the logins saved for this site. Nothing is filled until you pick one.",
+                  titleId: "af-locked")
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 8) {
+                    if m.hasFaceId {
+                        PrimaryButton(title: "Unlock with Face ID", busy: m.phase == .loading, id: "af-face-id") {
+                            Task { await m.unlockWithFaceId() }
+                        }
+                    }
+                    Button("Use password") { m.phase = .password }.font(.headline)
+                        .padding(.vertical, 8).accessibilityIdentifier("af-use-password")
                 }
+                .padding(.horizontal, 20).padding(.bottom, 8)
             }
-            Button("Use password") { m.phase = .password }.font(.system(size: 17, weight: .semibold))
-                .padding(.vertical, 12).accessibilityIdentifier("af-use-password")
-        }
-        .padding(.horizontal, 20).padding(.bottom, 16)
     }
 
     private var passwordEntry: some View {
         VStack(spacing: 14) {
-            Text("Enter your password").font(.system(size: 22, weight: .semibold)).padding(.top, 20)
+            Text("Enter your password").font(.title2.weight(.semibold)).padding(.top, 20)
             BBField(label: "Password", icon: "lock", text: $password, secure: true, id: "af-password",
                     onSubmit: { Task { await m.unlock(password: password) } }) { EmptyView() }
             if m.wrongPassword { ErrorLine(text: "Wrong password. Try again.") }
             PrimaryButton(title: "Unlock", id: "af-unlock") { Task { await m.unlock(password: password) } }
             if m.hasFaceId {
-                Button("Use Face ID") { Task { await m.unlockWithFaceId() } }.font(.system(size: 17, weight: .semibold))
+                Button("Use Face ID") { Task { await m.unlockWithFaceId() } }.font(.headline)
             }
             Spacer()
         }
         .padding(.horizontal, 20)
     }
 
-    // PI-09b / 09c / 09d
+    // PI-09b / 09c / 09d / 09e: matches as an inset-grouped list, the system search field for all items
     private var list: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                if m.matches.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass").font(.system(size: 24)).frame(width: 52, height: 52)
-                            .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
-                        Text("Nothing saved for this site").font(.system(size: 20, weight: .semibold))
-                            .accessibilityIdentifier("af-empty")
-                        Text("Pass has no login for \(m.host.isEmpty ? "this site" : m.host). You can still pick one from your vault.")
-                            .font(.system(size: 15)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
-                    }.frame(maxWidth: .infinity).padding(.vertical, 20)
-                } else {
-                    Text("LOGINS FOR \(m.host.uppercased())").font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(t.textTertiary).padding(.leading, 4)
-                    card(m.matches)
+        List {
+            if m.searching || !m.query.isEmpty {
+                let r = m.searchResults
+                Section {
+                    ForEach(r) { row($0) }
+                } header: {
+                    Text("\(r.count) results")
+                } footer: {
+                    Text("Picking one fills it into this site only.")
                 }
-                Button { m.searching = true } label: {
-                    HStack {
-                        Image(systemName: "magnifyingglass").frame(width: 24)
-                        Text("Search all items").font(.system(size: 17))
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
+            } else {
+                if m.matches.isEmpty {
+                    Section {
+                        VStack(spacing: 8) {
+                            AFTile(side: 52, radius: Radius.xl) { Image(systemName: "magnifyingglass").font(.title3) }
+                            Text("Nothing saved for this site").font(.title3.weight(.semibold))
+                                .accessibilityIdentifier("af-empty")
+                            Text("Pass has no login for \(m.host.isEmpty ? "this site" : m.host). You can still pick one from your vault.")
+                                .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 12)
                     }
-                    .padding(14).background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-                }.buttonStyle(.plain).accessibilityIdentifier("af-search-all")
-                Label("Unlocked with \(m.hasFaceId ? "Face ID" : "your password"). Pass only sees this site.", systemImage: "checkmark")
-                    .font(.system(size: 13)).foregroundStyle(t.textSecondary).padding(.leading, 4)
+                } else {
+                    Section("Logins for \(m.host)") { ForEach(m.matches) { row($0) } }
+                }
+                Section {
+                    Button { m.searching = true } label: {
+                        Label("Search all items", systemImage: "magnifyingglass")
+                    }.accessibilityIdentifier("af-search-all")
+                } footer: {
+                    Label("Unlocked with \(m.hasFaceId ? "Face ID" : "your password"). Pass only sees this site.",
+                          systemImage: "checkmark")
+                }
             }
-            .padding(.horizontal, 16)
         }
+        .listStyle(.insetGrouped)
+        .searchable(text: $m.query, isPresented: $m.searching, placement: .navigationBarDrawer(displayMode: .automatic),
+                    prompt: "Search all items")
+        .textInputAutocapitalization(.never).autocorrectionDisabled()
     }
 
-    // PI-09e
-    private var search: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(t.textTertiary)
-                TextField("Search all items", text: $m.query).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .accessibilityIdentifier("af-query")
+    private func row(_ r: AFItem) -> some View {
+        Button { m.pick(r.user, r.password) } label: {
+            HStack(spacing: 12) {
+                AFTile(side: 34) { Text(String(r.title.prefix(1)).uppercased()).font(.subheadline.weight(.semibold)) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(r.title).font(.body.weight(.medium)).lineLimit(1)
+                    Text(r.user).font(.footnote.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
             }
-            .padding(.horizontal, 14).frame(height: 44)
-            .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
-            ScrollView { card(m.searchResults) }
-            Button("Back to this site") { m.searching = false; m.query = "" }.font(.system(size: 15))
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 16)
+        .buttonStyle(.plain).accessibilityIdentifier("af-row-\(r.title)")
     }
 
     // PI-09f
     private func errorView(_ msg: String) -> some View {
-        VStack(spacing: 10) {
-            Spacer().frame(height: 24)
-            Image(systemName: "exclamationmark.triangle").font(.system(size: 24)).frame(width: 52, height: 52)
-                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
-            Text("Pass can't fill right now").font(.system(size: 20, weight: .semibold))
-            Text(msg).font(.system(size: 15)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
-                .accessibilityIdentifier("af-error")
-            Spacer()
-            if m.killedBefore && m.hasFaceId {
-                PrimaryButton(title: "Use Face ID", id: "af-retry") { Task { await m.unlockWithFaceId() } }
-            } else if m.signedIn {
-                PrimaryButton(title: "Try again", id: "af-retry") { Task { await m.start() } }
-            }
-            Button("Cancel") { m.cancel() }.font(.system(size: 17, weight: .semibold)).padding(.vertical, 12)
-        }
-        .padding(.horizontal, 24).padding(.bottom, 16)
-    }
-
-    private func card(_ rows: [AFItem]) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { i, r in
-                Button { m.pick(r.user, r.password) } label: {
-                    HStack(spacing: 12) {
-                        Text(String(r.title.prefix(1)).uppercased()).font(.system(size: 15, weight: .semibold))
-                            .frame(width: 34, height: 34).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(r.title).font(.system(size: 17, weight: .medium)).lineLimit(1)
-                            Text(r.user).font(.system(size: 13, design: .monospaced)).foregroundStyle(t.textSecondary).lineLimit(1)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
+        AFMessage(symbol: "exclamationmark.circle", title: "Pass can't fill right now", text: msg, textId: "af-error")
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 8) {
+                    if m.killedBefore && m.hasFaceId {
+                        PrimaryButton(title: "Use Face ID", id: "af-retry") { Task { await m.unlockWithFaceId() } }
+                    } else if m.signedIn {
+                        PrimaryButton(title: "Try again", id: "af-retry") { Task { await m.start() } }
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 10).contentShape(Rectangle())
+                    GlassButton(title: "Cancel", id: "af-error-cancel") { m.cancel() }
                 }
-                .buttonStyle(.plain).accessibilityIdentifier("af-row-\(r.title)")
-                if i < rows.count - 1 { Divider().padding(.leading, 60) }
+                .padding(.horizontal, 20).padding(.bottom, 8)
             }
-        }
-        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
     }
 }
