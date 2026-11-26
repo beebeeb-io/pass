@@ -1,7 +1,7 @@
 import Foundation
 
 /// Debug-only: creates a throwaway account with a vault of sample logins on the localhost dev API, writes
-/// its recovery phrase to a file, and exits. Driven by scripts/ios-seed.sh; compiled out of Release.
+/// its master key to a file, and exits. Driven by scripts/ios-seed.sh; compiled out of Release.
 enum DebugSeed {
     static func runIfRequested() async {
         #if DEBUG

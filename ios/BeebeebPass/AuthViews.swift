@@ -173,9 +173,9 @@ struct RecoveryView: View {
                     Label("Sign in", systemImage: "chevron.left").font(.system(size: 17))
                 }.foregroundStyle(t.text).padding(.top, Space.lg).accessibilityIdentifier("recover-back")
                 Text("Set up this device").font(.system(size: 34, weight: .bold)).tracking(-0.8)
-                Text("This iPhone doesn't have your vault key yet. Enter your 12-word recovery phrase. Beebeeb never sees it.")
+                Text("This iPhone doesn't have your vault key yet. Enter your master key (12 words). Beebeeb never sees it.")
                     .font(.system(size: 17)).foregroundStyle(t.textSecondary)
-                Text("Your phrase, one word per box. Paste all 12 words into any box to fill them.")
+                Text("Your master key, one word per box. Paste all 12 words into any box to fill them.")
                     .font(.system(size: 13)).foregroundStyle(t.textTertiary)
                 VStack(spacing: 8) {
                     ForEach(0..<4, id: \.self) { r in
@@ -188,7 +188,7 @@ struct RecoveryView: View {
             VStack(alignment: .leading, spacing: Space.md) {
             ErrorLine(text: app.error)
             PrimaryButton(title: "Unlock", busy: app.busy, id: "recover", action: go).disabled(!complete)
-            Button("I lost my recovery phrase") { if let u = URL(string: "https://app.beebeeb.io/recover-with-phrase") { UIApplication.shared.open(u) } }
+            Button("I've lost my master key") { if let u = URL(string: "https://app.beebeeb.io/recover-with-phrase") { UIApplication.shared.open(u) } }
                 .underline().font(.system(size: 15)).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
                 .accessibilityIdentifier("lost-phrase")
             }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
@@ -240,8 +240,7 @@ struct UnlockView: View {
     }
 }
 
-/// PI-A31..A44: create an account in the app. Steps run in order through the uniffi sign-up; the phrase is
-/// shown once (A39), then three words confirm it (A40/A41).
+/// PI-A31..A44: create an account in the app. Steps run in order through the uniffi sign-up; the master key (12 words) shows first, then three words confirm it, then the password.
 struct SignUpView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
@@ -253,30 +252,43 @@ struct SignUpView: View {
     @State private var saved = false
     @State private var confirming = false
     @State private var answers = ["", "", ""]
-    @State private var device = UIDevice.current.name
 
-    private var step: Int { min(app.signUpStep.rawValue, 6) }
+    /// The 4-step bar covers the master key (words, confirm 3) and the password; the account steps before it have none.
+    private var step: Int { app.signUpStep == .phrase ? 1 : app.signUpStep == .password ? 2 : 0 }
     private func name(_ s: SignUpStep) -> String {
         switch s {
         case .email: "Your email"
         case .verify: "Verify"
         case .terms: "Terms"
+        case .phrase: "Master key"
         case .password: "Password"
-        case .phrase: confirming ? "Confirm the phrase" : "Recovery phrase"
-        default: "Name this device"
+        default: "Your email"
         }
     }
 
     private func back() {
         app.error = nil
         switch app.signUpStep {
-        case .password: app.signUpStep = .terms
-        case .device:
-            app.restartSignUp(message: "Your recovery phrase was already confirmed, so sign-up restarts. Enter your email to begin again.")
+        case .password:
+            app.restartSignUp(message: "Your master key was already confirmed, so sign-up restarts. Enter your email to begin again.")
         case .phrase where confirming: confirming = false
-        case .phrase:
-            app.restartSignUp(message: "Your password and phrase were already created, so sign-up restarts. Enter your email to begin again.")
+        case .phrase: app.signUpStep = .terms
         default: app.cancelSignUp()
+        }
+    }
+
+    /// Back, then the 4-step bar (1 Master key, 2 Password); the account steps before it show Back only.
+    private var header: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            Button(action: back) { Label("Back", systemImage: "chevron.left").font(.system(size: 17)) }
+                .foregroundStyle(t.text).accessibilityIdentifier("signup-back")
+            if step > 0 {
+                HStack(spacing: 4) {
+                    ForEach(1...4, id: \.self) { i in Capsule().fill(i <= step ? t.text : t.cardBorder).frame(height: 2) }
+                    Text("\(step) of 4  \(name(app.signUpStep))").font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(t.textTertiary).fixedSize().padding(.leading, 6)
+                }
+            }
         }
     }
 
@@ -291,7 +303,7 @@ struct SignUpView: View {
         if app.signUpStep == .done { done } else if app.signUpStep == .creating { creating } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.lg) {
-                    StepHeader(step: step, name: name(app.signUpStep), back: back).padding(.top, Space.lg)
+                    header.padding(.top, Space.lg)
                     content
                 }.padding(.horizontal, 20).padding(.bottom, 12)
             }.scrollDismissesKeyboard(.interactively)
@@ -338,8 +350,10 @@ struct SignUpView: View {
                 if let u = URL(string: "https://beebeeb.io/privacy") { Link("Privacy", destination: u).underline() }
             }.font(.system(size: 15)).foregroundStyle(t.textSecondary)
             PrimaryButton(title: "Agree and continue", id: "signup-terms") { app.signUpAcceptTerms() }.disabled(!agreed)
+        case .phrase:
+            if confirming { confirm } else { phrase }
         case .password:
-            title("Set a password", "At least \(app.minPassword) characters. It unlocks Pass on this iPhone.")
+            title("Choose a password for this device", "Your password only unlocks your master key on this device. At least \(app.minPassword) characters.")
             BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "signup-password", onSubmit: setPassword) {
                 Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
             }.textContentType(.newPassword)
@@ -348,23 +362,15 @@ struct SignUpView: View {
                     .accessibilityIdentifier("password-short")
             }
             ErrorLine(text: app.error)
-            PrimaryButton(title: "Continue", busy: app.busy, id: "signup-set-password", action: setPassword)
+            PrimaryButton(title: "Create account", busy: app.busy, id: "signup-set-password", action: setPassword)
                 .disabled(password.count < app.minPassword)
-        case .phrase:
-            if confirming { confirm } else { phrase }
-        case .device:
-            title("Name this device", "So you can tell your devices apart in Settings.")
-            BBField(label: "Device name", icon: "iphone", text: $device, id: "signup-device", onSubmit: finish) { EmptyView() }
-            ErrorLine(text: app.error)
-            PrimaryButton(title: "Create account", busy: app.busy, id: "signup-create", action: finish)
-                .disabled(device.trimmingCharacters(in: .whitespaces).isEmpty)
         default: EmptyView()
         }
     }
 
     private var phrase: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            title("Your recovery phrase", "These 12 words are the only way back into your vault. Write them down in order.")
+            title("Your master key", "Your master key: 12 words. Your password only unlocks it on this device. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it.")
             VStack(spacing: 8) {
                 ForEach(0..<4, id: \.self) { r in
                     HStack(spacing: 8) {
@@ -386,11 +392,10 @@ struct SignUpView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text("Shown once").font(.system(size: 14, weight: .semibold))
-                Text("Anyone with these words can open your vault. Beebeeb can't show them again or reset them for you.")
+                Text("Write them on paper. Don't screenshot them or send them.")
                     .font(.system(size: 14))
             }.foregroundStyle(t.redText).frame(maxWidth: .infinity, alignment: .leading)
-            Toggle(isOn: $saved) { Text("I have written these words down.").font(.system(size: 15)) }
+            Toggle(isOn: $saved) { Text("I have saved my master key somewhere safe, outside Beebeeb.").font(.system(size: 15)) }
                 .toggleStyle(CheckToggle()).accessibilityIdentifier("signup-saved")
             PrimaryButton(title: "Continue", id: "signup-phrase-continue") { answers = ["", "", ""]; app.error = nil; confirming = true }
                 .disabled(!saved)
@@ -399,7 +404,7 @@ struct SignUpView: View {
 
     private var confirm: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            title("Confirm your phrase", "Type the words you wrote down.")
+            title("Confirm your master key", "Type words \(app.challenge.map(String.init).joined(separator: ", ")) of your master key.")
             ForEach(0..<3, id: \.self) { i in
                 BBField(label: "Word \(i < app.challenge.count ? app.challenge[i] : 0)", icon: "textformat",
                         text: Binding(get: { answers[i] }, set: { answers[i] = $0 }), id: "signup-word-\(i + 1)", labelId: "signup-word-label-\(i + 1)") { EmptyView() }
@@ -444,10 +449,6 @@ struct SignUpView: View {
     private func setPassword() {
         guard password.count >= app.minPassword, !app.busy else { return }
         Task { await app.signUpPassword(password) }
-    }
-    private func finish() {
-        guard !app.busy else { return }
-        Task { await app.signUpFinish(deviceName: device.trimmingCharacters(in: .whitespaces)) }
     }
 }
 

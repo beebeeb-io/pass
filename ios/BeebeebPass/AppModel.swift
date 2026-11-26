@@ -3,7 +3,7 @@ import LocalAuthentication
 import Security
 import SwiftUI
 
-enum SignUpStep: Int { case email = 1, verify, terms, password, phrase, device, creating, done }
+enum SignUpStep: Int { case email = 1, verify, terms, phrase, password, device, creating, done }
 
 /// Offline create steps (PI-K10..K14): 1 Master key (words, then confirm 3), 2 Password, 3 Face ID, 4 Import.
 enum LocalStep: Int, Equatable { case master = 1, confirm, password, faceId, importFiles }
@@ -127,7 +127,7 @@ final class AppModel: ObservableObject {
         if raw.contains("network") || raw.contains("offline") || raw.contains("Internet") || raw.contains("connect") {
             return "You're offline. Check your connection and try again."
         }
-        if raw.contains("invalid recovery phrase") { return "That master key doesn't match this account. Check each word and try again." }
+        if raw.contains("invalid recovery phrase") { return "That master key doesn't match this account. Check each word and try again." }  // matches core's error text
         if raw.contains("wrong_words") { return "These words don't match your master key. Check them against what you saved." }
         if raw.contains("code") && (raw.contains("invalid") || raw.contains("expired") || raw.contains("wrong")) {
             return "That code is wrong or expired. Check it or ask for a new one."
@@ -238,7 +238,7 @@ final class AppModel: ObservableObject {
         await signOut()
     }
 
-    /// First sign-in on this device: the recovery phrase opens the master key; the password then seals it
+    /// First sign-in on this device: the master key (12 words) opens it; the password then seals it
     /// (with the session) for the next unlock.
     func finishWithPhrase(_ phrase: String) async {
         let s = session, pw = password, device = store.deviceId
@@ -291,22 +291,26 @@ final class AppModel: ObservableObject {
         resent = await run({ try su.resendCode() }) != nil
     }
 
+    /// Step 1 is the master key: the words show right after the terms, before any password.
     func signUpAcceptTerms() {
+        guard let su = signUp else { return }
         if !termsDone {
-            do { try signUp?.acceptTerms() } catch { self.error = Self.message(error); return }
+            do { try su.acceptTerms() } catch { self.error = Self.message(error); return }
             termsDone = true
         }
-        error = nil; signUpStep = .password
+        do {
+            recoveryPhrase = try su.phrase().split(separator: " ").map(String.init)
+            challenge = ((try? su.challengePositions()) ?? []).map(Int.init)
+        } catch { self.error = Self.message(error); return }
+        error = nil; signUpStep = .phrase
     }
 
+    /// Step 2: the password for this device. The account is made right after (the device is named after the iPhone).
     func signUpPassword(_ pw: String) async {
         guard let su = signUp else { return }
-        let r: String? = await run { try su.setPassword(password: pw); return try su.phrase() }
-        guard let phrase = r else { return }
+        guard await run({ try su.setPassword(password: pw) }) != nil else { return }
         password = pw
-        recoveryPhrase = phrase.split(separator: " ").map(String.init)
-        challenge = ((try? su.challengePositions()) ?? []).map(Int.init)
-        signUpStep = .phrase
+        await signUpFinish(deviceName: UIDevice.current.name)
     }
 
     func signUpConfirm(_ words: [String]) async {
@@ -317,7 +321,7 @@ final class AppModel: ObservableObject {
             challenge = ((try? su.challengePositions()) ?? []).map(Int.init)
             return
         }
-        signUpStep = .device
+        error = nil; signUpStep = .password
     }
 
     func signUpFinish(deviceName: String) async {
@@ -334,7 +338,7 @@ final class AppModel: ObservableObject {
             return (s, try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device))
         }
         if let kept = box.session { finished = kept }
-        guard let (s, sealed, sealedSession) = r else { signUpStep = .device; return }
+        guard let (s, sealed, sealedSession) = r else { signUpStep = .password; return }
         session = s
         store.save(sealed: sealed, session: sealedSession, email: email)
         signUp = nil; finished = nil; termsDone = false; recoveryPhrase = []; challenge = []; password = ""
