@@ -21,7 +21,7 @@ struct OfflinePill: View {
     }
 }
 
-private struct DimWhenDisabled: ViewModifier {
+struct DimWhenDisabled: ViewModifier {
     @Environment(\.isEnabled) private var enabled
     func body(content: Content) -> some View { content.opacity(enabled ? 1 : 0.45) }
 }
@@ -155,7 +155,7 @@ private struct ToneAlert: View {
 }
 
 /// Password field with lock icon, eye toggle and an optional outer focus binding.
-private struct PwField: View {
+struct PwField: View {
     @Environment(\.theme) private var t
     let label: String
     var placeholder = ""
@@ -189,7 +189,7 @@ private struct PwField: View {
 }
 
 /// Strength bar (4 segments) and its label, from `local_password_check`.
-private struct StrengthBar: View {
+struct StrengthBar: View {
     @Environment(\.theme) private var t
     let password: String
     let minLength: Int
