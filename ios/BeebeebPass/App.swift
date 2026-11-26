@@ -17,7 +17,7 @@ struct BeebeebPassApp: App {
                 case .recovery: RecoveryView()
                 case .faceIdOffer: FaceIdOfferView()
                 case .locked: UnlockView()
-                case .unlocked: VaultListView()
+                case .unlocked: MainTabs()
                 }
             }
             .upgradeResumeHost()

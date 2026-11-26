@@ -1,17 +1,13 @@
 import SwiftUI
 
-/// PI-03: vault list. Title, vault switcher line, search, a grouped list, a tab bar.
+/// PI-03: vault list on system chrome (large title, toolbar, searchable, inset-grouped list). The tab bar is MainTabs.
 struct VaultListView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @State private var query = ""
-    @State private var openItem: VaultItem?
+    @State private var sharingRow: VaultItem?
+    @State private var deleting: VaultItem?
     @State private var adding = false
-    #if DEBUG
-    @State private var tab = UserDefaults.standard.integer(forKey: "BBDebugTab")   // po-i13: opens Settings without a tap
-    #else
-    @State private var tab = 0
-    #endif
     @StateObject private var shares = ShareModel()
     @State private var sharedOpen = false
     @Environment(\.scenePhase) private var phase
@@ -62,138 +58,158 @@ struct VaultListView: View {
             .sorted { $0.key < $1.key }
     }
 
+    private var showLeft: Bool {
+        (SharedGate.isLeftVault(app.error) && app.selected.map { app.sharedVaultIds.contains($0.id) } == true)
+            || shares.leftVault != nil || (app.leftMarker != nil && app.selected == nil) || debugLeft
+    }
+    private var plainTop: Bool { chip == "All" && query.isEmpty }
+
     var body: some View {
-        NavigationStack {
-            ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.md) {
-                    HStack {
-                        Text("Vault").font(.system(size: 34, weight: .bold)).tracking(-0.8)
-                        Spacer()
-                        if canShareVault {
-                            Button { sharingVault = true } label: {
-                                Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 18, weight: .regular)).frame(width: 40, height: 40)
-                                    .background(t.card, in: Circle()).overlay(Circle().stroke(t.cardBorder, lineWidth: 1))
-                                    .foregroundStyle(t.text)
-                            }.accessibilityIdentifier("share-vault").accessibilityLabel("Share vault")
-                        }
-                        Button { adding = true } label: {
-                            Image(systemName: "plus").font(.system(size: 18, weight: .regular)).frame(width: 40, height: 40)
-                                .background(t.card, in: Circle()).overlay(Circle().stroke(t.cardBorder, lineWidth: 1))
-                                .foregroundStyle(t.text)
-                        }.accessibilityIdentifier("add-item").accessibilityLabel("New item")
-                    }.padding(.top, 6)
-                    if app.localUnlocked {
-                        HStack(spacing: 8) {
-                            Text("On this iPhone only").font(.system(size: 15)).foregroundStyle(t.textSecondary).accessibilityIdentifier("local-only-label")
-                            OfflinePill()
-                        }
+        List {
+            Section {
+                if app.localUnlocked {
+                    HStack(spacing: Space.sm) {
+                        Text("On this iPhone only").font(.subheadline).foregroundStyle(t.textSecondary)
+                            .accessibilityIdentifier("local-only-label")
+                        OfflinePill()
+                    }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                }
+                Menu {
+                    ForEach(app.vaults) { v in
+                        Button(v.name) { app.selected = v; Task { await app.loadItems() } }
                     }
-                    Menu {
-                        ForEach(app.vaults) { v in
-                            Button(v.name) { app.selected = v; Task { await app.loadItems() } }
+                } label: {
+                    Label("\(app.selected?.name ?? "Personal") · \(app.items.count) items", systemImage: "chevron.down")
+                        .labelStyle(TrailingIconLabel()).font(.body).foregroundStyle(t.textSecondary)
+                }
+                .accessibilityIdentifier("vault-subtitle")
+                .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Space.sm) {
+                        ForEach(Self.chips, id: \.self) { c in
+                            Button(c) { chip = c }
+                                .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
+                                .tint(chip == c ? t.text : t.textSecondary)
+                                .fontWeight(.semibold)
+                                .accessibilityIdentifier("chip-\(c)")
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("\(app.selected?.name ?? "Personal") · \(app.items.count) items")
-                            Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold))
-                        }.font(.system(size: 17)).foregroundStyle(t.textSecondary)
-                    }.accessibilityIdentifier("vault-subtitle")
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(t.textTertiary)
-                        TextField("Search \(app.items.count) items", text: $query).accessibilityIdentifier("search")
-                    }
-                    .padding(.horizontal, 12).frame(height: 40)
-                    .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(Self.chips, id: \.self) { c in
-                                Button { chip = c } label: {
-                                    Text(c).font(.system(size: 13, weight: .semibold)).padding(.horizontal, 12).frame(height: 28)
-                                        .background(chip == c ? t.text : t.tile, in: Capsule())
-                                        .foregroundStyle(chip == c ? t.surface : t.text)
-                                }.buttonStyle(.plain).accessibilityIdentifier("chip-\(c)")
-                            }
-                        }
-                    }
-                    if reusedCount > 0 && chip == "All" && query.isEmpty {
-                        HStack(spacing: 12) {
-                            Image(systemName: "heart").foregroundStyle(t.accentDeep).frame(width: 34, height: 34)
-                                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Health").font(.system(size: 17, weight: .medium))
-                                Text("\(reusedCount) reused").font(.system(size: 15)).foregroundStyle(t.textSecondary)
-                            }
-                            Spacer()
-                        }
-                        .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-                        .accessibilityIdentifier("health-row")
-                    }
-                    if SharedGate.showRow(items: shares.shared.count, vaults: shares.sharedVaults.count) && chip == "All" && query.isEmpty {
-                        Button { sharedOpen = true } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "person.2").foregroundStyle(t.accentDeep).frame(width: 34, height: 34)
-                                    .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Shared with me").font(.system(size: 17, weight: .medium))
-                                    Text(SharedGate.rowSubtitle(items: shares.shared.count, vaults: shares.sharedVaults.count)).font(.system(size: 15)).foregroundStyle(t.textSecondary)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
-                            }
-                            .padding(.horizontal, 14).padding(.vertical, 10)
-                            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-                        }.buttonStyle(.plain).accessibilityIdentifier("shared-with-me-row")
-                    }
-                    if (SharedGate.isLeftVault(app.error) && app.selected.map { app.sharedVaultIds.contains($0.id) } == true) || shares.leftVault != nil || (app.leftMarker != nil && app.selected == nil) || debugLeft {
-                        LeftVaultView(from: shares.leftVault?.fromEmail ?? "").frame(height: 360)
-                    } else if app.items.isEmpty && !app.busy {
-                        Text("No items yet.").foregroundStyle(t.textTertiary).padding(.top, 40).frame(maxWidth: .infinity)
-                    }
-                    ForEach(groups, id: \.0) { letter, rows in
-                        Text(letter).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textTertiary).padding(.top, 8).id(letter)
-                        VStack(spacing: 0) {
-                            ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
-                                Button { openItem = row } label: { ItemRow(row: row, avatars: shares.avatars(for: row.id, me: app.email)) }.buttonStyle(.plain)
-                                    .accessibilityIdentifier("row-\(row.item.title)")
-                                if i < rows.count - 1 { Divider().overlay(t.separator).padding(.leading, 60) }
-                            }
-                        }
-                        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                     }
                 }
-                .padding(.horizontal, 16).padding(.bottom, 100)
+                .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
-            .overlay(alignment: .trailing) {
-                VStack(spacing: 2) {
-                    ForEach(groups.map(\.0), id: \.self) { l in
-                        Text(l).font(.system(size: 10, weight: .semibold)).foregroundStyle(t.textSecondary)
-                            .frame(width: 18, height: 14).contentShape(Rectangle())
-                            .onTapGesture { withAnimation { proxy.scrollTo(l, anchor: .top) } }
+            .listSectionSeparator(.hidden).listRowSeparator(.hidden)
+            if (reusedCount > 0 || SharedGate.showRow(items: shares.shared.count, vaults: shares.sharedVaults.count)) && plainTop {
+                Section {
+                    if reusedCount > 0 {
+                        HStack(spacing: Space.md) {
+                            IconTile(systemName: "heart")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Health").font(.body.weight(.medium))
+                                Text("\(reusedCount) reused").font(.subheadline).foregroundStyle(t.textSecondary)
+                            }
+                        }
+                        .accessibilityElement(children: .combine).accessibilityIdentifier("health-row")
                     }
-                }.padding(.trailing, 1).accessibilityIdentifier("az-index")
+                    if SharedGate.showRow(items: shares.shared.count, vaults: shares.sharedVaults.count) {
+                        Button { sharedOpen = true } label: {
+                            HStack(spacing: Space.md) {
+                                IconTile(systemName: "person.2")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Shared with me").font(.body.weight(.medium))
+                                    Text(SharedGate.rowSubtitle(items: shares.shared.count, vaults: shares.sharedVaults.count))
+                                        .font(.subheadline).foregroundStyle(t.textSecondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
+                            }.foregroundStyle(t.text)
+                        }.accessibilityIdentifier("shared-with-me-row")
+                    }
+                }
             }
+            if !query.isEmpty && groups.isEmpty {
+                Section { ContentUnavailableView.search(text: query).listRowBackground(Color.clear) }
             }
-            .refreshable { await app.loadVaults(); await shares.refresh(app: app) }
-            .onChange(of: phase) { _, p in if p == .active, app.stage == .unlocked { Task { await app.loadVaults(); await shares.refresh(app: app) } } }
-            .task(id: app.selected?.id) { if app.selected != nil { shares.leftVault = nil }; await shares.refresh(app: app) }
-            .navigationDestination(isPresented: $sharedOpen) { SharedWithMeView().environmentObject(shares) }
-            .background(t.surface)
-            .navigationDestination(item: $openItem) { ItemView(row: $0).environmentObject(shares) }
-            .sheet(isPresented: $sharingVault) {
-                if let row = app.items.first ?? app.selected.flatMap({ VaultItem.anchor(vault: $0.id) }) { ShareSheet(row: row, startWhole: true).environmentObject(app).environmentObject(shares) }
+            if showLeft {
+                Section { LeftVaultView(from: shares.leftVault?.fromEmail ?? "").frame(minHeight: 360).listRowBackground(Color.clear) }
+            } else if app.items.isEmpty && !app.busy {
+                Section { Text("No items yet.").foregroundStyle(t.textTertiary).frame(maxWidth: .infinity).listRowBackground(Color.clear) }
             }
-            .fullScreenCover(isPresented: $adding) { NewItemFlow().background(t.surface.ignoresSafeArea()) }
-            .overlay { if tab == 1 { ActivityView().transition(.opacity) } }
-            .overlay { if tab == 2 { SettingsView().transition(.opacity) } }
-            .environmentObject(shares)
-            .safeAreaInset(edge: .bottom) { TabBar(tab: $tab) }
-            .modifier(AutoLockWatcher())
+            ForEach(groups, id: \.0) { letter, rows in
+                Section(letter) {
+                    ForEach(rows) { row in
+                        NavigationLink { ItemView(row: row).environmentObject(shares) } label: {
+                            ItemRow(row: row, avatars: shares.avatars(for: row.id, me: app.email))
+                        }
+                        .accessibilityIdentifier("row-\(row.item.title)")
+                        .swipeActions(edge: .trailing) {
+                            Button("Delete", systemImage: "trash", role: .destructive) { deleting = row }
+                        }
+                        .contextMenu {
+                            if let u = row.item.username, !u.isEmpty { Button("Copy username", systemImage: "person") { copy(u) } }
+                            if let p = row.item.password, !p.isEmpty { Button("Copy password", systemImage: "key") { copy(p) } }
+                            Button("Share", systemImage: "square.and.arrow.up") { sharingRow = row }
+                            Button("Delete", systemImage: "trash", role: .destructive) { deleting = row }
+                        }
+                    }
+                }
+                .sectionIndexLabel(letter)
+            }
         }
+        .listStyle(.insetGrouped)
+        .listSectionIndexVisibility(.visible)
+        .accessibilityIdentifier("vault-list")
+        .navigationTitle("Vault")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(app.items.count) items")
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if canShareVault {
+                    Button { sharingVault = true } label: { Label("Share vault", systemImage: "point.3.connected.trianglepath.dotted") }
+                        .accessibilityIdentifier("share-vault")
+                }
+                Button { adding = true } label: { Label("New item", systemImage: "plus") }
+                    .accessibilityIdentifier("add-item")
+            }
+        }
+        .refreshable { await app.loadVaults(); await shares.refresh(app: app) }
+        .onChange(of: phase) { _, p in if p == .active, app.stage == .unlocked { Task { await app.loadVaults(); await shares.refresh(app: app) } } }
+        .task(id: app.selected?.id) { if app.selected != nil { shares.leftVault = nil }; await shares.refresh(app: app) }
+        .navigationDestination(isPresented: $sharedOpen) { SharedWithMeView().environmentObject(shares) }
+        .sheet(isPresented: $sharingVault) {
+            if let row = app.items.first ?? app.selected.flatMap({ VaultItem.anchor(vault: $0.id) }) { ShareSheet(row: row, startWhole: true).environmentObject(app).environmentObject(shares) }
+        }
+        .sheet(item: $sharingRow) { ShareSheet(row: $0).environmentObject(app).environmentObject(shares) }
+        .confirmationDialog("Delete this item?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { if let r = deleting { Task { _ = await app.delete(r) } }; deleting = nil }
+        }
+        .fullScreenCover(isPresented: $adding) { NewItemFlow().background(t.surface.ignoresSafeArea()) }
+        .environmentObject(shares)
+    }
+
+    private func copy(_ s: String) {
+        UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: s]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
+    }
+}
+
+private struct TrailingIconLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) { configuration.title; configuration.icon.font(.caption.weight(.semibold)) }
+    }
+}
+
+/// The 34 pt letter or symbol tile of a row, scaled with the text size.
+struct IconTile: View {
+    @Environment(\.theme) private var t
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 34
+    var text: String? = nil
+    var systemName: String? = nil
+    var body: some View {
+        Group {
+            if let text { Text(text).font(.subheadline.weight(.semibold)) }
+            else if let systemName { Image(systemName: systemName).foregroundStyle(t.accentDeep) }
+        }
+        .frame(width: side, height: side).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+        .accessibilityHidden(true)
     }
 }
 
@@ -202,44 +218,18 @@ struct ItemRow: View {
     let row: VaultItem
     var avatars: [String] = []
     var body: some View {
-        HStack(spacing: 12) {
-            Text(String(row.item.title.prefix(1)).uppercased()).font(.system(size: 15, weight: .semibold))
-                .frame(width: 34, height: 34).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+        HStack(spacing: Space.md) {
+            IconTile(text: String(row.item.title.prefix(1)).uppercased())
             VStack(alignment: .leading, spacing: 2) {
-                Text(row.item.title).font(.system(size: 17, weight: .medium)).lineLimit(1)
-                Text(row.subtitle).font(.system(size: 15)).foregroundStyle(t.textSecondary).lineLimit(1)
+                Text(row.item.title).font(.body.weight(.medium)).lineLimit(1)
+                Text(row.subtitle).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(1)
             }
-            Spacer()
+            Spacer(minLength: 0)
             SharedAvatars(emails: avatars)
-            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
         }
-        .padding(.horizontal, 14).padding(.vertical, 10).contentShape(Rectangle())
     }
 }
 
-struct TabBar: View {
-    @Binding var tab: Int
-    @Environment(\.theme) private var t
-    var body: some View {
-        HStack {
-            Button { tab = 0 } label: { item("key", "Vault", on: tab == 0) }.buttonStyle(.plain).accessibilityIdentifier("tab-vault")
-            Button { tab = 1 } label: { item("waveform.path.ecg", "Activity", on: tab == 1) }.buttonStyle(.plain).accessibilityIdentifier("tab-activity")
-            Button { tab = 2 } label: { item("gearshape", "Settings", on: tab == 2) }.buttonStyle(.plain).accessibilityIdentifier("settings")
-        }
-        .padding(6).background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().stroke(t.cardBorder, lineWidth: 0.5))
-        .padding(.horizontal, 16).padding(.bottom, 4)
-    }
-    private func item(_ icon: String, _ title: String, on: Bool) -> some View {
-        VStack(spacing: 2) {
-            Image(systemName: icon).font(.system(size: 20))
-            Text(title).font(.system(size: 11, weight: .medium))
-        }
-        .foregroundStyle(on ? t.text : t.textSecondary)
-        .frame(maxWidth: .infinity).padding(.vertical, 8)
-        .background(on ? t.selection : .clear, in: Capsule())
-    }
-}
 
 /// PI-04 / PI-04b: a login, masked and revealed.
 struct ItemView: View {
@@ -320,14 +310,9 @@ struct ItemView: View {
                     .font(.system(size: 13)).foregroundStyle(t.accentDeep)
             }.padding(.horizontal, 16).padding(.bottom, 40)
         }
-        .background(t.surface).navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(true)
+        .background(t.surface).navigationBarTitleDisplayMode(.inline)   // system back button: keeps the edge-swipe pop
         .onReceive(tick) { now = $0 }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button { dismiss() } label: {
-                    HStack(spacing: 4) { Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold)); Text("Vault") }
-                }.foregroundStyle(t.text).accessibilityIdentifier("back")
-            }
             ToolbarItem(placement: .primaryAction) {
                 Button { sharing = true } label: { Image(systemName: "square.and.arrow.up") }
                     .foregroundStyle(t.text).accessibilityIdentifier("share").accessibilityLabel("Share")
