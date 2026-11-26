@@ -354,19 +354,117 @@ fn done(s: &State, t: &Theme) -> El {
         )
 }
 
+/// The 72 px pale-red tile with a red outline info mark (PW-O27b).
+fn failed_mark(t: &Theme) -> El {
+    let red = t.red;
+    let ring = col()
+        .w(32.0)
+        .h(32.0)
+        .radius(16.0)
+        .border(2.0, red)
+        .items_center()
+        .justify_center()
+        .child(label("up-failed-i", "i", type_::TITLE, red));
+    row()
+        .key("up-failed-mark")
+        .w(72.0)
+        .h(72.0)
+        .radius(18.0)
+        .fill(crate::tokens::red_fill().alpha(0.12))
+        .center()
+        .child(ring)
+}
+
+fn centred(key: &str, words: &str, style: TextStyle, color: rune::Color) -> El {
+    label(key, words, style, color)
+        .wrap()
+        .align(rune::Align::Center)
+}
+
+/// The frame's sentence; the numbers come from the run's progress (none reported: no numbers).
+pub(crate) fn dropped_line(progress: Option<(u64, u64)>) -> String {
+    match progress {
+        Some((n, m)) => format!(
+            "The connection dropped at item {n} of {m}. Nothing was lost: your vault is still on this PC, offline."
+        ),
+        None => "The connection dropped. Nothing was lost: your vault is still on this PC, offline.".into(),
+    }
+}
+
 fn failed(s: &State, t: &Theme) -> El {
-    col()
-        .gap(12.0)
-        .child(title("Sync didn't finish", t))
-        .child(problem(s, t))
-        .child(lede(
-            "lede",
-            "Your vault on this computer is unchanged. You can finish later from the vault's settings.",
-            t,
-        ))
+    let note = row()
+        .key("up-failed-note")
+        .gap(10.0)
+        .px(14.0)
+        .py(12.0)
+        .radius(10.0)
+        .fill(t.hover)
         .child(
-            outline("up-start-over", "Start over", t)
+            row()
+                .w(16.0)
+                .h(16.0)
+                .radius(8.0)
+                .border(1.5, t.text_secondary)
+                .center()
+                .child(label(
+                    "up-failed-note-i",
+                    "i",
+                    type_::CAPTION,
+                    t.text_secondary,
+                )),
+        )
+        .child(
+            centred(
+                "lede",
+                "Try again picks up where it stopped. Items already uploaded aren't sent twice.",
+                type_::BODY,
+                t.text_secondary,
+            )
+            .align(rune::Align::Start)
+            .grow(1.0),
+        );
+    let mut c = col()
+        .gap(12.0)
+        .child(row().justify_center().child(failed_mark(t)))
+        .child(centred("title", "Sync didn't finish", H1, t.text));
+    // A dropped connection gets the frame's line with the count; a failed check keeps its own words.
+    let body = match (s.problem, s.upgrade.report.is_some()) {
+        (Some(words), true) => words.to_string(),
+        _ => dropped_line(s.upgrade.progress()),
+    };
+    c = c.child(centred(
+        "up-failed-body",
+        &body,
+        type_::BODY,
+        t.text_secondary,
+    ));
+    c.child(note)
+        .child(primary("up-try-again", "Try again", t).on_press(|s: &mut State| s.up_try_again()))
+        .child(cancel("up-back", "Not now", t).fill(t.white))
+        .child(
+            row()
+                .key("up-start-over")
+                .role("button")
+                .label("Start over")
+                .h(32.0)
+                .center()
+                .child(label(
+                    "up-start-over-label",
+                    "Start over",
+                    type_::LABEL,
+                    t.text_tertiary,
+                ))
                 .on_press(|s: &mut State| s.up_start_over()),
         )
-        .child(cancel("up-back", "Back to my vault", t))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dropped_line;
+
+    #[test]
+    fn the_failed_line_has_the_count_only_when_core_reported_one() {
+        assert!(dropped_line(Some((184, 300))).contains("item 184 of 300"));
+        assert!(!dropped_line(None).contains("item"));
+    }
 }

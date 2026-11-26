@@ -263,15 +263,42 @@ fn lockup_brand(t: &Theme) -> El {
         )
 }
 
-/// A small outline icon for the trust lines, drawn from boxes: 0 lock, 1 people, 2 globe.
+/// A small outline icon for the trust lines (PW-K10, PW-K13, PW-O27b, PW-O70b): 0 lock, 1 people, 2 globe,
+/// 3 key. Drawn as 1.75 px outline icons in the tertiary ink, exported at 3x for light and dark.
 fn trust_icon(kind: usize, t: &Theme) -> El {
-    let c = t.text_tertiary;
-    match kind {
-        0 => list::icon(list::Ic::Login, c),
-        1 => list::icon(list::Ic::People, c),
-        2 => list::icon(list::Ic::Globe, c),
-        _ => el(),
+    use std::sync::OnceLock;
+    type Slot = OnceLock<(rune::ImageCache, rune::Image)>;
+    static SLOTS: [Slot; 8] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+    ];
+    let bytes: [&[u8]; 8] = [
+        include_bytes!("../../assets/trust-lock.png"),
+        include_bytes!("../../assets/trust-lock-dark.png"),
+        include_bytes!("../../assets/trust-users.png"),
+        include_bytes!("../../assets/trust-users-dark.png"),
+        include_bytes!("../../assets/trust-globe.png"),
+        include_bytes!("../../assets/trust-globe-dark.png"),
+        include_bytes!("../../assets/trust-key.png"),
+        include_bytes!("../../assets/trust-key-dark.png"),
+    ];
+    if kind > 3 {
+        return el();
     }
+    let n = kind * 2 + usize::from(t.dark);
+    let (_, image) = SLOTS[n].get_or_init(|| {
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let image = cache.load(bytes[n]);
+        let _ = image.wait();
+        (cache, image)
+    });
+    el().w(16.0).h(16.0).pixels(image.pixels())
 }
 
 fn trust_line(key: &str, icon: usize, words: &str, t: &Theme) -> El {

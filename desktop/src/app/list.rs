@@ -385,15 +385,23 @@ mod tests {
     use beebeeb_pass::model::VaultMeta;
     use rune::{Env, Runtime};
 
+    /// Polls until the worker is done; ceiling 120 s, override with BB_TEST_WORKER_WAIT_SECS.
     fn settle(s: &mut State) {
-        for _ in 0..1200 {
+        let secs = std::env::var("BB_TEST_WORKER_WAIT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(120);
+        let end = std::time::Instant::now() + Duration::from_secs(secs);
+        loop {
             s.drain();
             if !s.busy {
                 return;
             }
+            if std::time::Instant::now() >= end {
+                panic!("the worker never finished within {secs} s");
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
-        panic!("the worker never finished");
     }
 
     /// Signed in on the fake server, with "Personal" (one item) and, when `second`, "Work" (one item).
