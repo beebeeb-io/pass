@@ -159,7 +159,7 @@ struct VaultListView: View {
         .listSectionIndexVisibility(.visible)
         .accessibilityIdentifier("vault-list")
         .navigationTitle("Vault")
-        .searchable(text: $query, prompt: "Search \(app.items.count) items")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(app.items.count) items")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if canShareVault {
@@ -310,14 +310,9 @@ struct ItemView: View {
                     .font(.system(size: 13)).foregroundStyle(t.accentDeep)
             }.padding(.horizontal, 16).padding(.bottom, 40)
         }
-        .background(t.surface).navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(true)
+        .background(t.surface).navigationBarTitleDisplayMode(.inline)   // system back button: keeps the edge-swipe pop
         .onReceive(tick) { now = $0 }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button { dismiss() } label: {
-                    HStack(spacing: 4) { Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold)); Text("Vault") }
-                }.foregroundStyle(t.text).accessibilityIdentifier("back")
-            }
             ToolbarItem(placement: .primaryAction) {
                 Button { sharing = true } label: { Image(systemName: "square.and.arrow.up") }
                     .foregroundStyle(t.text).accessibilityIdentifier("share").accessibilityLabel("Share")
