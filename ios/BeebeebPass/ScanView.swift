@@ -21,11 +21,11 @@ struct ScanView: View {
                         .frame(height: 320).clipShape(RoundedRectangle(cornerRadius: Radius.xl))
                         .accessibilityIdentifier("scan-camera")
                     Text("Point the camera at the QR code from the site you are adding.")
-                        .font(.system(size: 14)).foregroundStyle(t.textSecondary)
+                        .font(.subheadline).foregroundStyle(t.textSecondary)
                 } else {
                     VStack(spacing: 10) {
-                        Image(systemName: "camera.viewfinder").font(.system(size: 40)).foregroundStyle(t.textTertiary)
-                        Text(message).font(.system(size: 15)).multilineTextAlignment(.center).foregroundStyle(t.textSecondary)
+                        Image(systemName: "camera.viewfinder").font(.largeTitle).imageScale(.large).foregroundStyle(t.textTertiary)
+                        Text(message).font(.callout).multilineTextAlignment(.center).foregroundStyle(t.textSecondary)
                             .accessibilityIdentifier("scan-unavailable")
                         if cameraPresent && access == .notDetermined {
                             PrimaryButton(title: "Allow camera", id: "scan-allow") {
@@ -41,7 +41,7 @@ struct ScanView: View {
                     .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                     .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                 }
-                Text("Or paste the setup key").font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary)
+                Text("Or paste the setup key").font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary)
                 HStack {
                     TextField("Setup key or otpauth:// link", text: $pasted)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().font(.bbMono)
@@ -56,11 +56,10 @@ struct ScanView: View {
                 }
                 Spacer()
             }
-            .padding(16).background(t.surface)
+            .padding(16)
             .navigationTitle("Scan QR code").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("scan-cancel") } }
         }
-        .presentationBackground(t.surface)
     }
 
     private var message: String {
