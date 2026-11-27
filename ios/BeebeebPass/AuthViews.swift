@@ -358,7 +358,9 @@ struct SignUpView: View {
     @State private var email = ""
     @State private var code = ""
     @State private var agreed = false
+    @State private var understood = false
     @State private var password = ""
+    @State private var again = ""
     @State private var reveal = false
     @State private var saved = false
     @State private var copied = false
@@ -370,111 +372,70 @@ struct SignUpView: View {
     private func name(_ s: SignUpStep) -> String {
         switch s {
         case .email: "Email"
-        case .verify: "Verify"
-        case .terms: "Terms"
-        case .password: "Password"
-        case .phrase: "Master key"
-        default: "Name this device"
-        }
-    }
-
-    private func back() {
-        app.error = nil
-        switch app.signUpStep {
-        case .password: app.signUpStep = .terms
-        case .device:
-            app.restartSignUp(message: "Your master key was already shown, so sign-up restarts. Enter your email to begin again.")
-        case .phrase:
-            app.restartSignUp(message: "Your password and master key were already created, so sign-up restarts. Enter your email to begin again.")
-        default: app.cancelSignUp()
-        }
-    }
-
-    private func title(_ s: String, _ sub: String) -> some View {
-        VStack(alignment: .leading, spacing: Space.sm) {
-            Text(s).font(.largeTitle.bold())
-            Text(sub).font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    var body: some View {
-        if app.signUpStep == .done { done } else if app.signUpStep == .creating { creating } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.lg) {
-                    StepProgress(step: step, total: 6, name: name(app.signUpStep))
-                    content
-                }.padding(.horizontal, 20).padding(.bottom, 12)
-            }.scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom) {
-                if app.signUpStep == .phrase {
-                    VStack(alignment: .leading, spacing: Space.md) {
-                        ErrorLine(text: app.error)
-                        PrimaryButton(title: "Continue", busy: app.busy, id: "signup-phrase-continue") { Task { await app.signUpPhraseSaved() } }
-                            .disabled(!saved)
-                    }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
-                }
-            }
-            .sheet(item: $shared) { f in ShareFileSheet(url: f.url) { try? FileManager.default.removeItem(at: f.url); shared = nil } }
-            .authBack("Back", id: "signup-back", action: back)
-        }
-    }
-
-    @ViewBuilder private var content: some View {
-        switch app.signUpStep {
-        case .email:
-            title("Create your Beebeeb account", "Start with your email. Everything you store is encrypted on this iPhone before it leaves it, so we can't read any of it. The same account works in Drive, Pass, VPN, Chat and Mail.")
-            BBField(label: "Email", icon: "envelope", text: $email, id: "signup-email", onSubmit: sendEmail) { EmptyView() }
-                .keyboardType(.emailAddress).textContentType(.emailAddress)
-                .focused($emailFocused)
-                .overlay(alignment: .bottom) {
-                    if emailFocused { RoundedRectangle(cornerRadius: Radius.xl).stroke(t.accent, lineWidth: 1.5).frame(height: 46).allowsHitTesting(false) }
-                }
-            Text("We'll send an 8-digit code to this address.").font(.footnote).foregroundStyle(t.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
-            ErrorLine(text: app.error)
-            PrimaryButton(title: "Send the code", busy: app.busy, id: "signup-continue", action: sendEmail).disabled(email.isEmpty)
         case .verify:
-            title("Verify your email", "We sent a \(app.codeLength)-digit code to \(app.email).")
-            BBField(label: "Code", icon: "number", text: $code, id: "signup-code", onSubmit: verify) { EmptyView() }
+            title("Check your email", "If this address can be used, we sent an email. Open it to continue. If you already have an account, the email says so and links to sign-in.")
+            BBField(label: "\(app.codeLength)-digit code", icon: "number", text: $code, id: "signup-code", onSubmit: verify) { EmptyView() }
                 .keyboardType(.numberPad).textContentType(.oneTimeCode)
-            ErrorLine(text: app.error)
             if app.resent && app.error == nil {
                 Label("New code sent.", systemImage: "checkmark.circle").font(.footnote).foregroundStyle(t.textSecondary)
                     .accessibilityIdentifier("code-resent")
             }
-            PrimaryButton(title: "Verify", busy: app.busy, id: "signup-verify", action: verify).disabled(code.count < app.codeLength)
+            // PI-A32's "You can ask for a new code in 0:42" has no timer source: the link stays, always on (NEEDS DATA).
             Button("Send a new code") { Task { await app.signUpResend() } }
-                .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
+                .font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
                 .accessibilityIdentifier("signup-resend")
+            Button("Use a different email") { app.restartSignUp(message: ""); app.error = nil }
+                .underline().font(.subheadline).foregroundStyle(t.text).frame(maxWidth: .infinity)
+                .accessibilityIdentifier("signup-different-email")
         case .terms:
-            title("Terms and privacy", "Beebeeb is end-to-end encrypted. We can't read your vault, and we can't recover it for you.")
-            Toggle(isOn: $agreed) {
-                Text("I agree to the Terms of Service and the Privacy Policy.").font(.subheadline)
-            }.toggleStyle(CheckToggle()).accessibilityIdentifier("signup-agree")
-            HStack(spacing: 16) {
-                if let u = URL(string: "https://beebeeb.io/terms") { Link("Terms", destination: u).underline() }
-                if let u = URL(string: "https://beebeeb.io/privacy") { Link("Privacy", destination: u).underline() }
-            }.font(.subheadline).foregroundStyle(t.textSecondary)
-            PrimaryButton(title: "Agree and continue", id: "signup-terms") { app.signUpAcceptTerms() }.disabled(!agreed)
+            title("Terms and privacy", "Two things to read, and one to understand.")
+            VStack(spacing: 0) {
+                if let u = URL(string: "https://beebeeb.io/terms") {
+                    Link(destination: u) { linkRow("doc.text", "Terms of Service", "beebeeb.io/terms", "signup-terms-link") }
+                }
+                Divider().padding(.leading, 50)
+                if let u = URL(string: "https://beebeeb.io/privacy") {
+                    Link(destination: u) { linkRow("shield", "Privacy Policy", "beebeeb.io/privacy", "signup-privacy-link") }
+                }
+            }.background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+            VStack(alignment: .leading, spacing: Space.md) {
+                Toggle(isOn: $agreed) {
+                    Text("I accept the Terms of Service and the Privacy Policy.").font(.footnote)
+                }.toggleStyle(CheckToggle()).accessibilityIdentifier("signup-agree")
+                Toggle(isOn: $understood) {
+                    Text("I understand that Beebeeb cannot recover my account if I lose both my password and my recovery phrase.").font(.footnote)
+                }.toggleStyle(CheckToggle()).accessibilityIdentifier("signup-understand")
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
         case .password:
-            title("Set a password", "At least \(app.minPassword) characters. It unlocks Pass on this iPhone.")
-            BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "signup-password", onSubmit: setPassword) {
+            title("Set a password", "It unlocks your vault on this iPhone. Your recovery phrase stays the ultimate backup.")
+            BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "signup-password") { 
                 Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
             }.textContentType(.newPassword)
             if !password.isEmpty && password.count < app.minPassword {
                 Text("Too short. Use at least \(app.minPassword) characters.").font(.footnote).foregroundStyle(t.redText)
                     .accessibilityIdentifier("password-short")
             }
+            BBField(label: "Confirm password", icon: "lock", text: $again, secure: true, reveal: reveal, id: "signup-password-again", onSubmit: setPassword) { EmptyView() }
+                .textContentType(.newPassword)
+            if !again.isEmpty && again != password {
+                Text("The two passwords differ.").font(.footnote).foregroundStyle(t.redText).accessibilityIdentifier("password-differ")
+            }
+            // PI-A36's strength meter and its known-breach footnote have no source in the app: NEEDS DATA, left out.
             ErrorLine(text: app.error)
             PrimaryButton(title: "Continue", busy: app.busy, id: "signup-set-password", action: setPassword)
-                .disabled(password.count < app.minPassword).padding(.top, Space.md)
+                .disabled(password.count < app.minPassword || again != password)
         case .phrase:
             phrase
         case .device:
-            title("Name this device", "So you can tell your devices apart in Settings.")
+            title("Name this iPhone", "You'll see this name in Devices and sessions, and when you approve a sign-in on another device.")
             BBField(label: "Device name", icon: "iphone", text: $device, id: "signup-device", onSubmit: finish) { EmptyView() }
+            Text("The system name is suggested. You can change it later in Devices and sessions.")
+                .font(.footnote).foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
             ErrorLine(text: app.error)
-            PrimaryButton(title: "Create account", busy: app.busy, id: "signup-create", action: finish)
+            PrimaryButton(title: "Create my account", busy: app.busy, id: "signup-create", action: finish)
                 .disabled(device.trimmingCharacters(in: .whitespaces).isEmpty)
         default: EmptyView()
         }
@@ -482,7 +443,7 @@ struct SignUpView: View {
 
     private var phrase: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            title("Your master key words", "These 12 words are the only way back into your vault. Save them somewhere safe.")
+            title("Your recovery phrase", "This phrase protects Drive, Pass, VPN, Chat and Mail. The same 12 words.")
             VStack(spacing: 8) {
                 ForEach(0..<4, id: \.self) { r in
                     HStack(spacing: 8) {
@@ -503,17 +464,22 @@ struct SignUpView: View {
                     }
                 }
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Shown once").font(.footnote.weight(.semibold))
-                Text("Anyone with these words can open your vault. Beebeeb can't show them again or reset them for you.")
-                    .font(.footnote)
-            }.foregroundStyle(t.redText).frame(maxWidth: .infinity, alignment: .leading)
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.circle").foregroundStyle(t.redText)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("We can't show it again or reset it").font(.subheadline.weight(.semibold)).foregroundStyle(t.text)
+                    Text("Anyone with these 12 words can open your account. Write them on paper. Don't screenshot them or send them.")
+                        .font(.footnote).foregroundStyle(t.textSecondary)
+                }
+                Spacer(minLength: 0)
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(t.red.opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.xl))
             HStack(spacing: 10) {
                 GlassButton(title: copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc", id: "signup-copy", action: copyWords).fixedSize()
                 GlassButton(title: "Save as file", systemImage: "square.and.arrow.down", id: "signup-save", action: saveWords).fixedSize()
                 Spacer(minLength: 0)
             }
-            Toggle(isOn: $saved) { Text("I saved my master key").font(.subheadline) }
+            Toggle(isOn: $saved) { Text("I have saved my recovery phrase offline.").font(.footnote) }
                 .toggleStyle(CheckToggle()).accessibilityIdentifier("signup-saved")
         }
     }
@@ -525,9 +491,9 @@ struct SignUpView: View {
     }
 
     private func saveWords() {
-        let body = "Beebeeb master key\n\n" + app.recoveryPhrase.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+        let body = "Beebeeb recovery phrase\n\n" + app.recoveryPhrase.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
             + "\n\nAnyone with these words can open your vault. Keep this file somewhere safe, outside Beebeeb.\n"
-        if let u = tempFile("beebeeb-master-key.txt", body) { shared = SharedFile(url: u) }
+        if let u = tempFile("beebeeb-recovery-phrase.txt", body) { shared = SharedFile(url: u) }
     }
 
     private var creating: some View {
@@ -563,7 +529,7 @@ struct SignUpView: View {
         Task { await app.signUpVerify(code) }
     }
     private func setPassword() {
-        guard password.count >= app.minPassword, !app.busy else { return }
+        guard password.count >= app.minPassword, again == password, !app.busy else { return }
         Task { await app.signUpPassword(password) }
     }
     private func finish() {
