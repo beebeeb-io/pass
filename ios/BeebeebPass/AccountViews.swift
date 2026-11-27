@@ -39,7 +39,6 @@ struct AccountView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(app.email).font(.subheadline.monospaced()).lineLimit(1).minimumScaleFactor(0.7)
                             .accessibilityIdentifier("account-email")
-                        Text("Beebeeb account").font(.footnote).foregroundStyle(t.textSecondary)
                     }
                 }.padding(.vertical, 4).listRowBackground(t.card)
             }
@@ -49,9 +48,15 @@ struct AccountView: View {
                 Text("We can't show it again. Keep your 12 words on paper or in a password manager.")
             }
             Section {
-                AcctRow(icon: "key", title: "Pass", value: "This app").listRowBackground(t.card)
+                HStack(spacing: 12) {
+                    Image(systemName: "key").frame(width: 22).foregroundStyle(t.textSecondary)
+                    Text("Pass").foregroundStyle(t.text)
+                    Spacer()
+                    Text("This app").font(.caption.weight(.semibold)).foregroundStyle(t.textSecondary)
+                        .padding(.horizontal, 8).padding(.vertical, 4).background(t.badge, in: Capsule())
+                }.frame(minHeight: 44).listRowBackground(t.card)
             } header: { Text("This account uses") } footer: {
-                Text("One account and one phrase for every product; each keeps its own encryption keys.")
+                Text("State on this iPhone. One account and one phrase for every product; each keeps its own encryption keys.")
             }
             Section {
                 NavigationLink { SecurityView() } label: { AcctRow(icon: "lock.shield", title: "Sign-in and devices") }
@@ -81,7 +86,7 @@ struct SecurityView: View {
                 Button { confirm = .pass } label: { AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of Pass", red: true) }
                     .accessibilityIdentifier("security-sign-out").listRowBackground(t.card)
                 Button { confirm = .all } label: {
-                    AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of all Beebeeb apps", sub: "On every device", red: true)
+                    AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of all Beebeeb apps", sub: "On this iPhone", red: true)
                 }.accessibilityIdentifier("security-sign-out-all").listRowBackground(t.card)
             } header: { Text("Sign out") } footer: {
                 VStack(alignment: .leading, spacing: 6) {
@@ -98,10 +103,10 @@ struct SecurityView: View {
         }
         .accountList(t).navigationTitle("Sign-in and devices").navigationBarTitleDisplayMode(.large)
         .confirmationDialog(
-            confirm == .all ? "Sign out of all Beebeeb apps?" : "Sign out of Pass?",
+            confirm == .all ? "Sign out of all Beebeeb apps on this iPhone?" : "Sign out of Pass?",
             isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible, presenting: confirm
         ) { c in
-            Button("Sign out", role: .destructive) {
+            Button(c == .all ? "Sign out of all" : "Sign out", role: .destructive) {
                 Task {
                     if c == .all {
                         let s = app.session
@@ -114,8 +119,8 @@ struct SecurityView: View {
             Button("Cancel", role: .cancel) {}.accessibilityIdentifier("security-confirm-cancel")
         } message: { c in
             Text(c == .pass
-                 ? "Your vault and keys are removed from this iPhone. Your data stays encrypted on Beebeeb; signing in again opens it."
-                 : "This signs out every Beebeeb app on every device, this iPhone included. Your data stays encrypted on Beebeeb; signing in again opens it.")
+                 ? "This signs out Pass on this iPhone only. Drive, VPN, Chat and Mail stay signed in. Your data stays encrypted on this iPhone; signing in again opens it."
+                 : "Drive, Pass, VPN, Chat and Mail on this iPhone are signed out. Their data stays encrypted on this iPhone; signing in again opens it. Your other devices stay signed in.")
         }
         .task {
             let s = app.session
@@ -146,6 +151,7 @@ struct DevicesView: View {
     @State private var rows: [SessionRow] = []
     @State private var loaded = false
     @State private var target: SessionRow?
+    @State private var others = false
     @State private var err: String?
     var body: some View {
         List {
@@ -164,13 +170,33 @@ struct DevicesView: View {
                             if r.current {
                                 Text("This iPhone").font(.caption.weight(.semibold)).foregroundStyle(t.green)
                                     .padding(.horizontal, 8).padding(.vertical, 4).background(t.green.opacity(0.15), in: Capsule())
+                            } else {
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
                             }
                         }.frame(minHeight: 48)
                     }.accessibilityIdentifier("device-\(r.name)").listRowBackground(t.card)
                 }
-            } header: { Text("Every device signed in to your Beebeeb account.").textCase(nil) } footer: { ErrorLine(text: err) }
+            } header: { Text("Every device that is signed in to your account.").textCase(nil) } footer: { ErrorLine(text: err) }
         }
         .accountList(t).navigationTitle("Devices and sessions").navigationBarTitleDisplayMode(.large)
+        .safeAreaInset(edge: .bottom) {
+            if rows.contains(where: { !$0.current }) {
+                GlassButton(title: "Sign out everywhere else", id: "devices-sign-out-others") { others = true }
+                    .padding(.horizontal, 16).padding(.bottom, 8)
+            }
+        }
+        .confirmationDialog("Sign out everywhere else?", isPresented: $others, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) {
+                let s = app.session
+                Task {
+                    do { try await Task.detached { try s.revokeOthers() }.value; await load() }
+                    catch { err = AppModel.message(error) }
+                }
+            }.accessibilityIdentifier("devices-others-confirm")
+            Button("Cancel", role: .cancel) {}.accessibilityIdentifier("devices-others-cancel")
+        } message: {
+            Text("Every other device is signed out the next time it contacts Beebeeb.")
+        }
         .confirmationDialog(
             target.map { "Sign out \($0.name)?" } ?? "",
             isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }), titleVisibility: .visible, presenting: target
