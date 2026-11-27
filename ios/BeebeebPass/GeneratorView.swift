@@ -64,16 +64,16 @@ struct GeneratorSheet: View {
             }
         }
         .tint(t.accent).accessibilityIdentifier(id)
-        .padding(.horizontal, 16).padding(.vertical, 8)
+        .padding(.horizontal, 16).padding(.vertical, 4)
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.lg) {
+                VStack(alignment: .leading, spacing: Space.md) {
                     passwordField
                     VStack(alignment: .leading, spacing: Space.xs) {
-                        HStack { Text("Length").font(.title3); Spacer(); Text("\(Int(length))").font(.callout.monospaced()) }
+                        HStack { Text("Length").font(.body); Spacer(); Text("\(Int(length))").font(.callout.monospaced()) }
                         Slider(value: $length, in: 8...40, step: 1).tint(t.accent).accessibilityIdentifier("length")
                         HStack { Text("8"); Spacer(); Text("40") }.font(.footnote.monospaced()).foregroundStyle(t.textTertiary)
                     }
@@ -95,12 +95,12 @@ struct GeneratorSheet: View {
                 .padding(.horizontal, 16).padding(.top, Space.sm).padding(.bottom, Space.lg)
             }
             .background(t.bg)
-            .overlay(alignment: .center) {
+            .overlay(alignment: .bottom) {
                 if copied {
                     Label("Copied", systemImage: "checkmark").font(.footnote.weight(.medium))
-                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .padding(.horizontal, 14).padding(.vertical, 6).padding(.bottom, 0)
                         .background(.regularMaterial, in: Capsule())
-                        .accessibilityIdentifier("copied-toast")
+                        .padding(.bottom, 8).accessibilityIdentifier("copied-toast")
                         .transition(.opacity)
                 }
             }
