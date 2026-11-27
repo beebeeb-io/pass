@@ -90,22 +90,25 @@ struct VaultListView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.sm) {
                         ForEach(chipList, id: \.self) { c in
-                            Button(chipTitle(c)) { chip = c }
-                                .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
-                                .tint(chip == c ? t.text : t.textSecondary)
-                                .fontWeight(.semibold)
+                            Button { chip = c } label: {
+                                Text(chipTitle(c)).font(.footnote.weight(.semibold))
+                                    .foregroundStyle(chip == c ? t.surface : t.textSecondary)
+                                    .padding(.horizontal, Space.md).padding(.vertical, 6)
+                                    .background(chip == c ? t.text : t.tile, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
                                 .accessibilityIdentifier("chip-\(c)")
                         }
                     }
                 }
                 .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
-            .listSectionSeparator(.hidden).listRowSeparator(.hidden)
+            .listSectionSeparator(.hidden).listRowSeparator(.hidden).listSectionSpacing(Space.xs)
             if plainTop {
                 Section {
                     do {
                         HStack(spacing: Space.md) {
-                            IconTile(systemName: "heart")
+                            IconTile(systemName: "heart", tint: t.green, fill: t.green.opacity(0.16))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Health").font(.body.weight(.medium))
                                 Text(reusedCount > 0 ? "\(reusedCount) reused" : "No reused passwords").font(.subheadline).foregroundStyle(t.textSecondary)
@@ -167,6 +170,7 @@ struct VaultListView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .environment(\.defaultMinListRowHeight, 1)   // the chips row is as tall as its chips (PI-03: 8 pt to the Health card)
         .listSectionIndexVisibility(searching ? .hidden : .visible)
         .accessibilityIdentifier("vault-list")
         .navigationTitle("Vault")
@@ -194,7 +198,7 @@ struct VaultListView: View {
                             titleVisibility: .visible) {
             Button("Delete", role: .destructive) { if let r = deleting { Task { _ = await app.delete(r) } }; deleting = nil }
         }
-        .fullScreenCover(isPresented: $adding) { NewItemFlow().background(t.surface.ignoresSafeArea()) }
+        .sheet(isPresented: $adding) { NewItemFlow().presentationDetents([.medium, .large]) }
         .environmentObject(shares)
     }
 
@@ -233,12 +237,15 @@ struct IconTile: View {
     @ScaledMetric(relativeTo: .body) private var side: CGFloat = 34
     var text: String? = nil
     var systemName: String? = nil
+    /// Symbol colour and tile fill; nil = the grey tile with a secondary-label symbol.
+    var tint: Color? = nil
+    var fill: Color? = nil
     var body: some View {
         Group {
             if let text { Text(text).font(.subheadline.weight(.semibold)) }
-            else if let systemName { Image(systemName: systemName).foregroundStyle(t.accentDeep) }
+            else if let systemName { Image(systemName: systemName).foregroundStyle(tint ?? t.accentDeep) }
         }
-        .frame(width: side, height: side).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+        .frame(width: side, height: side).background(fill ?? t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
         .accessibilityHidden(true)
     }
 }
@@ -255,7 +262,7 @@ struct ItemRow: View {
     }
     var body: some View {
         HStack(spacing: Space.md) {
-            if row.item.type == "card" { IconTile(systemName: "creditcard") } else { IconTile(text: String(row.item.title.prefix(1)).uppercased()) }
+            if row.item.type == "card" { IconTile(systemName: "creditcard", tint: t.textSecondary) } else { IconTile(text: String(row.item.title.prefix(1)).uppercased()) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.item.title).font(.body.weight(.medium)).lineLimit(1)
                 Text(subtitle).font(row.item.type == "card" || row.item.username == nil && !row.item.passkeys.isEmpty ? .subheadline.monospaced() : .subheadline)

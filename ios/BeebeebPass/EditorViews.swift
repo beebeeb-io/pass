@@ -169,7 +169,8 @@ struct NewItemFlow: View {
                     ForEach(NewKind.allCases) { k in
                         Button { path = [k] } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: k.icon).foregroundStyle(t.textSecondary).frame(width: 36, height: 36)
+                                Image(systemName: k.icon).rotationEffect(.degrees(k.icon == "key" ? -45 : 0))
+                                    .foregroundStyle(t.textSecondary).frame(width: 36, height: 36)
                                     .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(Self.name[k] ?? k.label).font(.body).foregroundStyle(t.text)
@@ -691,7 +692,8 @@ struct CustomFieldsView: View {
                     .buttonStyle(.borderless).accessibilityIdentifier("reorder-remove-\(f.name)")
             }
             Group {
-                if f.hidden { SecureField("Value", text: value(f.id)) } else { TextField("Value", text: value(f.id)) }
+                // a hidden value stays masked here: four dots like the frame, never the value or its length
+                if f.hidden { Text("••••").accessibilityLabel("Hidden value") } else { TextField("Value", text: value(f.id)) }
             }
             .font(.footnote.monospaced()).foregroundStyle(t.textSecondary).textInputAutocapitalization(.never).autocorrectionDisabled()
             .accessibilityIdentifier("reorder-value-\(f.id)")
@@ -707,7 +709,11 @@ struct CustomFieldsView: View {
                 Text("Remove field").font(.headline).foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: 50)
                     .background(t.red, in: RoundedRectangle(cornerRadius: Radius.xl))
             }.buttonStyle(.plain).accessibilityIdentifier("remove-confirm").padding(.top, 8)
-            GlassButton(title: "Keep field", id: "remove-keep") { confirmRemove = nil }
+            Button { confirmRemove = nil } label: {
+                Text("Keep field").font(.body.weight(.semibold)).foregroundStyle(t.text)
+                    .frame(maxWidth: .infinity).padding(.vertical, 14).background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(t.separatorStrong, lineWidth: 1))
+            }.buttonStyle(.plain).accessibilityIdentifier("remove-keep")
         }
         .padding(.horizontal, 16).padding(.top, 24).frame(maxHeight: .infinity, alignment: .top)
     }
