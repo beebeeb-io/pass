@@ -193,27 +193,10 @@ struct NewItemFlow: View {
 }
 
 private struct NewEditor: View {
-    @Environment(\.theme) private var t
     @State var initial: NewKind
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                ForEach(NewKind.allCases) { k in
-                    Button { initial = k } label: {
-                        Text(k == .note ? "Note" : k.label).font(.subheadline.weight(initial == k ? .semibold : .regular))
-                            .lineLimit(1).minimumScaleFactor(0.7)
-                            .frame(maxWidth: .infinity).padding(.vertical, 8)
-                            .foregroundStyle(initial == k ? t.text : t.textSecondary)
-                            .background(initial == k ? t.card : .clear, in: RoundedRectangle(cornerRadius: 8))
-                    }.buttonStyle(.plain).accessibilityIdentifier("seg-\(k.rawValue)")
-                }
-            }
-            .padding(2).background(t.field, in: RoundedRectangle(cornerRadius: 10))
-            .padding(.horizontal, 16).padding(.vertical, 8)
-            ItemEditor(draft: AppModel.newDraft(initial)).id(initial)
-        }
-        .background(t.bg)
-        .navigationBarBackButtonHidden(true)
+        ItemEditor(draft: AppModel.newDraft(initial), onPickKind: { initial = $0 }).id(initial)
+            .navigationBarBackButtonHidden(true)
     }
 }
 
@@ -234,6 +217,26 @@ struct ItemEditor: View {
     @State private var original: Draft?
     @State private var meter: (score: Int, bits: Int)?
     @FocusState private var focus: String?
+    /// New items switch type live; an edit shows the item's type and keeps it (a type change would drop the stored
+    /// fields, so the other segments are NEEDS DATA there).
+    var onPickKind: ((NewKind) -> Void)? = nil
+
+    private var typeSegment: some View {
+        HStack(spacing: 0) {
+            ForEach(NewKind.allCases) { k in
+                let on = draft.type == k.rawValue
+                Button { onPickKind?(k) } label: {
+                    Text(k == .note ? "Note" : k.label).font(.subheadline.weight(on ? .semibold : .regular))
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity).padding(.vertical, 8)
+                        .foregroundStyle(on ? t.text : t.textSecondary)
+                        .background(on ? t.card : .clear, in: RoundedRectangle(cornerRadius: 8))
+                }.buttonStyle(.plain).allowsHitTesting(onPickKind != nil).accessibilityIdentifier("seg-\(k.rawValue)")
+            }
+        }
+        .padding(2).background(t.field, in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 16).padding(.vertical, 8)
+    }
 
     private var titleError: String? { submitted && draft.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Give this item a name." : nil }
     private var totpError: String? {
@@ -255,6 +258,8 @@ struct ItemEditor: View {
     private var password: String { draft.fields.first { $0.standard && $0.name.lowercased() == "password" }?.value ?? "" }
 
     var body: some View {
+        VStack(spacing: 0) {
+        typeSegment
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 group("Title", footer: titleError, error: true) {
@@ -262,12 +267,12 @@ struct ItemEditor: View {
                 }
                 standardFields
                 if isLogin {
-                    group("Website", footer: urlError ?? "Pass offers this login only on this site.", error: urlError != nil) {
+                    group("Website", footer: urlError ?? (draft.url.isEmpty ? "Pass offers this login only on this site." : nil), error: urlError != nil) {
                         input("edit-url", icon: "globe", placeholder: "https://", text: $draft.url, error: urlError != nil, url: true)
                     }
                     group("One-time code", footer: totpError, error: true) {
                         input("edit-totp", icon: "qrcode.viewfinder", placeholder: "Paste a setup key, or scan a QR code", text: $draft.totp,
-                              mono: true, error: totpError != nil) {
+                              mono: !draft.totp.isEmpty, error: totpError != nil) {
                             pill("Scan", icon: "qrcode.viewfinder", id: "scan") { scanning = true }
                         }
                     }
@@ -283,8 +288,9 @@ struct ItemEditor: View {
             }
             .padding(.horizontal, 16)
         }
-        .background(t.bg)
         .scrollDismissesKeyboard(.interactively)
+        }
+        .background(t.bg.ignoresSafeArea(.all, edges: .all))
         .navigationTitle(draft.isNew ? "New \(PassItem.label(for: draft.type).lowercased())" : "Edit \(PassItem.label(for: draft.type).lowercased())")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -348,7 +354,16 @@ struct ItemEditor: View {
         HStack(spacing: 10) {
             if let icon { Image(systemName: icon).foregroundStyle(t.textTertiary).frame(width: 18) }
             Group {
-                if secure { SecureField(placeholder, text: text) } else { TextField(placeholder, text: text) }
+                if secure {
+                    // iOS leaves secure text out of screenshots, so the dots are drawn here; the field itself stays the input.
+                    ZStack(alignment: .leading) {
+                        SecureField(placeholder, text: text).foregroundStyle(.clear)
+                        if !text.wrappedValue.isEmpty {
+                            Text(String(repeating: "\u{2022}", count: text.wrappedValue.count)).foregroundStyle(t.text)
+                                .lineLimit(1).allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                } else { TextField(placeholder, text: text) }
             }
             .focused($focus, equals: id)
             .font(mono ? .bbMono : .body)
@@ -422,7 +437,7 @@ struct ItemEditor: View {
         return input("edit-\(key)", icon: Self.icon(key, f.kind), placeholder: Self.hints[key] ?? (f.hidden || f.kind == "month" ? "" : f.name),
                      text: fieldBinding(f.id), secure: masked, mono: (f.hidden && !masked) || f.kind == "month",
                      keyboard: f.kind == "email" ? .emailAddress : f.kind == "phone" ? .phonePad : (f.kind == "pin" || f.kind == "month" ? .numberPad : .default)) {
-            if f.hidden {
+            if f.hidden && (key == "password" || key == "number") && !f.value.isEmpty {
                 Button { if reveal.contains(f.id) { reveal.remove(f.id) } else { reveal.insert(f.id) } }
                 label: { Image(systemName: reveal.contains(f.id) ? "eye.slash" : "eye").foregroundStyle(t.textSecondary) }
                     .buttonStyle(.borderless).accessibilityIdentifier("edit-reveal-\(key)")
@@ -490,6 +505,7 @@ struct ItemEditor: View {
             Text("Vault").font(.body).foregroundStyle(t.text)
             Spacer()
             Text(app.selected?.name ?? "Personal").font(.body).foregroundStyle(t.textSecondary).accessibilityIdentifier("edit-vault")
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textTertiary)
         }
         .padding(.horizontal, 14).frame(minHeight: 48).background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
     }
