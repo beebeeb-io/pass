@@ -50,7 +50,13 @@ struct ScanView: View {
                             if !s.isEmpty { onCode(s); dismiss() }
                         }
                     } else {
-                        GlassButton(title: "Enter a setup key instead", id: "scan-manual") { manual = true }
+                        Button { manual = true } label: {
+                            Text("Enter a setup key instead").font(.body.weight(.semibold)).foregroundStyle(t.text)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                                .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(t.separatorStrong, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain).accessibilityIdentifier("scan-manual")
                     }
                 }
                 .padding(16)

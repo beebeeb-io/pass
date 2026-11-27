@@ -60,7 +60,7 @@ struct GeneratorSheet: View {
             Label(title, systemImage: icon).font(.body.weight(.semibold)).foregroundStyle(t.text)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.textTertiary.opacity(0.6), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(t.separatorStrong, lineWidth: 1))
         }
         .buttonStyle(.plain).accessibilityIdentifier(id)
     }
@@ -91,7 +91,7 @@ struct GeneratorSheet: View {
                     }
                     VStack(alignment: .leading, spacing: Space.xs) {
                         HStack { Text("Length").font(.body); Spacer(); Text("\(Int(length))").font(.callout.monospaced()) }
-                        Slider(value: $length, in: 8...40, step: 1).tint(t.accent).accessibilityIdentifier("length")
+                        Slider(value: $length, in: 8...40, step: 1).tint(t.text).accessibilityIdentifier("length")
                         HStack { Text("8"); Spacer(); Text("40") }.font(.footnote.monospaced()).foregroundStyle(t.textTertiary)
                     }
                     VStack(spacing: 0) {
