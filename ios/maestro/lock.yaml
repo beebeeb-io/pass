@@ -1,4 +1,4 @@
-appId: io.beebeeb.pass.ios
+appId: io.beebeeb.pass.ios.test
 ---
 - tapOn: { text: "Settings" }   # iOS 26 tab bar buttons expose no id to maestro: tap by label
 - tapOn: { id: lock }
