@@ -401,8 +401,14 @@ struct SignUpView: View {
     }
 
     /// The frames' focused field: an amber ring on the field (the label above it stays outside the ring).
-    @ViewBuilder private func ring(_ on: Bool) -> some View {
-        if on { RoundedRectangle(cornerRadius: Radius.xl).stroke(t.accent, lineWidth: 1.5).frame(height: 46).allowsHitTesting(false) }
+    @ViewBuilder private func ring(_ on: Bool, bad: Bool = false) -> some View {
+        if on || bad { RoundedRectangle(cornerRadius: Radius.xl).stroke(bad ? t.red : t.accent, lineWidth: 1.5).frame(height: 46).allowsHitTesting(false) }
+    }
+
+    /// PI-A33: the frame's words for a wrong or expired sign-up code (the model's text is the generic one).
+    private var codeError: String? {
+        guard let e = app.error else { return nil }
+        return e == "That code is wrong or expired. Check it or ask for a new one." ? "That code is not right, or it has expired." : e
     }
 
     private func hint(_ s: String) -> some View {
@@ -440,7 +446,7 @@ struct SignUpView: View {
                 // PI-A32..A42: the step's one amber button sits at the bottom, above the keyboard when it is up.
                 if app.signUpStep != .email {
                     VStack(alignment: .leading, spacing: Space.md) {
-                        ErrorLine(text: app.error)
+                        if app.signUpStep != .verify { ErrorLine(text: app.error) }
                         action
                     }.padding(.horizontal, 20).padding(.vertical, 10)
                 }
@@ -487,10 +493,13 @@ struct SignUpView: View {
             title("Check your email", "If this address can be used, we sent an email. Open it to continue. If you already have an account, the email says so and links to sign-in.")
             BBField(label: "\(app.codeLength)-digit code", icon: "number", text: $code, id: "signup-code", onSubmit: verify) { EmptyView() }
                 .keyboardType(.numberPad).textContentType(.oneTimeCode)
-                .focused($focus, equals: "code").overlay(alignment: .bottom) { ring(focus == "code") }
-            if app.resent && app.error == nil {
-                Label("New code sent.", systemImage: "checkmark.circle").font(.footnote).foregroundStyle(t.textSecondary)
-                    .accessibilityIdentifier("code-resent")
+                .focused($focus, equals: "code").overlay(alignment: .bottom) { ring(focus == "code" && codeError == nil, bad: codeError != nil) }
+            // PI-A33 / PI-A34: the error or the resent notice sits directly under the field, small, no icon.
+            if let e = codeError {
+                Text(e).font(.footnote).foregroundStyle(t.redText).fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 4).accessibilityIdentifier("error")
+            } else if app.resent {
+                hint("If this address can be used, a new email is on its way.").accessibilityIdentifier("code-resent")
             }
             // PI-A32's "You can ask for a new code in 0:42" has no timer source (NEEDS DATA): the link is always on.
             VStack(spacing: Space.sm) {
@@ -529,7 +538,8 @@ struct SignUpView: View {
             }.textContentType(.newPassword)
                 .focused($focus, equals: "password").overlay(alignment: .bottom) { ring(focus == "password") }
             if !password.isEmpty && password.count < app.minPassword {
-                Text("Too short. Use at least \(app.minPassword) characters.").font(.footnote).foregroundStyle(t.redText)
+                // PI-A37: "Needs at least 12 characters, 2 more." (the strength meter beside it has no source: NEEDS DATA).
+                hint("Needs at least \(app.minPassword) characters, \(app.minPassword - password.count) more.")
                     .accessibilityIdentifier("password-short")
             }
             // PI-A36's strength meter and its known-breaches footnote have no source in the app (NEEDS DATA): left out.
@@ -538,6 +548,8 @@ struct SignUpView: View {
                 .focused($focus, equals: "again").overlay(alignment: .bottom) { ring(focus == "again") }
             if !again.isEmpty && again != password {
                 Text("The two passwords differ.").font(.footnote).foregroundStyle(t.redText).accessibilityIdentifier("password-differ")
+            } else if !password.isEmpty && password.count < app.minPassword {
+                hint("Mix upper and lowercase, and add a number or symbol.")
             }
         case .phrase:
             phrase
