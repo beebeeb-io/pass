@@ -11,6 +11,7 @@ struct ScanView: View {
     @State private var access: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var pasted = ""
     @State private var manual = false
+    @State private var detent: PresentationDetent = .fraction(0.62)
 
     private var cameraPresent: Bool { AVCaptureDevice.default(for: .video) != nil }
 
@@ -58,6 +59,9 @@ struct ScanView: View {
             .navigationTitle("Scan setup key").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("scan-cancel") } }
         }
+        // PI-07n: a partial sheet over the editor; typing a key by hand takes the full height.
+        .presentationDetents([.fraction(0.62), .large], selection: $detent)
+        .onChange(of: manual) { if manual { detent = .large } }
     }
 
     private var viewfinder: some View {
@@ -69,7 +73,7 @@ struct ScanView: View {
             }
             RoundedRectangle(cornerRadius: 22).fill(t.field).overlay(RoundedRectangle(cornerRadius: 22).stroke(t.text, lineWidth: 2))
                 .frame(width: 150, height: 150).opacity(access == .authorized && cameraPresent ? 0 : 1)
-            Image(systemName: "viewfinder").font(.largeTitle).imageScale(.large).foregroundStyle(t.textSecondary)
+            Image(systemName: "plus.viewfinder").font(.largeTitle).imageScale(.large).foregroundStyle(t.textSecondary)
                 .opacity(access == .authorized && cameraPresent ? 0 : 1)
         }
         .frame(height: 250)

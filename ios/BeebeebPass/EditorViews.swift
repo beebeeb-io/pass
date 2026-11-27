@@ -304,8 +304,8 @@ struct ItemEditor: View {
                 }
             }.presentationDetents([.fraction(0.75), .large])
         }
-        .sheet(isPresented: $scanning) { ScanView { draft.totp = $0 }.presentationDetents([.large]) }
-        .sheet(isPresented: $addingField) { AddFieldSheet { draft.fields.append($0) }.presentationDetents([.large]) }
+        .sheet(isPresented: $scanning) { ScanView { draft.totp = $0 } }
+        .sheet(isPresented: $addingField) { AddFieldSheet { draft.fields.append($0); addingField = false } }
         .onAppear { app.error = nil; if original == nil { original = draft }; refreshMeter() }
         .onChange(of: password) { refreshMeter() }
     }
@@ -381,7 +381,16 @@ struct ItemEditor: View {
 
     private func fieldBinding(_ id: String) -> Binding<String> {
         Binding(get: { draft.fields.first { $0.id == id }?.value ?? "" },
-                set: { v in if let i = draft.fields.firstIndex(where: { $0.id == id }) { draft.fields[i].value = v } })
+                set: { v in
+                    guard let i = draft.fields.firstIndex(where: { $0.id == id }) else { return }
+                    draft.fields[i].value = draft.fields[i].kind == "month" ? Self.monthText(v) : v
+                })
+    }
+
+    /// PI-07l: the expiry reads 09/28 while it is typed on the number pad.
+    private static func monthText(_ v: String) -> String {
+        let d = String(v.filter(\.isNumber).prefix(4))
+        return d.count > 2 ? d.prefix(2) + "/" + d.dropFirst(2) : d
     }
 
     @ViewBuilder private var standardFields: some View {
@@ -411,7 +420,7 @@ struct ItemEditor: View {
         let key = f.name.lowercased()
         let masked = f.hidden && !reveal.contains(f.id)
         return input("edit-\(key)", icon: Self.icon(key, f.kind), placeholder: Self.hints[key] ?? (f.hidden || f.kind == "month" ? "" : f.name),
-                     text: fieldBinding(f.id), secure: masked, mono: f.hidden || f.kind == "month",
+                     text: fieldBinding(f.id), secure: masked, mono: (f.hidden && !masked) || f.kind == "month",
                      keyboard: f.kind == "email" ? .emailAddress : f.kind == "phone" ? .phonePad : (f.kind == "pin" || f.kind == "month" ? .numberPad : .default)) {
             if f.hidden {
                 Button { if reveal.contains(f.id) { reveal.remove(f.id) } else { reveal.insert(f.id) } }
@@ -459,7 +468,7 @@ struct ItemEditor: View {
         if !custom.isEmpty {
             Button { showFields = true } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: "circle.grid.2x3").foregroundStyle(t.textTertiary).frame(width: 32, height: 32)
+                    Image(systemName: "circle.grid.2x2").foregroundStyle(t.textTertiary).frame(width: 32, height: 32)
                         .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
                     Text(custom.map(\.name).joined(separator: ", ")).font(.body).lineLimit(1).foregroundStyle(t.text)
                     Spacer(minLength: 8)
@@ -517,6 +526,7 @@ struct AddFieldSheet: View {
     @Environment(\.theme) private var t
     let onAdd: (DraftField) -> Void
     @State private var path: [String] = []
+    @State private var detent: PresentationDetent = .fraction(0.8)
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -544,6 +554,9 @@ struct AddFieldSheet: View {
                 NameFieldView(kind: kind) { onAdd($0); dismiss() }
             }
         }
+        // PI-07h: the type list is a partial sheet; PI-07p: naming the field (keyboard up) takes the full height.
+        .presentationDetents([.fraction(0.8), .large], selection: $detent)
+        .onChange(of: path) { detent = path.isEmpty ? .fraction(0.8) : .large }
     }
 }
 
@@ -639,7 +652,7 @@ struct CustomFieldsView: View {
         .environment(\.editMode, .constant(.active))
         .navigationTitle("Custom fields").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.accessibilityIdentifier("reorder-done") } }
-        .sheet(isPresented: $adding) { AddFieldSheet { fields.append($0) }.presentationDetents([.large]) }
+        .sheet(isPresented: $adding) { AddFieldSheet { fields.append($0); adding = false } }
         .sheet(item: $confirmRemove) { f in removeSheet(f).presentationDetents([.height(250)]) }
     }
 
