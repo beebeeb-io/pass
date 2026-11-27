@@ -82,13 +82,6 @@ struct GeneratorSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.md) {
                     passwordField
-                    if copied {
-                        Label("Copied", systemImage: "checkmark").font(.footnote.weight(.medium))
-                            .padding(.horizontal, 14).padding(.vertical, 6)
-                            .background(.regularMaterial, in: Capsule())
-                            .frame(maxWidth: .infinity).accessibilityIdentifier("copied-toast")
-                            .transition(.opacity)
-                    }
                     VStack(alignment: .leading, spacing: Space.xs) {
                         HStack { Text("Length").font(.body); Spacer(); Text("\(Int(length))").font(.callout.monospaced()) }
                         Slider(value: $length, in: 8...40, step: 1).tint(t.text).accessibilityIdentifier("length")
@@ -104,6 +97,13 @@ struct GeneratorSheet: View {
                         toggleRow("Symbols", "!@#$", $symbols, "opt-symbols")
                     }
                     .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    if copied {
+                        Label("Copied", systemImage: "checkmark").font(.footnote.weight(.medium))
+                            .padding(.horizontal, 14).padding(.vertical, 6)
+                            .background(.regularMaterial, in: Capsule())
+                            .frame(maxWidth: .infinity).accessibilityIdentifier("copied-toast")
+                            .transition(.opacity)
+                    }
                     HStack(spacing: Space.md) {
                         outlined("Regenerate", "arrow.triangle.2.circlepath", "regenerate-button") { regenerate() }
                         outlined(copied ? "Copied" : "Copy", copied ? "checkmark" : "doc.on.doc", "copy-generated") { copy() }
@@ -121,6 +121,7 @@ struct GeneratorSheet: View {
             }
         }
         .tint(t.accent)
+        .presentationDetents([.fraction(0.82), .large])
         .onAppear { regenerate() }
         .onChange(of: length) { _, _ in regenerate() }
         .onChange(of: lower) { _, _ in fix() }
