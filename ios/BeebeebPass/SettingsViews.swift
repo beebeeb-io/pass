@@ -263,7 +263,7 @@ struct SettingsView: View {
                 ForEach(Prefs.autoLockChoices, id: \.self) { Text(Prefs.label($0)).tag($0) }
             }
         } label: { row("clock", "Auto-lock", Prefs.label(autoLock), chevron: true) }
-            .accessibilityIdentifier("autolock-picker")
+            .buttonStyle(.plain).tint(Color.primary).accessibilityIdentifier("autolock-picker")
     }
     /// Section header as the frames draw it: small capitals.
     private func head(_ title: String) -> some View { Text(title).font(.footnote).textCase(.uppercase) }
