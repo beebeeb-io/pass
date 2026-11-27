@@ -50,10 +50,11 @@ struct ActivityView: View {
     @Environment(\.theme) private var t
     @StateObject private var model = ActivityModel()
     @State private var chip = "All"
-    private static let chips = ["All", "Created", "Edited"]
+    private static let chips = ["All", "Released", "Denied", "Failed"]
 
     private var shown: [ActivityEntry] {
-        model.entries.filter { chip == "All" || $0.kind == chip.lowercased() }
+        // Agent requests have no source on this build (NEEDS DATA): only All lists the change feed.
+        chip == "All" ? model.entries : []
     }
     private var days: [(String, [ActivityEntry])] {
         let cal = Calendar.current
@@ -95,16 +96,19 @@ struct ActivityView: View {
     private var accountBody: some View {
         List {
             Section {
-                Text("Every change made to items in this vault.").font(.body).foregroundStyle(t.textSecondary)
+                Text("Every request an agent made, and what you answered.").font(.body).foregroundStyle(t.textSecondary)
                     .accessibilityIdentifier("activity-subtitle")
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.sm) {
                         ForEach(Self.chips, id: \.self) { c in
-                            Button(c) { chip = c }
-                                .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
-                                .tint(chip == c ? t.text : t.textSecondary)
-                                .fontWeight(.semibold)
+                            Button { chip = c } label: {
+                                Text(c).font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(chip == c ? t.surface : t.textSecondary)
+                                    .padding(.horizontal, 14).padding(.vertical, 7)
+                                    .background(chip == c ? t.text : t.badge, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
                                 .accessibilityIdentifier("activity-chip-\(c)")
                         }
                     }
@@ -118,8 +122,8 @@ struct ActivityView: View {
                         if model.loading {
                             ProgressView().frame(maxWidth: .infinity)
                         } else {
-                            ContentUnavailableView("Nothing here yet", systemImage: "waveform.path.ecg",
-                                                   description: Text("Changes to your items show up here."))
+                            ContentUnavailableView("No requests yet", systemImage: "waveform.path.ecg",
+                                                   description: Text("When a CLI or an agent asks for a value, the request and your answer are listed here. The value itself never is."))
                         }
                     }
                     .accessibilityIdentifier("activity-empty")
