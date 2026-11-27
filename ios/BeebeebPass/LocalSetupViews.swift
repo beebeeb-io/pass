@@ -207,7 +207,7 @@ private struct WordCell: View {
     }
 }
 
-private struct ShareFileSheet: UIViewControllerRepresentable {
+struct ShareFileSheet: UIViewControllerRepresentable {
     let url: URL
     let done: () -> Void
     func makeUIViewController(context: Context) -> UIActivityViewController {
@@ -218,7 +218,7 @@ private struct ShareFileSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ c: UIActivityViewController, context: Context) {}
 }
 
-private struct SharedFile: Identifiable { let id = UUID(); let url: URL }
+struct SharedFile: Identifiable { let id = UUID(); let url: URL }
 
 /// Files that hold secrets and are handed to the share sheet; swept from the temp folder at every launch.
 enum SecretFile {
@@ -236,7 +236,7 @@ enum SecretFile {
     }
 }
 
-private func tempFile(_ name: String, _ text: String) -> URL? { SecretFile.write(name, text) }
+func tempFile(_ name: String, _ text: String) -> URL? { SecretFile.write(name, text) }
 
 // MARK: Welcome (PI-O01)
 
@@ -294,7 +294,7 @@ struct LocalSetupView: View {
     var body: some View {
         switch step {
         case .master: LocalMasterKeyView()
-        case .confirm: LocalConfirmView()
+        case .confirm: LocalMasterKeyView()
         case .password: LocalPasswordView()
         case .faceId: FaceIdOfferView(local: true)
         case .importFiles: LocalImportView()
@@ -337,8 +337,8 @@ struct LocalMasterKeyView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
                 LocalHeader(lit: 1, name: "Master key")
-                ScreenTitle(title: "Your master key",
-                            sub: "Your master key: 12 words. Your password only unlocks it on this device. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it.")
+                ScreenTitle(title: "Your master key words",
+                            sub: "Your master key words: 12 words. Your password only unlocks it on this device. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it.")
                 // Three columns as in PI-K10; two at the accessibility text sizes so a word still fits its cell.
                 let cols = sizeCategory.isAccessibilitySize ? 2 : 3
                 Grid(horizontalSpacing: 8, verticalSpacing: 8) {
@@ -357,75 +357,19 @@ struct LocalMasterKeyView: View {
                     VStack(spacing: 10) { copyButton; saveButton }
                 }
                 Text("Write them on paper. Don't screenshot them or send them.").font(.subheadline).foregroundStyle(t.textTertiary)
-                Toggle(isOn: $saved) { Text("I have saved my master key somewhere safe, outside Beebeeb.").font(.subheadline).multilineTextAlignment(.leading) }
+                Toggle(isOn: $saved) { Text("I saved my master key").font(.subheadline).multilineTextAlignment(.leading) }
                     .toggleStyle(CheckToggle()).accessibilityIdentifier("master-saved")
                 ErrorLine(text: app.error)
             }
             .padding(.horizontal, 20).padding(.bottom, 12)
         }
         .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: "I saved it, verify", busy: false, id: "master-verify") { app.localSetupBack(to: .confirm) }
+            PrimaryButton(title: "Continue", busy: false, id: "master-verify") { app.localMasterSaved() }
                 .disabled(!saved)
                 .padding(.horizontal, 20).padding(.bottom, 12)
         }
         .localNav(back: "Welcome", id: "master-back") { app.cancelLocalSetup() }
         .sheet(item: $shared) { f in ShareFileSheet(url: f.url) { try? FileManager.default.removeItem(at: f.url); shared = nil } }
-    }
-}
-
-/// PI-K11 / PI-K11b: three words the crate asks for.
-struct LocalConfirmView: View {
-    @EnvironmentObject var app: AppModel
-    @Environment(\.theme) private var t
-    @State private var answers = ["", "", ""]
-    @FocusState private var focus: Int?
-
-    private var positions: [Int] { Array(app.localChallenge.prefix(3)) }
-    private var complete: Bool { answers.prefix(positions.count).allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty } && !positions.isEmpty }
-
-    private func go() { guard complete else { return }; app.localConfirm(Array(answers.prefix(positions.count))) }
-
-    var body: some View {
-        let list = positions.count == 3 ? "\(positions[0]), \(positions[1]) and \(positions[2])" : positions.map(String.init).joined(separator: ", ")
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.lg) {
-                LocalHeader(lit: 1, name: "Master key")
-                ScreenTitle(title: "Confirm your master key", sub: "Type words \(list) of your master key.")
-                ForEach(Array(positions.enumerated()), id: \.offset) { i, p in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Word \(p)").font(.subheadline.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
-                            .accessibilityIdentifier("confirm-label-\(i + 1)")
-                        TextField("", text: $answers[i])
-                            .font(.system(.body, design: .monospaced))
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .focused($focus, equals: i).submitLabel(i == positions.count - 1 ? .go : .next)
-                            .onSubmit { if i < positions.count - 1 { focus = i + 1 } else { go() } }
-                            .accessibilityIdentifier("confirm-word-\(i + 1)")
-                            .padding(.horizontal, 14).frame(minHeight: 46)
-                            .background(focus == i ? t.card : t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
-                            .overlay(RoundedRectangle(cornerRadius: Radius.xl)
-                                .stroke(app.wrongWords ? t.red : (focus == i ? t.accentDeep : t.cardBorder), lineWidth: app.wrongWords || focus == i ? 1.5 : 0.5))
-                    }
-                }
-                if app.wrongWords {
-                    Text("These words don't match your master key. Check them against what you saved.")
-                        .font(.subheadline).foregroundStyle(t.redText).accessibilityIdentifier("wrong-words")
-                }
-                ErrorLine(text: app.error)
-                HStack {
-                    Spacer()
-                    Button("Show the words again") { app.localSetupBack(to: .master) }
-                        .underline().font(.callout).foregroundStyle(t.text).accessibilityIdentifier("show-words-again")
-                }
-            }.padding(.horizontal, 20).padding(.bottom, 12)
-        }.scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: "Confirm", busy: false, id: "confirm-words", action: go).disabled(!complete)
-                .padding(.horizontal, 20).padding(.bottom, 12)
-        }
-        .localNav(back: "Master key", id: "confirm-back") { app.localSetupBack(to: .master) }
-        .onChange(of: answers) { _, _ in if app.wrongWords { app.wrongWords = false } }
-        .onAppear { answers = ["", "", ""]; focus = 0 }
     }
 }
 
@@ -460,7 +404,7 @@ struct LocalPasswordView: View {
                      : "Beebeeb can't reset it: there's no account behind this vault. If you forget it, only your master key opens it.")
                     .font(.subheadline).foregroundStyle(t.textTertiary).accessibilityIdentifier("password-hint")
                 ErrorLine(text: app.error)
-                PrimaryButton(title: "Continue", busy: app.busy, id: "password-continue", action: go).disabled(!valid)
+                PrimaryButton(title: "Continue", busy: app.busy, id: "password-continue", action: go).disabled(!valid).padding(.top, Space.md)
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }.scrollDismissesKeyboard(.interactively)
         .localNav(back: "Master key", id: "password-back") { app.localSetupBack(to: .master) }
