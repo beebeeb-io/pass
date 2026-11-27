@@ -10,56 +10,69 @@ struct ScanView: View {
     let onCode: (String) -> Void
     @State private var access: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var pasted = ""
+    @State private var manual = false
 
     private var cameraPresent: Bool { AVCaptureDevice.default(for: .video) != nil }
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: Space.lg) {
-                if cameraPresent && access == .authorized {
-                    QRCamera { code in onCode(code); dismiss() }
-                        .frame(height: 320).clipShape(RoundedRectangle(cornerRadius: Radius.xl))
-                        .accessibilityIdentifier("scan-camera")
-                    Text("Point the camera at the QR code from the site you are adding.")
-                        .font(.subheadline).foregroundStyle(t.textSecondary)
-                } else {
-                    VStack(spacing: 10) {
-                        Image(systemName: "camera.viewfinder").font(.largeTitle).imageScale(.large).foregroundStyle(t.textTertiary)
-                        Text(message).font(.callout).multilineTextAlignment(.center).foregroundStyle(t.textSecondary)
-                            .accessibilityIdentifier("scan-unavailable")
-                        if cameraPresent && access == .notDetermined {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.lg) {
+                    viewfinder
+                    Text("Point the camera at the QR code a site shows when you turn on two-step login. The code is read on this iPhone.")
+                        .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity).padding(.horizontal, 8)
+                    if cameraPresent && access != .authorized && !message.isEmpty {
+                        Text(message).font(.footnote).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity).accessibilityIdentifier("scan-unavailable")
+                        if access == .notDetermined {
                             PrimaryButton(title: "Allow camera", id: "scan-allow") {
                                 AVCaptureDevice.requestAccess(for: .video) { _ in
                                     DispatchQueue.main.async { access = AVCaptureDevice.authorizationStatus(for: .video) }
                                 }
                             }
-                        } else if cameraPresent, let u = URL(string: UIApplication.openSettingsURLString) {
+                        } else if let u = URL(string: UIApplication.openSettingsURLString) {
                             Button("Open Settings") { UIApplication.shared.open(u) }.accessibilityIdentifier("scan-settings")
                         }
                     }
-                    .frame(maxWidth: .infinity).padding(20)
-                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                    if manual {
+                        HStack {
+                            TextField("Setup key or otpauth:// link", text: $pasted)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled().font(.bbMono)
+                                .accessibilityIdentifier("scan-paste")
+                            Button("Paste") { pasted = UIPasteboard.general.string ?? pasted }.accessibilityIdentifier("scan-paste-clipboard")
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 12)
+                        .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+                        PrimaryButton(title: "Use this key", id: "scan-use") {
+                            let s = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !s.isEmpty { onCode(s); dismiss() }
+                        }
+                    } else {
+                        GlassButton(title: "Enter a setup key instead", id: "scan-manual") { manual = true }
+                    }
                 }
-                Text("Or paste the setup key").font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary)
-                HStack {
-                    TextField("Setup key or otpauth:// link", text: $pasted)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().font(.bbMono)
-                        .accessibilityIdentifier("scan-paste")
-                    Button("Paste") { pasted = UIPasteboard.general.string ?? pasted }.accessibilityIdentifier("scan-paste-clipboard")
-                }
-                .padding(.horizontal, 14).padding(.vertical, 12)
-                .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
-                PrimaryButton(title: "Use this key", id: "scan-use") {
-                    let s = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !s.isEmpty { onCode(s); dismiss() }
-                }
-                Spacer()
+                .padding(16)
             }
-            .padding(16)
-            .navigationTitle("Scan QR code").navigationBarTitleDisplayMode(.inline)
+            .background(t.bg)
+            .navigationTitle("Scan setup key").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("scan-cancel") } }
         }
+    }
+
+    private var viewfinder: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: Radius.xl + 6).fill(t.field)
+            if cameraPresent && access == .authorized {
+                QRCamera { code in onCode(code); dismiss() }
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.xl + 6)).accessibilityIdentifier("scan-camera")
+            }
+            RoundedRectangle(cornerRadius: 22).fill(t.field).overlay(RoundedRectangle(cornerRadius: 22).stroke(t.text, lineWidth: 2))
+                .frame(width: 150, height: 150).opacity(access == .authorized && cameraPresent ? 0 : 1)
+            Image(systemName: "viewfinder").font(.largeTitle).imageScale(.large).foregroundStyle(t.textSecondary)
+                .opacity(access == .authorized && cameraPresent ? 0 : 1)
+        }
+        .frame(height: 250)
     }
 
     private var message: String {

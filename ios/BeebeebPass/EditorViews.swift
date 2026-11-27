@@ -48,7 +48,7 @@ struct DraftField: Identifiable, Equatable {
     var kind: String
     var value: String
     var standard: Bool
-    var hidden: Bool { kind == "hidden" || kind == "pin" }
+    var hidden: Bool { kind == "hidden" || kind == "pin" || kind == "otp" }
 }
 
 /// What the editor holds. `raw` is the stored item as JSON, so tags, sections, passkeys and attachments the
@@ -143,103 +143,152 @@ extension AppModel {
     }
 }
 
-/// PI-07 / PI-07g: the new-item sheet. A type row on top; each type is the editor for that type.
+
+private struct CloseEditorKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
+private extension EnvironmentValues { var closeEditor: (() -> Void)? { get { self[CloseEditorKey.self] } set { self[CloseEditorKey.self] = newValue } } }
+
+/// PI-07g: the new-item sheet. A type list first; each type opens the editor for that type (PI-07 / PI-07l).
 struct NewItemFlow: View {
     @Environment(\.theme) private var t
-    @State private var kind: NewKind = .login
+    @Environment(\.dismiss) private var dismiss
+    @State private var path: [NewKind] = []
+
+    private static let blurb: [NewKind: String] = [
+        .login: "Username, password, one-time code", .note: "Plain text, encrypted",
+        .server: "Host, user and an ed25519 key", .card: "Number, expiry, security code",
+        .identity: "Name, address, phone, date of birth",
+    ]
+    private static let name: [NewKind: String] = [
+        .login: "Login", .note: "Secure note", .server: "Server or SSH key", .card: "Card", .identity: "Identity",
+    ]
+
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                HStack(spacing: 0) {
+        NavigationStack(path: $path) {
+            List {
+                Section {
                     ForEach(NewKind.allCases) { k in
-                        Button { kind = k } label: {
-                            Text(k == .note ? "Note" : k.label).font(.subheadline.weight(kind == k ? .semibold : .regular))
-                                .lineLimit(1).minimumScaleFactor(0.7)
-                                .frame(maxWidth: .infinity).padding(.vertical, 8)
-                                .foregroundStyle(kind == k ? t.text : t.textSecondary)
-                                .background(kind == k ? t.card : .clear, in: RoundedRectangle(cornerRadius: 8))
-                        }.buttonStyle(.plain).accessibilityIdentifier("new-\(k.rawValue)")
+                        Button { path = [k] } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: k.icon).foregroundStyle(t.textSecondary).frame(width: 36, height: 36)
+                                    .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(Self.name[k] ?? k.label).font(.body).foregroundStyle(t.text)
+                                    Text(Self.blurb[k] ?? "").font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(1)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textTertiary)
+                            }
+                        }.accessibilityIdentifier("new-\(k.rawValue)")
                     }
+                } footer: {
+                    Text("Anything you add is encrypted on this iPhone before it syncs. Passkeys are saved by the sites that ask for them.")
                 }
-                .padding(2).background(t.field, in: RoundedRectangle(cornerRadius: 10))
-                .padding(.horizontal, 16).padding(.vertical, 8)
-                ItemEditor(draft: AppModel.newDraft(kind)).id(kind)
             }
-            .background(Color(.systemGroupedBackground))
+            .navigationTitle("New item").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("new-cancel") } }
+            .navigationDestination(for: NewKind.self) { NewEditor(initial: $0) }
         }
+        .environment(\.closeEditor) { dismiss() }
     }
 }
 
-/// PI-07 / 07b / 07c / 07f / 06b: the editor for a new or an existing item.
+private struct NewEditor: View {
+    @Environment(\.theme) private var t
+    @State var initial: NewKind
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(NewKind.allCases) { k in
+                    Button { initial = k } label: {
+                        Text(k == .note ? "Note" : k.label).font(.subheadline.weight(initial == k ? .semibold : .regular))
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                            .frame(maxWidth: .infinity).padding(.vertical, 8)
+                            .foregroundStyle(initial == k ? t.text : t.textSecondary)
+                            .background(initial == k ? t.card : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    }.buttonStyle(.plain).accessibilityIdentifier("seg-\(k.rawValue)")
+                }
+            }
+            .padding(2).background(t.field, in: RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            ItemEditor(draft: AppModel.newDraft(initial)).id(initial)
+        }
+        .background(t.bg)
+        .navigationBarBackButtonHidden(true)
+    }
+}
+
+/// PI-07 / 07b / 07c / 07f / 07l: the editor for a new or an existing item.
 struct ItemEditor: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.closeEditor) private var closeEditor
     @Environment(\.theme) private var t
     @State var draft: Draft
     @State private var reveal: Set<String> = []
     @State private var showGenerator = false
     @State private var scanning = false
     @State private var addingField = false
+    @State private var showFields = false
     @State private var submitted = false
     @State private var saving = false
     @State private var original: Draft?
+    @State private var meter: (score: Int, bits: Int)?
+    @FocusState private var focus: String?
 
     private var titleError: String? { submitted && draft.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Give this item a name." : nil }
     private var totpError: String? {
         let s = draft.totp.trimmingCharacters(in: .whitespaces)
         return submitted && !s.isEmpty && app.totp(s) == nil ? "That isn't a valid authenticator secret." : nil
     }
+    /// A website needs a scheme and a host: "crm northwind" is not an address.
+    private var urlError: String? {
+        let s = draft.url.trimmingCharacters(in: .whitespaces)
+        guard submitted, !s.isEmpty else { return nil }
+        if !s.contains(where: \.isWhitespace), let c = URLComponents(string: s),
+           let scheme = c.scheme?.lowercased(), scheme == "http" || scheme == "https",
+           let h = c.host, h.contains(".") || h == "localhost" { return nil }
+        return "Enter the full address, for example https://crm.northwind.studio."
+    }
     private var isLogin: Bool { draft.type == "login" }
     private var isNote: Bool { draft.type == "note" }
+    private var custom: [DraftField] { draft.fields.filter { !$0.standard } }
+    private var password: String { draft.fields.first { $0.standard && $0.name.lowercased() == "password" }?.value ?? "" }
 
     var body: some View {
-        Form {
-            Section {
-                TextField("For example, Northwind CRM", text: $draft.title).accessibilityIdentifier("edit-title")
-            } header: { Text("Name") } footer: { validation(titleError) }
-            let standard = $draft.fields.filter { $0.wrappedValue.standard }
-            if !standard.isEmpty {
-                Section { ForEach(standard) { $f in fieldEditor($f) } }
-            }
-            if isLogin {
-                Section {
-                    Label { TextField("example.com", text: $draft.url).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .keyboardType(.URL).accessibilityIdentifier("edit-url") } icon: { Image(systemName: "globe") }
-                } header: { Text("Website") } footer: { Text("Pass offers this login only on this site.") }
-                Section {
-                    HStack {
-                        Label { TextField("Paste a setup key or otpauth:// link", text: $draft.totp)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().font(.bbMono)
-                            .accessibilityIdentifier("edit-totp") } icon: { Image(systemName: "qrcode.viewfinder") }
-                        Button { scanning = true } label: { Text("Scan") }
-                            .buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("scan")
-                    }
-                } header: { Text("One-time code") } footer: { validation(totpError) }
-            }
-            Section(isNote ? "Note" : "Notes") {
-                TextField(isNote ? "Write something private" : "Notes", text: $draft.notes, axis: .vertical)
-                    .lineLimit(isNote ? 8...30 : 2...8).accessibilityIdentifier("edit-notes")
-            }
-            let custom = $draft.fields.filter { !$0.wrappedValue.standard }
-            if !custom.isEmpty {
-                Section("Custom fields") { ForEach(custom) { $f in fieldEditor($f) } }
-            }
-            Section {
-                Button { addingField = true } label: { Label("Add a field", systemImage: "plus.circle") }
-                    .accessibilityIdentifier("add-field")
-                if draft.fields.filter({ !$0.standard }).count > 1 {
-                    NavigationLink { CustomFieldsView(fields: $draft.fields) } label: {
-                        Label("Reorder custom fields", systemImage: "arrow.up.arrow.down")
-                    }.accessibilityIdentifier("reorder-fields")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                group("Title", footer: titleError, error: true) {
+                    input("edit-title", placeholder: "For example, Northwind CRM", text: $draft.title, error: titleError != nil)
                 }
-                if let e = app.error { ErrorLine(text: e) }
+                standardFields
+                if isLogin {
+                    group("Website", footer: urlError ?? "Pass offers this login only on this site.", error: urlError != nil) {
+                        input("edit-url", icon: "globe", placeholder: "https://", text: $draft.url, error: urlError != nil, url: true)
+                    }
+                    group("One-time code", footer: totpError, error: true) {
+                        input("edit-totp", icon: "qrcode.viewfinder", placeholder: "Paste a setup key, or scan a QR code", text: $draft.totp,
+                              mono: true, error: totpError != nil) {
+                            pill("Scan", icon: "qrcode.viewfinder", id: "scan") { scanning = true }
+                        }
+                    }
+                }
+                group(isNote ? "Note" : "Notes") {
+                    multiline("edit-notes", placeholder: isNote ? "Write something private" : "Optional", text: $draft.notes, lines: isNote ? 8...30 : 2...8)
+                }
+                customSection
+                if let e = app.error { ErrorLine(text: e).padding(.bottom, 12) }
+                vaultRow
+                Text("Encrypted on this iPhone before it syncs.").font(.footnote).foregroundStyle(t.textSecondary)
+                    .frame(maxWidth: .infinity).padding(.top, 14).padding(.bottom, 24)
             }
+            .padding(.horizontal, 16)
         }
+        .background(t.bg)
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle(draft.isNew ? "New \(PassItem.label(for: draft.type).lowercased())" : "Edit item")
+        .navigationTitle(draft.isNew ? "New \(PassItem.label(for: draft.type).lowercased())" : "Edit \(PassItem.label(for: draft.type).lowercased())")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("cancel") }
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { close() }.accessibilityIdentifier("cancel") }
             ToolbarItem(placement: .confirmationAction) {
                 Button { Task { await save() } } label: {
                     if saving { ProgressView() } else { Text("Save") }
@@ -247,6 +296,7 @@ struct ItemEditor: View {
                 .disabled(saving).accessibilityIdentifier("save")
             }
         }
+        .navigationDestination(isPresented: $showFields) { CustomFieldsView(fields: $draft.fields) }
         .sheet(isPresented: $showGenerator) {
             GeneratorSheet { pw in
                 if let i = draft.fields.firstIndex(where: { $0.name.lowercased() == "password" }) {
@@ -255,154 +305,405 @@ struct ItemEditor: View {
             }.presentationDetents([.fraction(0.75), .large])
         }
         .sheet(isPresented: $scanning) { ScanView { draft.totp = $0 }.presentationDetents([.large]) }
-        .sheet(isPresented: $addingField) { fieldKindSheet.presentationDetents([.large]) }
-        .onAppear { app.error = nil; if original == nil { original = draft } }
+        .sheet(isPresented: $addingField) { AddFieldSheet { draft.fields.append($0) }.presentationDetents([.large]) }
+        .onAppear { app.error = nil; if original == nil { original = draft }; refreshMeter() }
+        .onChange(of: password) { refreshMeter() }
     }
 
-    @ViewBuilder private func validation(_ e: String?) -> some View {
-        if let e { Text(e).foregroundStyle(t.redText).accessibilityIdentifier("validation") }
+    private func close() { if let c = closeEditor { c() } else { dismiss() } }
+
+    private func refreshMeter() {
+        guard !password.isEmpty, let json = try? strength(password: password),
+              let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { meter = nil; return }
+        meter = (min(4, max(0, (o["score"] as? NSNumber)?.intValue ?? 0)), Int(((o["bits"] as? NSNumber)?.doubleValue ?? 0).rounded()))
     }
 
-    private func save() async {
-        submitted = true
-        if let o = original, !o.isNew, unchanged(o) { dismiss(); return }
-        guard titleError == nil, totpError == nil else { return }
-        saving = true
-        let ok = await app.save(draft)
-        saving = false
-        if ok { dismiss() }
-    }
+    // MARK: layout pieces
 
-    /// A save with no edit must not bump 'Changed'.
-    private func unchanged(_ o: Draft) -> Bool {
-        o.title == draft.title && o.url == draft.url && o.totp == draft.totp && o.notes == draft.notes && o.fields == draft.fields
-    }
-
-    @ViewBuilder private func fieldEditor(_ f: Binding<DraftField>) -> some View {
-        let field = f.wrappedValue
-        let key = field.name.lowercased()
-        VStack(alignment: .leading, spacing: 4) {
-            if !field.standard {
-                HStack {
-                    TextField("Field name", text: f.name).font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary)
-                        .accessibilityIdentifier("field-name-\(field.id)")
-                    Spacer()
-                    Button(role: .destructive) { draft.fields.removeAll { $0.id == field.id } } label: { Image(systemName: "minus.circle") }
-                        .buttonStyle(.borderless).accessibilityIdentifier("remove-field-\(field.name)")
-                }
+    private func group<C: View>(_ title: String, footer: String? = nil, error: Bool = false, @ViewBuilder content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
+            content()
+            if let footer {
+                Text(footer).font(.footnote).foregroundStyle(error ? t.redText : t.textSecondary).padding(.leading, 4)
+                    .accessibilityIdentifier(error ? "validation" : "footer-\(title)")
             }
-            HStack(spacing: 10) {
-                if let ic = Self.icon(key) { Image(systemName: ic).foregroundStyle(t.textTertiary) }
-                Group {
-                    if field.hidden && !reveal.contains(field.id) { SecureField(field.name, text: f.value).id("secure-\(field.id)") }
-                    else if field.kind == "multiline" { TextField(field.name, text: f.value, axis: .vertical).lineLimit(2...6) }
-                    else { TextField(field.name, text: f.value) }
+        }.padding(.bottom, 14)
+    }
+
+    private func frameFill(_ id: String, error: Bool) -> some View {
+        RoundedRectangle(cornerRadius: Radius.xl).fill(error ? t.red.opacity(0.08) : t.field)
+            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(error ? t.red.opacity(0.6) : focus == id ? t.accent : t.cardBorder,
+                                                                      lineWidth: error || focus == id ? 1.5 : 0.5))
+    }
+
+    private func input(_ id: String, icon: String? = nil, placeholder: String, text: Binding<String>, secure: Bool = false,
+                       mono: Bool = false, error: Bool = false, url: Bool = false, keyboard: UIKeyboardType = .default) -> some View {
+        input(id, icon: icon, placeholder: placeholder, text: text, secure: secure, mono: mono, error: error, url: url, keyboard: keyboard) { EmptyView() }
+    }
+
+    private func input<T: View>(_ id: String, icon: String? = nil, placeholder: String, text: Binding<String>, secure: Bool = false,
+                                mono: Bool = false, error: Bool = false, url: Bool = false, keyboard: UIKeyboardType = .default,
+                                @ViewBuilder trailing: () -> T) -> some View {
+        HStack(spacing: 10) {
+            if let icon { Image(systemName: icon).foregroundStyle(t.textTertiary).frame(width: 18) }
+            Group {
+                if secure { SecureField(placeholder, text: text) } else { TextField(placeholder, text: text) }
+            }
+            .focused($focus, equals: id)
+            .font(mono ? .bbMono : .body)
+            .textInputAutocapitalization(url || mono || icon != nil ? .never : .sentences).autocorrectionDisabled(url || mono || icon != nil)
+            .keyboardType(url ? .URL : keyboard)
+            .accessibilityIdentifier(id)
+            trailing()
+        }
+        .padding(.horizontal, 14).frame(minHeight: 46)
+        .background(frameFill(id, error: error))
+    }
+
+    private func multiline(_ id: String, placeholder: String, text: Binding<String>, lines: ClosedRange<Int>) -> some View {
+        TextField(placeholder, text: text, axis: .vertical).lineLimit(lines).focused($focus, equals: id)
+            .padding(.horizontal, 14).padding(.vertical, 12).frame(minHeight: 46, alignment: .topLeading)
+            .background(frameFill(id, error: false)).accessibilityIdentifier(id)
+    }
+
+    private func pill(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).font(.footnote.weight(.medium)).foregroundStyle(t.text)
+                .padding(.horizontal, 10).padding(.vertical, 6).background(t.badge, in: Capsule())
+        }.buttonStyle(.plain).accessibilityIdentifier(id)
+    }
+
+    // MARK: standard fields
+
+    private static let titles = ["username": "Username", "password": "Password", "number": "Card number", "cvc": "Security code"]
+    private static let hints = ["username": "Name or email", "password": "Password", "pin": "Optional", "expiry": "MM/YY"]
+
+    private func fieldBinding(_ id: String) -> Binding<String> {
+        Binding(get: { draft.fields.first { $0.id == id }?.value ?? "" },
+                set: { v in if let i = draft.fields.firstIndex(where: { $0.id == id }) { draft.fields[i].value = v } })
+    }
+
+    @ViewBuilder private var standardFields: some View {
+        let std = draft.fields.filter { $0.standard }
+        let cvc = std.first { $0.name.lowercased() == "cvc" }
+        ForEach(std) { f in
+            let key = f.name.lowercased()
+            if draft.type == "card" && key == "cvc" {
+                EmptyView()
+            } else if draft.type == "card" && key == "expiry", let cvc {
+                HStack(alignment: .top, spacing: 12) {
+                    group("Expiry") { stdInput(f) }
+                    group(Self.titles["cvc"] ?? cvc.name) { stdInput(cvc) }
                 }
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .font(field.hidden ? .bbMono : .body)
-                .keyboardType(field.kind == "email" ? .emailAddress : field.kind == "phone" ? .phonePad : (field.kind == "pin" ? .numberPad : .default))
-                .accessibilityIdentifier(field.standard ? "edit-\(key)" : "edit-custom-\(field.name)")
-                if field.hidden {
-                    Button { if reveal.contains(field.id) { reveal.remove(field.id) } else { reveal.insert(field.id) } }
-                    label: { Image(systemName: reveal.contains(field.id) ? "eye.slash" : "eye").foregroundStyle(t.textSecondary) }
-                        .buttonStyle(.borderless).accessibilityIdentifier("edit-reveal-\(key)")
-                }
-                if isLogin && key == "password" {
-                    Button { showGenerator = true } label: { Text("Generate") }
-                        .buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("generate")
+            } else {
+                group(Self.titles[key] ?? f.name) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        stdInput(f)
+                        if key == "password", let m = meter { strengthLine(m) }
+                    }
                 }
             }
         }
     }
 
-    private static func icon(_ key: String) -> String? {
+    private func stdInput(_ f: DraftField) -> some View {
+        let key = f.name.lowercased()
+        let masked = f.hidden && !reveal.contains(f.id)
+        return input("edit-\(key)", icon: Self.icon(key, f.kind), placeholder: Self.hints[key] ?? (f.hidden || f.kind == "month" ? "" : f.name),
+                     text: fieldBinding(f.id), secure: masked, mono: f.hidden || f.kind == "month",
+                     keyboard: f.kind == "email" ? .emailAddress : f.kind == "phone" ? .phonePad : (f.kind == "pin" || f.kind == "month" ? .numberPad : .default)) {
+            if f.hidden {
+                Button { if reveal.contains(f.id) { reveal.remove(f.id) } else { reveal.insert(f.id) } }
+                label: { Image(systemName: reveal.contains(f.id) ? "eye.slash" : "eye").foregroundStyle(t.textSecondary) }
+                    .buttonStyle(.borderless).accessibilityIdentifier("edit-reveal-\(key)")
+            }
+            if isLogin && key == "password" { pill("Generate", icon: "arrow.triangle.2.circlepath", id: "generate") { showGenerator = true } }
+        }
+    }
+
+    private func strengthLine(_ m: (score: Int, bits: Int)) -> some View {
+        let names = ["Very weak", "Weak", "Fair", "Strong", "Very strong"]
+        let tint = m.score >= 3 ? t.green : m.score == 2 ? t.accent : t.red
+        return HStack(spacing: 6) {
+            ForEach(0..<4, id: \.self) { i in
+                Capsule().fill(i < max(m.score, 1) ? tint : t.tile).frame(height: 4)
+            }
+            Text("\(names[m.score]) · \(m.bits) bits").font(.footnote).foregroundStyle(t.textSecondary).lineLimit(1).fixedSize()
+                .padding(.leading, 4).accessibilityIdentifier("edit-strength")
+        }.padding(.horizontal, 4)
+    }
+
+    private static func icon(_ key: String, _ kind: String) -> String? {
         switch key {
-        case "username": return "person"
+        case "username", "cardholder", "full name": return "person"
         case "password": return "lock"
+        case "number": return "creditcard"
+        case "expiry": return "calendar"
         case "email": return "envelope"
         case "phone": return "phone"
         default: return nil
         }
     }
 
-    /// PI-07h: choose the type of a new custom field.
-    private var fieldKindSheet: some View {
-        NavigationStack {
+    // MARK: custom fields, vault
+
+    @ViewBuilder private var customSection: some View {
+        HStack {
+            Text("Custom fields").font(.title3.weight(.bold)).foregroundStyle(t.text).accessibilityAddTraits(.isHeader)
+            Spacer()
+            if !custom.isEmpty {
+                Button("Edit fields") { showFields = true }.font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("edit-fields")
+            }
+        }.padding(.top, 6).padding(.bottom, 10)
+        if !custom.isEmpty {
+            Button { showFields = true } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "circle.grid.2x3").foregroundStyle(t.textTertiary).frame(width: 32, height: 32)
+                        .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                    Text(custom.map(\.name).joined(separator: ", ")).font(.body).lineLimit(1).foregroundStyle(t.text)
+                    Spacer(minLength: 8)
+                    Text(custom.count == 1 ? "1 field" : "\(custom.count) fields").font(.body).foregroundStyle(t.textSecondary).fixedSize()
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textTertiary)
+                }
+                .padding(.horizontal, 12).frame(minHeight: 52).background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+            }.buttonStyle(.plain).accessibilityIdentifier("reorder-fields").padding(.bottom, 10)
+        }
+        HStack(spacing: 10) {
+            pill("Add field", icon: "plus", id: "add-field") { addingField = true }
+            Text("Text, hidden, URL, email, phone, date, code").font(.footnote).foregroundStyle(t.textSecondary).lineLimit(2)
+        }.padding(.bottom, 14)
+    }
+
+    private var vaultRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "lock").foregroundStyle(t.textSecondary)
+            Text("Vault").font(.body).foregroundStyle(t.text)
+            Spacer()
+            Text(app.selected?.name ?? "Personal").font(.body).foregroundStyle(t.textSecondary).accessibilityIdentifier("edit-vault")
+        }
+        .padding(.horizontal, 14).frame(minHeight: 48).background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+    }
+
+    private func save() async {
+        submitted = true
+        if let o = original, !o.isNew, unchanged(o) { close(); return }
+        guard titleError == nil, totpError == nil, urlError == nil else { return }
+        saving = true
+        let ok = await app.save(draft)
+        saving = false
+        if ok { close() }
+    }
+
+    /// A save with no edit must not bump 'Changed'.
+    private func unchanged(_ o: Draft) -> Bool {
+        o.title == draft.title && o.url == draft.url && o.totp == draft.totp && o.notes == draft.notes && o.fields == draft.fields
+    }
+}
+
+private let fieldKinds: [(label: String, kind: String, icon: String, hint: String)] = [
+    ("Text", "text", "textformat", "A label and a value"),
+    ("Hidden", "hidden", "eye.slash", "Masked until you reveal it"),
+    ("URL", "url", "link", "Opens in the browser"),
+    ("Email", "email", "envelope", "Checked as an address"),
+    ("Phone", "phone", "phone", "Tap to call"),
+    ("Date", "date", "calendar", "A calendar date"),
+    ("One-time code", "otp", "clock", "Paste a setup key or scan a QR"),
+]
+
+/// PI-07h then PI-07p: choose the type of a new custom field, then name it and give it a value.
+struct AddFieldSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.theme) private var t
+    let onAdd: (DraftField) -> Void
+    @State private var path: [String] = []
+
+    var body: some View {
+        NavigationStack(path: $path) {
             List {
                 Section {
-                    ForEach(Self.fieldKinds, id: \.kind) { k in
-                        Button {
-                            draft.fields.append(DraftField(name: k.label, kind: k.kind, value: "", standard: false)); addingField = false
-                        } label: {
-                            Label {
-                                VStack(alignment: .leading) { Text(k.label); Text(k.hint).font(.subheadline).foregroundStyle(t.textSecondary) }
-                            } icon: { Image(systemName: k.icon) }
-                        }.foregroundStyle(t.text).accessibilityIdentifier("field-type-\(k.kind)")
+                    ForEach(fieldKinds, id: \.kind) { k in
+                        Button { path = [k.kind] } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: k.icon).foregroundStyle(t.textSecondary).frame(width: 32, height: 32)
+                                    .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(k.label).foregroundStyle(t.text)
+                                    Text(k.hint).font(.subheadline).foregroundStyle(t.textSecondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textTertiary)
+                            }
+                        }.accessibilityIdentifier("field-type-\(k.kind)")
                     }
                 } footer: { Text("Pick a type. You can rename, reorder or remove fields later.") }
             }
             .navigationTitle("Add a field").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { addingField = false }.accessibilityIdentifier("field-type-cancel") } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("field-type-cancel") } }
+            .navigationDestination(for: String.self) { kind in
+                NameFieldView(kind: kind) { onAdd($0); dismiss() }
+            }
         }
     }
-
-    private static let fieldKinds: [(label: String, kind: String, icon: String, hint: String)] = [
-        ("Text", "text", "textformat", "A label and a value"),
-        ("Hidden", "hidden", "eye.slash", "Masked until you reveal it"),
-        ("Link", "url", "link", "Opens in the browser"),
-        ("Email", "email", "envelope", "Checked as an address"),
-        ("Phone", "phone", "phone", "Tap to call"),
-        ("Date", "date", "calendar", "A calendar date"),
-        ("Multiline", "multiline", "text.alignleft", "Several lines of text"),
-    ]
 }
 
-/// PI-07i: drag the handles to reorder custom fields, tap a name to rename, minus removes. Standard fields
-/// keep their place at the top.
+private struct NameFieldView: View {
+    @Environment(\.dismiss) private var back
+    @Environment(\.theme) private var t
+    let kind: String
+    let onAdd: (DraftField) -> Void
+    @State private var name = ""
+    @State private var value = ""
+    @FocusState private var focus: Bool
+    private var meta: (label: String, kind: String, icon: String, hint: String) { fieldKinds.first { $0.kind == kind } ?? fieldKinds[0] }
+    private var masked: Bool { kind == "hidden" || kind == "otp" }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                Button { back() } label: {
+                    HStack(spacing: 8) {
+                        Label(meta.label == "One-time code" ? "Code" : meta.label, systemImage: meta.icon).font(.footnote.weight(.semibold))
+                            .padding(.horizontal, 8).padding(.vertical, 4).background(t.badge, in: Capsule())
+                        Text("Change type").font(.subheadline).foregroundStyle(t.textSecondary)
+                    }
+                }.buttonStyle(.plain).foregroundStyle(t.text).accessibilityIdentifier("field-change-type").padding(.bottom, 8)
+                Text("Field name").font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
+                TextField("Field name", text: $name).focused($focus).padding(.horizontal, 14).frame(minHeight: 46)
+                    .background(RoundedRectangle(cornerRadius: Radius.xl).fill(t.field)
+                        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(focus ? t.accent : t.cardBorder, lineWidth: focus ? 1.5 : 0.5)))
+                    .accessibilityIdentifier("new-field-name")
+                Text("This is also the name an agent uses to ask for it.").font(.footnote).foregroundStyle(t.textSecondary).padding(.leading, 4)
+                    .padding(.bottom, 14)
+                Text("Value").font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
+                Group { if masked { SecureField("Value", text: $value) } else { TextField("Value", text: $value) } }
+                    .font(masked ? .bbMono : .body).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .padding(.horizontal, 14).frame(minHeight: 46)
+                    .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                    .accessibilityIdentifier("new-field-value")
+            }.padding(16)
+        }
+        .background(t.bg)
+        .navigationTitle("Name the field").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Add") {
+                    onAdd(DraftField(name: name.trimmingCharacters(in: .whitespaces), kind: kind, value: value, standard: false))
+                }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityIdentifier("new-field-add")
+            }
+        }
+        .onAppear { focus = true }
+    }
+}
+
+/// PI-07i / PI-07j: drag the handles to reorder custom fields, tap a name to rename, minus removes (after a
+/// confirm). Standard fields keep their place at the top.
 struct CustomFieldsView: View {
     @Environment(\.theme) private var t
+    @Environment(\.dismiss) private var dismiss
     @Binding var fields: [DraftField]
     @State private var confirmRemove: DraftField?
+    @State private var adding = false
+    @FocusState private var renaming: String?
 
     private var custom: [DraftField] { fields.filter { !$0.standard } }
 
     var body: some View {
         List {
             ForEach(custom) { f in
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        TextField("Field name", text: name(f.id)).font(.headline)
-                            .accessibilityIdentifier("reorder-name-\(f.id)")
-                        Text(f.hidden ? "••••" : f.value).font(.bbMono).foregroundStyle(t.textSecondary).lineLimit(1)
-                    }
-                    Spacer()
-                    Text(Self.kindLabel(f.kind)).font(.caption.weight(.medium)).foregroundStyle(t.textSecondary)
-                        .padding(.horizontal, 8).padding(.vertical, 4).background(t.tile, in: Capsule())
-                    Button { confirmRemove = f } label: { Image(systemName: "minus.circle").foregroundStyle(t.red) }
-                        .buttonStyle(.borderless).accessibilityIdentifier("reorder-remove-\(f.name)")
-                }
+                row(f).listRowBackground(t.card)
             }
             .onMove { from, to in
                 var c = custom
                 c.move(fromOffsets: from, toOffset: to)
                 fields = fields.filter { $0.standard } + c
             }
+            Section {
+                EmptyView()
+            } footer: {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        Button { adding = true } label: {
+                            Label("Add field", systemImage: "plus").font(.footnote.weight(.medium)).foregroundStyle(t.text)
+                                .padding(.horizontal, 10).padding(.vertical, 6).background(t.badge, in: Capsule())
+                        }.buttonStyle(.plain).accessibilityIdentifier("reorder-add")
+                        Text("Drag a handle to reorder. Tap a name to rename.").font(.footnote).foregroundStyle(t.textSecondary)
+                    }
+                    Text("Remove asks to confirm, and tells you if an agent can ask for the field.")
+                        .font(.footnote).foregroundStyle(t.textSecondary)
+                }.textCase(nil)
+            }
         }
+        .scrollContentBackground(.hidden).background(t.bg)
         .environment(\.editMode, .constant(.active))
         .navigationTitle("Custom fields").navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("Remove this field?", isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } }),
-                            titleVisibility: .visible) {
-            Button("Remove", role: .destructive) { if let f = confirmRemove { fields.removeAll { $0.id == f.id } }; confirmRemove = nil }
-            Button("Cancel", role: .cancel) { confirmRemove = nil }
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.accessibilityIdentifier("reorder-done") } }
+        .sheet(isPresented: $adding) { AddFieldSheet { fields.append($0) }.presentationDetents([.large]) }
+        .sheet(item: $confirmRemove) { f in removeSheet(f).presentationDetents([.height(250)]) }
+    }
+
+    private func row(_ f: DraftField) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if renaming == f.id { Text("Field name").font(.caption).foregroundStyle(t.textSecondary) }
+                    TextField("Field name", text: name(f.id)).font(.headline).focused($renaming, equals: f.id)
+                        .accessibilityIdentifier("reorder-name-\(f.id)")
+                }
+                .padding(.horizontal, renaming == f.id ? 8 : 0).padding(.vertical, renaming == f.id ? 4 : 0)
+                .background(renaming == f.id ? t.field : .clear, in: RoundedRectangle(cornerRadius: Radius.lg))
+                .overlay(RoundedRectangle(cornerRadius: Radius.lg).stroke(renaming == f.id ? t.accent : .clear, lineWidth: 1.5))
+                if renaming != f.id { Image(systemName: "pencil").font(.caption).foregroundStyle(t.textTertiary) }
+                Spacer(minLength: 4)
+                Label(Self.kindLabel(f.kind), systemImage: Self.kindIcon(f.kind)).font(.caption.weight(.medium)).foregroundStyle(t.textSecondary)
+                    .padding(.horizontal, 8).padding(.vertical, 4).background(t.badge, in: Capsule())
+                Button { confirmRemove = f } label: { Image(systemName: "minus.circle").foregroundStyle(t.red) }
+                    .buttonStyle(.borderless).accessibilityIdentifier("reorder-remove-\(f.name)")
+            }
+            Group {
+                if f.hidden { SecureField("Value", text: value(f.id)) } else { TextField("Value", text: value(f.id)) }
+            }
+            .font(.footnote.monospaced()).foregroundStyle(t.textSecondary).textInputAutocapitalization(.never).autocorrectionDisabled()
+            .accessibilityIdentifier("reorder-value-\(f.id)")
+        }.padding(.vertical, 4)
+    }
+
+    private func removeSheet(_ f: DraftField) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Remove “\(f.name)”?").font(.title3.weight(.semibold)).foregroundStyle(t.text)
+            Text("It's removed from this item on every device. An agent can no longer ask for it. It can't be undone.")
+                .font(.subheadline).foregroundStyle(t.textSecondary)
+            Button(role: .destructive) { fields.removeAll { $0.id == f.id }; confirmRemove = nil } label: {
+                Text("Remove field").font(.headline).foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: 50)
+                    .background(t.red, in: RoundedRectangle(cornerRadius: Radius.xl))
+            }.buttonStyle(.plain).accessibilityIdentifier("remove-confirm").padding(.top, 8)
+            GlassButton(title: "Keep field", id: "remove-keep") { confirmRemove = nil }
         }
+        .padding(.horizontal, 16).padding(.top, 24).frame(maxHeight: .infinity, alignment: .top)
     }
 
     private func name(_ id: String) -> Binding<String> {
         Binding(get: { fields.first { $0.id == id }?.name ?? "" },
                 set: { v in if let i = fields.firstIndex(where: { $0.id == id }) { fields[i].name = v } })
     }
+    private func value(_ id: String) -> Binding<String> {
+        Binding(get: { fields.first { $0.id == id }?.value ?? "" },
+                set: { v in if let i = fields.firstIndex(where: { $0.id == id }) { fields[i].value = v } })
+    }
 
     private static func kindLabel(_ k: String) -> String {
-        switch k { case "hidden", "pin": return "Hidden"; case "url": return "URL"; default: return k.capitalized }
+        switch k { case "hidden", "pin": return "Hidden"; case "url": return "URL"; case "otp": return "Code"; default: return k.capitalized }
+    }
+    private static func kindIcon(_ k: String) -> String {
+        switch k {
+        case "hidden", "pin": return "eye.slash"
+        case "url": return "link"
+        case "email": return "envelope"
+        case "phone": return "phone"
+        case "date", "month": return "calendar"
+        case "otp": return "clock"
+        default: return "textformat"
+        }
     }
 }
