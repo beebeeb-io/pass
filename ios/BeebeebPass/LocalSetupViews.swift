@@ -102,9 +102,11 @@ private struct ScreenTitle: View {
         VStack(alignment: center ? .center : .leading, spacing: Space.md) {
             Text(title).font(.largeTitle.weight(.bold)).tracking(-0.8)
                 .multilineTextAlignment(center ? .center : .leading)
+                .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
             if let sub {
                 Text(sub).font(.body).foregroundStyle(t.textSecondary)
                     .multilineTextAlignment(center ? .center : .leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }.frame(maxWidth: .infinity, alignment: center ? .center : .leading)
     }
@@ -415,9 +417,12 @@ struct LocalConfirmView: View {
                     Button("Show the words again") { app.localSetupBack(to: .master) }
                         .underline().font(.callout).foregroundStyle(t.text).accessibilityIdentifier("show-words-again")
                 }
-                PrimaryButton(title: "Confirm", busy: false, id: "confirm-words", action: go).disabled(!complete)
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }.scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) {
+            PrimaryButton(title: "Confirm", busy: false, id: "confirm-words", action: go).disabled(!complete)
+                .padding(.horizontal, 20).padding(.bottom, 12)
+        }
         .localNav(back: "Master key", id: "confirm-back") { app.localSetupBack(to: .master) }
         .onChange(of: answers) { _, _ in if app.wrongWords { app.wrongWords = false } }
         .onAppear { answers = ["", "", ""]; focus = 0 }
@@ -1059,7 +1064,7 @@ struct LocalLockedView: View {
         let valid = c.ok && newPw == newAgain
         return ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                ScreenTitle(title: "Set a new password", sub: "Choose a new password for this vault. Your master key is checked when you continue.")
+                ScreenTitle(title: "Set a new password", sub: "Your master key was verified. Choose a new password for this vault.")
                 PwField(label: "New password", text: $newPw, id: "new-password", reveal: $reveal)
                 StrengthBar(password: newPw, minLength: Int(c.minLength), score: Int(c.score))
                 PwField(label: "Confirm password", placeholder: "Type it again", text: $newAgain, id: "new-password-again", reveal: $reveal)
@@ -1080,7 +1085,8 @@ struct LocalLockedView: View {
 
     // PI-O52
     private var noKey: some View {
-        VStack(alignment: .leading, spacing: Space.lg) {
+        ScrollView {
+          VStack(alignment: .leading, spacing: Space.lg) {
             ScreenTitle(title: "We can't open this vault without it",
                         sub: "Your password or your master key opens it. Beebeeb never had either, so we can't reset anything.")
             VStack(alignment: .leading, spacing: 8) {
@@ -1091,11 +1097,13 @@ struct LocalLockedView: View {
                     lookRow("doc", "In Files", "beebeeb-master-key.txt", mono: true)
                 }.card(t)
             }
-            Spacer()
+          }.padding(.horizontal, 20).padding(.bottom, 12)
+        }
+        .safeAreaInset(edge: .bottom) {
             PrimaryButton(title: "Try the password again", busy: false, id: "try-password-again") {
                 alert = nil; app.error = nil; mode = .password
-            }
-        }.padding(.horizontal, 20).padding(.bottom, 12)
+            }.padding(.horizontal, 20).padding(.bottom, 12)
+        }
         .localNav(back: "Master key", id: "nokey-back") { mode = .forgotWords }
     }
 
