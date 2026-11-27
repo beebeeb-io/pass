@@ -442,7 +442,7 @@ struct SignUpView: View {
                     VStack(alignment: .leading, spacing: Space.md) {
                         ErrorLine(text: app.error)
                         action
-                    }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
+                    }.padding(.horizontal, 20).padding(.vertical, 10)
                 }
             }
             .sheet(item: $shared) { f in ShareFileSheet(url: f.url) { try? FileManager.default.removeItem(at: f.url); shared = nil } }
