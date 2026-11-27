@@ -75,20 +75,13 @@ struct VaultListView: View {
     var body: some View {
         List {
             Section {
-                if app.localUnlocked && !searching {
-                    HStack(spacing: Space.sm) {
-                        Text("On this iPhone only").font(.subheadline).foregroundStyle(t.textSecondary)
-                            .accessibilityIdentifier("local-only-label")
-                        OfflinePill()
-                    }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                }
-                if !searching {
+                if !searching && app.vaults.count > 1 {
                     Menu {
                         ForEach(app.vaults) { v in
                             Button(v.name) { app.selected = v; Task { await app.loadItems() } }
                         }
                     } label: {
-                        Label("\(app.selected?.name ?? "Personal") · \(app.items.count) items", systemImage: "chevron.down")
+                        Label("Switch vault", systemImage: "chevron.down")
                             .labelStyle(TrailingIconLabel()).font(.body).foregroundStyle(t.textSecondary)
                     }
                     .accessibilityIdentifier("vault-subtitle")
@@ -108,14 +101,14 @@ struct VaultListView: View {
                 .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
             .listSectionSeparator(.hidden).listRowSeparator(.hidden)
-            if (reusedCount > 0 || SharedGate.showRow(items: shares.shared.count, vaults: shares.sharedVaults.count)) && plainTop {
+            if plainTop {
                 Section {
-                    if reusedCount > 0 {
+                    do {
                         HStack(spacing: Space.md) {
                             IconTile(systemName: "heart")
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Health").font(.body.weight(.medium))
-                                Text("\(reusedCount) reused").font(.subheadline).foregroundStyle(t.textSecondary)
+                                Text(reusedCount > 0 ? "\(reusedCount) reused" : "No reused passwords").font(.subheadline).foregroundStyle(t.textSecondary)
                             }
                         }
                         .accessibilityElement(children: .combine).accessibilityIdentifier("health-row")
@@ -177,6 +170,7 @@ struct VaultListView: View {
         .listSectionIndexVisibility(searching ? .hidden : .visible)
         .accessibilityIdentifier("vault-list")
         .navigationTitle("Vault")
+        .navigationSubtitle("\(app.localUnlocked ? "On this iPhone only" : app.selected?.name ?? "Personal") · \(app.items.count) items")   // PI-03 / PI-O03: one line under the title
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(app.items.count) items")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -261,7 +255,7 @@ struct ItemRow: View {
     }
     var body: some View {
         HStack(spacing: Space.md) {
-            IconTile(text: String(row.item.title.prefix(1)).uppercased())
+            if row.item.type == "card" { IconTile(systemName: "creditcard") } else { IconTile(text: String(row.item.title.prefix(1)).uppercased()) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.item.title).font(.body.weight(.medium)).lineLimit(1)
                 Text(subtitle).font(row.item.type == "card" || row.item.username == nil && !row.item.passkeys.isEmpty ? .subheadline.monospaced() : .subheadline)
@@ -294,6 +288,7 @@ struct ItemView: View {
     @State var deletingPasskey: PassPasskey?
     @EnvironmentObject var shares: ShareModel
     @State private var now = Date()
+    @State private var copiedId: String?
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     /// The current copy (a save reloads the list), falling back to the row we were opened with.
@@ -317,7 +312,7 @@ struct ItemView: View {
             Section {
                 HStack(spacing: 14) {
                     Group {
-                        if let symbol = headerSymbol { Image(systemName: symbol).foregroundStyle(t.accentDeep) }
+                        if let symbol = headerSymbol { Image(systemName: symbol).foregroundStyle(t.textSecondary) }
                         else { Text(String(item.title.prefix(1)).uppercased()) }
                     }
                     .font(.title.weight(.semibold))
@@ -385,14 +380,16 @@ struct ItemView: View {
                         Text("Created \(date(item.created))")
                         Text("Changed \(date(item.updated))")
                     }
-                    Label("Encrypted on this device. Beebeeb can't read this item.", systemImage: "shield")
-                        .font(.footnote).foregroundStyle(t.accentDeep).padding(.top, 4)
+                    HStack(spacing: 6) {
+                        Image(systemName: "shield").foregroundStyle(t.accentDeep)
+                        Text("Encrypted on this device. Beebeeb can't read this item.").font(.footnote).foregroundStyle(t.textSecondary)
+                    }.padding(.top, 4)
                 }.font(.caption.monospaced()).foregroundStyle(t.textTertiary)
-                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4))
+                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
             }
         }
         .listStyle(.insetGrouped).scrollContentBackground(.hidden)
-        .background(t.surface).navigationBarTitleDisplayMode(.inline)   // system back button: keeps the edge-swipe pop
+        .background(t.bg).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar).listSectionSpacing(.compact)   // system back button: keeps the edge-swipe pop
         .onReceive(tick) { now = $0 }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -411,18 +408,20 @@ struct ItemView: View {
         }
         .sheet(isPresented: $sharing) { ShareSheet(row: row).environmentObject(app).environmentObject(shares) }
         .fullScreenCover(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) }.background(t.surface.ignoresSafeArea()) }
-        .confirmationDialog("Delete \(item.title)?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete item", role: .destructive) { Task { if await app.delete(row) { dismiss() } } }.accessibilityIdentifier("confirm-delete")
-            Button("Cancel", role: .cancel) {}
-        } message: { Text("This removes it from every device, and from the people you shared it with. It can't be undone.") }
-        .confirmationDialog("Delete this passkey?", isPresented: Binding(get: { deletingPasskey != nil }, set: { if !$0 { deletingPasskey = nil } }),
-                            titleVisibility: .visible) {
-            Button("Delete passkey", role: .destructive) {
+        .sheet(isPresented: $confirmDelete) {
+            DeleteSheet(title: "Delete \(item.title)?", message: "This removes it from every device, and from the people you shared it with. It can't be undone.",
+                        action: "Delete item", id: "confirm-delete") {
+                confirmDelete = false
+                Task { if await app.delete(row) { dismiss() } }
+            } cancel: { confirmDelete = false }
+        }
+        .sheet(isPresented: Binding(get: { deletingPasskey != nil }, set: { if !$0 { deletingPasskey = nil } })) {
+            DeleteSheet(title: "Delete this passkey?", message: "You will not be able to sign in with it on \(deletingPasskey?.rpId ?? "this site") any more. The login stays.",
+                        action: "Delete passkey", id: "confirm-delete-passkey") {
                 if let p = deletingPasskey { Task { _ = await app.deletePasskey(row, passkeyId: p.id) } }
                 deletingPasskey = nil
-            }.accessibilityIdentifier("confirm-delete-passkey")
-            Button("Cancel", role: .cancel) { deletingPasskey = nil }
-        } message: { Text("You will not be able to sign in with it on \(deletingPasskey?.rpId ?? "this site") any more. The login stays.") }
+            } cancel: { deletingPasskey = nil }
+        }
     }
 
     private func spaced(_ c: String) -> String {
@@ -446,9 +445,9 @@ struct ItemView: View {
                 if let icon { Image(systemName: icon).foregroundStyle(t.textSecondary) }
                 Text(value).font(mono ? .bbMono : .body).frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier(id)
-                if copyFirst { copyButton(copy) }
+                if copyFirst { copyControl(copy, id) }
                 extra().foregroundStyle(t.textSecondary)
-                if !copyFirst { copyButton(copy) }
+                if !copyFirst { copyControl(copy, id) }
             }.listRowBackground(t.field)
         }
     }
@@ -479,8 +478,11 @@ extension ItemView {
             }
             Section {
                 Button(role: .destructive) { deletingPasskey = p } label: {
-                    Label("Delete passkey", systemImage: "trash").frame(maxWidth: .infinity)
-                }.foregroundStyle(t.redText).listRowBackground(t.card).accessibilityIdentifier("delete-passkey")
+                    Label("Delete passkey", systemImage: "trash").font(.body.weight(.bold)).frame(maxWidth: .infinity).padding(.vertical, 12)
+                        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(t.separatorStrong, lineWidth: 1))
+                }.buttonStyle(.plain).foregroundStyle(t.redText).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                    .accessibilityIdentifier("delete-passkey")
             }
         }
     }
@@ -504,7 +506,30 @@ extension ItemView {
                 }
             }
             .padding(Space.lg).listRowBackground(t.card)
+            .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
             .accessibilityElement(children: .combine).accessibilityIdentifier("card-preview")
+        }
+    }
+
+    /// PI-04e: after a copy the button turns into a check and a "Copied" pill shows for four seconds.
+    @ViewBuilder func copyControl(_ copy: String?, _ id: String) -> some View {
+        if let copy {
+            if copiedId == id {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark").foregroundStyle(t.textSecondary)
+                    Label("Copied", systemImage: "checkmark").font(.footnote.weight(.semibold)).foregroundStyle(t.green)
+                        .padding(.horizontal, 10).padding(.vertical, 4).background(t.green.opacity(0.15), in: Capsule())
+                        .accessibilityIdentifier("copied-pill")
+                }
+            } else {
+                Button {
+                    UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: copy]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
+                    copiedId = id
+                    Task { try? await Task.sleep(nanoseconds: 4_000_000_000); if copiedId == id { copiedId = nil } }
+                }
+                label: { Image(systemName: "doc.on.doc") }.buttonStyle(.borderless).foregroundStyle(t.textSecondary)
+                    .accessibilityIdentifier("copy-\(id)")
+            }
         }
     }
 
@@ -521,5 +546,35 @@ extension Binding where Value == Draft? {
     /// A sheet(item:) binding for an optional draft.
     var asIdentified: Binding<DraftBox?> {
         Binding<DraftBox?>(get: { wrappedValue.map { DraftBox(draft: $0) } }, set: { if $0 == nil { wrappedValue = nil } })
+    }
+}
+
+/// PI-20: the bottom confirm sheet: title, message, a filled red action with a trash icon, and Cancel.
+struct DeleteSheet: View {
+    @Environment(\.theme) private var t
+    let title: String, message: String, action: String, id: String
+    let confirm: () -> Void
+    let cancel: () -> Void
+    init(title: String, message: String, action: String, id: String, confirm: @escaping () -> Void, cancel: @escaping () -> Void) {
+        self.title = title; self.message = message; self.action = action; self.id = id; self.confirm = confirm; self.cancel = cancel
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            Text(title).font(.title2.weight(.bold))
+            Text(message).font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+            Button(action: confirm) {
+                Label(action, systemImage: "trash").font(.body.weight(.semibold)).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity).padding(.vertical, 14).background(t.red, in: RoundedRectangle(cornerRadius: Radius.xl))
+            }.buttonStyle(.plain).accessibilityIdentifier(id).padding(.top, Space.sm)
+            Button(action: cancel) {
+                Text("Cancel").font(.body.weight(.semibold)).foregroundStyle(t.text)
+                    .frame(maxWidth: .infinity).padding(.vertical, 14).background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(t.separatorStrong, lineWidth: 1))
+            }.buttonStyle(.plain).accessibilityIdentifier("cancel-delete")
+        }
+        .padding(.horizontal, Space.lg).padding(.top, Space.xl)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(t.bg.ignoresSafeArea())
+        .presentationDetents([.height(320)]).presentationDragIndicator(.visible)
     }
 }
