@@ -103,7 +103,7 @@ struct VaultListView: View {
                 }
                 .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
-            .listSectionSeparator(.hidden).listRowSeparator(.hidden).listSectionSpacing(Space.sm)
+            .listSectionSeparator(.hidden).listRowSeparator(.hidden).listSectionSpacing(Space.xs)
             if plainTop {
                 Section {
                     do {
@@ -170,6 +170,7 @@ struct VaultListView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .environment(\.defaultMinListRowHeight, 1)   // the chips row is as tall as its chips (PI-03: 8 pt to the Health card)
         .listSectionIndexVisibility(searching ? .hidden : .visible)
         .accessibilityIdentifier("vault-list")
         .navigationTitle("Vault")
