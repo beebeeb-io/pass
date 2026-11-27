@@ -160,7 +160,7 @@ struct VaultListView: View {
                 Section {
                     resultRows(filtered)
                 } header: {
-                    Text("\(filtered.count) \(filtered.count == 1 ? "result" : "results")").accessibilityIdentifier("search-results-header")
+                    Text("\(filtered.count) \(filtered.count == 1 ? "result" : "results")").textCase(.uppercase).accessibilityIdentifier("search-results-header")
                 } footer: {
                     Text("Search runs on this iPhone, over titles, usernames and websites. Nothing you type is sent.")
                         .accessibilityIdentifier("search-footer")
