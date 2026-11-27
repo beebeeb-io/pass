@@ -2,4 +2,4 @@ appId: io.beebeeb.pass.ios
 ---
 - tapOn:
     id: BackButton
-- extendedWaitUntil: { visible: { id: settings }, timeout: 10000 }
+- extendedWaitUntil: { visible: { id: "settings-(account|local-title)" }, timeout: 10000 }
