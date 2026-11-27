@@ -8,7 +8,9 @@ struct BeebeebPassApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG
-            if ProcessInfo.processInfo.environment["BB_DRIVE_PROBE"] == "1" { DriveProbeView() } else { root }
+            if ProcessInfo.processInfo.environment["BB_DRIVE_PROBE"] == "1" { DriveProbeView() }
+            else if let frame = ProcessInfo.processInfo.environment["BB_AUTOFILL_PREVIEW"] { AutoFillPreview(frame: frame) }
+            else { root }
             #else
             root
             #endif
