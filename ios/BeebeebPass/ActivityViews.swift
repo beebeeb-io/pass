@@ -86,7 +86,7 @@ struct ActivityView: View {
                 Spacer(minLength: 0)
             }.padding(.horizontal, Space.lg).padding(.top, Space.sm)
             NeedsSyncCard(area: "Activity", title: "Activity needs sync", icon: "waveform.path.ecg",
-                          message: "Activity across your devices and agent approvals need a Beebeeb account. Your vault stays encrypted; we still can't read it.")
+                          message: "Activity across your devices and agent approvals need a Beebeeb account. Your vault stays encrypted; we still can't read it.", largeTitle: true)
         }
         .background(t.surface)
         .navigationTitle("Activity").navigationBarTitleDisplayMode(.large).toolbarVisibility(.visible, for: .navigationBar)

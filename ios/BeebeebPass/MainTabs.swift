@@ -14,7 +14,7 @@ struct MainTabs: View {
             }
             .accessibilityIdentifier("tab-vault")
             Tab("Activity", systemImage: "waveform.path.ecg", value: 1) {
-                NavigationStack { ActivityView().toolbarVisibility(.hidden, for: .navigationBar) }
+                NavigationStack { ActivityView() }
             }
             .accessibilityIdentifier("tab-activity")
             Tab("Settings", systemImage: "gearshape", value: 2) {
