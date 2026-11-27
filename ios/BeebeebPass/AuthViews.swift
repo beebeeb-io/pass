@@ -17,6 +17,20 @@ private struct AuthBack: ViewModifier {
     }
 }
 
+/// The frames' secondary button: a field-coloured pill with a hairline border (the system glass reads light grey in dark).
+private struct OutlineButtonStyle: ButtonStyle {
+    @Environment(\.theme) private var t
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 14).padding(.vertical, 11).frame(minHeight: 44)
+            .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.75))
+            .opacity(configuration.isPressed ? 0.6 : enabled ? 1 : 0.5)
+            .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
+    }
+}
+
 private extension View {
     func authBack(_ label: String, id: String, action: @escaping () -> Void) -> some View {
         modifier(AuthBack(label: label, id: id, action: action))
@@ -36,6 +50,8 @@ struct SignInView: View {
         Task { await app.signIn(email: email.trimmingCharacters(in: .whitespaces), password: password) }
     }
 
+    private static let mismatchCopy = "That email and password do not match an account. Nothing was unlocked."
+    private var mismatch: Bool { app.error == "Wrong email or password." }
     private static let endedNotice = "Sign in again"
     private static let web = "https://app.beebeeb.io"
 
@@ -59,7 +75,7 @@ struct SignInView: View {
                 .font(.headline).multilineTextAlignment(.center)
                 .lineLimit(nil).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
         }
-        .buttonStyle(.glass).controlSize(.large).accessibilityIdentifier("sign-in-other-device")
+        .buttonStyle(OutlineButtonStyle()).accessibilityIdentifier("sign-in-other-device")
         .tint(t.text).disabled(app.busy)
     }
 
@@ -73,8 +89,9 @@ struct SignInView: View {
 
     /// The secondary "Sign in" under the Drive card (PI-A02b): the card holds the one amber button.
     private var secondarySignIn: some View {
-        GlassButton(title: "Sign in", id: "sign-in", action: submit)
-            .tint(t.text).disabled(app.busy || email.isEmpty || password.isEmpty)
+        Button(action: submit) { Text("Sign in").font(.headline).frame(maxWidth: .infinity) }
+            .buttonStyle(OutlineButtonStyle()).accessibilityIdentifier("sign-in")
+            .tint(t.text).foregroundStyle(t.text).disabled(app.busy || email.isEmpty || password.isEmpty)
     }
 
     private var fields: some View {
@@ -84,6 +101,15 @@ struct SignInView: View {
             BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "password", onSubmit: submit) {
                 Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
             }.textContentType(.password)
+            .overlay(alignment: .bottom) {
+                if mismatch { RoundedRectangle(cornerRadius: Radius.xl).stroke(t.redText, lineWidth: 1.5).frame(height: 46).allowsHitTesting(false) }
+            }
+            if mismatch {
+                // PI-A19: the field error sits directly under the password field, before the links.
+                Text(Self.mismatchCopy).font(.footnote).foregroundStyle(t.redText)
+                    .fixedSize(horizontal: false, vertical: true).padding(.leading, 4).padding(.top, -6)
+                    .accessibilityIdentifier("error")
+            }
             HStack {
                 if let u = URL(string: Self.web + "/forgot-password") {
                     Link("Forgot password?", destination: u).underline().accessibilityIdentifier("forgot-password")
@@ -91,7 +117,7 @@ struct SignInView: View {
                 Spacer(minLength: 0)
                 // "Use a passkey" does nothing yet: hidden under the NEEDS DATA rule (PI-A03 shows it once passkeys exist).
             }.font(.subheadline).fixedSize(horizontal: false, vertical: true).foregroundStyle(t.textSecondary)
-            ErrorLine(text: (app.error ?? "").hasPrefix(Self.endedNotice) ? nil : app.error)
+            ErrorLine(text: mismatch || (app.error ?? "").hasPrefix(Self.endedNotice) ? nil : app.error)
         }
     }
 
@@ -337,11 +363,12 @@ struct SignUpView: View {
     @State private var confirming = false
     @State private var answers = ["", "", ""]
     @State private var device = UIDevice.current.name
+    @FocusState private var emailFocused: Bool
 
     private var step: Int { min(app.signUpStep.rawValue, 6) }
     private func name(_ s: SignUpStep) -> String {
         switch s {
-        case .email: "Your email"
+        case .email: "Email"
         case .verify: "Verify"
         case .terms: "Terms"
         case .password: "Password"
@@ -397,6 +424,10 @@ struct SignUpView: View {
             title("Create your Beebeeb account", "Start with your email. Everything you store is encrypted on this iPhone before it leaves it, so we can't read any of it. The same account works in Drive, Pass, VPN, Chat and Mail.")
             BBField(label: "Email", icon: "envelope", text: $email, id: "signup-email", onSubmit: sendEmail) { EmptyView() }
                 .keyboardType(.emailAddress).textContentType(.emailAddress)
+                .focused($emailFocused)
+                .overlay(alignment: .bottom) {
+                    if emailFocused { RoundedRectangle(cornerRadius: Radius.xl).stroke(t.accent, lineWidth: 1.5).frame(height: 46).allowsHitTesting(false) }
+                }
             Text("We'll send an 8-digit code to this address.").font(.footnote).foregroundStyle(t.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
             ErrorLine(text: app.error)
