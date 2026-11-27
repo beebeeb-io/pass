@@ -78,6 +78,11 @@ final class PasskeyModel: ObservableObject {
     var hasFaceId: Bool { isLocal ? true : store.faceIdEnabled }
     var isRegister: Bool { if case .register = op { return true } else { return false } }
     var backedUp: Bool { !isLocal }
+    /// The account name the new passkey is for (PI-O10 / O10b subtitle).
+    var registerUser: String {
+        if case .register(let r) = op, let id = r.credentialIdentity as? ASPasskeyCredentialIdentity { return id.userName }
+        return ""
+    }
 
     func cancel() {
         live?.lock(); live = nil
@@ -354,14 +359,17 @@ struct PasskeySheet: View {
         }
     }
 
-    private var title: String { m.isRegister ? "Create a passkey" : "Sign in with a passkey" }
+    private var title: String { m.isRegister ? "Save a passkey" : "Sign in with a passkey" }
+    private var subtitle: String {
+        m.isRegister && !m.registerUser.isEmpty ? "\(m.rp) · \(m.registerUser)" : m.rp
+    }
 
     private func titleBlock(_ id: String) -> some View {
         HStack(spacing: 12) {
             AFTile(side: 44, radius: Radius.xl) { Image(systemName: "person.badge.key").font(.title3) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline).accessibilityIdentifier(id)
-                Text(m.rp).font(.subheadline).foregroundStyle(t.textSecondary)
+                Text(subtitle).font(.subheadline).foregroundStyle(t.textSecondary)
             }
             Spacer()
         }
@@ -370,21 +378,32 @@ struct PasskeySheet: View {
 
     // PI-09 shape / PI-O10: the locked sheet, in the words of a passkey.
     private var locked: some View {
-        AFMessage(symbol: "lock", title: "Pass is locked",
-                  text: m.isRegister ? "Unlock to save a new passkey for \(m.rp)." : "Unlock to sign in to \(m.rp) with a passkey.",
-                  titleId: "pk-locked")
+        lockedBody
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    if m.hasFaceId {
-                        PrimaryButton(title: "Unlock with Face ID", busy: m.phase == .loading, id: "pk-face-id") {
-                            Task { await m.unlockWithFaceId() }
-                        }
+                    PrimaryButton(title: "Unlock with Face ID", busy: m.phase == .loading, id: "pk-face-id") {
+                        Task { await m.unlockWithFaceId() }
                     }
-                    Button("Use password") { m.phase = .password }.font(.headline)
+                    Button("Use password") { m.phase = .password }.font(.headline).foregroundStyle(.primary)
                         .padding(.vertical, 8).accessibilityIdentifier("pk-use-password")
                 }
                 .padding(.horizontal, 20).padding(.bottom, 8)
             }
+    }
+
+    @ViewBuilder private var lockedBody: some View {
+        if m.isRegister {
+            // PI-O10: the title block, then one line.
+            VStack(alignment: .leading, spacing: 16) {
+                titleBlock("pk-register-title")
+                Text("Unlock Pass to choose where this passkey goes.").font(.body).foregroundStyle(t.textSecondary)
+                    .padding(.horizontal, 20).accessibilityIdentifier("pk-locked")
+                Spacer()
+            }
+        } else {
+            AFMessage(symbol: "lock", title: "Pass is locked",
+                      text: "Unlock to sign in to \(m.rp) with a passkey.", titleId: "pk-locked")
+        }
     }
 
     private var passwordEntry: some View {
@@ -404,13 +423,14 @@ struct PasskeySheet: View {
         VStack(alignment: .leading, spacing: 0) {
             titleBlock("pk-register-title")
             List {
-                Section("Save into") { rowLabel(title: m.target, sub: "Saved in this login's encrypted vault").accessibilityIdentifier("pk-target") }
                 Section {
-                    PrimaryButton(title: "Create passkey", id: "pk-create") { Task { await m.createPasskey() } }
+                    rowLabel(title: m.target, sub: m.registerUser, trailing: "checkmark").accessibilityIdentifier("pk-target")
+                } header: { Text("Save into").textCase(.uppercase) }
+                Section {
+                    PrimaryButton(title: "Save passkey", id: "pk-create") { Task { await m.createPasskey() } }
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 } footer: {
-                    Text(m.backedUp ? "This passkey syncs with your Beebeeb account. Its private key never leaves your encrypted vault."
-                                    : "This passkey stays on this iPhone. Its private key never leaves your encrypted vault.")
+                    Text("The passkey stays in your vault on this iPhone. It syncs only if you turn on sync.")
                 }
             }
             .listStyle(.insetGrouped)
@@ -428,15 +448,14 @@ struct PasskeySheet: View {
                             .buttonStyle(.plain).accessibilityIdentifier("pk-row-\(c.title)")
                     }
                 } footer: {
-                    Text(m.backedUp ? "The passkey signs in through your Beebeeb account. Its private key never leaves your encrypted vault."
-                                    : "The passkey signs in on this iPhone. Its private key never leaves your encrypted vault.")
+                    Text("The passkey signs in on this iPhone. Its private key never leaves your encrypted vault.")
                 }
             }
             .listStyle(.insetGrouped)
         }
     }
 
-    private func rowLabel(title: String, sub: String) -> some View {
+    private func rowLabel(title: String, sub: String, trailing: String = "chevron.right") -> some View {
         HStack(spacing: 12) {
             AFTile(side: 34) { Image(systemName: "person.badge.key").font(.subheadline) }
             VStack(alignment: .leading, spacing: 2) {
@@ -444,14 +463,15 @@ struct PasskeySheet: View {
                 Text(sub).font(.footnote.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
             }
             Spacer()
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
+            Image(systemName: trailing).font(.footnote.weight(.semibold))
+                .foregroundStyle(trailing == "chevron.right" ? t.textQuaternary : .primary)
         }
         .contentShape(Rectangle())
     }
 
     // PI-09f shape
     private func errorView(_ msg: String) -> some View {
-        AFMessage(symbol: "exclamationmark.circle", title: "Pass can't use a passkey right now", text: msg, textId: "pk-error")
+        AFMessage(symbol: "exclamationmark.circle", title: "Pass can't use a passkey right now", text: msg, textId: "pk-error", danger: true)
             .safeAreaInset(edge: .bottom) {
                 GlassButton(title: "Cancel", id: "pk-error-cancel") { m.cancel() }
                     .padding(.horizontal, 20).padding(.bottom, 8)

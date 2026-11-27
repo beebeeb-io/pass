@@ -104,6 +104,8 @@ final class AutoFillModel: ObservableObject {
     @Published var searching = false
     @Published var query = ""
     @Published var faceIdFailed = false
+    /// The list was opened with the password, not Face ID (PI-09b footer).
+    @Published var unlockedWithPassword = false
     /// Face ID is offered for the offline vault until the first prompt says it is unavailable (no way to ask
     /// the keychain without prompting).
     @Published private var localFaceIdGone = false
@@ -203,6 +205,7 @@ final class AutoFillModel: ObservableObject {
     }
 
     func unlock(password: String) async {
+        unlockedWithPassword = !isLinked
         if isLinked { await unlockLinked(); return }
         if isLocal { await unlockLocal(password: password); return }
         guard let sealed = store.sealed, let sealedSession = store.sealedSession else { return }
@@ -353,9 +356,14 @@ struct AFMessage: View {
     let text: String
     var titleId: String? = nil
     var textId: String? = nil
+    var danger = false
     var body: some View {
         VStack(spacing: 10) {
-            AFTile(side: 56, radius: Radius.xl) { Image(systemName: symbol).font(.title2) }
+            AFTile(side: 56, radius: Radius.xl) {
+                Image(systemName: symbol).font(.title2).foregroundStyle(danger ? Color.red : Color.primary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(danger ? Color.red.opacity(0.14) : Color.clear)
+            }
             Text(title).font(.title2.weight(.semibold)).multilineTextAlignment(.center).padding(.top, 8)
                 .accessibilityIdentifier(titleId ?? "")
             Text(text).font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
@@ -403,13 +411,11 @@ struct AutoFillSheet: View {
                   titleId: "af-locked")
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    if m.hasFaceId {
-                        PrimaryButton(title: "Unlock with Face ID", busy: m.phase == .loading, id: "af-face-id") {
-                            Task { await m.unlockWithFaceId() }
-                        }
+                    PrimaryButton(title: "Unlock with Face ID", busy: m.phase == .loading, id: "af-face-id") {
+                        Task { await m.unlockWithFaceId() }
                     }
                     if !m.isLinked {
-                        Button("Use password") { m.phase = .password }.font(.headline)
+                        Button("Use password") { m.phase = .password }.font(.headline).foregroundStyle(.primary)
                             .padding(.vertical, 8).accessibilityIdentifier("af-use-password")
                     }
                 }
@@ -440,9 +446,9 @@ struct AutoFillSheet: View {
                 Section {
                     ForEach(r) { row($0) }
                 } header: {
-                    Text("\(r.count) results")
+                    Text("\(r.count) results").textCase(.uppercase)
                 } footer: {
-                    Text("Picking one fills it into this site only.")
+                    Text("Picking one fills it into \(m.host.isEmpty ? "this site" : m.host). Search runs on this iPhone.")
                 }
             } else {
                 if m.matches.isEmpty {
@@ -457,15 +463,19 @@ struct AutoFillSheet: View {
                         .frame(maxWidth: .infinity).padding(.vertical, 12)
                     }
                 } else {
-                    Section("Logins for \(m.host)") { ForEach(m.matches) { row($0) } }
+                    Section { ForEach(m.matches) { row($0) } } header: { Text("Logins for \(m.host)").textCase(.uppercase) }
                 }
                 Section {
                     Button { m.searching = true } label: {
-                        Label("Search all items", systemImage: "magnifyingglass")
-                    }.accessibilityIdentifier("af-search-all")
+                        HStack {
+                            Label { Text("Search all items") } icon: { Image(systemName: "magnifyingglass").foregroundStyle(t.textSecondary) }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
+                        }.foregroundStyle(.primary)
+                    }.buttonStyle(.plain).accessibilityIdentifier("af-search-all")
                 } footer: {
-                    Label("Unlocked with \(m.hasFaceId ? "Face ID" : "your password"). Pass only sees this site.",
-                          systemImage: "checkmark")
+                    Label("Unlocked with \(m.unlockedWithPassword ? "your password" : "Face ID"). Pass only sees this site.",
+                          systemImage: "checkmark").font(.footnote)
                 }
             }
         }
@@ -493,8 +503,8 @@ struct AutoFillSheet: View {
 
     // PI-09f
     private func errorView(_ msg: String) -> some View {
-        AFMessage(symbol: "exclamationmark.circle", title: m.linkedGone ? "Couldn't open your vault" : "Pass can't fill right now",
-                  text: msg, textId: "af-error")
+        AFMessage(symbol: "exclamationmark.circle", title: "Couldn't open your vault",
+                  text: msg, textId: "af-error", danger: true)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
                     if m.linkedGone {
