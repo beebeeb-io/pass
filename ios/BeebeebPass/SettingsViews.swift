@@ -152,6 +152,28 @@ struct SettingsView: View {
 
     private var localBody: some View {
         List {
+            // PI-O08: the "Offline" line under the large title, then the Turn on sync card.
+            Section {
+                HStack(spacing: 10) {
+                    Label("Offline", systemImage: "icloud.slash").font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 6).background(t.tile, in: Capsule())
+                    Text("On this iPhone only").foregroundStyle(.secondary)
+                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
+                    .accessibilityElement(children: .combine).accessibilityIdentifier("settings-offline-line")
+            }
+            Section {
+                Button { syncSheet = true } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "icloud.slash").frame(width: 28).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Turn on sync")
+                            Text("Use this vault on your other devices").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    }.foregroundStyle(.primary).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("settings-turn-on-sync")
+            }
             Section {
                 Picker(selection: $autoLock) {
                     ForEach(Prefs.autoLockChoices, id: \.self) { Text(Prefs.label($0)).tag($0) }
@@ -168,12 +190,6 @@ struct SettingsView: View {
                 Button { exportBackup() } label: { row("square.and.arrow.up", "Export a backup", nil, chevron: true) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-export-backup")
-                Button { syncSheet = true } label: { row("arrow.triangle.2.circlepath", "Turn on sync", nil, chevron: true) }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("settings-turn-on-sync")
-                Button { vaultsSheet = true } label: { row("lock", "Vaults", "\(app.vaults.count)", chevron: true) }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("settings-vaults")
                 if backupErr != nil { ErrorLine(text: backupErr) }
             }
             Section("Sharing") {
@@ -323,16 +339,20 @@ struct HealthView: View {
     @ScaledMetric(relativeTo: .body) private var ring: CGFloat = 96
     @State private var sum: HealthSummary?
     @State private var err: String?
+    @State private var checkedAt = Date()
     private let rows: [(String, String, String, String)] = [
         ("weak", "exclamationmark.circle", "Weak passwords", "These passwords are easy to guess. Change them to something stronger."),
         ("reused", "arrow.triangle.2.circlepath", "Reused passwords", "These items use the same password as another item. If one site leaks it, both are open."),
-        ("http", "lock.open", "Sites without https", "These sites do not use a secure connection."),
-        ("missing_2fa", "clock", "Missing two-factor", "These sites offer two-factor sign-in, but it is not set up here."),
-        ("old", "clock", "Not changed in a year", "These passwords have not changed for over a year.")]
+        ("old", "clock", "Not changed in a year", "These passwords have not changed for over a year."),
+        ("missing_2fa", "clock", "Two-step sites, no code saved", "These sites offer two-factor sign-in, but it is not set up here.")]
 
-    private func iconTile(_ icon: String) -> some View {
-        Image(systemName: icon).font(.subheadline).frame(width: tile, height: tile)
-            .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityHidden(true)
+    private func iconTile(_ icon: String, tint: Color? = nil, fill: Color? = nil) -> some View {
+        Image(systemName: icon).font(.subheadline).foregroundStyle(tint ?? Color.primary).frame(width: tile, height: tile)
+            .background(fill ?? t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityHidden(true)
+    }
+    private var checkedLabel: String {
+        checkedAt.formatted(.dateTime.day().month(.abbreviated).hour().minute(.twoDigits).locale(Locale(identifier: "en_GB")))
+            .replacingOccurrences(of: " at ", with: ", ")
     }
 
     var body: some View {
@@ -341,19 +361,25 @@ struct HealthView: View {
                 let n = max(app.items.filter { $0.item.password != nil }.count, 1)
                 let score = max(0, 100 - sum.total * 100 / (n * 2))
                 Section {
-                    ZStack {
-                        Circle().stroke(t.separator, lineWidth: 6)
-                        Circle().trim(from: 0, to: Double(score) / 100).stroke(t.green, style: StrokeStyle(lineWidth: 6, lineCap: .round)).rotationEffect(.degrees(-90))
-                        Text("\(score)%").font(.footnote.weight(.semibold))
-                    }.frame(width: ring, height: ring).frame(maxWidth: .infinity).padding(.vertical, 6)
-                        .accessibilityIdentifier("health-score")
-                }.listRowBackground(Color.clear)
+                    HStack(spacing: 16) {
+                        ZStack {
+                            Circle().stroke(t.separator, lineWidth: 6)
+                            Circle().trim(from: 0, to: Double(score) / 100).stroke(t.green, style: StrokeStyle(lineWidth: 6, lineCap: .round)).rotationEffect(.degrees(-90))
+                            Text("\(score)%").font(.footnote.weight(.semibold))
+                        }.frame(width: ring, height: ring).accessibilityIdentifier("health-score")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(sum.total == 0 ? "All healthy" : score >= 60 ? "Mostly healthy" : "Needs attention").font(.headline)
+                            Text("Checked on this device on \(checkedLabel).").font(.subheadline).foregroundStyle(.secondary)
+                        }.accessibilityElement(children: .combine).accessibilityIdentifier("health-summary")
+                        Spacer(minLength: 0)
+                    }.padding(.vertical, 6)
+                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                 Section("To fix") {
                     ForEach(rows, id: \.0) { k, icon, title, explain in
                         NavigationLink { HealthItemsView(title: title, explain: explain, ids: sum.ids(k)) } label: {
                             HStack(spacing: 12) {
-                                iconTile(icon)
-                                Text(title); Spacer()
+                                if k == "weak" { iconTile(icon, tint: t.redText, fill: t.red.opacity(0.15)) } else { iconTile(icon) }
+                                Text(title).lineLimit(1); Spacer()
                                 Text("\(sum.count(k))").foregroundStyle(.secondary).accessibilityIdentifier("health-\(k)")
                             }
                         }.accessibilityIdentifier("health-row-\(k)")
@@ -361,12 +387,17 @@ struct HealthView: View {
                 }
                 Section {
                     HStack(spacing: 12) {
-                        iconTile("shield")
-                        Text("Found in known breaches"); Spacer()
-                        Text("\(sum.count("breached"))").foregroundStyle(.secondary).accessibilityIdentifier("health-breached")
+                        iconTile("shield", tint: t.green, fill: t.green.opacity(0.15))
+                        VStack(alignment: .leading, spacing: 2) {
+                            let b = sum.count("breached")
+                            Text(b == 0 ? "No passwords found in breaches" : "\(b) password\(b == 1 ? "" : "s") found in breaches")
+                            Text("Last checked \(checkedLabel)").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text("\(sum.count("breached"))").font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("health-breached")
                     }
                 } header: { Text("Breaches") } footer: {
-                    Text("Checks run on this device. Breach look-ups send only a partial hash, never a password.")
+                    Text("Checks run on this device. Only a short hash prefix is sent to look up a breach list, never a password.")
                 }
             } else if let err { Section { ErrorLine(text: err) } }
             else { Section { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40) }.listRowBackground(Color.clear) }
@@ -375,7 +406,7 @@ struct HealthView: View {
         .navigationTitle("Health").navigationBarTitleDisplayMode(.inline)
         .task {
             let s = app.session, ids = app.vaults.map(\.id)
-            do { sum = HealthSummary(json: try await Task.detached { try s.healthReport(vaultIds: ids) }.value) }
+            do { sum = HealthSummary(json: try await Task.detached { try s.healthReport(vaultIds: ids) }.value); checkedAt = Date() }
             catch { err = AppModel.message(error) }
         }
     }
