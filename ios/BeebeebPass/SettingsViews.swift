@@ -268,7 +268,8 @@ struct SettingsView: View {
     /// Section header as the frames draw it: small capitals.
     private func head(_ title: String) -> some View { Text(title).font(.footnote).textCase(.uppercase) }
     private func iconLabel(_ icon: String, _ title: String) -> some View {
-        Label { Text(title) } icon: { Image(systemName: icon).accessibilityIdentifier("row-icon-\(title)") }
+        Label { Text(title) } icon: { Image(systemName: icon).rotationEffect(.degrees(icon == "key" ? -135 : 0))
+            .accessibilityIdentifier("row-icon-\(title)") }
     }
     private func row(_ icon: String, _ title: String, _ value: String?, chevron: Bool = false) -> some View {
         LabeledContent {
@@ -434,6 +435,7 @@ struct HealthFixView: View {
     let ids: [String]
     var body: some View {
         let rows = ids.compactMap { id in app.items.first { $0.id == id } }
+            .sorted { $0.item.title.localizedStandardCompare($1.item.title) == .orderedAscending }
         List {
             Section {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -450,7 +452,12 @@ struct HealthFixView: View {
                 ForEach(rows, id: \.id) { r in
                     NavigationLink { ItemView(row: r) } label: {
                         HStack(spacing: Space.sm) {
-                            ItemRow(row: r)
+                            IconTile(text: String(r.item.title.prefix(1)).uppercased())
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(r.item.title).font(.body.weight(.medium)).lineLimit(1)
+                                Text(r.subtitle).font(.subheadline.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
                             Text("Change").font(.footnote.weight(.semibold)).padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(t.tile, in: Capsule())
                         }
