@@ -177,7 +177,8 @@ private struct IntroStep: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(Self.benefits.enumerated()), id: \.offset) { i, b in
                 HStack(spacing: Space.md) {
-                    Image(systemName: b.icon).font(.body).foregroundStyle(t.textSecondary).frame(width: 28)
+                    Image(systemName: b.icon).font(.body).foregroundStyle(t.textSecondary)
+                        .rotationEffect(.degrees(b.icon == "key" ? -135 : 0)).frame(width: 28)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(b.title).font(.body)
                         Text(b.detail).font(.subheadline).foregroundStyle(t.textSecondary)
@@ -199,6 +200,7 @@ private struct IntroStep: View {
         Foot {
             PrimaryButton(title: "Sign in", id: "upgrade-start") { m.start() }
             GlassButton(title: "Create a Beebeeb account", id: "upgrade-create") { web("https://app.beebeeb.io") }
+                .tint(t.text)
             HStack(spacing: 4) {
                 Button("Get Beebeeb") { web("https://beebeeb.io") }.underline().accessibilityIdentifier("upgrade-plans")
                 Text("· plans on beebeeb.io")
