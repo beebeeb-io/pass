@@ -143,16 +143,67 @@ private struct IntroStep: View {
     @ObservedObject var m: UpgradeModel
     let close: () -> Void
     @Environment(\.theme) private var t
+    @Environment(\.openURL) private var openURL
+
+    private static let benefits: [(icon: String, title: String, detail: String)] = [
+        ("lock", "Still encrypted on this iPhone", "Beebeeb can't read it."),
+        ("key", "Your items go up as they are", "Logins, notes, passkeys and codes."),
+        ("person.2", "Sharing and Send come with it", "Part of every Beebeeb plan."),
+    ]
+
+    private func web(_ s: String) { if let u = URL(string: s) { openURL(u) } }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Title(m.resuming ? "Finish turning on sync" : "Sync needs a Beebeeb account.",
-                  m.resuming ? "A copy of this vault to your account was started and not finished. Sign in to carry on where it stopped."
-                             : "Sign in and this vault is encrypted and copied to your account and your other devices. We still can't read it.")
-            Spacer()
-            PrimaryButton(title: m.resuming ? "Resume" : "Sign in", id: "upgrade-start") { m.start() }
+            if m.resuming { resumeBody } else { introBody }
         }
         .toolbar { CancelItem(action: close) }
         .navigationBarBackButtonHidden(true)
+    }
+
+    /// PI-O17. NEEDS DATA PI-O17: the account email and "N of M items are up" (no source before sign-in); the logo lockup.
+    @ViewBuilder private var resumeBody: some View {
+        Spacer()
+        Title("Finish turning on sync", "Pass stopped while uploading. Your vault is still on this iPhone.")
+        Spacer()
+        PrimaryButton(title: "Finish turning on sync", id: "upgrade-start") { m.start() }
+        Button("Not now", action: close).font(.body.weight(.semibold)).foregroundStyle(t.textSecondary)
+            .frame(maxWidth: .infinity, minHeight: 44).padding(.top, Space.sm).accessibilityIdentifier("upgrade-not-now")
+    }
+
+    /// PI-O11. NEEDS DATA PI-O11: "Show my master key" (no reveal flow in this sheet).
+    @ViewBuilder private var introBody: some View {
+        Title("Turn on sync", "Use this vault on all your devices. Sync needs a Beebeeb account.")
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(Self.benefits.enumerated()), id: \.offset) { i, b in
+                HStack(spacing: Space.md) {
+                    Image(systemName: b.icon).font(.body).foregroundStyle(t.textSecondary).frame(width: 28)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(b.title).font(.body)
+                        Text(b.detail).font(.subheadline).foregroundStyle(t.textSecondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, Space.md).padding(.horizontal, Space.lg)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("upgrade-benefit-\(i + 1)")
+                if i < Self.benefits.count - 1 { Divider().padding(.leading, 56) }
+            }
+        }
+        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+        .padding(.top, Space.lg)
+        Text("Before you start, have your master key at hand.").font(.body).foregroundStyle(t.textSecondary)
+            .padding(.top, Space.lg).accessibilityIdentifier("upgrade-masterkey-note")
+        Spacer()
+        Foot {
+            PrimaryButton(title: "Sign in", id: "upgrade-start") { m.start() }
+            GlassButton(title: "Create a Beebeeb account", id: "upgrade-create") { web("https://app.beebeeb.io") }
+            HStack(spacing: 4) {
+                Button("Get Beebeeb") { web("https://beebeeb.io") }.underline().accessibilityIdentifier("upgrade-plans")
+                Text("· plans on beebeeb.io")
+            }.font(.body).foregroundStyle(t.textSecondary)
+        }
     }
 }
 
