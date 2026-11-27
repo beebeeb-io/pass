@@ -357,7 +357,7 @@ struct ItemView: View {
                 }
             }
             if let w = item.urls.first, !item.passkeys.contains(where: { w.contains($0.rpId) }) {
-                fieldRow("Website", w, mono: true, id: "field-url", copy: w) {
+                fieldRow("Website", w.replacingOccurrences(of: "https://", with: ""), mono: true, id: "field-url", copy: w) {
                     if let url = URL(string: w.contains("://") ? w : "https://\(w)") {
                         Link(destination: url) { Image(systemName: "link") }.buttonStyle(.borderless).accessibilityLabel("Open link")
                     }
