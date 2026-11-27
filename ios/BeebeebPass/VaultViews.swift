@@ -103,7 +103,7 @@ struct VaultListView: View {
                 }
                 .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
-            .listSectionSeparator(.hidden).listRowSeparator(.hidden)
+            .listSectionSeparator(.hidden).listRowSeparator(.hidden).listSectionSpacing(Space.sm)
             if plainTop {
                 Section {
                     do {
