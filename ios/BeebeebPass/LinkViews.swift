@@ -38,13 +38,17 @@ struct DeviceLinkView: View {
         let expired = l.phase == .expired
         return VStack(alignment: .leading, spacing: Space.lg) {
             back
-            Text("Sign in with another device").font(.largeTitle.bold())
-            Text("On a phone or Mac where you're signed in to any Beebeeb app, open Account, then Approve a sign-in. Scan this code, then type the code below.")
-                .font(.body).foregroundStyle(t.textSecondary)
+            VStack(alignment: .leading, spacing: Space.sm) {
+                Text("Sign in with another device").font(.largeTitle.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("On a phone or Mac where you're signed in to any Beebeeb app, open Account, then Approve a sign-in. Scan this code, then type the code below.")
+                    .font(.subheadline).foregroundStyle(t.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if expired {
                 LinkBanner(tone: .red, icon: "exclamationmark.circle", title: "This code expired", text: "Nothing was signed in. Ask for a new code.")
             }
-            VStack(spacing: 12) {
+            VStack(spacing: Space.sm) {
                 QRPathView(path: l.qrPath, size: CGFloat(l.size)).frame(width: 156, height: 156)
                     .padding(12).background(Color.white, in: RoundedRectangle(cornerRadius: 18))
                     .opacity(expired ? 0.35 : 1)
@@ -70,17 +74,19 @@ struct DeviceLinkView: View {
             .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
             ErrorLine(text: app.error)
-            Spacer(minLength: Space.md)
-            if expired {
-                Button { Task { await app.beginLink() } } label: {
-                    Label("Get a new code", systemImage: "arrow.clockwise").font(.headline)
-                        .frame(maxWidth: .infinity).frame(height: 50).foregroundStyle(t.accentTextOn)
-                        .background(t.accent, in: RoundedRectangle(cornerRadius: Radius.xl))
-                }.disabled(app.busy).accessibilityIdentifier("link-new-code")
+            Spacer(minLength: 0)
+            VStack(spacing: 0) {
+                if expired {
+                    Button { Task { await app.beginLink() } } label: {
+                        Label("Get a new code", systemImage: "arrow.clockwise").font(.headline)
+                            .frame(maxWidth: .infinity).frame(height: 50).foregroundStyle(t.accentTextOn)
+                            .background(t.accent, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    }.disabled(app.busy).accessibilityIdentifier("link-new-code")
+                }
+                instead
             }
-            instead
         }
-        .padding(.horizontal, 20).padding(.bottom, 12)
+        .padding(.horizontal, 20).padding(.bottom, 2)
     }
 
     private var approved: some View {
