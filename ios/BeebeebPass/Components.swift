@@ -52,19 +52,25 @@ struct BBField<Trailing: View>: View {
 
 struct PrimaryButton: View {
     @Environment(\.theme) private var t
+    @Environment(\.isEnabled) private var isEnabled
     let title: String
     var busy = false
     var id: String
     let action: () -> Void
-    var body: some View {
+    private var button: some View {
         Button(action: action) {
             ZStack {
                 if busy { ProgressView() } else { Text(title).font(.headline) }
             }
             .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.glassProminent).controlSize(.large).tint(t.accent).foregroundStyle(t.accentTextOn)
+        .buttonStyle(.glassProminent).controlSize(.large).tint(t.accent)
         .disabled(busy).accessibilityIdentifier(id)
+    }
+    var body: some View {
+        // Accent ink only while enabled. Disabled keeps the system's dimmed glass fill; the label is the
+        // adaptive primary ink at reduced strength (the system's own disabled label is under 3:1 on that fill).
+        if isEnabled { button.foregroundStyle(t.accentTextOn) } else { button.foregroundStyle(Color.primary.opacity(0.6)) }
     }
 }
 
@@ -92,13 +98,29 @@ struct StepProgress: View {
     let step: Int
     let total: Int
     let name: String
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var segments: some View {
+        ForEach(1...max(total, 1), id: \.self) { i in
+            Capsule().fill(i <= step ? t.text : t.cardBorder).frame(height: 2).frame(maxWidth: .infinity)
+        }
+    }
+    private var label: some View {
+        Text("\(step) of \(total)  \(name)").font(.system(.caption, design: .monospaced))
+            .foregroundStyle(t.textTertiary)
+    }
     var body: some View {
-        HStack(spacing: 4) {
-            ForEach(1...max(total, 1), id: \.self) { i in
-                Capsule().fill(i <= step ? t.text : t.cardBorder).frame(height: 2)
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 4) { segments }
+                    label.fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                HStack(spacing: 4) {
+                    segments
+                    label.fixedSize().padding(.leading, 6)
+                }
             }
-            Text("\(step) of \(total)  \(name)").font(.system(.caption, design: .monospaced))
-                .foregroundStyle(t.textTertiary).fixedSize().padding(.leading, 6)
         }
         .accessibilityElement(children: .ignore).accessibilityLabel("Step \(step) of \(total), \(name)")
     }
