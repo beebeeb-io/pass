@@ -139,7 +139,7 @@ private struct DowngradePasswordView: View {
                     .font(.subheadline).foregroundStyle(t.textTertiary)
                 ErrorLine(text: model.error)
                 PrimaryButton(title: "Copy my vaults", busy: false, id: "downgrade-copy") { let p = pw; Task { await model.run(password: p, app: app) } }
-                    .disabled(!valid)
+                    .disabled(!valid).padding(.top, Space.md)
             }
             .padding(.top, Space.md)
         }.scrollDismissesKeyboard(.interactively)

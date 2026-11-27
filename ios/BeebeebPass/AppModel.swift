@@ -320,14 +320,11 @@ final class AppModel: ObservableObject {
         signUpStep = .phrase
     }
 
-    func signUpConfirm(_ words: [String]) async {
+    /// Same rule as offline: the checkbox is the only step; core's confirm is fed the words it made.
+    func signUpPhraseSaved() async {
         guard let su = signUp else { return }
-        let w = words.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
-        guard await run({ try su.confirmWords(words: w) }) != nil else {
-            // A miss may re-roll the asked positions; show the ones core asks for now.
-            challenge = ((try? su.challengePositions()) ?? []).map(Int.init)
-            return
-        }
+        let a = challenge.map { $0 >= 1 && $0 <= recoveryPhrase.count ? recoveryPhrase[$0 - 1] : "" }
+        guard await run({ try su.confirmWords(words: a) }) != nil else { return }
         signUpStep = .device
     }
 
@@ -580,20 +577,16 @@ extension AppModel {
 
     func localSetupBack(to step: LocalStep) { error = nil; wrongWords = false; stage = .localSetup(step) }
 
-    /// PI-K11: `answers` are in the order of the asked positions. A miss shows PI-K11b.
-    func localConfirm(_ answers: [String]) {
+    /// First-time setup shows the words and asks only for the "I saved my master key" checkbox. Core still gates
+    /// `finish` on its confirm step, so the client hands it the words it just made at the asked positions (no weaker check).
+    func localMasterSaved() {
         guard let c = localCreate else { return }
-        let a = answers.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        let a = localChallenge.map { $0 >= 1 && $0 <= localWords.count ? localWords[$0 - 1] : "" }
         do {
             try c.confirmWords(answers: a)
             wrongWords = false; error = nil
             stage = .localSetup(.password)
-        } catch {
-            if "\(error)".contains("wrong_words") { wrongWords = true; self.error = nil }
-            else { self.error = Self.message(error) }
-            // A miss may re-roll the asked positions; ask the ones the crate asks now.
-            localChallenge = ((try? c.challengePositions()) ?? []).map(Int.init)
-        }
+        } catch { self.error = Self.message(error) }
     }
 
     /// PI-K12 Continue: writes the vault set with "Personal" and opens the session.

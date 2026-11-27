@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Auth screens that go back: the system toolbar back button inside the screen's own NavigationStack.
 private struct AuthBack: ViewModifier {
@@ -350,7 +351,7 @@ struct UnlockView: View {
 }
 
 /// PI-A31..A44: create an account in the app. Steps run in order through the uniffi sign-up; the phrase is
-/// shown once (A39), then three words confirm it (A40/A41).
+/// shown once (A39); a checkbox, not typed words, is the only step before Continue.
 struct SignUpView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
@@ -360,8 +361,8 @@ struct SignUpView: View {
     @State private var password = ""
     @State private var reveal = false
     @State private var saved = false
-    @State private var confirming = false
-    @State private var answers = ["", "", ""]
+    @State private var copied = false
+    @State private var shared: SharedFile?
     @State private var device = UIDevice.current.name
     @FocusState private var emailFocused: Bool
 
@@ -372,7 +373,7 @@ struct SignUpView: View {
         case .verify: "Verify"
         case .terms: "Terms"
         case .password: "Password"
-        case .phrase: confirming ? "Confirm the phrase" : "Recovery phrase"
+        case .phrase: "Master key"
         default: "Name this device"
         }
     }
@@ -382,10 +383,9 @@ struct SignUpView: View {
         switch app.signUpStep {
         case .password: app.signUpStep = .terms
         case .device:
-            app.restartSignUp(message: "Your recovery phrase was already confirmed, so sign-up restarts. Enter your email to begin again.")
-        case .phrase where confirming: confirming = false
+            app.restartSignUp(message: "Your master key was already shown, so sign-up restarts. Enter your email to begin again.")
         case .phrase:
-            app.restartSignUp(message: "Your password and phrase were already created, so sign-up restarts. Enter your email to begin again.")
+            app.restartSignUp(message: "Your password and master key were already created, so sign-up restarts. Enter your email to begin again.")
         default: app.cancelSignUp()
         }
     }
@@ -406,14 +406,15 @@ struct SignUpView: View {
                 }.padding(.horizontal, 20).padding(.bottom, 12)
             }.scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .bottom) {
-                if app.signUpStep == .phrase && confirming {
+                if app.signUpStep == .phrase {
                     VStack(alignment: .leading, spacing: Space.md) {
                         ErrorLine(text: app.error)
-                        PrimaryButton(title: "Confirm", busy: app.busy, id: "signup-confirm") { Task { await app.signUpConfirm(answers) } }
-                            .disabled(answers.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty })
+                        PrimaryButton(title: "Continue", busy: app.busy, id: "signup-phrase-continue") { Task { await app.signUpPhraseSaved() } }
+                            .disabled(!saved)
                     }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
                 }
             }
+            .sheet(item: $shared) { f in ShareFileSheet(url: f.url) { try? FileManager.default.removeItem(at: f.url); shared = nil } }
             .authBack("Back", id: "signup-back", action: back)
         }
     }
@@ -466,9 +467,9 @@ struct SignUpView: View {
             }
             ErrorLine(text: app.error)
             PrimaryButton(title: "Continue", busy: app.busy, id: "signup-set-password", action: setPassword)
-                .disabled(password.count < app.minPassword)
+                .disabled(password.count < app.minPassword).padding(.top, Space.md)
         case .phrase:
-            if confirming { confirm } else { phrase }
+            phrase
         case .device:
             title("Name this device", "So you can tell your devices apart in Settings.")
             BBField(label: "Device name", icon: "iphone", text: $device, id: "signup-device", onSubmit: finish) { EmptyView() }
@@ -481,7 +482,7 @@ struct SignUpView: View {
 
     private var phrase: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            title("Your recovery phrase", "These 12 words are the only way back into your vault. Write them down in order.")
+            title("Your master key words", "These 12 words are the only way back into your vault. Save them somewhere safe.")
             VStack(spacing: 8) {
                 ForEach(0..<4, id: \.self) { r in
                     HStack(spacing: 8) {
@@ -507,23 +508,26 @@ struct SignUpView: View {
                 Text("Anyone with these words can open your vault. Beebeeb can't show them again or reset them for you.")
                     .font(.footnote)
             }.foregroundStyle(t.redText).frame(maxWidth: .infinity, alignment: .leading)
-            Toggle(isOn: $saved) { Text("I have written these words down.").font(.subheadline) }
+            HStack(spacing: 10) {
+                GlassButton(title: copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc", id: "signup-copy", action: copyWords).fixedSize()
+                GlassButton(title: "Save as file", systemImage: "square.and.arrow.down", id: "signup-save", action: saveWords).fixedSize()
+                Spacer(minLength: 0)
+            }
+            Toggle(isOn: $saved) { Text("I saved my master key").font(.subheadline) }
                 .toggleStyle(CheckToggle()).accessibilityIdentifier("signup-saved")
-            PrimaryButton(title: "Continue", id: "signup-phrase-continue") { answers = ["", "", ""]; app.error = nil; confirming = true }
-                .disabled(!saved)
         }
     }
 
-    private var confirm: some View {
-        VStack(alignment: .leading, spacing: Space.lg) {
-            title("Confirm your phrase", "Type the words you wrote down.")
-            ForEach(0..<3, id: \.self) { i in
-                BBField(label: "Word \(i < app.challenge.count ? app.challenge[i] : 0)", icon: "textformat",
-                        text: Binding(get: { answers[i] }, set: { answers[i] = $0 }), id: "signup-word-\(i + 1)", labelId: "signup-word-label-\(i + 1)") { EmptyView() }
-            }
-            Button("Show the words again") { confirming = false }
-                .underline().font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("signup-show-again")
-        }
+    private func copyWords() {
+        UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: app.recoveryPhrase.joined(separator: " ")]],
+                                      options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
+        copied = true
+    }
+
+    private func saveWords() {
+        let body = "Beebeeb master key\n\n" + app.recoveryPhrase.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+            + "\n\nAnyone with these words can open your vault. Keep this file somewhere safe, outside Beebeeb.\n"
+        if let u = tempFile("beebeeb-master-key.txt", body) { shared = SharedFile(url: u) }
     }
 
     private var creating: some View {
