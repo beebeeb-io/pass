@@ -7,6 +7,16 @@ struct BeebeebPassApp: App {
     init() { SecretFile.sweepLeftovers() }
     var body: some Scene {
         WindowGroup {
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["BB_DRIVE_PROBE"] == "1" { DriveProbeView() } else { root }
+            #else
+            root
+            #endif
+        }
+    }
+
+    private var root: some View {
+        Group {
             Themed {
                 switch model.stage {
                 case .signedOut: if model.showSignIn { SignInView() } else { WelcomeView() }
@@ -23,6 +33,10 @@ struct BeebeebPassApp: App {
             .upgradeResumeHost()
             .environmentObject(model)
             .task { await DebugSeed.runIfRequested() }
+            .task { if model.stage == .signedOut { await model.detectDrive() } }
+            .onChange(of: phase) { _, p in
+                if p == .active, model.stage == .signedOut { Task { await model.detectDrive() } }
+            }
         }
     }
 }

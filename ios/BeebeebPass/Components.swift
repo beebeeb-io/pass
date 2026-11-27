@@ -2,11 +2,13 @@ import SwiftUI
 
 struct Wordmark: View {
     @Environment(\.theme) private var t
+    /// Icon size; the text follows the board's BBProductLockup proportions (52 pt reference).
+    var size: CGFloat = 34
     var body: some View {
-        HStack(spacing: 8) {
-            Image("PassLogo").resizable().interpolation(.high).frame(width: 34, height: 34)
-                .clipShape(RoundedRectangle(cornerRadius: 7)).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: size * 14 / 52) {
+            Image("PassLogo").resizable().interpolation(.high).frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: size * 0.2)).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: size * 4 / 52) {
                 (Text("beebeeb").foregroundStyle(t.text) + Text(".io").foregroundStyle(t.accent))
                     .font(.headline.weight(.bold))
                 Text("PASS").font(.system(.caption2, design: .monospaced).weight(.medium)).tracking(1.6)

@@ -127,8 +127,13 @@ final class AutoFillModel: ObservableObject {
         isLocal = localExists(storage: GroupStorage.shared)
     }
 
-    var hasFaceId: Bool { isLocal ? !localFaceIdGone : store.faceIdEnabled }
-    var signedIn: Bool { isLocal || store.sealed != nil }
+    /// Signed in to Pass through Drive: Pass's own linked copy opens with the Face ID / passcode secret and
+    /// there is no password to type (PI-09, linked).
+    var isLinked: Bool { !isLocal && store.signInKind == .drive }
+    var hasFaceId: Bool { isLocal ? !localFaceIdGone : (isLinked || store.faceIdEnabled) }
+    var signedIn: Bool { isLocal || isLinked || store.sealed != nil }
+    /// The linked copy is gone: show the "open Pass" message, nothing to retry here.
+    @Published var linkedGone = false
 
     private static let localFaceCredential = "face-id"
     private static let openingKey = "autofill-local-password-open"
@@ -165,12 +170,14 @@ final class AutoFillModel: ObservableObject {
 
     func start() async {
         if isLocal { await startLocal(); return }
+        if isLinked { await unlockLinked(); return }
         if !signedIn { phase = .error("Open Beebeeb Pass and sign in first."); return }
         if hasFaceId { await unlockWithFaceId() } else { phase = .password }
     }
 
     func unlockWithFaceId() async {
         if isLocal { await unlockLocalWithFaceId(); return }
+        if isLinked { await unlockLinked(); return }
         guard let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { phase = .password; return }
         phase = .locked; faceIdFailed = false
         let secret: String
@@ -179,7 +186,24 @@ final class AutoFillModel: ObservableObject {
         await open(sealed: sealedBio, password: secret, sealedSession: sealedSession)
     }
 
+    /// Linked mode: one secret read (Face ID, the system offers the passcode), same `open` path as Face ID.
+    private func unlockLinked() async {
+        guard let sealed = store.sealedLinked, let sealedSession = store.sealedSession else { markLinkedGone(); return }
+        phase = .locked; faceIdFailed = false; linkedGone = false
+        switch await store.linkedSecret(reason: "Unlock Beebeeb Pass to fill a login") {
+        case .secret(let secret): await open(sealed: sealed, password: secret, sealedSession: sealedSession)
+        case .cancelled, .failed: faceIdFailed = true
+        case .gone: markLinkedGone()
+        }
+    }
+
+    private func markLinkedGone() {
+        linkedGone = true
+        phase = .error("Pass couldn't read the vault on this iPhone, so nothing was filled. Open Pass to check it, then try again.")
+    }
+
     func unlock(password: String) async {
+        if isLinked { await unlockLinked(); return }
         if isLocal { await unlockLocal(password: password); return }
         guard let sealed = store.sealed, let sealedSession = store.sealedSession else { return }
         await open(sealed: sealed, password: password, sealedSession: sealedSession)
@@ -384,8 +408,10 @@ struct AutoFillSheet: View {
                             Task { await m.unlockWithFaceId() }
                         }
                     }
-                    Button("Use password") { m.phase = .password }.font(.headline)
-                        .padding(.vertical, 8).accessibilityIdentifier("af-use-password")
+                    if !m.isLinked {
+                        Button("Use password") { m.phase = .password }.font(.headline)
+                            .padding(.vertical, 8).accessibilityIdentifier("af-use-password")
+                    }
                 }
                 .padding(.horizontal, 20).padding(.bottom, 8)
             }
@@ -467,10 +493,13 @@ struct AutoFillSheet: View {
 
     // PI-09f
     private func errorView(_ msg: String) -> some View {
-        AFMessage(symbol: "exclamationmark.circle", title: "Pass can't fill right now", text: msg, textId: "af-error")
+        AFMessage(symbol: "exclamationmark.circle", title: m.linkedGone ? "Couldn't open your vault" : "Pass can't fill right now",
+                  text: msg, textId: "af-error")
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    if m.killedBefore && m.hasFaceId {
+                    if m.linkedGone {
+                        EmptyView()
+                    } else if m.killedBefore && m.hasFaceId {
                         PrimaryButton(title: "Use Face ID", id: "af-retry") { Task { await m.unlockWithFaceId() } }
                     } else if m.signedIn {
                         PrimaryButton(title: "Try again", id: "af-retry") { Task { await m.start() } }

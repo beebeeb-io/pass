@@ -48,6 +48,8 @@ final class AppModel: ObservableObject {
     @Published var faceIdFailed = false
     @Published var biometryAvailable = KeyStore.biometryAvailable
     @Published var showSignIn = false
+    @Published var driveCard: DriveCard?
+    @Published var continueState: ContinueState = .idle
     @Published var localWords: [String] = []
     @Published var localChallenge: [Int] = []
     @Published var wrongWords = false
@@ -74,7 +76,10 @@ final class AppModel: ObservableObject {
     private var termsDone = false
     private let fetch: URLSessionFetch
     private var password = ""
-    private let store = KeyStore()
+    let store = KeyStore()
+    var seam = ContinueSeam.live
+    var openedWithCard = false
+    var appFetch: URLSessionFetch { fetch }
 
     nonisolated static var apiBase: String {
         ProcessInfo.processInfo.environment["BB_API_BASE"]
@@ -84,7 +89,7 @@ final class AppModel: ObservableObject {
     init() {
         fetch = URLSessionFetch(base: Self.apiBase)
         session = PassSession.signedOut(fetch: fetch)
-        if store.sealed != nil { email = store.email ?? ""; stage = .locked; faceIdEnabled = store.faceIdEnabled }
+        if store.hasAccount { email = store.email ?? ""; stage = .locked; faceIdEnabled = store.faceIdEnabled }
         else if localExists(storage: GroupStorage.shared) { stage = .localLocked }
         #if DEBUG
         applyDebugStage()
@@ -105,7 +110,13 @@ final class AppModel: ObservableObject {
         #endif
     }
 
-    private func run<T>(_ work: @escaping @Sendable () throws -> T) async -> T? {
+    func persistLinked(_ s: PassSession, email: String) throws {
+        let device = store.deviceId
+        try store.linkedEnable { try s.sealMasterKey(password: $0) }
+        store.saveLinked(session: try s.sealSession(deviceId: device), email: email)
+    }
+
+    func run<T>(_ work: @escaping @Sendable () throws -> T) async -> T? {
         busy = true; error = nil
         defer { busy = false }
         do { return try await Task.detached(priority: .userInitiated, operation: work).value }
@@ -504,6 +515,7 @@ final class AppModel: ObservableObject {
         faceIdEnabled = false; faceIdFailed = false
         showSignIn = true
         stage = .signedOut
+        await detectDrive()   // Drive may still be signed in: show the "Continue as" card without a relaunch
     }
 }
 
@@ -753,8 +765,36 @@ extension AppModel {
             Task { let n = await PasskeyIdentities.debugLockRaceCheck(broken: n.hasSuffix("broken")); NSLog("pa112-lock-race identities=%d", n) }
         case "passkey-register": Task { await debugRegisterPasskey() }   // po-i16 real check (PasskeyIdentities.swift)
         case "unlock-local": Task { _ = await localUnlockPassword("debug-pw-1234") }   // po-i13 real check: opens the seeded vault
+        case _ where n.hasPrefix("drive-") || n.hasPrefix("continue-") || n.hasPrefix("linked-"):
+            applyDriveDebugStage(n)
         case _ where n.hasPrefix("lock-"): stage = .localLocked
         default: break
+        }
+    }
+}
+
+extension AppModel {
+    /// pass-drive-signin stages (06 captures with these; 05 keeps them). Demo card for demo@beebeeb.io.
+    fileprivate func applyDriveDebugStage(_ n: String) {
+        let card = DriveCard(email: "demo@beebeeb.io", initial: "D", faceID: n != "drive-card-passcode")
+        let stageCard = n == "continue-prompting-passcode" ? DriveCard(email: card.email, initial: card.initial, faceID: false) : card
+        switch n {
+        case "drive-card", "drive-card-passcode": stage = .signedOut; showSignIn = true; driveCard = card
+        case "drive-first-launch": stage = .signedOut; showSignIn = true; driveCard = card   // sign-in with the card instead of Welcome
+        case "continue-prompting": stage = .signedOut; showSignIn = true; driveCard = card; continueState = .prompting
+        case "continue-prompting-passcode": stage = .signedOut; showSignIn = true; driveCard = DriveCard(email: card.email, initial: card.initial, faceID: false); continueState = .prompting
+        case "continue-failed": stage = .signedOut; showSignIn = true; driveCard = card; continueState = .failed
+        case "continue-cancelled": stage = .signedOut; showSignIn = true; driveCard = card; continueState = .cancelled
+        case "continue-offline": stage = .signedOut; showSignIn = true; driveCard = card; continueState = .offline
+        case "continue-not-enabled": stage = .signedOut; showSignIn = true; driveCard = card; continueState = .notEnabled
+        case "linked-lock": email = card.email; stage = .locked
+        case "linked-lock-failed": email = card.email; stage = .locked; faceIdFailed = true
+        case "linked-gone": stage = .signedOut; showSignIn = true; error = "Sign in again to open Pass"
+        default: break
+        }
+        // detectDrive() (App.swift .task) clears the card when no Drive is installed (simulator); put it back.
+        if n.hasPrefix("drive-") || n.hasPrefix("continue-") {
+            Task { @MainActor in try? await Task.sleep(nanoseconds: 1_000_000_000); self.driveCard = self.driveCard ?? stageCard }
         }
     }
 }

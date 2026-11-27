@@ -13,6 +13,7 @@ mod account;
 mod attach;
 mod autofill;
 mod devices;
+mod drive_signin;
 mod driver;
 mod emergency;
 mod export;

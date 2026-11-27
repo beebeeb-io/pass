@@ -117,7 +117,7 @@ fn vault_items() -> Vec<MenuItem<State>> {
     let m = |t: &str, f: fn(&mut State, &mut Tx), id: &str| MenuItem::new(t, f).id(id).menu(VAULT);
     vec![
         m(OPEN, |_, _| open_window(), "vault-open"),
-        m(QUICK, |s, tx| on_global_shortcut(s, tx), "vault-quick"),
+        m(QUICK, on_global_shortcut, "vault-quick"),
         m(LOCK, |s, _| s.lock(), "vault-lock"),
     ]
 }
@@ -126,11 +126,10 @@ fn vault_items() -> Vec<MenuItem<State>> {
 /// status item (Open, Quick Access, Lock, Quit) that mirrors the Vault menu.
 pub fn install(app: App<State>) -> App<State> {
     status::create_when_running();
-    let app = menu_items()
+    menu_items()
         .into_iter()
         .chain(vault_items())
-        .fold(app.standard_menus(), |a, i| a.menu_item(i));
-    app
+        .fold(app.standard_menus(), |a, i| a.menu_item(i))
 }
 
 /// The menu bar status item, made with the runtime (no extra objc2 feature flags needed).
@@ -279,7 +278,7 @@ mod status {
             let mut k = k.borrow_mut();
             k.push(status);
             k.push(menu);
-            k.push(Retained::into_super(Retained::into_super(target)).into());
+            k.push(Retained::into_super(Retained::into_super(target)));
         });
     }
 }

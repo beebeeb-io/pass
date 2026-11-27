@@ -36,6 +36,7 @@ struct SignInView: View {
         Task { await app.signIn(email: email.trimmingCharacters(in: .whitespaces), password: password) }
     }
 
+    private static let endedNotice = "Sign in again"
     private static let web = "https://app.beebeeb.io"
 
     private func viaDevice() {
@@ -45,15 +46,34 @@ struct SignInView: View {
     }
 
     var body: some View {
-        if app.link != nil { DeviceLinkView() } else { form }
+        if app.link != nil { DeviceLinkView() } else {
+            form.fullScreenCover(isPresented: Binding(get: { app.continueState != .idle }, set: { if !$0 { app.cancelContinue() } })) {
+                ContinueAsView()
+            }
+        }
     }
 
-    private var form: some View {
-        VStack(alignment: .leading, spacing: Space.lg) {
-            Wordmark()
-            Text("Sign in to Pass").font(.largeTitle.bold())
-            Text("One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
-                .font(.body).foregroundStyle(t.textSecondary)
+    private var otherDeviceButton: some View {
+        GlassButton(title: "Sign in with another device", systemImage: "laptopcomputer", id: "sign-in-other-device", action: viaDevice)
+            .tint(t.text).disabled(app.busy)
+    }
+
+    private func divider(_ label: String) -> some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(t.separator).frame(height: 0.5)
+            Text(label).font(.caption).foregroundStyle(t.textTertiary).fixedSize()
+            Rectangle().fill(t.separator).frame(height: 0.5)
+        }
+    }
+
+    /// The secondary "Sign in" under the Drive card (PI-A02b): the card holds the one amber button.
+    private var secondarySignIn: some View {
+        GlassButton(title: "Sign in", id: "sign-in", action: submit)
+            .tint(t.text).disabled(app.busy || email.isEmpty || password.isEmpty)
+    }
+
+    private var fields: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
             BBField(label: "Email", icon: "envelope", text: $email, id: "email") { EmptyView() }
                 .keyboardType(.emailAddress).textContentType(.username)
             BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "password", onSubmit: submit) {
@@ -67,24 +87,56 @@ struct SignInView: View {
                 Button {} label: { Label("Use a passkey", systemImage: "person.badge.key").underline() }
                     .accessibilityIdentifier("use-passkey")
             }.font(.subheadline).foregroundStyle(t.textSecondary)
-            ErrorLine(text: app.error)
-            Spacer()
-            PrimaryButton(title: "Sign in", busy: app.busy, id: "sign-in", action: submit)
-            .disabled(email.isEmpty || password.isEmpty)
-            HStack(spacing: 10) {
-                Rectangle().fill(t.separator).frame(height: 0.5)
-                Text("or").font(.caption).foregroundStyle(t.textTertiary)
-                Rectangle().fill(t.separator).frame(height: 0.5)
-            }
-            GlassButton(title: "Sign in with another device", systemImage: "laptopcomputer", id: "sign-in-other-device", action: viaDevice)
-                .tint(t.text).disabled(app.busy)
-            HStack(spacing: 4) {
-                Text("New to Beebeeb?").foregroundStyle(t.textTertiary)
-                Button("Create an account") { app.startSignUp() }
-                    .underline().foregroundStyle(t.text).accessibilityIdentifier("create-account")
-            }.font(.subheadline).frame(maxWidth: .infinity)
+            ErrorLine(text: (app.error ?? "").hasPrefix(Self.endedNotice) ? nil : app.error)
         }
-        .padding(.horizontal, 20).padding(.bottom, 12)
+    }
+
+    private var createAccount: some View {
+        HStack(spacing: 4) {
+            Text("New to Beebeeb?").foregroundStyle(t.textTertiary)
+            Button("Create an account") { app.startSignUp() }
+                .underline().foregroundStyle(t.text).accessibilityIdentifier("create-account")
+        }.font(.subheadline).frame(maxWidth: .infinity)
+    }
+
+    private var form: some View {
+        GeometryReader { geo in
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.md) {
+                    Wordmark()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Sign in to Pass").font(.largeTitle.bold())
+                        Text("One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
+                            .font(.body).foregroundStyle(t.textSecondary)
+                            .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let notice = app.error, notice.hasPrefix(Self.endedNotice) {
+                        ContinueNotice(title: notice, text: "Your iPhone passcode was turned off. Nothing in your vault was lost.", id: "session-ended")
+                    }
+                    if let card = app.driveCard {
+                        DriveContinueCard(card: card)
+                        otherDeviceButton
+                        divider("or use email and password")
+                        fields
+                        secondarySignIn
+                        createAccount
+                    } else {
+                        fields
+                        Spacer(minLength: 0)
+                        PrimaryButton(title: "Sign in", busy: app.busy, id: "sign-in", action: submit)
+                            .disabled(email.isEmpty || password.isEmpty)
+                            .padding(.bottom, -6.7)
+                        divider("or")
+                            .padding(.bottom, -4.7)
+                        otherDeviceButton
+                            .padding(.bottom, -2)
+                        createAccount
+                    }
+                }
+                .padding(.horizontal, 20).padding(.bottom, 12)
+                .frame(minHeight: geo.size.height, alignment: .top)
+            }.scrollDismissesKeyboard(.interactively)
+        }
         .authBack("Welcome", id: "signin-back") { app.error = nil; app.showSignIn = false }
     }
 }
@@ -221,24 +273,32 @@ struct UnlockView: View {
         let pw = password; password = ""
         Task { await app.unlock(password: pw) }
     }
+    private static let headerTop: CGFloat = 92, logoToTitle: CGFloat = 2, titleToSub: CGFloat = 0
     var body: some View {
         VStack(spacing: Space.lg) {
+            VStack(spacing: 0) {
+                Wordmark()
+                Text("Pass is locked").font(.largeTitle.bold()).padding(.top, Self.logoToTitle)
+                Text("Your vault is encrypted on this iPhone.").font(.subheadline).foregroundStyle(t.textSecondary)
+                    .multilineTextAlignment(.center).padding(.top, Self.titleToSub)
+                if app.isLinked && app.faceIdFailed {
+                    ContinueNotice(title: "Face ID didn't recognize you",
+                                   text: "Nothing was unlocked. Try again; your iPhone then asks for its passcode.",
+                                   red: true, id: "faceid-failed").padding(.top, 28)
+                }
+            }.padding(.top, Self.headerTop)
             Spacer()
-            ZStack {
-                RoundedRectangle(cornerRadius: 18).fill(t.accent).frame(width: 64, height: 64)
-                Image(systemName: "lock.fill").font(.title).foregroundStyle(t.accentTextOn)
-            }
-            Text("Pass is locked").font(.title.bold())
-            Text(app.email).font(.subheadline).foregroundStyle(t.textTertiary)
-            Spacer()
-            if app.faceIdFailed {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Face ID didn't recognize you").font(.footnote.weight(.semibold))
-                    Text("Nothing was unlocked. Try again, or use your password.").font(.footnote)
-                }.foregroundStyle(t.redText).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("faceid-failed")
+            if !app.isLinked && app.faceIdFailed {
+                ContinueNotice(title: "Face ID didn't recognize you",
+                               text: "Nothing was unlocked. Try again, or use your password.",
+                               red: true, id: "faceid-failed")
             }
             ErrorLine(text: app.error)
-            if app.faceIdEnabled && !usePassword {
+            if app.isLinked {
+                ContinueButton(title: app.faceIdFailed ? "Try Face ID again" : "Unlock with Face ID", icon: "faceid", busy: app.busy, id: "unlock-linked") {
+                    Task { await app.unlockLinked() }
+                }
+            } else if app.faceIdEnabled && !usePassword {
                 PrimaryButton(title: app.faceIdFailed ? "Try Face ID again" : "Unlock with Face ID", busy: app.busy, id: "faceid-unlock") {
                     Task { await app.unlockWithFaceID() }
                 }
@@ -248,9 +308,14 @@ struct UnlockView: View {
                 PrimaryButton(title: "Unlock", busy: app.busy, id: "unlock", action: submit)
                     .disabled(password.isEmpty)
             }
-            Button("Sign out") { Task { await app.signOut() } }.foregroundStyle(t.textTertiary).accessibilityIdentifier("unlock-sign-out")
+            if !app.isLinked {
+                Button("Sign out") { Task { await app.signOut() } }.foregroundStyle(t.textTertiary).accessibilityIdentifier("unlock-sign-out")
+            }
         }.padding(.horizontal, 20).padding(.bottom, 12)
-        .task { if app.faceIdEnabled { await app.unlockWithFaceID() } }
+        .task {
+            if app.isLinked { if app.debugStageName == nil { await app.unlockLinked() } }
+            else if app.faceIdEnabled { await app.unlockWithFaceID() }
+        }
     }
 }
 
