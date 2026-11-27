@@ -74,13 +74,13 @@ struct GeneratorSheet: View {
             }
         }
         .tint(t.accent).accessibilityIdentifier(id)
-        .padding(.horizontal, 16).padding(.vertical, 4)
+        .padding(.horizontal, 16).padding(.vertical, 0)
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.md) {
+                VStack(alignment: .leading, spacing: Space.sm) {
                     passwordField
                     VStack(alignment: .leading, spacing: Space.xs) {
                         HStack { Text("Length").font(.body); Spacer(); Text("\(Int(length))").font(.callout.monospaced()) }
@@ -99,7 +99,7 @@ struct GeneratorSheet: View {
                     .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                     if copied {
                         Label("Copied", systemImage: "checkmark").font(.footnote.weight(.medium))
-                            .padding(.horizontal, 14).padding(.vertical, 6)
+                            .padding(.horizontal, 14).padding(.vertical, 4)
                             .background(.regularMaterial, in: Capsule())
                             .frame(maxWidth: .infinity).accessibilityIdentifier("copied-toast")
                             .transition(.opacity)
@@ -121,7 +121,6 @@ struct GeneratorSheet: View {
             }
         }
         .tint(t.accent)
-        .presentationDetents([.fraction(0.82), .large])
         .onAppear { regenerate() }
         .onChange(of: length) { _, _ in regenerate() }
         .onChange(of: lower) { _, _ in fix() }
