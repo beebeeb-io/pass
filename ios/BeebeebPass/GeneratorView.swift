@@ -55,6 +55,16 @@ struct GeneratorSheet: View {
         }
     }
 
+    private func outlined(_ title: String, _ icon: String, _ id: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).font(.body.weight(.semibold)).foregroundStyle(t.text)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.textTertiary.opacity(0.6), lineWidth: 1))
+        }
+        .buttonStyle(.plain).accessibilityIdentifier(id)
+    }
+
     private func toggleRow(_ title: String, _ sample: String, _ on: Binding<Bool>, _ id: String) -> some View {
         Toggle(isOn: on) {
             HStack {
@@ -72,6 +82,13 @@ struct GeneratorSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.md) {
                     passwordField
+                    if copied {
+                        Label("Copied", systemImage: "checkmark").font(.footnote.weight(.medium))
+                            .padding(.horizontal, 14).padding(.vertical, 6)
+                            .background(.regularMaterial, in: Capsule())
+                            .frame(maxWidth: .infinity).accessibilityIdentifier("copied-toast")
+                            .transition(.opacity)
+                    }
                     VStack(alignment: .leading, spacing: Space.xs) {
                         HStack { Text("Length").font(.body); Spacer(); Text("\(Int(length))").font(.callout.monospaced()) }
                         Slider(value: $length, in: 8...40, step: 1).tint(t.accent).accessibilityIdentifier("length")
@@ -88,22 +105,13 @@ struct GeneratorSheet: View {
                     }
                     .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                     HStack(spacing: Space.md) {
-                        GlassButton(title: "Regenerate", systemImage: "arrow.triangle.2.circlepath", id: "regenerate-button") { regenerate() }
-                        GlassButton(title: copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc", id: "copy-generated") { copy() }
+                        outlined("Regenerate", "arrow.triangle.2.circlepath", "regenerate-button") { regenerate() }
+                        outlined(copied ? "Copied" : "Copy", copied ? "checkmark" : "doc.on.doc", "copy-generated") { copy() }
                     }
                 }
                 .padding(.horizontal, 16).padding(.top, Space.sm).padding(.bottom, Space.lg)
             }
             .background(t.bg)
-            .overlay(alignment: .bottom) {
-                if copied {
-                    Label("Copied", systemImage: "checkmark").font(.footnote.weight(.medium))
-                        .padding(.horizontal, 14).padding(.vertical, 6).padding(.bottom, 0)
-                        .background(.regularMaterial, in: Capsule())
-                        .padding(.bottom, 8).accessibilityIdentifier("copied-toast")
-                        .transition(.opacity)
-                }
-            }
             .animation(.default, value: copied)
             .navigationTitle("Generate password").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("close-generator") } }
