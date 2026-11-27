@@ -249,6 +249,16 @@ struct ItemView: View {
 
     /// The current copy (a save reloads the list), falling back to the row we were opened with.
     var item: PassItem { app.items.first { $0.id == row.id }?.item ?? row.item }
+    /// Note, card and passkey items show their type icon in the header tile, like the design; logins show the letter.
+    private var headerSymbol: String? {
+        if !item.passkeys.isEmpty { return "person.badge.key" }
+        switch item.type {
+        case "note": return "doc.text"
+        case "card": return "creditcard"
+        default: return nil
+        }
+    }
+
     private var shownFields: [ItemField] {
         item.fields.filter { !["username", "password"].contains($0.name) && !$0.value.isEmpty }
     }
@@ -257,8 +267,12 @@ struct ItemView: View {
         List {
             Section {
                 HStack(spacing: 14) {
-                    Text(String(item.title.prefix(1)).uppercased()).font(.title.weight(.semibold))
-                        .frame(width: 52, height: 52).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    Group {
+                        if let symbol = headerSymbol { Image(systemName: symbol).foregroundStyle(t.accentDeep) }
+                        else { Text(String(item.title.prefix(1)).uppercased()) }
+                    }
+                    .font(.title.weight(.semibold))
+                    .frame(width: 52, height: 52).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
                     VStack(alignment: .leading, spacing: 6) {
                         Text(item.title).font(.largeTitle.weight(.bold)).minimumScaleFactor(0.6).lineLimit(2)
                         HStack(spacing: 6) {
@@ -334,7 +348,7 @@ struct ItemView: View {
         .sheet(isPresented: $sharing) { ShareSheet(row: row).environmentObject(app).environmentObject(shares) }
         .fullScreenCover(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) }.background(t.surface.ignoresSafeArea()) }
         .confirmationDialog("Delete \"\(item.title)\"?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { Task { if await app.delete(row) { dismiss() } } }.accessibilityIdentifier("confirm-delete")
+            Button("Delete item", role: .destructive) { Task { if await app.delete(row) { dismiss() } } }.accessibilityIdentifier("confirm-delete")
             Button("Cancel", role: .cancel) {}
         } message: { Text("This removes it from every device.") }
         .confirmationDialog("Delete this passkey?", isPresented: Binding(get: { deletingPasskey != nil }, set: { if !$0 { deletingPasskey = nil } }),
