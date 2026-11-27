@@ -24,8 +24,8 @@ struct FaceIdOfferView: View {
                                     .accessibilityIdentifier(i <= 3 ? "step-seg-on" : "step-seg-off")
                             }
                         }
-                        Text("3 of 4").font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textTertiary).fixedSize()
-                        Text("Face ID").font(.system(size: 13, design: .monospaced)).foregroundStyle(t.textSecondary).fixedSize()
+                        Text("3 of 4").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textTertiary).fixedSize()
+                        Text("Face ID").font(.system(.caption, design: .monospaced)).foregroundStyle(t.textSecondary).fixedSize()
                     }.accessibilityIdentifier("step-bar")
                 }.padding(.top, Space.xl)
             } else {
@@ -39,14 +39,14 @@ struct FaceIdOfferView: View {
                             .rotationEffect(.degrees(-30))
                     }
                     Image(systemName: "faceid")
-                        .font(.system(size: 52, weight: .light)).foregroundStyle(ok ? t.text : t.textTertiary)
+                        .font(.largeTitle.weight(.light)).imageScale(.large).foregroundStyle(ok ? t.text : t.textTertiary)
                 }.frame(width: 112, height: 112).padding(.top, 48)
                 Text(ok ? "Turn on Face ID" : "Face ID isn't available")
-                    .font(.system(size: 30, weight: .bold))
+                    .font(.title.bold())
                 Text(ok
                      ? "Unlock Pass with a glance instead of typing your password. Face ID only unlocks Pass on this iPhone; your face data stays with iOS."
                      : "Face ID isn't set up on this iPhone, or Pass isn't allowed to use it. Unlock with your account password. You can turn Face ID on later in Settings.")
-                    .font(.system(size: 17)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                    .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                 ErrorLine(text: app.error)
             }.padding(.top, Space.lg)
             Spacer()
@@ -56,18 +56,18 @@ struct FaceIdOfferView: View {
                         Task { if local { await app.localEnableFaceID() } else { await app.enableFaceID() } }
                     }
                     Button("Not now, I'll use my password") { if local { app.localSkipFaceID() } else { Task { await app.finishOffer() } } }
-                        .font(.system(size: 17, weight: .semibold)).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-skip")
+                        .font(.headline).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-skip")
                 } else {
                     PrimaryButton(title: "Continue with password", busy: app.busy, id: "faceid-skip") {
                         if local { app.localSkipFaceID() } else { Task { await app.finishOffer() } }
                     }
                     Button("Open iOS Settings") {
                         if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
-                    }.font(.system(size: 17, weight: .semibold)).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-open-settings")
+                    }.font(.headline).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-open-settings")
                 }
             }
             if !local {
-                Text("Step 2 of 2").font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textTertiary)
+                Text("Step 2 of 2").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textTertiary)
                     .padding(.top, 20)
             }
         }.padding(.horizontal, 20).padding(.bottom, 4)

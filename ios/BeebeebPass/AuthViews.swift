@@ -1,5 +1,28 @@
 import SwiftUI
 
+/// Auth screens that go back: the system toolbar back button inside the screen's own NavigationStack.
+private struct AuthBack: ViewModifier {
+    let label: String
+    let id: String
+    let action: () -> Void
+    func body(content: Content) -> some View {
+        NavigationStack {
+            content.navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: action) { Label(label, systemImage: "chevron.left") }.accessibilityIdentifier(id)
+                    }
+                }
+        }
+    }
+}
+
+private extension View {
+    func authBack(_ label: String, id: String, action: @escaping () -> Void) -> some View {
+        modifier(AuthBack(label: label, id: id, action: action))
+    }
+}
+
 /// PI-A03 (sign in), PI-A18..20 states (working, wrong password, offline) and the second-factor step.
 struct SignInView: View {
     @EnvironmentObject var app: AppModel
@@ -27,12 +50,10 @@ struct SignInView: View {
 
     private var form: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            Button { app.error = nil; app.showSignIn = false } label: { Label("Welcome", systemImage: "chevron.left").font(.system(size: 17)) }
-                .foregroundStyle(t.text).padding(.top, Space.lg).accessibilityIdentifier("signin-back")
             Wordmark()
-            Text("Sign in to Pass").font(.system(size: 34, weight: .bold)).tracking(-0.8)
+            Text("Sign in to Pass").font(.largeTitle.bold())
             Text("One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
-                .font(.system(size: 17)).foregroundStyle(t.textSecondary)
+                .font(.body).foregroundStyle(t.textSecondary)
             BBField(label: "Email", icon: "envelope", text: $email, id: "email") { EmptyView() }
                 .keyboardType(.emailAddress).textContentType(.username)
             BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "password", onSubmit: submit) {
@@ -45,29 +66,26 @@ struct SignInView: View {
                 Spacer()
                 Button {} label: { Label("Use a passkey", systemImage: "person.badge.key").underline() }
                     .accessibilityIdentifier("use-passkey")
-            }.font(.system(size: 15)).foregroundStyle(t.textSecondary)
+            }.font(.subheadline).foregroundStyle(t.textSecondary)
             ErrorLine(text: app.error)
             Spacer()
             PrimaryButton(title: "Sign in", busy: app.busy, id: "sign-in", action: submit)
             .disabled(email.isEmpty || password.isEmpty)
             HStack(spacing: 10) {
                 Rectangle().fill(t.separator).frame(height: 0.5)
-                Text("or").font(.system(size: 12)).foregroundStyle(t.textTertiary)
+                Text("or").font(.caption).foregroundStyle(t.textTertiary)
                 Rectangle().fill(t.separator).frame(height: 0.5)
             }
-            Button(action: viaDevice) {
-                Label("Sign in with another device", systemImage: "laptopcomputer")
-                    .font(.system(size: 17, weight: .medium)).frame(maxWidth: .infinity).frame(height: 36)
-                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-            }.foregroundStyle(t.text).disabled(app.busy).accessibilityIdentifier("sign-in-other-device")
+            GlassButton(title: "Sign in with another device", systemImage: "laptopcomputer", id: "sign-in-other-device", action: viaDevice)
+                .tint(t.text).disabled(app.busy)
             HStack(spacing: 4) {
                 Text("New to Beebeeb?").foregroundStyle(t.textTertiary)
                 Button("Create an account") { app.startSignUp() }
                     .underline().foregroundStyle(t.text).accessibilityIdentifier("create-account")
-            }.font(.system(size: 15)).frame(maxWidth: .infinity)
+            }.font(.subheadline).frame(maxWidth: .infinity)
         }
         .padding(.horizontal, 20).padding(.bottom, 12)
+        .authBack("Welcome", id: "signin-back") { app.error = nil; app.showSignIn = false }
     }
 }
 
@@ -88,13 +106,10 @@ struct SecondFactorView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            Button { Task { await app.signOut() } } label: {
-                Label("Sign in", systemImage: "chevron.left").font(.system(size: 17))
-            }.foregroundStyle(t.text).padding(.top, Space.lg).accessibilityIdentifier("second-factor-back")
-            Text(backup ? "Use a backup code" : "Two-factor authentication").font(.system(size: 34, weight: .bold)).tracking(-0.8)
+            Text(backup ? "Use a backup code" : "Two-factor authentication").font(.largeTitle.bold())
             Text(backup ? "Enter one of the backup codes you saved when you turned on two-factor."
                         : "Your account is protected with two-factor. Enter the 6-digit code from your authenticator app.")
-                .font(.system(size: 17)).foregroundStyle(t.textSecondary)
+                .font(.body).foregroundStyle(t.textSecondary)
             if backup {
                 BBField(label: "Backup code", icon: "key", text: $code, id: "code", onSubmit: { Task { await app.verifySecondFactor(code) } }) { EmptyView() }
             } else {
@@ -106,7 +121,7 @@ struct SecondFactorView: View {
                                 RoundedRectangle(cornerRadius: Radius.xl).fill(t.field)
                                 RoundedRectangle(cornerRadius: Radius.xl)
                                     .stroke(i == chars.count && focused ? t.accent : t.cardBorder, lineWidth: i == chars.count && focused ? 2 : 0.5)
-                                if i < chars.count { Text(String(chars[i])).font(.system(size: 24, weight: .medium, design: .monospaced)) }
+                                if i < chars.count { Text(String(chars[i])).font(.system(.title2, design: .monospaced, weight: .medium)) }
                             }.frame(height: 52)
                         }
                     }
@@ -115,10 +130,10 @@ struct SecondFactorView: View {
                 }
                 .contentShape(Rectangle()).onTapGesture { focused = true }
                 Text("The code is checked as soon as you type the sixth digit.")
-                    .font(.system(size: 13)).foregroundStyle(t.textTertiary)
+                    .font(.footnote).foregroundStyle(t.textTertiary)
             }
             Button(backup ? "Use the 6-digit code" : "Use a backup code") { code = ""; backup.toggle(); app.error = nil }
-                .underline().font(.system(size: 15)).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
+                .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
                 .accessibilityIdentifier("toggle-backup")
             ErrorLine(text: app.error)
             Spacer()
@@ -128,6 +143,7 @@ struct SecondFactorView: View {
         .padding(.horizontal, 20).padding(.bottom, 12)
         .onChange(of: code) { _, v in change(v) }
         .onAppear { focused = true }
+        .authBack("Sign in", id: "second-factor-back") { Task { await app.signOut() } }
     }
 }
 
@@ -152,7 +168,7 @@ struct RecoveryView: View {
 
     private func box(_ i: Int) -> some View {
         HStack(spacing: 8) {
-            Text("\(i + 1)").font(.system(size: 11, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 16, alignment: .trailing)
+            Text("\(i + 1)").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 16, alignment: .trailing)
             TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) }))
                 .font(.bbMono).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(i == 11 ? .go : .next)
                 .focused($focus, equals: i)
@@ -169,14 +185,11 @@ struct RecoveryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                Button { Task { await app.signOut() } } label: {
-                    Label("Sign in", systemImage: "chevron.left").font(.system(size: 17))
-                }.foregroundStyle(t.text).padding(.top, Space.lg).accessibilityIdentifier("recover-back")
-                Text("Set up this device").font(.system(size: 34, weight: .bold)).tracking(-0.8)
+                Text("Set up this device").font(.largeTitle.bold())
                 Text("This iPhone doesn't have your vault key yet. Enter your 12-word recovery phrase. Beebeeb never sees it.")
-                    .font(.system(size: 17)).foregroundStyle(t.textSecondary)
+                    .font(.body).foregroundStyle(t.textSecondary)
                 Text("Your phrase, one word per box. Paste all 12 words into any box to fill them.")
-                    .font(.system(size: 13)).foregroundStyle(t.textTertiary)
+                    .font(.footnote).foregroundStyle(t.textTertiary)
                 VStack(spacing: 8) {
                     ForEach(0..<4, id: \.self) { r in
                         HStack(spacing: 8) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } }
@@ -189,10 +202,11 @@ struct RecoveryView: View {
             ErrorLine(text: app.error)
             PrimaryButton(title: "Unlock", busy: app.busy, id: "recover", action: go).disabled(!complete)
             Button("I lost my recovery phrase") { if let u = URL(string: "https://app.beebeeb.io/recover-with-phrase") { UIApplication.shared.open(u) } }
-                .underline().font(.system(size: 15)).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
+                .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
                 .accessibilityIdentifier("lost-phrase")
             }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
         }
+        .authBack("Sign in", id: "recover-back") { Task { await app.signOut() } }
     }
 }
 
@@ -212,15 +226,15 @@ struct UnlockView: View {
             Spacer()
             ZStack {
                 RoundedRectangle(cornerRadius: 18).fill(t.accent).frame(width: 64, height: 64)
-                Image(systemName: "lock.fill").font(.system(size: 28)).foregroundStyle(t.accentTextOn)
+                Image(systemName: "lock.fill").font(.title).foregroundStyle(t.accentTextOn)
             }
-            Text("Pass is locked").font(.system(size: 26, weight: .bold))
-            Text(app.email).font(.system(size: 15)).foregroundStyle(t.textTertiary)
+            Text("Pass is locked").font(.title.bold())
+            Text(app.email).font(.subheadline).foregroundStyle(t.textTertiary)
             Spacer()
             if app.faceIdFailed {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Face ID didn't recognize you").font(.system(size: 14, weight: .semibold))
-                    Text("Nothing was unlocked. Try again, or use your password.").font(.system(size: 14))
+                    Text("Face ID didn't recognize you").font(.footnote.weight(.semibold))
+                    Text("Nothing was unlocked. Try again, or use your password.").font(.footnote)
                 }.foregroundStyle(t.redText).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("faceid-failed")
             }
             ErrorLine(text: app.error)
@@ -282,8 +296,8 @@ struct SignUpView: View {
 
     private func title(_ s: String, _ sub: String) -> some View {
         VStack(alignment: .leading, spacing: Space.sm) {
-            Text(s).font(.system(size: 34, weight: .bold)).tracking(-0.8)
-            Text(sub).font(.system(size: 17)).foregroundStyle(t.textSecondary)
+            Text(s).font(.largeTitle.bold())
+            Text(sub).font(.body).foregroundStyle(t.textSecondary)
         }
     }
 
@@ -291,7 +305,7 @@ struct SignUpView: View {
         if app.signUpStep == .done { done } else if app.signUpStep == .creating { creating } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.lg) {
-                    StepHeader(step: step, name: name(app.signUpStep), back: back).padding(.top, Space.lg)
+                    StepProgress(step: step, total: 6, name: name(app.signUpStep))
                     content
                 }.padding(.horizontal, 20).padding(.bottom, 12)
             }.scrollDismissesKeyboard(.interactively)
@@ -304,6 +318,7 @@ struct SignUpView: View {
                     }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
                 }
             }
+            .authBack("Back", id: "signup-back", action: back)
         }
     }
 
@@ -321,22 +336,22 @@ struct SignUpView: View {
                 .keyboardType(.numberPad).textContentType(.oneTimeCode)
             ErrorLine(text: app.error)
             if app.resent && app.error == nil {
-                Label("New code sent.", systemImage: "checkmark.circle").font(.system(size: 14)).foregroundStyle(t.textSecondary)
+                Label("New code sent.", systemImage: "checkmark.circle").font(.footnote).foregroundStyle(t.textSecondary)
                     .accessibilityIdentifier("code-resent")
             }
             PrimaryButton(title: "Verify", busy: app.busy, id: "signup-verify", action: verify).disabled(code.count < app.codeLength)
             Button("Send a new code") { Task { await app.signUpResend() } }
-                .underline().font(.system(size: 15)).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
+                .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
                 .accessibilityIdentifier("signup-resend")
         case .terms:
             title("Terms and privacy", "Beebeeb is end-to-end encrypted. We can't read your vault, and we can't recover it for you.")
             Toggle(isOn: $agreed) {
-                Text("I agree to the Terms of Service and the Privacy Policy.").font(.system(size: 15))
+                Text("I agree to the Terms of Service and the Privacy Policy.").font(.subheadline)
             }.toggleStyle(CheckToggle()).accessibilityIdentifier("signup-agree")
             HStack(spacing: 16) {
                 if let u = URL(string: "https://beebeeb.io/terms") { Link("Terms", destination: u).underline() }
                 if let u = URL(string: "https://beebeeb.io/privacy") { Link("Privacy", destination: u).underline() }
-            }.font(.system(size: 15)).foregroundStyle(t.textSecondary)
+            }.font(.subheadline).foregroundStyle(t.textSecondary)
             PrimaryButton(title: "Agree and continue", id: "signup-terms") { app.signUpAcceptTerms() }.disabled(!agreed)
         case .password:
             title("Set a password", "At least \(app.minPassword) characters. It unlocks Pass on this iPhone.")
@@ -344,7 +359,7 @@ struct SignUpView: View {
                 Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
             }.textContentType(.newPassword)
             if !password.isEmpty && password.count < app.minPassword {
-                Text("Too short. Use at least \(app.minPassword) characters.").font(.system(size: 14)).foregroundStyle(t.redText)
+                Text("Too short. Use at least \(app.minPassword) characters.").font(.footnote).foregroundStyle(t.redText)
                     .accessibilityIdentifier("password-short")
             }
             ErrorLine(text: app.error)
@@ -371,7 +386,7 @@ struct SignUpView: View {
                         ForEach(0..<3, id: \.self) { c in
                             let i = r * 3 + c
                             HStack(spacing: 8) {
-                                Text("\(i + 1)").font(.system(size: 11, design: .monospaced)).foregroundStyle(t.textQuaternary)
+                                Text("\(i + 1)").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textQuaternary)
                                     .frame(width: 16, alignment: .trailing)
                                 Text(i < app.recoveryPhrase.count ? app.recoveryPhrase[i] : "").font(.bbMono)
                                     .lineLimit(1).minimumScaleFactor(0.6)
@@ -386,11 +401,11 @@ struct SignUpView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text("Shown once").font(.system(size: 14, weight: .semibold))
+                Text("Shown once").font(.footnote.weight(.semibold))
                 Text("Anyone with these words can open your vault. Beebeeb can't show them again or reset them for you.")
-                    .font(.system(size: 14))
+                    .font(.footnote)
             }.foregroundStyle(t.redText).frame(maxWidth: .infinity, alignment: .leading)
-            Toggle(isOn: $saved) { Text("I have written these words down.").font(.system(size: 15)) }
+            Toggle(isOn: $saved) { Text("I have written these words down.").font(.subheadline) }
                 .toggleStyle(CheckToggle()).accessibilityIdentifier("signup-saved")
             PrimaryButton(title: "Continue", id: "signup-phrase-continue") { answers = ["", "", ""]; app.error = nil; confirming = true }
                 .disabled(!saved)
@@ -405,7 +420,7 @@ struct SignUpView: View {
                         text: Binding(get: { answers[i] }, set: { answers[i] = $0 }), id: "signup-word-\(i + 1)", labelId: "signup-word-label-\(i + 1)") { EmptyView() }
             }
             Button("Show the words again") { confirming = false }
-                .underline().font(.system(size: 14)).foregroundStyle(t.textSecondary).accessibilityIdentifier("signup-show-again")
+                .underline().font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("signup-show-again")
         }
     }
 
@@ -413,8 +428,8 @@ struct SignUpView: View {
         VStack(spacing: Space.lg) {
             Spacer()
             ProgressView().controlSize(.large)
-            Text("Creating your account").font(.system(size: 22, weight: .bold))
-            Text("Making your keys on this iPhone. This takes a moment.").font(.system(size: 15)).foregroundStyle(t.textSecondary)
+            Text("Creating your account").font(.title2.bold())
+            Text("Making your keys on this iPhone. This takes a moment.").font(.subheadline).foregroundStyle(t.textSecondary)
             Spacer()
         }.padding(.horizontal, 20).accessibilityIdentifier("signup-creating")
     }
@@ -424,10 +439,10 @@ struct SignUpView: View {
             Spacer()
             ZStack {
                 RoundedRectangle(cornerRadius: 18).fill(t.accent).frame(width: 64, height: 64)
-                Image(systemName: "checkmark").font(.system(size: 28, weight: .bold)).foregroundStyle(t.accentTextOn)
+                Image(systemName: "checkmark").font(.title.bold()).foregroundStyle(t.accentTextOn)
             }
-            Text("You're in").font(.system(size: 26, weight: .bold))
-            Text(app.email).font(.system(size: 15)).foregroundStyle(t.textTertiary)
+            Text("You're in").font(.title.bold())
+            Text(app.email).font(.subheadline).foregroundStyle(t.textTertiary)
             Spacer()
             PrimaryButton(title: "Continue", id: "signup-done") { app.signUpDone() }
         }.padding(.horizontal, 20).padding(.bottom, 12)
@@ -455,7 +470,7 @@ struct CheckToggle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
             HStack(spacing: 10) {
-                Image(systemName: configuration.isOn ? "checkmark.square.fill" : "square").font(.system(size: 22))
+                Image(systemName: configuration.isOn ? "checkmark.square.fill" : "square").font(.title2)
                 configuration.label
             }
         }.buttonStyle(.plain)
