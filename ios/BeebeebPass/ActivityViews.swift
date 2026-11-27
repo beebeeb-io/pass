@@ -102,10 +102,13 @@ struct ActivityView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.sm) {
                         ForEach(Self.chips, id: \.self) { c in
-                            Button(c) { chip = c }
-                                .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
-                                .tint(chip == c ? t.text : t.textSecondary)
-                                .fontWeight(.semibold)
+                            Button { chip = c } label: {
+                                Text(c).font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(chip == c ? t.surface : t.textSecondary)
+                                    .padding(.horizontal, 14).padding(.vertical, 7)
+                                    .background(chip == c ? t.text : t.badge, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
                                 .accessibilityIdentifier("activity-chip-\(c)")
                         }
                     }
