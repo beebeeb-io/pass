@@ -86,16 +86,13 @@ struct SettingsView: View {
                     }
                 }.accessibilityIdentifier("settings-account")
             }
-            Section("Vaults and sharing") {
+            Section {
                 Button { vaultsSheet = true } label: { row("lock", "Vaults", "\(app.vaults.count)", chevron: true) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-vaults")
-            }
-            Section("Security") {
-                Picker(selection: $autoLock) {
-                    ForEach(Prefs.autoLockChoices, id: \.self) { Text(Prefs.label($0)).tag($0) }
-                } label: { iconLabel("clock", "Auto-lock") }
-                    .pickerStyle(.menu).accessibilityIdentifier("autolock-picker")
+            } header: { head("Vaults and sharing") }
+            Section {
+                autoLockRow
                 Toggle(isOn: Binding(get: { app.faceIdEnabled }, set: { on in
                     if on { Task { await app.enableFaceID() } } else { app.disableFaceID() }
                 })) { iconLabel("faceid", "Face ID") }
@@ -107,14 +104,14 @@ struct SettingsView: View {
                 Button { goOffline = true } label: { row("iphone", "Go offline", nil, chevron: true) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-go-offline")
-            }
-            Section("Autofill") {
+            } header: { head("Security") }
+            Section {
                 Button { autofillHowTo = true } label: { row("key.viewfinder", "Turn on AutoFill", nil, chevron: true) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("autofill-setup")
                 NavigationLink { NeverOfferView() } label: { row("xmark", "Never offer on", "\(Prefs.neverOffer.count) sites") }
                     .accessibilityIdentifier("settings-never-offer")
-            }
+            } header: { head("Autofill") }
             Section {
                 Button(role: .destructive) { confirmSignOut = true } label: {
                     Text("Sign out").frame(maxWidth: .infinity)
@@ -167,38 +164,36 @@ struct SettingsView: View {
                 }.buttonStyle(.plain).accessibilityIdentifier("settings-turn-on-sync")
             } header: {
                 HStack(spacing: 8) {
-                    Label("Offline", systemImage: "icloud.slash").font(.caption.weight(.semibold)).foregroundStyle(t.textSecondary)
+                    HStack(spacing: 4) { Image(systemName: "icloud.slash"); Text("Offline") }
+                        .font(.caption.weight(.semibold)).foregroundStyle(t.textSecondary)
                         .padding(.horizontal, 8).padding(.vertical, 4).background(t.tile, in: Capsule())
                     Text("On this iPhone only").font(.subheadline).foregroundStyle(t.textSecondary)
                 }.textCase(nil).listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
                     .accessibilityElement(children: .combine).accessibilityIdentifier("settings-offline-line")
             }
             Section {
-                Picker(selection: $autoLock) {
-                    ForEach(Prefs.autoLockChoices, id: \.self) { Text(Prefs.label($0)).tag($0) }
-                } label: { iconLabel("clock", "Auto-lock") }
-                    .pickerStyle(.menu).accessibilityIdentifier("autolock-picker")
+                autoLockRow
                 row("faceid", "Face ID", app.localFaceIdOn() ? "On" : "Off")
                 Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
                 Button { phraseGate = true } label: { row("key", "Master key", "Show", chevron: true) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-recovery-phrase")
                 healthLink
-            } header: { Text("Security").accessibilityIdentifier("settings-local-title") }
-            Section("Data") {
+            } header: { head("Security").accessibilityIdentifier("settings-local-title") }
+            Section {
                 Button { exportBackup() } label: { row("square.and.arrow.up", "Export a backup", nil, chevron: true) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-export-backup")
                 if backupErr != nil { ErrorLine(text: backupErr) }
-            }
-            Section("Sharing") {
+            } header: { head("Data") }
+            Section {
                 ForEach(Self.syncAreas, id: \.id) { a in
                     NavigationLink {
                         NeedsSyncCard(area: a.title, title: a.card, icon: a.icon, message: a.message)
                     } label: { row(a.icon, a.title, "Needs sync") }
                         .accessibilityIdentifier("locked-\(a.id)")
                 }
-            }
+            } header: { head("Sharing") }
             Section {
                 NavigationLink { RemoveVaultView() } label: {
                     Label { Text("Remove this vault from this iPhone").foregroundStyle(t.redText) } icon: {
@@ -261,13 +256,24 @@ struct SettingsView: View {
         }.presentationDetents([.medium, .large])
     }
 
+    /// PI-15 / PI-O08: the value in grey with a chevron, the choices in a menu.
+    private var autoLockRow: some View {
+        Menu {
+            Picker("Auto-lock", selection: $autoLock) {
+                ForEach(Prefs.autoLockChoices, id: \.self) { Text(Prefs.label($0)).tag($0) }
+            }
+        } label: { row("clock", "Auto-lock", Prefs.label(autoLock), chevron: true) }
+            .accessibilityIdentifier("autolock-picker")
+    }
+    /// Section header as the frames draw it: small capitals.
+    private func head(_ title: String) -> some View { Text(title).font(.footnote).textCase(.uppercase) }
     private func iconLabel(_ icon: String, _ title: String) -> some View {
         Label { Text(title) } icon: { Image(systemName: icon).accessibilityIdentifier("row-icon-\(title)") }
     }
     private func row(_ icon: String, _ title: String, _ value: String?, chevron: Bool = false) -> some View {
         LabeledContent {
             HStack(spacing: 6) {
-                if let value { Text(value) }
+                if let value { Text(value).foregroundStyle(t.textSecondary) }
                 if chevron { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary) }
             }
         } label: { iconLabel(icon, title) }.foregroundStyle(.primary).contentShape(Rectangle())
@@ -374,7 +380,7 @@ struct HealthView: View {
                             Circle().stroke(t.separator, lineWidth: 6)
                             Circle().trim(from: 0, to: Double(score) / 100).stroke(t.green, style: StrokeStyle(lineWidth: 6, lineCap: .round)).rotationEffect(.degrees(-90))
                             Text("\(score)%").font(.caption2.weight(.bold))
-                        }.frame(width: ring, height: ring).accessibilityIdentifier("health-score")
+                        }.frame(width: ring, height: ring).padding(3).padding(.leading, 4).accessibilityIdentifier("health-score")
                         VStack(alignment: .leading, spacing: 2) {
                             Text(sum.total == 0 ? "All healthy" : score >= 60 ? "Mostly healthy" : "Needs attention").font(.headline)
                             Text("Checked on this device on \(checkedLabel).").font(.subheadline).foregroundStyle(.secondary)
@@ -382,7 +388,7 @@ struct HealthView: View {
                         Spacer(minLength: 0)
                     }.padding(.vertical, 6)
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                Section("To fix") {
+                Section {
                     ForEach(rows, id: \.0) { k, icon, title, explain in
                         NavigationLink { HealthFixView(title: title, explain: Self.explain(k, explain, sum.ids(k).count), ids: sum.ids(k)) } label: {
                             HStack(spacing: 12) {
@@ -392,7 +398,7 @@ struct HealthView: View {
                             }
                         }.accessibilityIdentifier("health-row-\(k)")
                     }
-                }
+                } header: { Text("To fix").font(.footnote).textCase(.uppercase) }
                 Section {
                     HStack(spacing: 12) {
                         iconTile("shield", tint: t.green, fill: t.green.opacity(0.15))
@@ -404,7 +410,7 @@ struct HealthView: View {
                         }
                         Spacer(minLength: 0)
                     }
-                } header: { Text("Breaches") } footer: {
+                } header: { Text("Breaches").font(.footnote).textCase(.uppercase) } footer: {
                     Text("Checks run on this device. Only a short hash prefix is sent to look up a breach list, never a password.")
                 }
             } else if let err { Section { ErrorLine(text: err) } }
