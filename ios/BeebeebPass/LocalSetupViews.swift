@@ -23,6 +23,7 @@ struct OfflinePill: View {
 
 /// Quiet text action under the primary button: system borderless button.
 private struct TextAction: View {
+    @Environment(\.theme) private var t
     let title: String
     var id: String
     var icon: String? = nil
@@ -31,7 +32,7 @@ private struct TextAction: View {
         Button(action: action) {
             if let icon { Label(title, systemImage: icon) } else { Text(title) }
         }
-        .buttonStyle(.borderless).controlSize(.large).font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+        .buttonStyle(.borderless).controlSize(.large).font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 44)
         .accessibilityIdentifier(id)
     }
 }
@@ -42,17 +43,23 @@ private struct IconPrimaryButton: View {
     let title: String
     var icon: String
     var busy = false
+    var enabled = true
     var id: String
     let action: () -> Void
     var body: some View {
-        Button(action: action) {
+        // Not enabled: the same amber, faded (PI-O05), still not tappable.
+        Button { if enabled { action() } } label: {
             ZStack {
-                if busy { ProgressView() } else { Label(title, systemImage: icon).font(.headline) }
+                if busy { ProgressView() } else {
+                    Label { Text(title) } icon: {
+                        Image(systemName: icon).rotationEffect(.degrees(icon == "key" ? -45 : 0))
+                    }.font(.headline)
+                }
             }.frame(maxWidth: .infinity)
         }
         .buttonStyle(.glassProminent).controlSize(.large).tint(t.accent).foregroundStyle(t.accentTextOn)
-        .disabled(busy).accessibilityIdentifier(id)
-    }
+        .opacity(enabled ? 1 : 0.5)
+        .disabled(busy).accessibilityIdentifier(id)    }
 }
 
 /// The step line of the local setup flow ("1 of 4  Master key") as content under the system navigation bar.
@@ -119,13 +126,14 @@ private struct ToneAlert: View {
     let title: String
     let text: String
     var id: String
+    var small = false
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: danger ? "exclamationmark.circle" : "info.circle").font(.body)
                 .foregroundStyle(danger ? t.red : t.textSecondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.callout.weight(.semibold))
-                Text(text).font(.callout).foregroundStyle(t.textSecondary)
+                Text(title).font((small ? Font.footnote : .callout).weight(.semibold))
+                Text(text).font(small ? .footnote : .callout).foregroundStyle(t.textSecondary)
             }
             Spacer(minLength: 0)
         }
@@ -144,6 +152,7 @@ private struct PwField: View {
     var id: String
     var focus: FocusState<Bool>.Binding? = nil
     @Binding var reveal: Bool
+    var eye = true
     var onSubmit: () -> Void = {}
     @FocusState private var ownFocus: Bool
     var body: some View {
@@ -157,9 +166,11 @@ private struct PwField: View {
                 }
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .focused(f).accessibilityIdentifier(id).submitLabel(.next).onSubmit(onSubmit)
-                Button { reveal.toggle() } label: {
-                    Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary)
-                }.accessibilityIdentifier("\(id)-reveal")
+                if eye {
+                    Button { reveal.toggle() } label: {
+                        Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary)
+                    }.accessibilityIdentifier("\(id)-reveal")
+                }
             }
             .font(.body)
             .padding(.horizontal, 14).frame(minHeight: 46)
@@ -866,6 +877,7 @@ struct LocalLockedView: View {
             if !localExists(storage: GroupStorage.shared) { GroupStorage.seedDebugVault() }
             mode = .forgotWords; words = demo
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { verify() }   // same call the Verify button makes
+        case "lock-forgot-words": mode = .forgotWords
         case "lock-wrong-words": mode = .forgotWords; words = demo; alert = .wrongWords
         case "lock-no-key": mode = .noKey
         case "lock-new-password": mode = .forgotNew
@@ -941,7 +953,7 @@ struct LocalLockedView: View {
         case .faceFailed: return ToneAlert(danger: true, title: "Face ID didn't recognize you", text: "Nothing was unlocked. Try again, or use your password.", id: "alert-face-failed")
         case .faceCancelled: return ToneAlert(danger: false, title: "You cancelled Face ID", text: "Nothing was unlocked. Try again, or use your password.", id: "alert-face-cancelled")
         case .wrongPassword: return ToneAlert(danger: true, title: "That password doesn't open this vault", text: "Nothing was unlocked. Check it and try again.", id: "alert-wrong-password")
-        case .wrongWords: return ToneAlert(danger: true, title: "That master key doesn't open this vault", text: "Check the words against what you wrote down. Nothing was changed, and your password is as it was.", id: "alert-wrong-words")
+        case .wrongWords: return ToneAlert(danger: true, title: "That master key doesn't open this vault", text: "Check the words against what you wrote down. Nothing was changed, and your password is as it was.", id: "alert-wrong-words", small: true)
         }
     }
 
@@ -994,11 +1006,14 @@ struct LocalLockedView: View {
                     }
                 }
                 ErrorLine(text: app.error)
-                IconPrimaryButton(title: "Verify master key", icon: "key", id: "verify-master-key", action: verify)
-                    .disabled(!wordsComplete).padding(.top, Space.md)
-                TextAction(title: "I don't have it", id: "i-dont-have-it") { mode = .noKey }
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }.scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 6) {
+                IconPrimaryButton(title: "Verify master key", icon: "key", enabled: wordsComplete, id: "verify-master-key", action: verify)
+                TextAction(title: "I don't have it", id: "i-dont-have-it") { mode = .noKey }
+            }.padding(.horizontal, 20).padding(.bottom, 8)
+        }
         .localNav(back: "Locked", id: "forgot-back") { alert = nil; mode = faceOn ? .face : .password }
     }
 
@@ -1011,19 +1026,21 @@ struct LocalLockedView: View {
                 ScreenTitle(title: "Set a new password", sub: "Your master key was verified. Choose a new password for this vault.")
                 PwField(label: "New password", text: $newPw, id: "new-password", reveal: $reveal)
                 StrengthBar(password: newPw, minLength: Int(c.minLength), score: Int(c.score))
-                PwField(label: "Confirm password", placeholder: "Type it again", text: $newAgain, id: "new-password-again", reveal: $reveal)
+                PwField(label: "Confirm password", placeholder: "Type it again", text: $newAgain, id: "new-password-again", reveal: $reveal, eye: false)
                 if !newAgain.isEmpty && newPw != newAgain { Text("The two passwords don't match.").font(.footnote).foregroundStyle(t.redText) }
                 ErrorLine(text: app.error)
-                PrimaryButton(title: "Set new password", busy: app.busy, id: "set-new-password") {
-                    guard valid else { return }
-                    let w = phrase, p = newPw
-                    Task {
-                        let r = await app.localRecover(words: w, newPassword: p)
-                        if let r { alert = r; mode = .forgotWords } else if app.stage == .unlocked { newPw = ""; newAgain = ""; words = Array(repeating: "", count: 12) }
-                    }
-                }.disabled(!valid).padding(.top, Space.md)
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }.scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) {
+            PrimaryButton(title: "Set new password", busy: app.busy, id: "set-new-password") {
+                guard valid else { return }
+                let w = phrase, p = newPw
+                Task {
+                    let r = await app.localRecover(words: w, newPassword: p)
+                    if let r { alert = r; mode = .forgotWords } else if app.stage == .unlocked { newPw = ""; newAgain = ""; words = Array(repeating: "", count: 12) }
+                }
+            }.disabled(!valid).padding(.horizontal, 20).padding(.bottom, 8)
+        }
         .localNav(back: "Back", id: "new-back") { mode = .forgotWords }
     }
 
