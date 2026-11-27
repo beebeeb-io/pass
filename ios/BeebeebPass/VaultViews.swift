@@ -51,6 +51,10 @@ struct VaultListView: View {
     private var filtered: [VaultItem] {
         app.items.filter(matches).filter {
             query.isEmpty || $0.item.title.localizedCaseInsensitiveContains(query) || $0.subtitle.localizedCaseInsensitiveContains(query)
+                || ($0.item.username ?? "").localizedCaseInsensitiveContains(query)
+                || $0.item.urls.contains { $0.localizedCaseInsensitiveContains(query) }
+                || $0.item.passkeys.contains { $0.rpId.localizedCaseInsensitiveContains(query) }
+                || $0.item.fields.contains { $0.name.localizedCaseInsensitiveContains(query) }
         }
     }
     private var groups: [(String, [VaultItem])] {
@@ -63,31 +67,37 @@ struct VaultListView: View {
             || shares.leftVault != nil || (app.leftMarker != nil && app.selected == nil) || debugLeft
     }
     private var plainTop: Bool { chip == "All" && query.isEmpty }
+    private var searching: Bool { !query.isEmpty }
+    /// PI-03d / PI-03i: while searching the scope chips read "All vaults", "Logins", "Notes", "Servers".
+    private var chipList: [String] { searching ? Array(Self.chips.dropLast()) : Self.chips }
+    private func chipTitle(_ c: String) -> String { searching && c == "All" ? "All vaults" : c }
 
     var body: some View {
         List {
             Section {
-                if app.localUnlocked {
+                if app.localUnlocked && !searching {
                     HStack(spacing: Space.sm) {
                         Text("On this iPhone only").font(.subheadline).foregroundStyle(t.textSecondary)
                             .accessibilityIdentifier("local-only-label")
                         OfflinePill()
                     }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 }
-                Menu {
-                    ForEach(app.vaults) { v in
-                        Button(v.name) { app.selected = v; Task { await app.loadItems() } }
+                if !searching {
+                    Menu {
+                        ForEach(app.vaults) { v in
+                            Button(v.name) { app.selected = v; Task { await app.loadItems() } }
+                        }
+                    } label: {
+                        Label("\(app.selected?.name ?? "Personal") · \(app.items.count) items", systemImage: "chevron.down")
+                            .labelStyle(TrailingIconLabel()).font(.body).foregroundStyle(t.textSecondary)
                     }
-                } label: {
-                    Label("\(app.selected?.name ?? "Personal") · \(app.items.count) items", systemImage: "chevron.down")
-                        .labelStyle(TrailingIconLabel()).font(.body).foregroundStyle(t.textSecondary)
+                    .accessibilityIdentifier("vault-subtitle")
+                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 }
-                .accessibilityIdentifier("vault-subtitle")
-                .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.sm) {
-                        ForEach(Self.chips, id: \.self) { c in
-                            Button(c) { chip = c }
+                        ForEach(chipList, id: \.self) { c in
+                            Button(chipTitle(c)) { chip = c }
                                 .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
                                 .tint(chip == c ? t.text : t.textSecondary)
                                 .fontWeight(.semibold)
@@ -127,36 +137,44 @@ struct VaultListView: View {
                 }
             }
             if !query.isEmpty && groups.isEmpty {
-                Section { ContentUnavailableView.search(text: query).listRowBackground(Color.clear) }
+                Section {
+                    VStack(spacing: Space.md) {
+                        Image(systemName: "magnifyingglass").font(.title2).foregroundStyle(t.textSecondary)
+                            .frame(width: 52, height: 52).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
+                            .accessibilityHidden(true)
+                        Text("No match for \u{201C}\(query)\u{201D}").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+                        Text("Search looks at titles, usernames, websites and field names. It runs on this iPhone, so nothing you type is sent.")
+                            .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, Space.xxl)
+                    .accessibilityElement(children: .contain).accessibilityIdentifier("search-no-match")
+                    .listRowBackground(Color.clear)
+                }
             }
             if showLeft {
                 Section { LeftVaultView(from: shares.leftVault?.fromEmail ?? "").frame(minHeight: 360).listRowBackground(Color.clear) }
             } else if app.items.isEmpty && !app.busy {
                 Section { Text("No items yet.").foregroundStyle(t.textTertiary).frame(maxWidth: .infinity).listRowBackground(Color.clear) }
             }
-            ForEach(groups, id: \.0) { letter, rows in
+            if searching && !filtered.isEmpty {
+                Section {
+                    resultRows(filtered)
+                } header: {
+                    Text("\(filtered.count) \(filtered.count == 1 ? "result" : "results")").textCase(.uppercase).accessibilityIdentifier("search-results-header")
+                } footer: {
+                    Text("Search runs on this iPhone, over titles, usernames and websites. Nothing you type is sent.")
+                        .accessibilityIdentifier("search-footer")
+                }
+            }
+            ForEach(searching ? [] : groups, id: \.0) { letter, rows in
                 Section(letter) {
-                    ForEach(rows) { row in
-                        NavigationLink { ItemView(row: row).environmentObject(shares) } label: {
-                            ItemRow(row: row, avatars: shares.avatars(for: row.id, me: app.email))
-                        }
-                        .accessibilityIdentifier("row-\(row.item.title)")
-                        .swipeActions(edge: .trailing) {
-                            Button("Delete", systemImage: "trash", role: .destructive) { deleting = row }
-                        }
-                        .contextMenu {
-                            if let u = row.item.username, !u.isEmpty { Button("Copy username", systemImage: "person") { copy(u) } }
-                            if let p = row.item.password, !p.isEmpty { Button("Copy password", systemImage: "key") { copy(p) } }
-                            Button("Share", systemImage: "square.and.arrow.up") { sharingRow = row }
-                            Button("Delete", systemImage: "trash", role: .destructive) { deleting = row }
-                        }
-                    }
+                    resultRows(rows)
                 }
                 .sectionIndexLabel(letter)
             }
         }
         .listStyle(.insetGrouped)
-        .listSectionIndexVisibility(.visible)
+        .listSectionIndexVisibility(searching ? .hidden : .visible)
         .accessibilityIdentifier("vault-list")
         .navigationTitle("Vault")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(app.items.count) items")
@@ -184,6 +202,24 @@ struct VaultListView: View {
         }
         .fullScreenCover(isPresented: $adding) { NewItemFlow().background(t.surface.ignoresSafeArea()) }
         .environmentObject(shares)
+    }
+
+    @ViewBuilder private func resultRows(_ rows: [VaultItem]) -> some View {
+                    ForEach(rows) { row in
+                        NavigationLink { ItemView(row: row).environmentObject(shares) } label: {
+                            ItemRow(row: row, avatars: shares.avatars(for: row.id, me: app.email))
+                        }
+                        .accessibilityIdentifier("row-\(row.item.title)")
+                        .swipeActions(edge: .trailing) {
+                            Button("Delete", systemImage: "trash", role: .destructive) { deleting = row }
+                        }
+                        .contextMenu {
+                            if let u = row.item.username, !u.isEmpty { Button("Copy username", systemImage: "person") { copy(u) } }
+                            if let p = row.item.password, !p.isEmpty { Button("Copy password", systemImage: "key") { copy(p) } }
+                            Button("Share", systemImage: "square.and.arrow.up") { sharingRow = row }
+                            Button("Delete", systemImage: "trash", role: .destructive) { deleting = row }
+                        }
+                    }
     }
 
     private func copy(_ s: String) {
@@ -217,12 +253,19 @@ struct ItemRow: View {
     @Environment(\.theme) private var t
     let row: VaultItem
     var avatars: [String] = []
+    /// PI-03i: a card shows its last 4 digits, a passkey its site.
+    private var subtitle: String {
+        if row.item.type == "card", let n = cardNumber(row.item) { return "•••• \(n.suffix(4))" }
+        if row.item.username == nil, let p = row.item.passkeys.first { return p.rpId }
+        return row.subtitle
+    }
     var body: some View {
         HStack(spacing: Space.md) {
             IconTile(text: String(row.item.title.prefix(1)).uppercased())
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.item.title).font(.body.weight(.medium)).lineLimit(1)
-                Text(row.subtitle).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(1)
+                Text(subtitle).font(row.item.type == "card" || row.item.username == nil && !row.item.passkeys.isEmpty ? .subheadline.monospaced() : .subheadline)
+                    .foregroundStyle(t.textSecondary).lineLimit(1)
             }
             Spacer(minLength: 0)
             SharedAvatars(emails: avatars)
@@ -230,6 +273,12 @@ struct ItemRow: View {
     }
 }
 
+
+/// The digits of a card's number field (the editor names it "Number"), or nil.
+func cardNumber(_ item: PassItem) -> String? {
+    let d = (item.field("Number") ?? item.field("Card number") ?? "").filter(\.isNumber)
+    return d.count >= 4 ? d : nil
+}
 
 /// PI-04 / PI-04b: a login, masked and revealed.
 struct ItemView: View {
@@ -276,13 +325,14 @@ struct ItemView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(item.title).font(.largeTitle.weight(.bold)).minimumScaleFactor(0.6).lineLimit(2)
                         HStack(spacing: 6) {
-                            pill(item.typeLabel)
+                            pill(item.passkeys.isEmpty ? item.typeLabel : "Passkey")
                             pill(app.selected?.name ?? "Personal", icon: "lock")
                         }
                     }
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
-            if let u = item.username { fieldRow("Username", u, id: "field-username", copy: u, icon: u.contains("@") ? "envelope" : "person") }
+            if item.type == "card" { cardPreview }
+            if let u = item.username, !item.passkeys.contains(where: { $0.userName == u }) { fieldRow("Username", u, id: "field-username", copy: u, icon: u.contains("@") ? "envelope" : "person") }
             if let p = item.password {
                 fieldRow("Password", reveal ? p : String(repeating: "•", count: min(max(p.count, 8), 16)),
                          mono: true, id: "field-password", copy: p) {
@@ -292,23 +342,26 @@ struct ItemView: View {
             }
             if let secret = item.totp, let st = app.totp(secret) {
                 let _ = now
-                fieldRow("One-time code", spaced(st.code), mono: true, id: "field-totp", copy: st.code, copyFirst: true) {
+                let last = st.remaining <= 3
+                fieldRow(last ? "New code in \(st.remaining) s" : "One-time code", spaced(st.code), mono: true, id: "field-totp", copy: st.code, copyFirst: true) {
                     Text("\(st.remaining)").font(.caption.weight(.semibold)).frame(width: 30, height: 30)
+                        .overlay(Circle().stroke(t.textQuaternary.opacity(0.4), lineWidth: 2))
                         .overlay(Circle().trim(from: 0, to: Double(st.remaining) / Double(max(st.period, 1)))
-                            .stroke(t.text, lineWidth: 2).rotationEffect(.degrees(-90)))
+                            .stroke(last ? t.redText : t.text, style: StrokeStyle(lineWidth: 2, lineCap: .round)).rotationEffect(.degrees(-90)))
                 }
             }
             ForEach(shownFields) { f in
                 let hide = (f.kind == "hidden" || f.kind == "pin") && !revealed.contains(f.id)
-                fieldRow(f.name, hide ? String(repeating: "•", count: min(max(f.value.count, 8), 16)) : f.value,
-                         mono: f.kind == "hidden" || f.kind == "pin", id: "field-\(f.name)", copy: f.value) {
+                fieldRow(item.type == "card" ? (Self.cardLabels[f.name] ?? f.name) : f.name, hide ? String(repeating: "•", count: min(max(f.value.count, 8), 16)) : f.value,
+                         mono: f.kind == "hidden" || f.kind == "pin" || f.kind == "month", id: "field-\(f.name)", copy: f.value,
+                         icon: f.kind == "month" ? "calendar" : nil) {
                     if f.kind == "hidden" || f.kind == "pin" {
                         Button { if revealed.contains(f.id) { revealed.remove(f.id) } else { revealed.insert(f.id) } }
                         label: { Image(systemName: hide ? "eye" : "eye.slash") }.buttonStyle(.borderless)
                     }
                 }
             }
-            if let w = item.urls.first {
+            if let w = item.urls.first, !item.passkeys.contains(where: { w.contains($0.rpId) }) {
                 fieldRow("Website", w, mono: true, id: "field-url", copy: w) {
                     if let url = URL(string: w.contains("://") ? w : "https://\(w)") {
                         Link(destination: url) { Image(systemName: "link") }.buttonStyle(.borderless).accessibilityLabel("Open link")
@@ -316,11 +369,22 @@ struct ItemView: View {
                 }
             }
             ForEach(item.passkeys, id: \.id) { passkeyBlock($0) }
-            if !item.notes.isEmpty { fieldRow("Notes", item.notes, id: "field-notes", copy: item.notes) }
+            if !item.notes.isEmpty {
+                if item.type == "note" {
+                    Section {
+                        Text(item.notes).font(.body).frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled).accessibilityIdentifier("field-notes")
+                            .listRowBackground(t.card)
+                    }
+                } else { fieldRow("Notes", item.notes, id: "field-notes", copy: item.notes) }
+            }
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Created \(date(item.created))")
-                    Text("Changed \(date(item.updated))")
+                    if item.type == "note" { Text("Edited \(date(item.updated))") }
+                    else if item.passkeys.isEmpty {
+                        Text("Created \(date(item.created))")
+                        Text("Changed \(date(item.updated))")
+                    }
                     Label("Encrypted on this device. Beebeeb can't read this item.", systemImage: "shield")
                         .font(.footnote).foregroundStyle(t.accentDeep).padding(.top, 4)
                 }.font(.caption.monospaced()).foregroundStyle(t.textTertiary)
@@ -347,10 +411,10 @@ struct ItemView: View {
         }
         .sheet(isPresented: $sharing) { ShareSheet(row: row).environmentObject(app).environmentObject(shares) }
         .fullScreenCover(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) }.background(t.surface.ignoresSafeArea()) }
-        .confirmationDialog("Delete \"\(item.title)\"?", isPresented: $confirmDelete, titleVisibility: .visible) {
+        .confirmationDialog("Delete \(item.title)?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete item", role: .destructive) { Task { if await app.delete(row) { dismiss() } } }.accessibilityIdentifier("confirm-delete")
             Button("Cancel", role: .cancel) {}
-        } message: { Text("This removes it from every device.") }
+        } message: { Text("This removes it from every device, and from the people you shared it with. It can't be undone.") }
         .confirmationDialog("Delete this passkey?", isPresented: Binding(get: { deletingPasskey != nil }, set: { if !$0 { deletingPasskey = nil } }),
                             titleVisibility: .visible) {
             Button("Delete passkey", role: .destructive) {
@@ -395,16 +459,14 @@ extension ItemView {
     /// only, so it is "Not backed up"; an account vault syncs, so it is "Backed up".
     func passkeyBlock(_ p: PassPasskey) -> some View {
         Group {
-            Section {
-                HStack(spacing: 8) {
-                    Image(systemName: "person.badge.key").foregroundStyle(t.textSecondary)
-                    Text("Passkey").font(.headline)
-                }.listRowBackground(Color.clear)
+            fieldRow("Website", p.rpId, mono: true, id: "passkey-rp", copy: p.rpId) {
+                if let url = URL(string: "https://\(p.rpId)") {
+                    Link(destination: url) { Image(systemName: "link") }.buttonStyle(.borderless).accessibilityLabel("Open link")
+                }
             }
-            fieldRow("Website", p.rpId, mono: true, id: "passkey-rp", copy: p.rpId)
             fieldRow("Username", p.userName, id: "passkey-user", copy: p.userName, icon: p.userName.contains("@") ? "envelope" : "person")
-            fieldRow("Created", date(p.created), mono: true, id: "passkey-created", icon: "calendar")
-            fieldRow("Backed up", app.localUnlocked ? "Not backed up" : "Backed up", id: "passkey-backed-up", icon: "icloud")
+            fieldRow("Created", date(p.created), mono: true, id: "passkey-created", copy: date(p.created), icon: "calendar")
+            // NEEDS DATA PI-18: "Last used" (PassPasskey has no last-used time).
             Section {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "shield").foregroundStyle(t.accentDeep)
@@ -420,6 +482,29 @@ extension ItemView {
                     Label("Delete passkey", systemImage: "trash").frame(maxWidth: .infinity)
                 }.foregroundStyle(t.redText).listRowBackground(t.card).accessibilityIdentifier("delete-passkey")
             }
+        }
+    }
+
+    static let cardLabels = ["Number": "Card number", "CVC": "Security code"]
+
+    /// PI-16: the card preview block: title, masked number, holder and expiry.
+    var cardPreview: some View {
+        Section {
+            VStack(alignment: .leading, spacing: Space.lg) {
+                HStack {
+                    Text(item.title).font(.headline)
+                    Spacer()
+                    Image(systemName: "creditcard").foregroundStyle(t.textSecondary)
+                }
+                Text("•••• •••• •••• \(cardNumber(item).map { String($0.suffix(4)) } ?? "••••")").font(.bbMono)
+                HStack {
+                    Text((item.field("Cardholder") ?? "").uppercased()).font(.caption.monospaced()).foregroundStyle(t.textSecondary)
+                    Spacer()
+                    Text(item.field("Expiry") ?? "").font(.caption.monospaced()).foregroundStyle(t.textSecondary)
+                }
+            }
+            .padding(Space.lg).listRowBackground(t.card)
+            .accessibilityElement(children: .combine).accessibilityIdentifier("card-preview")
         }
     }
 
