@@ -76,77 +76,84 @@ struct ActivityView: View {
         if app.localUnlocked { localBody } else { accountBody }
     }
 
-    /// PI-O07: a local vault has no feed; the title, the Offline pill and the needs-sync card.
+    /// PI-O07: a local vault has no feed; the Offline pill and the needs-sync card under the large title.
     private var localBody: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            Text("Activity").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, 6)
-                .accessibilityIdentifier("activity-local-title")
-            HStack(spacing: 8) {
+        VStack(spacing: 0) {
+            HStack(spacing: Space.sm) {
                 OfflinePill()
-                Text("On this iPhone only").font(.system(size: 17)).foregroundStyle(t.textSecondary)
+                Text("On this iPhone only").font(.body).foregroundStyle(t.textSecondary)
                     .accessibilityIdentifier("local-only-label")
-            }
+                Spacer(minLength: 0)
+            }.padding(.horizontal, Space.lg).padding(.top, Space.sm)
             NeedsSyncCard(area: "Activity", title: "Activity needs sync", icon: "waveform.path.ecg",
-                          message: "Activity across your devices and agent approvals need a Beebeeb account. Your vault stays encrypted; we still can't read it.")
+                          message: "Activity across your devices and agent approvals need a Beebeeb account. Your vault stays encrypted; we still can't read it.", largeTitle: true)
         }
-        .padding(.horizontal, 16).background(t.surface).toolbar(.hidden, for: .navigationBar)
+        .background(t.surface)
+        .navigationTitle("Activity").navigationBarTitleDisplayMode(.large).toolbarVisibility(.visible, for: .navigationBar)
     }
 
     private var accountBody: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.md) {
-                Text("Activity").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, 6)
-                Text("Every change made to items in this vault.").font(.system(size: 17)).foregroundStyle(t.textSecondary)
+        List {
+            Section {
+                Text("Every change made to items in this vault.").font(.body).foregroundStyle(t.textSecondary)
                     .accessibilityIdentifier("activity-subtitle")
-                HStack(spacing: 8) {
-                    ForEach(Self.chips, id: \.self) { c in
-                        Button { chip = c } label: {
-                            Text(c).font(.system(size: 13, weight: .semibold)).padding(.horizontal, 12).frame(height: 28)
-                                .background(chip == c ? t.text : t.tile, in: Capsule())
-                                .foregroundStyle(chip == c ? t.surface : t.text)
-                        }.buttonStyle(.plain).accessibilityIdentifier("activity-chip-\(c)")
-                    }
-                }
-                if shown.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "waveform.path.ecg").font(.system(size: 28)).foregroundStyle(t.textTertiary)
-                        Text(model.loading ? "Loading." : "Nothing here yet").font(.system(size: 17, weight: .medium))
-                        Text("Changes to your items show up here.").font(.system(size: 15)).foregroundStyle(t.textSecondary)
-                    }.frame(maxWidth: .infinity).padding(.top, 60).accessibilityIdentifier("activity-empty")
-                }
-                ForEach(days, id: \.0) { label, rows in
-                    Text(label).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textTertiary).padding(.top, 8)
-                    VStack(spacing: 0) {
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { i, e in
-                            row(e).accessibilityIdentifier("activity-row-\(e.title)")
-                            if i < rows.count - 1 { Divider().overlay(t.separator).padding(.leading, 60) }
+                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Space.sm) {
+                        ForEach(Self.chips, id: \.self) { c in
+                            Button(c) { chip = c }
+                                .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
+                                .tint(chip == c ? t.text : t.textSecondary)
+                                .fontWeight(.semibold)
+                                .accessibilityIdentifier("activity-chip-\(c)")
                         }
                     }
-                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                 }
-            }.padding(.horizontal, 16).padding(.bottom, 100)
+                .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+            }
+            .listSectionSeparator(.hidden).listRowSeparator(.hidden)
+            if shown.isEmpty {
+                Section {
+                    Group {
+                        if model.loading {
+                            ProgressView().frame(maxWidth: .infinity)
+                        } else {
+                            ContentUnavailableView("Nothing here yet", systemImage: "waveform.path.ecg",
+                                                   description: Text("Changes to your items show up here."))
+                        }
+                    }
+                    .accessibilityIdentifier("activity-empty")
+                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                }
+            }
+            ForEach(days, id: \.0) { label, rows in
+                Section(label) {
+                    ForEach(rows) { e in
+                        row(e).accessibilityElement(children: .combine).accessibilityIdentifier("activity-row-\(e.title)")
+                    }
+                }
+            }
         }
-        .background(t.surface)
+        .listStyle(.insetGrouped).scrollContentBackground(.hidden).background(t.surface)
+        .navigationTitle("Activity").navigationBarTitleDisplayMode(.large).toolbarVisibility(.visible, for: .navigationBar)
         .task { await model.load(app: app) }
         .refreshable { await model.load(app: app) }
     }
 
     private func row(_ e: ActivityEntry) -> some View {
         let created = e.kind == "created"
-        return HStack(spacing: 12) {
-            Image(systemName: created ? "plus" : "pencil").font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(created ? t.green : t.textSecondary).frame(width: 34, height: 34)
-                .background(created ? t.green.opacity(0.15) : t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+        return HStack(spacing: Space.md) {
+            IconTile(systemName: created ? "plus" : "pencil")
             VStack(alignment: .leading, spacing: 2) {
-                Text(e.title).font(.system(size: 17, weight: .medium)).lineLimit(1)
-                Text("\(e.detail) · \(time(e.at))").font(.system(size: 15)).foregroundStyle(t.textSecondary).lineLimit(1)
+                Text(e.title).font(.body.weight(.medium)).lineLimit(1)
+                Text("\(e.detail) · \(time(e.at))").font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(1)
             }
-            Spacer()
-            Text(created ? "Added" : "Edited").font(.system(size: 12, weight: .semibold)).padding(.horizontal, 10).padding(.vertical, 4)
+            Spacer(minLength: Space.sm)
+            Text(created ? "Added" : "Edited").font(.caption.weight(.semibold))
+                .padding(.horizontal, 10).padding(.vertical, 4)
                 .background(created ? t.green.opacity(0.15) : t.badge, in: Capsule())
                 .foregroundStyle(created ? t.green : t.textSecondary)
-        }.padding(.horizontal, 14).padding(.vertical, 10)
+        }
     }
     private func time(_ ms: Int64) -> String {
         let f = DateFormatter(); f.dateFormat = "HH:mm:ss"

@@ -511,6 +511,7 @@ struct NeedsSyncCard: View {
     var title: String? = nil
     var icon: String = "lock.icloud"
     var message: String = "Your vault stays encrypted; we still can't read it."
+    var largeTitle = false
     @State private var sheet = false
     var body: some View {
         VStack(spacing: 14) {
@@ -530,7 +531,7 @@ struct NeedsSyncCard: View {
         }
         .padding(.horizontal, 24).frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityIdentifier("needs-sync-card")
-        .navigationTitle(area).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(area).navigationBarTitleDisplayMode(largeTitle ? .large : .inline)
         .sheet(isPresented: $sheet) { TurnOnSyncSheet() }
     }
 }
