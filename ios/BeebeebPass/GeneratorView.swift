@@ -18,45 +18,98 @@ struct GeneratorSheet: View {
     private var spec: GeneratorSpec {
         GeneratorSpec(length: UInt32(length), lowercase: lower, uppercase: upper, digits: digits, symbols: symbols)
     }
-    private var strength: String { entropy >= 100 ? "Excellent" : entropy >= 75 ? "Strong" : entropy >= 50 ? "Fair" : "Weak" }
+    private var strength: String { entropy >= 100 ? "Very strong" : entropy >= 75 ? "Strong" : entropy >= 50 ? "Fair" : "Weak" }
+    private var lit: Int { entropy >= 100 ? 4 : entropy >= 75 ? 3 : entropy >= 50 ? 2 : 1 }
+
+    private func copy() {
+        UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: password]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
+        copied = true
+    }
+
+    private var passwordField: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            Text("Generated password").font(.subheadline).foregroundStyle(t.textSecondary)
+            HStack(spacing: Space.md) {
+                Text(password).font(.body.monospaced()).lineLimit(2).minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                    .accessibilityIdentifier("generated")
+                Button { copy() } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }
+                    .foregroundStyle(t.textSecondary).accessibilityLabel("Copy password").accessibilityIdentifier("copy-field")
+                Button { regenerate() } label: {
+                    Label("New", systemImage: "arrow.triangle.2.circlepath").font(.footnote.weight(.medium))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(t.badge, in: Capsule())
+                }
+                .foregroundStyle(t.text).accessibilityIdentifier("regenerate")
+            }
+            .padding(.horizontal, 14).frame(minHeight: 46)
+            .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+            HStack(spacing: Space.sm) {
+                HStack(spacing: 6) {
+                    ForEach(1...4, id: \.self) { i in Capsule().fill(i <= lit ? (entropy >= 50 ? t.green : t.red) : t.cardBorder).frame(height: 3) }
+                }
+                Text("\(strength) · \(Int(entropy)) bits").font(.footnote).foregroundStyle(t.textSecondary)
+                    .lineLimit(1).minimumScaleFactor(0.7).fixedSize()
+                    .accessibilityIdentifier("strength")
+            }
+        }
+    }
+
+    private func toggleRow(_ title: String, _ sample: String, _ on: Binding<Bool>, _ id: String) -> some View {
+        Toggle(isOn: on) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(sample).font(.footnote.monospaced()).foregroundStyle(t.textTertiary)
+            }
+        }
+        .tint(t.accent).accessibilityIdentifier(id)
+        .padding(.horizontal, 16).padding(.vertical, 8)
+    }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    Text(password).font(.title3.monospaced()).lineLimit(3).minimumScaleFactor(0.7)
-                        .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                        .accessibilityIdentifier("generated")
-                    ProgressView(value: min(1, entropy / 120)).tint(entropy >= 50 ? t.green : t.red)
-                    HStack {
-                        Label("\(strength) · \(Int(entropy)) bits", systemImage: "shield").font(.subheadline).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(t.accentDeep)
-                            .accessibilityIdentifier("strength")
-                        Spacer()
-                        Button { regenerate() } label: { Label("New", systemImage: "arrow.triangle.2.circlepath") }
-                            .buttonStyle(.borderless).accessibilityIdentifier("regenerate")
-                        Button {
-                            UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: password]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
-                            copied = true
-                        } label: { Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") }
-                            .buttonStyle(.borderless).accessibilityIdentifier("copy-generated")
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.lg) {
+                    passwordField
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        HStack { Text("Length").font(.title3); Spacer(); Text("\(Int(length))").font(.callout.monospaced()) }
+                        Slider(value: $length, in: 8...40, step: 1).tint(t.accent).accessibilityIdentifier("length")
+                        HStack { Text("8"); Spacer(); Text("40") }.font(.footnote.monospaced()).foregroundStyle(t.textTertiary)
+                    }
+                    VStack(spacing: 0) {
+                        toggleRow("Uppercase", "A-Z", $upper, "opt-upper")
+                        Divider().padding(.leading, 16)
+                        toggleRow("Lowercase", "a-z", $lower, "opt-lower")
+                        Divider().padding(.leading, 16)
+                        toggleRow("Numbers", "0-9", $digits, "opt-digits")
+                        Divider().padding(.leading, 16)
+                        toggleRow("Symbols", "!@#$", $symbols, "opt-symbols")
+                    }
+                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    HStack(spacing: Space.md) {
+                        GlassButton(title: "Regenerate", systemImage: "arrow.triangle.2.circlepath", id: "regenerate-button") { regenerate() }
+                        GlassButton(title: copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc", id: "copy-generated") { copy() }
                     }
                 }
-                Section {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack { Text("Length"); Spacer(); Text("\(Int(length))").font(.bbMono) }
-                        Slider(value: $length, in: 8...40, step: 1).tint(t.accent).accessibilityIdentifier("length")
-                    }
-                    Toggle("Uppercase (A–Z)", isOn: $upper).accessibilityIdentifier("opt-upper")
-                    Toggle("Lowercase (a–z)", isOn: $lower).accessibilityIdentifier("opt-lower")
-                    Toggle("Numbers (0–9)", isOn: $digits).accessibilityIdentifier("opt-digits")
-                    Toggle("Symbols (!@#)", isOn: $symbols).accessibilityIdentifier("opt-symbols")
+                .padding(.horizontal, 16).padding(.top, Space.sm).padding(.bottom, Space.lg)
+            }
+            .background(t.bg)
+            .overlay(alignment: .center) {
+                if copied {
+                    Label("Copied", systemImage: "checkmark").font(.footnote.weight(.medium))
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .accessibilityIdentifier("copied-toast")
+                        .transition(.opacity)
                 }
             }
+            .animation(.default, value: copied)
             .navigationTitle("Generate password").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("close-generator") } }
             .safeAreaInset(edge: .bottom) {
-                PrimaryButton(title: "Use password", id: "use-password") { onUse(password); dismiss() }
-                    .padding(.horizontal, 16).padding(.bottom, 8)
+                PrimaryButton(title: "Use this password", id: "use-password") { onUse(password); dismiss() }
+                    .padding(.horizontal, 16).padding(.vertical, 8).background(t.bg)
             }
         }
         .tint(t.accent)
