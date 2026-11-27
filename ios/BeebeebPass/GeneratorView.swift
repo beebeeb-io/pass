@@ -60,7 +60,7 @@ struct GeneratorSheet: View {
             Label(title, systemImage: icon).font(.body.weight(.semibold)).foregroundStyle(t.text)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.textTertiary.opacity(0.6), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(t.separatorStrong, lineWidth: 1))
         }
         .buttonStyle(.plain).accessibilityIdentifier(id)
     }
@@ -74,24 +74,17 @@ struct GeneratorSheet: View {
             }
         }
         .tint(t.accent).accessibilityIdentifier(id)
-        .padding(.horizontal, 16).padding(.vertical, 4)
+        .padding(.horizontal, 16).padding(.vertical, 0)
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.md) {
+                VStack(alignment: .leading, spacing: Space.sm) {
                     passwordField
-                    if copied {
-                        Label("Copied", systemImage: "checkmark").font(.footnote.weight(.medium))
-                            .padding(.horizontal, 14).padding(.vertical, 6)
-                            .background(.regularMaterial, in: Capsule())
-                            .frame(maxWidth: .infinity).accessibilityIdentifier("copied-toast")
-                            .transition(.opacity)
-                    }
                     VStack(alignment: .leading, spacing: Space.xs) {
                         HStack { Text("Length").font(.body); Spacer(); Text("\(Int(length))").font(.callout.monospaced()) }
-                        Slider(value: $length, in: 8...40, step: 1).tint(t.accent).accessibilityIdentifier("length")
+                        Slider(value: $length, in: 8...40, step: 1).tint(t.text).accessibilityIdentifier("length")
                         HStack { Text("8"); Spacer(); Text("40") }.font(.footnote.monospaced()).foregroundStyle(t.textTertiary)
                     }
                     VStack(spacing: 0) {
@@ -104,6 +97,13 @@ struct GeneratorSheet: View {
                         toggleRow("Symbols", "!@#$", $symbols, "opt-symbols")
                     }
                     .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    if copied {
+                        Label("Copied", systemImage: "checkmark").font(.footnote.weight(.medium))
+                            .padding(.horizontal, 14).padding(.vertical, 4)
+                            .background(.regularMaterial, in: Capsule())
+                            .frame(maxWidth: .infinity).accessibilityIdentifier("copied-toast")
+                            .transition(.opacity)
+                    }
                     HStack(spacing: Space.md) {
                         outlined("Regenerate", "arrow.triangle.2.circlepath", "regenerate-button") { regenerate() }
                         outlined(copied ? "Copied" : "Copy", copied ? "checkmark" : "doc.on.doc", "copy-generated") { copy() }
