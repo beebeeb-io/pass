@@ -54,8 +54,13 @@ struct SignInView: View {
     }
 
     private var otherDeviceButton: some View {
-        GlassButton(title: "Sign in with another device", systemImage: "laptopcomputer", id: "sign-in-other-device", action: viaDevice)
-            .tint(t.text).disabled(app.busy)
+        Button(action: viaDevice) {
+            Label("Sign in with another device", systemImage: "laptopcomputer")
+                .font(.headline).multilineTextAlignment(.center)
+                .lineLimit(nil).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glass).controlSize(.large).accessibilityIdentifier("sign-in-other-device")
+        .tint(t.text).disabled(app.busy)
     }
 
     private func divider(_ label: String) -> some View {
@@ -83,10 +88,9 @@ struct SignInView: View {
                 if let u = URL(string: Self.web + "/forgot-password") {
                     Link("Forgot password?", destination: u).underline().accessibilityIdentifier("forgot-password")
                 }
-                Spacer()
-                Button {} label: { Label("Use a passkey", systemImage: "person.badge.key").underline() }
-                    .accessibilityIdentifier("use-passkey")
-            }.font(.subheadline).foregroundStyle(t.textSecondary)
+                Spacer(minLength: 0)
+                // "Use a passkey" does nothing yet: hidden under the NEEDS DATA rule (PI-A03 shows it once passkeys exist).
+            }.font(.subheadline).fixedSize(horizontal: false, vertical: true).foregroundStyle(t.textSecondary)
             ErrorLine(text: (app.error ?? "").hasPrefix(Self.endedNotice) ? nil : app.error)
         }
     }
@@ -362,7 +366,7 @@ struct SignUpView: View {
     private func title(_ s: String, _ sub: String) -> some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             Text(s).font(.largeTitle.bold())
-            Text(sub).font(.body).foregroundStyle(t.textSecondary)
+            Text(sub).font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -390,11 +394,13 @@ struct SignUpView: View {
     @ViewBuilder private var content: some View {
         switch app.signUpStep {
         case .email:
-            title("Create your account", "One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
+            title("Create your Beebeeb account", "Start with your email. Everything you store is encrypted on this iPhone before it leaves it, so we can't read any of it. The same account works in Drive, Pass, VPN, Chat and Mail.")
             BBField(label: "Email", icon: "envelope", text: $email, id: "signup-email", onSubmit: sendEmail) { EmptyView() }
                 .keyboardType(.emailAddress).textContentType(.emailAddress)
+            Text("We'll send an 8-digit code to this address.").font(.footnote).foregroundStyle(t.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
             ErrorLine(text: app.error)
-            PrimaryButton(title: "Continue", busy: app.busy, id: "signup-continue", action: sendEmail).disabled(email.isEmpty)
+            PrimaryButton(title: "Send the code", busy: app.busy, id: "signup-continue", action: sendEmail).disabled(email.isEmpty)
         case .verify:
             title("Verify your email", "We sent a \(app.codeLength)-digit code to \(app.email).")
             BBField(label: "Code", icon: "number", text: $code, id: "signup-code", onSubmit: verify) { EmptyView() }
