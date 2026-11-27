@@ -347,7 +347,7 @@ struct ItemView: View {
             }
             ForEach(shownFields) { f in
                 let hide = (f.kind == "hidden" || f.kind == "pin") && !revealed.contains(f.id)
-                fieldRow(item.type == "card" ? (Self.cardLabels[f.name] ?? f.name) : f.name, hide ? String(repeating: "•", count: min(max(f.value.count, 8), 16)) : f.value,
+                fieldRow(item.type == "card" ? (Self.cardLabels[f.name] ?? f.name) : f.name, hide ? String(repeating: "•", count: item.type == "card" ? min(f.value.count, 16) : min(max(f.value.count, 8), 16)) : f.value,
                          mono: f.kind == "hidden" || f.kind == "pin" || f.kind == "month", id: "field-\(f.name)", copy: f.value,
                          icon: f.kind == "month" ? "calendar" : nil) {
                     if f.kind == "hidden" || f.kind == "pin" {
@@ -382,14 +382,14 @@ struct ItemView: View {
                     }
                     HStack(spacing: 6) {
                         Image(systemName: "shield").foregroundStyle(t.accentDeep)
-                        Text("Encrypted on this device. Beebeeb can't read this item.").font(.footnote).foregroundStyle(t.textSecondary)
+                        Text("Encrypted on this device. Beebeeb can't read this item.").font(.caption).lineLimit(1).minimumScaleFactor(0.8)
                     }.padding(.top, 4)
-                }.font(.caption.monospaced()).foregroundStyle(t.textTertiary)
+                }.font(.caption.monospaced()).foregroundStyle(t.textSecondary)
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
             }
         }
         .listStyle(.insetGrouped).scrollContentBackground(.hidden)
-        .background(t.bg).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar).listSectionSpacing(.compact)   // system back button: keeps the edge-swipe pop
+        .background(t.bg).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar).listSectionSpacing(2).environment(\.defaultMinListRowHeight, 40)   // system back button: keeps the edge-swipe pop
         .onReceive(tick) { now = $0 }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -448,7 +448,7 @@ struct ItemView: View {
                 if copyFirst { copyControl(copy, id) }
                 extra().foregroundStyle(t.textSecondary)
                 if !copyFirst { copyControl(copy, id) }
-            }.listRowBackground(t.field)
+            }.listRowBackground(t.field).listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         }
     }
 }
@@ -505,7 +505,7 @@ extension ItemView {
                     Text(item.field("Expiry") ?? "").font(.caption.monospaced()).foregroundStyle(t.textSecondary)
                 }
             }
-            .padding(Space.lg).listRowBackground(t.card)
+            .padding(.vertical, Space.xs).listRowBackground(t.card)
             .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
             .accessibilityElement(children: .combine).accessibilityIdentifier("card-preview")
         }
@@ -517,7 +517,7 @@ extension ItemView {
             if copiedId == id {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark").foregroundStyle(t.textSecondary)
-                    Label("Copied", systemImage: "checkmark").font(.footnote.weight(.semibold)).foregroundStyle(t.green)
+                    HStack(spacing: 4) { Image(systemName: "checkmark"); Text("Copied") }.font(.footnote.weight(.semibold)).foregroundStyle(t.green)
                         .padding(.horizontal, 10).padding(.vertical, 4).background(t.green.opacity(0.15), in: Capsule())
                         .accessibilityIdentifier("copied-pill")
                 }
