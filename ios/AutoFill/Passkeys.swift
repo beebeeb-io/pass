@@ -485,7 +485,7 @@ struct PasskeySheet: View {
                             if m.saveAsNew || !m.matched { Image(systemName: "checkmark").font(.footnote.weight(.semibold)) }
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("pk-new-login")
-                } header: { Text("Save into").textCase(.uppercase) }
+                } header: { AFHeader("Save into") }
                 Section {
                     PrimaryButton(title: "Save passkey", id: "pk-create") { Task { await m.createPasskey() } }
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)

@@ -389,6 +389,24 @@ final class AutoFillModel: ObservableObject {
     }
 
     /// PI-09l's button: on to the question for the ticked login.
+    /// PI-09l "New": a fresh generated password replaces the request's (in memory; never logged).
+    func regenerateNewPassword() {
+        guard let req = saveRequest else { return }
+        let spec = GeneratorSpec(length: 20, lowercase: true, uppercase: true, digits: true, symbols: true)
+        if let p = try? generatePassword(spec: spec) { saveRequest = AFSaveRequest(user: req.user, password: p, title: req.title) }
+    }
+
+    /// Rough strength of the request's password: length x log2(character classes in use).
+    var newPasswordBits: Int {
+        let p = saveRequest?.password ?? ""
+        var pool = 0
+        if p.contains(where: { $0.isLowercase }) { pool += 26 }
+        if p.contains(where: { $0.isUppercase }) { pool += 26 }
+        if p.contains(where: { $0.isNumber }) { pool += 10 }
+        if p.contains(where: { !$0.isLetter && !$0.isNumber }) { pool += 33 }
+        return pool == 0 ? 0 : Int(Double(p.count) * log2(Double(pool)))
+    }
+
     func confirmPick() { if saveTarget != nil { saveStep = .confirm } }
 
     /// PI-S09 Update: the new password goes into that login through the merged save; the old one stays as the previous revision.
@@ -660,6 +678,58 @@ enum AppModelMessage {
 // MARK: shared sheet pieces (also used by Passkeys.swift)
 
 /// Rounded icon tile; sized with the text, not a fixed point size.
+/// A section header in the system's small style (the frames' small caps), not the large bold default.
+struct AFHeader: View {
+    @Environment(\.theme) private var t
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(.footnote.weight(.regular)).foregroundStyle(t.textSecondary).textCase(.uppercase)
+    }
+}
+
+/// The "Search all ..." field the frames draw as a row: under the list while idle (a tap opens search), above the
+/// results with the keyboard once searching. The sheet keeps its Cancel / Pass / host header either way.
+struct AFSearchField: View {
+    @EnvironmentObject var m: AutoFillModel
+    @Environment(\.theme) private var t
+    @FocusState private var focused: Bool
+    let prompt: String
+    let active: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(t.textSecondary)
+            if active {
+                TextField(prompt, text: $m.query).focused($focused).submitLabel(.search)
+                    .accessibilityIdentifier("af-search")
+                Button { m.query = ""; m.searching = false } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(t.textQuaternary)
+                }.buttonStyle(.plain).accessibilityLabel("Close search")
+            } else {
+                Text(prompt).foregroundStyle(t.textSecondary)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(active ? t.accent : t.cardBorder, lineWidth: active ? 1.5 : 1))
+        .contentShape(Rectangle())
+        .onTapGesture { if !active { m.searching = true } }
+        .accessibilityAddTraits(active ? [] : .isButton)
+        .modifier(AFSearchRow(active: active))
+        .onAppear { if active { focused = true } }
+    }
+}
+
+private struct AFSearchRow: ViewModifier {
+    let active: Bool
+    func body(content: Content) -> some View {
+        if active { content.padding(.horizontal, 20).padding(.vertical, 8) }
+        else { content.listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
+    }
+}
+
 struct AFTile<Content: View>: View {
     @Environment(\.theme) private var t
     @ScaledMetric(relativeTo: .body) private var side: CGFloat = 34
@@ -790,13 +860,15 @@ struct AutoFillSheet: View {
 
     // PI-S08 / S08b / 09d / 09e: ranked sections, then search over the whole vault
     private var list: some View {
+        VStack(spacing: 0) {
+        if m.searching || !m.query.isEmpty { AFSearchField(prompt: "Search all logins", active: true) }
         List {
             if m.searching || !m.query.isEmpty {
                 let r = m.searchResults
                 Section {
                     ForEach(r) { row($0) }
                 } header: {
-                    Text("\(r.count) results").textCase(.uppercase)
+                    AFHeader("\(r.count) results")
                 } footer: {
                     Text("Picking one fills it into \(m.host.isEmpty ? "this site" : m.host). Search runs on this iPhone.")
                 }
@@ -819,16 +891,15 @@ struct AutoFillSheet: View {
                     rankedSection("Recently used here", rk.recent, byId, showUsed: true)
                     rankedSection("Other logins for \(rk.site)", rk.other, byId, showUsed: false)
                 }
-                // The system search field above is "Search all logins" (PI-09e); the footer line sits under the list.
-                Section {} footer: {
+                // PI-S08: the search field sits under the list, the footer line under it.
+                Section { AFSearchField(prompt: "Search all logins", active: false) } footer: {
                     Label("Unlocked with \(m.unlockedWithPassword ? "your password" : "Face ID"). Pass only sees this site.",
                           systemImage: "checkmark").font(.footnote)
                 }
             }
         }
         .listStyle(.insetGrouped)
-        .searchable(text: $m.query, isPresented: $m.searching, placement: .navigationBarDrawer(displayMode: .automatic),
-                    prompt: "Search all logins")
+        }
         .textInputAutocapitalization(.never).autocorrectionDisabled()
     }
 
@@ -840,7 +911,7 @@ struct AutoFillSheet: View {
                 ForEach(items, id: \.0.id) { item, r in
                     row(item, used: showUsed ? r.lastUsed.map { LoginRank.usedLabel($0, now: .now) } : nil, chip: r.chipHost)
                 }
-            } header: { Text(title).textCase(.uppercase) }
+            } header: { AFHeader(title) }
         }
     }
 
@@ -849,13 +920,14 @@ struct AutoFillSheet: View {
             HStack(spacing: 12) {
                 AFTile(side: 34) { Text(String(r.title.prefix(1)).uppercased()).font(.subheadline.weight(.semibold)) }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(r.title).font(.body.weight(.medium)).lineLimit(1)
-                    Text(r.user).font(.footnote.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
+                    Text(r.title).font(.callout.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                    Text(r.user).font(.caption.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1).minimumScaleFactor(0.8)
                 }
-                Spacer()
-                if let used { Text(used).font(.footnote).foregroundStyle(t.textSecondary).lineLimit(1) }
+                .layoutPriority(1)
+                Spacer(minLength: 4)
+                if let used { Text(used).font(.caption).foregroundStyle(t.textSecondary).lineLimit(1).fixedSize() }
                 if let chip {
-                    Text(chip).font(.caption.monospaced().weight(.medium)).lineLimit(1)
+                    Text(chip).font(.caption2.monospaced().weight(.medium)).lineLimit(1)
                         .padding(.horizontal, 8).padding(.vertical, 4).background(t.tile, in: Capsule())
                 }
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
@@ -870,6 +942,8 @@ struct AutoFillSheet: View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             let searching = m.searching || !m.query.isEmpty
             let rows = searching ? m.codeSearchResults : m.codeLogins
+            VStack(spacing: 0) {
+            if searching { AFSearchField(prompt: "Search all one-time codes", active: true) }
             List {
                 if rows.isEmpty {
                     Section {
@@ -886,16 +960,17 @@ struct AutoFillSheet: View {
                     Section {
                         ForEach(rows) { codeRow($0, now: ctx.date) }
                     } header: {
-                        Text(searching ? "\(rows.count) results"
-                                       : "One-time codes for \(Site.registrableDomain(m.host) ?? m.host)").textCase(.uppercase)
+                        AFHeader(searching ? "\(rows.count) results"
+                                   : "One-time codes for \(Site.registrableDomain(m.host) ?? m.host)")
                     }
                 }
-                Section {} footer: { Text("Tap a code to fill it. Codes change every 30 seconds.").font(.footnote) }
+                Section {
+                    if !searching { AFSearchField(prompt: "Search all one-time codes", active: false) }
+                } footer: { Text("Tap a code to fill it. Codes change every 30 seconds.").font(.footnote) }
+            }
+            .listStyle(.insetGrouped)
             }
         }
-        .listStyle(.insetGrouped)
-        .searchable(text: $m.query, isPresented: $m.searching, placement: .navigationBarDrawer(displayMode: .automatic),
-                    prompt: "Search all one-time codes")
         .textInputAutocapitalization(.never).autocorrectionDisabled()
     }
 
@@ -905,7 +980,7 @@ struct AutoFillSheet: View {
                 HStack(spacing: 12) {
                     AFTile(side: 34) { Text(String(r.title.prefix(1)).uppercased()).font(.subheadline.weight(.semibold)) }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(r.title) \u{00B7} \(r.user)").font(.body.weight(.medium)).lineLimit(1)
+                        (Text(r.title) + Text(" \u{00B7} \(r.user)").foregroundStyle(t.textSecondary)).font(.body.weight(.medium)).lineLimit(1)
                         Text(AFCode.grouped(c.code)).font(.body.monospaced().weight(.medium))
                             .accessibilityIdentifier("af-code-\(r.title)-\(r.user)")
                     }
@@ -931,7 +1006,8 @@ struct AutoFillSheet: View {
                     } else if m.signedIn {
                         PrimaryButton(title: "Try again", id: "af-retry") { Task { await m.start() } }
                     }
-                    GlassButton(title: "Cancel", id: "af-error-cancel") { m.close() }
+                    Button("Cancel") { m.close() }.font(.headline).foregroundStyle(.primary).padding(.vertical, 8)
+                        .accessibilityIdentifier("af-error-cancel")
                 }
                 .padding(.horizontal, 20).padding(.bottom, 8)
             }
@@ -1011,10 +1087,34 @@ struct AFSaveBody: View {
             } header: {
                 heading("Change password for \(site)", "Pick the saved login to update.", id: "af-pick-title")
             }
+            if m.saveRequest != nil {
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text(m.saveRequest?.password ?? "").font(.callout.monospaced()).lineLimit(1).minimumScaleFactor(0.6)
+                                .accessibilityIdentifier("af-new-password")
+                            Spacer(minLength: 8)
+                            Button { m.regenerateNewPassword() } label: {
+                                Label("New", systemImage: "arrow.triangle.2.circlepath").font(.footnote.weight(.medium))
+                                    .padding(.horizontal, 10).padding(.vertical, 6).background(t.tile, in: Capsule())
+                            }.buttonStyle(.plain).accessibilityIdentifier("af-new-generate")
+                        }
+                        let b = m.newPasswordBits
+                        let lit = b >= 100 ? 4 : b >= 75 ? 3 : b >= 50 ? 2 : 1
+                        HStack(spacing: 6) {
+                            ForEach(1...4, id: \.self) { i in
+                                Capsule().fill(i <= lit ? (b >= 50 ? t.green : t.red) : t.tile).frame(height: 4)
+                            }
+                            Text("\(b >= 100 ? "Very strong" : b >= 75 ? "Strong" : b >= 50 ? "Fair" : "Weak") \u{00B7} \(b) bits")
+                                .font(.footnote).foregroundStyle(t.textSecondary).lineLimit(1).fixedSize().padding(.leading, 4)
+                        }
+                    }.padding(.vertical, 4)
+                } header: { AFHeader("New password") }
+            }
         }
         .listStyle(.insetGrouped)
         .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: "Continue", id: "af-pick-continue") { m.confirmPick() }
+            PrimaryButton(title: "Use and update the login", id: "af-pick-continue") { m.confirmPick() }
                 .disabled(m.saveTarget == nil).padding(.horizontal, 20).padding(.bottom, 8)
         }
     }
@@ -1121,7 +1221,7 @@ struct AutoFillConfigView: View {
 
     private func configRow(_ symbol: String, _ title: String, _ text: String, id: String) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol).font(.body).frame(width: 32).padding(.top, 2).accessibilityHidden(true)
+            Image(systemName: symbol).font(.body).rotationEffect(.degrees(symbol == "key" ? 225 : 0)).frame(width: 32).padding(.top, 2).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline.weight(.regular))
                 Text(text).font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
