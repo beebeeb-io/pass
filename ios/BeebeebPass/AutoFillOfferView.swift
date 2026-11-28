@@ -22,10 +22,13 @@ struct AutoFillOfferView: View {
                 Circle().trim(from: 0.0, to: 0.72).stroke(t.text, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
-            Image(systemName: status.isOn ? "checkmark" : "pencil")
-                .font(status.isOn ? .title.weight(.regular) : .largeTitle.weight(.light)).imageScale(.large)
-                .foregroundStyle(t.text)
-                .accessibilityHidden(true)
+            if status.isOn {
+                Image(systemName: "checkmark").font(.title.weight(.regular)).imageScale(.large)
+                    .foregroundStyle(t.text).accessibilityHidden(true)
+            } else {
+                OutlinePencil().stroke(t.text, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                    .frame(width: 44, height: 44).accessibilityHidden(true)
+            }
         }.frame(width: 112, height: 112)
     }
 
@@ -90,5 +93,23 @@ struct AutoFillOfferView: View {
         } else {
             content
         }
+    }
+}
+
+/// The outlined pencil PI-S01 / PI-S02 draw (no outlined pencil exists in SF Symbols): tip lower left, ferrule line.
+private struct OutlinePencil: Shape {
+    func path(in r: CGRect) -> Path {
+        // Drawn horizontally in a unit box (tip left), then turned 45 degrees about the centre.
+        var p = Path()
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+        p.move(to: pt(0.0, 0.5)); p.addLine(to: pt(0.2, 0.32)); p.addLine(to: pt(0.82, 0.32))
+        p.addQuadCurve(to: pt(0.82, 0.68), control: pt(1.0, 0.5))
+        p.addLine(to: pt(0.2, 0.68)); p.closeSubpath()
+        p.move(to: pt(0.2, 0.32)); p.addLine(to: pt(0.2, 0.68))
+        p.move(to: pt(0.7, 0.32)); p.addLine(to: pt(0.7, 0.68))
+        let m = CGAffineTransform(translationX: -0.5, y: -0.5).rotated(by: -.pi / 4)
+            .concatenating(CGAffineTransform(scaleX: r.width * 0.9, y: r.height * 0.9))
+            .concatenating(CGAffineTransform(translationX: r.midX, y: r.midY))
+        return p.applying(m)
     }
 }
