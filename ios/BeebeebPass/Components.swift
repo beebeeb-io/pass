@@ -57,6 +57,8 @@ struct PrimaryButton: View {
     @Environment(\.isEnabled) private var isEnabled
     let title: String
     var systemImage: String? = nil
+    /// Degrees applied to the `systemImage` glyph only (the frames' tilted key).
+    var imageRotation: Double = 0
     var busy = false
     var id: String
     let action: () -> Void
@@ -67,7 +69,7 @@ struct PrimaryButton: View {
                     ProgressView()
                 } else if let systemImage {
                     HStack(spacing: 8) {
-                        Image(systemName: systemImage).accessibilityHidden(true)
+                        Image(systemName: systemImage).rotationEffect(.degrees(imageRotation)).accessibilityHidden(true)
                         Text(title)
                     }.font(.headline)
                 } else {

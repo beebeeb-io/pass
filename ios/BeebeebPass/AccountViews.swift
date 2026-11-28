@@ -264,10 +264,11 @@ struct DeleteInfoView: View {
             Section {
                 // Icon in its own column: the body text starts under the banner's title, not under the icon.
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Image(systemName: "exclamationmark.circle").font(.subheadline.weight(.semibold)).foregroundStyle(t.redText)
+                    Image(systemName: "exclamationmark.circle").font(.footnote.weight(.semibold)).foregroundStyle(t.redText)
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Nothing can be recovered afterwards").font(.subheadline.weight(.semibold)).foregroundStyle(t.redText)
+                    VStack(alignment: .leading, spacing: 2) {
+                        // The frame draws the banner title in the text colour at the banner's small size; only the icon is red.
+                        Text("Nothing can be recovered afterwards").font(.footnote.weight(.semibold)).foregroundStyle(t.text)
                         Text("Within 30 days your encrypted data is permanently shredded. After that, not you, not us and not a court order can get it back.")
                             .font(.footnote).foregroundStyle(t.text)
                     }
