@@ -52,7 +52,10 @@ private struct IconPrimaryButton: View {
             ZStack {
                 if busy { ProgressView() } else {
                     Label { Text(title) } icon: {
-                        Image(systemName: icon).rotationEffect(.degrees(icon == "key" ? -45 : 0))
+                        if icon == "key" {
+                            PlainKey().stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                                .frame(width: 22, height: 22).accessibilityHidden(true)
+                        } else { Image(systemName: icon) }
                     }.font(.headline)
                 }
             }.frame(maxWidth: .infinity)
@@ -349,8 +352,8 @@ struct LocalMasterKeyView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
                 LocalHeader(lit: 1, name: "Master key")
-                ScreenTitle(title: "Your master key words",
-                            sub: "Your master key words: 12 words. Your password only unlocks it on this device. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it.")
+                ScreenTitle(title: "Your master key",
+                            sub: "Your master key: 12 words. Your password only unlocks it on this device. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it.")
                 // Three columns as in PI-K10; two at the accessibility text sizes so a word still fits its cell.
                 let cols = sizeCategory.isAccessibilitySize ? 2 : 3
                 Grid(horizontalSpacing: 8, verticalSpacing: 8) {
@@ -369,14 +372,14 @@ struct LocalMasterKeyView: View {
                     VStack(spacing: 10) { copyButton; saveButton }
                 }
                 Text("Write them on paper. Don't screenshot them or send them.").font(.subheadline).foregroundStyle(t.textTertiary)
-                Toggle(isOn: $saved) { Text("I saved my master key").font(.subheadline).multilineTextAlignment(.leading) }
+                Toggle(isOn: $saved) { Text("I have saved my master key somewhere safe, outside Beebeeb.").font(.subheadline).multilineTextAlignment(.leading) }
                     .toggleStyle(CheckToggle()).accessibilityIdentifier("master-saved")
                 ErrorLine(text: app.error)
             }
             .padding(.horizontal, 20).padding(.bottom, 12)
         }
         .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: "Continue", busy: false, id: "master-verify") { app.localMasterSaved() }
+            PrimaryButton(title: "I saved it, verify", busy: false, id: "master-verify") { app.localMasterSaved() }
                 .disabled(!saved)
                 .padding(.horizontal, 20).padding(.bottom, 12)
         }
@@ -1081,5 +1084,20 @@ struct LocalLockedView: View {
             }
             Spacer(minLength: 0)
         }.padding(.horizontal, 16).padding(.vertical, 12)
+    }
+}
+
+/// The plain key PI-O05 draws on Verify master key: a ring bow, a shaft up to the right and one tooth.
+private struct PlainKey: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let c = CGPoint(x: r.minX + r.width * 0.28, y: r.maxY - r.height * 0.28), rad = r.width * 0.2
+        p.addEllipse(in: CGRect(x: c.x - rad, y: c.y - rad, width: rad * 2, height: rad * 2))
+        let d = rad / 2.0.squareRoot()
+        let a = CGPoint(x: c.x + d, y: c.y - d), b = CGPoint(x: r.maxX - r.width * 0.06, y: r.minY + r.height * 0.06)
+        p.move(to: a); p.addLine(to: b)
+        let t1 = CGPoint(x: a.x + (b.x - a.x) * 0.72, y: a.y + (b.y - a.y) * 0.72)
+        p.move(to: t1); p.addLine(to: CGPoint(x: t1.x + r.width * 0.13, y: t1.y + r.width * 0.13))
+        return p
     }
 }

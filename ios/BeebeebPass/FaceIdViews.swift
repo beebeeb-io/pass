@@ -53,7 +53,7 @@ struct FaceIdOfferView: View {
             Spacer()
             VStack(spacing: 6) {
                 if ok {
-                    PrimaryButton(title: "Turn on Face ID", busy: app.busy, id: "faceid-enable") {
+                    PrimaryButton(title: "Turn on Face ID", systemImage: "faceid", busy: app.busy, id: "faceid-enable") {
                         Task { if local { await app.localEnableFaceID() } else { await app.enableFaceID() } }
                     }
                     Button("Not now, I'll use my password") { if local { app.localSkipFaceID() } else { app.endFaceIdOffer() } }
