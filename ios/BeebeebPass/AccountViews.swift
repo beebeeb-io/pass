@@ -254,6 +254,9 @@ struct DeleteInfoView: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         List {
+            // The frame wraps this title over two lines; the system large title truncates it, so it is drawn here.
+            Text("Delete your Beebeeb account").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
             Section {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Nothing can be recovered afterwards", systemImage: "exclamationmark.circle").font(.subheadline.weight(.semibold))
@@ -269,19 +272,52 @@ struct DeleteInfoView: View {
                 AcctRow(icon: "iphone", title: "Every device", sub: "Signed out at next contact").listRowBackground(t.card)
             } header: { Text("What gets deleted") } footer: { Text("Audit logs are kept for 12 months (GDPR Art. 17).") }
         }
-        .accountList(t).navigationTitle("Delete your Beebeeb account").navigationBarTitleDisplayMode(.large)
+        .accountList(t).navigationTitle("").navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
                 NavigationLink { DeleteConfirmView() } label: {
                     Text("Continue").font(.headline).frame(maxWidth: .infinity)
                 }.buttonStyle(.glassProminent).controlSize(.large).tint(t.red).accessibilityIdentifier("delete-continue")
-                GlassButton(title: "Cancel", id: "delete-cancel") { dismiss() }
+                Button { dismiss() } label: { Text("Cancel").font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 44) }
+                    .buttonStyle(.plain).accessibilityIdentifier("delete-cancel")
             }.padding(.horizontal, 16).padding(.bottom, 8)
         }
     }
 }
 
-/// PI-A59: type DELETE (a Form field), then the password step-up on the next pushed screen.
+/// A text field the way PI-A59 / A60 / A61 draw it: small label above, card with a ring (amber while focused, red on error).
+private struct DeleteField<Content: View>: View {
+    @Environment(\.theme) private var t
+    let label: String
+    var focused = false, failed = false
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(.footnote).foregroundStyle(t.textSecondary).padding(.leading, 4)
+            content().padding(.horizontal, 14).frame(minHeight: 46)
+                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                .overlay(RoundedRectangle(cornerRadius: Radius.xl)
+                    .stroke(failed ? t.red : focused ? t.accent : t.cardBorder, lineWidth: failed || focused ? 2 : 0.5))
+        }
+    }
+}
+
+/// The red full-width button of the delete steps; dimmed when disabled, as PI-A59 draws it.
+private struct DeleteButton: View {
+    @Environment(\.theme) private var t
+    @Environment(\.isEnabled) private var isEnabled
+    let id: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Text("Delete account").font(.headline).foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: 50)
+                .background(t.red.opacity(isEnabled ? 1 : 0.45), in: RoundedRectangle(cornerRadius: Radius.xl))
+        }.buttonStyle(.plain).accessibilityIdentifier(id)
+    }
+}
+
+/// PI-A59: type DELETE, tick that the data cannot be recovered, then the password step-up on the next screen.
 struct DeleteConfirmView: View {
     @Environment(\.theme) private var t
     @State private var typed = ""
@@ -290,78 +326,101 @@ struct DeleteConfirmView: View {
     @FocusState private var focus: Bool
     private var ready: Bool { typed == "DELETE" && understood }
     var body: some View {
-        Form {
-            Section {
-                TextField("", text: $typed).font(.bbMono).textInputAutocapitalization(.characters)
-                    .autocorrectionDisabled().focused($focus).accessibilityIdentifier("delete-typed")
-                    .listRowBackground(t.card)
-            } header: { Text("Type DELETE") } footer: { Text("Then you will confirm it is you.") }
-            Section {
-                Toggle("I understand my data is encrypted and cannot be recovered after deletion.", isOn: $understood)
-                    .font(.footnote).tint(t.accent).accessibilityIdentifier("delete-understood").listRowBackground(t.card)
-            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Then you will confirm it is you.").foregroundStyle(t.textSecondary)
+                DeleteField(label: "Type DELETE", focused: focus) {
+                    TextField("", text: $typed).font(.bbMono).textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled().focused($focus).submitLabel(.done).onSubmit { focus = false }
+                        .accessibilityIdentifier("delete-typed")
+                }
+                Button { understood.toggle() } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: understood ? "checkmark.square.fill" : "square").font(.title3)
+                            .foregroundStyle(understood ? t.accent : t.textTertiary)
+                        Text("I understand my data is encrypted and cannot be recovered after deletion.")
+                            .font(.footnote).foregroundStyle(t.textSecondary).multilineTextAlignment(.leading)
+                    }
+                }.buttonStyle(.plain).accessibilityAddTraits(.isButton).accessibilityValue(understood ? "1" : "0")
+                    .accessibilityIdentifier("delete-understood")
+            }.padding(.horizontal, 20).padding(.top, 4)
         }
-        .scrollContentBackground(.hidden).background(t.surface)
-        .navigationTitle("Type DELETE to confirm").navigationBarTitleDisplayMode(.large)
+        .background(t.bg.ignoresSafeArea())
+        .navigationTitle("Type DELETE to confirm").navigationBarTitleDisplayMode(.large).toolbar(.hidden, for: .tabBar)
         .navigationDestination(isPresented: $step2) { DeletePasswordView() }
         .safeAreaInset(edge: .bottom) {
-            Button { focus = false; step2 = true } label: { Text("Delete account").font(.headline).frame(maxWidth: .infinity) }
-                .buttonStyle(.glassProminent).controlSize(.large).tint(t.red).disabled(!ready)
-                .accessibilityIdentifier("delete-account").padding(.horizontal, 16).padding(.bottom, 8)
+            DeleteButton(id: "delete-account") { focus = false; step2 = true }.disabled(!ready)
+                .padding(.horizontal, 16).padding(.bottom, 8)
         }
         .onAppear { focus = true }
     }
 }
 
-/// PI-A60 / A61: password step-up (a Form field), then PI-A62 once the account is gone.
+/// PI-A60 / A61: password step-up, then PI-A62 once the account is gone.
+/// NEEDS DATA PI-A60: "Confirm with Face ID instead": the app has no step-up by Face ID (stepUp takes the password).
 struct DeletePasswordView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @State private var password = ""
+    @State private var shown = false
     @State private var err: String?
     @State private var busy = false
     @State private var done = false
     @FocusState private var focus: Bool
     var body: some View {
         Group { if done { deletedView } else { passwordStep } }
-            .background(t.surface.ignoresSafeArea())
-            .navigationBarBackButtonHidden(done)
+            .background(t.bg.ignoresSafeArea())
+            .navigationBarBackButtonHidden(done).toolbar(done ? .hidden : .automatic, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
     }
     private var passwordStep: some View {
-        Form {
-            Section {
-                HStack {
-                    Image(systemName: "lock").foregroundStyle(t.textTertiary)
-                    SecureField("", text: $password).focused($focus).accessibilityIdentifier("delete-password")
-                }.listRowBackground(t.card)
-            } header: { Text("Password") } footer: {
-                if let err { Text(err).foregroundStyle(t.redText).accessibilityIdentifier("delete-error") }
-                else { Text("Enter your password to delete your account.") }
-            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Enter your password to permanently delete your account. This cannot be undone.")
+                    .foregroundStyle(t.textSecondary).padding(.bottom, 8)
+                DeleteField(label: "Password", focused: focus, failed: err != nil) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "lock").foregroundStyle(t.textTertiary)
+                        Group {
+                            if shown { TextField("", text: $password) } else { SecureField("", text: $password) }
+                        }.textInputAutocapitalization(.never).autocorrectionDisabled().focused($focus).submitLabel(.go)
+                            .onSubmit { if !password.isEmpty && !busy { Task { await go() } } }
+                            .accessibilityIdentifier("delete-password")
+                        Button { shown.toggle() } label: { Image(systemName: shown ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
+                            .accessibilityLabel(shown ? "Hide password" : "Show password").accessibilityIdentifier("delete-reveal")
+                    }
+                }
+                if let err {
+                    Text(err).font(.footnote).foregroundStyle(t.redText).padding(.leading, 4).accessibilityIdentifier("delete-error")
+                }
+            }.padding(.horizontal, 20).padding(.top, 4)
         }
-        .scrollContentBackground(.hidden).background(t.surface)
         .navigationTitle("Confirm it's you").navigationBarTitleDisplayMode(.large)
         .safeAreaInset(edge: .bottom) {
-            Button { Task { await go() } } label: { Text("Delete account").font(.headline).frame(maxWidth: .infinity) }
-                .buttonStyle(.glassProminent).controlSize(.large).tint(t.red).disabled(password.isEmpty || busy)
-                .accessibilityIdentifier("delete-confirm-password").padding(.horizontal, 16).padding(.bottom, 8)
+            DeleteButton(id: "delete-confirm-password") { Task { await go() } }.disabled(password.isEmpty || busy)
+                .padding(.horizontal, 16).padding(.bottom, 8)
         }
         .onAppear { focus = true }
     }
     private var deletedView: some View {
         VStack(spacing: 14) {
             Spacer()
-            Image(systemName: "checkmark.circle").font(.largeTitle).imageScale(.large).foregroundStyle(t.textSecondary)
-            Text("Your account was deleted").font(.title.bold()).multilineTextAlignment(.center).accessibilityIdentifier("delete-done-title")
-            Text("You're signed out on this iPhone. Within 30 days your encrypted data is permanently shredded.")
+            Image(systemName: "checkmark").font(.title).foregroundStyle(t.textSecondary)
+                .frame(width: 72, height: 72).background(t.tile, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            Text("Your account was deleted").font(.largeTitle.bold()).multilineTextAlignment(.center)
+                .accessibilityIdentifier("delete-done-title")
+            Text("You're signed out of every Beebeeb app on this iPhone. Other devices are signed out the next time they contact Beebeeb. Within 30 days your encrypted data is permanently shredded.")
                 .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
             Spacer()
-            PrimaryButton(title: "Done", id: "delete-done") { Task { await app.signOut() } }
+            Button { Task { await app.signOut() } } label: {
+                Text("Done").font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 50)
+                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+            }.buttonStyle(.plain).accessibilityIdentifier("delete-done")
         }.padding(.horizontal, 24).padding(.bottom, 12)
     }
     private static func isWrongPassword(_ e: Error) -> Bool {
-        if case PassFfiError.Failed(let m) = e { return m.contains("wrong_password") }
-        return false
+        AppModel.message(e) == "Wrong email or password."   // the step-up's wrong-password error, however the server words it
     }
     private func go() async {
         busy = true; defer { busy = false }
@@ -375,8 +434,7 @@ struct DeletePasswordView: View {
             KeyStore().wipe()
             password = ""; err = nil; done = true
         } catch {
-            password = ""
-            err = Self.isWrongPassword(error) ? "That password is not right. Try again." : AppModel.message(error)
+            err = Self.isWrongPassword(error) ? "Incorrect password. Nothing was deleted." : AppModel.message(error)
         }
     }
 }
