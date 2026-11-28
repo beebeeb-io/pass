@@ -5,10 +5,16 @@ import SwiftUI
 private struct AcctRow: View {
     @Environment(\.theme) private var t
     let icon: String, title: String
-    var sub: String?, value: String?, red = false
+    var sub: String?, value: String?, red = false, tile = false
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 30
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).frame(width: 22).foregroundStyle(red ? t.redText : t.textSecondary)
+            if tile {
+                Image(systemName: icon).font(.subheadline).foregroundStyle(t.textSecondary)
+                    .frame(width: side, height: side).background(t.tile, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                Image(systemName: icon).frame(width: 22).foregroundStyle(red ? t.redText : t.textSecondary)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).foregroundStyle(red ? t.redText : t.text)
                 if let sub { Text(sub).font(.footnote).foregroundStyle(t.textSecondary) }
@@ -43,15 +49,13 @@ struct AccountView: View {
                 }.padding(.vertical, 4).listRowBackground(t.card)
             }
             Section {
-                AcctRow(icon: "key", title: "Recovery phrase", sub: "Shown once at sign-up").listRowBackground(t.card)
+                AcctRow(icon: "key", title: "Recovery phrase", sub: "Shown once at sign-up", tile: true).listRowBackground(t.card)
             } header: { Text("Recovery") } footer: {
                 Text("We can't show it again. Keep your 12 words on paper or in a password manager.")
             }
             Section {
                 HStack(spacing: 12) {
-                    Image(systemName: "key").frame(width: 22).foregroundStyle(t.textSecondary)
-                    Text("Pass").foregroundStyle(t.text)
-                    Spacer()
+                    AcctRow(icon: "key", title: "Pass", tile: true)
                     Text("This app").font(.caption.weight(.semibold)).foregroundStyle(t.textSecondary)
                         .padding(.horizontal, 8).padding(.vertical, 4).background(t.badge, in: Capsule())
                 }.frame(minHeight: 44).listRowBackground(t.card)
@@ -168,7 +172,10 @@ struct DevicesView: View {
                             }
                             Spacer()
                             if r.current {
-                                Text("This iPhone").font(.caption.weight(.semibold)).foregroundStyle(t.green)
+                                HStack(spacing: 5) {
+                                    Circle().fill(t.green).frame(width: 6, height: 6)
+                                    Text("This iPhone")
+                                }.font(.caption.weight(.semibold)).foregroundStyle(t.green)
                                     .padding(.horizontal, 8).padding(.vertical, 4).background(t.green.opacity(0.15), in: Capsule())
                             } else {
                                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
@@ -209,8 +216,8 @@ struct DevicesView: View {
                 }
             }.accessibilityIdentifier("device-confirm-confirm")
             Button("Cancel", role: .cancel) {}.accessibilityIdentifier("device-confirm-cancel")
-        } message: { _ in
-            Text("Beebeeb on that device is signed out the next time it contacts Beebeeb. Its encrypted data stays on that device until it is removed there.")
+        } message: { r in
+            Text("\(r.client.isEmpty ? "Beebeeb" : r.client) on that device is signed out the next time it contacts Beebeeb. Its encrypted data stays on that device until it is removed there.")
         }
         .task { await load() }
     }
