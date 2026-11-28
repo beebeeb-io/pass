@@ -65,7 +65,15 @@ final class UpgradeModel: ObservableObject {
     var hasAccountVaults: Bool { !(plan?.accountVaults.isEmpty ?? true) }
     var canCancel: Bool { step != .progress && step != .done }
 
-    private func fail(_ e: Error) { error = Self.calm(e) }
+    private func fail(_ e: Error) {
+        error = Self.calm(e)
+        #if DEBUG
+        // Kind and HTTP status only; never the message itself (it can carry a word, key or token).
+        let raw = "\(e)"
+        let http = raw.range(of: #"\b[1-5][0-9]{2}\b"#, options: .regularExpression).map { String(raw[$0]) } ?? "none"
+        NSLog("bb-upgrade-fail step=%@ kind=%@ http=%@", String(describing: step), String(raw.prefix { $0 != "(" }), http)
+        #endif
+    }
 
     /// Calm copy for every raw code the upgrade calls can return; no code text is ever shown.
     nonisolated static func calm(_ e: Error) -> String {

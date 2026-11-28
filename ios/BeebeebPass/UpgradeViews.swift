@@ -165,7 +165,7 @@ private struct IntroStep: View {
 
     /// PI-O17. NEEDS DATA PI-O17: the account email and "N of M items are up" (no source before sign-in).
     @ViewBuilder private var resumeBody: some View {
-        Spacer()
+        Spacer().frame(height: 44)   // the frame sets the lockup in the top third, not the middle
         Wordmark(size: 44).frame(maxWidth: .infinity).padding(.bottom, Space.lg).accessibilityIdentifier("upgrade-wordmark")
         Title("Finish turning on sync", "Pass stopped while uploading. Your vault is still on this iPhone.", centered: true)
         Spacer()
@@ -345,11 +345,11 @@ private struct ProveStep: View {
                 Text("This vault").tag(false)
                 Text("My account").tag(true)
             }
-            .pickerStyle(.segmented).padding(.top, Space.lg).accessibilityIdentifier("upgrade-prove-type")
+            .pickerStyle(.segmented).padding(.top, Space.md).accessibilityIdentifier("upgrade-prove-type")
             if typing {
                 VStack(spacing: 7) {
                     ForEach(0..<4, id: \.self) { r in HStack(spacing: 6) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } } }
-                }.padding(.top, Space.lg)
+                }.padding(.top, Space.md)
             }
             if m.wrongPhrase {
                 Label("That phrase doesn't belong to this account. Check each word and try again.", systemImage: "exclamationmark.circle")
