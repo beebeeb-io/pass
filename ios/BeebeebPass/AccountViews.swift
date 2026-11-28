@@ -255,16 +255,24 @@ struct DeleteInfoView: View {
     var body: some View {
         List {
             // The frame wraps this title over two lines; the system large title truncates it, so it is drawn here.
-            Text("Delete your Beebeeb account").font(.title.bold()).accessibilityAddTraits(.isHeader)
-                .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+            // The line under the title sits in the title's row, so both start at the same x (PI-A58).
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Delete your Beebeeb account").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                Text("This cannot be undone. Read carefully.").font(.subheadline).foregroundStyle(t.text)
+            }
+            .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
             Section {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Nothing can be recovered afterwards", systemImage: "exclamationmark.circle").font(.subheadline.weight(.semibold))
-                        .foregroundStyle(t.redText)
-                    Text("Within 30 days your encrypted data is permanently shredded. After that, not you, not us and not a court order can get it back.")
-                        .font(.footnote).foregroundStyle(t.text)
+                // Icon in its own column: the body text starts under the banner's title, not under the icon.
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: "exclamationmark.circle").font(.subheadline.weight(.semibold)).foregroundStyle(t.redText)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Nothing can be recovered afterwards").font(.subheadline.weight(.semibold)).foregroundStyle(t.redText)
+                        Text("Within 30 days your encrypted data is permanently shredded. After that, not you, not us and not a court order can get it back.")
+                            .font(.footnote).foregroundStyle(t.text)
+                    }
                 }.padding(.vertical, 4).listRowBackground(t.red.opacity(0.15))
-            } header: { Text("This cannot be undone. Read carefully.").textCase(nil).font(.subheadline) }
+            }
             Section {
                 AcctRow(icon: "folder", title: "Every product's data", sub: "Drive, Pass, VPN, Chat and Mail").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                 AcctRow(icon: "link", title: "Shared links", sub: "Stop working at once").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
