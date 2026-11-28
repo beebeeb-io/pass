@@ -417,8 +417,7 @@ final class AppModel: ObservableObject {
     // MARK: lock
 
     func lock() {
-        PasskeyIdentities.invalidate()   // pa-112: a sync in flight must not write after this lock
-        Task { await PasskeyIdentities.clear() }   // po-i16
+        PasskeyIdentities.invalidate()   // pa-112: a sync in flight must not write after this lock; the identities stay (Guus 2026-11-27)
         session.lock(); items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []
         faceIdFailed = false
         if localUnlocked {
@@ -498,6 +497,13 @@ final class AppModel: ObservableObject {
         Task { await PasskeyIdentities.sync(session: s) }   // po-i16: after unlock and every save/delete
     }
 
+    /// Every return to the foreground (App.swift, after `AutoFillStatus.refresh()`): writes the identities when unlocked and
+    /// AutoFill is on. iOS may have changed the store while Pass was away.
+    func writeIdentitiesOnForeground() async {
+        guard stage == .unlocked, AutoFillStatus.shared.isOn else { return }
+        await PasskeyIdentities.sync(session: session)
+    }
+
     func totp(_ secret: String) -> TotpState? {
         try? totpState(secretOrUri: secret, unixSecs: UInt64(Date().timeIntervalSince1970))
     }
@@ -510,6 +516,7 @@ final class AppModel: ObservableObject {
         let f = fetch
         _ = await run({ f.revoke(); return true })
         await PasskeyIdentities.clear()   // po-i16
+        LoginUsage.removeAll()
         session.signOut()
         store.wipe()
         items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []; password = ""; email = ""
@@ -668,6 +675,7 @@ extension AppModel {
             _ = await run({ f.revoke(); return true })
         }
         await PasskeyIdentities.clear()
+        LoginUsage.removeAll()
         store.wipe()
         password = ""; email = ""
         SharedGate.invites = 0
@@ -696,7 +704,8 @@ extension AppModel {
 
     /// po-i13: the local vault was removed from this device (core call + Face ID Keychain item done): back to Welcome (PI-O01).
     func didRemoveLocalVault() {
-        Task { await PasskeyIdentities.clear() }   // po-i16
+        PasskeyIdentities.startClear()   // po-i16: queued now, so any later write lands behind it
+        LoginUsage.removeAll()
         session.lock()
         session = PassSession.signedOut(fetch: fetch)
         items = []; vaults = []; selected = nil
