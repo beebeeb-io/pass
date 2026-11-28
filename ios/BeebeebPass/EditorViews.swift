@@ -356,9 +356,10 @@ struct ItemEditor: View {
             if let icon { Image(systemName: icon).foregroundStyle(t.textTertiary).frame(width: 18) }
             Group {
                 if secure {
-                    // iOS leaves secure text out of screenshots, so the dots are drawn here; the field itself stays the input.
+                    // Dots are drawn here over a clear plain TextField: iOS leaves secure text out of screenshots, and a
+                    // SecureField next to a user name field is what makes iOS offer "Save Password?" (task 59).
                     ZStack(alignment: .leading) {
-                        SecureField(placeholder, text: text).foregroundStyle(.clear)
+                        TextField(placeholder, text: text).foregroundStyle(.clear).tint(t.accent)
                         if !text.wrappedValue.isEmpty {
                             Text(String(repeating: "\u{2022}", count: text.wrappedValue.count)).foregroundStyle(t.text)
                                 .lineLimit(1).allowsHitTesting(false).accessibilityHidden(true)
@@ -368,8 +369,10 @@ struct ItemEditor: View {
             }
             .focused($focus, equals: id)
             .font(mono ? .bbMono : .body)
-            .textInputAutocapitalization(url || mono || icon != nil ? .never : .sentences).autocorrectionDisabled(url || mono || icon != nil)
-            .keyboardType(url ? .URL : keyboard)
+            .textInputAutocapitalization(url || mono || icon != nil || secure ? .never : .sentences)
+            .autocorrectionDisabled(url || mono || icon != nil || secure)
+            .textContentType(nil)
+            .keyboardType(url ? .URL : secure && keyboard == .default ? .asciiCapable : keyboard)
             .accessibilityIdentifier(id)
             trailing()
         }
@@ -606,12 +609,18 @@ private struct NameFieldView: View {
                 Text("This is also the name an agent uses to ask for it.").font(.footnote).foregroundStyle(t.textSecondary).padding(.leading, 4)
                     .padding(.bottom, 14)
                 Text("Value").font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
-                Group { if masked { SecureField("Value", text: $value) } else { TextField("Value", text: $value) } }
-                    .font(masked ? .bbMono : .body).textInputAutocapitalization(.never).autocorrectionDisabled()
+                ZStack(alignment: .leading) {
+                    TextField("Value", text: $value).foregroundStyle(masked ? .clear : t.text).tint(t.accent)
+                        .accessibilityIdentifier("new-field-value")
+                    if masked && !value.isEmpty {
+                        Text(String(repeating: "\u{2022}", count: value.count)).foregroundStyle(t.text)
+                            .lineLimit(1).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                    .font(masked ? .bbMono : .body).textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(nil)
                     .padding(.horizontal, 14).frame(minHeight: 46)
                     .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
                     .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-                    .accessibilityIdentifier("new-field-value")
             }.padding(16)
         }
         .background(t.bg)
