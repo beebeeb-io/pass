@@ -76,19 +76,6 @@ struct SettingsView: View {
     private var accountBody: some View {
         List {
             Section {
-                NavigationLink { AccountView() } label: {
-                    HStack(spacing: 12) {
-                        Text(String(app.email.prefix(2)).uppercased()).font(.subheadline.weight(.semibold))
-                            .frame(width: avatar, height: avatar).background(t.tile, in: Circle())
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Account")
-                            Text(app.email).font(.caption.monospaced()).foregroundStyle(.secondary)
-                                .accessibilityIdentifier("settings-email")
-                        }
-                    }
-                }.accessibilityIdentifier("settings-account")
-            }
-            Section {
                 Button { vaultsSheet = true } label: { row("lock", "Vaults", "\(app.vaults.count)", chevron: true) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-vaults")
@@ -98,7 +85,7 @@ struct SettingsView: View {
                 Toggle(isOn: Binding(get: { app.faceIdEnabled }, set: { on in
                     if on { Task { await app.enableFaceID() } } else { app.disableFaceID() }
                 })) { iconLabel("faceid", "Face ID") }
-                    .disabled(!app.biometryAvailable && !app.faceIdEnabled).accessibilityIdentifier("faceid-toggle")
+                    .tint(t.accent).disabled(!app.biometryAvailable && !app.faceIdEnabled).accessibilityIdentifier("faceid-toggle")
                 Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
                 healthLink
                 NavigationLink { TravelView() } label: { row("airplane", "Travel mode", travel.map { $0 ? "On" : "Off" }) }
@@ -118,8 +105,19 @@ struct SettingsView: View {
                     } icon: { Image(systemName: "square.and.arrow.down").foregroundStyle(Color.primary).accessibilityIdentifier("row-icon-Import and export") }
                 }.accessibilityElement(children: .combine).accessibilityIdentifier("settings-import-export")
             } header: { head("Data") }
-            // PI-O18: Go offline and Sign out end the screen, in the Account section.
+            // PI-O18: the Account row, Go offline and Sign out end the screen, in the Account section.
             Section {
+                NavigationLink { AccountView() } label: {
+                    HStack(spacing: 12) {
+                        Text(String(app.email.prefix(2)).uppercased()).font(.subheadline.weight(.semibold))
+                            .frame(width: avatar, height: avatar).background(t.tile, in: Circle())
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Account")
+                            Text(app.email).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("settings-email")
+                        }
+                    }
+                }.accessibilityIdentifier("settings-account")
                 Button { goOffline = true } label: {
                     LabeledContent {
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
@@ -142,7 +140,7 @@ struct SettingsView: View {
         .listStyle(.insetGrouped)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
-        .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().presentationDetents([.fraction(0.62), .large]) }
         .onAppear { neverCount = Prefs.neverOffer.count }
         .sheet(isPresented: $confirmSignOut) { signOutSheet }
         .task {
@@ -210,7 +208,9 @@ struct SettingsView: View {
             }
             Section {
                 autoLockRow
-                row("faceid", "Face ID", app.localFaceIdOn() ? "On" : "Off")
+                // PI-S05: the frame draws a switch; it shows the stored state (turn it on in the setup, off by removing the vault).
+                Toggle(isOn: .constant(app.localFaceIdOn())) { iconLabel("faceid", "Face ID") }
+                    .tint(t.accent).allowsHitTesting(false).accessibilityIdentifier("faceid-state")
                 Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
                 Button { phraseGate = true } label: { row("key", "Master key", "Show", chevron: true) }
                     .buttonStyle(.plain)
@@ -247,7 +247,7 @@ struct SettingsView: View {
         .defaultScrollAnchor(UserDefaults.standard.bool(forKey: "BBDebugScrollEnd") ? .bottom : .top)
         #endif
         .sheet(isPresented: $syncSheet) { TurnOnSyncSheet() }
-        .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().presentationDetents([.fraction(0.62), .large]) }
         .onAppear { neverCount = Prefs.neverOffer.count }
         .sheet(isPresented: $phraseGate) { LocalPhraseSheet() }
         #if DEBUG
@@ -294,7 +294,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Sign out of Beebeeb Pass?").navigationBarTitleDisplayMode(.inline)
-        }.presentationDetents([.medium, .large])
+        }.presentationDetents([.fraction(0.62), .large])
     }
 
     /// PI-15 / PI-O08: the value in grey with a chevron, the choices in a menu.
@@ -401,7 +401,7 @@ struct VaultsSheet: View {
             }
             .navigationTitle("Vaults and types").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.accessibilityIdentifier("vaults-done") } }
-        }.presentationDetents([.medium, .large])
+        }.presentationDetents([.fraction(0.62), .large])
     }
 }
 
