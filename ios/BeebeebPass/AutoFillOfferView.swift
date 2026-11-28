@@ -40,10 +40,10 @@ struct AutoFillOfferView: View {
             } else {
                 Wordmark().frame(maxWidth: .infinity, alignment: .leading).padding(.top, Space.xl)
             }
-            VStack(spacing: local ? Space.lg : Space.sm) {
-                ring.padding(.top, 48).padding(.bottom, local ? Space.lg : 0)
+            VStack(spacing: Space.sm) {
+                ring.padding(.top, 48).padding(.bottom, local ? 28 : 0)
                 Text(status.isOn ? "AutoFill is on" : "Fill passwords in Safari\nand other apps")
-                    .font(.title.bold()).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .font(.largeTitle.bold()).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 Text(status.isOn
                      ? "Tap a login field in Safari or another app and Pass offers the logins you saved for it."
                      : "Tap a login field and Pass offers your saved logins. Nothing is filled until you pick one.")
@@ -62,7 +62,7 @@ struct AutoFillOfferView: View {
                 }
             }
             if !local {
-                Text("Step 3 of 3").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textTertiary)
+                Text("Step 3 of 3").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textSecondary)
                     .padding(.top, 20)
             }
         }

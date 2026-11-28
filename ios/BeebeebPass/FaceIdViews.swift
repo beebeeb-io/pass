@@ -45,7 +45,7 @@ struct FaceIdOfferView: View {
                         .font(.largeTitle.weight(.light)).imageScale(.large).foregroundStyle(ok ? t.text : t.textTertiary)
                 }.frame(width: 112, height: 112).padding(.top, 48)
                 Text(ok ? "Turn on Face ID" : "Face ID isn't available")
-                    .font(.title.bold())
+                    .font(local ? .title.bold() : .largeTitle.bold())
                 Text(ok
                      ? "Unlock Pass with a glance instead of typing your password. Face ID only unlocks Pass on this iPhone; your face data stays with iOS."
                      : "Face ID isn't set up on this iPhone, or Pass isn't allowed to use it. Unlock with your account password. You can turn Face ID on later in Settings.")
@@ -70,7 +70,7 @@ struct FaceIdOfferView: View {
                 }
             }
             if !local {
-                Text("Step 2 of 3").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textTertiary)
+                Text("Step 2 of 3").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textSecondary)
                     .padding(.top, 20)
             }
         }.padding(.horizontal, 20).padding(.bottom, 4)
