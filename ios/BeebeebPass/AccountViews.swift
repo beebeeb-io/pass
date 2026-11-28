@@ -5,10 +5,16 @@ import SwiftUI
 private struct AcctRow: View {
     @Environment(\.theme) private var t
     let icon: String, title: String
-    var sub: String?, value: String?, red = false
+    var sub: String?, value: String?, red = false, tile = false
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 30
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).frame(width: 22).foregroundStyle(red ? t.redText : t.textSecondary)
+            if tile {
+                Image(systemName: icon).font(.subheadline).foregroundStyle(t.textSecondary)
+                    .frame(width: side, height: side).background(t.tile, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                Image(systemName: icon).frame(width: 22).foregroundStyle(red ? t.redText : t.textSecondary)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).foregroundStyle(red ? t.redText : t.text)
                 if let sub { Text(sub).font(.footnote).foregroundStyle(t.textSecondary) }
@@ -19,10 +25,13 @@ private struct AcctRow: View {
     }
 }
 
+/// Section header as the frames draw it: small capitals.
+private func head(_ title: String) -> some View { Text(title).font(.footnote).textCase(.uppercase) }
+
 private extension View {
     /// Inset-grouped list on the app surface, rows on the card colour.
     func accountList(_ t: Theme) -> some View {
-        self.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(t.surface)
+        self.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(t.bg)
     }
 }
 
@@ -39,24 +48,27 @@ struct AccountView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(app.email).font(.subheadline.monospaced()).lineLimit(1).minimumScaleFactor(0.7)
                             .accessibilityIdentifier("account-email")
-                        Text("Beebeeb account").font(.footnote).foregroundStyle(t.textSecondary)
                     }
                 }.padding(.vertical, 4).listRowBackground(t.card)
             }
             Section {
-                AcctRow(icon: "key", title: "Recovery phrase", sub: "Shown once at sign-up").listRowBackground(t.card)
-            } header: { Text("Recovery") } footer: {
+                AcctRow(icon: "key", title: "Recovery phrase", sub: "Shown once at sign-up", tile: true).listRowBackground(t.card)
+            } header: { head("Recovery") } footer: {
                 Text("We can't show it again. Keep your 12 words on paper or in a password manager.")
             }
             Section {
-                AcctRow(icon: "key", title: "Pass", value: "This app").listRowBackground(t.card)
-            } header: { Text("This account uses") } footer: {
-                Text("One account and one phrase for every product; each keeps its own encryption keys.")
+                HStack(spacing: 12) {
+                    AcctRow(icon: "key", title: "Pass", tile: true)
+                    Text("This app").font(.caption.weight(.semibold)).foregroundStyle(t.textSecondary)
+                        .padding(.horizontal, 8).padding(.vertical, 4).background(t.badge, in: Capsule())
+                }.frame(minHeight: 44).listRowBackground(t.card)
+            } header: { head("This account uses") } footer: {
+                Text("State on this iPhone. One account and one phrase for every product; each keeps its own encryption keys.")
             }
             Section {
                 NavigationLink { SecurityView() } label: { AcctRow(icon: "lock.shield", title: "Sign-in and devices") }
                     .accessibilityIdentifier("account-security").listRowBackground(t.card)
-            } header: { Text("Pass") }
+            } header: { head("Pass") }
         }
         .accountList(t).navigationTitle("Account").navigationBarTitleDisplayMode(.large)
     }
@@ -76,14 +88,14 @@ struct SecurityView: View {
                 NavigationLink { DevicesView() } label: {
                     AcctRow(icon: "iphone", title: "Devices and sessions", value: count.map(String.init))
                 }.accessibilityIdentifier("security-devices").listRowBackground(t.card)
-            } header: { Text("Devices") }
+            } header: { head("Devices") }
             Section {
                 Button { confirm = .pass } label: { AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of Pass", red: true) }
                     .accessibilityIdentifier("security-sign-out").listRowBackground(t.card)
                 Button { confirm = .all } label: {
-                    AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of all Beebeeb apps", sub: "On every device", red: true)
+                    AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of all Beebeeb apps", sub: "On this iPhone", red: true)
                 }.accessibilityIdentifier("security-sign-out-all").listRowBackground(t.card)
-            } header: { Text("Sign out") } footer: {
+            } header: { head("Sign out") } footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Signing out of Pass signs out Pass on this iPhone only. The other Beebeeb apps stay signed in.")
                     ErrorLine(text: err)
@@ -92,16 +104,16 @@ struct SecurityView: View {
             Section {
                 NavigationLink { DeleteInfoView() } label: { AcctRow(icon: "trash", title: "Delete your Beebeeb account", red: true) }
                     .accessibilityIdentifier("security-delete").listRowBackground(t.card)
-            } header: { Text("Delete") } footer: {
+            } header: { head("Delete") } footer: {
                 Text("Permanently destroys your encryption keys and all data. This cannot be undone.")
             }
         }
         .accountList(t).navigationTitle("Sign-in and devices").navigationBarTitleDisplayMode(.large)
-        .confirmationDialog(
-            confirm == .all ? "Sign out of all Beebeeb apps?" : "Sign out of Pass?",
-            isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible, presenting: confirm
+        .alert(
+            confirm == .all ? "Sign out of all Beebeeb apps on this iPhone?" : "Sign out of Pass?",
+            isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm
         ) { c in
-            Button("Sign out", role: .destructive) {
+            Button(c == .all ? "Sign out of all" : "Sign out", role: .destructive) {
                 Task {
                     if c == .all {
                         let s = app.session
@@ -114,8 +126,8 @@ struct SecurityView: View {
             Button("Cancel", role: .cancel) {}.accessibilityIdentifier("security-confirm-cancel")
         } message: { c in
             Text(c == .pass
-                 ? "Your vault and keys are removed from this iPhone. Your data stays encrypted on Beebeeb; signing in again opens it."
-                 : "This signs out every Beebeeb app on every device, this iPhone included. Your data stays encrypted on Beebeeb; signing in again opens it.")
+                 ? "This signs out Pass on this iPhone only. Drive, VPN, Chat and Mail stay signed in. Your data stays encrypted on this iPhone; signing in again opens it."
+                 : "Drive, Pass, VPN, Chat and Mail on this iPhone are signed out. Their data stays encrypted on this iPhone; signing in again opens it. Your other devices stay signed in.")
         }
         .task {
             let s = app.session
@@ -146,6 +158,7 @@ struct DevicesView: View {
     @State private var rows: [SessionRow] = []
     @State private var loaded = false
     @State private var target: SessionRow?
+    @State private var others = false
     @State private var err: String?
     var body: some View {
         List {
@@ -157,23 +170,46 @@ struct DevicesView: View {
                             Image(systemName: icon(r.client)).frame(width: 22).foregroundStyle(t.textSecondary)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(r.name).lineLimit(1).foregroundStyle(t.text)
-                                Text(r.current ? "\(r.client.isEmpty ? "Pass" : r.client) · now" : "\(r.client.isEmpty ? "Session" : r.client) · \(ago(r.lastSeen))")
+                                Text("\(kind(r.client)) · \(r.current ? "now" : ago(r.lastSeen))")
                                     .font(.footnote).foregroundStyle(t.textSecondary)
                             }
                             Spacer()
                             if r.current {
-                                Text("This iPhone").font(.caption.weight(.semibold)).foregroundStyle(t.green)
+                                HStack(spacing: 5) {
+                                    Circle().fill(t.green).frame(width: 6, height: 6)
+                                    Text("This iPhone")
+                                }.font(.caption.weight(.semibold)).foregroundStyle(t.green)
                                     .padding(.horizontal, 8).padding(.vertical, 4).background(t.green.opacity(0.15), in: Capsule())
+                            } else {
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
                             }
                         }.frame(minHeight: 48)
                     }.accessibilityIdentifier("device-\(r.name)").listRowBackground(t.card)
                 }
-            } header: { Text("Every device signed in to your Beebeeb account.").textCase(nil) } footer: { ErrorLine(text: err) }
+            } header: { Text("Every device that is signed in to your account.").font(.subheadline).foregroundStyle(t.textSecondary).textCase(nil) } footer: { ErrorLine(text: err) }
         }
         .accountList(t).navigationTitle("Devices and sessions").navigationBarTitleDisplayMode(.large)
-        .confirmationDialog(
+        .safeAreaInset(edge: .bottom) {
+            if rows.contains(where: { !$0.current }) {
+                GlassButton(title: "Sign out everywhere else", id: "devices-sign-out-others") { others = true }.tint(t.text)
+                    .padding(.horizontal, 16).padding(.bottom, 8)
+            }
+        }
+        .alert("Sign out everywhere else?", isPresented: $others) {
+            Button("Sign out", role: .destructive) {
+                let s = app.session
+                Task {
+                    do { try await Task.detached { try s.revokeOthers() }.value; await load() }
+                    catch { err = AppModel.message(error) }
+                }
+            }.accessibilityIdentifier("devices-others-confirm")
+            Button("Cancel", role: .cancel) {}.accessibilityIdentifier("devices-others-cancel")
+        } message: {
+            Text("Every other device is signed out the next time it contacts Beebeeb.")
+        }
+        .alert(
             target.map { "Sign out \($0.name)?" } ?? "",
-            isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }), titleVisibility: .visible, presenting: target
+            isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }), presenting: target
         ) { r in
             Button("Sign out", role: .destructive) {
                 let s = app.session, id = r.id
@@ -192,6 +228,18 @@ struct DevicesView: View {
         let s = app.session
         if let j = try? await Task.detached(operation: { try s.sessions() }).value { rows = SessionRow.parse(j) }
         loaded = true
+    }
+    /// The client the session reports, in words.
+    private func kind(_ c: String) -> String {
+        switch c.lowercased() {
+        case "": return "Session"
+        case "ios": return "iOS app"
+        case "android": return "Android app"
+        case "web": return "Web"
+        case "cli": return "Command line"
+        case "desktop": return "Desktop app"
+        default: return c
+        }
     }
     private func icon(_ c: String) -> String {
         let l = c.lowercased()
