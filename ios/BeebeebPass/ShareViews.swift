@@ -115,8 +115,7 @@ final class ShareModel: ObservableObject {
         let out: ShareOutcome = await Task.detached {
             do { try s.invite(vaultId: vault, email: email, roleName: role); return .done }
             catch {
-                let m = AppModel.message(error)
-                return CompareCodec.outcome(for: m, pin: nil) ?? .failed(m)
+                return CompareCodec.outcome(for: rawShareError(error), pin: nil) ?? .failed(AppModel.message(error))
             }
         }.value
         app.savePeersIfDirty()
@@ -134,13 +133,22 @@ final class ShareModel: ObservableObject {
                 try s.shareItem(vaultId: vault, itemId: item, email: email, roleName: role, compared: compared, keyFp: keyFp)
                 return .done
             } catch {
-                let m = AppModel.message(error)
-                return CompareCodec.outcome(for: m, pin: pin) ?? .failed(m)
+                return CompareCodec.outcome(for: rawShareError(error), pin: pin) ?? .failed(AppModel.message(error))
             }
         }.value
         app.savePeersIfDirty()
         if case .done = out, !(sharedOut[item] ?? []).contains(where: { $0.caseInsensitiveCompare(email) == .orderedSame }) { sharedOut[item, default: []].append(email) }
         return out
+    }
+}
+
+/// Core's own error text. `AppModel.message` hides anything with braces, so the compare and unknown-recipient codes
+/// (`compare_required:{...}`, `unknown_recipient`) must be read from the raw text before it is softened.
+private func rawShareError(_ e: Error) -> String {
+    switch e {
+    case PassFfiError.Failed(let m): return m
+    case FetchError.Network(let m): return m
+    default: return "\(e)"
     }
 }
 
@@ -206,15 +214,18 @@ struct ShareSheet: View {
                                          onInviteAgain: { sharing = false; email = "" })
                     }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 } else if let done {
+                    // PI-21d: the Sharing list after an item share. NEEDS DATA PI-21d: the person's name and pronoun, so the address stands in.
                     Section {
-                        VStack(spacing: 10) {
-                            Image(systemName: "checkmark.circle.fill").font(.largeTitle).foregroundStyle(t.green)
-                            Text("Shared with \(done)").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
-                            Text(wholeVault ? "They get an invite to \(vaultName). Once they accept, you confirm their key and they see the whole vault."
-                                     : "\(row.item.title) is re-encrypted for them. They see it under Shared with me.")
-                                .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
-                        }.frame(maxWidth: .infinity).padding(.vertical, 24).accessibilityIdentifier("share-done")
-                    }.listRowBackground(Color.clear)
+                        VStack(alignment: .leading, spacing: Space.md) {
+                            InviteBanner(kind: .ok, title: "\(done) accepted. They can now open \(row.item.title).", text: "", id: "share-done")
+                            Text("PEOPLE WITH ACCESS").font(.footnote).tracking(0.4).foregroundStyle(t.textTertiary).padding(.leading, 16)
+                            inviteCard(t) {
+                                PersonLine(initial: String(app.email.prefix(1)), title: app.email, sub: nil, pill: InvitePill(text: "Owner, you"))
+                                Divider().overlay(t.separator).padding(.leading, 58)
+                                PersonLine(initial: String(done.prefix(1)), title: done, sub: nil, pill: InvitePill(text: canEdit ? "Can edit" : "Can view", ok: true))
+                            }.accessibilityIdentifier("share-people")
+                        }
+                    }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 } else {
                     Section {
                         Picker("Scope", selection: $wholeVault) {
@@ -278,9 +289,9 @@ struct ShareSheet: View {
                 if InviteDebug.ownerStage != nil { wholeVault = true; await openSharing(); sharing = InviteDebug.ownerStage != "send" }
                 #endif
             }
-            .navigationTitle(wholeVault ? (sharing ? "Sharing" : "Share \(vaultName)") : "Share \(row.item.title)").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(wholeVault ? (sharing ? "Sharing" : "Share \(vaultName)") : (done != nil ? "Sharing" : "Share \(row.item.title)")).navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(done == nil && !(wholeVault && sharing) ? "Cancel" : (wholeVault && sharing ? "Done" : "Close")) { dismiss() }.accessibilityIdentifier("share-cancel") }
+                ToolbarItem(placement: .cancellationAction) { Button(done == nil && !(wholeVault && sharing) ? "Cancel" : "Done") { dismiss() }.accessibilityIdentifier("share-cancel") }
             }
         }
         .presentationDetents([.large])
@@ -1233,11 +1244,14 @@ struct ApproveInviteSheet: View {
                     }
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
                 Section {
-                    PrimaryButton(title: error == nil ? "Approve" : "Try again", busy: working, id: "approve-submit") { Task { await approve() } }
-                        .disabled(!canApprove)
-                } footer: {
                     Label("Approve re-encrypts \(vaultName) for them; Beebeeb can't read it.", systemImage: "info.circle")
                         .font(.footnote).foregroundStyle(t.textSecondary)
+                        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
+                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
+                Section {
+                    PrimaryButton(title: error == nil ? "Approve" : "Try again", busy: working, id: "approve-submit") { Task { await approve() } }
+                        .disabled(!canApprove)
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
             .navigationTitle("Approve invite").navigationBarTitleDisplayMode(.inline)

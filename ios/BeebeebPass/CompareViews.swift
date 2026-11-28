@@ -194,19 +194,17 @@ struct CompareCard: View {
 /// PI-21i: a person compared before.
 struct VerifiedCard: View {
     @Environment(\.theme) private var t
-    @ScaledMetric private var tile: CGFloat = 34
     let email: String
     let date: Date?
     var body: some View {
-        HStack(spacing: 12) {
-            Text(String(email.prefix(1)).uppercased()).font(.subheadline.weight(.semibold)).frame(width: tile, height: tile)
-                .background(t.tile, in: Circle())
+        HStack(spacing: 14) {
+            Image(systemName: "shield").font(.title3).foregroundStyle(t.textSecondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text(email).font(.body.weight(.medium))
-                Text(date.map { "Key compared on \(CompareCodec.day($0))" } ?? "Key compared").font(.subheadline).foregroundStyle(t.textSecondary)
+                Text(date.map { "Key compared on \(CompareCodec.day($0))" } ?? "Key compared").font(.title3)
+                Text("Pass asks again only if the key changes.").font(.subheadline).foregroundStyle(t.textSecondary)
             }
             Spacer(minLength: 0)
-        }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(.horizontal, 16).padding(.vertical, 14).frame(maxWidth: .infinity, alignment: .leading)
             .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
             .accessibilityElement(children: .combine).accessibilityIdentifier("share-verified-card")
