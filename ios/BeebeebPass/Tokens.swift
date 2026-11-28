@@ -43,7 +43,8 @@ struct Theme {
                      selection: Color(.secondarySystemFill),
                      accent: amber, accentDeep: dark ? .oklch(0.76, 0.15, 72) : .oklch(0.52, 0.14, 72),
                      accentTextOn: on,
-                     red: dark ? .oklch(0.65, 0.21, 25) : .oklch(0.55, 0.2, 25),
+                     // Light red is the board's --color-red (fills: Continue on PI-A58, Delete passkey on PI-18). Red text reads redText.
+                     red: dark ? .oklch(0.65, 0.21, 25) : .oklch(0.62, 0.21, 25),
                      redText: dark ? .oklch(0.70, 0.19, 25) : .oklch(0.48, 0.19, 25),
                      green: dark ? .oklch(0.72, 0.16, 155) : .oklch(0.55, 0.15, 155))
     }
