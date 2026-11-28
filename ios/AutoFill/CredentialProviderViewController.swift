@@ -8,9 +8,17 @@ import UIKit
 final class CredentialProviderViewController: ASCredentialProviderViewController {
     private var model: AutoFillModel?
     private var passkeyModel: PasskeyModel?
+    /// The record identifier of the QuickType pick being filled ("<vaultId>/<itemId>"), nil for a list request.
+    private var wanted: String?
 
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         let host = serviceIdentifiers.compactMap { AutoFillModel.host(of: $0.identifier) }.first ?? ""
+        presentList(host: host, recordIdentifier: nil)
+    }
+
+    /// The AutoFill sheet (locked first, PI-09). With a record identifier it fills that login the moment the vault opens;
+    /// when the login is gone it shows the suggestion list.
+    private func presentList(host: String, recordIdentifier: String?) {
         let m = AutoFillModel(host: host,
                               pick: { [weak self] user, password in
                                   self?.extensionContext.completeRequest(
@@ -21,6 +29,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                                       withError: NSError(domain: ASExtensionErrorDomain,
                                                          code: ASExtensionError.userCanceled.rawValue))
                               })
+        m.wantedRecord = recordIdentifier
         model = m
         let hosting = UIHostingController(rootView: Themed { AutoFillSheet().environmentObject(m) })
         addChild(hosting)
@@ -51,8 +60,16 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     /// The system already picked one passkey (QuickType); unlock, then sign.
     override func prepareInterfaceToProvideCredential(for credentialRequest: ASCredentialRequest) {
-        guard let req = credentialRequest as? ASPasskeyCredentialRequest else { return }
-        guard let id = req.credentialIdentity as? ASPasskeyCredentialIdentity else { return }
+        if let req = credentialRequest as? ASPasswordCredentialRequest,
+           let id = req.credentialIdentity as? ASPasswordCredentialIdentity {
+            presentList(host: AutoFillModel.host(of: id.serviceIdentifier.identifier) ?? "", recordIdentifier: id.recordIdentifier)
+            return
+        }
+        guard let req = credentialRequest as? ASPasskeyCredentialRequest,
+              let id = req.credentialIdentity as? ASPasskeyCredentialIdentity else {
+            extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.failed.rawValue))
+            return
+        }
         presentPasskey(.assert(rp: id.relyingPartyIdentifier, clientDataHash: req.clientDataHash,
                                allowed: [id.credentialID], credentialID: id.credentialID))
     }
@@ -93,6 +110,7 @@ struct AFItem: Identifiable, Hashable {
     let user: String
     let password: String
     let urls: [String]
+    var vaultId: String = ""
 }
 
 @MainActor
@@ -113,6 +131,8 @@ final class AutoFillModel: ObservableObject {
     /// unprompted, send the user to Face ID or the app.
     @Published var killedBefore = false
 
+    /// QuickType pick: "<vaultId>/<itemId>" of the login to fill as soon as the vault opens.
+    var wantedRecord: String?
     let isLocal: Bool
     let host: String
     let pick: (String, String) -> Void
@@ -262,7 +282,7 @@ final class AutoFillModel: ObservableObject {
             } catch { return .failure(error) }
         }.value
         switch result {
-        case .success(let list): all = list; phase = .ready
+        case .success(let list): all = list; phase = .ready; fillWanted()
         case .failure(let e):
             let m = AppModelMessage.text(e)
             if wasPassword && (m == "Wrong email or password." || m.contains("wrong_password")) { wrongPassword = true; phase = .password }
@@ -271,12 +291,19 @@ final class AutoFillModel: ObservableObject {
         }
     }
 
+    /// A QuickType pick fills the login its record names at once; a missing record leaves the suggestion list.
+    private func fillWanted() {
+        guard let w = wantedRecord else { return }
+        wantedRecord = nil
+        if let r = all.first(where: { "\($0.vaultId)/\($0.id)" == w }) { pick(r.user, r.password) }
+    }
+
     nonisolated private static func logins(_ s: PassSession) throws -> [AFItem] {
         var out: [AFItem] = []
         for v in try Decode.vaults(try s.listVaults()) {
             for row in try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id) where row.item.type == "login" {
                 out.append(AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
-                                  password: row.item.password ?? "", urls: row.item.urls))
+                                  password: row.item.password ?? "", urls: row.item.urls, vaultId: row.vaultId))
             }
         }
         return out.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
@@ -294,7 +321,7 @@ final class AutoFillModel: ObservableObject {
                 for v in try Decode.vaults(try s.listVaults()) {
                     for row in try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id) where row.item.type == "login" {
                         out.append(AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
-                                          password: row.item.password ?? "", urls: row.item.urls))
+                                          password: row.item.password ?? "", urls: row.item.urls, vaultId: row.vaultId))
                     }
                 }
                 s.lock()
@@ -302,7 +329,7 @@ final class AutoFillModel: ObservableObject {
             } catch { return .failure(error) }
         }.value
         switch result {
-        case .success(let list): all = list; phase = .ready
+        case .success(let list): all = list; phase = .ready; fillWanted()
         case .failure(let e):
             let m = AppModelMessage.text(e)
             if wasPassword && m == "Wrong email or password." { wrongPassword = true; phase = .password }
@@ -411,7 +438,7 @@ struct AutoFillSheet: View {
                   titleId: "af-locked")
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    PrimaryButton(title: "Unlock with Face ID", busy: m.phase == .loading, id: "af-face-id") {
+                    PrimaryButton(title: "Unlock with Face ID", systemImage: "faceid", busy: m.phase == .loading, id: "af-face-id") {
                         Task { await m.unlockWithFaceId() }
                     }
                     if !m.isLinked {
