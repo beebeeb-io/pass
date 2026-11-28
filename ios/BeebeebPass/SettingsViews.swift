@@ -331,6 +331,16 @@ struct VaultsSheet: View {
     @State private var err: String?
     @State private var creating = false
     @AppStorage("vault-type-filter") private var typeFilter = ""
+    /// PI-03h row heights: 60 for a vault row (name over its count), 44 for Create a vault and each TYPES row.
+    @ScaledMetric(relativeTo: .body) private var vaultRow: CGFloat = 60
+    @ScaledMetric(relativeTo: .body) private var plainRow: CGFloat = 44
+    /// Vaults I own that have other members (people icon); a vault shared with me is in `app.sharedVaultIds`.
+    @State private var withMembers: Set<String> = []
+    /// PI-03h vault row icon by kind: people for a vault shared with me or one of mine with other members, lock otherwise.
+    private func icon(_ v: VaultInfo) -> String {
+        app.sharedVaultIds.contains(v.id) || withMembers.contains(v.id) ? "person.2" : "lock"
+    }
+    private static let rowInsets = EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
     /// PI-03h TYPES: key = the `vault-type-filter` value ("" all, "passkey" an item with a passkey, else an item `type`).
     private static let types: [(key: String, title: String)] = [
         ("", "All types"), ("login", "Logins"), ("note", "Notes"), ("server", "Servers"),
@@ -353,7 +363,7 @@ struct VaultsSheet: View {
                             dismiss()
                         } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: "lock").frame(width: 28).accessibilityHidden(true)
+                                Image(systemName: icon(v)).frame(width: 28).accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(v.name)
                                     if v.id == app.selected?.id {
@@ -362,15 +372,15 @@ struct VaultsSheet: View {
                                 }
                                 Spacer()
                                 if v.id == app.selected?.id { Image(systemName: "checkmark").foregroundStyle(.primary) }
-                            }.contentShape(Rectangle())
-                        }.foregroundStyle(.primary).accessibilityIdentifier("vault-\(v.name)")
+                            }.frame(minHeight: vaultRow).contentShape(Rectangle())
+                        }.foregroundStyle(.primary).listRowInsets(Self.rowInsets).accessibilityIdentifier("vault-\(v.name)")
                     }
                     Button { creating.toggle() } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "plus").frame(width: 28).accessibilityHidden(true)
                             Text("Create a vault"); Spacer()
-                        }.contentShape(Rectangle())
-                    }.foregroundStyle(.primary).accessibilityIdentifier("create-a-vault")
+                        }.frame(minHeight: plainRow).contentShape(Rectangle())
+                    }.foregroundStyle(.primary).listRowInsets(Self.rowInsets).accessibilityIdentifier("create-a-vault")
                 } header: { Text("Vaults").font(.footnote).textCase(.uppercase) }
                 Section {
                     ForEach(Self.types, id: \.key) { ty in
@@ -380,8 +390,8 @@ struct VaultsSheet: View {
                                 Text("\(count(ty.key))").font(.caption.monospaced()).foregroundStyle(t.textSecondary)
                                 Image(systemName: "checkmark").foregroundStyle(.primary).opacity(typeFilter == ty.key ? 1 : 0)
                                     .accessibilityHidden(typeFilter != ty.key)
-                            }.contentShape(Rectangle())
-                        }.foregroundStyle(.primary).accessibilityIdentifier("type-filter-\(ty.key.isEmpty ? "all" : ty.key)")
+                            }.frame(minHeight: plainRow).contentShape(Rectangle())
+                        }.foregroundStyle(.primary).listRowInsets(Self.rowInsets).accessibilityIdentifier("type-filter-\(ty.key.isEmpty ? "all" : ty.key)")
                     }
                 } header: { Text("Types").font(.footnote).textCase(.uppercase) }
                 if creating {
@@ -398,6 +408,15 @@ struct VaultsSheet: View {
                         ErrorLine(text: err)
                     }
                 }
+            }
+            .environment(\.defaultMinListRowHeight, plainRow)
+            .listSectionSpacing(0)
+            .task(id: app.vaults.map(\.id)) {
+                let s = app.session, mine = app.vaults.map(\.id).filter { !app.sharedVaultIds.contains($0) }
+                guard !app.localUnlocked else { return }
+                withMembers = await Task.detached {
+                    Set(mine.filter { id in ((try? s.members(vaultId: id)).flatMap { try? Decode.members($0) }?.count ?? 0) > 1 })
+                }.value
             }
             .navigationTitle("Vaults and types").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.accessibilityIdentifier("vaults-done") } }
