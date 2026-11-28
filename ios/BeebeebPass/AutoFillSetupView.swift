@@ -40,8 +40,8 @@ struct AutoFillSetupView: View {
             Text(n).font(.subheadline.weight(.semibold)).frame(width: badge, height: badge)
                 .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
             VStack(alignment: .leading, spacing: 2) {
-                Text(text).font(.body).fixedSize(horizontal: false, vertical: true)
-                if let sub { Text(sub).font(.caption.monospaced()).foregroundStyle(t.textSecondary) }
+                Text(text).font(.body).lineLimit(1)
+                if let sub { Text(sub).font(.caption.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1).minimumScaleFactor(0.7) }
             }
         }
     }

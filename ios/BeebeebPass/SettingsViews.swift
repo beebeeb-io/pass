@@ -125,7 +125,7 @@ struct SettingsView: View {
                             Text("Import and export")
                             Text("Done on the web or the desktop app").font(.subheadline).foregroundStyle(t.textSecondary)
                         }
-                    } icon: { Image(systemName: "square.and.arrow.down").accessibilityIdentifier("row-icon-Import and export") }
+                    } icon: { Image(systemName: "square.and.arrow.down").foregroundStyle(Color.primary).accessibilityIdentifier("row-icon-Import and export") }
                 }.accessibilityElement(children: .combine).accessibilityIdentifier("settings-import-export")
             } header: { head("Data") }
             Section {
@@ -290,7 +290,7 @@ struct SettingsView: View {
     /// Section header as the frames draw it: small capitals.
     private func head(_ title: String) -> some View { Text(title).font(.footnote).textCase(.uppercase) }
     private func iconLabel(_ icon: String, _ title: String) -> some View {
-        Label { Text(title) } icon: { Image(systemName: icon).rotationEffect(.degrees(icon == "key" ? -135 : 0))
+        Label { Text(title) } icon: { Image(systemName: icon).rotationEffect(.degrees(icon == "key" ? -135 : 0)).foregroundStyle(Color.primary)
             .accessibilityIdentifier("row-icon-\(title)") }
     }
     private func row(_ icon: String, _ title: String, _ value: String?, chevron: Bool = false) -> some View {
@@ -520,6 +520,7 @@ struct TravelView: View {
     @State private var askPassword = false
     @State private var password = ""
     @State private var safe: Set<String> = []
+    @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 30
     private var hidden: Int { app.vaults.filter { !safe.contains($0.id) }.count }
     var body: some View {
         List {
@@ -532,7 +533,10 @@ struct TravelView: View {
                             Text("Travel mode")
                             Text("Hide vaults you don't need while travelling").font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(1)
                         }
-                    } icon: { Image(systemName: "airplane").accessibilityIdentifier("row-icon-Travel mode") }
+                    } icon: {
+                        Image(systemName: "airplane").font(.subheadline).foregroundStyle(Color.primary).frame(width: tile, height: tile)
+                            .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityIdentifier("row-icon-Travel mode")
+                    }
                 }.disabled(!loaded).accessibilityIdentifier("travel-toggle")
             }
             if on {
@@ -605,7 +609,7 @@ private struct SafeRow: View {
                     Text(vault.name)
                     Text(isSafe ? "Stays on this device" : "Removed while travelling").font(.subheadline).foregroundStyle(t.textSecondary)
                 }
-            } icon: { Image(systemName: "lock") }
+            } icon: { Image(systemName: "lock").foregroundStyle(Color.primary) }
         }.accessibilityIdentifier("safe-\(vault.name)")
     }
 }
@@ -626,10 +630,11 @@ struct NeverOfferView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(h)
                             Text("Never offer to save or fill").font(.caption.monospaced()).foregroundStyle(t.textSecondary)
-                        }
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                        }.layoutPriority(1)
                         Spacer()
                         Button { hosts.removeAll { $0 == h }; Prefs.neverOffer = hosts } label: {
-                            Text("Remove").font(.footnote.weight(.semibold)).padding(.horizontal, 12).padding(.vertical, 6)
+                            Text("Remove").font(.footnote.weight(.semibold)).lineLimit(1).fixedSize().padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(t.tile, in: Capsule())
                         }.buttonStyle(.plain).accessibilityIdentifier("never-offer-remove-\(h)")
                     }
