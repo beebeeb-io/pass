@@ -13,7 +13,23 @@ struct VaultListView: View {
     @Environment(\.scenePhase) private var phase
     @State private var sharingVault = false
     @State private var chip = "All"
+    @State private var vaultsOpen = false
+    /// Interfaces 6f: "" all types, "passkey" items with a passkey, else an item `type`. Written by VaultsSheet's TYPES
+    /// section and by the chips; search ignores it and keeps its own scope chip.
+    @AppStorage("vault-type-filter") private var typeFilter = ""
     private static let chips = ["All", "Logins", "Notes", "Servers", "Cards"]
+    private static let chipKeys = ["All": "", "Logins": "login", "Notes": "note", "Servers": "server", "Cards": "card"]
+    private func ofType(_ i: VaultItem) -> Bool {
+        switch typeFilter {
+        case "": return true
+        case "passkey": return !i.item.passkeys.isEmpty
+        default: return i.item.type == typeFilter
+        }
+    }
+    /// The items of the chosen type: the list without a search, and the count in the subtitle.
+    private var typed: [VaultItem] { app.items.filter(ofType) }
+    private var subtitle: String { "\(app.localUnlocked ? "On this iPhone only" : app.selected?.name ?? "Personal") · \(typed.count) items" }
+    private func chipOn(_ c: String) -> Bool { searching ? chip == c : Self.chipKeys[c] == typeFilter }
     private func matches(_ i: VaultItem) -> Bool {
         switch chip {
         case "Logins": return i.item.type == "login"
@@ -49,8 +65,9 @@ struct VaultListView: View {
     }
 
     private var filtered: [VaultItem] {
-        app.items.filter(matches).filter {
-            query.isEmpty || $0.item.title.localizedCaseInsensitiveContains(query) || $0.subtitle.localizedCaseInsensitiveContains(query)
+        guard searching else { return typed }
+        return app.items.filter(matches).filter {
+            $0.item.title.localizedCaseInsensitiveContains(query) || $0.subtitle.localizedCaseInsensitiveContains(query)
                 || ($0.item.username ?? "").localizedCaseInsensitiveContains(query)
                 || $0.item.urls.contains { $0.localizedCaseInsensitiveContains(query) }
                 || $0.item.passkeys.contains { $0.rpId.localizedCaseInsensitiveContains(query) }
@@ -66,7 +83,7 @@ struct VaultListView: View {
         (SharedGate.isLeftVault(app.error) && app.selected.map { app.sharedVaultIds.contains($0.id) } == true)
             || shares.leftVault != nil || (app.leftMarker != nil && app.selected == nil) || debugLeft
     }
-    private var plainTop: Bool { chip == "All" && query.isEmpty }
+    private var plainTop: Bool { typeFilter.isEmpty && query.isEmpty }
     private var searching: Bool { !query.isEmpty }
     /// PI-03d / PI-03i: while searching the scope chips read "All vaults", "Logins", "Notes", "Servers".
     private var chipList: [String] { searching ? Array(Self.chips.dropLast()) : Self.chips }
@@ -75,26 +92,25 @@ struct VaultListView: View {
     var body: some View {
         List {
             Section {
-                if !searching && app.vaults.count > 1 {
-                    Menu {
-                        ForEach(app.vaults) { v in
-                            Button(v.name) { app.selected = v; Task { await app.loadItems() } }
-                        }
-                    } label: {
-                        Label("Switch vault", systemImage: "chevron.down")
-                            .labelStyle(TrailingIconLabel()).font(.body).foregroundStyle(t.textSecondary)
+                // PI-03 / PI-O03 / PI-03h: the "<vault> · n items" line with the frame's chevron opens Vaults and types.
+                // It is a list row: the bar's large-title area (navigationSubtitle, .largeSubtitle) takes no taps.
+                if !searching {
+                    Button { vaultsOpen = true } label: {
+                        Label(subtitle, systemImage: "chevron.down").labelStyle(TrailingIconLabel())
+                            .font(.body).foregroundStyle(t.textSecondary).contentShape(Rectangle())
                     }
-                    .accessibilityIdentifier("vault-subtitle")
+                    .buttonStyle(.plain).accessibilityIdentifier("vault-subtitle")
+                    .padding(.bottom, Space.sm)
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.sm) {
                         ForEach(chipList, id: \.self) { c in
-                            Button { chip = c } label: {
+                            Button { if searching { chip = c } else { typeFilter = Self.chipKeys[c] ?? "" } } label: {
                                 Text(chipTitle(c)).font(.footnote.weight(.semibold))
-                                    .foregroundStyle(chip == c ? t.surface : t.textSecondary)
+                                    .foregroundStyle(chipOn(c) ? t.surface : t.textSecondary)
                                     .padding(.horizontal, Space.md).padding(.vertical, 6)
-                                    .background(chip == c ? t.text : t.tile, in: Capsule())
+                                    .background(chipOn(c) ? t.text : t.tile, in: Capsule())
                             }
                             .buttonStyle(.plain)
                                 .accessibilityIdentifier("chip-\(c)")
@@ -174,7 +190,6 @@ struct VaultListView: View {
         .listSectionIndexVisibility(searching ? .hidden : .visible)
         .accessibilityIdentifier("vault-list")
         .navigationTitle("Vault")
-        .navigationSubtitle("\(app.localUnlocked ? "On this iPhone only" : app.selected?.name ?? "Personal") · \(app.items.count) items")   // PI-03 / PI-O03: one line under the title
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(app.items.count) items")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -198,6 +213,7 @@ struct VaultListView: View {
                             titleVisibility: .visible) {
             Button("Delete", role: .destructive) { if let r = deleting { Task { _ = await app.delete(r) } }; deleting = nil }
         }
+        .sheet(isPresented: $vaultsOpen) { VaultsSheet() }
         .sheet(isPresented: $adding) { NewItemFlow().presentationDetents([.medium, .large]) }
         .environmentObject(shares)
     }
