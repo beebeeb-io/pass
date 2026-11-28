@@ -240,8 +240,8 @@ private struct WordCell: View {
     let word: String
     var body: some View {
         HStack(spacing: 8) {
-            Text("\(n)").font(.system(.caption, design: .monospaced)).foregroundStyle(t.textQuaternary).fixedSize().frame(minWidth: 18, alignment: .trailing)
-            Text(word).font(.system(.callout, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
+            Text("\(n)").font(.system(.caption, design: .monospaced)).foregroundStyle(t.textTertiary).fixedSize().frame(minWidth: 18, alignment: .trailing)
+            Text(word).font(.system(.footnote, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10).frame(minHeight: 38)
@@ -402,8 +402,8 @@ struct LocalMasterKeyView: View {
                     }
                     VStack(spacing: 10) { copyButton; saveButton }
                 }
-                Text("Write them on paper. Don't screenshot them or send them.").font(.subheadline).foregroundStyle(t.textTertiary)
-                Toggle(isOn: $saved) { Text("I have saved my master key somewhere safe, outside Beebeeb.").font(.subheadline).multilineTextAlignment(.leading) }
+                Text("Write them on paper. Don't screenshot them or send them.").font(.footnote).foregroundStyle(t.textSecondary)
+                Toggle(isOn: $saved) { Text("I have saved my master key somewhere safe, outside Beebeeb.").font(.footnote).multilineTextAlignment(.leading) }
                     .toggleStyle(CheckToggle(small: true)).accessibilityIdentifier("master-saved")
                 ErrorLine(text: app.error)
             }
@@ -1006,9 +1006,9 @@ struct LocalLockedView: View {
 
     private func box(_ i: Int) -> some View {
         HStack(spacing: 8) {
-            Text("\(i + 1)").font(.system(.caption, design: .monospaced)).foregroundStyle(t.textQuaternary).fixedSize().frame(minWidth: 18, alignment: .trailing)
+            Text("\(i + 1)").font(.system(.caption, design: .monospaced)).foregroundStyle(t.textTertiary).fixedSize().frame(minWidth: 18, alignment: .trailing)
             TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) }))
-                .font(.system(.callout, design: .monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .font(.system(.footnote, design: .monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(i == 11 ? .go : .next).focused($wordFocus, equals: i)
                 .onSubmit { if i < 11 { wordFocus = i + 1 } else if wordsComplete { verify() } }
                 .accessibilityIdentifier("forgot-word-\(i + 1)")
@@ -1036,7 +1036,7 @@ struct LocalLockedView: View {
     private var forgotWords: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                ScreenTitle(title: "Recover with your master key", sub: "Enter the 12 words you wrote down when you made this vault.")
+                ScreenTitle(title: "Recover with your master key", sub: "Enter the 12 words you wrote down when you made this vault.", subPrimary: true)
                 if alert == .wrongWords { lockAlert(.wrongWords) }
                 VStack(spacing: 8) {
                     ForEach(0..<4, id: \.self) { r in
