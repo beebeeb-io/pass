@@ -88,11 +88,11 @@ private struct CancelItem: ToolbarContent {
 }
 
 private struct Title: View {
-    let text: String, sub: String?, centered: Bool
+    let text: String, sub: String?, centered: Bool, spacing: CGFloat
     @Environment(\.theme) private var t
-    init(_ text: String, _ sub: String? = nil, centered: Bool = false) { self.text = text; self.sub = sub; self.centered = centered }
+    init(_ text: String, _ sub: String? = nil, centered: Bool = false, spacing: CGFloat = Space.md) { self.text = text; self.sub = sub; self.centered = centered; self.spacing = spacing }
     var body: some View {
-        VStack(alignment: centered ? .center : .leading, spacing: Space.md) {
+        VStack(alignment: centered ? .center : .leading, spacing: spacing) {
             Text(text).font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("upgrade-title").accessibilityAddTraits(.isHeader)
             if let sub { Text(sub).font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true) }
@@ -159,14 +159,23 @@ private struct IntroStep: View {
         VStack(alignment: .leading, spacing: 0) {
             if m.resuming { resumeBody } else { introBody }
         }
-        .toolbar { CancelItem(action: close) }
+        .toolbar { if !m.resuming { CancelItem(action: close) } }   // PI-O17 draws no bar button: "Not now" leaves
         .navigationBarBackButtonHidden(true)
     }
 
     /// PI-O17. NEEDS DATA PI-O17: the account email and "N of M items are up" (no source before sign-in).
     @ViewBuilder private var resumeBody: some View {
         Spacer().frame(height: 44)   // the frame sets the lockup in the top third, not the middle
-        Wordmark(size: 44).frame(maxWidth: .infinity).padding(.bottom, Space.lg).accessibilityIdentifier("upgrade-wordmark")
+        // The frame's lockup at the lock screen's size (LocalSetupViews `lock`); `Wordmark` keeps its text at headline.
+        HStack(spacing: 10) {
+            Image("PassLogo").resizable().interpolation(.high).frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
+            VStack(alignment: .center, spacing: 0) {
+                (Text("beebeeb").foregroundStyle(t.text) + Text(".io").foregroundStyle(t.accent)).font(.title.weight(.bold))
+                Text("PASS").font(.system(.caption2, design: .monospaced).weight(.medium)).tracking(2).foregroundStyle(t.textTertiary)
+            }
+        }
+        .frame(maxWidth: .infinity).padding(.bottom, Space.md).accessibilityElement(children: .combine).accessibilityIdentifier("upgrade-wordmark")
         Title("Finish turning on sync", "Pass stopped while uploading. Your vault is still on this iPhone.", centered: true)
         Spacer()
         PrimaryButton(title: "Finish turning on sync", id: "upgrade-start") { m.start() }
@@ -328,7 +337,7 @@ private struct ProveStep: View {
                 .focused($focus, equals: i).onSubmit { focus = i < 11 ? i + 1 : nil }
                 .accessibilityIdentifier(i == 0 ? "phrase" : "word-\(i + 1)")
         }
-        .padding(.horizontal, 10).frame(minHeight: 38)
+        .padding(.horizontal, 10).frame(minHeight: 34)
         .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(m.wrongPhrase ? t.red : (focus == i ? t.accent : t.cardBorder),
                                                                   lineWidth: m.wrongPhrase || focus == i ? 2 : 0.5))
@@ -339,17 +348,18 @@ private struct ProveStep: View {
             // The text and the word boxes scroll above the keyboard; the button stays in view and nothing is cut.
             ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-            StepProgress(step: 1, total: 3, name: "Master key").padding(.top, Space.md).padding(.bottom, Space.lg)
-            Title("Enter a master key", "This vault's 12 words, or your account's. Nothing is uploaded until one matches.")
+            StepProgress(step: 1, total: 3, name: "Master key").padding(.bottom, Space.md)
+            Title("Enter a master key", "This vault's 12 words, or your account's. Nothing is uploaded until one matches.", spacing: Space.sm)
             Picker("Master key", selection: Binding(get: { typing }, set: { typing = $0; m.wrongPhrase = false; m.error = nil })) {
                 Text("This vault").tag(false)
                 Text("My account").tag(true)
             }
-            .pickerStyle(.segmented).padding(.top, Space.md).accessibilityIdentifier("upgrade-prove-type")
+            .pickerStyle(.segmented).padding(.top, Space.sm).accessibilityIdentifier("upgrade-prove-type")
             if typing {
-                VStack(spacing: 7) {
+                // Tight on purpose: all 12 boxes stay above the iOS 26 keyboard at the default text size.
+                VStack(spacing: 6) {
                     ForEach(0..<4, id: \.self) { r in HStack(spacing: 6) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } } }
-                }.padding(.top, Space.md)
+                }.padding(.top, Space.sm)
             }
             if m.wrongPhrase {
                 Label("That phrase doesn't belong to this account. Check each word and try again.", systemImage: "exclamationmark.circle")
@@ -366,7 +376,7 @@ private struct ProveStep: View {
                 } else {
                     PrimaryButton(title: "Check master key", systemImage: "key", busy: m.busy, id: "upgrade-prove-own") { Task { await m.prove(phrase: nil) } }
                 }
-            }.padding(.top, Space.md)
+            }.padding(.top, Space.sm)
         }
         .toolbar { BackItem(title: "Back") { m.error = nil; m.wrongPhrase = false; m.step = .signIn } }
         .navigationBarBackButtonHidden(true)
@@ -555,7 +565,7 @@ private struct ProgressStep: View {
             }
             .frame(width: 64, height: 64).padding(.bottom, Space.xl)
             .accessibilityElement().accessibilityIdentifier("upgrade-progress")
-            Title("Turning on sync", m.total > 0 ? "Uploading \(m.done) of \(m.total) items. Keep Pass open." : "Getting ready. Keep Pass open.", centered: true)
+            Title("Turning on sync", m.total > 0 ? "Uploading \(m.itemsDone) of \(m.itemsTotal) items. Keep Pass open." : "Getting ready. Keep Pass open.", centered: true)
             Text("Your vault stays on this iPhone until the upload is checked.").font(.footnote).foregroundStyle(t.textTertiary)
                 .multilineTextAlignment(.center).padding(.top, Space.md)
             Spacer(); Spacer()

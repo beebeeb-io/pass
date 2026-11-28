@@ -64,6 +64,11 @@ final class UpgradeModel: ObservableObject {
     var localItems: Int { Int(plan?.vaults.reduce(0) { $0 + $1.items } ?? 0) }
     var hasAccountVaults: Bool { !(plan?.accountVaults.isEmpty ?? true) }
     var canCancel: Bool { step != .progress && step != .done }
+    /// The run's `total` counts steps: one per new vault (Keep separate), one per item, one per attachment. The
+    /// progress line counts items, so the vault steps (they come first) are taken off: 5 items read "of 5", not "of 6".
+    private var vaultSteps: UInt64 { choice == .separate ? UInt64(plan?.vaults.count ?? 0) : 0 }
+    var itemsTotal: UInt64 { localItems > 0 ? UInt64(localItems) : (total > vaultSteps ? total - vaultSteps : total) }
+    var itemsDone: UInt64 { min(itemsTotal, done > vaultSteps ? done - vaultSteps : 0) }
 
     private func fail(_ e: Error) {
         error = Self.calm(e)
