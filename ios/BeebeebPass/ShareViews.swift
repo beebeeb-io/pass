@@ -258,18 +258,28 @@ struct ShareSheet: View {
                             VerifiedCard(email: typed, date: p.date)
                         }
                     }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)).listRowSeparator(.hidden)
+                    // PI-21f/i/m: Permission is one bare row (label left, the two choices right), then the grey note box.
+                    // PI-21b (no account): no Permission row, the note stays.
                     Section {
-                        VStack(alignment: .leading, spacing: Space.sm) {
-                            Text("Permission").font(.body)
-                            Picker("Permission", selection: $canEdit) {
-                                Text("Can view").tag(false); Text("Can edit").tag(true)
-                            }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("share-permission")
+                        if !unknown {
+                            HStack(spacing: Space.md) {
+                                Text("Permission").font(.body).foregroundStyle(t.text)
+                                Spacer(minLength: Space.sm)
+                                Picker("Permission", selection: $canEdit) {
+                                    Text("Can view").tag(false); Text("Can edit").tag(true)
+                                }.pickerStyle(.segmented).labelsHidden().fixedSize().accessibilityIdentifier("share-permission")
+                            }.padding(.horizontal, 4)
                         }
-                    } footer: {
-                        if !unknown { Label(wholeVault ? "They accept in Shared with me. Then you compare a safety number with them and approve. Nothing in \(vaultName) is shared until you do."
-                              : "The recipient needs a Beebeeb account. They get \(row.item.title) re-encrypted for them; Beebeeb can't read it.",
-                              systemImage: "info.circle").font(.footnote).foregroundStyle(t.textSecondary) }
-                    }
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Image(systemName: "info.circle")
+                            Text(wholeVault ? "They accept in Shared with me. Then you compare a safety number with them and approve. Nothing in \(vaultName) is shared until you do."
+                                 : "The recipient needs a Beebeeb account. They get \(row.item.title) re-encrypted for them; Beebeeb can't read it.")
+                        }
+                            .font(.footnote).foregroundStyle(t.textSecondary)
+                            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
+                            .accessibilityElement(children: .combine).accessibilityIdentifier("share-note")
+                    }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)).listRowSeparator(.hidden)
                     if let error {
                         Section { Text(error).font(.footnote).foregroundStyle(t.redText).accessibilityIdentifier("share-error") }
                     }
@@ -281,6 +291,7 @@ struct ShareSheet: View {
                     }
                 }
             }
+            .listSectionSpacing(12).contentMargins(.top, 8, for: .scrollContent)
             .scrollDismissesKeyboard(.interactively)
             .task {
                 pins = await shares.pins(app: app)
@@ -1312,12 +1323,15 @@ struct CancelInviteSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                // PI-21o: the heading is a section header, at the list margin; as a row its first letters were clipped by the cell's corners.
                 Section {
+                    if let error {
+                        InviteBanner(kind: .err, title: "Couldn't cancel the invite", text: error, id: "cancel-invite-error")
+                            .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                    }
+                } header: {
                     SheetHeading(title: "Cancel the invite?", sub: "\(label) can't accept it any more. Nothing was shared, so nothing is removed.", id: "cancel-invite-heading")
-                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                if let error {
-                    Section { InviteBanner(kind: .err, title: "Couldn't cancel the invite", text: error, id: "cancel-invite-error") }
-                        .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                        .foregroundStyle(t.text).textCase(nil).listRowInsets(EdgeInsets())
                 }
                 Section("PEOPLE WITH ACCESS") {
                     ForEach(shares.members) { m in
