@@ -95,10 +95,14 @@ struct ActivityView: View {
 
     private var accountBody: some View {
         List {
+            // In the section header, not in rows: an inset-grouped row clips to its rounded corners, which cut the
+            // subtitle's first letter at the list margin (PI-14, PI-14b).
             Section {
+            } header: {
+              VStack(alignment: .leading, spacing: Space.md) {
                 Text("Every request an agent made, and what you answered.").font(.body).foregroundStyle(t.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("activity-subtitle")
-                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.sm) {
                         ForEach(Self.chips, id: \.self) { c in
@@ -113,9 +117,10 @@ struct ActivityView: View {
                         }
                     }
                 }
-                .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+              }
+              .textCase(nil).listRowInsets(EdgeInsets())
             }
-            .listSectionSeparator(.hidden).listRowSeparator(.hidden)
+            .listSectionSeparator(.hidden)
             if shown.isEmpty {
                 Section {
                     Group {
