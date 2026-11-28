@@ -2,9 +2,10 @@ import AuthenticationServices
 import SwiftUI
 import UIKit
 
-/// iOS AutoFill credential provider (PI-09*). Reads only: opens the vault with the Face ID secret (or the
-/// password) from the shared keychain group, lists the logins for the asking site and hands one back.
-/// All crypto stays in the crates (uniffi); this only holds screen state.
+/// iOS AutoFill credential provider (PI-09*, PI-S08). Opens the vault with the Face ID secret (or the password) from
+/// the shared keychain group, lists the logins for the asking page ranked (best match, recently used here, other
+/// logins for the site), hands one back and records that use (the vault's usage file) before the request completes.
+/// It also registers passkeys (Passkeys.swift). All crypto stays in the crates (uniffi); this only holds screen state.
 final class CredentialProviderViewController: ASCredentialProviderViewController {
     private var model: AutoFillModel?
     private var passkeyModel: PasskeyModel?
@@ -12,14 +13,14 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private var wanted: String?
 
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
-        let host = serviceIdentifiers.compactMap { AutoFillModel.host(of: $0.identifier) }.first ?? ""
-        presentList(host: host, recordIdentifier: nil)
+        let page = serviceIdentifiers.compactMap { Site.page(of: $0.identifier) }.first ?? SitePage(host: "", path: "")
+        presentList(page: page, recordIdentifier: nil)
     }
 
     /// The AutoFill sheet (locked first, PI-09). With a record identifier it fills that login the moment the vault opens;
     /// when the login is gone it shows the suggestion list.
-    private func presentList(host: String, recordIdentifier: String?) {
-        let m = AutoFillModel(host: host,
+    private func presentList(page: SitePage, recordIdentifier: String?) {
+        let m = AutoFillModel(host: page.host,
                               pick: { [weak self] user, password in
                                   self?.extensionContext.completeRequest(
                                       withSelectedCredential: ASPasswordCredential(user: user, password: password))
@@ -29,6 +30,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                                       withError: NSError(domain: ASExtensionErrorDomain,
                                                          code: ASExtensionError.userCanceled.rawValue))
                               })
+        m.path = page.path
         m.wantedRecord = recordIdentifier
         model = m
         let hosting = UIHostingController(rootView: Themed { AutoFillSheet().environmentObject(m) })
@@ -62,7 +64,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     override func prepareInterfaceToProvideCredential(for credentialRequest: ASCredentialRequest) {
         if let req = credentialRequest as? ASPasswordCredentialRequest,
            let id = req.credentialIdentity as? ASPasswordCredentialIdentity {
-            presentList(host: AutoFillModel.host(of: id.serviceIdentifier.identifier) ?? "", recordIdentifier: id.recordIdentifier)
+            presentList(page: Site.page(of: id.serviceIdentifier.identifier) ?? SitePage(host: "", path: ""),
+                        recordIdentifier: id.recordIdentifier)
             return
         }
         guard let req = credentialRequest as? ASPasskeyCredentialRequest,
@@ -118,6 +121,8 @@ final class AutoFillModel: ObservableObject {
     enum Phase: Equatable { case locked, password, loading, ready, error(String) }
     @Published var phase: Phase = .locked
     @Published var all: [AFItem] = []
+    /// The vaults' usage records (one per vault), loaded with the logins.
+    @Published var usages: [LoginUsage] = []
     @Published var wrongPassword = false
     @Published var searching = false
     @Published var query = ""
@@ -133,13 +138,18 @@ final class AutoFillModel: ObservableObject {
 
     /// QuickType pick: "<vaultId>/<itemId>" of the login to fill as soon as the vault opens.
     var wantedRecord: String?
-    let isLocal: Bool
+    var isLocal: Bool
     let host: String
+    /// The asking page's path ("" for an app or a bare domain); the sheet's host line is host + path.
+    var path = ""
     let pick: (String, String) -> Void
     let cancel: () -> Void
     private let store = KeyStore()
     private let fetch: URLSessionFetch
     private let session: PassSession
+    /// The unlocked session, held from unlock until a pick or Cancel so the use can be written (then locked).
+    private var openSession: PassSession?
+    private var finishing = false
 
     init(host: String, pick: @escaping (String, String) -> Void, cancel: @escaping () -> Void) {
         self.host = host; self.pick = pick; self.cancel = cancel
@@ -161,7 +171,11 @@ final class AutoFillModel: ObservableObject {
     private static let openingKey = "autofill-local-password-open"
     private static var flags: UserDefaults? { UserDefaults(suiteName: GroupStorage.groupId) }
 
-    var matches: [AFItem] { all.filter { Self.matches($0.urls, host: host) } }
+    var page: SitePage { SitePage(host: host, path: path) }
+    var ranked: RankedSections {
+        LoginRank.sections(all.map { RankInput(id: $0.id, vaultId: $0.vaultId, title: $0.title, urls: $0.urls) },
+                           page: page, usage: usages)
+    }
     var searchResults: [AFItem] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         return q.isEmpty ? all : all.filter { $0.title.lowercased().contains(q) || $0.user.lowercased().contains(q) }
@@ -169,23 +183,42 @@ final class AutoFillModel: ObservableObject {
 
     // MARK: host matching
 
-    /// "https://crm.northwind.studio/x" or "crm.northwind.studio" to the lowercase host.
-    nonisolated static func host(of s: String) -> String? {
-        let raw = s.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !raw.isEmpty else { return nil }
-        let withScheme = raw.contains("://") ? raw : "https://" + raw
-        guard var h = URLComponents(string: withScheme)?.host, !h.isEmpty else { return nil }
-        if h.hasPrefix("www.") { h.removeFirst(4) }
-        return h
+    nonisolated static func host(of s: String) -> String? { Site.host(of: s) }
+
+    /// Any saved URL matches the host (Site.match); kept for Passkeys.swift.
+    nonisolated static func matches(_ urls: [String], host: String) -> Bool {
+        urls.contains { Site.match(saved: $0, page: SitePage(host: host, path: "")) != nil }
     }
 
-    /// Same host, or one is a subdomain of the other (billing.x.com asks, x.com is saved).
-    nonisolated static func matches(_ urls: [String], host: String) -> Bool {
-        guard !host.isEmpty else { return false }
-        return urls.contains { u in
-            guard let h = Self.host(of: u) else { return false }
-            return h == host || host.hasSuffix("." + h) || h.hasSuffix("." + host)
+    // MARK: pick and cancel
+
+    /// Records the use for this login and page in the login's own vault, locks, then hands the login back. The write
+    /// never delays the fill by more than 1 s and a failure is silent.
+    func choose(_ r: AFItem) {
+        guard !finishing else { return }
+        finishing = true
+        let s = openSession; openSession = nil
+        let (user, password) = (r.user, r.password)
+        guard let s, !host.isEmpty else { s?.lock(); pick(user, password); return }
+        var u = usages.first { $0.vaultId == r.vaultId } ?? LoginUsage(vaultId: r.vaultId)
+        u.record(itemId: r.id, page: page)
+        let (usage, vault) = (u, r.vaultId)
+        let gate = FillGate()
+        let fire: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in if gate.fire() { self?.pick(user, password) } }
         }
+        DispatchQueue.global(qos: .userInitiated).async {
+            usage.save(session: s, vaultId: vault)
+            s.lock()
+            fire()
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1, execute: fire)
+    }
+
+    /// Cancel: lock, then end the request.
+    func close() {
+        openSession?.lock(); openSession = nil
+        cancel()
     }
 
     // MARK: unlock
@@ -268,7 +301,8 @@ final class AutoFillModel: ObservableObject {
         let wasPassword = phase == .password
         wrongPassword = false
         phase = .loading
-        let result: Result<[AFItem], Error> = await Task.detached(priority: .userInitiated) {
+        let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
+            var opened: PassSession?
             do {
                 let s: PassSession
                 if let secret {
@@ -277,12 +311,12 @@ final class AutoFillModel: ObservableObject {
                 } else {
                     s = try PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: password ?? "")
                 }
-                defer { s.lock() }
-                return .success(try Self.logins(s))
-            } catch { return .failure(error) }
+                opened = s
+                return .success(Loaded(items: try Self.logins(s), usages: try Self.loadUsages(s), session: s))
+            } catch { opened?.lock(); return .failure(error) }
         }.value
         switch result {
-        case .success(let list): all = list; phase = .ready; fillWanted()
+        case .success(let l): load(l)
         case .failure(let e):
             let m = AppModelMessage.text(e)
             if wasPassword && (m == "Wrong email or password." || m.contains("wrong_password")) { wrongPassword = true; phase = .password }
@@ -291,11 +325,21 @@ final class AutoFillModel: ObservableObject {
         }
     }
 
+    private func load(_ l: Loaded) {
+        all = l.items; usages = l.usages; openSession = l.session; phase = .ready; fillWanted()
+    }
+
     /// A QuickType pick fills the login its record names at once; a missing record leaves the suggestion list.
     private func fillWanted() {
         guard let w = wantedRecord else { return }
         wantedRecord = nil
-        if let r = all.first(where: { "\($0.vaultId)/\($0.id)" == w }) { pick(r.user, r.password) }
+        if let r = all.first(where: { "\($0.vaultId)/\($0.id)" == w }) { choose(r) }
+    }
+
+    private struct Loaded: @unchecked Sendable { var items: [AFItem]; var usages: [LoginUsage]; var session: PassSession }
+
+    nonisolated private static func loadUsages(_ s: PassSession) throws -> [LoginUsage] {
+        try Decode.vaults(try s.listVaults()).map { LoginUsage.load(session: s, vaultId: $0.id) }
     }
 
     nonisolated private static func logins(_ s: PassSession) throws -> [AFItem] {
@@ -314,22 +358,14 @@ final class AutoFillModel: ObservableObject {
         wrongPassword = false
         let wasPassword = phase == .password
         phase = .loading
-        let result: Result<[AFItem], Error> = await Task.detached(priority: .userInitiated) {
+        let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
             do {
                 try s.unlockPassword(sealed: sealed, password: password, sealedSession: sealedSession, deviceId: device)
-                var out: [AFItem] = []
-                for v in try Decode.vaults(try s.listVaults()) {
-                    for row in try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id) where row.item.type == "login" {
-                        out.append(AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
-                                          password: row.item.password ?? "", urls: row.item.urls, vaultId: row.vaultId))
-                    }
-                }
-                s.lock()
-                return .success(out.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending })
-            } catch { return .failure(error) }
+                return .success(Loaded(items: try Self.logins(s), usages: try Self.loadUsages(s), session: s))
+            } catch { s.lock(); return .failure(error) }
         }.value
         switch result {
-        case .success(let list): all = list; phase = .ready; fillWanted()
+        case .success(let l): load(l)
         case .failure(let e):
             let m = AppModelMessage.text(e)
             if wasPassword && m == "Wrong email or password." { wrongPassword = true; phase = .password }
@@ -337,6 +373,13 @@ final class AutoFillModel: ObservableObject {
             else { phase = .error(m) }
         }
     }
+}
+
+/// Lets the fill happen once, by whichever of the usage write and the 1 s timer finishes first.
+private final class FillGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func fire() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
 }
 
 enum AppModelMessage {
@@ -384,6 +427,7 @@ struct AFMessage: View {
     var titleId: String? = nil
     var textId: String? = nil
     var danger = false
+    var offlineBadge = false
     var body: some View {
         VStack(spacing: 10) {
             AFTile(side: 56, radius: Radius.xl) {
@@ -395,6 +439,11 @@ struct AFMessage: View {
                 .accessibilityIdentifier(titleId ?? "")
             Text(text).font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                 .accessibilityIdentifier(textId ?? "")
+            if offlineBadge {
+                Label("Offline", systemImage: "icloud.slash").font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(t.tile, in: Capsule()).padding(.top, 4)
+            }
         }
         .padding(.horizontal, 28).padding(.top, 32)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -412,11 +461,11 @@ struct AutoFillSheet: View {
         NavigationStack {
             content
                 .navigationTitle("Pass")
-                .navigationSubtitle(m.host)
+                .navigationSubtitle(m.page.label)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { m.cancel() }.accessibilityIdentifier("af-cancel")
+                        Button("Cancel") { m.close() }.accessibilityIdentifier("af-cancel")
                     }
                 }
         }
@@ -433,15 +482,18 @@ struct AutoFillSheet: View {
 
     // PI-09: locked
     private var locked: some View {
-        AFMessage(symbol: "lock", title: "Pass is locked",
-                  text: "Unlock to see the logins saved for this site. Nothing is filled until you pick one.",
-                  titleId: "af-locked")
+        AFMessage(symbol: "lock", title: m.isLocal ? "Unlock Pass" : "Pass is locked",
+                  text: m.isLocal
+                      ? "Use Face ID, or open Beebeeb Pass and unlock it with your password. Nothing is filled until you pick a login."
+                      : "Unlock to see the logins saved for this site. Nothing is filled until you pick one.",
+                  titleId: "af-locked", offlineBadge: m.isLocal)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    PrimaryButton(title: "Unlock with Face ID", systemImage: "faceid", busy: m.phase == .loading, id: "af-face-id") {
+                    PrimaryButton(title: m.isLocal ? "Use Face ID" : "Unlock with Face ID", systemImage: "faceid",
+                                  busy: m.phase == .loading, id: "af-face-id") {
                         Task { await m.unlockWithFaceId() }
                     }
-                    if !m.isLinked {
+                    if !m.isLinked && !m.isLocal {
                         Button("Use password") { m.phase = .password }.font(.headline).foregroundStyle(.primary)
                             .padding(.vertical, 8).accessibilityIdentifier("af-use-password")
                     }
@@ -465,7 +517,7 @@ struct AutoFillSheet: View {
         .padding(.horizontal, 20)
     }
 
-    // PI-09b / 09c / 09d / 09e: matches as an inset-grouped list, the system search field for all items
+    // PI-S08 / S08b / 09d / 09e: ranked sections, then search over the whole vault
     private var list: some View {
         List {
             if m.searching || !m.query.isEmpty {
@@ -478,7 +530,9 @@ struct AutoFillSheet: View {
                     Text("Picking one fills it into \(m.host.isEmpty ? "this site" : m.host). Search runs on this iPhone.")
                 }
             } else {
-                if m.matches.isEmpty {
+                let rk = m.ranked
+                let byId = Dictionary(m.all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                if rk.best.isEmpty && rk.recent.isEmpty && rk.other.isEmpty {
                     Section {
                         VStack(spacing: 8) {
                             AFTile(side: 52, radius: Radius.xl) { Image(systemName: "magnifyingglass").font(.title3) }
@@ -490,17 +544,12 @@ struct AutoFillSheet: View {
                         .frame(maxWidth: .infinity).padding(.vertical, 12)
                     }
                 } else {
-                    Section { ForEach(m.matches) { row($0) } } header: { Text("Logins for \(m.host)").textCase(.uppercase) }
+                    rankedSection("Best match", rk.best, byId, showUsed: false)
+                    rankedSection("Recently used here", rk.recent, byId, showUsed: true)
+                    rankedSection("Other logins for \(rk.site)", rk.other, byId, showUsed: false)
                 }
-                Section {
-                    Button { m.searching = true } label: {
-                        HStack {
-                            Label { Text("Search all items") } icon: { Image(systemName: "magnifyingglass").foregroundStyle(t.textSecondary) }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
-                        }.foregroundStyle(.primary)
-                    }.buttonStyle(.plain).accessibilityIdentifier("af-search-all")
-                } footer: {
+                // The system search field above is "Search all logins" (PI-09e); the footer line sits under the list.
+                Section {} footer: {
                     Label("Unlocked with \(m.unlockedWithPassword ? "your password" : "Face ID"). Pass only sees this site.",
                           systemImage: "checkmark").font(.footnote)
                 }
@@ -508,12 +557,24 @@ struct AutoFillSheet: View {
         }
         .listStyle(.insetGrouped)
         .searchable(text: $m.query, isPresented: $m.searching, placement: .navigationBarDrawer(displayMode: .automatic),
-                    prompt: "Search all items")
+                    prompt: "Search all logins")
         .textInputAutocapitalization(.never).autocorrectionDisabled()
     }
 
-    private func row(_ r: AFItem) -> some View {
-        Button { m.pick(r.user, r.password) } label: {
+    @ViewBuilder private func rankedSection(_ title: String, _ rows: [RankedRow], _ byId: [String: AFItem],
+                                            showUsed: Bool) -> some View {
+        let items = rows.compactMap { r in byId[r.id].map { ($0, r) } }
+        if !items.isEmpty {
+            Section {
+                ForEach(items, id: \.0.id) { item, r in
+                    row(item, used: showUsed ? r.lastUsed.map { LoginRank.usedLabel($0, now: .now) } : nil, chip: r.chipHost)
+                }
+            } header: { Text(title).textCase(.uppercase) }
+        }
+    }
+
+    private func row(_ r: AFItem, used: String? = nil, chip: String? = nil) -> some View {
+        Button { m.choose(r) } label: {
             HStack(spacing: 12) {
                 AFTile(side: 34) { Text(String(r.title.prefix(1)).uppercased()).font(.subheadline.weight(.semibold)) }
                 VStack(alignment: .leading, spacing: 2) {
@@ -521,6 +582,11 @@ struct AutoFillSheet: View {
                     Text(r.user).font(.footnote.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
                 }
                 Spacer()
+                if let used { Text(used).font(.footnote).foregroundStyle(t.textSecondary).lineLimit(1) }
+                if let chip {
+                    Text(chip).font(.caption.monospaced().weight(.medium)).lineLimit(1)
+                        .padding(.horizontal, 8).padding(.vertical, 4).background(t.tile, in: Capsule())
+                }
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
             }
             .contentShape(Rectangle())
@@ -541,7 +607,7 @@ struct AutoFillSheet: View {
                     } else if m.signedIn {
                         PrimaryButton(title: "Try again", id: "af-retry") { Task { await m.start() } }
                     }
-                    GlassButton(title: "Cancel", id: "af-error-cancel") { m.cancel() }
+                    GlassButton(title: "Cancel", id: "af-error-cancel") { m.close() }
                 }
                 .padding(.horizontal, 20).padding(.bottom, 8)
             }

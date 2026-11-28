@@ -3,8 +3,9 @@ import AuthenticationServices
 import SwiftUI
 
 /// DEBUG-only (`BB_AUTOFILL_PREVIEW=<frame id>`): the extension's own AutoFillSheet / PasskeySheet in the state of one
-/// board frame (PI-09, 09b, 09e, 09f, 09i, O06, O10, O10b), fixture items, no account, no network, as a sheet over a
-/// plain page. Sets only `phase`, `all`, `query`, `searching`, `candidates`, `target` on the models.
+/// board frame (PI-09, 09b, 09e, 09f, 09i, S08, S08b, O06, O10, O10b), fixture items, no account, no network, as a sheet
+/// over a plain page. Sets only `phase`, `all`, `usages` (in memory, nothing written), `path`, `isLocal`, `query`,
+/// `searching`, `candidates`, `target` on the models.
 struct AutoFillPreview: View {
     let frame: String
     @State private var shown = true
@@ -15,11 +16,22 @@ struct AutoFillPreview: View {
 
     init(frame: String) {
         self.frame = frame
-        let a = AutoFillModel(host: Self.host, pick: { _, _ in }, cancel: {})
+        let page = Self.page(frame)
+        let a = AutoFillModel(host: page.host, pick: { _, _ in }, cancel: {})
+        a.path = page.path
         let p = PasskeyModel(op: Self.op(frame), completeRegistration: { _ in }, completeAssertion: { _ in }, done: { _ in })
         Self.configure(frame, a, p)
         _autofill = StateObject(wrappedValue: a)
         _passkey = StateObject(wrappedValue: p)
+    }
+
+    /// The page the frame's sheet asks about (its host line).
+    private static func page(_ f: String) -> SitePage {
+        switch f {
+        case "PI-S08": return Site.page(of: "github.com") ?? SitePage(host: host, path: "")
+        case "PI-S08b": return Site.page(of: "login.github.com/orgs/northwind") ?? SitePage(host: host, path: "")
+        default: return SitePage(host: host, path: "")
+        }
     }
 
     private static func usesPasskey(_ f: String) -> Bool { ["PI-09i", "PI-O10", "PI-O10b"].contains(f) }
@@ -42,9 +54,24 @@ struct AutoFillPreview: View {
         AFItem(id: "4", title: "Payment gateway", user: "merchant-admin", password: "", urls: ["pay.example"]),
     ]
 
+    /// PI-S08: one login saved for the page. PI-S08b: one per section; the recent one was used 2 days ago.
+    private static let oneLogin = [AFItem(id: "g1", title: "GitHub", user: "anna-visser", password: "", urls: ["github.com"], vaultId: "v")]
+    private static let threeLogins = [
+        AFItem(id: "g1", title: "GitHub (Northwind SSO)", user: "anna-visser", password: "",
+               urls: ["login.github.com/orgs/northwind"], vaultId: "v"),
+        AFItem(id: "g2", title: "GitHub", user: "anna@northwind.studio", password: "", urls: ["login.github.com/login"], vaultId: "v"),
+        AFItem(id: "g3", title: "GitHub (deploy bot)", user: "northwind-bot", password: "", urls: ["github.com"], vaultId: "v"),
+    ]
+
     private static func configure(_ f: String, _ a: AutoFillModel, _ p: PasskeyModel) {
         switch f {
-        case "PI-09", "PI-O06": a.phase = .locked
+        case "PI-09": a.phase = .locked
+        case "PI-O06": a.isLocal = true; a.phase = .locked
+        case "PI-S08": a.all = oneLogin; a.phase = .ready
+        case "PI-S08b":
+            var u = LoginUsage(vaultId: "v")
+            u.record(itemId: "g2", page: SitePage(host: "login.github.com", path: ""), at: .now.addingTimeInterval(-2 * 86_400))
+            a.all = threeLogins; a.usages = [u]; a.phase = .ready
         case "PI-09b": a.all = items; a.phase = .ready
         case "PI-09e": a.all = items; a.query = "pay"; a.searching = true; a.phase = .ready
         case "PI-09f":
@@ -58,7 +85,28 @@ struct AutoFillPreview: View {
         }
     }
 
+    /// Which section each fixture login lands in for 4 pages, through LoginRank.sections (task 53 results.md). `PI-RANK`.
+    private static func rankTable() -> String {
+        let logins = [("A", "github.com"), ("B", "login.github.com/orgs/northwind"), ("C", "login.github.com/login"),
+                      ("D", "gist.github.com"), ("E", "example.co.uk"), ("F", "evil-github.com")]
+        let input = logins.map { RankInput(id: $0.0, vaultId: "v", title: $0.0, urls: [$0.1]) }
+        var u = LoginUsage(vaultId: "v")
+        u.record(itemId: "D", page: SitePage(host: "login.github.com", path: ""), at: .now.addingTimeInterval(-86_400))
+        var out: [String] = []
+        for pg in ["github.com", "login.github.com/orgs/northwind", "login.github.com/orgs/northwind/people", "shop.example.co.uk"] {
+            guard let page = Site.page(of: pg) else { continue }
+            let r = LoginRank.sections(input, page: page, usage: [u])
+            func ids(_ rows: [RankedRow]) -> String { rows.map(\.id).joined(separator: ",").isEmpty ? "-" : rows.map(\.id).joined(separator: ",") }
+            out.append("| \(pg) | best \(ids(r.best)) | recent \(ids(r.recent)) | other(\(r.site)) \(ids(r.other)) |")
+        }
+        return (["saved: " + logins.map { "\($0.0)=\($0.1)" }.joined(separator: " ") + "; D used on login.github.com yesterday"] + out)
+            .joined(separator: "\n")
+    }
+
     var body: some View {
+        if frame == "PI-RANK" {
+            Text(Self.rankTable()).font(.caption.monospaced()).accessibilityIdentifier("af-rank-table")
+        } else {
         Themed {
             VStack(alignment: .leading, spacing: 12) {
                 Text(Self.host).font(.footnote.monospaced())
@@ -74,8 +122,9 @@ struct AutoFillPreview: View {
                     if Self.usesPasskey(frame) { PasskeySheet().environmentObject(passkey) }
                     else { AutoFillSheet().environmentObject(autofill) }
                 }
-                .presentationDetents(frame == "PI-09e" ? [.large] : [.medium, .large])
+                .presentationDetents(["PI-09e", "PI-S08b"].contains(frame) ? [.large] : [.medium, .large])
             }
+        }
         }
     }
 }
