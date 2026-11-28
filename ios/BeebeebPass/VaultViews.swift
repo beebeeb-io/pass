@@ -14,6 +14,12 @@ struct VaultListView: View {
     @State private var sharingVault = false
     @State private var chip = "All"
     @State private var vaultsOpen = false
+    /// Where the "<vault> · n items" line sits in the window, and whether this list is the page on screen.
+    @State private var subtitleFrame = CGRect.zero
+    @State private var onScreen = false
+    /// The list's width. The bar centres the line's item, so the item is as wide as the page minus the large title's
+    /// 16 pt margins and the line sits at its leading edge, under the title.
+    @State private var pageWidth: CGFloat = 0
     /// Interfaces 6f: "" all types, "passkey" items with a passkey, else an item `type`. Written by VaultsSheet's TYPES
     /// section and by the chips; search ignores it and keeps its own scope chip.
     @AppStorage("vault-type-filter") private var typeFilter = ""
@@ -92,17 +98,6 @@ struct VaultListView: View {
     var body: some View {
         List {
             Section {
-                // PI-03 / PI-O03 / PI-03h: the "<vault> · n items" line with the frame's chevron opens Vaults and types.
-                // It is a list row: the bar's large-title area (navigationSubtitle, .largeSubtitle) takes no taps.
-                if !searching {
-                    Button { vaultsOpen = true } label: {
-                        Label(subtitle, systemImage: "chevron.down").labelStyle(TrailingIconLabel())
-                            .font(.body).foregroundStyle(t.textSecondary).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).accessibilityIdentifier("vault-subtitle")
-                    .padding(.bottom, Space.sm)
-                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.sm) {
                         ForEach(chipList, id: \.self) { c in
@@ -117,6 +112,7 @@ struct VaultListView: View {
                         }
                     }
                 }
+                .padding(.bottom, Space.sm)   // PI-03: 8 pt between the chips and the Health card
                 .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
             .listSectionSeparator(.hidden).listRowSeparator(.hidden).listSectionSpacing(Space.xs)
@@ -129,6 +125,8 @@ struct VaultListView: View {
                                 Text("Health").font(.body.weight(.medium))
                                 Text(reusedCount > 0 ? "\(reusedCount) reused" : "No reused passwords").font(.subheadline).foregroundStyle(t.textSecondary)
                             }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
                         }
                         .accessibilityElement(children: .combine).accessibilityIdentifier("health-row")
                     }
@@ -186,12 +184,28 @@ struct VaultListView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .environment(\.defaultMinListRowHeight, 1)   // the chips row is as tall as its chips (PI-03: 8 pt to the Health card)
+        .environment(\.defaultMinListRowHeight, 1)   // the chips row is as tall as its chips plus its own 8 pt
+        .background(WindowTap(frame: subtitleFrame, active: onScreen && !searching) { vaultsOpen = true })
+        .onAppear { onScreen = true }.onDisappear { onScreen = false }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .listSectionIndexVisibility(searching ? .hidden : .visible)
         .accessibilityIdentifier("vault-list")
         .navigationTitle("Vault")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(app.items.count) items")
         .toolbar {
+            // PI-03 / PI-O03 / PI-03h: the "<vault> · n items" line with the frame's chevron sits between the title and
+            // the search field and opens Vaults and types. The bar's large-title area delivers no taps to SwiftUI, so
+            // WindowTap opens the sheet for a tap inside this line's frame.
+            ToolbarItem(placement: .largeSubtitle) {
+                Button { vaultsOpen = true } label: {
+                    Label(subtitle, systemImage: "chevron.down").labelStyle(TrailingIconLabel())
+                        .font(.body).foregroundStyle(t.text).contentShape(Rectangle())
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { subtitleFrame = $0 }
+                }
+                .buttonStyle(.plain).accessibilityIdentifier("vault-subtitle")
+                .onDisappear { subtitleFrame = .zero }
+                .frame(width: pageWidth > 32 ? pageWidth - 32 : nil, alignment: .leading)
+            }
             ToolbarItemGroup(placement: .primaryAction) {
                 if canShareVault {
                     Button { sharingVault = true } label: { Label("Share vault", systemImage: "point.3.connected.trianglepath.dotted") }
@@ -213,7 +227,8 @@ struct VaultListView: View {
                             titleVisibility: .visible) {
             Button("Delete", role: .destructive) { if let r = deleting { Task { _ = await app.delete(r) } }; deleting = nil }
         }
-        .sheet(isPresented: $vaultsOpen) { VaultsSheet() }
+        // PI-03h: the sheet stops under the title and the "<vault> · n items" line; it can be pulled to full height.
+        .sheet(isPresented: $vaultsOpen) { VaultsSheet().presentationDetents([.fraction(0.86), .large]) }
         .sheet(isPresented: $adding) { NewItemFlow().presentationDetents([.medium, .large]) }
         .environmentObject(shares)
     }
@@ -238,6 +253,40 @@ struct VaultListView: View {
 
     private func copy(_ s: String) {
         UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: s]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
+    }
+}
+
+/// Calls `action` for a tap inside `frame` (window coordinates) while `active` and nothing is presented over the page.
+/// The recogniser sits on the window and cancels no touches, so every other control keeps its taps.
+private struct WindowTap: UIViewRepresentable {
+    var frame: CGRect
+    var active: Bool
+    var action: () -> Void
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ v: Probe, context: Context) { v.frameInWindow = frame; v.active = active; v.action = action }
+    static func dismantleUIView(_ v: Probe, coordinator: ()) { v.detach() }
+
+    final class Probe: UIView, UIGestureRecognizerDelegate {
+        var frameInWindow = CGRect.zero
+        var active = false
+        var action: () -> Void = {}
+        private lazy var tap: UITapGestureRecognizer = {
+            let g = UITapGestureRecognizer(target: self, action: #selector(fired(_:)))
+            g.cancelsTouchesInView = false; g.delegate = self
+            return g
+        }()
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            detach()
+            window?.addGestureRecognizer(tap)
+        }
+        func detach() { tap.view?.removeGestureRecognizer(tap) }
+        @objc private func fired(_ g: UITapGestureRecognizer) {
+            guard active, let w = window, w.rootViewController?.presentedViewController == nil,
+                  frameInWindow.insetBy(dx: -Space.sm, dy: -Space.sm).contains(g.location(in: w)) else { return }
+            action()
+        }
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     }
 }
 
@@ -468,7 +517,7 @@ struct ItemView: View {
     }
     private func fieldRow(_ label: String, _ value: String, mono: Bool = false, id: String, copy: String? = nil, icon: String? = nil, copyFirst: Bool = false,
                           @ViewBuilder extra: () -> some View = { EmptyView() }) -> some View {
-        Section(label) {
+        Section {
             HStack(spacing: 12) {
                 if let icon { Image(systemName: icon).foregroundStyle(t.textSecondary) }
                 Text(value).font(mono ? .bbMono : .body).frame(maxWidth: .infinity, alignment: .leading)
@@ -477,6 +526,9 @@ struct ItemView: View {
                 extra().foregroundStyle(t.textSecondary)
                 if !copyFirst { copyControl(copy, id) }
             }.listRowBackground(t.field).listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+        } header: {
+            // The frames' field label: small, regular weight, as written.
+            Text(label).font(.footnote).fontWeight(.regular).foregroundStyle(t.textSecondary).textCase(nil)
         }
     }
 }
@@ -497,6 +549,7 @@ extension ItemView {
                 let d = date(Int64(used.timeIntervalSince1970 * 1000))
                 fieldRow("Last used", d, mono: true, id: "passkey-last-used", copy: d, icon: "calendar")
             }
+            // PI-18: the card and the button draw their own shape with 8 pt above (the list's section spacing is 2).
             Section {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "shield").foregroundStyle(t.accentDeep)
@@ -505,14 +558,19 @@ extension ItemView {
                     Text("The passkey's private key is encrypted with your vault key. Beebeeb can't use it or read it.")
                         .font(.footnote).foregroundStyle(t.textSecondary)
                 }
-            }.listRowBackground(t.accent.opacity(0.18))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16).padding(.vertical, Space.md)
+            .background(t.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: Radius.xl))
+            .padding(.top, Space.sm)
+            .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
             Section {
                 Button(role: .destructive) { deletingPasskey = p } label: {
                     Label("Delete passkey", systemImage: "trash").font(.body.weight(.bold)).frame(maxWidth: .infinity).padding(.vertical, 12)
                         .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                         .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(t.separatorStrong, lineWidth: 1))
-                }.buttonStyle(.plain).foregroundStyle(t.redText).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                }.buttonStyle(.plain).foregroundStyle(t.redText).padding(.top, Space.sm).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                     .accessibilityIdentifier("delete-passkey")
             }
         }
