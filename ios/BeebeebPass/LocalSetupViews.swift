@@ -62,12 +62,12 @@ private struct IconPrimaryButton: View {
         .disabled(busy).accessibilityIdentifier(id)    }
 }
 
-/// The step line of the local setup flow ("1 of 4  Master key") as content under the system navigation bar.
+/// The step line of the local setup flow ("1 of 5  Master key") as content under the system navigation bar.
 private struct LocalHeader: View {
     var lit: Int? = nil
     var name = ""
     var body: some View {
-        if let lit { StepProgress(step: lit, total: 4, name: name).accessibilityIdentifier("step-bar") }
+        if let lit { StepProgress(step: lit, total: 5, name: name).accessibilityIdentifier("step-bar") }
     }
 }
 
@@ -623,7 +623,7 @@ struct LocalImportView: View {
     // PI-K14
     private var offer: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            LocalHeader(lit: 4, name: "Import").padding(.top, Space.md)
+            LocalHeader(lit: 5, name: "Import").padding(.top, Space.md)
             ScreenTitle(title: "Bring your passwords", sub: "Import from another password manager now, or start with an empty vault.")
             VStack(spacing: 0) {
                 ForEach(Array(ImportSource.allCases.enumerated()), id: \.element) { i, s in
@@ -661,7 +661,7 @@ struct LocalImportView: View {
     private func preview(_ p: ImportPending) -> some View {
         let groups = Dictionary(grouping: p.preview.skipped, by: { $0.reason }).sorted { $0.value.count > $1.value.count || ($0.value.count == $1.value.count && $0.key < $1.key) }
         return VStack(alignment: .leading, spacing: Space.lg) {
-            LocalHeader(lit: 4, name: "Import")
+            LocalHeader(lit: 5, name: "Import")
             ScreenTitle(title: p.source.title, sub: "Read and encrypted on this iPhone. Nothing is sent anywhere.")
             VStack(alignment: .leading, spacing: 8) {
                 sectionLabel("FILE")
@@ -699,7 +699,10 @@ struct LocalImportView: View {
             }
             Spacer(minLength: 0)
             PrimaryButton(title: "Import \(p.preview.total) \(p.preview.total == 1 ? "item" : "items")", busy: false, id: "import-commit") {
-                guard let v = app.selected else { return }
+                guard let v = app.selected else {
+                    model.screen = .failed(p.source, "That file couldn't be read. Choose another file, or pick another source.")
+                    return
+                }
                 let s = app.session
                 Task { await model.commit(p, session: s, vaultId: v.id) }
             }
@@ -1012,7 +1015,7 @@ struct LocalLockedView: View {
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 6) {
                 IconPrimaryButton(title: "Verify master key", icon: "key", enabled: wordsComplete, id: "verify-master-key", action: verify)
-                TextAction(title: "I don't have it", id: "i-dont-have-it") { mode = .noKey }
+                if wordFocus == nil { TextAction(title: "I don't have it", id: "i-dont-have-it") { mode = .noKey } }
             }.padding(.horizontal, 20).padding(.bottom, 8)
         }
         .localNav(back: "Locked", id: "forgot-back") { alert = nil; mode = faceOn ? .face : .password }
