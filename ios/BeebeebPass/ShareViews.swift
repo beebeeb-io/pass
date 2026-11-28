@@ -359,7 +359,7 @@ private struct DestructiveButton: View {
         Button(role: .destructive, action: action) {
             ZStack { if busy { ProgressView() } else { Text(title).font(.headline) } }.frame(maxWidth: .infinity)
         }
-        .buttonStyle(.glassProminent).controlSize(.large).tint(t.red).foregroundStyle(.white)
+        .buttonStyle(.glassProminent).controlSize(.large).tint(t.dark ? t.red : .oklch(0.62, 0.21, 25)).foregroundStyle(.white)   // the frames' --color-red
         .disabled(busy).accessibilityIdentifier(id)
     }
 }
@@ -376,6 +376,44 @@ private struct InfoLine: View {
                 Text(title).font(.body)
                 Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
+            Spacer(minLength: 0)
+        }.padding(.horizontal, 16).padding(.vertical, 8)
+    }
+}
+
+/// The body of a confirm sheet (PI-21o, PI-22l, PI-22x): heading, card and red button in one column at the list
+/// margin, in a sheet exactly as tall as that column, so nothing is left under the button.
+private struct ConfirmSheet<C: View>: View {
+    let title: String, cancel: String, cancelId: String
+    let dismiss: () -> Void
+    @ViewBuilder let content: () -> C
+    @State private var column: CGFloat = 0
+    @State private var bars: CGFloat = 0
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12, content: content)
+                    .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 5)   // the sheet adds about 29 pt under its detent
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { column = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            // Only the bar counts: the bottom inset of a floating sheet changes with its height (22x got 31 pt more than 22l).
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { bars = $0 }
+            .ignoresSafeArea(.container, edges: .bottom)
+            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(cancel, action: dismiss).accessibilityIdentifier(cancelId) } }
+        }
+        .presentationDetents([column > 0 ? .height(column + bars) : .medium])
+    }
+}
+
+/// The rows of a confirm sheet's card, with a hairline between them that starts after the icon.
+private func infoCard(_ t: Theme, _ rows: [(String, String, String)], id: String? = nil) -> some View {
+    inviteCard(t) {
+        ForEach(Array(rows.enumerated()), id: \.offset) { i, r in
+            InfoLine(icon: r.0, title: r.1, sub: r.2)
+                .accessibilityElement(children: .combine).accessibilityIdentifier(id.map { "\($0)-\(i)" } ?? "")
+            if i < rows.count - 1 { Divider().overlay(t.separator).padding(.leading, 58) }
         }
     }
 }
@@ -454,37 +492,18 @@ private struct LeaveSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                // PI-22l: the heading is a section header, at the list margin (as PI-21o); as a row its first letters were clipped.
-                Section {
-                    if let error {
-                        NoticeBanner(ok: false, title: "Couldn't leave \(name)",
-                                     text: error.hasPrefix("You're offline")
-                                        ? "Pass couldn't reach Beebeeb. Nothing changed: you still have access and nothing was removed. Try again when you're online."
-                                        : error,
-                                     id: "leave-sheet-error")
-                            .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                    }
-                } header: {
-                    SheetHeading(title: "Leave \(name)?", sub: "\(from) shared this \(isVault ? "vault" : "item") with you.", id: "leave-sheet-heading")
-                        .foregroundStyle(t.text).textCase(nil).listRowInsets(EdgeInsets())
-                }
-                Section {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { i, r in
-                        InfoLine(icon: r.0, title: r.1, sub: r.2)
-                            .accessibilityElement(children: .combine).accessibilityIdentifier("leave-sheet-row-\(i)")
-                    }
-                }
-                Section {
-                    DestructiveButton(title: error == nil ? "Leave \(name)" : "Try again", busy: working, id: "leave-sheet-confirm") { Task { await leave() } }
-                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+        ConfirmSheet(title: isVault ? "Leave vault" : "Leave item", cancel: "Cancel", cancelId: "leave-sheet-cancel", dismiss: { dismiss() }) {
+            SheetHeading(title: "Leave \(name)?", sub: "\(from) shared this \(isVault ? "vault" : "item") with you.", id: "leave-sheet-heading")
+            if let error {
+                NoticeBanner(ok: false, title: "Couldn't leave \(name)",
+                             text: error.hasPrefix("You're offline")
+                                ? "Pass couldn't reach Beebeeb. Nothing changed: you still have access and nothing was removed. Try again when you're online."
+                                : error,
+                             id: "leave-sheet-error")
             }
-            .listSectionSpacing(12).contentMargins(.top, 8, for: .scrollContent)
-            .navigationTitle(isVault ? "Leave vault" : "Leave item").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("leave-sheet-cancel") } }
+            infoCard(t, rows, id: "leave-sheet-row")
+            DestructiveButton(title: error == nil ? "Leave \(name)" : "Try again", busy: working, id: "leave-sheet-confirm") { Task { await leave() } }
         }
-        .presentationDetents([.height(error == nil ? 540 : 660)])   // tall enough for the red button under three rows
         .interactiveDismissDisabled(working)
     }
 
@@ -1044,6 +1063,7 @@ private struct PersonLine: View {
     let title: String
     var sub: String?
     let pill: InvitePill
+    var compact = false   // PI-21o: rows as tall as their text, no minimum
     var body: some View {
         HStack(spacing: 12) {
             Text(initial.uppercased()).font(.subheadline.weight(.semibold)).frame(width: avatar, height: avatar).background(t.tile, in: Circle())
@@ -1053,7 +1073,7 @@ private struct PersonLine: View {
             }
             Spacer(minLength: 8)
             pill
-        }.padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 56)
+        }.padding(.horizontal, 14).padding(.vertical, compact ? 4 : 10).frame(minHeight: compact ? nil : 56)
     }
 }
 
@@ -1318,32 +1338,21 @@ struct CancelInviteSheet: View {
     private var label: String { shares.ownerLabel(invite) }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                // PI-21o: the heading is a section header, at the list margin; as a row its first letters were clipped by the cell's corners.
-                Section {
-                    if let error {
-                        InviteBanner(kind: .err, title: "Couldn't cancel the invite", text: error, id: "cancel-invite-error")
-                            .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                    }
-                } header: {
-                    SheetHeading(title: "Cancel the invite?", sub: "\(label) can't accept it any more. Nothing was shared, so nothing is removed.", id: "cancel-invite-heading")
-                        .foregroundStyle(t.text).textCase(nil).listRowInsets(EdgeInsets())
+        ConfirmSheet(title: "Cancel invite", cancel: "Back", cancelId: "cancel-invite-back", dismiss: { dismiss() }) {
+            SheetHeading(title: "Cancel the invite?", sub: "\(label) can't accept it any more. Nothing was shared, so nothing is removed.", id: "cancel-invite-heading")
+            if let error { InviteBanner(kind: .err, title: "Couldn't cancel the invite", text: error, id: "cancel-invite-error") }
+            Text("PEOPLE WITH ACCESS").font(.footnote).tracking(0.4).foregroundStyle(t.textTertiary).padding(.leading, 16).padding(.top, 8).padding(.bottom, -4)
+            inviteCard(t) {
+                ForEach(shares.members) { m in
+                    PersonLine(initial: String(m.email.prefix(1)), title: m.email, pill: InvitePill(text: m.role == "owner" ? "Owner, you" : InviteMap.roleWord(m.role)), compact: true)
+                        .accessibilityElement(children: .combine).accessibilityIdentifier("cancel-invite-person")
+                    Divider().overlay(t.separator).padding(.leading, 58)
                 }
-                Section("PEOPLE WITH ACCESS") {
-                    ForEach(shares.members) { m in
-                        PersonLine(initial: String(m.email.prefix(1)), title: m.email, pill: InvitePill(text: m.role == "owner" ? "Owner, you" : InviteMap.roleWord(m.role)))
-                    }
-                    PersonLine(initial: String(label.prefix(1)), title: label, sub: InviteMap.roleWord(invite.role), pill: InvitePill(text: "Pending"))
-                }
-                Section {
-                    DestructiveButton(title: error == nil ? "Cancel the invite" : "Try again", busy: working, id: "cancel-invite-confirm") { Task { await run() } }
-                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                PersonLine(initial: String(label.prefix(1)), title: label, sub: InviteMap.roleWord(invite.role), pill: InvitePill(text: "Pending"), compact: true)
+                    .accessibilityElement(children: .combine).accessibilityIdentifier("cancel-invite-person")
             }
-            .navigationTitle("Cancel invite").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Back") { dismiss() }.accessibilityIdentifier("cancel-invite-back") } }
+            DestructiveButton(title: error == nil ? "Cancel the invite" : "Try again", busy: working, id: "cancel-invite-confirm") { Task { await run() } }
         }
-        .presentationDetents([.large])
     }
 
     private func run() async {
@@ -1368,31 +1377,13 @@ private struct DeclineSheet: View {
     private var from: String { senderLabel(invite.inviterEmail) }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                // PI-22x: the heading is a section header, at the list margin (as PI-21o and PI-22l).
-                Section {
-                    if let error {
-                        InviteBanner(kind: .err, title: "Couldn't decline", text: error, id: "decline-error")
-                            .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                    }
-                } header: {
-                    SheetHeading(title: "Decline \(name)?", sub: "\(from) invited you to this vault.", id: "decline-heading")
-                        .foregroundStyle(t.text).textCase(nil).listRowInsets(EdgeInsets())
-                }
-                Section {
-                    InfoLine(icon: "lock", title: "Nothing is shared", sub: "You don't get access to its items.")
-                    InfoLine(icon: "person.2", title: "\(from) is told", sub: "Only they can invite you again.")
-                }
-                Section {
-                    DestructiveButton(title: error == nil ? "Decline invite" : "Try again", busy: working, id: "decline-confirm") { Task { await run() } }
-                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-            }
-            .listSectionSpacing(12).contentMargins(.top, 8, for: .scrollContent)
-            .navigationTitle("Decline invite").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("decline-cancel") } }
+        ConfirmSheet(title: "Decline invite", cancel: "Cancel", cancelId: "decline-cancel", dismiss: { dismiss() }) {
+            SheetHeading(title: "Decline \(name)?", sub: "\(from) invited you to this vault.", id: "decline-heading")
+            if let error { InviteBanner(kind: .err, title: "Couldn't decline", text: error, id: "decline-error") }
+            infoCard(t, [("lock", "Nothing is shared", "You don't get access to its items."),
+                         ("person.2", "\(from) is told", "Only they can invite you again.")])
+            DestructiveButton(title: error == nil ? "Decline invite" : "Try again", busy: working, id: "decline-confirm") { Task { await run() } }
         }
-        .presentationDetents([.height(error == nil ? 470 : 590)])
     }
 
     private func run() async {
