@@ -266,13 +266,13 @@ struct DeleteInfoView: View {
                 }.padding(.vertical, 4).listRowBackground(t.red.opacity(0.15))
             } header: { Text("This cannot be undone. Read carefully.").textCase(nil).font(.subheadline) }
             Section {
-                AcctRow(icon: "folder", title: "Every product's data", sub: "Drive, Pass, VPN, Chat and Mail").listRowBackground(t.card)
-                AcctRow(icon: "link", title: "Shared links", sub: "Stop working at once").listRowBackground(t.card)
-                AcctRow(icon: "person.2", title: "Team access", sub: "Memberships revoked").listRowBackground(t.card)
-                AcctRow(icon: "iphone", title: "Every device", sub: "Signed out at next contact").listRowBackground(t.card)
-            } header: { Text("What gets deleted") } footer: { Text("Audit logs are kept for 12 months (GDPR Art. 17).") }
+                AcctRow(icon: "folder", title: "Every product's data", sub: "Drive, Pass, VPN, Chat and Mail").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                AcctRow(icon: "link", title: "Shared links", sub: "Stop working at once").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                AcctRow(icon: "person.2", title: "Team access", sub: "Memberships revoked").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                AcctRow(icon: "iphone", title: "Every device", sub: "Signed out at next contact").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            } header: { head("What gets deleted") } footer: { Text("Audit logs are kept for 12 months (GDPR Art. 17).").font(.footnote) }
         }
-        .accountList(t).navigationTitle("").navigationBarTitleDisplayMode(.inline)
+        .accountList(t).listSectionSpacing(.compact).navigationTitle("").navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
@@ -330,9 +330,11 @@ struct DeleteConfirmView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Then you will confirm it is you.").foregroundStyle(t.textSecondary)
                 DeleteField(label: "Type DELETE", focused: focus) {
-                    TextField("", text: $typed).font(.bbMono).textInputAutocapitalization(.characters)
+                    TextField("", text: $typed).font(.bbMono).foregroundStyle(t.dark ? Color.white : Color.black).tint(t.accent).textInputAutocapitalization(.characters)
                         .autocorrectionDisabled().focused($focus).submitLabel(.done).onSubmit { focus = false }
                         .accessibilityIdentifier("delete-typed")
+                        .id(t.dark)   // a live light/dark switch leaves the UIKit field with its old text colour
+                        .onChange(of: t.dark) { _, _ in focus = true }
                 }
                 Button { understood.toggle() } label: {
                     HStack(alignment: .top, spacing: 10) {
