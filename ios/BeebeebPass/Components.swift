@@ -35,7 +35,7 @@ struct BBField<Trailing: View>: View {
             Text(label).font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
                 .accessibilityIdentifier(labelId ?? "\(id)-label")
             HStack(spacing: 10) {
-                Image(systemName: icon).foregroundStyle(t.textTertiary).frame(width: 18)
+                if !icon.isEmpty { Image(systemName: icon).foregroundStyle(t.textTertiary).frame(width: 18) }
                 Group {
                     if secure && !reveal { SecureField("", text: $text) } else { TextField("", text: $text) }
                 }
@@ -56,13 +56,23 @@ struct PrimaryButton: View {
     @Environment(\.theme) private var t
     @Environment(\.isEnabled) private var isEnabled
     let title: String
+    var systemImage: String? = nil
     var busy = false
     var id: String
     let action: () -> Void
     private var button: some View {
         Button(action: action) {
             ZStack {
-                if busy { ProgressView() } else { Text(title).font(.headline) }
+                if busy {
+                    ProgressView()
+                } else if let systemImage {
+                    HStack(spacing: 8) {
+                        Image(systemName: systemImage).accessibilityHidden(true)
+                        Text(title)
+                    }.font(.headline)
+                } else {
+                    Text(title).font(.headline)
+                }
             }
             .frame(maxWidth: .infinity)
         }
