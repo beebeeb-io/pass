@@ -456,17 +456,19 @@ private struct LeaveSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                // PI-22l: the heading is a section header, at the list margin (as PI-21o); as a row its first letters were clipped.
                 Section {
-                    SheetHeading(title: "Leave \(name)?", sub: "\(from) shared this \(isVault ? "vault" : "item") with you.", id: "leave-sheet-heading")
-                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                if let error {
-                    Section {
+                    if let error {
                         NoticeBanner(ok: false, title: "Couldn't leave \(name)",
                                      text: error.hasPrefix("You're offline")
                                         ? "Pass couldn't reach Beebeeb. Nothing changed: you still have access and nothing was removed. Try again when you're online."
                                         : error,
                                      id: "leave-sheet-error")
-                    }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                    }
+                } header: {
+                    SheetHeading(title: "Leave \(name)?", sub: "\(from) shared this \(isVault ? "vault" : "item") with you.", id: "leave-sheet-heading")
+                        .foregroundStyle(t.text).textCase(nil).listRowInsets(EdgeInsets())
                 }
                 Section {
                     ForEach(Array(rows.enumerated()), id: \.offset) { i, r in
@@ -478,10 +480,11 @@ private struct LeaveSheet: View {
                     DestructiveButton(title: error == nil ? "Leave \(name)" : "Try again", busy: working, id: "leave-sheet-confirm") { Task { await leave() } }
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
+            .listSectionSpacing(12).contentMargins(.top, 8, for: .scrollContent)
             .navigationTitle(isVault ? "Leave vault" : "Leave item").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("leave-sheet-cancel") } }
         }
-        .presentationDetents([.height(error == nil ? 470 : 580)])
+        .presentationDetents([.height(error == nil ? 540 : 660)])   // tall enough for the red button under three rows
         .interactiveDismissDisabled(working)
     }
 
@@ -578,7 +581,7 @@ struct SharedWithMeView: View {
                 .frame(width: tileSize, height: tileSize).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
             VStack(alignment: .leading, spacing: 2) {
                 Text(v.name).font(.body).accessibilityIdentifier("shared-vault-name")
-                Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(5).truncationMode(.tail)
+                Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(1).truncationMode(.tail)
                     .accessibilityIdentifier("shared-vault-sub")
             }
             Spacer(minLength: 8)
@@ -597,24 +600,18 @@ struct SharedWithMeView: View {
     private func itemRow(_ s: SharedItemRow) -> some View {
         let item = opened[s.id]
         let sub = [senderLabel(s.fromEmail), sinceDate(s.createdAt)].compactMap { $0 }.joined(separator: " · ")
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 12) {
-                Text(String((item?.title ?? s.fromEmail).prefix(1)).uppercased()).font(.subheadline.weight(.semibold))
-                    .frame(width: tileSize, height: tileSize).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item?.title ?? "Shared item").font(.body).accessibilityIdentifier("shared-title")
-                    Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(5).truncationMode(.tail)
-                        .accessibilityIdentifier("shared-item-sub")
-                }
-                Spacer(minLength: 8)
-                pill(s.role)
-                chevron()
+        // PI-22: two lines per row, the name and one shortened line (sender and date); no field lines.
+        return HStack(spacing: 12) {
+            Text(String((item?.title ?? s.fromEmail).prefix(1)).uppercased()).font(.subheadline.weight(.semibold))
+                .frame(width: tileSize, height: tileSize).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item?.title ?? "Shared item").font(.body).lineLimit(1).accessibilityIdentifier("shared-title")
+                Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(1).truncationMode(.tail)
+                    .accessibilityIdentifier("shared-item-sub")
             }
-            if let item {
-                ForEach(item.fields.filter { $0.kind != "hidden" && $0.kind != "pin" && !$0.value.isEmpty }) { f in
-                    Text("\(f.name): \(f.value)").font(.bbMono).foregroundStyle(t.textSecondary).padding(.leading, tileSize + 12)
-                }
-            }
+            Spacer(minLength: 8)
+            pill(s.role)
+            chevron()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain).accessibilityIdentifier("shared-row-\(s.fromEmail)")
@@ -1373,12 +1370,15 @@ private struct DeclineSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                // PI-22x: the heading is a section header, at the list margin (as PI-21o and PI-22l).
                 Section {
+                    if let error {
+                        InviteBanner(kind: .err, title: "Couldn't decline", text: error, id: "decline-error")
+                            .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                    }
+                } header: {
                     SheetHeading(title: "Decline \(name)?", sub: "\(from) invited you to this vault.", id: "decline-heading")
-                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                if let error {
-                    Section { InviteBanner(kind: .err, title: "Couldn't decline", text: error, id: "decline-error") }
-                        .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                        .foregroundStyle(t.text).textCase(nil).listRowInsets(EdgeInsets())
                 }
                 Section {
                     InfoLine(icon: "lock", title: "Nothing is shared", sub: "You don't get access to its items.")
@@ -1388,10 +1388,11 @@ private struct DeclineSheet: View {
                     DestructiveButton(title: error == nil ? "Decline invite" : "Try again", busy: working, id: "decline-confirm") { Task { await run() } }
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
+            .listSectionSpacing(12).contentMargins(.top, 8, for: .scrollContent)
             .navigationTitle("Decline invite").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("decline-cancel") } }
         }
-        .presentationDetents([.height(error == nil ? 470 : 580)])
+        .presentationDetents([.height(error == nil ? 470 : 590)])
     }
 
     private func run() async {
