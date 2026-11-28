@@ -5,7 +5,8 @@ import UIKit
 /// iOS AutoFill credential provider (PI-09*, PI-S08). Opens the vault with the Face ID secret (or the password) from
 /// the shared keychain group, lists the logins for the asking page ranked (best match, recently used here, other
 /// logins for the site), hands one back and records that use (the vault's usage file) before the request completes.
-/// It also registers passkeys (Passkeys.swift). All crypto stays in the crates (uniffi); this only holds screen state.
+/// It also offers one-time codes (PI-S07, S07b), shows the configuration screen iOS asks for when Pass is turned on
+/// (PI-S06, S06b) and registers passkeys (Passkeys.swift). All crypto stays in the crates (uniffi); this only holds screen state.
 final class CredentialProviderViewController: ASCredentialProviderViewController {
     private var model: AutoFillModel?
     private var passkeyModel: PasskeyModel?
@@ -19,7 +20,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     /// The AutoFill sheet (locked first, PI-09). With a record identifier it fills that login the moment the vault opens;
     /// when the login is gone it shows the suggestion list.
-    private func presentList(page: SitePage, recordIdentifier: String?) {
+    private func presentList(page: SitePage, recordIdentifier: String?, codes: Bool = false) {
         let m = AutoFillModel(host: page.host,
                               pick: { [weak self] user, password in
                                   self?.extensionContext.completeRequest(
@@ -32,15 +33,46 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                               })
         m.path = page.path
         m.wantedRecord = recordIdentifier
+        if codes {
+            m.mode = .codes
+            m.pickCode = { [weak self] code in
+                self?.extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code))
+            }
+        }
         model = m
-        let hosting = UIHostingController(rootView: Themed { AutoFillSheet().environmentObject(m) })
+        embed(Themed { AutoFillSheet().environmentObject(m) })
+        // Face ID first when it is set up; the sheet shows the locked frame while it runs (PI-09).
+        Task { await m.start() }
+    }
+
+    private func embed<V: View>(_ root: V) {
+        let hosting = UIHostingController(rootView: root)
         addChild(hosting)
         hosting.view.frame = view.bounds
         hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(hosting.view)
         hosting.didMove(toParent: self)
-        // Face ID first when it is set up; the sheet shows the locked frame while it runs (PI-09).
-        Task { await m.start() }
+    }
+
+    // MARK: one-time codes (iOS 18+): the AutoFill sheet in code mode, locked first (PI-S07b), then the codes (PI-S07)
+
+    override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        let page = serviceIdentifiers.compactMap { Site.page(of: $0.identifier) }.first ?? SitePage(host: "", path: "")
+        presentList(page: page, recordIdentifier: nil, codes: true)
+    }
+
+    // MARK: configuration screen (PI-S06, S06b): iOS shows it once when Pass is turned on under AutoFill
+
+    override func prepareInterfaceForExtensionConfiguration() {
+        // Reads only what is stored (no unlock, no identity store write): a vault on this iPhone is an offline vault,
+        // a linked copy or a sealed account.
+        let m = AutoFillModel(host: "", pick: { _, _ in }, cancel: {})
+        let hasVault = m.signedIn
+        embed(Themed {
+            AutoFillConfigView(hasVault: hasVault, faceId: hasVault ? m.hasFaceId : true) { [weak self] in
+                self?.extensionContext.completeExtensionConfigurationRequest()
+            }
+        })
     }
 
     // MARK: passkeys (iOS 17+, Passkeys.swift)
@@ -114,6 +146,8 @@ struct AFItem: Identifiable, Hashable {
     let password: String
     let urls: [String]
     var vaultId: String = ""
+    /// The login's TOTP secret or otpauth URI, nil when it has none (PI-S07). Never logged.
+    var totp: String? = nil
 }
 
 @MainActor
@@ -135,6 +169,12 @@ final class AutoFillModel: ObservableObject {
     /// A password unlock of the offline vault died with the extension (Argon2 256 MiB): do not run it again
     /// unprompted, send the user to Face ID or the app.
     @Published var killedBefore = false
+
+    enum Mode { case passwords, codes }
+    /// `.codes` after prepareOneTimeCodeCredentialList: the sheet lists one-time codes (PI-S07).
+    var mode: Mode = .passwords
+    /// Hands the picked login's current code back (code mode only).
+    var pickCode: ((String) -> Void)?
 
     /// QuickType pick: "<vaultId>/<itemId>" of the login to fill as soon as the vault opens.
     var wantedRecord: String?
@@ -195,17 +235,28 @@ final class AutoFillModel: ObservableObject {
     /// Records the use for this login and page in the login's own vault, locks, then hands the login back. The write
     /// never delays the fill by more than 1 s and a failure is silent.
     func choose(_ r: AFItem) {
+        let (user, password) = (r.user, r.password)
+        finish(r) { [weak self] in self?.pick(user, password) }
+    }
+
+    /// Code mode: the code is read at the tap, so the value handed back is the one the row showed (or the next).
+    func chooseCode(_ r: AFItem) {
+        guard let c = codeState(r, now: .now) else { return }
+        let code = c.code
+        finish(r) { [weak self] in self?.pickCode?(code) }
+    }
+
+    private func finish(_ r: AFItem, deliver: @escaping @MainActor () -> Void) {
         guard !finishing else { return }
         finishing = true
         let s = openSession; openSession = nil
-        let (user, password) = (r.user, r.password)
-        guard let s, !host.isEmpty else { s?.lock(); pick(user, password); return }
+        guard let s, !host.isEmpty else { s?.lock(); deliver(); return }
         var u = usages.first { $0.vaultId == r.vaultId } ?? LoginUsage(vaultId: r.vaultId)
         u.record(itemId: r.id, page: page)
         let (usage, vault) = (u, r.vaultId)
         let gate = FillGate()
-        let fire: @Sendable () -> Void = { [weak self] in
-            Task { @MainActor in if gate.fire() { self?.pick(user, password) } }
+        let fire: @Sendable () -> Void = {
+            Task { @MainActor in if gate.fire() { deliver() } }
         }
         DispatchQueue.global(qos: .userInitiated).async {
             usage.save(session: s, vaultId: vault)
@@ -213,6 +264,36 @@ final class AutoFillModel: ObservableObject {
             fire()
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + 1, execute: fire)
+    }
+
+    // MARK: one-time codes (PI-S07)
+
+    func codeState(_ r: AFItem, now: Date) -> TotpState? {
+        guard let secret = r.totp, !secret.isEmpty else { return nil }
+        return try? totpState(secretOrUri: secret, unixSecs: UInt64(max(0, now.timeIntervalSince1970)))
+    }
+
+    /// Logins with a code that match the page (Site.match, `.page` or `.site`): last used on this host first, then title.
+    var codeLogins: [AFItem] {
+        all.filter { r in
+            r.totp?.isEmpty == false && r.urls.contains { Site.match(saved: $0, page: page) != nil }
+        }.sorted { a, b in
+            let (da, db) = (lastUse(a), lastUse(b))
+            if da != db { return (da ?? .distantPast) > (db ?? .distantPast) }
+            let c = a.title.localizedCaseInsensitiveCompare(b.title)
+            return c == .orderedSame ? a.user < b.user : c == .orderedAscending
+        }
+    }
+
+    /// Search covers every login with a code.
+    var codeSearchResults: [AFItem] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return all.filter { $0.totp?.isEmpty == false }
+            .filter { q.isEmpty || $0.title.lowercased().contains(q) || $0.user.lowercased().contains(q) }
+    }
+
+    private func lastUse(_ r: AFItem) -> Date? {
+        usages.first { $0.vaultId == r.vaultId }?.lastUsed(itemId: r.id, host: host)
     }
 
     /// Cancel: lock, then end the request.
@@ -347,7 +428,8 @@ final class AutoFillModel: ObservableObject {
         for v in try Decode.vaults(try s.listVaults()) {
             for row in try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id) where row.item.type == "login" {
                 out.append(AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
-                                  password: row.item.password ?? "", urls: row.item.urls, vaultId: row.vaultId))
+                                  password: row.item.password ?? "", urls: row.item.urls, vaultId: row.vaultId,
+                                  totp: row.item.totp?.isEmpty == false ? row.item.totp : nil))
             }
         }
         return out.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
@@ -475,7 +557,7 @@ struct AutoFillSheet: View {
         switch m.phase {
         case .locked, .loading: locked
         case .password: passwordEntry
-        case .ready: list
+        case .ready: if m.mode == .codes { codes } else { list }
         case .error(let msg): errorView(msg)
         }
     }
@@ -483,7 +565,9 @@ struct AutoFillSheet: View {
     // PI-09: locked
     private var locked: some View {
         AFMessage(symbol: "lock", title: m.isLocal ? "Unlock Pass" : "Pass is locked",
-                  text: m.isLocal
+                  text: m.mode == .codes
+                      ? "Unlock to see the one-time codes saved for this site. Nothing is filled until you pick one."
+                      : m.isLocal
                       ? "Use Face ID, or open Beebeeb Pass and unlock it with your password. Nothing is filled until you pick a login."
                       : "Unlock to see the logins saved for this site. Nothing is filled until you pick one.",
                   titleId: "af-locked", offlineBadge: m.isLocal)
@@ -594,6 +678,59 @@ struct AutoFillSheet: View {
         .buttonStyle(.plain).accessibilityIdentifier("af-row-\(r.title)")
     }
 
+    // PI-S07: one-time codes. Rows tick every second off the clock; a code is only ever on screen, never logged.
+    private var codes: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let searching = m.searching || !m.query.isEmpty
+            let rows = searching ? m.codeSearchResults : m.codeLogins
+            List {
+                if rows.isEmpty {
+                    Section {
+                        VStack(spacing: 8) {
+                            AFTile(side: 52, radius: Radius.xl) { Image(systemName: "magnifyingglass").font(.title3) }
+                            Text("No one-time codes for this site").font(.title3.weight(.semibold))
+                                .accessibilityIdentifier("af-codes-empty")
+                            Text("Search to pick a code from another login.")
+                                .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 12)
+                    }
+                } else {
+                    Section {
+                        ForEach(rows) { codeRow($0, now: ctx.date) }
+                    } header: {
+                        Text(searching ? "\(rows.count) results"
+                                       : "One-time codes for \(Site.registrableDomain(m.host) ?? m.host)").textCase(.uppercase)
+                    }
+                }
+                Section {} footer: { Text("Tap a code to fill it. Codes change every 30 seconds.").font(.footnote) }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .searchable(text: $m.query, isPresented: $m.searching, placement: .navigationBarDrawer(displayMode: .automatic),
+                    prompt: "Search all one-time codes")
+        .textInputAutocapitalization(.never).autocorrectionDisabled()
+    }
+
+    @ViewBuilder private func codeRow(_ r: AFItem, now: Date) -> some View {
+        if let c = m.codeState(r, now: now) {
+            Button { m.chooseCode(r) } label: {
+                HStack(spacing: 12) {
+                    AFTile(side: 34) { Text(String(r.title.prefix(1)).uppercased()).font(.subheadline.weight(.semibold)) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(r.title) \u{00B7} \(r.user)").font(.body.weight(.medium)).lineLimit(1)
+                        Text(AFCode.grouped(c.code)).font(.body.monospaced().weight(.medium))
+                            .accessibilityIdentifier("af-code-\(r.title)-\(r.user)")
+                    }
+                    Spacer()
+                    AFRing(remaining: Int(c.remaining), period: Int(c.period))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("af-row-\(r.title)-\(r.user)")
+        }
+    }
+
     // PI-09f
     private func errorView(_ msg: String) -> some View {
         AFMessage(symbol: "exclamationmark.circle", title: "Couldn't open your vault",
@@ -611,5 +748,96 @@ struct AutoFillSheet: View {
                 }
                 .padding(.horizontal, 20).padding(.bottom, 8)
             }
+    }
+}
+
+// MARK: one-time code pieces (PI-S07)
+
+enum AFCode {
+    /// "482913" -> "482 913", 8 digits 4 4; anything else as it is.
+    static func grouped(_ code: String) -> String {
+        guard code.count == 6 || code.count == 8 else { return code }
+        let h = code.index(code.startIndex, offsetBy: code.count / 2)
+        return code[..<h] + " " + code[h...]
+    }
+}
+
+/// The seconds-left ring: a track, the time left as an arc, the number inside.
+struct AFRing: View {
+    @Environment(\.theme) private var t
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 30
+    let remaining: Int
+    let period: Int
+    var body: some View {
+        ZStack {
+            Circle().stroke(t.separatorStrong, lineWidth: 2.5)
+            Circle().trim(from: 0, to: period > 0 ? CGFloat(remaining) / CGFloat(period) : 0)
+                .stroke(t.text, style: StrokeStyle(lineWidth: 2.5, lineCap: .round)).rotationEffect(.degrees(-90))
+            Text("\(remaining)").font(.caption.weight(.semibold).monospacedDigit())
+        }
+        .frame(width: side, height: side)
+        .accessibilityElement(children: .ignore).accessibilityLabel("\(remaining) seconds left")
+        .accessibilityIdentifier("af-ring")
+    }
+}
+
+// MARK: configuration screen (PI-S06, S06b)
+
+/// What iOS shows once when Pass is turned on under AutoFill. Reads nothing secret, writes nothing; Done ends the request.
+struct AutoFillConfigView: View {
+    @Environment(\.theme) private var t
+    let hasVault: Bool
+    let faceId: Bool
+    let done: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: Space.lg) {
+                ZStack {
+                    Circle().stroke(t.green, lineWidth: 3)
+                    Image(systemName: "checkmark").font(.title.weight(.regular)).imageScale(.large).foregroundStyle(t.text)
+                        .accessibilityHidden(true)
+                }
+                .frame(width: 112, height: 112).padding(.top, 48)
+                Text("Beebeeb Pass is on").font(.largeTitle.bold()).multilineTextAlignment(.center)
+                    .accessibilityIdentifier("af-config-title")
+                Text("Tap a login field in Safari or another app, then pick a login. Nothing is filled until you do.")
+                    .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                VStack(spacing: 0) {
+                    if !hasVault {
+                        configRow("key", "Set up Pass first",
+                                  "Open Beebeeb Pass to sign in, or to make a vault on this iPhone. Your logins show up here after that.",
+                                  id: "af-config-setup")
+                        Divider().padding(.leading, 56)
+                    }
+                    configRow("faceid", faceId ? "Unlock with Face ID" : "Unlock with your password",
+                              faceId ? "Pass asks for Face ID before it shows your logins. Your vault stays encrypted until then."
+                                     : "Pass asks for your password before it shows your logins. Your vault stays encrypted until then.",
+                              id: "af-config-unlock")
+                }
+                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 1))
+                .padding(.top, Space.sm)
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .safeAreaInset(edge: .bottom) {
+                PrimaryButton(title: "Done", id: "af-config-done", action: done).padding(.horizontal, 20).padding(.bottom, 8)
+            }
+            .navigationTitle("Pass").navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private func configRow(_ symbol: String, _ title: String, _ text: String, id: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol).font(.body).frame(width: 32).padding(.top, 2).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline.weight(.regular))
+                Text(text).font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .accessibilityElement(children: .combine).accessibilityIdentifier(id)
     }
 }

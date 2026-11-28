@@ -3,9 +3,9 @@ import AuthenticationServices
 import SwiftUI
 
 /// DEBUG-only (`BB_AUTOFILL_PREVIEW=<frame id>`): the extension's own AutoFillSheet / PasskeySheet in the state of one
-/// board frame (PI-09, 09b, 09e, 09f, 09i, S08, S08b, O06, O10, O10b), fixture items, no account, no network, as a sheet
+/// board frame (PI-09, 09b, 09e, 09f, 09i, S06, S06b, S07, S07b, S08, S08b, O06, O10, O10b), fixture items, no account, no network, as a sheet
 /// over a plain page. Sets only `phase`, `all`, `usages` (in memory, nothing written), `path`, `isLocal`, `query`,
-/// `searching`, `candidates`, `target` on the models.
+/// `searching`, `mode`, `candidates`, `target` on the models.
 struct AutoFillPreview: View {
     let frame: String
     @State private var shown = true
@@ -28,11 +28,14 @@ struct AutoFillPreview: View {
     /// The page the frame's sheet asks about (its host line).
     private static func page(_ f: String) -> SitePage {
         switch f {
+        case "PI-S07", "PI-S07b": return Site.page(of: "github.com") ?? SitePage(host: host, path: "")
         case "PI-S08": return Site.page(of: "github.com") ?? SitePage(host: host, path: "")
         case "PI-S08b": return Site.page(of: "login.github.com/orgs/northwind") ?? SitePage(host: host, path: "")
         default: return SitePage(host: host, path: "")
         }
     }
+
+    private static func usesConfig(_ f: String) -> Bool { ["PI-S06", "PI-S06b"].contains(f) }
 
     private static func usesPasskey(_ f: String) -> Bool { ["PI-09i", "PI-O10", "PI-O10b"].contains(f) }
 
@@ -63,10 +66,24 @@ struct AutoFillPreview: View {
         AFItem(id: "g3", title: "GitHub (deploy bot)", user: "northwind-bot", password: "", urls: ["github.com"], vaultId: "v"),
     ]
 
+    /// PI-S07: two GitHub logins with a one-time code, one login without, one code for another site. The secrets are made
+    /// up; the codes on screen are totpState's output for them at the current time.
+    private static let codeLogins = [
+        AFItem(id: "c1", title: "GitHub", user: "anna-visser", password: "", urls: ["github.com"], vaultId: "v",
+               totp: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"),
+        AFItem(id: "c2", title: "GitHub", user: "northwind-bot", password: "", urls: ["github.com"], vaultId: "v",
+               totp: "MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U"),
+        AFItem(id: "c3", title: "GitHub (read-only)", user: "anna-ro", password: "", urls: ["github.com"], vaultId: "v"),
+        AFItem(id: "c4", title: "Payroll", user: "anna.visser", password: "", urls: ["payroll.example"], vaultId: "v",
+               totp: "ONSWG4TFOQYTEMZUGU3DOOBZGAYDAMBQ"),
+    ]
+
     private static func configure(_ f: String, _ a: AutoFillModel, _ p: PasskeyModel) {
         switch f {
         case "PI-09": a.phase = .locked
         case "PI-O06": a.isLocal = true; a.phase = .locked
+        case "PI-S07": a.mode = .codes; a.all = codeLogins; a.phase = .ready
+        case "PI-S07b": a.mode = .codes; a.phase = .locked
         case "PI-S08": a.all = oneLogin; a.phase = .ready
         case "PI-S08b":
             var u = LoginUsage(vaultId: "v")
@@ -119,10 +136,11 @@ struct AutoFillPreview: View {
             .accessibilityIdentifier("af-preview-\(frame)")
             .sheet(isPresented: $shown) {
                 Themed {
-                    if Self.usesPasskey(frame) { PasskeySheet().environmentObject(passkey) }
+                    if Self.usesConfig(frame) { AutoFillConfigView(hasVault: frame == "PI-S06", faceId: true) {} }
+                    else if Self.usesPasskey(frame) { PasskeySheet().environmentObject(passkey) }
                     else { AutoFillSheet().environmentObject(autofill) }
                 }
-                .presentationDetents(["PI-09e", "PI-S08b"].contains(frame) ? [.large] : [.medium, .large])
+                .presentationDetents(["PI-09e", "PI-S08b", "PI-S06", "PI-S06b"].contains(frame) ? [.large] : [.medium, .large])
             }
         }
         }
