@@ -50,7 +50,7 @@ targets:
   AutoFill:
     type: app-extension
     platform: iOS
-    # The credential provider (PI-09*): reads the vault through the same crates and the shared keychain group.
+    # The credential provider (PI-09*): reads the vault and also writes passkeys, through the same crates and the shared keychain group.
     sources:
       - path: AutoFill
         excludes: ["*.entitlements", Info.plist]
