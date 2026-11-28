@@ -1,28 +1,94 @@
 import SwiftUI
 
-/// Stub of PI-S01 / PI-S02 (task 48 draws the screen). Ids kept: autofill-offer, autofill-turn-on, autofill-later, autofill-continue.
+/// PI-S01 / PI-S01b (account first run, "Step 3 of 3") and, with `local`, PI-S02 / PI-S02b (offline create,
+/// step 4 of 5, back to Face ID). Follows `AutoFillStatus.isOn`: off offers Turn on AutoFill and Later, on shows
+/// Continue. Ids: autofill-offer, autofill-turn-on, autofill-later, autofill-continue, autofill-back (local).
 struct AutoFillOfferView: View {
     @EnvironmentObject var app: AppModel
     @EnvironmentObject var status: AutoFillStatus
+    @Environment(\.theme) private var t
     var local = false
 
     private func next() {
         if local { app.localFinishAutoFill() } else { Task { await app.finishOffer() } }
     }
 
-    var body: some View {
-        VStack(spacing: Space.lg) {
-            Spacer()
-            Text("Turn on AutoFill").font(.title.bold())
-            Spacer()
+    private var ring: some View {
+        ZStack {
             if status.isOn {
-                PrimaryButton(title: "Continue", id: "autofill-continue") { next() }
+                Circle().stroke(t.green, lineWidth: 3)
             } else {
-                PrimaryButton(title: "Turn on AutoFill", id: "autofill-turn-on") { Task { await status.turnOn() } }
-                GlassButton(title: "Later", id: "autofill-later") { next() }
+                Circle().stroke(t.separatorStrong, lineWidth: 3)
+                Circle().trim(from: 0.0, to: 0.72).stroke(t.text, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            Image(systemName: status.isOn ? "checkmark" : "pencil")
+                .font(status.isOn ? .title.weight(.regular) : .largeTitle.weight(.light)).imageScale(.large)
+                .foregroundStyle(t.text)
+                .accessibilityHidden(true)
+        }.frame(width: 112, height: 112)
+    }
+
+    private var content: some View {
+        VStack(spacing: 0) {
+            if local {
+                StepProgress(step: 4, total: 5, name: "AutoFill").accessibilityIdentifier("step-bar")
+                    .padding(.top, Space.md)
+            } else {
+                Wordmark().frame(maxWidth: .infinity, alignment: .leading).padding(.top, Space.xl)
+            }
+            VStack(spacing: local ? Space.lg : Space.sm) {
+                ring.padding(.top, 48).padding(.bottom, local ? Space.lg : 0)
+                Text(status.isOn ? "AutoFill is on" : "Fill passwords in Safari\nand other apps")
+                    .font(.title.bold()).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                Text(status.isOn
+                     ? "Tap a login field in Safari or another app and Pass offers the logins you saved for it."
+                     : "Tap a login field and Pass offers your saved logins. Nothing is filled until you pick one.")
+                    .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }.padding(.top, Space.lg)
+            Spacer()
+            VStack(spacing: 6) {
+                if status.isOn {
+                    PrimaryButton(title: "Continue", id: "autofill-continue") { next() }
+                } else {
+                    PrimaryButton(title: "Turn on AutoFill", id: "autofill-turn-on") { Task { await status.turnOn() } }
+                    Button("Later") { next() }
+                        .font(.headline).foregroundStyle(t.textSecondary).frame(minHeight: 44)
+                        .accessibilityIdentifier("autofill-later")
+                }
+            }
+            if !local {
+                Text("Step 3 of 3").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textTertiary)
+                    .padding(.top, 20)
             }
         }
-        .padding(.horizontal, 20).padding(.bottom, 12)
+        .padding(.horizontal, 20).padding(.bottom, 4)
         .background(Color.clear.accessibilityElement().accessibilityIdentifier("autofill-offer"))
+    }
+
+    var body: some View {
+        if local {
+            // The step is switched by state, not pushed: a toolbar back button plus a left-edge swipe do the same.
+            NavigationStack {
+                content
+                    .overlay(alignment: .leading) {
+                        Color.clear.frame(width: 18).contentShape(Rectangle())
+                            .gesture(DragGesture(minimumDistance: 24).onEnded {
+                                if $0.translation.width > 60 { app.localBackToFaceID() }
+                            })
+                    }
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button { app.localBackToFaceID() } label: {
+                                HStack(spacing: Space.xs) { Image(systemName: "chevron.left"); Text("Face ID") }
+                            }.accessibilityIdentifier("autofill-back")
+                        }
+                    }
+            }
+        } else {
+            content
+        }
     }
 }

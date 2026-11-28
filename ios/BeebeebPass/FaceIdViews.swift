@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// PI-01d (Turn on Face ID, step 2 of 2) and PI-01e (biometrics unavailable); `local` is the offline create's
-/// step 3 of 4 (PI-K13 / PI-K13b), which turns the Face ID secret on for the local vault.
+/// PI-01d (Turn on Face ID, account step 2 of the 3) and PI-01e (biometrics unavailable); `local` is the offline
+/// create's step 3 of the 5 (PI-K13 / PI-K13b), which turns the Face ID secret on for the local vault. The AutoFill
+/// offer is next on both paths (the S frames set the totals).
 struct FaceIdOfferView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
@@ -14,17 +15,17 @@ struct FaceIdOfferView: View {
         #endif
         VStack(spacing: 0) {
             if local {
-                // The vault exists now, so there is no step back; the bar shows 3 of 4.
+                // The vault exists now, so there is no step back; the bar shows step 3 of the 5.
                 VStack(alignment: .leading, spacing: 12) {
                     Color.clear.frame(height: 22)
                     HStack(spacing: 8) {
                         HStack(spacing: 8) {
-                            ForEach(1...4, id: \.self) { i in
+                            ForEach(1...5, id: \.self) { i in
                                 Capsule().fill(i <= 3 ? t.text : t.cardBorder).frame(height: 2)
                                     .accessibilityIdentifier(i <= 3 ? "step-seg-on" : "step-seg-off")
                             }
                         }
-                        Text("3 of 4").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textTertiary).fixedSize()
+                        Text("3 of 5").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textTertiary).fixedSize()
                         Text("Face ID").font(.system(.caption, design: .monospaced)).foregroundStyle(t.textSecondary).fixedSize()
                     }.accessibilityIdentifier("step-bar")
                 }.padding(.top, Space.xl)
@@ -36,7 +37,7 @@ struct FaceIdOfferView: View {
                     Circle().stroke(t.separatorStrong, lineWidth: 3)
                     if ok {
                         Circle().trim(from: 0.0, to: 0.72).stroke(t.text, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                            .rotationEffect(.degrees(-30))
+                            .rotationEffect(.degrees(-90))
                     }
                     Image(systemName: "faceid")
                         .font(.largeTitle.weight(.light)).imageScale(.large).foregroundStyle(ok ? t.text : t.textTertiary)
@@ -55,11 +56,11 @@ struct FaceIdOfferView: View {
                     PrimaryButton(title: "Turn on Face ID", busy: app.busy, id: "faceid-enable") {
                         Task { if local { await app.localEnableFaceID() } else { await app.enableFaceID() } }
                     }
-                    Button("Not now, I'll use my password") { if local { app.localSkipFaceID() } else { Task { await app.finishOffer() } } }
+                    Button("Not now, I'll use my password") { if local { app.localSkipFaceID() } else { app.endFaceIdOffer() } }
                         .font(.headline).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-skip")
                 } else {
                     PrimaryButton(title: "Continue with password", busy: app.busy, id: "faceid-skip") {
-                        if local { app.localSkipFaceID() } else { Task { await app.finishOffer() } }
+                        if local { app.localSkipFaceID() } else { app.endFaceIdOffer() }
                     }
                     Button("Open iOS Settings") {
                         if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
@@ -67,7 +68,7 @@ struct FaceIdOfferView: View {
                 }
             }
             if !local {
-                Text("Step 2 of 2").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textTertiary)
+                Text("Step 2 of 3").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textTertiary)
                     .padding(.top, 20)
             }
         }.padding(.horizontal, 20).padding(.bottom, 4)
