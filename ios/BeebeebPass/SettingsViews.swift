@@ -1,6 +1,5 @@
 import SwiftUI
 import LocalAuthentication
-import AuthenticationServices
 
 /// Client-side settings the crates don't own (the web app keeps the same two in its local store):
 /// the auto-lock preset (minutes) and the "never offer on" host list.
@@ -52,7 +51,7 @@ struct SettingsView: View {
     @State private var vaultsSheet = false
     @State private var confirmSignOut = false
     @State private var autofillHowTo = false
-    @State private var autofillOn: Bool?
+    @EnvironmentObject var autofill: AutoFillStatus
     @State private var neverCount = Prefs.neverOffer.count
     @State private var phraseGate = false
     @State private var syncSheet = false
@@ -104,17 +103,8 @@ struct SettingsView: View {
                 healthLink
                 NavigationLink { TravelView() } label: { row("airplane", "Travel mode", travel.map { $0 ? "On" : "Off" }) }
                     .accessibilityIdentifier("settings-travel")
-                Button { goOffline = true } label: { row("iphone", "Go offline", nil, chevron: true) }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("settings-go-offline")
             } header: { head("Security") }
-            Section {
-                Button { autofillHowTo = true } label: { row("pencil", "Turn on AutoFill", autofillOn.map { $0 ? "On" : "Off" }, chevron: true) }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("autofill-setup")
-                NavigationLink { NeverOfferView() } label: { row("xmark", "Never offer on", "\(neverCount) \(neverCount == 1 ? "site" : "sites")") }
-                    .accessibilityIdentifier("settings-never-offer")
-            } header: { head("Autofill") }
+            autofillSection
             // PI-15f Data: a note row, no control (the app has no import or export on this screen).
             Section {
                 LabeledContent {
@@ -128,28 +118,53 @@ struct SettingsView: View {
                     } icon: { Image(systemName: "square.and.arrow.down").foregroundStyle(Color.primary).accessibilityIdentifier("row-icon-Import and export") }
                 }.accessibilityElement(children: .combine).accessibilityIdentifier("settings-import-export")
             } header: { head("Data") }
+            // PI-O18: Go offline and Sign out end the screen, in the Account section.
             Section {
-                Button(role: .destructive) { confirmSignOut = true } label: {
-                    Text("Sign out").frame(maxWidth: .infinity)
-                }.accessibilityIdentifier("sign-out")
-            } footer: { Text("Signing out removes your vault and keys from this iPhone.") }
+                Button { goOffline = true } label: {
+                    LabeledContent {
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Go offline")
+                                Text("Keep a copy on this iPhone only").font(.subheadline).foregroundStyle(t.textSecondary)
+                            }
+                        } icon: { Image(systemName: "icloud.slash").foregroundStyle(Color.primary) }
+                    }.foregroundStyle(.primary).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("settings-go-offline")
+                Button { confirmSignOut = true } label: {
+                    Label { Text("Sign out of Pass").foregroundStyle(t.redText) } icon: {
+                        Image(systemName: "rectangle.portrait.and.arrow.right").foregroundStyle(Color.primary)
+                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("sign-out")
+            } header: { head("Account") } footer: { Text("Go offline copies your own vaults to this iPhone, then stops syncing here.") }
         }
         .listStyle(.insetGrouped)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
-        .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await refreshAutofill() } }) { AutoFillSetupView().presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().presentationDetents([.medium, .large]) }
         .onAppear { neverCount = Prefs.neverOffer.count }
         .sheet(isPresented: $confirmSignOut) { signOutSheet }
         .task {
             let s = app.session, ids = app.vaults.map(\.id)
             travel = try? await Task.detached { try s.travelState() }.value
-            await refreshAutofill()
+            await autofill.refresh()
             if let j = try? await Task.detached(operation: { try s.healthReport(vaultIds: ids) }).value { weak = HealthSummary(json: j).count("weak") }
         }
     }
 
-    private func refreshAutofill() async {
-        autofillOn = await ASCredentialIdentityStore.shared.state().isEnabled
+    /// "1 site" / "n sites".
+    private static func sites(_ n: Int) -> String { "\(n) \(n == 1 ? "site" : "sites")" }
+
+    /// PI-S04 / PI-S05: Turn on AutoFill (Off/On from the system state) and Never offer on.
+    private var autofillSection: some View {
+        Section {
+            Button { autofillHowTo = true } label: { row("pencil", "Turn on AutoFill", autofill.isOn ? "On" : "Off", chevron: true) }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("autofill-setup")
+            NavigationLink { NeverOfferView() } label: { row("xmark", "Never offer on", Self.sites(neverCount)) }
+                .accessibilityIdentifier("settings-never-offer")
+        } header: { head("Autofill") }
     }
 
     private var healthLink: some View {
@@ -202,6 +217,7 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings-recovery-phrase")
                 healthLink
             } header: { head("Security").accessibilityIdentifier("settings-local-title") }
+            autofillSection
             Section {
                 Button { exportBackup() } label: { row("square.and.arrow.up", "Export a backup", nil, chevron: true) }
                     .buttonStyle(.plain)
@@ -231,6 +247,8 @@ struct SettingsView: View {
         .defaultScrollAnchor(UserDefaults.standard.bool(forKey: "BBDebugScrollEnd") ? .bottom : .top)
         #endif
         .sheet(isPresented: $syncSheet) { TurnOnSyncSheet() }
+        .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().presentationDetents([.medium, .large]) }
+        .onAppear { neverCount = Prefs.neverOffer.count }
         .sheet(isPresented: $phraseGate) { LocalPhraseSheet() }
         #if DEBUG
         .task { await app.debugSeedItems(); if UserDefaults.standard.string(forKey: "BBDebugRemove") != nil || UserDefaults.standard.bool(forKey: "BBDebugRemoveOpen") { debugRemoveOpen = true } }
@@ -239,6 +257,7 @@ struct SettingsView: View {
         .sheet(item: $backupFile) { f in SettingsShareFile(url: f.url) { try? FileManager.default.removeItem(at: f.url); backupFile = nil } }
         .task {
             let s = app.session, ids = app.vaults.map(\.id)
+            await autofill.refresh()
             if let j = try? await Task.detached(operation: { try s.healthReport(vaultIds: ids) }).value { weak = HealthSummary(json: j).count("weak") }
         }
     }
@@ -311,6 +330,18 @@ struct VaultsSheet: View {
     @State private var name = ""
     @State private var err: String?
     @State private var creating = false
+    @AppStorage("vault-type-filter") private var typeFilter = ""
+    /// PI-03h TYPES: key = the `vault-type-filter` value ("" all, "passkey" an item with a passkey, else an item `type`).
+    private static let types: [(key: String, title: String)] = [
+        ("", "All types"), ("login", "Logins"), ("note", "Notes"), ("server", "Servers"),
+        ("card", "Cards"), ("identity", "Identities"), ("passkey", "Passkeys")]
+    private func count(_ key: String) -> Int {
+        switch key {
+        case "": return app.items.count
+        case "passkey": return app.items.filter { !$0.item.passkeys.isEmpty }.count
+        default: return app.items.filter { $0.item.type == key }.count
+        }
+    }
     var body: some View {
         NavigationStack {
             List {
@@ -341,6 +372,18 @@ struct VaultsSheet: View {
                         }.contentShape(Rectangle())
                     }.foregroundStyle(.primary).accessibilityIdentifier("create-a-vault")
                 } header: { Text("Vaults").font(.footnote).textCase(.uppercase) }
+                Section {
+                    ForEach(Self.types, id: \.key) { ty in
+                        Button { typeFilter = ty.key } label: {
+                            HStack(spacing: 12) {
+                                Text(ty.title); Spacer()
+                                Text("\(count(ty.key))").font(.caption.monospaced()).foregroundStyle(t.textSecondary)
+                                Image(systemName: "checkmark").foregroundStyle(.primary).opacity(typeFilter == ty.key ? 1 : 0)
+                                    .accessibilityHidden(typeFilter != ty.key)
+                            }.contentShape(Rectangle())
+                        }.foregroundStyle(.primary).accessibilityIdentifier("type-filter-\(ty.key.isEmpty ? "all" : ty.key)")
+                    }
+                } header: { Text("Types").font(.footnote).textCase(.uppercase) }
                 if creating {
                     Section {
                         TextField("Name", text: $name).accessibilityIdentifier("new-vault-name")
@@ -432,7 +475,7 @@ struct HealthView: View {
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                 Section {
                     ForEach(rows, id: \.0) { k, icon, title, explain in
-                        NavigationLink { HealthFixView(title: title, explain: Self.explain(k, explain, sum.ids(k).count), ids: sum.ids(k)) } label: {
+                        NavigationLink { HealthFixView(title: title, explain: Self.explain(k, explain, sum.ids(k).count), ids: sum.ids(k), generate: k == "reused") } label: {
                             HStack(spacing: 12) {
                                 if k == "weak" { iconTile(icon, tint: t.redText, fill: t.red.opacity(0.15)) } else { iconTile(icon) }
                                 Text(title).lineLimit(1); Spacer()
@@ -474,6 +517,9 @@ struct HealthFixView: View {
     @Environment(\.theme) private var t
     let title: String, explain: String
     let ids: [String]
+    /// PI-25b: the amber "Generate new passwords" button under the rows.
+    var generate = false
+    @State private var changing: VaultItem?
     var body: some View {
         let rows = ids.compactMap { id in app.items.first { $0.id == id } }
             .sorted { $0.item.title.localizedStandardCompare($1.item.title) == .orderedAscending }
@@ -505,7 +551,14 @@ struct HealthFixView: View {
                     }.navigationLinkIndicatorVisibility(.hidden).accessibilityIdentifier("health-item-\(r.item.title)")
                 }
             }
+            if generate, let first = rows.first {
+                Section {
+                    PrimaryButton(title: "Generate new passwords", systemImage: "arrow.clockwise", id: "health-generate") { changing = first }
+                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                }
+            }
         }
+        .navigationDestination(item: $changing) { ItemView(row: $0) }
         .listStyle(.insetGrouped).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
     }
 }
