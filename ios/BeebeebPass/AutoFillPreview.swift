@@ -3,14 +3,18 @@ import AuthenticationServices
 import SwiftUI
 
 /// DEBUG-only (`BB_AUTOFILL_PREVIEW=<frame id>`): the extension's own AutoFillSheet / PasskeySheet in the state of one
-/// board frame (PI-09, 09b, 09e, 09f, 09i, S06, S06b, S07, S07b, S08, S08b, O06, O10, O10b), fixture items, no account, no network, as a sheet
-/// over a plain page. Sets only `phase`, `all`, `usages` (in memory, nothing written), `path`, `isLocal`, `query`,
-/// `searching`, `mode`, `candidates`, `target` on the models.
+/// board frame (PI-09, 09b, 09e, 09f, 09i, 09l, S06, S06b, S07, S07b, S08, S08b, S09, S09b, O06, O10, O10b), fixture items, no account,
+/// no network, as a sheet over a plain page. Sets only `phase`, `all`, `usages` (in memory, nothing written), `path`,
+/// `isLocal`, `query`, `searching`, `mode`, `saveRequest`, `saveStep`, `saveCandidates`, `saveTarget`, `candidates`,
+/// `target` on the models. `PI-S09-save` is the one id that writes: it runs PI-S09's Update against the offline debug
+/// vault on this simulator (the login the driver made), then shows how many revisions that login's history holds.
 struct AutoFillPreview: View {
     let frame: String
     @State private var shown = true
     @StateObject private var autofill: AutoFillModel
     @StateObject private var passkey: PasskeyModel
+    /// `PI-S09-save`: "history revisions=<n>" once Done ended the request (a count only, never a password).
+    @State private var history = ""
 
     private static let host = "crm.northwind.studio"
 
@@ -29,7 +33,7 @@ struct AutoFillPreview: View {
     private static func page(_ f: String) -> SitePage {
         switch f {
         case "PI-S07", "PI-S07b": return Site.page(of: "github.com") ?? SitePage(host: host, path: "")
-        case "PI-S08": return Site.page(of: "github.com") ?? SitePage(host: host, path: "")
+        case "PI-S08", "PI-S09", "PI-S09b", "PI-S09-save": return Site.page(of: "github.com") ?? SitePage(host: host, path: "")
         case "PI-S08b": return Site.page(of: "login.github.com/orgs/northwind") ?? SitePage(host: host, path: "")
         default: return SitePage(host: host, path: "")
         }
@@ -78,8 +82,22 @@ struct AutoFillPreview: View {
                totp: "ONSWG4TFOQYTEMZUGU3DOOBZGAYDAMBQ"),
     ]
 
+    /// PI-S09 / S09b: the saved login the site changed the password of. Made-up passwords, never on screen.
+    private static let changed = AFItem(id: "g1", title: "GitHub", user: "anna-visser", password: "", urls: ["github.com"], vaultId: "v")
+    private static let newPassword = "preview-New-pass-58!"
+    private static let debugVaultPassword = "debug-pw-1234"   // LocalStore.seedDebugVault's throwaway vault
+
     private static func configure(_ f: String, _ a: AutoFillModel, _ p: PasskeyModel) {
         switch f {
+        case "PI-S09", "PI-S09b":
+            a.mode = .save; a.saveRequest = AFSaveRequest(user: changed.user, password: newPassword, title: nil)
+            a.saveTarget = changed; a.saveStep = f == "PI-S09" ? .confirm : .done; a.phase = .ready
+        case "PI-09l":
+            a.mode = .save; a.saveRequest = AFSaveRequest(user: "", password: newPassword, title: nil)
+            a.saveCandidates = [items[0]]; a.saveTarget = items[0]; a.saveStep = .pick; a.phase = .ready
+        case "PI-S09-save":
+            a.mode = .save; a.saveRequest = AFSaveRequest(user: changed.user, password: newPassword, title: nil)
+            a.phase = .loading
         case "PI-09": a.phase = .locked
         case "PI-O06": a.isLocal = true; a.phase = .locked
         case "PI-S07": a.mode = .codes; a.all = codeLogins; a.phase = .ready
@@ -120,6 +138,35 @@ struct AutoFillPreview: View {
             .joined(separator: "\n")
     }
 
+    /// How many past revisions the offline debug vault's history holds for the changed login (-1: not readable).
+    /// The offline store lists the revisions a save replaced, not the live one. A count only, never a password.
+    private static func historyCount() async -> Int {
+        await Task.detached {
+            guard let s = try? PassSession.localOpenPassword(storage: GroupStorage.shared,
+                                                             fetch: URLSessionFetch(base: "http://localhost:1"),
+                                                             password: debugVaultPassword) else { return -1 }
+            defer { s.lock() }
+            var n = -1
+            for v in (try? Decode.vaults(try s.listVaults())) ?? [] {
+                let rows = (try? Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id)) ?? []
+                for row in rows where row.item.type == "login" && row.item.title == changed.title {
+                    n = ((try? s.itemHistory(vaultId: v.id, itemId: row.id)).flatMap { try? Decode.revisions($0) })?.count ?? -1
+                }
+            }
+            return n
+        }.value
+    }
+
+    /// `PI-S09-save`: the history is counted before the request runs and again once Done closed the sheet.
+    private func runSaveLeg() async {
+        let before = await Self.historyCount()
+        autofill.completeSave = {
+            shown = false
+            Task { history = "history revisions=\(await Self.historyCount()) before=\(before)" }
+        }
+        await autofill.debugOpenLocal(password: Self.debugVaultPassword)
+    }
+
     var body: some View {
         if frame == "PI-RANK" {
             Text(Self.rankTable()).font(.caption.monospaced()).accessibilityIdentifier("af-rank-table")
@@ -129,11 +176,13 @@ struct AutoFillPreview: View {
                 Text(Self.host).font(.footnote.monospaced())
                 Text("Northwind CRM").font(.largeTitle.bold())
                 Text("Sign in to continue.").foregroundStyle(.secondary)
+                if !history.isEmpty { Text(history).font(.footnote.monospaced()) }
                 Spacer()
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .accessibilityIdentifier("af-preview-\(frame)")
+            .task { if frame == "PI-S09-save" { await runSaveLeg() } }
             .sheet(isPresented: $shown) {
                 Themed {
                     if Self.usesConfig(frame) { AutoFillConfigView(hasVault: frame == "PI-S06", faceId: true) {} }
