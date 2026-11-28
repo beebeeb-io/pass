@@ -257,14 +257,17 @@ struct DeleteInfoView: View {
             // The frame wraps this title over two lines; the system large title truncates it, so it is drawn here.
             // The line under the title sits in the title's row, so both start at the same x (PI-A58).
             VStack(alignment: .leading, spacing: 6) {
-                Text("Delete your Beebeeb account").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                // The frame breaks after "Beebeeb"; the system would avoid the one-word last line and break after "your".
+                Text("Delete your Beebeeb\naccount").font(.largeTitle.bold())
+                    .accessibilityLabel("Delete your Beebeeb account").accessibilityAddTraits(.isHeader)
                 Text("This cannot be undone. Read carefully.").font(.subheadline).foregroundStyle(t.text)
             }
-            .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+            // Top and bottom room: with none, the row's rounded corners cut into the first letters of both lines.
+            .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 8, trailing: 4))
             Section {
                 // Icon in its own column: the body text starts under the banner's title, not under the icon.
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Image(systemName: "exclamationmark.circle").font(.footnote.weight(.semibold)).foregroundStyle(t.redText)
+                    Image(systemName: "exclamationmark.circle").font(.footnote.weight(.semibold)).foregroundStyle(t.red)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         // The frame draws the banner title in the text colour at the banner's small size; only the icon is red.
@@ -272,7 +275,7 @@ struct DeleteInfoView: View {
                         Text("Within 30 days your encrypted data is permanently shredded. After that, not you, not us and not a court order can get it back.")
                             .font(.footnote).foregroundStyle(t.text)
                     }
-                }.padding(.vertical, 4).listRowBackground(t.red.opacity(0.15))
+                }.listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)).listRowBackground(t.red.opacity(0.15))
             }
             Section {
                 AcctRow(icon: "folder", title: "Every product's data", sub: "Drive, Pass, VPN, Chat and Mail").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
