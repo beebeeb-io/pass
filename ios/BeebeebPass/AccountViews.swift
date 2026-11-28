@@ -25,10 +25,13 @@ private struct AcctRow: View {
     }
 }
 
+/// Section header as the frames draw it: small capitals.
+private func head(_ title: String) -> some View { Text(title).font(.footnote).textCase(.uppercase) }
+
 private extension View {
     /// Inset-grouped list on the app surface, rows on the card colour.
     func accountList(_ t: Theme) -> some View {
-        self.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(t.surface)
+        self.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(t.bg)
     }
 }
 
@@ -50,7 +53,7 @@ struct AccountView: View {
             }
             Section {
                 AcctRow(icon: "key", title: "Recovery phrase", sub: "Shown once at sign-up", tile: true).listRowBackground(t.card)
-            } header: { Text("Recovery") } footer: {
+            } header: { head("Recovery") } footer: {
                 Text("We can't show it again. Keep your 12 words on paper or in a password manager.")
             }
             Section {
@@ -59,13 +62,13 @@ struct AccountView: View {
                     Text("This app").font(.caption.weight(.semibold)).foregroundStyle(t.textSecondary)
                         .padding(.horizontal, 8).padding(.vertical, 4).background(t.badge, in: Capsule())
                 }.frame(minHeight: 44).listRowBackground(t.card)
-            } header: { Text("This account uses") } footer: {
+            } header: { head("This account uses") } footer: {
                 Text("State on this iPhone. One account and one phrase for every product; each keeps its own encryption keys.")
             }
             Section {
                 NavigationLink { SecurityView() } label: { AcctRow(icon: "lock.shield", title: "Sign-in and devices") }
                     .accessibilityIdentifier("account-security").listRowBackground(t.card)
-            } header: { Text("Pass") }
+            } header: { head("Pass") }
         }
         .accountList(t).navigationTitle("Account").navigationBarTitleDisplayMode(.large)
     }
@@ -85,14 +88,14 @@ struct SecurityView: View {
                 NavigationLink { DevicesView() } label: {
                     AcctRow(icon: "iphone", title: "Devices and sessions", value: count.map(String.init))
                 }.accessibilityIdentifier("security-devices").listRowBackground(t.card)
-            } header: { Text("Devices") }
+            } header: { head("Devices") }
             Section {
                 Button { confirm = .pass } label: { AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of Pass", red: true) }
                     .accessibilityIdentifier("security-sign-out").listRowBackground(t.card)
                 Button { confirm = .all } label: {
                     AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of all Beebeeb apps", sub: "On this iPhone", red: true)
                 }.accessibilityIdentifier("security-sign-out-all").listRowBackground(t.card)
-            } header: { Text("Sign out") } footer: {
+            } header: { head("Sign out") } footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Signing out of Pass signs out Pass on this iPhone only. The other Beebeeb apps stay signed in.")
                     ErrorLine(text: err)
@@ -101,14 +104,14 @@ struct SecurityView: View {
             Section {
                 NavigationLink { DeleteInfoView() } label: { AcctRow(icon: "trash", title: "Delete your Beebeeb account", red: true) }
                     .accessibilityIdentifier("security-delete").listRowBackground(t.card)
-            } header: { Text("Delete") } footer: {
+            } header: { head("Delete") } footer: {
                 Text("Permanently destroys your encryption keys and all data. This cannot be undone.")
             }
         }
         .accountList(t).navigationTitle("Sign-in and devices").navigationBarTitleDisplayMode(.large)
-        .confirmationDialog(
+        .alert(
             confirm == .all ? "Sign out of all Beebeeb apps on this iPhone?" : "Sign out of Pass?",
-            isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible, presenting: confirm
+            isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm
         ) { c in
             Button(c == .all ? "Sign out of all" : "Sign out", role: .destructive) {
                 Task {
@@ -167,7 +170,7 @@ struct DevicesView: View {
                             Image(systemName: icon(r.client)).frame(width: 22).foregroundStyle(t.textSecondary)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(r.name).lineLimit(1).foregroundStyle(t.text)
-                                Text(r.current ? "\(r.client.isEmpty ? "Pass" : r.client) · now" : "\(r.client.isEmpty ? "Session" : r.client) · \(ago(r.lastSeen))")
+                                Text("\(kind(r.client)) · \(r.current ? "now" : ago(r.lastSeen))")
                                     .font(.footnote).foregroundStyle(t.textSecondary)
                             }
                             Spacer()
@@ -183,16 +186,16 @@ struct DevicesView: View {
                         }.frame(minHeight: 48)
                     }.accessibilityIdentifier("device-\(r.name)").listRowBackground(t.card)
                 }
-            } header: { Text("Every device that is signed in to your account.").textCase(nil) } footer: { ErrorLine(text: err) }
+            } header: { Text("Every device that is signed in to your account.").font(.subheadline).foregroundStyle(t.textSecondary).textCase(nil) } footer: { ErrorLine(text: err) }
         }
         .accountList(t).navigationTitle("Devices and sessions").navigationBarTitleDisplayMode(.large)
         .safeAreaInset(edge: .bottom) {
             if rows.contains(where: { !$0.current }) {
-                GlassButton(title: "Sign out everywhere else", id: "devices-sign-out-others") { others = true }
+                GlassButton(title: "Sign out everywhere else", id: "devices-sign-out-others") { others = true }.tint(t.text)
                     .padding(.horizontal, 16).padding(.bottom, 8)
             }
         }
-        .confirmationDialog("Sign out everywhere else?", isPresented: $others, titleVisibility: .visible) {
+        .alert("Sign out everywhere else?", isPresented: $others) {
             Button("Sign out", role: .destructive) {
                 let s = app.session
                 Task {
@@ -204,9 +207,9 @@ struct DevicesView: View {
         } message: {
             Text("Every other device is signed out the next time it contacts Beebeeb.")
         }
-        .confirmationDialog(
+        .alert(
             target.map { "Sign out \($0.name)?" } ?? "",
-            isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }), titleVisibility: .visible, presenting: target
+            isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }), presenting: target
         ) { r in
             Button("Sign out", role: .destructive) {
                 let s = app.session, id = r.id
@@ -216,8 +219,8 @@ struct DevicesView: View {
                 }
             }.accessibilityIdentifier("device-confirm-confirm")
             Button("Cancel", role: .cancel) {}.accessibilityIdentifier("device-confirm-cancel")
-        } message: { r in
-            Text("\(r.client.isEmpty ? "Beebeeb" : r.client) on that device is signed out the next time it contacts Beebeeb. Its encrypted data stays on that device until it is removed there.")
+        } message: { _ in
+            Text("Beebeeb on that device is signed out the next time it contacts Beebeeb. Its encrypted data stays on that device until it is removed there.")
         }
         .task { await load() }
     }
@@ -225,6 +228,18 @@ struct DevicesView: View {
         let s = app.session
         if let j = try? await Task.detached(operation: { try s.sessions() }).value { rows = SessionRow.parse(j) }
         loaded = true
+    }
+    /// The client the session reports, in words.
+    private func kind(_ c: String) -> String {
+        switch c.lowercased() {
+        case "": return "Session"
+        case "ios": return "iOS app"
+        case "android": return "Android app"
+        case "web": return "Web"
+        case "cli": return "Command line"
+        case "desktop": return "Desktop app"
+        default: return c
+        }
     }
     private func icon(_ c: String) -> String {
         let l = c.lowercased()
