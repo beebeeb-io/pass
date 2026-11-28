@@ -27,7 +27,7 @@ struct AutoFillOfferView: View {
                     .foregroundStyle(t.text).accessibilityHidden(true)
             } else {
                 OutlinePencil().stroke(t.text, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-                    .frame(width: 44, height: 44).accessibilityHidden(true)
+                    .frame(width: 52, height: 52).accessibilityHidden(true)
             }
         }.frame(width: 112, height: 112)
     }
@@ -40,10 +40,10 @@ struct AutoFillOfferView: View {
             } else {
                 Wordmark().frame(maxWidth: .infinity, alignment: .leading).padding(.top, Space.xl)
             }
-            VStack(spacing: local ? Space.lg : Space.sm) {
-                ring.padding(.top, 48).padding(.bottom, local ? Space.lg : 0)
+            VStack(spacing: Space.sm) {
+                ring.padding(.top, 48).padding(.bottom, local ? 28 : 0)
                 Text(status.isOn ? "AutoFill is on" : "Fill passwords in Safari\nand other apps")
-                    .font(.title.bold()).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .font(.largeTitle.bold()).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 Text(status.isOn
                      ? "Tap a login field in Safari or another app and Pass offers the logins you saved for it."
                      : "Tap a login field and Pass offers your saved logins. Nothing is filled until you pick one.")
@@ -62,7 +62,7 @@ struct AutoFillOfferView: View {
                 }
             }
             if !local {
-                Text("Step 3 of 3").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textTertiary)
+                Text("Step 3 of 3").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textSecondary)
                     .padding(.top, 20)
             }
         }
@@ -96,19 +96,25 @@ struct AutoFillOfferView: View {
     }
 }
 
-/// The outlined pencil PI-S01 / PI-S02 draw (no outlined pencil exists in SF Symbols): tip lower left, ferrule line.
+/// The outlined pencil PI-S01 / PI-S02 draw (no outlined pencil exists in SF Symbols): tip lower left, rounded
+/// end upper right, one ferrule line. The frame is a square whose side is the pencil's length.
 private struct OutlinePencil: Shape {
     func path(in r: CGRect) -> Path {
-        // Drawn horizontally in a unit box (tip left), then turned 45 degrees about the centre.
+        // Drawn along the x axis of a unit box (tip left), then turned 45 degrees about the box's centre.
+        let h: CGFloat = 0.115   // half the body's thickness
         var p = Path()
         func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
-        p.move(to: pt(0.0, 0.5)); p.addLine(to: pt(0.2, 0.32)); p.addLine(to: pt(0.82, 0.32))
-        p.addQuadCurve(to: pt(0.82, 0.68), control: pt(1.0, 0.5))
-        p.addLine(to: pt(0.2, 0.68)); p.closeSubpath()
-        p.move(to: pt(0.2, 0.32)); p.addLine(to: pt(0.2, 0.68))
-        p.move(to: pt(0.7, 0.32)); p.addLine(to: pt(0.7, 0.68))
-        let m = CGAffineTransform(translationX: -0.5, y: -0.5).rotated(by: -.pi / 4)
-            .concatenating(CGAffineTransform(scaleX: r.width * 0.9, y: r.height * 0.9))
+        p.move(to: pt(0.0, 0.5)); p.addLine(to: pt(0.2, 0.5 - h)); p.addLine(to: pt(1 - h, 0.5 - h))
+        p.addArc(center: pt(1 - h, 0.5), radius: h, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+        p.addLine(to: pt(0.2, 0.5 + h)); p.closeSubpath()
+        p.move(to: pt(0.78, 0.5 - h)); p.addLine(to: pt(0.78, 0.5 + h))
+        // The round end reaches a little further out than the tip once turned; `shift` puts the bounding box's
+        // centre on the frame's centre.
+        let shift = 0.1465 * h
+        let m = CGAffineTransform(translationX: -0.5, y: -0.5)
+            .concatenating(CGAffineTransform(rotationAngle: -.pi / 4))
+            .concatenating(CGAffineTransform(translationX: -shift, y: shift))
+            .concatenating(CGAffineTransform(scaleX: r.width, y: r.height))
             .concatenating(CGAffineTransform(translationX: r.midX, y: r.midY))
         return p.applying(m)
     }
