@@ -308,6 +308,7 @@ struct LocalSetupView: View {
         case .confirm: LocalMasterKeyView()
         case .password: LocalPasswordView()
         case .faceId: FaceIdOfferView(local: true)
+        case .autofill: AutoFillOfferView(local: true)
         case .importFiles: LocalImportView()
         }
     }
