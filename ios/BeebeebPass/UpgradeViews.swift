@@ -93,8 +93,9 @@ private struct Title: View {
     init(_ text: String, _ sub: String? = nil, centered: Bool = false) { self.text = text; self.sub = sub; self.centered = centered }
     var body: some View {
         VStack(alignment: centered ? .center : .leading, spacing: Space.md) {
-            Text(text).font(.largeTitle.bold()).accessibilityIdentifier("upgrade-title").accessibilityAddTraits(.isHeader)
-            if let sub { Text(sub).font(.body).foregroundStyle(t.textSecondary) }
+            Text(text).font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("upgrade-title").accessibilityAddTraits(.isHeader)
+            if let sub { Text(sub).font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true) }
         }
         .multilineTextAlignment(centered ? .center : .leading).frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
     }
@@ -299,7 +300,7 @@ private struct SecondStep: View {
 }
 
 /// PI-O12. NEEDS DATA PI-O12: typed words on "This vault" (the app proves with the vault's own key and never asks for the
-/// vault's words again); the key icon on the button (PrimaryButton has no icon slot).
+/// vault's words again).
 private struct ProveStep: View {
     @ObservedObject var m: UpgradeModel
     let close: () -> Void
@@ -320,14 +321,14 @@ private struct ProveStep: View {
     }
 
     private func box(_ i: Int) -> some View {
-        HStack(spacing: 8) {
-            Text("\(i + 1)").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 16, alignment: .trailing)
+        HStack(spacing: 6) {
+            Text("\(i + 1)").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 16, alignment: .leading)
             TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) }))
-                .font(.bbMono).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(i == 11 ? .go : .next)
+                .font(.system(.footnote, design: .monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(i == 11 ? .go : .next)
                 .focused($focus, equals: i).onSubmit { focus = i < 11 ? i + 1 : nil }
                 .accessibilityIdentifier(i == 0 ? "phrase" : "word-\(i + 1)")
         }
-        .padding(.horizontal, 10).frame(height: 44)
+        .padding(.horizontal, 10).frame(minHeight: 38)
         .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(m.wrongPhrase ? t.red : (focus == i ? t.accent : t.cardBorder),
                                                                   lineWidth: m.wrongPhrase || focus == i ? 2 : 0.5))
@@ -335,6 +336,9 @@ private struct ProveStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // The text and the word boxes scroll above the keyboard; the button stays in view and nothing is cut.
+            ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
             StepProgress(step: 1, total: 3, name: "Master key").padding(.top, Space.md).padding(.bottom, Space.lg)
             Title("Enter a master key", "This vault's 12 words, or your account's. Nothing is uploaded until one matches.")
             Picker("Master key", selection: Binding(get: { typing }, set: { typing = $0; m.wrongPhrase = false; m.error = nil })) {
@@ -343,8 +347,8 @@ private struct ProveStep: View {
             }
             .pickerStyle(.segmented).padding(.top, Space.lg).accessibilityIdentifier("upgrade-prove-type")
             if typing {
-                VStack(spacing: 8) {
-                    ForEach(0..<4, id: \.self) { r in HStack(spacing: 8) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } } }
+                VStack(spacing: 7) {
+                    ForEach(0..<4, id: \.self) { r in HStack(spacing: 6) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } } }
                 }.padding(.top, Space.lg)
             }
             if m.wrongPhrase {
@@ -352,12 +356,17 @@ private struct ProveStep: View {
                     .font(.subheadline).foregroundStyle(t.redText).padding(.top, Space.md).accessibilityIdentifier("upgrade-wrong-phrase")
             }
             ErrorLine(text: m.error).padding(.top, Space.md)
-            Spacer()
-            if typing {
-                PrimaryButton(title: "Check master key", busy: m.busy, id: "upgrade-prove-typed") { Task { await m.prove(phrase: phrase) } }.disabled(!complete)
-            } else {
-                PrimaryButton(title: "Check master key", busy: m.busy, id: "upgrade-prove-own") { Task { await m.prove(phrase: nil) } }
             }
+            .padding(.horizontal, 2).padding(.bottom, 2)   // room for the 2 pt focus ring inside the scroll clip
+            }
+            .scrollBounceBehavior(.basedOnSize).padding(.horizontal, -2)
+            Group {
+                if typing {
+                    PrimaryButton(title: "Check master key", systemImage: "key", busy: m.busy, id: "upgrade-prove-typed") { Task { await m.prove(phrase: phrase) } }.disabled(!complete)
+                } else {
+                    PrimaryButton(title: "Check master key", systemImage: "key", busy: m.busy, id: "upgrade-prove-own") { Task { await m.prove(phrase: nil) } }
+                }
+            }.padding(.top, Space.md)
         }
         .toolbar { BackItem(title: "Back") { m.error = nil; m.wrongPhrase = false; m.step = .signIn } }
         .navigationBarBackButtonHidden(true)
