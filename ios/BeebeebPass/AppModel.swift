@@ -766,6 +766,7 @@ extension AppModel {
         case "lock-race-check", "lock-race-check-broken":   // pa-112 proof: logs the identity count after a lock during a sync
             Task { let n = await PasskeyIdentities.debugLockRaceCheck(broken: n.hasSuffix("broken")); NSLog("pa112-lock-race identities=%d", n) }
         case "passkey-register": Task { await debugRegisterPasskey() }   // po-i16 real check (PasskeyIdentities.swift)
+        case "usage-roundtrip": Task { await debugUsageRoundtrip() }   // task 57 real check (VaultViews.swift)
         case "unlock-local": Task { _ = await localUnlockPassword("debug-pw-1234") }   // po-i13 real check: opens the seeded vault
         case _ where n.hasPrefix("drive-") || n.hasPrefix("continue-") || n.hasPrefix("linked-"):
             applyDriveDebugStage(n)
