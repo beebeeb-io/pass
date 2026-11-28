@@ -89,30 +89,32 @@ struct DeviceLinkView: View {
         .padding(.horizontal, 20).padding(.bottom, 2)
     }
 
+    // PI-A08: tile 21 pt under the status bar, title, text right under it (the frame's callout size), banner, button low.
     private var approved: some View {
-        VStack(spacing: Space.lg) {
-            Spacer().frame(height: 40)
-            ResultTile(symbol: "checkmark", tint: t.green, fill: t.green.opacity(0.18))
-            Text("Approved").font(.largeTitle.bold())
+        VStack(spacing: 0) {
+            ResultTile(symbol: "checkmark", tint: t.green, fill: t.green.opacity(0.18)).padding(.top, 21)
+            Text("Approved").font(.largeTitle.bold()).padding(.top, Space.lg)
             Text("Your other device approved this iPhone. Pass is opening with your account. Nothing was typed, and your password stayed with you.")
-                .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                .font(.callout).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
             LinkBanner(tone: .amber, icon: "lock", title: "Keys arrived encrypted for this device only",
-                       text: "Beebeeb relayed them without being able to read them.")
-            Spacer()
+                       text: "Beebeeb relayed them without being able to read them.").padding(.top, 12)
+            Spacer(minLength: Space.lg)
             PrimaryButton(title: "Open Pass", id: "link-open") { app.openAfterLink() }
         }
-        .padding(.horizontal, 20).padding(.bottom, 12)
+        .padding(.horizontal, 20).padding(.bottom, 2)
     }
 
+    // PI-A09: back row, tile, title, text right under it; "Ask again" sits directly on the link, as on PI-A10.
     private var denied: some View {
-        VStack(spacing: Space.lg) {
+        VStack(spacing: 0) {
             HStack { back; Spacer() }
-            Spacer().frame(height: 24)
-            ResultTile(symbol: "xmark", tint: t.textSecondary, fill: t.tile)
-            Text("Denied").font(.largeTitle.bold())
+            ResultTile(symbol: "xmark", tint: t.textSecondary, fill: t.tile).padding(.top, 10)
+            Text("Denied").font(.largeTitle.bold()).padding(.top, Space.lg)
             Text("Your other device said no. Nothing was signed in on this iPhone, and no keys were shared.")
-                .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
-            Spacer()
+                .font(.callout).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
+            Spacer(minLength: Space.lg)
             Button { Task { await app.beginLink() } } label: {
                 Label("Ask again", systemImage: "arrow.clockwise").font(.headline)
                     .frame(maxWidth: .infinity).frame(height: 50).foregroundStyle(t.accentTextOn)
@@ -120,7 +122,7 @@ struct DeviceLinkView: View {
             }.disabled(app.busy).accessibilityIdentifier("link-ask-again")
             instead
         }
-        .padding(.horizontal, 20).padding(.bottom, 12)
+        .padding(.horizontal, 20).padding(.bottom, 2)
     }
 }
 
@@ -160,7 +162,8 @@ private struct LinkBanner: View {
             Spacer(minLength: 0)
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .background(c.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+        // PI-A08's amber banner is filled with the accent yellow; the red one (PI-A10) keeps its own tint.
+        .background(tone == .red ? c.opacity(0.14) : t.accent.opacity(0.24), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
