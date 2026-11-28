@@ -11,14 +11,14 @@ struct AutoFillSetupView: View {
         NavigationStack {
             List {
                 Section {
-                    step("1", "Open Settings, then Passwords")
-                    step("2", "Tap Password Options, then switch on AutoFill Passwords and Passkeys")
-                    step("3", "Under Use passwords and passkeys from, tick Beebeeb Pass")
+                    step("1", "Open the iOS Settings app.", sub: "Settings › General › AutoFill & Passwords")
+                    step("2", "Turn on AutoFill Passwords and Passkeys.")
+                    step("3", "Under AutoFill From, choose Pass.")
                 } footer: {
-                    Text("Pass is asked only for the site you are on, and nothing is filled until you pick a login. It never sees other sites.")
+                    Text("Pass is asked for logins only when you tap a login field. It never sees the other apps you use.")
                 }
                 Section {
-                    PrimaryButton(title: "Open Settings", id: "autofill-open-settings") {
+                    PrimaryButton(title: "Open iOS Settings", id: "autofill-open-settings") {
                         if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
                     }
                     .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
@@ -35,11 +35,14 @@ struct AutoFillSetupView: View {
         }
     }
 
-    private func step(_ n: String, _ text: String) -> some View {
+    private func step(_ n: String, _ text: String, sub: String? = nil) -> some View {
         HStack(spacing: 12) {
             Text(n).font(.subheadline.weight(.semibold)).frame(width: badge, height: badge)
                 .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
-            Text(text).font(.body).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text).font(.body).lineLimit(1)
+                if let sub { Text(sub).font(.caption.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1).minimumScaleFactor(0.7) }
+            }
         }
     }
 }

@@ -1,5 +1,6 @@
 import SwiftUI
 import LocalAuthentication
+import AuthenticationServices
 
 /// Client-side settings the crates don't own (the web app keeps the same two in its local store):
 /// the auto-lock preset (minutes) and the "never offer on" host list.
@@ -51,6 +52,8 @@ struct SettingsView: View {
     @State private var vaultsSheet = false
     @State private var confirmSignOut = false
     @State private var autofillHowTo = false
+    @State private var autofillOn: Bool?
+    @State private var neverCount = Prefs.neverOffer.count
     @State private var phraseGate = false
     @State private var syncSheet = false
     @State private var backupFile: SettingsSharedFile?
@@ -106,12 +109,25 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings-go-offline")
             } header: { head("Security") }
             Section {
-                Button { autofillHowTo = true } label: { row("key.viewfinder", "Turn on AutoFill", nil, chevron: true) }
+                Button { autofillHowTo = true } label: { row("pencil", "Turn on AutoFill", autofillOn.map { $0 ? "On" : "Off" }, chevron: true) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("autofill-setup")
-                NavigationLink { NeverOfferView() } label: { row("xmark", "Never offer on", "\(Prefs.neverOffer.count) sites") }
+                NavigationLink { NeverOfferView() } label: { row("xmark", "Never offer on", "\(neverCount) \(neverCount == 1 ? "site" : "sites")") }
                     .accessibilityIdentifier("settings-never-offer")
             } header: { head("Autofill") }
+            // PI-15f Data: a note row, no control (the app has no import or export on this screen).
+            Section {
+                LabeledContent {
+                    EmptyView()
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Import and export")
+                            Text("Done on the web or the desktop app").font(.subheadline).foregroundStyle(t.textSecondary)
+                        }
+                    } icon: { Image(systemName: "square.and.arrow.down").foregroundStyle(Color.primary).accessibilityIdentifier("row-icon-Import and export") }
+                }.accessibilityElement(children: .combine).accessibilityIdentifier("settings-import-export")
+            } header: { head("Data") }
             Section {
                 Button(role: .destructive) { confirmSignOut = true } label: {
                     Text("Sign out").frame(maxWidth: .infinity)
@@ -121,13 +137,19 @@ struct SettingsView: View {
         .listStyle(.insetGrouped)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
-        .sheet(isPresented: $autofillHowTo) { AutoFillSetupView().presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await refreshAutofill() } }) { AutoFillSetupView().presentationDetents([.medium, .large]) }
+        .onAppear { neverCount = Prefs.neverOffer.count }
         .sheet(isPresented: $confirmSignOut) { signOutSheet }
         .task {
             let s = app.session, ids = app.vaults.map(\.id)
             travel = try? await Task.detached { try s.travelState() }.value
+            await refreshAutofill()
             if let j = try? await Task.detached(operation: { try s.healthReport(vaultIds: ids) }).value { weak = HealthSummary(json: j).count("weak") }
         }
+    }
+
+    private func refreshAutofill() async {
+        autofillOn = await ASCredentialIdentityStore.shared.state().isEnabled
     }
 
     private var healthLink: some View {
@@ -268,7 +290,7 @@ struct SettingsView: View {
     /// Section header as the frames draw it: small capitals.
     private func head(_ title: String) -> some View { Text(title).font(.footnote).textCase(.uppercase) }
     private func iconLabel(_ icon: String, _ title: String) -> some View {
-        Label { Text(title) } icon: { Image(systemName: icon).rotationEffect(.degrees(icon == "key" ? -135 : 0))
+        Label { Text(title) } icon: { Image(systemName: icon).rotationEffect(.degrees(icon == "key" ? -135 : 0)).foregroundStyle(Color.primary)
             .accessibilityIdentifier("row-icon-\(title)") }
     }
     private func row(_ icon: String, _ title: String, _ value: String?, chevron: Bool = false) -> some View {
@@ -281,13 +303,14 @@ struct SettingsView: View {
     }
 }
 
-/// Vaults sheet: the vaults of this account, switch and add (PI-15 "Vaults").
+/// Vaults sheet (PI-03h): the vaults of this account, switch and add.
 struct VaultsSheet: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var err: String?
+    @State private var creating = false
     var body: some View {
         NavigationStack {
             List {
@@ -298,25 +321,43 @@ struct VaultsSheet: View {
                             Task { await app.loadItems() }
                             dismiss()
                         } label: {
-                            HStack { Text(v.name); Spacer(); if v.id == app.selected?.id { Image(systemName: "checkmark").foregroundStyle(t.accentDeep) } }
+                            HStack(spacing: 12) {
+                                Image(systemName: "lock").frame(width: 28).accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(v.name)
+                                    if v.id == app.selected?.id {
+                                        Text("\(app.items.count) \(app.items.count == 1 ? "item" : "items")").font(.subheadline).foregroundStyle(t.textSecondary)
+                                    }
+                                }
+                                Spacer()
+                                if v.id == app.selected?.id { Image(systemName: "checkmark").foregroundStyle(.primary) }
+                            }.contentShape(Rectangle())
                         }.foregroundStyle(.primary).accessibilityIdentifier("vault-\(v.name)")
                     }
-                }
-                Section("New vault") {
-                    TextField("Name", text: $name).accessibilityIdentifier("new-vault-name")
-                    Button("Create vault") {
-                        let s = app.session, n = name.trimmingCharacters(in: .whitespaces)
-                        guard !n.isEmpty else { return }
-                        Task {
-                            do { _ = try await Task.detached { try s.createVault(name: n, icon: "") }.value; name = ""; await app.loadVaults() }
-                            catch { err = AppModel.message(error) }
-                        }
-                    }.accessibilityIdentifier("create-vault")
-                    ErrorLine(text: err)
+                    Button { creating.toggle() } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "plus").frame(width: 28).accessibilityHidden(true)
+                            Text("Create a vault"); Spacer()
+                        }.contentShape(Rectangle())
+                    }.foregroundStyle(.primary).accessibilityIdentifier("create-a-vault")
+                } header: { Text("Vaults").font(.footnote).textCase(.uppercase) }
+                if creating {
+                    Section {
+                        TextField("Name", text: $name).accessibilityIdentifier("new-vault-name")
+                        Button("Create vault") {
+                            let s = app.session, n = name.trimmingCharacters(in: .whitespaces)
+                            guard !n.isEmpty else { return }
+                            Task {
+                                do { _ = try await Task.detached { try s.createVault(name: n, icon: "") }.value; name = ""; creating = false; await app.loadVaults() }
+                                catch { err = AppModel.message(error) }
+                            }
+                        }.accessibilityIdentifier("create-vault")
+                        ErrorLine(text: err)
+                    }
                 }
             }
-            .navigationTitle("Vaults").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .navigationTitle("Vaults and types").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.accessibilityIdentifier("vaults-done") } }
         }.presentationDetents([.medium, .large])
     }
 }
@@ -478,24 +519,43 @@ struct TravelView: View {
     @State private var err: String?
     @State private var askPassword = false
     @State private var password = ""
+    @State private var safe: Set<String> = []
+    @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 30
+    private var hidden: Int { app.vaults.filter { !safe.contains($0.id) }.count }
     var body: some View {
         List {
             Section {
                 Toggle(isOn: Binding(get: { on }, set: { v in
                     if v { Task { await set(true, token: nil) } } else { askPassword = true }
-                })) { Label("Travel mode", systemImage: "airplane") }
-                    .disabled(!loaded).accessibilityIdentifier("travel-toggle")
+                })) {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Travel mode")
+                            Text("Hide vaults you don't need while travelling").font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(1)
+                        }
+                    } icon: {
+                        Image(systemName: "airplane").font(.subheadline).foregroundStyle(Color.primary).frame(width: tile, height: tile)
+                            .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityIdentifier("row-icon-Travel mode")
+                    }
+                }.disabled(!loaded).accessibilityIdentifier("travel-toggle")
             }
             if on {
                 Section {
-                    Label("Travel mode is on. Vaults not marked safe are hidden on every device until you turn it off.", systemImage: "airplane")
-                        .font(.subheadline).accessibilityIdentifier("travel-banner")
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Image(systemName: "airplane").font(.subheadline).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Travel mode is on").font(.subheadline.weight(.semibold))
+                            Text("\(hidden) \(hidden == 1 ? "vault is" : "vaults are") removed from this device until you turn it off. They aren't deleted.")
+                                .font(.footnote).foregroundStyle(t.textSecondary)
+                        }
+                    }.padding(.vertical, 2).listRowBackground(t.selection).accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("travel-banner")
                 }
             }
             Section {
-                ForEach(app.vaults) { v in SafeRow(vault: v) }
-            } header: { Text("Safe to travel") } footer: {
-                Text("Turning it off asks for your password. Vaults marked safe stay available while it is on.")
+                ForEach(app.vaults) { v in SafeRow(vault: v, safe: $safe) }
+            } header: { Text("Safe for travel").font(.footnote).textCase(.uppercase) } footer: {
+                Text("Turning it off brings the hidden vaults back after you unlock with your password.")
             }
             if err != nil { Section { ErrorLine(text: err) } }
         }
@@ -515,6 +575,7 @@ struct TravelView: View {
             }
             Button("Cancel", role: .cancel) { password = "" }
         } message: { Text("Enter your password to confirm.") }
+        .onAppear { safe = Set(app.vaults.map(\.id).filter { UserDefaults.standard.bool(forKey: "travelSafe-\($0)") }) }
         .task {
             let s = app.session
             if let v = try? await Task.detached(operation: { try s.travelState() }).value { on = v; loaded = true }
@@ -529,43 +590,73 @@ struct TravelView: View {
 
 private struct SafeRow: View {
     @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
     let vault: VaultInfo
-    @State private var safe = false
+    @Binding var safe: Set<String>
     var body: some View {
-        Toggle(isOn: Binding(get: { safe }, set: { v in
+        let isSafe = safe.contains(vault.id)
+        Toggle(isOn: Binding(get: { isSafe }, set: { v in
             let s = app.session, id = vault.id
             Task {
                 if (try? await Task.detached { try s.vaultTravelSafe(vaultId: id, safe: v) }.value) != nil {
-                    safe = v; UserDefaults.standard.set(v, forKey: "travelSafe-\(id)")
+                    if v { safe.insert(id) } else { safe.remove(id) }
+                    UserDefaults.standard.set(v, forKey: "travelSafe-\(id)")
                 }
             }
-        })) { Label(vault.name, systemImage: "lock") }
-            .accessibilityIdentifier("safe-\(vault.name)")
-            .onAppear { safe = UserDefaults.standard.bool(forKey: "travelSafe-\(vault.id)") }
+        })) {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(vault.name)
+                    Text(isSafe ? "Stays on this device" : "Removed while travelling").font(.subheadline).foregroundStyle(t.textSecondary)
+                }
+            } icon: { Image(systemName: "lock").foregroundStyle(Color.primary) }
+        }.accessibilityIdentifier("safe-\(vault.name)")
     }
 }
 
 /// PI-15e: sites Pass never offers to save a login for.
 struct NeverOfferView: View {
+    @Environment(\.theme) private var t
     @State private var hosts = Prefs.neverOffer
     @State private var entry = ""
+    @State private var adding = false
     var body: some View {
         List {
             Section {
-                HStack {
-                    TextField("bank.nl", text: $entry).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .keyboardType(.URL).accessibilityIdentifier("never-offer-field")
-                    Button("Add") {
-                        let h = Prefs.host(entry); entry = ""
-                        if !h.isEmpty && !hosts.contains(h) { hosts.append(h); hosts.sort(); Prefs.neverOffer = hosts }
-                    }.accessibilityIdentifier("never-offer-add")
-                }
-            }
-            Section {
                 if hosts.isEmpty { Text("No sites yet.").foregroundStyle(.tertiary) }
-                ForEach(hosts, id: \.self) { h in Text(h).font(.bbMono) }
-                    .onDelete { hosts.remove(atOffsets: $0); Prefs.neverOffer = hosts }
-            } footer: { Text("Swipe a site to remove it.") }
+                ForEach(hosts, id: \.self) { h in
+                    HStack(spacing: 12) {
+                        Image(systemName: "globe").frame(width: 28).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(h)
+                            Text("Never offer to save or fill").font(.caption.monospaced()).foregroundStyle(t.textSecondary)
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                        }.layoutPriority(1)
+                        Spacer()
+                        Button { hosts.removeAll { $0 == h }; Prefs.neverOffer = hosts } label: {
+                            Text("Remove").font(.footnote.weight(.semibold)).lineLimit(1).fixedSize().padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(t.tile, in: Capsule())
+                        }.buttonStyle(.plain).accessibilityIdentifier("never-offer-remove-\(h)")
+                    }
+                }
+            } header: { Text("Sites").font(.footnote).textCase(.uppercase) }
+            Section {
+                if adding {
+                    HStack {
+                        TextField("bank.nl", text: $entry).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .keyboardType(.URL).accessibilityIdentifier("never-offer-field")
+                        Button("Add") {
+                            let h = Prefs.host(entry); entry = ""
+                            if !h.isEmpty && !hosts.contains(h) { hosts.append(h); hosts.sort(); Prefs.neverOffer = hosts }
+                            adding = false
+                        }.accessibilityIdentifier("never-offer-add")
+                    }
+                } else {
+                    Button { adding = true } label: {
+                        Label("Add a site", systemImage: "plus").font(.body.weight(.semibold)).frame(maxWidth: .infinity)
+                    }.foregroundStyle(.primary).accessibilityIdentifier("never-offer-add-site")
+                }
+            } footer: { Text("Pass stays quiet on these sites. Items for them are still in your vault.") }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Never offer on").navigationBarTitleDisplayMode(.inline)
