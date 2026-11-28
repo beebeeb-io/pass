@@ -6,7 +6,8 @@ import UIKit
 /// the shared keychain group, lists the logins for the asking page ranked (best match, recently used here, other
 /// logins for the site), hands one back and records that use (the vault's usage file) before the request completes.
 /// It also offers one-time codes (PI-S07, S07b), shows the configuration screen iOS asks for when Pass is turned on
-/// (PI-S06, S06b) and registers passkeys (Passkeys.swift). All crypto stays in the crates (uniffi); this only holds screen state.
+/// (PI-S06, S06b), registers passkeys (Passkeys.swift) and takes iOS 26.2's save request: a new login is saved, a changed
+/// password is offered as an update first (PI-S09, S09b, 09l). All crypto stays in the crates (uniffi); this only holds screen state.
 final class CredentialProviderViewController: ASCredentialProviderViewController {
     private var model: AutoFillModel?
     private var passkeyModel: PasskeyModel?
@@ -20,7 +21,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     /// The AutoFill sheet (locked first, PI-09). With a record identifier it fills that login the moment the vault opens;
     /// when the login is gone it shows the suggestion list.
-    private func presentList(page: SitePage, recordIdentifier: String?, codes: Bool = false) {
+    private func presentList(page: SitePage, recordIdentifier: String?, codes: Bool = false, save: AFSaveRequest? = nil,
+                             saved: (() -> Void)? = nil) {
         let m = AutoFillModel(host: page.host,
                               pick: { [weak self] user, password in
                                   self?.extensionContext.completeRequest(
@@ -38,6 +40,11 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             m.pickCode = { [weak self] code in
                 self?.extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code))
             }
+        }
+        if let save {
+            m.mode = .save
+            m.saveRequest = save
+            m.completeSave = saved
         }
         model = m
         embed(Themed { AutoFillSheet().environmentObject(m) })
@@ -59,6 +66,31 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         let page = serviceIdentifiers.compactMap { Site.page(of: $0.identifier) }.first ?? SitePage(host: "", path: "")
         presentList(page: page, recordIdentifier: nil, codes: true)
+    }
+
+    // MARK: save request (iOS 26.2): a new login is saved after unlock, a changed password asks first (PI-S09, S09b, 09l)
+
+    /// The vault is locked every time the extension starts, so a save always needs the sheet.
+    @available(iOS 26.2, *)
+    override func performWithoutUserInteractionIfPossible(savePasswordRequest: ASSavePasswordRequest) {
+        extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain,
+                                                          code: ASExtensionError.userInteractionRequired.rawValue))
+    }
+
+    @available(iOS 26.2, *)
+    override func prepareInterface(for savePasswordRequest: ASSavePasswordRequest) {
+        // A generated password filled into a form that is not submitted yet: nothing is saved (the submit sends its own request).
+        if savePasswordRequest.event == .generatedPasswordFilled {
+            extensionContext.completeSavePasswordRequest(completionHandler: nil)
+            return
+        }
+        let page = Site.page(of: savePasswordRequest.serviceIdentifier.identifier) ?? SitePage(host: "", path: "")
+        let title = savePasswordRequest.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let req = AFSaveRequest(user: savePasswordRequest.credential.user, password: savePasswordRequest.credential.password,
+                                title: title?.isEmpty == false ? title : nil)
+        presentList(page: page, recordIdentifier: nil, save: req) { [weak self] in
+            self?.extensionContext.completeSavePasswordRequest(completionHandler: nil)
+        }
     }
 
     // MARK: configuration screen (PI-S06, S06b): iOS shows it once when Pass is turned on under AutoFill
@@ -150,6 +182,14 @@ struct AFItem: Identifiable, Hashable {
     var totp: String? = nil
 }
 
+/// What a save request carries (iOS 26.2). The password is never logged.
+struct AFSaveRequest {
+    let user: String
+    let password: String
+    /// The request's own title, nil when it has none (the new login is then named after the registrable domain).
+    let title: String?
+}
+
 @MainActor
 final class AutoFillModel: ObservableObject {
     enum Phase: Equatable { case locked, password, loading, ready, error(String) }
@@ -170,9 +210,24 @@ final class AutoFillModel: ObservableObject {
     /// unprompted, send the user to Face ID or the app.
     @Published var killedBefore = false
 
-    enum Mode { case passwords, codes }
-    /// `.codes` after prepareOneTimeCodeCredentialList: the sheet lists one-time codes (PI-S07).
+    enum Mode { case passwords, codes, save }
+    /// `.codes` after prepareOneTimeCodeCredentialList: the sheet lists one-time codes (PI-S07). `.save` for a save
+    /// request: the sheet asks before it overwrites a saved password (PI-S09).
     var mode: Mode = .passwords
+
+    enum SaveStep: Equatable { case pick, confirm, done }
+    /// The save request being handled (`.save` mode only).
+    var saveRequest: AFSaveRequest?
+    /// Ends the save request as saved (new login written, password updated and Done tapped, or nothing to change).
+    var completeSave: (() -> Void)?
+    @Published var saveStep: SaveStep = .confirm
+    /// PI-09l: the logins saved for the site when none carries the request's user name.
+    @Published var saveCandidates: [AFItem] = []
+    /// The login PI-S09 asks about (PI-09l: the ticked row).
+    @Published var saveTarget: AFItem?
+    @Published var saving = false
+    /// The error state is a failed save, not a failed unlock.
+    @Published var saveFailed = false
     /// Hands the picked login's current code back (code mode only).
     var pickCode: ((String) -> Void)?
 
@@ -212,6 +267,7 @@ final class AutoFillModel: ObservableObject {
     private static var flags: UserDefaults? { UserDefaults(suiteName: GroupStorage.groupId) }
 
     var page: SitePage { SitePage(host: host, path: path) }
+    private var unlockReason: String { mode == .save ? "Unlock Beebeeb Pass to save a password" : "Unlock Beebeeb Pass to fill a login" }
     var ranked: RankedSections {
         LoginRank.sections(all.map { RankInput(id: $0.id, vaultId: $0.vaultId, title: $0.title, urls: $0.urls) },
                            page: page, usage: usages)
@@ -296,6 +352,125 @@ final class AutoFillModel: ObservableObject {
         usages.first { $0.vaultId == r.vaultId }?.lastUsed(itemId: r.id, host: host)
     }
 
+    // MARK: save request (PI-S09, S09b, 09l)
+
+    /// How well a login's saved websites match the asking page: nil none, 0 same site, above 0 this page (more specific, higher).
+    private func siteScore(_ r: AFItem) -> Int? {
+        let pg = page
+        return r.urls.compactMap { u -> Int? in
+            switch Site.match(saved: u, page: pg) {
+            case .page(let specificity)?: return specificity + 1
+            case .site?: return 0
+            case nil: return nil
+            }
+        }.max()
+    }
+
+    /// Runs once the vault is open. No login for the site: saved as a new login. The password is already saved: nothing
+    /// written. A login with the request's user name: PI-S09. Several logins and none with that name: PI-09l first.
+    private func resolveSave(_ req: AFSaveRequest) {
+        var scored: [(item: AFItem, score: Int)] = []
+        for r in all { if let n = siteScore(r) { scored.append((r, n)) } }
+        scored.sort { a, b in
+            if a.score != b.score { return a.score > b.score }
+            return a.item.title.localizedCaseInsensitiveCompare(b.item.title) == .orderedAscending
+        }
+        let matches: [AFItem] = scored.map { $0.item }
+        guard !matches.isEmpty else { saveNew(req); return }
+        let named: [AFItem] = req.user.isEmpty ? matches : matches.filter { $0.user.caseInsensitiveCompare(req.user) == .orderedSame }
+        if named.contains(where: { $0.password == req.password }) { endSave(); return }
+        if let t = named.first, !req.user.isEmpty || matches.count == 1 {
+            saveTarget = t; saveStep = .confirm
+        } else if matches.count > 1 {
+            saveCandidates = matches; saveTarget = matches.first; saveStep = .pick
+        } else {
+            saveNew(req)   // one login for the site, under another user name: a second account, nothing is overwritten
+        }
+    }
+
+    /// PI-09l's button: on to the question for the ticked login.
+    func confirmPick() { if saveTarget != nil { saveStep = .confirm } }
+
+    /// PI-S09 Update: the new password goes into that login through the merged save; the old one stays as the previous revision.
+    func updateSaved() async {
+        guard let req = saveRequest, let target = saveTarget, let s = openSession, !saving else { return }
+        saving = true
+        let password = req.password
+        let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+            Result { try Self.writePassword(s, target: target, password: password) }
+        }.value
+        saving = false
+        switch result {
+        case .success: s.lock(); openSession = nil; saveStep = .done
+        case .failure(let e): failSave(e)
+        }
+    }
+
+    /// PI-S09b Done, and every save that needs no question: lock, then end the request as saved.
+    func endSave() {
+        openSession?.lock(); openSession = nil
+        completeSave?()
+    }
+
+    private func saveNew(_ req: AFSaveRequest) {
+        guard let s = openSession else { return }
+        phase = .loading
+        let pg = page
+        Task {
+            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try Self.writeNew(s, req: req, page: pg) }
+            }.value
+            switch result {
+            case .success:
+                await PasskeyIdentities.sync(session: s)   // QuickType offers the new login
+                endSave()
+            case .failure(let e): failSave(e)
+            }
+        }
+    }
+
+    private func failSave(_ e: Error) {
+        openSession?.lock(); openSession = nil
+        saveFailed = true
+        phase = .error(AppModelMessage.text(e))
+    }
+
+    nonisolated private static func writePassword(_ s: PassSession, target: AFItem, password: String) throws {
+        guard var r = try PasskeyModel.rows(s).first(where: { $0.vault == target.vaultId && $0.id == target.id }) else {
+            throw PassFfiError.Failed(message: "This login is no longer in your vault.")
+        }
+        var fields = r.item["fields"] as? [[String: Any]] ?? []
+        if let i = fields.firstIndex(where: { $0["name"] as? String == "password" }) { fields[i]["value"] = password }
+        else { fields.append(["id": newId(), "name": "password", "kind": "hidden", "value": password]) }
+        r.item["fields"] = fields
+        r.item["updated"] = Int64(Date().timeIntervalSince1970 * 1000)
+        guard let j = PasskeyModel.json(r.item) else { throw PassFfiError.Failed(message: "Something went wrong.") }
+        _ = try s.saveItemMerged(vaultId: r.vault, itemId: r.id, itemJson: j)
+    }
+
+    /// Title: the request's own, else the registrable domain. Website: the page (host and path).
+    nonisolated private static func writeNew(_ s: PassSession, req: AFSaveRequest, page: SitePage) throws {
+        guard let vault = try Decode.vaults(try s.listVaults()).first else {
+            throw PassFfiError.Failed(message: "No vault to save the login in.")
+        }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let site = Site.registrableDomain(page.host) ?? page.host
+        let item: [String: Any] = [
+            "v": 2, "type": "login", "title": req.title ?? (site.isEmpty ? "Login" : site),
+            "fields": [["id": newId(), "name": "username", "kind": "text", "value": req.user],
+                       ["id": newId(), "name": "password", "kind": "hidden", "value": req.password]],
+            "sections": [], "urls": page.host.isEmpty ? [] : [page.label], "notes": "", "tags": [], "favorite": false,
+            "pinned": false, "passkeys": [], "attachments": [], "created": now, "updated": now,
+        ]
+        guard let j = PasskeyModel.json(item) else { throw PassFfiError.Failed(message: "Something went wrong.") }
+        _ = try s.saveItemMerged(vaultId: vault.id, itemId: newId(), itemJson: j)
+    }
+
+    #if DEBUG
+    /// Preview leg `PI-S09-save`: opens the offline vault the driver made, then runs the save request for real.
+    func debugOpenLocal(password: String) async { await openLocal(secret: nil, password: password) }
+    #endif
+
     /// Cancel: lock, then end the request.
     func close() {
         openSession?.lock(); openSession = nil
@@ -305,6 +480,7 @@ final class AutoFillModel: ObservableObject {
     // MARK: unlock
 
     func start() async {
+        saveFailed = false
         if isLocal { await startLocal(); return }
         if isLinked { await unlockLinked(); return }
         if !signedIn { phase = .error("Open Beebeeb Pass and sign in first."); return }
@@ -317,7 +493,7 @@ final class AutoFillModel: ObservableObject {
         guard let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { phase = .password; return }
         phase = .locked; faceIdFailed = false
         let secret: String
-        do { secret = try await store.faceIdSecret(reason: "Unlock Beebeeb Pass to fill a login") }
+        do { secret = try await store.faceIdSecret(reason: unlockReason) }
         catch { faceIdFailed = true; return }
         await open(sealed: sealedBio, password: secret, sealedSession: sealedSession)
     }
@@ -326,7 +502,7 @@ final class AutoFillModel: ObservableObject {
     private func unlockLinked() async {
         guard let sealed = store.sealedLinked, let sealedSession = store.sealedSession else { markLinkedGone(); return }
         phase = .locked; faceIdFailed = false; linkedGone = false
-        switch await store.linkedSecret(reason: "Unlock Beebeeb Pass to fill a login") {
+        switch await store.linkedSecret(reason: unlockReason) {
         case .secret(let secret): await open(sealed: sealed, password: secret, sealedSession: sealedSession)
         case .cancelled, .failed: faceIdFailed = true
         case .gone: markLinkedGone()
@@ -361,7 +537,7 @@ final class AutoFillModel: ObservableObject {
 
     private func unlockLocalWithFaceId() async {
         phase = .locked; faceIdFailed = false; killedBefore = false
-        switch await store.localFaceIdSecretResult(reason: "Unlock Beebeeb Pass to fill a login") {
+        switch await store.localFaceIdSecretResult(reason: unlockReason) {
         case .secret(let secret):
             await openLocal(secret: secret, password: nil)
         case .cancelled, .failed:
@@ -407,7 +583,8 @@ final class AutoFillModel: ObservableObject {
     }
 
     private func load(_ l: Loaded) {
-        all = l.items; usages = l.usages; openSession = l.session; phase = .ready; fillWanted()
+        all = l.items; usages = l.usages; openSession = l.session; phase = .ready
+        if mode == .save, let req = saveRequest { resolveSave(req) } else { fillWanted() }
     }
 
     /// A QuickType pick fills the login its record names at once; a missing record leaves the suggestion list.
@@ -546,8 +723,11 @@ struct AutoFillSheet: View {
                 .navigationSubtitle(m.page.label)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { m.close() }.accessibilityIdentifier("af-cancel")
+                    // PI-S09b has no Cancel: the password is saved, Done ends the request.
+                    if !(m.mode == .save && m.phase == .ready && m.saveStep == .done) {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { m.close() }.accessibilityIdentifier("af-cancel")
+                        }
                     }
                 }
         }
@@ -557,7 +737,12 @@ struct AutoFillSheet: View {
         switch m.phase {
         case .locked, .loading: locked
         case .password: passwordEntry
-        case .ready: if m.mode == .codes { codes } else { list }
+        case .ready:
+            switch m.mode {
+            case .codes: codes
+            case .save: AFSaveBody()
+            case .passwords: list
+            }
         case .error(let msg): errorView(msg)
         }
     }
@@ -565,7 +750,9 @@ struct AutoFillSheet: View {
     // PI-09: locked
     private var locked: some View {
         AFMessage(symbol: "lock", title: m.isLocal ? "Unlock Pass" : "Pass is locked",
-                  text: m.mode == .codes
+                  text: m.mode == .save
+                      ? "Unlock to save the password for this site in Pass."
+                      : m.mode == .codes
                       ? "Unlock to see the one-time codes saved for this site. Nothing is filled until you pick one."
                       : m.isLocal
                       ? "Use Face ID, or open Beebeeb Pass and unlock it with your password. Nothing is filled until you pick a login."
@@ -733,7 +920,7 @@ struct AutoFillSheet: View {
 
     // PI-09f
     private func errorView(_ msg: String) -> some View {
-        AFMessage(symbol: "exclamationmark.circle", title: "Couldn't open your vault",
+        AFMessage(symbol: "exclamationmark.circle", title: m.saveFailed ? "Couldn't save the password" : "Couldn't open your vault",
                   text: msg, textId: "af-error", danger: true)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
@@ -748,6 +935,110 @@ struct AutoFillSheet: View {
                 }
                 .padding(.horizontal, 20).padding(.bottom, 8)
             }
+    }
+}
+
+// MARK: update password (PI-S09, S09b, 09l). The app shows the same content through the Debug preview.
+
+/// The body of the sheet for a save request once the vault is open: pick a login (PI-09l), the question (PI-S09), the
+/// result (PI-S09b). No password is ever on screen.
+struct AFSaveBody: View {
+    @EnvironmentObject var m: AutoFillModel
+    @Environment(\.theme) private var t
+
+    private var site: String { m.host.isEmpty ? "this site" : m.host }
+
+    var body: some View {
+        switch m.saveStep {
+        case .pick: pick
+        case .confirm: confirm
+        case .done: done
+        }
+    }
+
+    // PI-S09
+    private var confirm: some View {
+        List {
+            Section {
+                if let r = m.saveTarget { loginRow(r, ticked: false) }
+            } header: {
+                heading("Update saved password for \(site)?", "This site changed the password for this login.", id: "af-update-title")
+            } footer: {
+                Text("The old password stays in the login's history.")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 8) {
+                PrimaryButton(title: "Update", busy: m.saving, id: "af-update") { Task { await m.updateSaved() } }
+                Button("Not now") { m.close() }.font(.headline).foregroundStyle(.primary)
+                    .padding(.vertical, 8).disabled(m.saving).accessibilityIdentifier("af-not-now")
+            }
+            .padding(.horizontal, 20).padding(.bottom, 8)
+        }
+    }
+
+    // PI-S09b
+    private var done: some View {
+        VStack(spacing: 10) {
+            AFTile(side: 56, radius: Radius.xl) {
+                Image(systemName: "checkmark").font(.title2).foregroundStyle(t.green)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(t.green.opacity(0.16))
+            }
+            Text("Password updated").font(.title2.weight(.semibold)).multilineTextAlignment(.center).padding(.top, 8)
+                .accessibilityIdentifier("af-updated")
+            if let r = m.saveTarget {
+                Text("\(r.title)\(r.user.isEmpty ? "" : " \u{00B7} \(r.user)") now uses the new password. The old one is kept in its history.")
+                    .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+            }
+        }
+        .padding(.horizontal, 28).padding(.top, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .safeAreaInset(edge: .bottom) {
+            PrimaryButton(title: "Done", id: "af-update-done") { m.endSave() }.padding(.horizontal, 20).padding(.bottom, 8)
+        }
+    }
+
+    // PI-09l: the logins saved for the site; the ticked one is the one PI-S09 asks about
+    private var pick: some View {
+        List {
+            Section {
+                ForEach(m.saveCandidates) { r in
+                    Button { m.saveTarget = r } label: { loginRow(r, ticked: m.saveTarget == r) }
+                        .buttonStyle(.plain).accessibilityIdentifier("af-pick-\(r.title)")
+                        .accessibilityAddTraits(m.saveTarget == r ? .isSelected : [])
+                }
+            } header: {
+                heading("Change password for \(site)", "Pick the saved login to update.", id: "af-pick-title")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .safeAreaInset(edge: .bottom) {
+            PrimaryButton(title: "Continue", id: "af-pick-continue") { m.confirmPick() }
+                .disabled(m.saveTarget == nil).padding(.horizontal, 20).padding(.bottom, 8)
+        }
+    }
+
+    private func heading(_ title: String, _ sub: String, id: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.headline).foregroundStyle(t.text).accessibilityIdentifier(id)
+            Text(sub).font(.subheadline).foregroundStyle(t.textSecondary)
+        }
+        .textCase(nil).frame(maxWidth: .infinity, alignment: .leading)
+        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 10, trailing: 0))
+    }
+
+    private func loginRow(_ r: AFItem, ticked: Bool) -> some View {
+        HStack(spacing: 12) {
+            AFTile(side: 34) { Text(String(r.title.prefix(1)).uppercased()).font(.subheadline.weight(.semibold)) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(r.title).font(.body.weight(.medium)).lineLimit(1)
+                Text(r.user).font(.footnote.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
+            }
+            Spacer()
+            if ticked { Image(systemName: "checkmark").font(.body.weight(.medium)).accessibilityHidden(true) }
+        }
+        .contentShape(Rectangle())
     }
 }
 
