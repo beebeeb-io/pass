@@ -437,7 +437,7 @@ struct SignUpView: View {
     var body: some View {
         if app.signUpStep == .done { done } else if app.signUpStep == .creating { creating } else {
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.lg) {
+                VStack(alignment: .leading, spacing: app.signUpStep == .password ? 8 : Space.lg) {
                     StepProgress(step: step, total: 6, name: name(app.signUpStep))
                     content
                 }.padding(.horizontal, 20).padding(.bottom, 12)
@@ -491,7 +491,7 @@ struct SignUpView: View {
             PrimaryButton(title: "Send the code", busy: app.busy, id: "signup-continue", action: sendEmail).disabled(email.isEmpty)
         case .verify:
             title("Check your email", "If this address can be used, we sent an email. Open it to continue. If you already have an account, the email says so and links to sign-in.")
-            BBField(label: "\(app.codeLength)-digit code", icon: "number", text: $code, id: "signup-code", onSubmit: verify) { EmptyView() }
+            BBField(label: "\(app.codeLength)-digit code", icon: "", text: $code, id: "signup-code", onSubmit: verify) { EmptyView() }
                 .keyboardType(.numberPad).textContentType(.oneTimeCode)
                 .focused($focus, equals: "code").overlay(alignment: .bottom) { ring(focus == "code" && codeError == nil, bad: codeError != nil) }
             // PI-A33 / PI-A34: the error or the resent notice sits directly under the field, small, no icon.
