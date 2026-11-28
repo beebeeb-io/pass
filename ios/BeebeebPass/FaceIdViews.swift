@@ -32,7 +32,9 @@ struct FaceIdOfferView: View {
             } else {
                 Wordmark().frame(maxWidth: .infinity, alignment: .leading).padding(.top, Space.xl)
             }
-            VStack(spacing: Space.lg) {
+            // PI-01d sets the title close under the ring and the text close under the title; the offline step
+            // (PI-K13) keeps its wider gaps.
+            VStack(spacing: local ? Space.lg : Space.sm) {
                 ZStack {
                     Circle().stroke(t.separatorStrong, lineWidth: 3)
                     if ok {
