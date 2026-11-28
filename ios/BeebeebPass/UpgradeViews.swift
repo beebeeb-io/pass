@@ -163,7 +163,15 @@ private struct IntroStep: View {
         .navigationBarBackButtonHidden(true)
     }
 
-    /// PI-O17. NEEDS DATA PI-O17: the account email and "N of M items are up" (no source before sign-in).
+    /// PI-O17's body: the frame's copy with the account and the count from the resume note the upload left; a run
+    /// from before the note keeps the short line.
+    private var resumeCopy: String {
+        guard let n = UpgradeModel.resumeNote() else { return "Pass stopped while uploading. Your vault is still on this iPhone." }
+        let up = n.total == 1 ? "item is" : "items are"
+        return "Pass stopped while uploading to \(n.email). \(n.done) of \(n.total) \(up) up. Your vault is still on this iPhone."
+    }
+
+    /// PI-O17.
     @ViewBuilder private var resumeBody: some View {
         Spacer().frame(height: 44)   // the frame sets the lockup in the top third, not the middle
         // The frame's lockup at the lock screen's size (LocalSetupViews `lock`); `Wordmark` keeps its text at headline.
@@ -176,7 +184,7 @@ private struct IntroStep: View {
             }
         }
         .frame(maxWidth: .infinity).padding(.bottom, Space.md).accessibilityElement(children: .combine).accessibilityIdentifier("upgrade-wordmark")
-        Title("Finish turning on sync", "Pass stopped while uploading. Your vault is still on this iPhone.", centered: true)
+        Title("Finish turning on sync", resumeCopy, centered: true)
         Spacer()
         PrimaryButton(title: "Finish turning on sync", id: "upgrade-start") { m.start() }
         Button("Not now", action: close).font(.body.weight(.semibold)).foregroundStyle(t.textSecondary)
@@ -372,9 +380,9 @@ private struct ProveStep: View {
             .scrollBounceBehavior(.basedOnSize).padding(.horizontal, -2)
             Group {
                 if typing {
-                    PrimaryButton(title: "Check master key", systemImage: "key", busy: m.busy, id: "upgrade-prove-typed") { Task { await m.prove(phrase: phrase) } }.disabled(!complete)
+                    PrimaryButton(title: "Check master key", systemImage: "key", imageRotation: -135, busy: m.busy, id: "upgrade-prove-typed") { Task { await m.prove(phrase: phrase) } }.disabled(!complete)
                 } else {
-                    PrimaryButton(title: "Check master key", systemImage: "key", busy: m.busy, id: "upgrade-prove-own") { Task { await m.prove(phrase: nil) } }
+                    PrimaryButton(title: "Check master key", systemImage: "key", imageRotation: -135, busy: m.busy, id: "upgrade-prove-own") { Task { await m.prove(phrase: nil) } }
                 }
             }.padding(.top, Space.sm)
         }
