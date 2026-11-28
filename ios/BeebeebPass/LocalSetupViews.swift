@@ -46,16 +46,21 @@ private struct IconPrimaryButton: View {
     var enabled = true
     var id: String
     let action: () -> Void
+    /// The drawn key is text-sized (PI-O05): about the label's cap height, growing with the text size.
+    @ScaledMetric(relativeTo: .headline) private var keySide: CGFloat = 14
     var body: some View {
         // Not enabled: the same amber, faded (PI-O05), still not tappable.
         Button { if enabled { action() } } label: {
             ZStack {
                 if busy { ProgressView() } else {
-                    Label { Text(title) } icon: {
+                    Group {
                         if icon == "key" {
-                            PlainKey().stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-                                .frame(width: 22, height: 22).accessibilityHidden(true)
-                        } else { Image(systemName: icon) }
+                            HStack(spacing: 7) {
+                                PlainKey().stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                                    .frame(width: keySide, height: keySide).accessibilityHidden(true)
+                                Text(title)
+                            }
+                        } else { Label(title, systemImage: icon) }
                     }.font(.headline)
                 }
             }.frame(maxWidth: .infinity)
@@ -108,13 +113,15 @@ private struct ScreenTitle: View {
     let title: String
     var sub: String? = nil
     var center = false
+    /// PI-K10 sets its intro in the primary text colour.
+    var subPrimary = false
     var body: some View {
         VStack(alignment: center ? .center : .leading, spacing: Space.md) {
             Text(title).font(.largeTitle.weight(.bold)).tracking(-0.8)
                 .multilineTextAlignment(center ? .center : .leading)
                 .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
             if let sub {
-                Text(sub).font(.body).foregroundStyle(t.textSecondary)
+                Text(sub).font(.body).foregroundStyle(subPrimary ? t.text : t.textSecondary)
                     .multilineTextAlignment(center ? .center : .leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -204,14 +211,37 @@ private struct StrengthBar: View {
     }
 }
 
+/// PI-K10's Copy and Save as file: a neutral outlined button, primary text colour, compact.
+private struct OutlineButton: View {
+    @Environment(\.theme) private var t
+    let title: String
+    var systemImage: String
+    var id: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: systemImage).font(.subheadline.weight(.medium))
+                Text(title).font(.headline)
+            }
+            .foregroundStyle(t.text)
+            .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 36)
+            .background(t.surface, in: RoundedRectangle(cornerRadius: Radius.lg))
+            .overlay(RoundedRectangle(cornerRadius: Radius.lg).stroke(t.cardBorder, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.lg))
+        }
+        .buttonStyle(.plain).accessibilityIdentifier(id)
+    }
+}
+
 private struct WordCell: View {
     @Environment(\.theme) private var t
     let n: Int
     let word: String
     var body: some View {
         HStack(spacing: 8) {
-            Text("\(n)").font(.system(.caption, design: .monospaced)).foregroundStyle(t.textQuaternary).fixedSize().frame(minWidth: 18, alignment: .trailing)
-            Text(word).font(.system(.callout, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
+            Text("\(n)").font(.system(.caption, design: .monospaced)).foregroundStyle(t.textTertiary).fixedSize().frame(minWidth: 18, alignment: .trailing)
+            Text(word).font(.system(.footnote, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 10).frame(minHeight: 38)
@@ -342,10 +372,10 @@ struct LocalMasterKeyView: View {
     }
 
     private var copyButton: some View {
-        GlassButton(title: copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc", id: "master-copy", action: copy)
+        OutlineButton(title: copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "square.on.square", id: "master-copy", action: copy)
     }
     private var saveButton: some View {
-        GlassButton(title: "Save as file", systemImage: "square.and.arrow.down", id: "master-save", action: save)
+        OutlineButton(title: "Save as file", systemImage: "arrow.down.to.line", id: "master-save", action: save)
     }
 
     var body: some View {
@@ -353,7 +383,8 @@ struct LocalMasterKeyView: View {
             VStack(alignment: .leading, spacing: Space.lg) {
                 LocalHeader(lit: 1, name: "Master key")
                 ScreenTitle(title: "Your master key",
-                            sub: "Your master key: 12 words. Your password only unlocks it on this device. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it.")
+                            sub: "Your master key: 12 words. Your password only unlocks it on this device. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it.",
+                            subPrimary: true)
                 // Three columns as in PI-K10; two at the accessibility text sizes so a word still fits its cell.
                 let cols = sizeCategory.isAccessibilitySize ? 2 : 3
                 Grid(horizontalSpacing: 8, verticalSpacing: 8) {
@@ -371,9 +402,9 @@ struct LocalMasterKeyView: View {
                     }
                     VStack(spacing: 10) { copyButton; saveButton }
                 }
-                Text("Write them on paper. Don't screenshot them or send them.").font(.subheadline).foregroundStyle(t.textTertiary)
-                Toggle(isOn: $saved) { Text("I have saved my master key somewhere safe, outside Beebeeb.").font(.subheadline).multilineTextAlignment(.leading) }
-                    .toggleStyle(CheckToggle()).accessibilityIdentifier("master-saved")
+                Text("Write them on paper. Don't screenshot them or send them.").font(.footnote).foregroundStyle(t.textSecondary)
+                Toggle(isOn: $saved) { Text("I have saved my master key somewhere safe, outside Beebeeb.").font(.footnote).multilineTextAlignment(.leading) }
+                    .toggleStyle(CheckToggle(small: true)).accessibilityIdentifier("master-saved")
                 ErrorLine(text: app.error)
             }
             .padding(.horizontal, 20).padding(.bottom, 12)
@@ -975,9 +1006,9 @@ struct LocalLockedView: View {
 
     private func box(_ i: Int) -> some View {
         HStack(spacing: 8) {
-            Text("\(i + 1)").font(.system(.caption, design: .monospaced)).foregroundStyle(t.textQuaternary).fixedSize().frame(minWidth: 18, alignment: .trailing)
+            Text("\(i + 1)").font(.system(.caption, design: .monospaced)).foregroundStyle(t.textTertiary).fixedSize().frame(minWidth: 18, alignment: .trailing)
             TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) }))
-                .font(.system(.callout, design: .monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .font(.system(.footnote, design: .monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(i == 11 ? .go : .next).focused($wordFocus, equals: i)
                 .onSubmit { if i < 11 { wordFocus = i + 1 } else if wordsComplete { verify() } }
                 .accessibilityIdentifier("forgot-word-\(i + 1)")
@@ -1005,7 +1036,7 @@ struct LocalLockedView: View {
     private var forgotWords: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                ScreenTitle(title: "Recover with your master key", sub: "Enter the 12 words you wrote down when you made this vault.")
+                ScreenTitle(title: "Recover with your master key", sub: "Enter the 12 words you wrote down when you made this vault.", subPrimary: true)
                 if alert == .wrongWords { lockAlert(.wrongWords) }
                 VStack(spacing: 8) {
                     ForEach(0..<4, id: \.self) { r in
