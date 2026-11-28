@@ -296,6 +296,7 @@ struct ItemView: View {
     @EnvironmentObject var shares: ShareModel
     @State private var now = Date()
     @State private var copiedId: String?
+    @State var lastUsedAt: Date?
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     /// The current copy (a save reloads the list), falling back to the row we were opened with.
@@ -398,6 +399,10 @@ struct ItemView: View {
         .listStyle(.insetGrouped).scrollContentBackground(.hidden)
         .background(t.bg).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar).listSectionSpacing(2).environment(\.defaultMinListRowHeight, 40)   // system back button: keeps the edge-swipe pop
         .onReceive(tick) { now = $0 }
+        .task(id: row.id) {
+            let s = app.session, v = row.vaultId, id = row.id
+            lastUsedAt = await Task.detached { LoginUsage.load(session: s, vaultId: v).lastUsed(itemId: id) }.value
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button { sharing = true } label: { Image(systemName: "square.and.arrow.up") }
@@ -472,7 +477,10 @@ extension ItemView {
             }
             fieldRow("Username", p.userName, id: "passkey-user", copy: p.userName, icon: p.userName.contains("@") ? "envelope" : "person")
             fieldRow("Created", date(p.created), mono: true, id: "passkey-created", copy: date(p.created), icon: "calendar")
-            // NEEDS DATA PI-18: "Last used" (PassPasskey has no last-used time).
+            if let used = lastUsedAt {
+                let d = date(Int64(used.timeIntervalSince1970 * 1000))
+                fieldRow("Last used", d, mono: true, id: "passkey-last-used", copy: d, icon: "calendar")
+            }
             Section {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "shield").foregroundStyle(t.accentDeep)
@@ -585,3 +593,26 @@ struct DeleteSheet: View {
         .presentationDetents([.height(320)]).presentationDragIndicator(.visible)
     }
 }
+
+#if DEBUG
+extension AppModel {
+    /// `-BBDebugStage usage-roundtrip`: record a use, save, lock, unlock, load. Logs only ok or FAIL.
+    func debugUsageRoundtrip() async {
+        if !localExists(storage: GroupStorage.shared) { GroupStorage.seedDebugVault() }
+        _ = await localUnlockPassword("debug-pw-1234")
+        guard localUnlocked, let v = selected else { NSLog("usage roundtrip FAIL"); return }
+        let vault = v.id, page = SitePage(host: "roundtrip.example.com", path: "/a")
+        let at = Date(timeIntervalSince1970: Double(Int64(Date().timeIntervalSince1970 * 1000)) / 1000)
+        var u = LoginUsage(vaultId: vault)
+        u.record(itemId: "roundtrip-item", page: page, at: at)
+        u.save(session: session, vaultId: vault)
+        lock()
+        _ = await localUnlockPassword("debug-pw-1234")
+        guard localUnlocked, selected?.id == vault else { NSLog("usage roundtrip FAIL"); return }
+        let back = LoginUsage.load(session: session, vaultId: vault)
+        let ok = back.lastUsed(itemId: "roundtrip-item", page: page) == at && back.lastUsed(itemId: "roundtrip-item", host: page.host) == at
+        LoginUsage.removeAll()
+        NSLog(ok ? "usage roundtrip ok" : "usage roundtrip FAIL")
+    }
+}
+#endif
