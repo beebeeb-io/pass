@@ -5,8 +5,8 @@ import SwiftUI
 
 enum SignUpStep: Int { case email = 1, verify, terms, password, phrase, device, creating, done }
 
-/// Offline create steps (PI-K10..K14): 1 Master key (words, then confirm 3), 2 Password, 3 Face ID, 4 Import.
-enum LocalStep: Int, Equatable { case master = 1, confirm, password, faceId, importFiles }
+/// Offline create steps (PI-K10..K14): 1 Master key (words, then confirm 3), 2 Password, 3 Face ID, 4 AutoFill, 5 Import.
+enum LocalStep: Int, Equatable { case master = 1, confirm, password, faceId, autofill, importFiles }
 enum LinkPhase: Equatable { case waiting, approved, denied, expired }
 struct LinkInfo: Equatable {
     let id: String, qrPath: String, size: Int, code: String, deadline: Date
@@ -22,6 +22,7 @@ enum Stage: Equatable {
     case recovery      // signed in on this device, master key not here yet
     case locked
     case faceIdOffer   // PI-01d/e: optional step 2 after the first sign-in
+    case autofillOffer // PI-S01: step 3 after the account Face ID offer
     case unlocked
 }
 
@@ -363,8 +364,11 @@ final class AppModel: ObservableObject {
             return true
         }
         faceIdEnabled = ok != nil && store.faceIdEnabled
-        if ok != nil { await finishOffer() }
+        if ok != nil { endFaceIdOffer() }
     }
+
+    /// Account Face ID offer done (on, skipped or unavailable): the AutoFill offer is next.
+    func endFaceIdOffer() { error = nil; stage = .autofillOffer }
 
     func finishOffer() async {
         error = nil
@@ -447,12 +451,13 @@ final class AppModel: ObservableObject {
 
     // MARK: vault
 
-    func loadVaults() async {
+    /// `afterLocalCreate`: the offline create loads its new vault while the stage is still a setup step (canLoadVaults stays unlocked-only).
+    func loadVaults(afterLocalCreate: Bool = false) async {
         let s = session
         // A foreground reload can land on a session that just auto-locked: do nothing, so Face ID's prompt is not blocked.
-        guard Self.canLoadVaults(stage: stage) else { return }
+        guard afterLocalCreate || Self.canLoadVaults(stage: stage) else { return }
         guard let json = await run({ try s.listVaults() }), let list = try? Decode.vaults(json) else { return }
-        guard Self.canLoadVaults(stage: stage) else { return }
+        guard afterLocalCreate || Self.canLoadVaults(stage: stage) else { return }
         var list2 = list
         if list2.isEmpty && !localUnlocked {
             // A new account owns no vault: create "Personal" (as desktop does). Never over an empty list caused
@@ -598,7 +603,7 @@ extension AppModel {
         session = s; localUnlocked = true
         localCreate = nil; localWords = []; localChallenge = []
         biometryAvailable = KeyStore.biometryAvailable
-        await loadVaults()
+        await loadVaults(afterLocalCreate: true)
         stage = .localSetup(.faceId)
     }
 
@@ -611,10 +616,12 @@ extension AppModel {
             catch { st.localFaceIdDisable(); throw error }
             return true
         }
-        if ok != nil { error = nil; stage = .localSetup(.importFiles) }
+        if ok != nil { error = nil; stage = .localSetup(.autofill) }
     }
 
-    func localSkipFaceID() { error = nil; stage = .localSetup(.importFiles) }
+    func localSkipFaceID() { error = nil; stage = .localSetup(.autofill) }
+    func localFinishAutoFill() { error = nil; stage = .localSetup(.importFiles) }
+    func localBackToFaceID() { error = nil; stage = .localSetup(.faceId) }
 
     /// True when a Face ID secret is stored for the offline vault (no prompt).
     func localFaceIdOn() -> Bool {
@@ -752,6 +759,8 @@ extension AppModel {
         switch n {
         case "master-demo": localWords = demo; localChallenge = [3, 7, 11]; stage = .localSetup(.master)
         case "faceid", "faceid-unavailable": stage = .localSetup(.faceId)
+        case "autofill-offer": stage = .autofillOffer
+        case "autofill-local": stage = .localSetup(.autofill)
         case "import": stage = .localSetup(.importFiles)
         case _ where n.hasPrefix("import-"): stage = .localSetup(.importFiles)
         case "lock-race-check", "lock-race-check-broken":   // pa-112 proof: logs the identity count after a lock during a sync
