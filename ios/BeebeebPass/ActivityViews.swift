@@ -50,6 +50,7 @@ struct ActivityView: View {
     @Environment(\.theme) private var t
     @StateObject private var model = ActivityModel()
     @State private var chip = "All"
+    @ScaledMetric(relativeTo: .title2) private var emptyTile: CGFloat = 52
     private static let chips = ["All", "Released", "Denied", "Failed"]
 
     private var shown: [ActivityEntry] {
@@ -94,6 +95,7 @@ struct ActivityView: View {
     }
 
     private var accountBody: some View {
+      GeometryReader { geo in
         List {
             // In the section header, not in rows: an inset-grouped row clips to its rounded corners, which cut the
             // subtitle's first letter at the list margin (PI-14, PI-14b).
@@ -127,10 +129,22 @@ struct ActivityView: View {
                         if model.loading {
                             ProgressView().frame(maxWidth: .infinity)
                         } else {
-                            ContentUnavailableView("No requests yet", systemImage: "waveform.path.ecg",
-                                                   description: Text("When a CLI or an agent asks for a value, the request and your answer are listed here. The value itself never is."))
+                            // PI-14b: the pulse on a rounded grey tile, in the middle of the space under the chips.
+                            ContentUnavailableView {
+                                VStack(spacing: Space.lg) {
+                                    Image(systemName: "waveform.path.ecg").font(.title2).foregroundStyle(t.text)
+                                        .frame(width: emptyTile, height: emptyTile)
+                                        .background(t.badge, in: RoundedRectangle(cornerRadius: Radius.xl))
+                                        .accessibilityHidden(true)
+                                    Text("No requests yet").font(.title2.weight(.bold))
+                                }
+                            } description: {
+                                Text("When a CLI or an agent asks for a value, the request and your answer are listed here. The value itself never is.")
+                            }
                         }
                     }
+                    .frame(maxWidth: .infinity,
+                           minHeight: max(280, geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom - 395))
                     .accessibilityIdentifier("activity-empty")
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 }
@@ -139,13 +153,17 @@ struct ActivityView: View {
                 Section(label) {
                     ForEach(rows) { e in
                         row(e).accessibilityElement(children: .combine).accessibilityIdentifier("activity-row-\(e.title)")
+                            .listRowBackground(t.card)
                     }
                 }
             }
         }
-        .listStyle(.insetGrouped).scrollContentBackground(.hidden).background(t.surface)
+        // PI-14: the grouped page colour behind the cards, so the day groups read as cards in light mode too.
+        .listStyle(.insetGrouped).scrollContentBackground(.hidden).background(t.bg)
+      }
         .navigationTitle("Activity").navigationBarTitleDisplayMode(.large).toolbarVisibility(.visible, for: .navigationBar)
-        .task { await model.load(app: app) }
+        // Reloads when the vault or its item list changes (a vault switch in Settings), not only on first show.
+        .task(id: ["\(String(describing: app.selected?.id))"] + app.items.map { "\($0.id)" }) { await model.load(app: app) }
         .refreshable { await model.load(app: app) }
     }
 
