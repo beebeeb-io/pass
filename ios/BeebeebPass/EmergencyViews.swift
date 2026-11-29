@@ -336,8 +336,8 @@ struct EmergencyAccessView: View {
 
     var body: some View {
         if app.localUnlocked {
-            NeedsSyncCard(area: String(localized: "Emergency access"), title: String(localized: "Emergency access needs sync"), icon: "person.badge.key",
-                          message: String(localized: "Emergency contacts are kept in a Beebeeb account. Your vault stays encrypted; we still can't read it."))
+            NeedsSyncCard(area: "Emergency access", title: "Emergency access needs sync", icon: "person.badge.key",
+                          message: "Emergency contacts are kept in a Beebeeb account. Your vault stays encrypted; we still can't read it.")
         } else {
             accountBody
         }

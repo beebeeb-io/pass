@@ -206,7 +206,7 @@ struct ShareSheet: View {
     private var vaultName: String { app.selected?.name ?? String(localized: "the vault", comment: "Stands in for a vault's name inside a sentence") }
 
     var body: some View {
-        if app.localUnlocked { NavigationStack { NeedsSyncCard(area: String(localized: "Share", comment: "The area that needs sync: sharing an item")) } } else { accountBody }
+        if app.localUnlocked { NavigationStack { NeedsSyncCard(area: LocalizedStringResource("Share", comment: "The area that needs sync: sharing an item")) } } else { accountBody }
     }
 
     private var accountBody: some View {
