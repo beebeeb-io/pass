@@ -287,7 +287,7 @@ final class AppModel: ObservableObject {
     /// `afterLocalCreate`: the offline create loads its new vault while the stage is still a setup step (canLoadVaults stays unlocked-only).
     /// `ahead`: what the unlock is already reading (`unlockSession`); without it, or when it failed, the list is read here.
     func loadVaults(afterLocalCreate: Bool = false, ahead: Task<Preload?, Never>? = nil) async {
-        let s = session
+        let s = session, tick = shareTick   // before anything of this load: a share refresh that ends after this point counts
         // A foreground reload can land on a session that just auto-locked: do nothing, so Face ID's prompt is not blocked.
         guard afterLocalCreate || Self.canLoadVaults(stage: stage) else { return }
         var pre: Preload?
@@ -320,7 +320,7 @@ final class AppModel: ObservableObject {
             leftMarker = Self.leftMarker(vanished: sel, shared: sharedVaultIds)
         }
         if selected == nil && leftMarker == nil { selected = list2.first }
-        await loadItems(listed: list2, preloaded: pre?.shown)
+        await loadItems(listed: list2, preloaded: pre?.shown, sharesSince: tick)
     }
 
     /// "You left this vault" only for a vault that was shared with this account; any other vanished vault (hidden by travel mode) gives no marker.
@@ -337,9 +337,9 @@ final class AppModel: ObservableObject {
     /// cache (`ItemCache`); then only the rows since its revision are pulled. Opening, decoding and sorting run off the
     /// main actor. `listed`: the vault list `loadVaults` just read, so the identity write does not list again.
     /// `preloaded`: the cached list the unlock already opened.
-    private func loadItems(listed: [VaultInfo]?, preloaded: (vault: String, revision: UInt64, items: [VaultItem])?) async {
+    private func loadItems(listed: [VaultInfo]?, preloaded: (vault: String, revision: UInt64, items: [VaultItem])?, sharesSince: Int? = nil) async {
         // No vault selected (left or revoked): its logins leave QuickType at once.
-        guard let v = selected else { items = []; shownRevision = nil; writeIdentities(loaded: [:], listed: listed); return }
+        guard let v = selected else { items = []; shownRevision = nil; writeIdentities(loaded: [:], listed: listed, sharesSince: sharesSince); return }
         let s = session, vid = v.id, cached = !localUnlocked   // the offline vault's store is already on this iPhone
         var shown: (revision: UInt64, items: [VaultItem])?
         if let r = shownRevision, r.vault == vid, items.first?.vaultId == vid { shown = (r.revision, items) }
@@ -359,20 +359,20 @@ final class AppModel: ObservableObject {
         if p.changed { items = p.items }
         shownRevision = cached ? (vid, p.revision) : nil
         Task.detached(priority: .utility) { p.persist() }
-        writeIdentities(loaded: [vid: p.items], listed: listed)   // po-i16: after unlock and every save/delete
+        writeIdentities(loaded: [vid: p.items], listed: listed, sharesSince: sharesSince)   // po-i16: after unlock and every save/delete
     }
 
     /// The QuickType identities, from the list just loaded: no second pull of the vault on screen. The other vaults come
-    /// from their cache plus the rows since. After a vault load (`listed`) it waits for ShareModel.refresh, so that
-    /// refresh never queues behind this on the session.
-    private func writeIdentities(loaded: [String: [VaultItem]], listed: [VaultInfo]?) {
-        Task { await identityWrite(loaded: loaded, listed: listed) }
+    /// from their cache plus the rows since. After a vault load (`sharesSince`, the share marker when that load began)
+    /// it waits for the ShareModel.refresh the list view starts, so that refresh never queues behind this on the session.
+    private func writeIdentities(loaded: [String: [VaultItem]], listed: [VaultInfo]?, sharesSince: Int? = nil) {
+        Task { await identityWrite(loaded: loaded, listed: listed, sharesSince: sharesSince) }
     }
 
-    private func identityWrite(loaded: [String: [VaultItem]], listed: [VaultInfo]?) async {
-        let s = session, cached = !localUnlocked, tick = shareTick
+    private func identityWrite(loaded: [String: [VaultItem]], listed: [VaultInfo]?, sharesSince: Int? = nil) async {
+        let s = session, cached = !localUnlocked
         await PasskeyIdentities.write(session: s) { [weak self] in
-            if listed != nil { await self?.sharesRefreshed(since: tick) }
+            if let tick = sharesSince { await self?.sharesRefreshed(since: tick) }
             return try await Task.detached(priority: .utility) {
                 var all: [VaultItem] = []
                 // Not after a vault load: the vault list is read fresh, so a left vault's logins drop out.
