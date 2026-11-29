@@ -5,7 +5,7 @@ import Foundation
 /// ciphertext and the password or the recovery phrase restores them. Names are flat paths of
 /// `[A-Za-z0-9._/-]`; `..` is refused.
 final class GroupStorage: LocalStorage {
-    static let groupId = "group.io.beebeeb.pass"
+    static let groupId = "group.io.beebeeb.pass.test"
     static let shared = GroupStorage()
 
     private let root: URL?

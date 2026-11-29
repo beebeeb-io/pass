@@ -1,4 +1,4 @@
-appId: io.beebeeb.pass.ios
+appId: io.beebeeb.pass.ios.test
 ---
 - tapOn: { id: "row-Northwind CRM" }
 - extendedWaitUntil: { visible: { id: field-password }, timeout: 10000 }

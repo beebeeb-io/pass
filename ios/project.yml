@@ -30,7 +30,7 @@ targets:
     settings:
       base:
         CODE_SIGN_ENTITLEMENTS: BeebeebPass/BeebeebPass.entitlements
-        PRODUCT_BUNDLE_IDENTIFIER: io.beebeeb.pass.ios
+        PRODUCT_BUNDLE_IDENTIFIER: io.beebeeb.pass.ios.test
         PRODUCT_NAME: Beebeeb Pass
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: BeebeebPass/Info.plist
@@ -70,7 +70,7 @@ targets:
         link: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.beebeeb.pass.ios.autofill
+        PRODUCT_BUNDLE_IDENTIFIER: io.beebeeb.pass.ios.test.autofill
         PRODUCT_NAME: AutoFill
         INFOPLIST_FILE: AutoFill/Info.plist
         GENERATE_INFOPLIST_FILE: NO

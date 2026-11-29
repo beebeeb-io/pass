@@ -2,7 +2,7 @@
 # Shared bits for the ios-*.sh scripts. Source it; do not run it.
 # Only ever drives the one simulator below; never `killall`/`pkill` by name.
 IOS_SIM_UDID="${IOS_SIM_UDID:-E5687133-5645-48E3-86D0-1546B3DFBD33}"   # iPhone 16 Pro
-IOS_BUNDLE_ID=io.beebeeb.pass.ios
+IOS_BUNDLE_ID=io.beebeeb.pass.ios.test
 _IOS_LIB_SRC="${BASH_SOURCE[0]:-${(%):-%x}}"   # bash, or zsh when sourced
 ROOT="$(cd "$(dirname "$_IOS_LIB_SRC")/.." && pwd -P)"   # absolute, independent of the caller's cwd
 IOS_DERIVED="$ROOT/ios/build"

@@ -1,4 +1,4 @@
-appId: io.beebeeb.pass.ios
+appId: io.beebeeb.pass.ios.test
 # Back from an item lands on the vault list (add-item); back from a Settings page on Settings.
 ---
 - tapOn:
