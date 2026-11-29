@@ -88,14 +88,14 @@ private struct CancelItem: ToolbarContent {
 }
 
 private struct Title: View {
-    let text: String, sub: String?, centered: Bool, spacing: CGFloat
+    let text: String, sub: String?, centered: Bool, spacing: CGFloat, subPrimary: Bool
     @Environment(\.theme) private var t
-    init(_ text: String, _ sub: String? = nil, centered: Bool = false, spacing: CGFloat = Space.md) { self.text = text; self.sub = sub; self.centered = centered; self.spacing = spacing }
+    init(_ text: String, _ sub: String? = nil, centered: Bool = false, spacing: CGFloat = Space.md, subPrimary: Bool = false) { self.text = text; self.sub = sub; self.centered = centered; self.spacing = spacing; self.subPrimary = subPrimary }
     var body: some View {
         VStack(alignment: centered ? .center : .leading, spacing: spacing) {
             Text(text).font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("upgrade-title").accessibilityAddTraits(.isHeader)
-            if let sub { Text(sub).font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true) }
+            if let sub { Text(sub).font(.body).foregroundStyle(subPrimary ? t.text : t.textSecondary).fixedSize(horizontal: false, vertical: true) }
         }
         .multilineTextAlignment(centered ? .center : .leading).frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
     }
@@ -173,21 +173,21 @@ private struct IntroStep: View {
 
     /// PI-O17.
     @ViewBuilder private var resumeBody: some View {
-        Spacer().frame(height: 44)   // the frame sets the lockup in the top third, not the middle
+        Spacer().frame(height: 88)   // the frame sets the lockup in the top third, not the middle
         // The frame's lockup at the lock screen's size (LocalSetupViews `lock`); `Wordmark` keeps its text at headline.
         HStack(spacing: 10) {
             Image("PassLogo").resizable().interpolation(.high).frame(width: 44, height: 44)
                 .clipShape(RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
             VStack(alignment: .center, spacing: 0) {
                 (Text("beebeeb").foregroundStyle(t.text) + Text(".io").foregroundStyle(t.accent)).font(.title.weight(.bold))
-                Text("PASS").font(.system(.caption2, design: .monospaced).weight(.medium)).tracking(2).foregroundStyle(t.textTertiary)
+                Text("PASS").font(.system(.caption2, design: .monospaced).weight(.medium)).tracking(2).foregroundStyle(t.text.opacity(0.75))
             }
         }
-        .frame(maxWidth: .infinity).padding(.bottom, Space.md).accessibilityElement(children: .combine).accessibilityIdentifier("upgrade-wordmark")
-        Title("Finish turning on sync", resumeCopy, centered: true)
+        .frame(maxWidth: .infinity).padding(.bottom, 4).accessibilityElement(children: .combine).accessibilityIdentifier("upgrade-wordmark")
+        Title("Finish turning on sync", resumeCopy, centered: true, spacing: 4)
         Spacer()
         PrimaryButton(title: "Finish turning on sync", id: "upgrade-start") { m.start() }
-        Button("Not now", action: close).font(.body.weight(.semibold)).foregroundStyle(t.textSecondary)
+        Button("Not now", action: close).font(.body.weight(.semibold)).foregroundStyle(t.text.opacity(0.75))
             .frame(maxWidth: .infinity, minHeight: 44).padding(.top, Space.sm).accessibilityIdentifier("upgrade-not-now")
     }
 
@@ -339,15 +339,15 @@ private struct ProveStep: View {
 
     private func box(_ i: Int) -> some View {
         HStack(spacing: 6) {
-            Text("\(i + 1)").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 16, alignment: .leading)
+            Text("\(i + 1)").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textTertiary).frame(width: 16, alignment: .leading)
             TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) }))
                 .font(.system(.footnote, design: .monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(i == 11 ? .go : .next)
                 .focused($focus, equals: i).onSubmit { focus = i < 11 ? i + 1 : nil }
                 .accessibilityIdentifier(i == 0 ? "phrase" : "word-\(i + 1)")
         }
         .padding(.horizontal, 10).frame(minHeight: 34)
-        .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
-        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(m.wrongPhrase ? t.red : (focus == i ? t.accent : t.cardBorder),
+        .background(focus == i ? t.card : t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(m.wrongPhrase ? t.red : (focus == i ? t.accentDeep : t.cardBorder),
                                                                   lineWidth: m.wrongPhrase || focus == i ? 2 : 0.5))
     }
 
@@ -357,7 +357,7 @@ private struct ProveStep: View {
             ScrollView {
             VStack(alignment: .leading, spacing: 0) {
             StepProgress(step: 1, total: 3, name: "Master key").padding(.bottom, Space.md)
-            Title("Enter a master key", "This vault's 12 words, or your account's. Nothing is uploaded until one matches.", spacing: Space.sm)
+            Title("Enter a master key", "This vault's 12 words, or your account's. Nothing is uploaded until one matches.", spacing: Space.sm, subPrimary: true)
             Picker("Master key", selection: Binding(get: { typing }, set: { typing = $0; m.wrongPhrase = false; m.error = nil })) {
                 Text("This vault").tag(false)
                 Text("My account").tag(true)
