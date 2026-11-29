@@ -36,8 +36,13 @@ struct Theme {
         return Theme(dark: dark, bg: Color(.systemGroupedBackground), surface: Color(.systemBackground),
                      card: Color(.secondarySystemGroupedBackground), cardBorder: Color(.separator),
                      field: Color(.tertiarySystemFill),
-                     text: Color(.label), textSecondary: Color(.secondaryLabel),
-                     textTertiary: Color(.tertiaryLabel), textQuaternary: Color(.quaternaryLabel),
+                     text: Color(.label),
+                     // The board's ink scale (desktop/src/tokens.rs). Text tokens reach 4.5:1 on bg, surface and card, light and dark
+                     // (ratios in board/evidence/pass-ios-launch/24/results.md). Dark tertiary is lifted from the board's 0.62 to 0.68
+                     // so it also holds on the elevated sheet card (#2C2C2E).
+                     textSecondary: dark ? .oklch(0.78, 0.008, 82) : .oklch(0.38, 0.010, 72),
+                     textTertiary: dark ? .oklch(0.68, 0.008, 80) : .oklch(0.52, 0.010, 78),
+                     textQuaternary: dark ? .oklch(0.62, 0.008, 78) : .oklch(0.54, 0.008, 80),
                      separator: Color(.separator), separatorStrong: Color(.opaqueSeparator),
                      tile: Color(.quaternarySystemFill), badge: Color(.tertiarySystemFill),
                      selection: Color(.secondarySystemFill),
@@ -59,7 +64,7 @@ struct Themed<Content: View>: View {
     @ViewBuilder var content: () -> Content
     var body: some View {
         let t = Theme.make(dark: scheme == .dark)
-        content().environment(\.theme, t).tint(t.accent)
+        content().environment(\.theme, t).tint(t.text)   // text buttons are ink; amber stays on fills and icons (explicit .tint(t.accent))
     }
 }
 
