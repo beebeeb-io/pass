@@ -476,6 +476,7 @@ struct ItemEditor: View {
         Button(action: action) {
             Label(title, systemImage: icon).font(.footnote.weight(.medium)).foregroundStyle(t.text)
                 .padding(.horizontal, 10).padding(.vertical, 6).background(t.badge, in: Capsule())
+                .frame(minHeight: 44).contentShape(Rectangle())   // the frame's small pill, 44 pt to tap
         }.buttonStyle(.plain).accessibilityIdentifier(id)
     }
 
@@ -626,6 +627,7 @@ struct ItemEditor: View {
         }
         AdaptiveStack(spacing: 10) {
             pill("Add field", icon: "plus", id: "add-field") { addingField = true }
+                .padding(.vertical, typeSize.isAccessibilitySize ? 0 : -8)   // keeps the frame's row height
             Text("Text, hidden, URL, email, phone, date, code", comment: "The kinds of custom field that can be added").font(.footnote).foregroundStyle(t.textSecondary).fitLines(2)
         }.padding(.bottom, 14)
     }
@@ -691,7 +693,8 @@ struct MaskedField: View {
 
     /// What accessibility reads for a masked value of this text: the length only.
     static func spoken(_ text: String) -> String {
-        String(localized: "^[\(text.count) character](inflect: true)", comment: "VoiceOver: the value of a masked field, its length only")
+        // AttributedString applies the plural agreement; String(localized:) would hand VoiceOver the raw markup.
+        String(AttributedString(localized: "^[\(text.count) character](inflect: true)", comment: "VoiceOver: the value of a masked field, its length only").characters)
     }
 }
 
