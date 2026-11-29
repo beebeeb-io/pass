@@ -1,4 +1,5 @@
 import AuthenticationServices
+import Darwin
 import SwiftUI
 import UIKit
 
@@ -175,6 +176,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 }
 
+/// One login as the sheet shows it. At rest it holds the title, user name, websites and ids only: `password` is empty
+/// and `totp` is nil, and the password of the row that is picked is read from the open session (`AutoFillModel.choose`).
+/// Exceptions, both only while they are needed: one-time-code mode keeps each login's TOTP secret (the rows show live
+/// codes); a save request keeps the password of the logins for the asking site (the request compares it).
 struct AFItem: Identifiable, Hashable {
     let id: String
     let title: String
@@ -182,8 +187,24 @@ struct AFItem: Identifiable, Hashable {
     let password: String
     let urls: [String]
     var vaultId: String = ""
-    /// The login's TOTP secret or otpauth URI, nil when it has none (PI-S07). Never logged.
+    /// The login's TOTP secret or otpauth URI, nil when it has none or is not kept (PI-S07). Never logged.
     var totp: String? = nil
+    /// The login has a one-time code, whether or not the secret is kept here.
+    let hasCode: Bool
+
+    init(id: String, title: String, user: String, password: String, urls: [String], vaultId: String = "",
+         totp: String? = nil, hasCode: Bool? = nil) {
+        self.id = id; self.title = title; self.user = user; self.password = password; self.urls = urls
+        self.vaultId = vaultId; self.totp = totp
+        self.hasCode = hasCode ?? (totp?.isEmpty == false)
+    }
+}
+
+/// What `AutoFillModel.logins` keeps of the secrets (see `AFItem`).
+struct AFKeep: Sendable {
+    var totp = false
+    /// A save request: keep the password of the logins whose websites match this page.
+    var passwordsFor: SitePage? = nil
 }
 
 /// What a save request carries (iOS 26.2). The password is never logged.
@@ -249,6 +270,8 @@ final class AutoFillModel: ObservableObject {
     /// The unlocked session, held from unlock until a pick or Cancel so the use can be written (then locked).
     private var openSession: PassSession?
     private var finishing = false
+    /// The picked row's password is being read from the session.
+    private var picking = false
 
     init(host: String, pick: @escaping (String, String) -> Void, cancel: @escaping () -> Void) {
         var h = host
@@ -280,8 +303,9 @@ final class AutoFillModel: ObservableObject {
 
     private func applyDebugSeed(_ seed: String, page: SitePage) {
         let s = PasskeyIdentities.debugT06Seed()
-        all = Self.afItems(s.items); usages = [s.usage]; debugPage = page; phase = .ready
+        all = Self.afItems(s.items, keepTotp: seed == "T06-codes"); usages = [s.usage]; debugPage = page
         if seed == "T06-codes" { mode = .codes }
+        rebuild(); phase = .ready
         if seed == "T06-store" { Task { debugNote = await PasskeyIdentities.debugT06StoreReport() } }
     }
     #endif
@@ -311,10 +335,23 @@ final class AutoFillModel: ObservableObject {
         case .passwords: return String(localized: "Unlock Beebeeb Pass to fill a login")
         }
     }
-    private var rankInputs: [RankInput] { all.map { RankInput(id: $0.id, vaultId: $0.vaultId, title: $0.title, urls: $0.urls) } }
-    /// The suggestions in the ranking rule's order and sections (SiteMatch.swift).
-    var ranked: RankedSections {
-        LoginRank.sections(rankInputs, page: page, usage: usages)
+    /// The suggestions in the ranking rule's order and sections (SiteMatch.swift). Made once per page and login list
+    /// in `rebuild()`, never in the sheet's `body`.
+    private(set) var ranked = RankedSections(best: [], recent: [], other: [], site: "")
+    private(set) var byId: [String: AFItem] = [:]
+    /// Code mode: the logins with a code that match the page, in the ranking rule's order.
+    private(set) var codeLogins: [AFItem] = []
+
+    /// Runs when `all` or `usages` change (a load, the debug seed): the ranking and the lookups the sheet reads.
+    private func rebuild() {
+        let inputs = all.map { RankInput(id: $0.id, vaultId: $0.vaultId, title: $0.title, urls: $0.urls) }
+        ranked = LoginRank.sections(inputs, page: page, usage: usages)
+        byId = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        guard mode == .codes else { codeLogins = []; return }
+        let withCode = all.filter { $0.hasCode }
+        let ids = Dictionary(withCode.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let codeInputs = withCode.map { RankInput(id: $0.id, vaultId: $0.vaultId, title: $0.title, urls: $0.urls) }
+        codeLogins = LoginRank.ordered(codeInputs, page: page, usage: usages).filter { $0.tier != .usedHere }.compactMap { ids[$0.id] }
     }
     var searchResults: [AFItem] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -335,8 +372,31 @@ final class AutoFillModel: ObservableObject {
     /// Records the use for this login and page in the login's own vault, locks, then hands the login back. The write
     /// never delays the fill by more than 1 s and a failure is silent.
     func choose(_ r: AFItem) {
-        let (user, password) = (r.user, r.password)
-        finish(r) { [weak self] in self?.pick(user, password) }
+        guard !finishing, !picking else { return }
+        // No open session (the debug seeds): the row holds what it holds.
+        guard let s = openSession else {
+            let (user, password) = (r.user, r.password)
+            finish(r) { [weak self] in self?.pick(user, password) }
+            return
+        }
+        picking = true
+        Task {
+            let secret = await Task.detached(priority: .userInitiated) { Self.readLogin(s, r) }.value
+            picking = false
+            guard let secret else {
+                s.lock(); openSession = nil
+                phase = .error(String(localized: "This login is no longer in your vault."))
+                return
+            }
+            finish(r) { [weak self] in self?.pick(secret.user, secret.password) }
+        }
+    }
+
+    /// The picked login's user name and password, read from the open session (nothing else of the vault is kept).
+    nonisolated private static func readLogin(_ s: PassSession, _ r: AFItem) -> (user: String, password: String)? {
+        guard let json = try? s.pullItems(vaultId: r.vaultId, since: 0),
+              let row = try? Decode.items(json, vault: r.vaultId).first(where: { $0.id == r.id }) else { return nil }
+        return (row.item.username ?? "", row.item.password ?? "")
     }
 
     /// Code mode: the code is read at the tap, so the value handed back is the one the row showed (or the next).
@@ -373,19 +433,13 @@ final class AutoFillModel: ObservableObject {
         return try? totpState(secretOrUri: secret, unixSecs: UInt64(max(0, now.timeIntervalSince1970)))
     }
 
-    /// Logins with a code that match the page, in the ranking rule's order (SiteMatch.swift): page, host, subdomain,
-    /// registrable domain; in each group the most recently used here first, then title.
-    var codeLogins: [AFItem] {
-        let withCode = all.filter { $0.totp?.isEmpty == false }
-        let byId = Dictionary(withCode.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let inputs = withCode.map { RankInput(id: $0.id, vaultId: $0.vaultId, title: $0.title, urls: $0.urls) }
-        return LoginRank.ordered(inputs, page: page, usage: usages).filter { $0.tier != .usedHere }.compactMap { byId[$0.id] }
-    }
+    // `codeLogins` (page, host, subdomain, registrable domain; in each group the most recently used here first, then
+    // title) is made in `rebuild()`.
 
     /// Search covers every login with a code.
     var codeSearchResults: [AFItem] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        return all.filter { $0.totp?.isEmpty == false }
+        return all.filter { $0.hasCode }
             .filter { q.isEmpty || $0.title.lowercased().contains(q) || $0.user.lowercased().contains(q) }
     }
 
@@ -616,7 +670,7 @@ final class AutoFillModel: ObservableObject {
     }
 
     private func openLocal(secret: Data?, password: String?) async {
-        let f = fetch
+        let f = fetch, keep = keep
         let wasPassword = phase == .password
         wrongPassword = false
         phase = .loading
@@ -631,7 +685,7 @@ final class AutoFillModel: ObservableObject {
                     s = try PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: password ?? "")
                 }
                 opened = s
-                return .success(Loaded(items: try Self.logins(s), usages: try Self.loadUsages(s), session: s))
+                return .success(Loaded(items: try Self.logins(s, keep: keep), usages: try Self.loadUsages(s), session: s))
             } catch { opened?.lock(); return .failure(error) }
         }.value
         switch result {
@@ -644,7 +698,7 @@ final class AutoFillModel: ObservableObject {
     }
 
     private func load(_ l: Loaded) {
-        all = l.items; usages = l.usages; openSession = l.session; phase = .ready
+        all = l.items; usages = l.usages; rebuild(); openSession = l.session; phase = .ready
         if mode == .save, let req = saveRequest { resolveSave(req) } else { fillWanted() }
     }
 
@@ -669,32 +723,49 @@ final class AutoFillModel: ObservableObject {
 
     /// Every vault in the list is read fresh at each unlock; `Decode.items` drops trashed and deleted items, and a vault
     /// that was left or revoked is no longer listed, so none of those can show in the sheet.
-    nonisolated private static func logins(_ s: PassSession) throws -> [AFItem] {
-        var rows: [VaultItem] = []
+    nonisolated private static func logins(_ s: PassSession, keep: AFKeep) throws -> [AFItem] {
+        var out: [AFItem] = []
         for v in try Decode.vaults(try s.listVaults()) {
-            rows += try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id)
+            // One vault's decoded items at a time: only the sheet's fields leave this scope.
+            try autoreleasepool {
+                out += afItems(try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id), keep: keep, sorted: false)
+            }
         }
-        return afItems(rows)
+        out.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        malloc_zone_pressure_relief(nil, 0)   // the decoded vaults are freed: hand their pages back to the system
+        return out
     }
 
-    /// The logins among the vault's items, by title (the order search shows).
-    nonisolated static func afItems(_ rows: [VaultItem]) -> [AFItem] {
-        rows.filter { $0.item.type == "login" }.map { row in
-            AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
-                   password: row.item.password ?? "", urls: row.item.urls, vaultId: row.vaultId,
-                   totp: row.item.totp?.isEmpty == false ? row.item.totp : nil)
-        }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    /// The logins among the vault's items, by title (the order search shows), with the secrets `keep` names and no others.
+    nonisolated static func afItems(_ rows: [VaultItem], keepTotp: Bool = false, sorted: Bool = true) -> [AFItem] {
+        afItems(rows, keep: AFKeep(totp: keepTotp), sorted: sorted)
     }
+
+    nonisolated static func afItems(_ rows: [VaultItem], keep: AFKeep, sorted: Bool = true) -> [AFItem] {
+        let out = rows.filter { $0.item.type == "login" }.map { row -> AFItem in
+            let totp = row.item.totp?.isEmpty == false ? row.item.totp : nil
+            let wantPassword = keep.passwordsFor.map { pg in
+                row.item.urls.contains { Site.match(saved: $0, page: pg) != nil }
+            } ?? false
+            return AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
+                          password: wantPassword ? (row.item.password ?? "") : "", urls: row.item.urls, vaultId: row.vaultId,
+                          totp: keep.totp ? totp : nil, hasCode: totp != nil)
+        }
+        return sorted ? out.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending } : out
+    }
+
+    /// What this unlock keeps of the secrets: see `AFItem`.
+    private var keep: AFKeep { AFKeep(totp: mode == .codes, passwordsFor: mode == .save ? page : nil) }
 
     private func open(sealed: Data, password: String, sealedSession: Data) async {
-        let s = session, device = store.deviceId
+        let s = session, device = store.deviceId, keep = keep
         wrongPassword = false
         let wasPassword = phase == .password
         phase = .loading
         let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
             do {
                 try s.unlockPassword(sealed: sealed, password: password, sealedSession: sealedSession, deviceId: device)
-                return .success(Loaded(items: try Self.logins(s), usages: try Self.loadUsages(s), session: s))
+                return .success(Loaded(items: try Self.logins(s, keep: keep), usages: try Self.loadUsages(s), session: s))
             } catch { s.lock(); return .failure(error) }
         }.value
         switch result {
@@ -747,7 +818,7 @@ struct AFHeader: View {
     let text: LocalizedStringKey
     init(_ text: LocalizedStringKey) { self.text = text }
     var body: some View {
-        Text(text).font(.footnote.weight(.regular)).foregroundStyle(t.textSecondary).textCase(.uppercase)
+        Text(text).font(.footnote).foregroundStyle(t.textSecondary).textCase(.uppercase)
             .accessibilityAddTraits(.isHeader)
     }
 }
@@ -950,7 +1021,7 @@ struct AutoFillSheet: View {
                 }
                 #endif
                 let rk = m.ranked
-                let byId = Dictionary(m.all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                let byId = m.byId
                 if rk.best.isEmpty && rk.recent.isEmpty && rk.other.isEmpty {
                     Section {
                         VStack(spacing: 8) {
@@ -1049,7 +1120,7 @@ struct AutoFillSheet: View {
                     VStack(alignment: .leading, spacing: 2) {
                         // One string ("%@ · %@"), the account name in the secondary colour; two lines at accessibility sizes.
                         Text("\(Text(r.title)) \u{00B7} \(Text(r.user).foregroundStyle(t.textSecondary))")
-                            .font(.body.weight(.medium)).lineLimit(3)   // wraps, never clipped
+                            .font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)   // wraps to its full height, never clipped
                         Text(AFCode.grouped(c.code)).font(.body.monospaced().weight(.medium))
                             .speechSpellsOutCharacters()   // VoiceOver reads the digits one by one
                             .accessibilityIdentifier("af-code-\(r.title)-\(r.user)")
