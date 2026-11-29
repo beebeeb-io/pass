@@ -52,6 +52,7 @@ struct BeebeebPassApp: App {
             .task { await autofill.refresh() }
             .task { await DebugSeed.runIfRequested() }
             .task { if model.stage == .signedOut { await model.detectDrive() } }
+            .onContinueUserActivity(CredentialExchange.activityType) { activity in Task { await CredentialExchange.handle(activity, model: model) } }
             .onChange(of: phase) { _, p in
                 if p == .active { Task { await autofill.refresh(); await model.writeIdentitiesOnForeground() } }
                 if p == .active, model.stage == .signedOut { Task { await model.detectDrive() } }
