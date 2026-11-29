@@ -51,6 +51,35 @@ final class UpgradeModel: ObservableObject {
     nonisolated static func clearChoice(defaults: UserDefaults = .standard, file: URL? = nil) {
         defaults.removeObject(forKey: saved)
         try? FileManager.default.removeItem(at: file ?? choiceFile)
+        clearResumeNote(defaults: defaults, file: noteFile(beside: file))
+    }
+
+    // MARK: resume note
+
+    /// What the resume screen (PI-O17) names: the account email and the items done / total of an unfinished upload.
+    /// Kept beside the choice (UserDefaults + Application Support) and cleared with it. Never a password, word or key.
+    struct ResumeNote: Equatable { let email: String; let done: UInt64; let total: UInt64 }
+    private nonisolated static let note = "upgrade-resume-note"   // "<email>\n<done>\n<total>"
+    private nonisolated static func noteFile(beside choice: URL? = nil) -> URL {
+        (choice ?? choiceFile).deletingLastPathComponent().appendingPathComponent("upgrade-resume-note.txt")
+    }
+    nonisolated static func saveResumeNote(_ n: ResumeNote, defaults: UserDefaults = .standard, file: URL? = nil) {
+        guard !n.email.isEmpty, n.total > 0 else { return }
+        let text = "\(n.email)\n\(min(n.done, n.total))\n\(n.total)"
+        defaults.set(text, forKey: note)
+        let f = file ?? noteFile()
+        try? FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? text.write(to: f, atomically: true, encoding: .utf8)
+    }
+    nonisolated static func resumeNote(defaults: UserDefaults = .standard, file: URL? = nil) -> ResumeNote? {
+        guard let text = defaults.string(forKey: note) ?? (try? String(contentsOf: file ?? noteFile(), encoding: .utf8)) else { return nil }
+        let p = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard p.count == 3, !p[0].isEmpty, let d = UInt64(p[1]), let t = UInt64(p[2]), t > 0, d <= t else { return nil }
+        return ResumeNote(email: p[0], done: d, total: t)
+    }
+    nonisolated static func clearResumeNote(defaults: UserDefaults = .standard, file: URL? = nil) {
+        defaults.removeObject(forKey: note)
+        try? FileManager.default.removeItem(at: file ?? noteFile())
     }
     /// Cancel aborts the journal only before a verified run (the crate refuses a verified one) and never after finalize.
     nonisolated static func shouldAbortOnCancel(touched: Bool, finalized: Bool, verified: Bool) -> Bool { touched && !finalized && !verified }
@@ -186,7 +215,14 @@ final class UpgradeModel: ObservableObject {
         Self.saveChoice(tag)
         done = 0; total = 0; step = .progress
         let s = session
-        let bridge = ProgressBridge { [weak self] d, t in Task { @MainActor in self?.done = d; self?.total = t } }
+        let bridge = ProgressBridge { [weak self] d, t in
+            Task { @MainActor in
+                guard let self else { return }
+                self.done = d; self.total = t
+                // The resume note follows the upload: a relaunch after a stop reads it (PI-O17).
+                if t > 0 { Self.saveResumeNote(ResumeNote(email: self.email, done: self.itemsDone, total: self.itemsTotal)) }
+            }
+        }
         guard let rep = await work({ try s.upgradeRun(target: target, rule: r, progress: bridge) }) else { step = .failed; return }
         report = rep
         await finalize()
