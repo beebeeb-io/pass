@@ -244,9 +244,13 @@ enum InviteMap {
 
     /// Recipient: invites shown in the Invitations list (accepted ones show as waiting rows, same list).
     /// An approved invite whose finish failed stays listed (its row carries the calm message), so it never vanishes.
+    /// So does an approved invite this device has no accept record for (`stuck`): it can only be declined here.
     static func recipientList(_ rows: [InviteRow], finishFailed: Set<String> = []) -> [InviteRow] {
-        rows.filter { stage($0) != .ready || finishFailed.contains($0.id) }
+        rows.filter { stage($0) != .ready || stuck($0) || finishFailed.contains($0.id) }
     }
+
+    /// Approved, but accepted on another device or before a sign-out: core refuses to finish it here (no accept record).
+    static func stuck(_ r: InviteRow) -> Bool { stage(r) == .ready && !r.acceptedHere }
 
     /// Recipient: approved invites this device accepted, to finish now (not those that already failed once: no silent retry).
     static func toFinish(_ rows: [InviteRow], skipping failed: Set<String> = []) -> [InviteRow] {
