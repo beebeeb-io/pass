@@ -66,27 +66,37 @@ enum PasskeyIdentities {
     }
 
     /// Replaces the store's identities (passwords, one-time codes and passkeys, ONE write) with the unlocked vaults'. The
-    /// app calls it after every vault load (an item added, edited, trashed or deleted, a pull that brought changes, a
-    /// vault left or revoked) and on every return to the foreground; the extension after it saved something and when a
-    /// QuickType pick names a login that is gone. The vault list is read fresh each time, so a left vault's logins drop
-    /// out. Does nothing when Pass is not enabled in Settings. A read that failed (vault list, pull, a lock mid-read) is
-    /// dropped, never written as a partial set. Never throws: a store failure only means QuickType shows no Pass suggestion.
+    /// extension calls it after it saved something and when a QuickType pick names a login that is gone. The vault list
+    /// is read fresh each time, so a left vault's logins drop out, and every vault is pulled. The app uses `write` with
+    /// the list it already loaded.
     static func sync(session s: PassSession) async {
-        let g = currentGeneration()
-        guard await enabled() else { return }
-        let read: ([VaultItem], [String: LoginUsage])? = await Task.detached(priority: .utility) {
-            var all: [VaultItem] = []
-            var usage: [String: LoginUsage] = [:]
-            do {
+        await write(session: s) {
+            try await Task.detached(priority: .utility) {
+                var all: [VaultItem] = []
                 for v in try Decode.vaults(try s.listVaults()) {
                     all += try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id)
-                    usage[v.id] = LoginUsage.load(session: s, vaultId: v.id)
                 }
-            } catch { return nil }
-            return (all, usage)
+                return all
+            }.value
+        }
+    }
+
+    /// The one write path of the identities. `read` gives the items of every vault of the session; the app calls this
+    /// after every vault load (an item added, edited, trashed or deleted, a pull that brought changes, a vault left or
+    /// revoked) and on every return to the foreground. Does nothing when Pass is not enabled in Settings, and `read` is
+    /// not called then. A read that failed (vault list, pull, a lock mid-read) is dropped, never written as a partial
+    /// set. A lock or sign-out after this call started voids the write. Never throws: a store failure only means
+    /// QuickType shows no Pass suggestion.
+    static func write(session s: PassSession, read: @escaping @Sendable () async throws -> [VaultItem]) async {
+        let g = currentGeneration()
+        guard await enabled() else { return }
+        guard let items = try? await read() else { return }
+        let ids: [any ASCredentialIdentity] = await Task.detached(priority: .utility) {
+            var usage: [String: LoginUsage] = [:]
+            for v in Set(items.map(\.vaultId)) { usage[v] = LoginUsage.load(session: s, vaultId: v) }
+            return all(items, usage: usage)
         }.value
-        guard let (items, usage) = read else { return }
-        await enqueue(all(items, usage: usage), ifGeneration: g).value
+        await enqueue(ids, ifGeneration: g).value
     }
 
     /// Voids every sync that started before now. Synchronous, so `lock()` can call it before anything else.
