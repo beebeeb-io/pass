@@ -6,6 +6,8 @@ struct VaultInfo: Codable, Identifiable, Hashable {
     let id: String
     let name: String
     let icon: String?
+    /// The account's role in the vault as listVaults gives it (owner, manager, editor, viewer); offline vaults list as owner.
+    var role: String? = nil
 }
 
 struct ItemField: Codable, Hashable, Identifiable {
@@ -91,6 +93,11 @@ private struct PullReply: Decodable {
 enum Decode {
     static func vaults(_ json: String) throws -> [VaultInfo] {
         try JSONDecoder().decode([VaultInfo].self, from: Data(json.utf8))
+    }
+    /// The first listed vault this account owns, nil when it owns none. Never a vault someone else shared: a new
+    /// login or passkey saved by the extension must not land in another person's vault.
+    static func ownedVault(_ json: String) throws -> VaultInfo? {
+        try vaults(json).first { $0.role == "owner" }
     }
     static func items(_ json: String, vault: String) throws -> [VaultItem] {
         try JSONDecoder().decode(PullReply.self, from: Data(json.utf8)).items.compactMap { e in
