@@ -99,6 +99,23 @@ enum Site {
         if let a = registrableDomain(s.host), a == registrableDomain(page.host) { return .site }
         return nil
     }
+
+    /// The group a saved URL falls in for the asking page (the ranking rule below), nil when it does not match at all.
+    /// `depth` is the saved path's segment count for `.page` (the longest prefix wins), else 0.
+    nonisolated static func tier(saved url: String, page: SitePage) -> (tier: MatchTier, depth: Int)? {
+        guard !page.host.isEmpty, let s = parts(of: url), !isPublicSuffix(s.host) else { return nil }
+        if s.host == page.host {
+            if !s.path.isEmpty, page.path == s.path || page.path.hasPrefix(s.path + "/") { return (.page, segments(s.path)) }
+            return (.host, 0)
+        }
+        guard let a = registrableDomain(s.host), a == registrableDomain(page.host) else { return nil }
+        // gist.github.com on github.com, or b.example.com on a.b.example.com; the bare registrable domain is `.domain`.
+        let nested = s.host.hasSuffix("." + page.host) || (s.host != a && page.host.hasSuffix("." + s.host))
+        return (nested ? .subdomain : .domain, 0)
+    }
+
+    /// How many path segments a saved URL has (0 for a bare host or an unreadable URL).
+    nonisolated static func pathDepth(of url: String) -> Int { parts(of: url).map { segments($0.path) } ?? 0 }
 }
 
 // MARK: usage
@@ -208,65 +225,108 @@ struct LoginUsage {
 
 // MARK: ranking
 
+// THE RANKING RULE (pass-ios-launch 06). One rule orders the AutoFill sheet, the one-time-code sheet and QuickType:
+//   1. a login saved for this exact page: same host and the saved path a prefix of the page's path on a segment
+//      boundary; the longest prefix wins
+//   2. a login saved for this exact host (any other path, or none)
+//   3. a login saved for a subdomain of this host (or for a parent host that is not the bare registrable domain)
+//   4. a login saved for the registrable domain (or another host under it)
+//   5. a login with no matching website that was picked here before (through search)
+//   within each group: the most recently used on this host first, then title (case-insensitive), then id.
+// Trashed and deleted items never reach this rule: `Decode.items` drops them when the vault is read.
+//
+// The sheet shows that order cut into PI-S08's sections, never reordered: "Best match" is group 1 (group 2 when no
+// login is saved for the page), "Recently used here" is the run of logins used on this host that follows, "Other
+// logins for <site>" is the rest.
+//
+// QuickType: iOS does not tell a provider the page when the identities are written, and it picks the identities for a
+// page itself. `quickTypeRank` is the same rule on what is known then: a login saved for a page ranks above one saved
+// for the bare host (longer path, higher), then the most recently used on that identity's own host.
+
+/// The rule's groups, best first.
+enum MatchTier: Int, Comparable {
+    case page, host, subdomain, domain, usedHere
+    static func < (a: MatchTier, b: MatchTier) -> Bool { a.rawValue < b.rawValue }
+}
+
 struct RankInput { var id: String; var vaultId: String; var title: String; var urls: [String] }
 struct RankedRow: Equatable { var id: String; var lastUsed: Date?; var chipHost: String? }
 struct RankedSections: Equatable { var best: [RankedRow]; var recent: [RankedRow]; var other: [RankedRow]; var site: String }
+/// One login placed by the rule: its group, when it was last used on this host, and the saved website that matched.
+struct RankedLogin: Equatable { var id: String; var tier: MatchTier; var depth: Int; var usedHere: Date?; var url: String? }
 
 enum LoginRank {
-    /// Each login once, in the highest section it qualifies for (PI-S08 / PI-S08b).
-    static func sections(_ logins: [RankInput], page: SitePage, usage: [LoginUsage]) -> RankedSections {
-        var best: [(RankInput, Int, RankedRow)] = [], recent: [(RankInput, RankedRow)] = [], other: [(RankInput, RankedRow)] = []
+    /// The rule: every login that matches the page (or was used here), in order.
+    static func ordered(_ logins: [RankInput], page: SitePage, usage: [LoginUsage]) -> [RankedLogin] {
+        var rows: [(RankedLogin, String)] = []
         for l in logins {
-            let u = usage.first { $0.vaultId == l.vaultId }
-            let matches = l.urls.compactMap { url in Site.match(saved: url, page: page).map { (url, $0) } }
-            var spec = -1
-            var pageUrl: String?
-            for (url, m) in matches { if case .page(let s) = m, s > spec { spec = s; pageUrl = url } }
-            let exact = u?.lastUsed(itemId: l.id, page: page)
-            let onHost = u?.lastUsed(itemId: l.id, host: page.host)
-            let any = u?.lastUsed(itemId: l.id)
-            func chip(_ url: String?) -> String? {
-                guard let h = (url ?? l.urls.first).flatMap({ Site.host(of: $0) }), h != page.host else { return nil }
-                return h
+            let used = usage.first { $0.vaultId == l.vaultId }?.lastUsed(itemId: l.id, host: page.host)
+            var best: (tier: MatchTier, depth: Int, url: String)?
+            for url in l.urls {
+                guard let m = Site.tier(saved: url, page: page) else { continue }
+                if let b = best, (b.tier, -b.depth) <= (m.tier, -m.depth) { continue }
+                best = (m.tier, m.depth, url)
             }
-            if pageUrl != nil || exact != nil {
-                best.append((l, spec, RankedRow(id: l.id, lastUsed: exact ?? onHost ?? any, chipHost: chip(pageUrl))))
-            } else if let onHost {
-                recent.append((l, RankedRow(id: l.id, lastUsed: onHost, chipHost: chip(matches.first?.0))))
-            } else if let first = matches.first {
-                other.append((l, RankedRow(id: l.id, lastUsed: any, chipHost: chip(first.0))))
+            if let b = best {
+                rows.append((RankedLogin(id: l.id, tier: b.tier, depth: b.depth, usedHere: used, url: b.url), l.title))
+            } else if used != nil, !page.host.isEmpty {
+                rows.append((RankedLogin(id: l.id, tier: .usedHere, depth: 0, usedHere: used, url: l.urls.first), l.title))
             }
         }
-        func byTitle(_ a: RankInput, _ b: RankInput) -> Bool { a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending }
-        best.sort { a, b in
-            if a.1 != b.1 { return a.1 > b.1 }
-            if a.2.lastUsed != b.2.lastUsed { return (a.2.lastUsed ?? .distantPast) > (b.2.lastUsed ?? .distantPast) }
-            return byTitle(a.0, b.0)
+        rows.sort { a, b in
+            if a.0.tier != b.0.tier { return a.0.tier < b.0.tier }
+            if a.0.depth != b.0.depth { return a.0.depth > b.0.depth }
+            if a.0.usedHere != b.0.usedHere { return (a.0.usedHere ?? .distantPast) > (b.0.usedHere ?? .distantPast) }
+            let c = a.1.localizedCaseInsensitiveCompare(b.1)
+            return c == .orderedSame ? a.0.id < b.0.id : c == .orderedAscending
         }
-        recent.sort { a, b in
-            if a.1.lastUsed != b.1.lastUsed { return (a.1.lastUsed ?? .distantPast) > (b.1.lastUsed ?? .distantPast) }
-            return byTitle(a.0, b.0)
+        return rows.map { $0.0 }
+    }
+
+    /// The rule's order cut into the sheet's sections (PI-S08 / PI-S08b): best + recent + other is `ordered`, unchanged.
+    static func sections(_ logins: [RankInput], page: SitePage, usage: [LoginUsage]) -> RankedSections {
+        let all = ordered(logins, page: page, usage: usage)
+        func row(_ r: RankedLogin) -> RankedRow {
+            let h = r.url.flatMap { Site.host(of: $0) }
+            return RankedRow(id: r.id, lastUsed: r.usedHere, chipHost: h == page.host ? nil : h)
         }
-        other.sort { a, b in
-            if a.1.lastUsed != b.1.lastUsed { return (a.1.lastUsed ?? .distantPast) > (b.1.lastUsed ?? .distantPast) }
-            return byTitle(a.0, b.0)
+        var rest = all[...]
+        var best: [RankedRow] = []
+        if let top = rest.first?.tier, top == .page || top == .host {
+            let n = rest.prefix { $0.tier == top }.count
+            best = rest.prefix(n).map(row); rest = rest.dropFirst(n)
         }
-        return RankedSections(best: best.map { $0.2 }, recent: recent.map { $0.1 }, other: other.map { $0.1 },
+        let n = rest.prefix { $0.usedHere != nil }.count
+        return RankedSections(best: best, recent: rest.prefix(n).map(row), other: rest.dropFirst(n).map(row),
                               site: Site.registrableDomain(page.host) ?? page.host)
+    }
+
+    /// QuickType's `rank` for the identity of one saved website (higher is offered first). Fits 31 bits: the saved
+    /// path's depth (0 to 7) above the minutes since 2025 of the last use on that website's host (0 = never used).
+    static func quickTypeRank(savedURL: String, lastUsedHere: Date?) -> Int {
+        let depth = min(Site.pathDepth(of: savedURL), 7)
+        let epoch = 1_735_689_600.0   // 2025-01-01T00:00:00Z
+        let minutes = lastUsedHere.map { min(max(Int(($0.timeIntervalSince1970 - epoch) / 60), 0) + 1, (1 << 27) - 1) } ?? 0
+        return depth << 27 | minutes
     }
 
     /// "Used today", "Used yesterday", "Used n days ago" to 13 days, "Used n weeks ago" to 8 weeks, then months, then years.
     static func usedLabel(_ date: Date, now: Date) -> String {
         let cal = Calendar.current
         let days = max(cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: now)).day ?? 0, 0)
-        func plural(_ n: Int, _ unit: String) -> String { "Used \(n) \(unit)\(n == 1 ? "" : "s") ago" }
         switch days {
-        case 0: return "Used today"
-        case 1: return "Used yesterday"
-        case 2...13: return plural(days, "day")
-        case 14...56: return plural(days / 7, "week")
-        case 57..<365: return plural(days / 30, "month")
-        default: return plural(days / 365, "year")
+        case 0: return String(localized: "Used today")
+        case 1: return String(localized: "Used yesterday")
+        case 2...13: return String(localized: "Used \(days) days ago")
+        case 14...56:
+            let n = days / 7
+            return String(localized: "Used \(n) weeks ago")
+        case 57..<365:
+            let n = days / 30
+            return n == 1 ? String(localized: "Used 1 month ago") : String(localized: "Used \(n) months ago")
+        default:
+            let n = days / 365
+            return n == 1 ? String(localized: "Used 1 year ago") : String(localized: "Used \(n) years ago")
         }
     }
 }

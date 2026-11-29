@@ -11,9 +11,6 @@ import UIKit
 final class CredentialProviderViewController: ASCredentialProviderViewController {
     private var model: AutoFillModel?
     private var passkeyModel: PasskeyModel?
-    /// The record identifier of the QuickType pick being filled ("<vaultId>/<itemId>"), nil for a list request.
-    private var wanted: String?
-
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         let page = serviceIdentifiers.compactMap { Site.page(of: $0.identifier) }.first ?? SitePage(host: "", path: "")
         presentList(page: page, recordIdentifier: nil)
@@ -124,8 +121,15 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                                allowed: requestParameters.allowedCredentials, credentialID: nil))
     }
 
-    /// The system already picked one passkey (QuickType); unlock, then sign.
+    /// The system already picked one credential (QuickType): a password, a one-time code (the code is made after the
+    /// unlock, from the login the record names) or a passkey; unlock, then fill or sign.
     override func prepareInterfaceToProvideCredential(for credentialRequest: ASCredentialRequest) {
+        if let req = credentialRequest as? ASOneTimeCodeCredentialRequest,
+           let id = req.credentialIdentity as? ASOneTimeCodeCredentialIdentity {
+            presentList(page: Site.page(of: id.serviceIdentifier.identifier) ?? SitePage(host: "", path: ""),
+                        recordIdentifier: id.recordIdentifier, codes: true)
+            return
+        }
         if let req = credentialRequest as? ASPasswordCredentialRequest,
            let id = req.credentialIdentity as? ASPasswordCredentialIdentity {
             presentList(page: Site.page(of: id.serviceIdentifier.identifier) ?? SitePage(host: "", path: ""),
@@ -247,12 +251,40 @@ final class AutoFillModel: ObservableObject {
     private var finishing = false
 
     init(host: String, pick: @escaping (String, String) -> Void, cancel: @escaping () -> Void) {
-        self.host = host; self.pick = pick; self.cancel = cancel
+        var h = host
+        #if DEBUG
+        let seedPage = Self.debugSeed.map { _ in
+            Site.page(of: ProcessInfo.processInfo.environment["BB_AUTOFILL_SEED_PAGE"] ?? "https://github.com/orgs/acme/x") ?? SitePage(host: "github.com", path: "")
+        }
+        if let seedPage { h = seedPage.host }
+        #endif
+        self.host = h; self.pick = pick; self.cancel = cancel
         let base = (Bundle.main.object(forInfoDictionaryKey: "BBApiBase") as? String) ?? "https://api.beebeeb.io/api"
         fetch = URLSessionFetch(base: base)
         session = PassSession.signedOut(fetch: fetch)
         isLocal = localExists(storage: GroupStorage.shared)
+        #if DEBUG
+        if let seed = Self.debugSeed, let seedPage { applyDebugSeed(seed, page: seedPage) }
+        #endif
     }
+
+    #if DEBUG
+    /// pass-ios-launch 06 proof (driver T06), with `BB_AUTOFILL_PREVIEW=T06`: `BB_AUTOFILL_SEED` = `T06` (the suggestion
+    /// sheet), `T06-codes` (the one-time-code sheet) or `T06-store` (also writes the seed's identities to the system
+    /// store and shows the read-back counts). The 5 seeded logins come through `Decode.items` and `afItems` like a real
+    /// vault's; nothing is written to a vault. `BB_AUTOFILL_SEED_PAGE` sets the asking page.
+    private static var debugSeed: String? { ProcessInfo.processInfo.environment["BB_AUTOFILL_SEED"] }
+    private var debugPage: SitePage?
+    /// `T06-store`: the store report (counts only).
+    @Published var debugNote = ""
+
+    private func applyDebugSeed(_ seed: String, page: SitePage) {
+        let s = PasskeyIdentities.debugT06Seed()
+        all = Self.afItems(s.items); usages = [s.usage]; debugPage = page; phase = .ready
+        if seed == "T06-codes" { mode = .codes }
+        if seed == "T06-store" { Task { debugNote = await PasskeyIdentities.debugT06StoreReport() } }
+    }
+    #endif
 
     /// Signed in to Pass through Drive: Pass's own linked copy opens with the Face ID / passcode secret and
     /// there is no password to type (PI-09, linked).
@@ -266,11 +298,23 @@ final class AutoFillModel: ObservableObject {
     private static let openingKey = "autofill-local-password-open"
     private static var flags: UserDefaults? { UserDefaults(suiteName: GroupStorage.groupId) }
 
-    var page: SitePage { SitePage(host: host, path: path) }
-    private var unlockReason: String { mode == .save ? "Unlock Beebeeb Pass to save a password" : "Unlock Beebeeb Pass to fill a login" }
+    var page: SitePage {
+        #if DEBUG
+        if let debugPage { return debugPage }
+        #endif
+        return SitePage(host: host, path: path)
+    }
+    private var unlockReason: String {
+        switch mode {
+        case .save: return String(localized: "Unlock Beebeeb Pass to save a password")
+        case .codes: return String(localized: "Unlock Beebeeb Pass to fill a one-time code")
+        case .passwords: return String(localized: "Unlock Beebeeb Pass to fill a login")
+        }
+    }
+    private var rankInputs: [RankInput] { all.map { RankInput(id: $0.id, vaultId: $0.vaultId, title: $0.title, urls: $0.urls) } }
+    /// The suggestions in the ranking rule's order and sections (SiteMatch.swift).
     var ranked: RankedSections {
-        LoginRank.sections(all.map { RankInput(id: $0.id, vaultId: $0.vaultId, title: $0.title, urls: $0.urls) },
-                           page: page, usage: usages)
+        LoginRank.sections(rankInputs, page: page, usage: usages)
     }
     var searchResults: [AFItem] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -329,16 +373,13 @@ final class AutoFillModel: ObservableObject {
         return try? totpState(secretOrUri: secret, unixSecs: UInt64(max(0, now.timeIntervalSince1970)))
     }
 
-    /// Logins with a code that match the page (Site.match, `.page` or `.site`): last used on this host first, then title.
+    /// Logins with a code that match the page, in the ranking rule's order (SiteMatch.swift): page, host, subdomain,
+    /// registrable domain; in each group the most recently used here first, then title.
     var codeLogins: [AFItem] {
-        all.filter { r in
-            r.totp?.isEmpty == false && r.urls.contains { Site.match(saved: $0, page: page) != nil }
-        }.sorted { a, b in
-            let (da, db) = (lastUse(a), lastUse(b))
-            if da != db { return (da ?? .distantPast) > (db ?? .distantPast) }
-            let c = a.title.localizedCaseInsensitiveCompare(b.title)
-            return c == .orderedSame ? a.user < b.user : c == .orderedAscending
-        }
+        let withCode = all.filter { $0.totp?.isEmpty == false }
+        let byId = Dictionary(withCode.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let inputs = withCode.map { RankInput(id: $0.id, vaultId: $0.vaultId, title: $0.title, urls: $0.urls) }
+        return LoginRank.ordered(inputs, page: page, usage: usages).filter { $0.tier != .usedHere }.compactMap { byId[$0.id] }
     }
 
     /// Search covers every login with a code.
@@ -346,10 +387,6 @@ final class AutoFillModel: ObservableObject {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         return all.filter { $0.totp?.isEmpty == false }
             .filter { q.isEmpty || $0.title.lowercased().contains(q) || $0.user.lowercased().contains(q) }
-    }
-
-    private func lastUse(_ r: AFItem) -> Date? {
-        usages.first { $0.vaultId == r.vaultId }?.lastUsed(itemId: r.id, host: host)
     }
 
     // MARK: save request (PI-S09, S09b, 09l)
@@ -462,32 +499,32 @@ final class AutoFillModel: ObservableObject {
 
     nonisolated private static func writePassword(_ s: PassSession, target: AFItem, password: String) throws {
         guard var r = try PasskeyModel.rows(s).first(where: { $0.vault == target.vaultId && $0.id == target.id }) else {
-            throw PassFfiError.Failed(message: "This login is no longer in your vault.")
+            throw PassFfiError.Failed(message: String(localized: "This login is no longer in your vault."))
         }
         var fields = r.item["fields"] as? [[String: Any]] ?? []
         if let i = fields.firstIndex(where: { $0["name"] as? String == "password" }) { fields[i]["value"] = password }
         else { fields.append(["id": newId(), "name": "password", "kind": "hidden", "value": password]) }
         r.item["fields"] = fields
         r.item["updated"] = Int64(Date().timeIntervalSince1970 * 1000)
-        guard let j = PasskeyModel.json(r.item) else { throw PassFfiError.Failed(message: "Something went wrong.") }
+        guard let j = PasskeyModel.json(r.item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
         _ = try s.saveItemMerged(vaultId: r.vault, itemId: r.id, itemJson: j)
     }
 
     /// Title: the request's own, else the registrable domain. Website: the page (host and path).
     nonisolated private static func writeNew(_ s: PassSession, req: AFSaveRequest, page: SitePage) throws {
         guard let vault = try Decode.ownedVault(try s.listVaults()) else {
-            throw PassFfiError.Failed(message: "No vault of your own to save the login in.")
+            throw PassFfiError.Failed(message: String(localized: "No vault of your own to save the login in."))
         }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let site = Site.registrableDomain(page.host) ?? page.host
         let item: [String: Any] = [
-            "v": 2, "type": "login", "title": req.title ?? (site.isEmpty ? "Login" : site),
+            "v": 2, "type": "login", "title": req.title ?? (site.isEmpty ? String(localized: "Login") : site),
             "fields": [["id": newId(), "name": "username", "kind": "text", "value": req.user],
                        ["id": newId(), "name": "password", "kind": "hidden", "value": req.password]],
             "sections": [], "urls": page.host.isEmpty ? [] : [page.label], "notes": "", "tags": [], "favorite": false,
             "pinned": false, "passkeys": [], "attachments": [], "created": now, "updated": now,
         ]
-        guard let j = PasskeyModel.json(item) else { throw PassFfiError.Failed(message: "Something went wrong.") }
+        guard let j = PasskeyModel.json(item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
         _ = try s.saveItemMerged(vaultId: vault.id, itemId: newId(), itemJson: j)
     }
 
@@ -508,7 +545,7 @@ final class AutoFillModel: ObservableObject {
         saveFailed = false
         if isLocal { await startLocal(); return }
         if isLinked { await unlockLinked(); return }
-        if !signedIn { phase = .error("Open Beebeeb Pass and sign in first."); return }
+        if !signedIn { phase = .error(String(localized: "Open Beebeeb Pass and sign in first.")); return }
         if hasFaceId { await unlockWithFaceId() } else { phase = .password }
     }
 
@@ -536,7 +573,7 @@ final class AutoFillModel: ObservableObject {
 
     private func markLinkedGone() {
         linkedGone = true
-        phase = .error("Pass couldn't read the vault on this iPhone, so nothing was filled. Open Pass to check it, then try again.")
+        phase = .error(String(localized: "Pass couldn't read the vault on this iPhone, so nothing was filled. Open Pass to check it, then try again."))
     }
 
     func unlock(password: String) async {
@@ -554,7 +591,7 @@ final class AutoFillModel: ObservableObject {
             // The last password unlock never finished: the system most likely killed the extension for memory.
             Self.flags?.removeObject(forKey: Self.openingKey)
             killedBefore = true
-            phase = .error("Pass ran out of memory unlocking with your password. Use Face ID or open Beebeeb Pass.")
+            phase = .error(String(localized: "Pass ran out of memory unlocking with your password. Use Face ID or open Beebeeb Pass."))
             return
         }
         await unlockLocalWithFaceId()
@@ -600,10 +637,9 @@ final class AutoFillModel: ObservableObject {
         switch result {
         case .success(let l): load(l)
         case .failure(let e):
-            let m = AppModelMessage.text(e)
-            if wasPassword && (m == "Wrong email or password." || m.contains("wrong_password")) { wrongPassword = true; phase = .password }
+            if wasPassword && AppModelMessage.isWrongPassword(e) { wrongPassword = true; phase = .password }
             else if secret != nil { localFaceIdGone = true; phase = .password }   // the secret no longer opens the vault
-            else { phase = .error(m) }
+            else { phase = .error(AppModelMessage.text(e)) }
         }
     }
 
@@ -612,11 +648,17 @@ final class AutoFillModel: ObservableObject {
         if mode == .save, let req = saveRequest { resolveSave(req) } else { fillWanted() }
     }
 
-    /// A QuickType pick fills the login its record names at once; a missing record leaves the suggestion list.
+    /// A QuickType pick fills the login its record names at once (in code mode: its current one-time code). A missing
+    /// record (trashed, deleted or in a vault that was left since the identities were written) leaves the list, and the
+    /// identities are rewritten from the vault that was just read, so QuickType stops offering it.
     private func fillWanted() {
         guard let w = wantedRecord else { return }
         wantedRecord = nil
-        if let r = all.first(where: { "\($0.vaultId)/\($0.id)" == w }) { choose(r) }
+        if let r = all.first(where: { "\($0.vaultId)/\($0.id)" == w }), mode != .codes || codeState(r, now: .now) != nil {
+            if mode == .codes { chooseCode(r) } else { choose(r) }
+        } else if let s = openSession {
+            Task { await PasskeyIdentities.sync(session: s) }
+        }
     }
 
     private struct Loaded: @unchecked Sendable { var items: [AFItem]; var usages: [LoginUsage]; var session: PassSession }
@@ -625,16 +667,23 @@ final class AutoFillModel: ObservableObject {
         try Decode.vaults(try s.listVaults()).map { LoginUsage.load(session: s, vaultId: $0.id) }
     }
 
+    /// Every vault in the list is read fresh at each unlock; `Decode.items` drops trashed and deleted items, and a vault
+    /// that was left or revoked is no longer listed, so none of those can show in the sheet.
     nonisolated private static func logins(_ s: PassSession) throws -> [AFItem] {
-        var out: [AFItem] = []
+        var rows: [VaultItem] = []
         for v in try Decode.vaults(try s.listVaults()) {
-            for row in try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id) where row.item.type == "login" {
-                out.append(AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
-                                  password: row.item.password ?? "", urls: row.item.urls, vaultId: row.vaultId,
-                                  totp: row.item.totp?.isEmpty == false ? row.item.totp : nil))
-            }
+            rows += try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id)
         }
-        return out.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        return afItems(rows)
+    }
+
+    /// The logins among the vault's items, by title (the order search shows).
+    nonisolated static func afItems(_ rows: [VaultItem]) -> [AFItem] {
+        rows.filter { $0.item.type == "login" }.map { row in
+            AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
+                   password: row.item.password ?? "", urls: row.item.urls, vaultId: row.vaultId,
+                   totp: row.item.totp?.isEmpty == false ? row.item.totp : nil)
+        }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
     private func open(sealed: Data, password: String, sealedSession: Data) async {
@@ -651,10 +700,8 @@ final class AutoFillModel: ObservableObject {
         switch result {
         case .success(let l): load(l)
         case .failure(let e):
-            let m = AppModelMessage.text(e)
-            if wasPassword && m == "Wrong email or password." { wrongPassword = true; phase = .password }
-            else if m.contains("offline") || m.contains("Network") || m.contains("network") { phase = .error(m) }
-            else { phase = .error(m) }
+            if wasPassword && AppModelMessage.isWrongPassword(e) { wrongPassword = true; phase = .password }
+            else { phase = .error(AppModelMessage.text(e)) }
         }
     }
 }
@@ -667,18 +714,27 @@ private final class FillGate: @unchecked Sendable {
 }
 
 enum AppModelMessage {
-    static func text(_ e: Error) -> String {
-        let raw: String
+    private static func raw(_ e: Error) -> String {
         switch e {
-        case PassFfiError.Failed(let m): raw = m
-        case FetchError.Network(let m): raw = m
-        default: raw = "\(e)"
+        case PassFfiError.Failed(let m): return m
+        case FetchError.Network(let m): return m
+        default: return "\(e)"
         }
-        if raw.contains("wrong_password") || raw.contains("invalid") && raw.contains("credential") { return "Wrong email or password." }
+    }
+
+    /// Decided on the error itself, never on the translated text.
+    static func isWrongPassword(_ e: Error) -> Bool {
+        let raw = raw(e)
+        return raw.contains("wrong_password") || raw.contains("invalid") && raw.contains("credential") || raw == "Wrong email or password."
+    }
+
+    static func text(_ e: Error) -> String {
+        let raw = raw(e)
+        if isWrongPassword(e) { return String(localized: "Wrong email or password.") }
         if raw.contains("network") || raw.contains("offline") || raw.contains("Internet") || raw.contains("connect") {
-            return "You're offline. Check your connection and try again."
+            return String(localized: "You're offline. Check your connection and try again.")
         }
-        return raw.isEmpty ? "Something went wrong." : raw
+        return raw.isEmpty ? String(localized: "Something went wrong.") : raw
     }
 }
 
@@ -688,10 +744,11 @@ enum AppModelMessage {
 /// A section header in the system's small style (the frames' small caps), not the large bold default.
 struct AFHeader: View {
     @Environment(\.theme) private var t
-    let text: String
-    init(_ text: String) { self.text = text }
+    let text: LocalizedStringKey
+    init(_ text: LocalizedStringKey) { self.text = text }
     var body: some View {
         Text(text).font(.footnote.weight(.regular)).foregroundStyle(t.textSecondary).textCase(.uppercase)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -701,12 +758,12 @@ struct AFSearchField: View {
     @EnvironmentObject var m: AutoFillModel
     @Environment(\.theme) private var t
     @FocusState private var focused: Bool
-    let prompt: String
+    let prompt: LocalizedStringKey
     let active: Bool
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(t.textSecondary)
+            Image(systemName: "magnifyingglass").foregroundStyle(t.textSecondary).accessibilityHidden(true)
             if active {
                 // PI-09e draws no clear button: the Search key on an empty field goes back to the suggestions.
                 TextField(prompt, text: $m.query).focused($focused).submitLabel(.search)
@@ -722,6 +779,7 @@ struct AFSearchField: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(active ? t.accent : t.cardBorder, lineWidth: active ? 1.5 : 1))
         .contentShape(Rectangle())
         .onTapGesture { if !active { m.searching = true } }
+        .accessibilityElement(children: active ? .contain : .combine)   // idle: one button named by its prompt
         .accessibilityAddTraits(active ? [] : .isButton)
         .modifier(AFSearchRow(active: active))
         .onAppear { if active { focused = true } }
@@ -764,6 +822,7 @@ struct AFMessage: View {
     var danger = false
     var offlineBadge = false
     var body: some View {
+        ScrollView {   // the message scrolls when large text does not fit the sheet
         VStack(spacing: 10) {
             AFTile(side: 56, radius: Radius.xl) {
                 Image(systemName: symbol).font(.title2).foregroundStyle(danger ? Color.red : Color.primary)
@@ -771,7 +830,7 @@ struct AFMessage: View {
                     .background(danger ? Color.red.opacity(0.14) : Color.clear)
             }
             Text(title).font(.title2.weight(.semibold)).multilineTextAlignment(.center).padding(.top, 8)
-                .accessibilityIdentifier(titleId ?? "")
+                .accessibilityAddTraits(.isHeader).accessibilityIdentifier(titleId ?? "")
             Text(text).font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                 .accessibilityIdentifier(textId ?? "")
             if offlineBadge {
@@ -781,7 +840,9 @@ struct AFMessage: View {
             }
         }
         .padding(.horizontal, 28).padding(.top, 32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
     }
 }
 
@@ -790,6 +851,7 @@ struct AFMessage: View {
 struct AutoFillSheet: View {
     @EnvironmentObject var m: AutoFillModel
     @Environment(\.theme) private var t
+    @Environment(\.dynamicTypeSize) private var size
     @State private var password = ""
 
     var body: some View {
@@ -825,18 +887,18 @@ struct AutoFillSheet: View {
 
     // PI-09: locked
     private var locked: some View {
-        AFMessage(symbol: "lock", title: m.isLocal ? "Unlock Pass" : "Pass is locked",
+        AFMessage(symbol: "lock", title: m.isLocal ? String(localized: "Unlock Pass") : String(localized: "Pass is locked"),
                   text: m.mode == .save
-                      ? "Unlock to save the password for this site in Pass."
+                      ? String(localized: "Unlock to save the password for this site in Pass.")
                       : m.mode == .codes
-                      ? "Unlock to see the one-time codes saved for this site. Nothing is filled until you pick one."
+                      ? String(localized: "Unlock to see the one-time codes saved for this site. Nothing is filled until you pick one.")
                       : m.isLocal
-                      ? "Use Face ID, or open Beebeeb Pass and unlock it with your password. Nothing is filled until you pick a login."
-                      : "Unlock to see the logins saved for this site. Nothing is filled until you pick one.",
+                      ? String(localized: "Use Face ID, or open Beebeeb Pass and unlock it with your password. Nothing is filled until you pick a login.")
+                      : String(localized: "Unlock to see the logins saved for this site. Nothing is filled until you pick one."),
                   titleId: "af-locked", offlineBadge: m.isLocal)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    PrimaryButton(title: m.isLocal ? "Use Face ID" : "Unlock with Face ID", systemImage: "faceid",
+                    PrimaryButton(title: m.isLocal ? String(localized: "Use Face ID") : String(localized: "Unlock with Face ID"), systemImage: "faceid",
                                   busy: m.phase == .loading, id: "af-face-id") {
                         Task { await m.unlockWithFaceId() }
                     }
@@ -850,18 +912,20 @@ struct AutoFillSheet: View {
     }
 
     private var passwordEntry: some View {
-        VStack(spacing: 14) {
-            Text("Enter your password").font(.title2.weight(.semibold)).padding(.top, 20)
-            BBField(label: "Password", icon: "lock", text: $password, secure: true, id: "af-password",
-                    onSubmit: { Task { await m.unlock(password: password) } }) { EmptyView() }
-            if m.wrongPassword { ErrorLine(text: "Wrong password. Try again.") }
-            PrimaryButton(title: "Unlock", id: "af-unlock") { Task { await m.unlock(password: password) } }
-            if m.hasFaceId {
-                Button("Use Face ID") { Task { await m.unlockWithFaceId() } }.font(.headline)
+        ScrollView {
+            VStack(spacing: 14) {
+                Text("Enter your password").font(.title2.weight(.semibold)).padding(.top, 20).accessibilityAddTraits(.isHeader)
+                BBField(label: String(localized: "Password"), icon: "lock", text: $password, secure: true, id: "af-password",
+                        onSubmit: { Task { await m.unlock(password: password) } }) { EmptyView() }
+                if m.wrongPassword { ErrorLine(text: String(localized: "Wrong password. Try again.")) }
+                PrimaryButton(title: String(localized: "Unlock"), id: "af-unlock") { Task { await m.unlock(password: password) } }
+                if m.hasFaceId {
+                    Button("Use Face ID") { Task { await m.unlockWithFaceId() } }.font(.headline)
+                }
             }
-            Spacer()
+            .padding(.horizontal, 20)
         }
-        .padding(.horizontal, 20)
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     // PI-S08 / S08b / 09d / 09e: ranked sections, then search over the whole vault
@@ -876,19 +940,28 @@ struct AutoFillSheet: View {
                 } header: {
                     AFHeader("\(r.count) results")
                 } footer: {
-                    Text("Picking one fills it into \(m.host.isEmpty ? "this site" : m.host). Search runs on this iPhone.")
+                    if m.host.isEmpty { Text("Picking one fills it into this site. Search runs on this iPhone.") }
+                    else { Text("Picking one fills it into \(m.host). Search runs on this iPhone.") }
                 }
             } else {
+                #if DEBUG
+                if !m.debugNote.isEmpty {   // driver T06 only: the identity store read-back (counts)
+                    Section { Text(m.debugNote).font(.caption.monospaced()).accessibilityIdentifier("af-debug-note") }
+                }
+                #endif
                 let rk = m.ranked
                 let byId = Dictionary(m.all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                 if rk.best.isEmpty && rk.recent.isEmpty && rk.other.isEmpty {
                     Section {
                         VStack(spacing: 8) {
                             AFTile(side: 52, radius: Radius.xl) { Image(systemName: "magnifyingglass").font(.title3) }
-                            Text("Nothing saved for this site").font(.title3.weight(.semibold))
+                            Text("Nothing saved for this site").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
                                 .accessibilityIdentifier("af-empty")
-                            Text("Pass has no login for \(m.host.isEmpty ? "this site" : m.host). You can still pick one from your vault.")
-                                .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                            Group {
+                                if m.host.isEmpty { Text("Pass has no login for this site. You can still pick one from your vault.") }
+                                else { Text("Pass has no login for \(m.host). You can still pick one from your vault.") }
+                            }
+                            .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 12)
                     }
@@ -899,8 +972,10 @@ struct AutoFillSheet: View {
                 }
                 // PI-S08: the search field sits under the list, the footer line under it.
                 Section { AFSearchField(prompt: "Search all logins", active: false) } footer: {
-                    Label { Text("Unlocked with \(m.unlockedWithPassword ? "your password" : "Face ID"). Pass only sees this site.") }
-                        icon: { Image(systemName: "checkmark").foregroundStyle(t.green) }.font(.footnote)
+                    Label {
+                        if m.unlockedWithPassword { Text("Unlocked with your password. Pass only sees this site.") }
+                        else { Text("Unlocked with Face ID. Pass only sees this site.") }
+                    } icon: { Image(systemName: "checkmark").foregroundStyle(t.green).accessibilityHidden(true) }.font(.footnote)
                 }
             }
         }
@@ -910,7 +985,7 @@ struct AutoFillSheet: View {
         .textInputAutocapitalization(.never).autocorrectionDisabled()
     }
 
-    @ViewBuilder private func rankedSection(_ title: String, _ rows: [RankedRow], _ byId: [String: AFItem],
+    @ViewBuilder private func rankedSection(_ title: LocalizedStringKey, _ rows: [RankedRow], _ byId: [String: AFItem],
                                             showUsed: Bool) -> some View {
         let items = rows.compactMap { r in byId[r.id].map { ($0, r) } }
         if !items.isEmpty {
@@ -923,24 +998,7 @@ struct AutoFillSheet: View {
     }
 
     private func row(_ r: AFItem, used: String? = nil, chip: String? = nil) -> some View {
-        Button { m.choose(r) } label: {
-            HStack(spacing: 12) {
-                AFTile(side: 34) { Text(String(r.title.prefix(1)).uppercased()).font(.subheadline.weight(.semibold)) }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(r.title).font(.callout.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
-                    Text(r.user).font(.caption.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1).minimumScaleFactor(0.8)
-                }
-                .layoutPriority(1)
-                Spacer(minLength: 4)
-                if let used { Text(used).font(.caption).foregroundStyle(t.textSecondary).lineLimit(1).fixedSize() }
-                if let chip {
-                    Text(chip).font(.caption2.monospaced().weight(.medium)).lineLimit(1)
-                        .padding(.horizontal, 8).padding(.vertical, 4).background(t.tile, in: Capsule())
-                }
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
-            }
-            .contentShape(Rectangle())
-        }
+        Button { m.choose(r) } label: { AFLoginRow(item: r, used: used, chip: chip) }
         .buttonStyle(.plain).accessibilityIdentifier("af-row-\(r.title)")
         .listRowBackground(t.card)   // PI-S08: a half-height sheet greys the system row fill
     }
@@ -957,7 +1015,7 @@ struct AutoFillSheet: View {
                     Section {
                         VStack(spacing: 8) {
                             AFTile(side: 52, radius: Radius.xl) { Image(systemName: "magnifyingglass").font(.title3) }
-                            Text("No one-time codes for this site").font(.title3.weight(.semibold))
+                            Text("No one-time codes for this site").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
                                 .accessibilityIdentifier("af-codes-empty")
                             Text("Search to pick a code from another login.")
                                 .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
@@ -989,8 +1047,11 @@ struct AutoFillSheet: View {
                 HStack(spacing: 12) {
                     AFTile(side: 34) { Text(String(r.title.prefix(1)).uppercased()).font(.subheadline.weight(.semibold)) }
                     VStack(alignment: .leading, spacing: 2) {
-                        (Text(r.title) + Text(" \u{00B7} \(r.user)").foregroundStyle(t.textSecondary)).font(.body.weight(.medium)).lineLimit(1)
+                        // One string ("%@ · %@"), the account name in the secondary colour; two lines at accessibility sizes.
+                        Text("\(Text(r.title)) \u{00B7} \(Text(r.user).foregroundStyle(t.textSecondary))")
+                            .font(.body.weight(.medium)).lineLimit(size.isAccessibilitySize ? 3 : 1)
                         Text(AFCode.grouped(c.code)).font(.body.monospaced().weight(.medium))
+                            .speechSpellsOutCharacters()   // VoiceOver reads the digits one by one
                             .accessibilityIdentifier("af-code-\(r.title)-\(r.user)")
                     }
                     Spacer()
@@ -1005,22 +1066,59 @@ struct AutoFillSheet: View {
 
     // PI-09f
     private func errorView(_ msg: String) -> some View {
-        AFMessage(symbol: "info.circle", title: m.saveFailed ? "Couldn't save the password" : "Couldn't open your vault",
+        AFMessage(symbol: "info.circle", title: m.saveFailed ? String(localized: "Couldn't save the password") : String(localized: "Couldn't open your vault"),
                   text: msg, textId: "af-error", danger: true)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
                     if m.linkedGone {
                         EmptyView()
                     } else if m.killedBefore && m.hasFaceId {
-                        PrimaryButton(title: "Use Face ID", id: "af-retry") { Task { await m.unlockWithFaceId() } }
+                        PrimaryButton(title: String(localized: "Use Face ID"), id: "af-retry") { Task { await m.unlockWithFaceId() } }
                     } else if m.signedIn {
-                        PrimaryButton(title: "Try again", id: "af-retry") { Task { await m.start() } }
+                        PrimaryButton(title: String(localized: "Try again"), id: "af-retry") { Task { await m.start() } }
                     }
                     Button("Cancel") { m.close() }.font(.headline).foregroundStyle(.primary).padding(.vertical, 8)
                         .accessibilityIdentifier("af-error-cancel")
                 }
                 .padding(.horizontal, 20).padding(.bottom, 8)
             }
+    }
+}
+
+/// One suggestion row (PI-S08 / S08b): tile, title over user name, then "Used ..." or the host chip, then the chevron.
+/// At accessibility text sizes the trailing pieces move under the user name and the text wraps instead of shrinking.
+struct AFLoginRow: View {
+    @Environment(\.theme) private var t
+    @Environment(\.dynamicTypeSize) private var size
+    let item: AFItem
+    var used: String? = nil
+    var chip: String? = nil
+
+    var body: some View {
+        let big = size.isAccessibilitySize
+        HStack(spacing: 12) {
+            AFTile(side: 34) { Text(String(item.title.prefix(1)).uppercased()).font(.subheadline.weight(.semibold)) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title).font(.callout.weight(.medium)).lineLimit(big ? 3 : 1).minimumScaleFactor(big ? 1 : 0.8)
+                Text(item.user).font(.caption.monospaced()).foregroundStyle(t.textSecondary)
+                    .lineLimit(big ? 2 : 1).minimumScaleFactor(big ? 1 : 0.8)
+                if big { trailing }
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 4)
+            if !big { trailing }
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
+                .accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var trailing: some View {
+        if let used { Text(used).font(.caption).foregroundStyle(t.textSecondary).lineLimit(1).fixedSize() }
+        if let chip {
+            Text(chip).font(.caption2.monospaced().weight(.medium)).lineLimit(1)
+                .padding(.horizontal, 8).padding(.vertical, 4).background(t.tile, in: Capsule())
+        }
     }
 }
 
@@ -1031,8 +1129,6 @@ struct AutoFillSheet: View {
 struct AFSaveBody: View {
     @EnvironmentObject var m: AutoFillModel
     @Environment(\.theme) private var t
-
-    private var site: String { m.host.isEmpty ? "this site" : m.host }
 
     var body: some View {
         switch m.saveStep {
@@ -1048,7 +1144,9 @@ struct AFSaveBody: View {
             Section {
                 if let r = m.saveTarget { loginRow(r, ticked: false) }
             } header: {
-                heading("Update saved password for \(site)?", "This site changed the password for this login.", id: "af-update-title")
+                heading(m.host.isEmpty ? String(localized: "Update saved password for this site?")
+                                       : String(localized: "Update saved password for \(m.host)?"),
+                        String(localized: "This site changed the password for this login."), id: "af-update-title")
             } footer: {
                 Text("The old password stays in the login's history.")
             }
@@ -1056,7 +1154,7 @@ struct AFSaveBody: View {
         .listStyle(.insetGrouped)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
-                PrimaryButton(title: "Update", busy: m.saving, id: "af-update") { Task { await m.updateSaved() } }
+                PrimaryButton(title: String(localized: "Update"), busy: m.saving, id: "af-update") { Task { await m.updateSaved() } }
                 Button("Not now") { m.close() }.font(.headline).foregroundStyle(.primary)
                     .padding(.vertical, 8).disabled(m.saving).accessibilityIdentifier("af-not-now")
             }
@@ -1066,22 +1164,28 @@ struct AFSaveBody: View {
 
     // PI-S09b
     private var done: some View {
+        ScrollView {
         VStack(spacing: 10) {
             AFTile(side: 56, radius: Radius.xl) {
                 Image(systemName: "checkmark").font(.title2).foregroundStyle(t.green)
                     .frame(maxWidth: .infinity, maxHeight: .infinity).background(t.green.opacity(0.16))
             }
             Text("Password updated").font(.title2.weight(.semibold)).multilineTextAlignment(.center).padding(.top, 8)
-                .accessibilityIdentifier("af-updated")
+                .accessibilityAddTraits(.isHeader).accessibilityIdentifier("af-updated")
             if let r = m.saveTarget {
-                Text("\(r.title)\(r.user.isEmpty ? "" : " \u{00B7} \(r.user)") now uses the new password. The old one is kept in its history.")
-                    .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                Group {
+                    if r.user.isEmpty { Text("\(r.title) now uses the new password. The old one is kept in its history.") }
+                    else { Text("\(r.title) \u{00B7} \(r.user) now uses the new password. The old one is kept in its history.") }
+                }
+                .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
             }
         }
         .padding(.horizontal, 28).padding(.top, 32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: "Done", id: "af-update-done") { m.endSave() }.padding(.horizontal, 20).padding(.bottom, 8)
+            PrimaryButton(title: String(localized: "Done"), id: "af-update-done") { m.endSave() }.padding(.horizontal, 20).padding(.bottom, 8)
         }
     }
 
@@ -1095,7 +1199,9 @@ struct AFSaveBody: View {
                         .accessibilityAddTraits(m.saveTarget == r ? .isSelected : [])
                 }
             } header: {
-                heading("Change password for \(site)", "Pick the saved login to update.", id: "af-pick-title")
+                heading(m.host.isEmpty ? String(localized: "Change password for this site")
+                                       : String(localized: "Change password for \(m.host)"),
+                        String(localized: "Pick the saved login to update."), id: "af-pick-title")
             }
             if m.saveRequest != nil {
                 // PI-09l draws the field as its own box, the strength line under it on the sheet, and the header in
@@ -1116,7 +1222,8 @@ struct AFSaveBody: View {
                         ForEach(1...4, id: \.self) { i in
                             Capsule().fill(i <= lit ? (b >= 50 ? t.green : t.red) : t.tile).frame(height: 4)
                         }
-                        Text("\(b >= 100 ? "Very strong" : b >= 75 ? "Strong" : b >= 50 ? "Fair" : "Weak") \u{00B7} \(b) bits")
+                        .accessibilityHidden(true)   // the bars repeat the words beside them
+                        Text(Self.strength(b))
                             .font(.footnote).foregroundStyle(t.textSecondary).lineLimit(1).fixedSize().padding(.leading, 4)
                     }
                     .listRowInsets(EdgeInsets(top: 10, leading: 2, bottom: 0, trailing: 2))
@@ -1125,14 +1232,22 @@ struct AFSaveBody: View {
         }
         .listStyle(.insetGrouped)
         .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: "Use and update the login", id: "af-pick-continue") { m.confirmPick() }
+            PrimaryButton(title: String(localized: "Use and update the login"), id: "af-pick-continue") { m.confirmPick() }
                 .disabled(m.saveTarget == nil).padding(.horizontal, 20).padding(.bottom, 8)
         }
     }
 
+    /// "Very strong · 112 bits": one whole string per strength, so each can be translated.
+    private static func strength(_ b: Int) -> String {
+        if b >= 100 { return String(localized: "Very strong \u{00B7} \(b) bits") }
+        if b >= 75 { return String(localized: "Strong \u{00B7} \(b) bits") }
+        if b >= 50 { return String(localized: "Fair \u{00B7} \(b) bits") }
+        return String(localized: "Weak \u{00B7} \(b) bits")
+    }
+
     private func heading(_ title: String, _ sub: String, id: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.headline).foregroundStyle(t.text).accessibilityIdentifier(id)
+            Text(title).font(.headline).foregroundStyle(t.text).accessibilityAddTraits(.isHeader).accessibilityIdentifier(id)
             Text(sub).font(.subheadline).foregroundStyle(t.textSecondary)
         }
         .textCase(nil).frame(maxWidth: .infinity, alignment: .leading)
@@ -1194,6 +1309,7 @@ struct AutoFillConfigView: View {
 
     var body: some View {
         NavigationStack {
+            ScrollView {   // scrolls when large text does not fit
             VStack(spacing: Space.lg) {
                 ZStack {
                     Circle().stroke(t.green, lineWidth: 3)
@@ -1202,7 +1318,7 @@ struct AutoFillConfigView: View {
                 }
                 .frame(width: 112, height: 112).padding(.top, 48)
                 Text("Beebeeb Pass is on").font(.largeTitle.bold()).multilineTextAlignment(.center)
-                    .accessibilityIdentifier("af-config-title")
+                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("af-config-title")
                 Text("Tap a login field in Safari or another app, then pick a login. Nothing is filled until you do.")
                     .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                 VStack(spacing: 0) {
@@ -1220,17 +1336,18 @@ struct AutoFillConfigView: View {
                 .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                 .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 1))
                 .padding(.top, Space.sm)
-                Spacer()
             }
             .padding(.horizontal, 20)
+            }
+            .scrollBounceBehavior(.basedOnSize)
             .safeAreaInset(edge: .bottom) {
-                PrimaryButton(title: "Done", id: "af-config-done", action: done).padding(.horizontal, 20).padding(.bottom, 8)
+                PrimaryButton(title: String(localized: "Done"), id: "af-config-done", action: done).padding(.horizontal, 20).padding(.bottom, 8)
             }
             .navigationTitle("Pass").navigationBarTitleDisplayMode(.inline)
         }
     }
 
-    private func configRow(_ symbol: String, _ title: String, _ text: String, id: String) -> some View {
+    private func configRow(_ symbol: String, _ title: LocalizedStringKey, _ text: LocalizedStringKey, id: String) -> some View {
         HStack(alignment: .center, spacing: 12) {   // PI-S06, S06b: the icon sits at the row's middle
             Image(systemName: symbol).font(.body).rotationEffect(.degrees(symbol == "key" ? 225 : 0)).frame(width: 32).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
