@@ -91,7 +91,11 @@ enum ItemCache {
         let items = sorted(try Decode.items(json, vault: vaultId))
         return Pulled(revision: (try? revision(json)) ?? 0, items: items, changed: true) {
             guard cache, let d = try? rows(json) else { return }
-            save(session: s, vaultId: vaultId, revision: d.revision, rows: d.rows, generation: g)
+            // In the list's order, so the next unlock sorts an already sorted list.
+            var at: [String: Int] = [:]
+            for (i, it) in items.enumerated() { at[it.id] = i }
+            let ordered = d.rows.sorted { (at[$0.id] ?? Int.max) < (at[$1.id] ?? Int.max) }
+            save(session: s, vaultId: vaultId, revision: d.revision, rows: ordered, generation: g)
         }
     }
 
