@@ -648,12 +648,20 @@ struct SharedWithMeView: View {
             }
             Spacer(minLength: 8)
             if st == .accepted { InvitePill(text: "Waiting", warn: true) }
+            else if InviteMap.stuck(r) { InvitePill(text: "Approved") }
             else if st == .expired { InvitePill(text: "Expired") }
             else { pill(r.role) }
         }
         if st == .accepted {
             NavigationLink { WaitingInviteView(invite: r).environmentObject(shares).environmentObject(app) } label: { head }
                 .accessibilityIdentifier("invite-waiting-\(r.vaultName ?? r.id)")
+        } else if InviteMap.stuck(r) {
+            // PI-22v's expired row: the head with a grey pill, then a red row under it. Its banner sits above INVITATIONS.
+            head.accessibilityElement(children: .contain).accessibilityIdentifier("invite-row-\(r.vaultName ?? r.id)")
+            Button(role: .destructive) { declining = r } label: {
+                Label { Text("Decline").foregroundStyle(t.redText) } icon: { Image(systemName: "minus.circle").foregroundStyle(t.textSecondary) }
+            }
+                .accessibilityIdentifier("invite-stuck-decline-\(r.vaultName ?? r.id)")
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 head
@@ -681,9 +689,15 @@ struct SharedWithMeView: View {
     var body: some View {
         let vaults = shares.sharedVaults
         let several = vaults.count > 1
+        let stuck = shares.invites.filter(InviteMap.stuck)
         List {
-            if done != nil || shares.inviteNotice != nil {
+            if done != nil || shares.inviteNotice != nil || !stuck.isEmpty {
                 Section {
+                    ForEach(stuck) { r in
+                        InviteBanner(kind: .info, icon: "iphone", title: "Approved, but this iPhone can't open it",
+                                     text: "You accepted on another device or signed out since. Finish it there, or decline and ask \(senderLabel(r.inviterEmail)) to invite you again.",
+                                     id: "invite-stuck-\(r.vaultName ?? r.id)")
+                    }
                     if let done { NoticeBanner(ok: true, title: done.title, text: done.text, id: "shared-banner") }
                     if let n = shares.inviteNotice { InviteBanner(kind: n.kind, title: n.title, text: n.text, id: n.id) }
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
@@ -1483,6 +1497,7 @@ extension InviteMap {
         eq(toFinish([appr, other, row("c", "accepted", here: true)]).map(\.id), ["a"], "approved here is finished")
         eq(toFinish([appr], skipping: ["a"]).map(\.id), [], "no silent retry")
         eq(recipientList([appr], finishFailed: ["a"]).map(\.id), ["a"], "failed finish stays listed")
+        eq(recipientList([appr, other]).map(\.id), ["b"], "approved without an accept record here stays listed")
         eq(finishFailure("x invite_not_accepted y", sender: "n@k.io")?.title, "This invite wasn't accepted on this iPhone", "not accepted text")
         eq(finishFailure("bad format: peer_key_changed:{}", sender: "n@k.io")?.title, "n@k.io's key changed", "key changed text")
         eq(finishFailure("boom", sender: "n") == nil, true, "other errors fall through")
