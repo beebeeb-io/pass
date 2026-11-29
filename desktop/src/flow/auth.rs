@@ -56,6 +56,15 @@ pub fn recover(
     let mut sess = lock(s);
     // Kept so a failed attempt can be retried from the same screen: only the keys go, not the sign-in.
     let token = sess.token();
+    // Prove the words against the account before any key is installed: a fake phrase stores nothing.
+    crate::net::block_on(beebeeb_pass::auth::prove_account_key(
+        sess.auth().driver(),
+        &master,
+    ))
+    .map_err(|e| match e {
+        PassError::Auth(c) if c == "wrong_words" => Fail::WrongKey,
+        e => fail(&e),
+    })?;
     sess.unlock(&master).map_err(|_| Fail::Failed)?;
     // Whatever goes wrong from here, the keys must not stay in the session: a half-finished sign-in is locked.
     let r = recover_finish(&mut sess, dir, api, email, password, &master, want_hello);
