@@ -14,7 +14,7 @@ enum Prefs {
         set { UserDefaults.standard.set(newValue, forKey: "neverOffer") }
     }
     static func label(_ m: Int) -> String {
-        m == 1 ? "After 1 minute" : m < 60 ? "After \(m) minutes" : m == 60 ? "After 1 hour" : "After \(m / 60) hours"
+        m < 60 ? bbPlural("After ^[\(m) minute](inflect: true)") : bbPlural("After ^[\(m / 60) hour](inflect: true)")
     }
     static func host(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -23,6 +23,10 @@ enum Prefs {
         return s.hasPrefix("www.") ? String(s.dropFirst(4)) : s
     }
 }
+
+/// A counted phrase as a plain String. `String(localized:)` does not apply `^[…](inflect: true)`; the attributed
+/// loader does, and the string catalog can still give the key its plural forms per language.
+func bbPlural(_ r: LocalizedStringResource) -> String { String(AttributedString(localized: r).characters) }
 
 /// Locks the vault when the app comes back after longer than the auto-lock preset in the background.
 struct AutoLockWatcher: ViewModifier {
@@ -76,7 +80,7 @@ struct SettingsView: View {
     private var accountBody: some View {
         List {
             Section {
-                Button { vaultsSheet = true } label: { row("lock", "Vaults", "\(app.vaults.count)", chevron: true) }
+                Button { vaultsSheet = true } label: { row("lock", "Vaults", app.vaults.count.formatted(), chevron: true) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-vaults")
                 NavigationLink { SendLinksView() } label: { row("paperplane", "Send links", nil) }
@@ -92,7 +96,7 @@ struct SettingsView: View {
                     .tint(t.accent).disabled(!app.biometryAvailable && !app.faceIdEnabled).accessibilityIdentifier("faceid-toggle")
                 Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
                 healthLink
-                NavigationLink { TravelView() } label: { row("airplane", "Travel mode", travel.map { $0 ? "On" : "Off" }) }
+                NavigationLink { TravelView() } label: { row("airplane", "Travel mode", travel.map { $0 ? String(localized: "On") : String(localized: "Off") }) }
                     .accessibilityIdentifier("settings-travel")
             } header: { head("Security") }
             autofillSection
@@ -104,11 +108,11 @@ struct SettingsView: View {
             Section {
                 NavigationLink { AccountView() } label: {
                     HStack(spacing: 12) {
-                        Text(String(app.email.prefix(2)).uppercased()).font(.subheadline.weight(.semibold))
-                            .frame(width: avatar, height: avatar).background(t.tile, in: Circle())
+                        Text(verbatim: String(app.email.prefix(2)).uppercased()).font(.subheadline.weight(.semibold))
+                            .frame(width: avatar, height: avatar).background(t.tile, in: Circle()).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Account")
-                            Text(app.email).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            Text(verbatim: app.email).font(.caption.monospaced()).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("settings-email")
                         }
                     }
@@ -116,6 +120,7 @@ struct SettingsView: View {
                 Button { goOffline = true } label: {
                     LabeledContent {
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
                     } label: {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
@@ -147,12 +152,12 @@ struct SettingsView: View {
     }
 
     /// "1 site" / "n sites".
-    private static func sites(_ n: Int) -> String { "\(n) \(n == 1 ? "site" : "sites")" }
+    private static func sites(_ n: Int) -> String { bbPlural("^[\(n) site](inflect: true)") }
 
     /// PI-S04 / PI-S05: Turn on AutoFill (Off/On from the system state) and Never offer on.
     private var autofillSection: some View {
         Section {
-            Button { autofillHowTo = true } label: { row("pencil", "Turn on AutoFill", autofill.isOn ? "On" : "Off", chevron: true) }
+            Button { autofillHowTo = true } label: { row("pencil", "Turn on AutoFill", autofill.isOn ? String(localized: "On") : String(localized: "Off"), chevron: true) }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("autofill-setup")
             NavigationLink { NeverOfferView() } label: { row("xmark", "Never offer on", Self.sites(neverCount)) }
@@ -169,14 +174,17 @@ struct SettingsView: View {
     }
 
     private var healthLink: some View {
-        NavigationLink { HealthView() } label: { row("heart", "Health", weak.map { $0 == 0 ? "All good" : "\($0) weak" }) }
+        NavigationLink { HealthView() } label: { row("heart", "Health", weak.map {
+            $0 == 0 ? String(localized: "All good", comment: "Settings, Health row: no weak passwords")
+                : String(localized: "\($0) weak", comment: "Settings, Health row: the number of weak passwords")
+        }) }
             .accessibilityIdentifier("settings-health")
     }
 
     // MARK: local vault (po-i4): Settings without an account. Nearest frame PI-15; no PIN row, no sign-out.
 
     /// PI-O70 Sharing group: (identifier suffix, row title, icon, card title, card message).
-    private static let syncAreas: [(id: String, rowId: String, title: String, icon: String, card: String, message: String)] = [
+    private static let syncAreas: [(id: String, rowId: String, title: LocalizedStringResource, icon: String, card: LocalizedStringResource, message: LocalizedStringResource)] = [
         ("Share", "locked-Share", "Shared with me", "person.2", "Sharing needs sync",
          "Items and vaults others share with you live in a Beebeeb account. Your vault stays encrypted; we still can't read it."),
         ("Send", "settings-send", "Send links", "paperplane", "Send links need sync",
@@ -198,11 +206,12 @@ struct SettingsView: View {
                         }
                         Spacer()
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
                     }.foregroundStyle(.primary).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("settings-turn-on-sync")
             } header: {
                 HStack(spacing: 8) {
-                    HStack(spacing: 4) { Image(systemName: "icloud.slash"); Text("Offline") }
+                    HStack(spacing: 4) { Image(systemName: "icloud.slash").accessibilityHidden(true); Text("Offline") }
                         .font(.caption.weight(.semibold)).foregroundStyle(t.textSecondary)
                         .padding(.horizontal, 8).padding(.vertical, 4).background(t.tile, in: Capsule())
                     Text("On this iPhone only").font(.subheadline).foregroundStyle(t.textSecondary)
@@ -215,7 +224,7 @@ struct SettingsView: View {
                 Toggle(isOn: .constant(app.localFaceIdOn())) { iconLabel("faceid", "Face ID") }
                     .tint(t.accent).allowsHitTesting(false).accessibilityIdentifier("faceid-state")
                 Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
-                Button { phraseGate = true } label: { row("key", "Master key", "Show", chevron: true) }
+                Button { phraseGate = true } label: { row("key", "Master key", String(localized: "Show", comment: "Settings, Master key row: opens the 12 words"), chevron: true) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-recovery-phrase")
                 healthLink
@@ -232,7 +241,7 @@ struct SettingsView: View {
                 ForEach(Self.syncAreas, id: \.id) { a in
                     NavigationLink {
                         NeedsSyncCard(area: a.title, title: a.card, icon: a.icon, message: a.message)
-                    } label: { row(a.icon, a.title, "Needs sync") }
+                    } label: { row(a.icon, a.title, String(localized: "Needs sync")) }
                         .accessibilityIdentifier(a.rowId)
                 }
             } header: { head("Sharing") }
@@ -273,7 +282,7 @@ struct SettingsView: View {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("beebeeb-pass.bbpass-backup")
             try data.write(to: url, options: .completeFileProtection)
             backupErr = nil; backupFile = SettingsSharedFile(url: url)
-        } catch { backupErr = "The backup could not be written. Try again." }
+        } catch { backupErr = String(localized: "The backup could not be written. Try again.") }
     }
 
     /// PI-O19: the sign-out confirm, a half sheet because it holds the keep-a-copy choice.
@@ -291,7 +300,7 @@ struct SettingsView: View {
                     Button(role: .destructive) {
                         confirmSignOut = false
                         if keepCopy { keepCopy = false; goOffline = true } else { Task { await app.signOut() } }
-                    } label: { Text(keepCopy ? "Continue" : "Sign out").frame(maxWidth: .infinity) }
+                    } label: { (keepCopy ? Text("Continue") : Text("Sign out")).frame(maxWidth: .infinity) }
                         .accessibilityIdentifier("confirm-sign-out")
                     Button { confirmSignOut = false; keepCopy = false } label: { Text("Cancel").frame(maxWidth: .infinity) }
                         .accessibilityIdentifier("cancel-sign-out")
@@ -305,22 +314,27 @@ struct SettingsView: View {
     private var autoLockRow: some View {
         Menu {
             Picker("Auto-lock", selection: $autoLock) {
-                ForEach(Prefs.autoLockChoices, id: \.self) { Text(Prefs.label($0)).tag($0) }
+                ForEach(Prefs.autoLockChoices, id: \.self) { Text(verbatim: Prefs.label($0)).tag($0) }
             }
         } label: { row("clock", "Auto-lock", Prefs.label(autoLock), chevron: true) }
             .buttonStyle(.plain).tint(Color.primary).accessibilityIdentifier("autolock-picker")
     }
     /// Section header as the frames draw it: small capitals.
-    private func head(_ title: String) -> some View { Text(title).font(.footnote).textCase(.uppercase) }
-    private func iconLabel(_ icon: String, _ title: String) -> some View {
+    private func head(_ title: LocalizedStringResource) -> some View { Text(title).font(.footnote).textCase(.uppercase) }
+    /// The row's icon is decoration: the title beside it says what the row is. Its identifier keeps the English key.
+    private func iconLabel(_ icon: String, _ title: LocalizedStringResource) -> some View {
         Label { Text(title) } icon: { Image(systemName: icon).rotationEffect(.degrees(icon == "key" ? -135 : 0)).foregroundStyle(Color.primary)
-            .accessibilityIdentifier("row-icon-\(title)") }
+            .accessibilityIdentifier("row-icon-\(title.key)") }
     }
-    private func row(_ icon: String, _ title: String, _ value: String?, chevron: Bool = false) -> some View {
+    /// `value` is already localised by the caller (a count, a state word).
+    private func row(_ icon: String, _ title: LocalizedStringResource, _ value: String?, chevron: Bool = false) -> some View {
         LabeledContent {
             HStack(spacing: 6) {
-                if let value { Text(value).foregroundStyle(t.textSecondary) }
-                if chevron { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary) }
+                if let value { Text(verbatim: value).foregroundStyle(t.textSecondary) }
+                if chevron {
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
             }
         } label: { iconLabel(icon, title) }.foregroundStyle(.primary).contentShape(Rectangle())
     }
@@ -346,7 +360,7 @@ struct VaultsSheet: View {
     }
     private static let rowInsets = EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
     /// PI-03h TYPES: key = the `vault-type-filter` value ("" all, "passkey" an item with a passkey, else an item `type`).
-    private static let types: [(key: String, title: String)] = [
+    private static let types: [(key: String, title: LocalizedStringResource)] = [
         ("", "All types"), ("login", "Logins"), ("note", "Notes"), ("server", "Servers"),
         ("card", "Cards"), ("identity", "Identities"), ("passkey", "Passkeys")]
     private func count(_ key: String) -> Int {
@@ -369,15 +383,16 @@ struct VaultsSheet: View {
                             HStack(spacing: 12) {
                                 Image(systemName: icon(v)).frame(width: 28).accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(v.name)
+                                    Text(verbatim: v.name)
                                     if v.id == app.selected?.id {
-                                        Text("\(app.items.count) \(app.items.count == 1 ? "item" : "items")").font(.subheadline).foregroundStyle(t.textSecondary)
+                                        Text("^[\(app.items.count) item](inflect: true)").font(.subheadline).foregroundStyle(t.textSecondary)
                                     }
                                 }
                                 Spacer()
-                                if v.id == app.selected?.id { Image(systemName: "checkmark").foregroundStyle(.primary) }
+                                if v.id == app.selected?.id { Image(systemName: "checkmark").foregroundStyle(.primary).accessibilityHidden(true) }
                             }.frame(minHeight: vaultRow).contentShape(Rectangle())
                         }.foregroundStyle(.primary).listRowInsets(Self.rowInsets).accessibilityIdentifier("vault-\(v.name)")
+                            .accessibilityAddTraits(v.id == app.selected?.id ? .isSelected : [])
                     }
                     Button { creating.toggle() } label: {
                         HStack(spacing: 12) {
@@ -391,11 +406,12 @@ struct VaultsSheet: View {
                         Button { typeFilter = ty.key } label: {
                             HStack(spacing: 12) {
                                 Text(ty.title); Spacer()
-                                Text("\(count(ty.key))").font(.caption.monospaced()).foregroundStyle(t.textSecondary)
+                                Text(verbatim: count(ty.key).formatted()).font(.caption.monospaced()).foregroundStyle(t.textSecondary)
                                 Image(systemName: "checkmark").foregroundStyle(.primary).opacity(typeFilter == ty.key ? 1 : 0)
-                                    .accessibilityHidden(typeFilter != ty.key)
+                                    .accessibilityHidden(true)
                             }.frame(minHeight: plainRow).contentShape(Rectangle())
                         }.foregroundStyle(.primary).listRowInsets(Self.rowInsets).accessibilityIdentifier("type-filter-\(ty.key.isEmpty ? "all" : ty.key)")
+                            .accessibilityAddTraits(typeFilter == ty.key ? .isSelected : [])
                     }
                 } header: { Text("Types").font(.footnote).textCase(.uppercase) }
                 if creating {
@@ -455,7 +471,8 @@ struct HealthView: View {
     @State private var sum: HealthSummary?
     @State private var err: String?
     @State private var checkedAt = Date()
-    private let rows: [(String, String, String, String)] = [
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private let rows: [(String, String, LocalizedStringResource, LocalizedStringResource)] = [
         ("weak", "exclamationmark.circle", "Weak passwords", "These passwords are easy to guess. Change them to something stronger."),
         ("reused", "heart", "Reused passwords", "These items use the same password. If one site leaks it, both are open."),
         ("old", "clock", "Not changed in a year", "These passwords have not changed for over a year."),
@@ -466,15 +483,18 @@ struct HealthView: View {
             .background(fill ?? t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityHidden(true)
     }
     private var checkedLabel: String {
-        checkedAt.formatted(.dateTime.day().month(.abbreviated).hour().minute(.twoDigits).locale(Locale(identifier: "en_GB")))
+        // English keeps the frames' "2 Nov, 08:50"; every other language gets its own order and month names.
+        let english = Locale.current.language.languageCode == .english
+        return checkedAt.formatted(.dateTime.day().month(.abbreviated).hour().minute(.twoDigits).locale(english ? Locale(identifier: "en_GB") : .current))
             .replacingOccurrences(of: " at ", with: ", ")
     }
 
     /// PI-25b: the reused banner names how many items share a password ("These two items ...").
-    private static func explain(_ k: String, _ text: String, _ n: Int) -> String {
-        guard k == "reused", n > 1 else { return text }
-        let words = ["two", "three", "four", "five", "six", "seven", "eight", "nine"]
-        return text.replacingOccurrences(of: "These items", with: "These \(n <= 9 ? words[n - 2] : "\(n)") items")
+    private static func explain(_ k: String, _ text: LocalizedStringResource, _ n: Int) -> String {
+        guard k == "reused", n > 1 else { return String(localized: text) }
+        if n == 2 { return String(localized: "These two items use the same password. If one site leaks it, both are open.") }
+        return String(localized: "These \(n) items use the same password. If one site leaks it, all of them are open.",
+                      comment: "Health, reused passwords: n is 3 or more")
     }
 
     var body: some View {
@@ -487,10 +507,12 @@ struct HealthView: View {
                         ZStack {
                             Circle().stroke(t.separator, lineWidth: 6)
                             Circle().trim(from: 0, to: Double(score) / 100).stroke(t.green, style: StrokeStyle(lineWidth: 6, lineCap: .round)).rotationEffect(.degrees(-90))
-                            Text("\(score)%").font(.caption2.weight(.bold))
-                        }.frame(width: ring, height: ring).padding(3).padding(.leading, 4).accessibilityIdentifier("health-score")
+                            Text(Double(score) / 100, format: .percent).font(.caption2.weight(.bold))
+                        }.frame(width: ring, height: ring).padding(3).padding(.leading, 4)
+                            .accessibilityElement(children: .ignore).accessibilityLabel("Health score")
+                            .accessibilityValue(Text(Double(score) / 100, format: .percent)).accessibilityIdentifier("health-score")
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(sum.total == 0 ? "All healthy" : score >= 60 ? "Mostly healthy" : "Needs attention").font(.headline)
+                            (sum.total == 0 ? Text("All healthy") : score >= 60 ? Text("Mostly healthy") : Text("Needs attention")).font(.headline)
                             Text("Checked on this device on \(checkedLabel).").font(.subheadline).foregroundStyle(.secondary)
                         }.accessibilityElement(children: .combine).accessibilityIdentifier("health-summary")
                         Spacer(minLength: 0)
@@ -498,11 +520,11 @@ struct HealthView: View {
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                 Section {
                     ForEach(rows, id: \.0) { k, icon, title, explain in
-                        NavigationLink { HealthFixView(title: title, explain: Self.explain(k, explain, sum.ids(k).count), ids: sum.ids(k), generate: k == "reused") } label: {
+                        NavigationLink { HealthFixView(title: String(localized: title), explain: Self.explain(k, explain, sum.ids(k).count), ids: sum.ids(k), generate: k == "reused") } label: {
                             HStack(spacing: 12) {
                                 if k == "weak" { iconTile(icon, tint: t.redText, fill: t.red.opacity(0.15)) } else { iconTile(icon) }
-                                Text(title).lineLimit(1); Spacer()
-                                Text("\(sum.count(k))").font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("health-\(k)")
+                                Text(title).lineLimit(typeSize.isAccessibilitySize ? nil : 1); Spacer()
+                                Text(verbatim: sum.count(k).formatted()).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("health-\(k)")
                             }
                         }.accessibilityIdentifier("health-row-\(k)")
                     }
@@ -512,8 +534,8 @@ struct HealthView: View {
                         iconTile("shield", tint: t.green, fill: t.green.opacity(0.15))
                         VStack(alignment: .leading, spacing: 2) {
                             let b = sum.count("breached")
-                            Text(b == 0 ? "No passwords found in breaches" : "\(b) password\(b == 1 ? "" : "s") found in breaches")
-                                .accessibilityValue("\(b)").accessibilityIdentifier("health-breached")
+                            (b == 0 ? Text("No passwords found in breaches") : Text("^[\(b) password](inflect: true) found in breaches"))
+                                .accessibilityValue(Text(verbatim: "\(b)")).accessibilityIdentifier("health-breached")
                             Text("Last checked \(checkedLabel)").font(.subheadline).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
@@ -543,6 +565,7 @@ struct HealthFixView: View {
     /// PI-25b: the amber "Generate new passwords" button under the rows.
     var generate = false
     @State private var changing: VaultItem?
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         let rows = ids.compactMap { id in app.items.first { $0.id == id } }
             .sorted { $0.item.title.localizedStandardCompare($1.item.title) == .orderedAscending }
@@ -551,8 +574,8 @@ struct HealthFixView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Image(systemName: "heart").font(.subheadline).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(title).font(.subheadline.weight(.semibold))
-                        Text(explain).font(.footnote).foregroundStyle(t.textSecondary)
+                        Text(verbatim: title).font(.subheadline.weight(.semibold))
+                        Text(verbatim: explain).font(.footnote).foregroundStyle(t.textSecondary)
                     }
                 }.padding(.vertical, 2).listRowBackground(t.selection).accessibilityElement(children: .combine)
                     .accessibilityIdentifier("health-fix-banner")
@@ -564,8 +587,9 @@ struct HealthFixView: View {
                         HStack(spacing: Space.sm) {
                             IconTile(text: String(r.item.title.prefix(1)).uppercased())
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(r.item.title).font(.body.weight(.medium)).lineLimit(1)
-                                Text(r.subtitle).font(.subheadline.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
+                                Text(verbatim: r.item.title).font(.body.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                                Text(verbatim: r.subtitle).font(.subheadline.monospaced()).foregroundStyle(t.textSecondary)
+                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             }
                             Spacer(minLength: 0)
                             Text("Change").font(.footnote.weight(.semibold)).padding(.horizontal, 12).padding(.vertical, 6)
@@ -576,13 +600,13 @@ struct HealthFixView: View {
             }
             if generate, let first = rows.first {
                 Section {
-                    PrimaryButton(title: "Generate new passwords", systemImage: "arrow.clockwise", id: "health-generate") { changing = first }
+                    PrimaryButton(title: String(localized: "Generate new passwords"), systemImage: "arrow.clockwise", id: "health-generate") { changing = first }
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 }
             }
         }
         .navigationDestination(item: $changing) { ItemView(row: $0) }
-        .listStyle(.insetGrouped).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .listStyle(.insetGrouped).navigationTitle(Text(verbatim: title)).navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -597,6 +621,7 @@ struct TravelView: View {
     @State private var password = ""
     @State private var safe: Set<String> = []
     @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 30
+    @Environment(\.dynamicTypeSize) private var typeSize
     private var hidden: Int { app.vaults.filter { !safe.contains($0.id) }.count }
     var body: some View {
         List {
@@ -607,7 +632,8 @@ struct TravelView: View {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Travel mode")
-                            Text("Hide vaults you don't need while travelling").font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(1)
+                            Text("Hide vaults you don't need while travelling").font(.subheadline).foregroundStyle(t.textSecondary)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                         }
                     } icon: {
                         Image(systemName: "airplane").font(.subheadline).foregroundStyle(Color.primary).frame(width: tile, height: tile)
@@ -621,7 +647,9 @@ struct TravelView: View {
                         Image(systemName: "airplane").font(.subheadline).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Travel mode is on").font(.subheadline.weight(.semibold))
-                            Text("\(hidden) \(hidden == 1 ? "vault is" : "vaults are") removed from this device until you turn it off. They aren't deleted.")
+                            // Two keys: the verb and "They" change with the count; the second key takes the catalog's plural forms.
+                            (hidden == 1 ? Text("1 vault is removed from this device until you turn it off. It isn't deleted.")
+                                : Text("\(hidden) vaults are removed from this device until you turn it off. They aren't deleted."))
                                 .font(.footnote).foregroundStyle(t.textSecondary)
                         }
                     }.padding(.vertical, 2).listRowBackground(t.selection).accessibilityElement(children: .combine)
@@ -682,8 +710,8 @@ private struct SafeRow: View {
         })) {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(vault.name)
-                    Text(isSafe ? "Stays on this device" : "Removed while travelling").font(.subheadline).foregroundStyle(t.textSecondary)
+                    Text(verbatim: vault.name)
+                    (isSafe ? Text("Stays on this device") : Text("Removed while travelling")).font(.subheadline).foregroundStyle(t.textSecondary)
                 }
             } icon: { Image(systemName: "lock").foregroundStyle(Color.primary) }
         }.accessibilityIdentifier("safe-\(vault.name)")
@@ -696,6 +724,7 @@ struct NeverOfferView: View {
     @State private var hosts = Prefs.neverOffer
     @State private var entry = ""
     @State private var adding = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         List {
             Section {
@@ -704,15 +733,17 @@ struct NeverOfferView: View {
                     HStack(spacing: 12) {
                         Image(systemName: "globe").frame(width: 28).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(h)
+                            Text(verbatim: h)
                             Text("Never offer to save or fill").font(.caption.monospaced()).foregroundStyle(t.textSecondary)
-                                .lineLimit(1).minimumScaleFactor(0.7)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1).minimumScaleFactor(0.7)
                         }.layoutPriority(1)
                         Spacer()
                         Button { hosts.removeAll { $0 == h }; Prefs.neverOffer = hosts } label: {
                             Text("Remove").font(.footnote.weight(.semibold)).lineLimit(1).fixedSize().padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(t.tile, in: Capsule())
-                        }.buttonStyle(.plain).accessibilityIdentifier("never-offer-remove-\(h)")
+                                // The pill is drawn small; the tap area is the 44 pt the row leaves around it.
+                                .frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel("Remove \(h)").accessibilityIdentifier("never-offer-remove-\(h)")
                     }
                 }
             } header: { Text("Sites").font(.footnote).textCase(.uppercase) }
@@ -720,7 +751,7 @@ struct NeverOfferView: View {
                 if adding {
                     HStack {
                         TextField("bank.nl", text: $entry).textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .keyboardType(.URL).accessibilityIdentifier("never-offer-field")
+                            .keyboardType(.URL).accessibilityLabel("Site").accessibilityIdentifier("never-offer-field")
                         Button("Add") {
                             let h = Prefs.host(entry); entry = ""
                             if !h.isEmpty && !hosts.contains(h) { hosts.append(h); hosts.sort(); Prefs.neverOffer = hosts }
@@ -762,31 +793,33 @@ struct SettingsShareFile: UIViewControllerRepresentable {
 struct NeedsSyncCard: View {
     @Environment(\.theme) private var t
     @ScaledMetric(relativeTo: .title) private var tile: CGFloat = 52
-    let area: String
-    var title: String? = nil
+    let area: LocalizedStringResource
+    var title: LocalizedStringResource? = nil
     var icon: String = "lock.icloud"
-    var message: String = "Your vault stays encrypted; we still can't read it."
+    var message: LocalizedStringResource = "Your vault stays encrypted; we still can't read it."
     var largeTitle = false
     @State private var sheet = false
     var body: some View {
         VStack(spacing: 14) {
             Spacer(minLength: 0)
             if icon == "lock.icloud" {
-                Image(systemName: icon).font(.title).foregroundStyle(.tertiary)
+                Image(systemName: icon).font(.title).foregroundStyle(.tertiary).accessibilityHidden(true)
             } else {
                 Image(systemName: icon).font(.title2).foregroundStyle(.secondary)
                     .frame(width: tile, height: tile).background(t.tile, in: RoundedRectangle(cornerRadius: 14))
+                    .accessibilityHidden(true)
             }
-            Text(title ?? "\(area) needs sync.").font(.title3.bold()).multilineTextAlignment(.center)
+            (title.map { Text($0) } ?? Text("\(area) needs sync.", comment: "The area is a feature name, such as Share"))
+                .font(.title3.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("needs-sync-title")
             Text(message).font(.subheadline).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center).accessibilityIdentifier("needs-sync-body")
-            PrimaryButton(title: "Turn on sync", id: "turn-on-sync") { sheet = true }.padding(.top, 6)
+            PrimaryButton(title: String(localized: "Turn on sync"), id: "turn-on-sync") { sheet = true }.padding(.top, 6)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 24).frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityIdentifier("needs-sync-card")
-        .navigationTitle(area).navigationBarTitleDisplayMode(largeTitle ? .large : .inline)
+        .navigationTitle(Text(area)).navigationBarTitleDisplayMode(largeTitle ? .large : .inline)
         .sheet(isPresented: $sheet) { TurnOnSyncSheet() }
     }
 }
@@ -800,33 +833,38 @@ struct LocalPhraseSheet: View {
     @State private var password = ""
     @State private var err: String?
     @State private var working = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let shown = words {
                         Text("Your master key: 12 words. Anyone with these words can open your vault.").font(.subheadline).foregroundStyle(.secondary)
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                        // One column at the accessibility sizes: three would cut the words.
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 3), spacing: 8) {
                             ForEach(Array(shown.enumerated()), id: \.offset) { i, w in
                                 HStack(spacing: 8) {
-                                    Text("\(i + 1)").font(.caption2.monospaced()).foregroundStyle(.tertiary).frame(width: 18, alignment: .trailing)
-                                    Text(w).font(.callout.monospaced()).lineLimit(1).minimumScaleFactor(0.7)
+                                    Text(verbatim: "\(i + 1)").font(.caption2.monospaced()).foregroundStyle(.tertiary)
+                                        .frame(minWidth: 18, alignment: .trailing)
+                                    Text(verbatim: w).font(.callout.monospaced()).lineLimit(1).minimumScaleFactor(0.7)
                                     Spacer(minLength: 0)
                                 }.padding(.horizontal, 10).padding(.vertical, 8)
                                 .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(Text("Word \(i + 1): \(w)", comment: "One of the 12 master key words, read by VoiceOver"))
                             }
                         }.accessibilityIdentifier("phrase-words")
                         Text("Write them on paper. Don't screenshot them or send them.").font(.subheadline).foregroundStyle(.tertiary)
-                        PrimaryButton(title: "Done", id: "phrase-done") { words = nil; dismiss() }.padding(.top, 8)
+                        PrimaryButton(title: String(localized: "Done"), id: "phrase-done") { words = nil; dismiss() }.padding(.top, 8)
                     } else {
                         Text("Confirm it is you before the words are shown.").font(.subheadline).foregroundStyle(.secondary)
                         if app.localFaceIdOn() {
-                            PrimaryButton(title: "Use Face ID", busy: working, id: "phrase-faceid") { Task { await faceId() } }
+                            PrimaryButton(title: String(localized: "Use Face ID"), busy: working, id: "phrase-faceid") { Task { await faceId() } }
                         }
                         SecureField("Password", text: $password).textContentType(.password).padding(.horizontal, 12).padding(.vertical, 12)
                             .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityIdentifier("phrase-password")
                         ErrorLine(text: err)
-                        PrimaryButton(title: "Show the words", busy: working, id: "phrase-show") { Task { await withPassword() } }.padding(.top, 8)
+                        PrimaryButton(title: String(localized: "Show the words"), busy: working, id: "phrase-show") { Task { await withPassword() } }.padding(.top, 8)
                     }
                 }.padding(24)
             }
@@ -836,22 +874,22 @@ struct LocalPhraseSheet: View {
     }
     private func reveal() {
         do { words = try app.session.localPhraseWords(); err = nil }
-        catch { err = "The phrase could not be read. Try again." }
+        catch { err = String(localized: "The phrase could not be read. Try again.") }
     }
     private func faceId() async {
         working = true; defer { working = false }
-        switch await KeyStore().localFaceIdSecretResult(reason: "Show your recovery phrase") {
+        switch await KeyStore().localFaceIdSecretResult(reason: String(localized: "Show your recovery phrase", comment: "Face ID prompt reason")) {
         case .secret: reveal()
         case .cancelled: err = nil
-        default: err = "Face ID did not match. Use your password."
+        default: err = String(localized: "Face ID did not match. Use your password.")
         }
     }
     private func withPassword() async {
-        let pw = password; guard !pw.isEmpty else { err = "Enter your password."; return }
+        let pw = password; guard !pw.isEmpty else { err = String(localized: "Enter your password."); return }
         working = true; defer { working = false }
         let f = URLSessionFetch(base: "http://localhost:0")
         let ok = await Task.detached { (try? PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: pw)) != nil }.value
         password = ""
-        if ok { reveal() } else { err = "Wrong password." }
+        if ok { reveal() } else { err = String(localized: "Wrong password.") }
     }
 }

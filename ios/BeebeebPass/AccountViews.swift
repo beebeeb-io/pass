@@ -5,29 +5,32 @@ import SwiftUI
 /// List draws the chevron of a NavigationLink and the row separators.
 private struct AcctRow: View {
     @Environment(\.theme) private var t
-    let icon: String, title: String
-    var sub: String?, value: String?, red = false, tile = false
+    let icon: String, title: LocalizedStringResource
+    /// `value` is already localised by the caller (a count).
+    var sub: LocalizedStringResource?, value: String?, red = false, tile = false
     @ScaledMetric(relativeTo: .body) private var side: CGFloat = 30
     var body: some View {
         HStack(spacing: 12) {
             if tile {
                 Image(systemName: icon).font(.subheadline).foregroundStyle(t.textSecondary)
                     .frame(width: side, height: side).background(t.tile, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityHidden(true)
             } else {
                 Image(systemName: icon).frame(width: 22).foregroundStyle(red ? t.redText : t.textSecondary)
+                    .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).foregroundStyle(red ? t.redText : t.text)
                 if let sub { Text(sub).font(.footnote).foregroundStyle(t.textSecondary) }
             }
             Spacer()
-            if let value { Text(value).foregroundStyle(t.textSecondary) }
-        }.frame(minHeight: 44)
+            if let value { Text(verbatim: value).foregroundStyle(t.textSecondary) }
+        }.frame(minHeight: 44).accessibilityElement(children: .combine)
     }
 }
 
 /// Section header as the frames draw it: small capitals.
-private func head(_ title: String) -> some View { Text(title).font(.footnote).textCase(.uppercase) }
+private func head(_ title: LocalizedStringResource) -> some View { Text(title).font(.footnote).textCase(.uppercase) }
 
 private extension View {
     /// Inset-grouped list on the app surface, rows on the card colour.
@@ -40,14 +43,17 @@ private extension View {
 struct AccountView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .title3) private var avatar: CGFloat = 56
     var body: some View {
         List {
             Section {
                 HStack(spacing: 12) {
-                    Text(String(app.email.prefix(2)).uppercased()).font(.title3.weight(.semibold))
-                        .frame(width: 56, height: 56).background(t.tile, in: Circle())
+                    Text(verbatim: String(app.email.prefix(2)).uppercased()).font(.title3.weight(.semibold))
+                        .frame(width: avatar, height: avatar).background(t.tile, in: Circle()).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(app.email).font(.subheadline.monospaced()).lineLimit(1).minimumScaleFactor(0.7)
+                        Text(verbatim: app.email).font(.subheadline.monospaced())
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1).minimumScaleFactor(0.7)
                             .accessibilityIdentifier("account-email")
                     }
                 }.padding(.vertical, 4).listRowBackground(t.card)
@@ -62,7 +68,7 @@ struct AccountView: View {
                     AcctRow(icon: "key", title: "Pass", tile: true)
                     Text("This app").font(.caption.weight(.semibold)).foregroundStyle(t.textSecondary)
                         .padding(.horizontal, 8).padding(.vertical, 4).background(t.badge, in: Capsule())
-                }.frame(minHeight: 44).listRowBackground(t.card)
+                }.frame(minHeight: 44).listRowBackground(t.card).accessibilityElement(children: .combine)
             } header: { head("This account uses") } footer: {
                 Text("State on this iPhone. One account and one phrase for every product; each keeps its own encryption keys.")
             }
@@ -83,12 +89,11 @@ struct SecurityView: View {
     @State private var confirm: Confirm?
     @State private var err: String?
     enum Confirm: Identifiable { case pass, all; var id: Self { self } }
-    private static let dataLine = "Pass removes its copy of your vaults from this iPhone; they stay in your account and come back when you sign in again."
     var body: some View {
         List {
             Section {
                 NavigationLink { DevicesView() } label: {
-                    AcctRow(icon: "iphone", title: "Devices and sessions", value: count.map(String.init))
+                    AcctRow(icon: "iphone", title: "Devices and sessions", value: count.map { $0.formatted() })
                 }.accessibilityIdentifier("security-devices").listRowBackground(t.card)
             } header: { head("Devices") }
             Section {
@@ -112,10 +117,10 @@ struct SecurityView: View {
         }
         .accountList(t).navigationTitle("Sign-in and devices").navigationBarTitleDisplayMode(.large)
         .alert(
-            confirm == .all ? "Sign out of all Beebeeb apps on this iPhone?" : "Sign out of Pass?",
+            confirm == .all ? Text("Sign out of all Beebeeb apps on this iPhone?") : Text("Sign out of Pass?"),
             isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm
         ) { c in
-            Button(c == .all ? "Sign out of all" : "Sign out", role: .destructive) {
+            Button(role: .destructive) {
                 Task {
                     if c == .all {
                         do { try await DeviceSignOut.endDrive() }
@@ -123,13 +128,14 @@ struct SecurityView: View {
                     }
                     await app.signOut()
                 }
-            }.accessibilityIdentifier("security-confirm-confirm")
+            } label: { c == .all ? Text("Sign out of all") : Text("Sign out") }.accessibilityIdentifier("security-confirm-confirm")
             Button("Cancel", role: .cancel) {}.accessibilityIdentifier("security-confirm-cancel")
         } message: { c in
             // Sign-out wipes Pass's local copy (store.wipe()), so the frames' data sentence (the data stays on the iPhone) is not said.
-            Text(c == .pass
-                 ? "This signs out Pass on this iPhone only. Drive, VPN, Chat and Mail stay signed in. \(Self.dataLine)"
-                 : "Drive, Pass, VPN, Chat and Mail on this iPhone are signed out. \(Self.dataLine) Your other devices stay signed in.")
+            // Whole sentences per case: a translator cannot reorder a text that is put together from parts.
+            c == .pass
+                ? Text("This signs out Pass on this iPhone only. Drive, VPN, Chat and Mail stay signed in. Pass removes its copy of your vaults from this iPhone; they stay in your account and come back when you sign in again.")
+                : Text("Drive, Pass, VPN, Chat and Mail on this iPhone are signed out. Pass removes its copy of your vaults from this iPhone; they stay in your account and come back when you sign in again. Your other devices stay signed in.")
         }
         .task {
             let s = app.session
@@ -168,7 +174,7 @@ struct SessionRow: Identifiable, Hashable {
             guard let id = o["id"] as? String else { return nil }
             let raw = (o["last_seen_at"] as? Double) ?? 0
             let secs = raw > 1e11 ? raw / 1000 : raw
-            let name = (o["device_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Unknown device"
+            let name = (o["device_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Unknown device")
             return SessionRow(id: id, name: name, client: (o["client"] as? String) ?? "",
                               lastSeen: Date(timeIntervalSince1970: secs), current: (o["current"] as? Bool) ?? false)
         }.sorted { $0.current != $1.current ? $0.current : $0.lastSeen > $1.lastSeen }
@@ -184,6 +190,7 @@ struct DevicesView: View {
     @State private var target: SessionRow?
     @State private var others = false
     @State private var err: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         List {
             Section {
@@ -191,10 +198,11 @@ struct DevicesView: View {
                 ForEach(rows) { r in
                     Button { if !r.current { target = r } } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: icon(r.client)).frame(width: 22).foregroundStyle(t.textSecondary)
+                            Image(systemName: icon(r.client)).frame(width: 22).foregroundStyle(t.textSecondary).accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(r.name).lineLimit(1).foregroundStyle(t.text)
-                                Text("\(kind(r.client)) · \(r.current ? "now" : ago(r.lastSeen))")
+                                Text(verbatim: r.name).lineLimit(typeSize.isAccessibilitySize ? nil : 1).foregroundStyle(t.text)
+                                Text("\(kind(r.client)) · \(r.current ? String(localized: "now", comment: "Devices: this session is in use right now") : ago(r.lastSeen))",
+                                     comment: "Devices row: the kind of client, then when it was last seen")
                                     .font(.footnote).foregroundStyle(t.textSecondary)
                             }
                             Spacer()
@@ -206,16 +214,20 @@ struct DevicesView: View {
                                     .padding(.horizontal, 8).padding(.vertical, 4).background(t.green.opacity(0.15), in: Capsule())
                             } else {
                                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
+                                    .accessibilityHidden(true)
                             }
                         }.frame(minHeight: 48)
                     }.accessibilityIdentifier("device-\(r.name)").listRowBackground(t.card)
+                        // This iPhone's row does nothing on a tap; the others ask to sign that device out.
+                        .accessibilityRemoveTraits(r.current ? .isButton : [])
+                        .accessibilityHint(r.current ? Text(verbatim: "") : Text("Signs this device out"))
                 }
             } header: { Text("Every device that is signed in to your account.").font(.subheadline).foregroundStyle(t.textSecondary).textCase(nil) } footer: { ErrorLine(text: err) }
         }
         .accountList(t).navigationTitle("Devices and sessions").navigationBarTitleDisplayMode(.large)
         .safeAreaInset(edge: .bottom) {
             if rows.contains(where: { !$0.current }) {
-                GlassButton(title: "Sign out everywhere else", id: "devices-sign-out-others") { others = true }.tint(t.text)
+                GlassButton(title: String(localized: "Sign out everywhere else"), id: "devices-sign-out-others") { others = true }.tint(t.text)
                     .padding(.horizontal, 16).padding(.bottom, 8)
             }
         }
@@ -232,7 +244,7 @@ struct DevicesView: View {
             Text("Every other device is signed out the next time it contacts Beebeeb.")
         }
         .alert(
-            target.map { "Sign out \($0.name)?" } ?? "",
+            Text("Sign out \(target?.name ?? "")?", comment: "Alert title; the value is a device name"),
             isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }), presenting: target
         ) { r in
             Button("Sign out", role: .destructive) {
@@ -256,12 +268,12 @@ struct DevicesView: View {
     /// The client the session reports, in words.
     private func kind(_ c: String) -> String {
         switch c.lowercased() {
-        case "": return "Session"
-        case "ios": return "iOS app"
-        case "android": return "Android app"
-        case "web": return "Web"
-        case "cli": return "Command line"
-        case "desktop": return "Desktop app"
+        case "": return String(localized: "Session", comment: "Devices: a sign-in whose client is not known")
+        case "ios": return String(localized: "iOS app")
+        case "android": return String(localized: "Android app")
+        case "web": return String(localized: "Web", comment: "Devices: signed in from a browser")
+        case "cli": return String(localized: "Command line")
+        case "desktop": return String(localized: "Desktop app")
         default: return c
         }
     }
@@ -282,7 +294,8 @@ struct DeleteInfoView: View {
             // The line under the title sits in the title's row, so both start at the same x (PI-A58).
             VStack(alignment: .leading, spacing: 6) {
                 // The frame breaks after "Beebeeb"; the system would avoid the one-word last line and break after "your".
-                Text("Delete your Beebeeb\naccount").font(.largeTitle.bold())
+                Text("Delete your Beebeeb\naccount", comment: "Title drawn on two lines; keep the line break where it reads well")
+                    .font(.largeTitle.bold())
                     .accessibilityLabel("Delete your Beebeeb account").accessibilityAddTraits(.isHeader)
                 Text("This cannot be undone. Read carefully.").font(.subheadline).foregroundStyle(t.text)
             }
@@ -300,6 +313,7 @@ struct DeleteInfoView: View {
                             .font(.footnote).foregroundStyle(t.text)
                     }
                 }.listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)).listRowBackground(t.red.opacity(0.15))
+                    .accessibilityElement(children: .combine)
             }
             Section {
                 AcctRow(icon: "folder", title: "Every product's data", sub: "Drive, Pass, VPN, Chat and Mail").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
@@ -325,7 +339,7 @@ struct DeleteInfoView: View {
 /// A text field the way PI-A59 / A60 / A61 draw it: small label above, card with a ring (amber while focused, red on error).
 private struct DeleteField<Content: View>: View {
     @Environment(\.theme) private var t
-    let label: String
+    let label: LocalizedStringResource
     var focused = false, failed = false
     @ViewBuilder var content: () -> Content
     var body: some View {
@@ -368,18 +382,19 @@ struct DeleteConfirmView: View {
                 DeleteField(label: "Type DELETE", focused: focus) {
                     TextField("", text: $typed).font(.bbMono).foregroundStyle(t.dark ? Color.white : Color.black).tint(t.accent).textInputAutocapitalization(.characters)
                         .autocorrectionDisabled().focused($focus).submitLabel(.done).onSubmit { focus = false }
-                        .accessibilityIdentifier("delete-typed")
+                        .accessibilityLabel("Type DELETE").accessibilityIdentifier("delete-typed")
                         .id(t.dark)   // a live light/dark switch leaves the UIKit field with its old text colour
                         .onChange(of: t.dark) { _, _ in focus = true }
                 }
                 Button { understood.toggle() } label: {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: understood ? "checkmark.square.fill" : "square").font(.title3)
-                            .foregroundStyle(understood ? t.accent : t.textTertiary)
+                            .foregroundStyle(understood ? t.accent : t.textTertiary).accessibilityHidden(true)
                         Text("I understand my data is encrypted and cannot be recovered after deletion.")
                             .font(.footnote).foregroundStyle(t.textSecondary).multilineTextAlignment(.leading)
-                    }
-                }.buttonStyle(.plain).accessibilityAddTraits(.isButton).accessibilityValue(understood ? "1" : "0")
+                    }.frame(minHeight: 44, alignment: .top).contentShape(Rectangle())
+                // A tick box: with the toggle trait VoiceOver reads the value 1/0 as on/off.
+                }.buttonStyle(.plain).accessibilityAddTraits([.isButton, .isToggle]).accessibilityValue(Text(verbatim: understood ? "1" : "0"))
                     .accessibilityIdentifier("delete-understood")
             }.padding(.horizontal, 20).padding(.top, 4)
         }
@@ -418,18 +433,18 @@ struct DeletePasswordView: View {
                     .foregroundStyle(t.textSecondary).padding(.bottom, 8)
                 DeleteField(label: "Password", focused: focus, failed: err != nil) {
                     HStack(spacing: 10) {
-                        Image(systemName: "lock").foregroundStyle(t.textTertiary)
+                        Image(systemName: "lock").foregroundStyle(t.textTertiary).accessibilityHidden(true)
                         Group {
                             if shown { TextField("", text: $password) } else { SecureField("", text: $password) }
                         }.textInputAutocapitalization(.never).autocorrectionDisabled().focused($focus).submitLabel(.go)
                             .onSubmit { if !password.isEmpty && !busy { Task { await go() } } }
-                            .accessibilityIdentifier("delete-password")
+                            .accessibilityLabel("Password").accessibilityIdentifier("delete-password")
                         Button { shown.toggle() } label: { Image(systemName: shown ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
-                            .accessibilityLabel(shown ? "Hide password" : "Show password").accessibilityIdentifier("delete-reveal")
+                            .accessibilityLabel(shown ? Text("Hide password") : Text("Show password")).accessibilityIdentifier("delete-reveal")
                     }
                 }
                 if let err {
-                    Text(err).font(.footnote).foregroundStyle(t.redText).padding(.leading, 4).accessibilityIdentifier("delete-error")
+                    Text(verbatim: err).font(.footnote).foregroundStyle(t.redText).padding(.leading, 4).accessibilityIdentifier("delete-error")
                 }
             }.padding(.horizontal, 20).padding(.top, 4)
         }
@@ -445,7 +460,9 @@ struct DeletePasswordView: View {
             Spacer()
             Image(systemName: "checkmark").font(.title).foregroundStyle(t.textSecondary)
                 .frame(width: 72, height: 72).background(t.tile, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .accessibilityHidden(true)
             Text("Your account was deleted").font(.largeTitle.bold()).multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("delete-done-title")
             Text("You're signed out of every Beebeeb app on this iPhone. Other devices are signed out the next time they contact Beebeeb. Within 30 days your encrypted data is permanently shredded.")
                 .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
@@ -457,8 +474,16 @@ struct DeletePasswordView: View {
             }.buttonStyle(.plain).accessibilityIdentifier("delete-done")
         }.padding(.horizontal, 24).padding(.bottom, 12)
     }
+    /// The step-up's wrong-password error, read from the core's code (never from the sentence shown for it, which
+    /// is translated): the same test `AppModel.message` maps to "Wrong email or password."
     private static func isWrongPassword(_ e: Error) -> Bool {
-        AppModel.message(e) == "Wrong email or password."   // the step-up's wrong-password error, however the server words it
+        let raw: String
+        switch e {
+        case PassFfiError.Failed(let m): raw = m
+        case FetchError.Network(let m): raw = m
+        default: raw = "\(e)"
+        }
+        return raw.contains("wrong_password") || raw.contains("invalid") && raw.contains("credential")
     }
     private func go() async {
         busy = true; defer { busy = false }
@@ -472,7 +497,7 @@ struct DeletePasswordView: View {
             KeyStore().wipe()
             password = ""; err = nil; done = true
         } catch {
-            err = Self.isWrongPassword(error) ? "Incorrect password. Nothing was deleted." : AppModel.message(error)
+            err = Self.isWrongPassword(error) ? String(localized: "Incorrect password. Nothing was deleted.") : AppModel.message(error)
         }
     }
 }
@@ -488,9 +513,9 @@ struct HealthItemsView: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 3) {
-                    Label(title, systemImage: "heart").font(.subheadline.weight(.semibold))
-                    Text(explain).font(.footnote).foregroundStyle(t.textSecondary)
-                }.padding(.vertical, 4).listRowBackground(t.selection)
+                    Label { Text(verbatim: title) } icon: { Image(systemName: "heart") }.font(.subheadline.weight(.semibold))
+                    Text(verbatim: explain).font(.footnote).foregroundStyle(t.textSecondary)
+                }.padding(.vertical, 4).listRowBackground(t.selection).accessibilityElement(children: .combine)
             }
             Section {
                 if rows.isEmpty { Text("Nothing to fix here.").foregroundStyle(t.textTertiary).frame(maxWidth: .infinity).listRowBackground(t.card) }
@@ -500,6 +525,6 @@ struct HealthItemsView: View {
                 }
             }
         }
-        .accountList(t).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .accountList(t).navigationTitle(Text(verbatim: title)).navigationBarTitleDisplayMode(.inline)
     }
 }
