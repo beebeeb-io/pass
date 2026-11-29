@@ -226,7 +226,8 @@ impl PassSession {
 
     /// Unlocks with the 12 words of the master key. Needs a sign-in.
     pub fn unlock_with_recovery_phrase(&self, phrase: String) -> R<()> {
-        Ok(self.ga()?.auth.unlock_with_recovery_phrase(&phrase)?)
+        // First sign-in: the words are proved against the account before any key is installed.
+        Ok(block_on(self.ga()?.auth.unlock_with_phrase_proved(&phrase))?)
     }
 
     /// Drops `pass_root`, every vault key and the decrypted cache. The sign-in stays.
