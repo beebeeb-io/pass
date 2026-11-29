@@ -221,7 +221,7 @@ final class AutoFillModel: ObservableObject {
     /// Ends the save request as saved (new login written, password updated and Done tapped, or nothing to change).
     var completeSave: (() -> Void)?
     @Published var saveStep: SaveStep = .confirm
-    /// PI-09l: the logins saved for the site when none carries the request's user name.
+    /// PI-09l: the logins saved for the site when the request carries no user name.
     @Published var saveCandidates: [AFItem] = []
     /// The login PI-S09 asks about (PI-09l: the ticked row).
     @Published var saveTarget: AFItem?
@@ -366,8 +366,27 @@ final class AutoFillModel: ObservableObject {
         }.max()
     }
 
-    /// Runs once the vault is open. No login for the site: saved as a new login. The password is already saved: nothing
-    /// written. A login with the request's user name: PI-S09. Several logins and none with that name: PI-09l first.
+    /// What a save request does once the vault is open, given the site's logins (best match first).
+    enum SaveChoice: Equatable {
+        case new                 // saved as a new login
+        case done                // that password is already saved: nothing written
+        case confirm(AFItem)     // PI-S09 asks about this login
+        case pick([AFItem])      // PI-09l: the request names no user and the site has several logins
+    }
+
+    /// No login for the site: a new login. The password is already saved: nothing written. A login with the request's
+    /// user name: PI-S09. A user name none of the site's logins has: a new login (a second account), never the pick
+    /// list, so another user name's password is not overwritten. No user name: PI-S09 for one login, PI-09l for several.
+    nonisolated static func saveChoice(matches: [AFItem], user: String, password: String) -> SaveChoice {
+        guard !matches.isEmpty else { return .new }
+        let named: [AFItem] = user.isEmpty ? matches : matches.filter { $0.user.caseInsensitiveCompare(user) == .orderedSame }
+        if named.contains(where: { $0.password == password }) { return .done }
+        guard let t = named.first else { return .new }
+        if user.isEmpty && matches.count > 1 { return .pick(matches) }
+        return .confirm(t)
+    }
+
+    /// Runs once the vault is open: `saveChoice` over the site's logins.
     private func resolveSave(_ req: AFSaveRequest) {
         var scored: [(item: AFItem, score: Int)] = []
         for r in all { if let n = siteScore(r) { scored.append((r, n)) } }
@@ -375,25 +394,12 @@ final class AutoFillModel: ObservableObject {
             if a.score != b.score { return a.score > b.score }
             return a.item.title.localizedCaseInsensitiveCompare(b.item.title) == .orderedAscending
         }
-        let matches: [AFItem] = scored.map { $0.item }
-        guard !matches.isEmpty else { saveNew(req); return }
-        let named: [AFItem] = req.user.isEmpty ? matches : matches.filter { $0.user.caseInsensitiveCompare(req.user) == .orderedSame }
-        if named.contains(where: { $0.password == req.password }) { endSave(); return }
-        if let t = named.first, !req.user.isEmpty || matches.count == 1 {
-            saveTarget = t; saveStep = .confirm
-        } else if matches.count > 1 {
-            saveCandidates = matches; saveTarget = matches.first; saveStep = .pick
-        } else {
-            saveNew(req)   // one login for the site, under another user name: a second account, nothing is overwritten
+        switch Self.saveChoice(matches: scored.map { $0.item }, user: req.user, password: req.password) {
+        case .new: saveNew(req)
+        case .done: endSave()
+        case .confirm(let t): saveTarget = t; saveStep = .confirm
+        case .pick(let list): saveCandidates = list; saveTarget = list.first; saveStep = .pick
         }
-    }
-
-    /// PI-09l's button: on to the question for the ticked login.
-    /// PI-09l "New": a fresh generated password replaces the request's (in memory; never logged).
-    func regenerateNewPassword() {
-        guard let req = saveRequest else { return }
-        let spec = GeneratorSpec(length: 20, lowercase: true, uppercase: true, digits: true, symbols: true)
-        if let p = try? generatePassword(spec: spec) { saveRequest = AFSaveRequest(user: req.user, password: p, title: req.title) }
     }
 
     /// Rough strength of the request's password: length x log2(character classes in use).
@@ -407,6 +413,7 @@ final class AutoFillModel: ObservableObject {
         return pool == 0 ? 0 : Int(Double(p.count) * log2(Double(pool)))
     }
 
+    /// PI-09l's button: on to the question for the ticked login.
     func confirmPick() { if saveTarget != nil { saveStep = .confirm } }
 
     /// PI-S09 Update: the new password goes into that login through the merged save; the old one stays as the previous revision.
@@ -468,8 +475,8 @@ final class AutoFillModel: ObservableObject {
 
     /// Title: the request's own, else the registrable domain. Website: the page (host and path).
     nonisolated private static func writeNew(_ s: PassSession, req: AFSaveRequest, page: SitePage) throws {
-        guard let vault = try Decode.vaults(try s.listVaults()).first else {
-            throw PassFfiError.Failed(message: "No vault to save the login in.")
+        guard let vault = try Decode.ownedVault(try s.listVaults()) else {
+            throw PassFfiError.Failed(message: "No vault of your own to save the login in.")
         }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let site = Site.registrableDomain(page.host) ?? page.host
@@ -1092,20 +1099,13 @@ struct AFSaveBody: View {
             }
             if m.saveRequest != nil {
                 // PI-09l draws the field as its own box, the strength line under it on the sheet, and the header in
-                // sentence case (not AFHeader's small caps).
+                // sentence case (not AFHeader's small caps). The frame's "New" button is left out (wave 10): the
+                // password saved is the one the site submitted, never a generated one.
                 Section {
                     HStack {
                         Text(m.saveRequest?.password ?? "").font(.callout.monospaced()).lineLimit(1).minimumScaleFactor(0.6)
                             .accessibilityIdentifier("af-new-password")
                         Spacer(minLength: 8)
-                        Button { m.regenerateNewPassword() } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "arrow.clockwise").foregroundStyle(t.textSecondary)
-                                Text("New").foregroundStyle(t.text)
-                            }
-                            .font(.footnote.weight(.medium))
-                            .padding(.horizontal, 10).padding(.vertical, 6).background(t.tile, in: Capsule())
-                        }.buttonStyle(.plain).accessibilityIdentifier("af-new-generate")
                     }
                 } header: {
                     Text("New password").font(.footnote).foregroundStyle(t.textSecondary).textCase(nil)

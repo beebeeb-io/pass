@@ -289,7 +289,7 @@ final class PasskeyModel: ObservableObject {
         }
     }
 
-    /// Into an existing login for the rp, or a new login in the first vault.
+    /// Into an existing login for the rp, or a new login in the first vault the account owns (never a shared one).
     nonisolated private static func saveRecord(_ record: [String: Any], rp: String, user: String, session s: PassSession, now: Int64, forceNew: Bool) throws {
         let rows = try rows(s)
         if !forceNew, var r = rows.first(where: { $0.type == "login" && AutoFillModel.matches($0.urls, host: rp) }) {
@@ -299,7 +299,9 @@ final class PasskeyModel: ObservableObject {
             _ = try s.saveItemMerged(vaultId: r.vault, itemId: r.id, itemJson: j)
             return
         }
-        guard let vault = try Decode.vaults(try s.listVaults()).first else { throw PassFfiError.Failed(message: "No vault to save the passkey in.") }
+        guard let vault = try Decode.ownedVault(try s.listVaults()) else {
+            throw PassFfiError.Failed(message: "No vault of your own to save the passkey in.")
+        }
         let item: [String: Any] = [
             "v": 2, "type": "login", "title": rp,
             "fields": [["id": newId(), "name": "username", "kind": "text", "value": user]],
