@@ -34,7 +34,11 @@ final class AppModel: ObservableObject {
     /// The vault that was left: the Vault tab shows LeftVaultView (PI-22r) until another is picked.
     @Published var leftMarker: VaultInfo?
     /// Ids of the vaults shared with this account (kept by ShareModel.refresh): only these can be "left".
-    var sharedVaultIds: Set<String> = []
+    var sharedVaultIds: Set<String> = [] { didSet { shareTick += 1 } }
+    /// Counts the writes of `sharedVaultIds`: the identity write after an unlock waits for ShareModel.refresh with it.
+    private var shareTick = 0
+    /// The vault and revision of the list in `items` (ItemCache): the next load pulls only what changed since.
+    private var shownRevision: (vault: String, revision: UInt64)?
     @Published var unlockWait: Date?
     @Published var faceIdEnabled = false
     @Published var faceIdFailed = false
@@ -74,8 +78,11 @@ final class AppModel: ObservableObject {
     var appFetch: URLSessionFetch { fetch }
 
     nonisolated static var apiBase: String {
-        ProcessInfo.processInfo.environment["BB_API_BASE"]
-            ?? (Bundle.main.object(forInfoDictionaryKey: "BBApiBase") as? String) ?? "https://api.beebeeb.io/api"
+        // Release reads only the Info.plist value the build setting wrote; the environment is a Debug convenience.
+        #if DEBUG
+        if let env = ProcessInfo.processInfo.environment["BB_API_BASE"] { return env }
+        #endif
+        return (Bundle.main.object(forInfoDictionaryKey: "BBApiBase") as? String) ?? "https://api.beebeeb.io/api"
     }
 
     init() {
@@ -83,6 +90,7 @@ final class AppModel: ObservableObject {
         session = PassSession.signedOut(fetch: fetch)
         if store.hasAccount { email = store.email ?? ""; stage = .locked; faceIdEnabled = store.faceIdEnabled }
         else if localExists(storage: GroupStorage.shared) { stage = .localLocked }
+        if !store.hasAccount { ItemCache.clear() }   // no account on this iPhone: no item cache either, whichever path removed the account
         #if DEBUG
         applyDebugStage()
         PasskeyDebug.runSelfCheckIfRequested()   // po-i16
@@ -125,17 +133,17 @@ final class AppModel: ObservableObject {
         }
         if raw.contains("unknown vault") { return SharedGate.vaultGone }
         if raw.contains("wrong_password") || raw.contains("invalid") && raw.contains("credential") {
-            return "Wrong email or password."
+            return String(localized: "Wrong email or password.")
         }
         if raw.contains("network") || raw.contains("offline") || raw.contains("Internet") || raw.contains("connect") {
-            return "You're offline. Check your connection and try again."
+            return String(localized: "You're offline. Check your connection and try again.")
         }
-        if raw.contains("invalid recovery phrase") { return "That master key doesn't match this account. Check each word and try again." }
-        if raw.contains("wrong_words") { return "These words don't match your master key. Check them against what you saved." }
+        if raw.contains("invalid recovery phrase") { return String(localized: "That master key doesn't match this account. Check each word and try again.") }
+        if raw.contains("wrong_words") { return String(localized: "These words don't match your master key. Check them against what you saved.") }
         if raw.contains("code") && (raw.contains("invalid") || raw.contains("expired") || raw.contains("wrong")) {
-            return "That code is wrong or expired. Check it or ask for a new one."
+            return String(localized: "That code is wrong or expired. Check it or ask for a new one.")
         }
-        if raw.contains("rate_limited") { return "Too many tries. Wait a moment and try again." }
+        if raw.contains("rate_limited") { return String(localized: "Too many tries. Wait a moment and try again.") }
         return calm(raw)
     }
 
@@ -143,7 +151,7 @@ final class AppModel: ObservableObject {
     nonisolated static func calm(_ raw: String) -> String {
         let r = raw.lowercased()
         let technical = ["http ", "{", "}", "bad format", "peer_key", "invite_not", "status ", "error domain", "0x", "::", "exception"]
-        if raw.isEmpty || technical.contains(where: { r.contains($0) }) { return "Something went wrong. Nothing was changed. Try again in a moment." }
+        if raw.isEmpty || technical.contains(where: { r.contains($0) }) { return String(localized: "Something went wrong. Nothing was changed. Try again in a moment.") }
         return raw
     }
 
@@ -228,6 +236,7 @@ final class AppModel: ObservableObject {
     func lock() {
         PasskeyIdentities.invalidate()   // pa-112: a sync in flight must not write after this lock; the identities stay (Guus 2026-11-27)
         session.lock(); items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []
+        shownRevision = nil
         faceIdFailed = false
         if localUnlocked {
             // Offline vault: drop the session so no key stays in memory; PI-O04 opens a fresh one.
@@ -286,7 +295,7 @@ final class AppModel: ObservableObject {
             leftMarker = Self.leftMarker(vanished: sel, shared: sharedVaultIds)
         }
         if selected == nil && leftMarker == nil { selected = list2.first }
-        await loadItems()
+        await loadItems(listed: list2)
     }
 
     /// "You left this vault" only for a vault that was shared with this account; any other vanished vault (hidden by travel mode) gives no marker.
@@ -297,20 +306,68 @@ final class AppModel: ObservableObject {
     /// A reload only runs on an unlocked session; on a locked one it would set busy and a raw "locked" error.
     nonisolated static func canLoadVaults(stage: Stage) -> Bool { stage == .unlocked }
 
-    func loadItems() async {
-        guard let v = selected else { items = []; return }
-        let s = session
-        guard let json = await run({ try s.pullItems(vaultId: v.id, since: 0) }),
-              let list = try? Decode.items(json, vault: v.id) else { return }
-        items = list.sorted { $0.item.title.localizedCaseInsensitiveCompare($1.item.title) == .orderedAscending }
-        Task { await PasskeyIdentities.sync(session: s) }   // po-i16: after unlock and every save/delete
+    func loadItems() async { await loadItems(listed: nil) }
+
+    /// Shows the selected vault's list. With nothing of that vault on screen, the list comes first from the sealed
+    /// cache (`ItemCache`); then only the rows since its revision are pulled. Opening, decoding and sorting run off the
+    /// main actor. `listed`: the vault list `loadVaults` just read, so the identity write does not list again.
+    private func loadItems(listed: [VaultInfo]?) async {
+        // No vault selected (left or revoked): its logins leave QuickType at once.
+        guard let v = selected else { items = []; shownRevision = nil; writeIdentities(loaded: [:], listed: listed); return }
+        let s = session, vid = v.id, cached = !localUnlocked   // the offline vault's store is already on this iPhone
+        var shown: (revision: UInt64, items: [VaultItem])?
+        if let r = shownRevision, r.vault == vid, items.first?.vaultId == vid { shown = (r.revision, items) }
+        else if cached {
+            shown = await Task.detached(priority: .userInitiated) { ItemCache.load(session: s, vaultId: vid) }.value
+            guard selected?.id == vid, session === s else { return }
+            if let shown { items = shown.items; shownRevision = (vid, shown.revision) }
+        }
+        let base = shown
+        let pulled: ItemCache.Pulled? = await run {
+            cached ? try ItemCache.pull(session: s, vaultId: vid, shown: base) : try ItemCache.full(session: s, vaultId: vid, cache: false)
+        }
+        guard let p = pulled, selected?.id == vid, session === s else { return }
+        if p.changed { items = p.items }
+        shownRevision = cached ? (vid, p.revision) : nil
+        Task.detached(priority: .utility) { p.persist() }
+        writeIdentities(loaded: [vid: p.items], listed: listed)   // po-i16: after unlock and every save/delete
+    }
+
+    /// The QuickType identities, from the list just loaded: no second pull of the vault on screen. The other vaults come
+    /// from their cache plus the rows since. After a vault load (`listed`) it waits for ShareModel.refresh, so that
+    /// refresh never queues behind this on the session.
+    private func writeIdentities(loaded: [String: [VaultItem]], listed: [VaultInfo]?) {
+        Task { await identityWrite(loaded: loaded, listed: listed) }
+    }
+
+    private func identityWrite(loaded: [String: [VaultItem]], listed: [VaultInfo]?) async {
+        let s = session, cached = !localUnlocked, tick = shareTick
+        await PasskeyIdentities.write(session: s) { [weak self] in
+            if listed != nil { await self?.sharesRefreshed(since: tick) }
+            return try await Task.detached(priority: .utility) {
+                var all: [VaultItem] = []
+                // Not after a vault load: the vault list is read fresh, so a left vault's logins drop out.
+                for v in try listed ?? Decode.vaults(try s.listVaults()) {
+                    if let have = loaded[v.id] { all += have; continue }
+                    let p = cached ? try ItemCache.pull(session: s, vaultId: v.id, shown: nil) : try ItemCache.full(session: s, vaultId: v.id, cache: false)
+                    p.persist()
+                    all += p.items
+                }
+                return all
+            }.value
+        }
+    }
+
+    /// Returns once ShareModel.refresh wrote `sharedVaultIds` after `tick`, or after 3 seconds.
+    private func sharesRefreshed(since tick: Int) async {
+        for _ in 0..<60 where shareTick == tick { try? await Task.sleep(nanoseconds: 50_000_000) }
     }
 
     /// Every return to the foreground (App.swift, after `AutoFillStatus.refresh()`): writes the identities when unlocked and
     /// AutoFill is on. iOS may have changed the store while Pass was away.
     func writeIdentitiesOnForeground() async {
         guard stage == .unlocked, AutoFillStatus.shared.isOn else { return }
-        await PasskeyIdentities.sync(session: session)
+        await identityWrite(loaded: [:], listed: nil)
     }
 
     func totp(_ secret: String) -> TotpState? {
@@ -325,10 +382,12 @@ final class AppModel: ObservableObject {
         let f = fetch
         _ = await run({ f.revoke(); return true })
         await PasskeyIdentities.clear()   // po-i16
+        ItemCache.clear()
         LoginUsage.removeAll()
         session.signOut()
         store.wipe()
         items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []; password = ""; email = ""
+        shownRevision = nil
         SharedGate.invites = 0
         faceIdEnabled = false; faceIdFailed = false
         showSignIn = true
