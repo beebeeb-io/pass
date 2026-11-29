@@ -102,7 +102,7 @@ final class PasskeyModel: ObservableObject {
     // MARK: unlock
 
     func start() async {
-        if !isLocal && !isLinked && store.sealed == nil { phase = .error("Open Beebeeb Pass and sign in first."); return }
+        if !isLocal && !isLinked && store.sealed == nil { phase = .error(String(localized: "Open Beebeeb Pass and sign in first.")); return }
         #if DEBUG
         // Simulator evidence: BB_PASSKEY_DEBUG_PASSWORD unlocks without a Face ID prompt (the sim has no enrolment).
         if let pw = ProcessInfo.processInfo.environment["BB_PASSKEY_DEBUG_PASSWORD"] ?? UserDefaults(suiteName: GroupStorage.groupId)?.string(forKey: "bb-passkey-debug-password") {
@@ -116,7 +116,7 @@ final class PasskeyModel: ObservableObject {
     private func unlockLinked() async {
         guard store.sealedLinked != nil, store.sealedSession != nil else { markLinkedGone(); return }
         phase = .locked; faceIdFailed = false; linkedGone = false
-        switch await store.linkedSecret(reason: "Unlock Beebeeb Pass to use a passkey") {
+        switch await store.linkedSecret(reason: String(localized: "Unlock Beebeeb Pass to use a passkey")) {
         case .secret(let s): await open(secret: Data(s.utf8), password: nil, linked: true)
         case .cancelled, .failed: faceIdFailed = true
         case .gone: markLinkedGone()
@@ -125,21 +125,21 @@ final class PasskeyModel: ObservableObject {
 
     private func markLinkedGone() {
         linkedGone = true
-        phase = .error("Pass couldn't read the vault on this iPhone, so no passkey was used. Open Pass to check it, then try again.")
+        phase = .error(String(localized: "Pass couldn't read the vault on this iPhone, so no passkey was used. Open Pass to check it, then try again."))
     }
 
     func unlockWithFaceId() async {
         if isLinked { await unlockLinked(); return }
         phase = .locked; faceIdFailed = false
         if isLocal {
-            switch await store.localFaceIdSecretResult(reason: "Unlock Beebeeb Pass to use a passkey") {
+            switch await store.localFaceIdSecretResult(reason: String(localized: "Unlock Beebeeb Pass to use a passkey")) {
             case .secret(let s): await open(secret: s, password: nil)
             case .cancelled, .failed: faceIdFailed = true
             case .unavailable: phase = .password
             }
         } else {
             guard store.sealedBio != nil, store.sealedSession != nil else { phase = .password; return }
-            do { await open(secret: Data((try await store.faceIdSecret(reason: "Unlock Beebeeb Pass to use a passkey")).utf8), password: nil) }
+            do { await open(secret: Data((try await store.faceIdSecret(reason: String(localized: "Unlock Beebeeb Pass to use a passkey"))).utf8), password: nil) }
             catch { faceIdFailed = true }
         }
     }
@@ -163,7 +163,7 @@ final class PasskeyModel: ObservableObject {
                     }
                     return .success(try PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: password ?? ""))
                 }
-                guard let sealed, let sealedSession else { throw PassFfiError.Failed(message: "Open Beebeeb Pass and sign in first.") }
+                guard let sealed, let sealedSession else { throw PassFfiError.Failed(message: String(localized: "Open Beebeeb Pass and sign in first.")) }
                 let pw = secret.flatMap { String(data: $0, encoding: .utf8) } ?? password ?? ""
                 try acct.unlockPassword(sealed: sealed, password: pw, sealedSession: sealedSession, deviceId: device)
                 return .success(acct)
@@ -171,11 +171,10 @@ final class PasskeyModel: ObservableObject {
         }.value
         switch result {
         case .failure(let e):
-            let m = AppModelMessage.text(e)
             if linked { markLinkedGone() }
-            else if wasPassword && (m == "Wrong email or password." || m.contains("wrong_password")) { wrongPassword = true; phase = .password }
+            else if wasPassword && AppModelMessage.isWrongPassword(e) { wrongPassword = true; phase = .password }
             else if secret != nil { phase = .password }
-            else { phase = .error(m) }
+            else { phase = .error(AppModelMessage.text(e)) }
         case .success(let s):
             live = s; userVerified = true; stage = "unlocked"
             await afterUnlock(s)
@@ -191,7 +190,7 @@ final class PasskeyModel: ObservableObject {
                 let rows = try await Task.detached { try Self.rows(s) }.value
                 let host = rp
                 let match = rows.first { $0.type == "login" && AutoFillModel.matches($0.urls, host: host) }
-                target = match?.title ?? "New login for \(host)"
+                target = match?.title ?? String(localized: "New login for \(host)")
                 matched = match != nil; saveAsNew = match == nil
                 phase = .confirmRegister
                 _ = req
@@ -209,7 +208,7 @@ final class PasskeyModel: ObservableObject {
                     }
                 }
                 candidates = out
-                if out.isEmpty { phase = .error("No passkey saved for \(rp) in Pass."); return }
+                if out.isEmpty { phase = .error(String(localized: "No passkey saved for \(rp) in Pass.")); return }
                 if credentialID != nil, let only = out.first { await sign(only); return }
                 phase = .pick
             }
@@ -300,7 +299,7 @@ final class PasskeyModel: ObservableObject {
             return
         }
         guard let vault = try Decode.ownedVault(try s.listVaults()) else {
-            throw PassFfiError.Failed(message: "No vault of your own to save the passkey in.")
+            throw PassFfiError.Failed(message: String(localized: "No vault of your own to save the passkey in."))
         }
         let item: [String: Any] = [
             "v": 2, "type": "login", "title": rp,
@@ -379,6 +378,7 @@ final class PasskeyModel: ObservableObject {
 struct PasskeySheet: View {
     @EnvironmentObject var m: PasskeyModel
     @Environment(\.theme) private var t
+    @Environment(\.dynamicTypeSize) private var size
     @State private var password = ""
     @State private var chosen = ""
 
@@ -406,16 +406,16 @@ struct PasskeySheet: View {
         }
     }
 
-    private var title: String { m.isRegister ? "Save a passkey" : "Sign in with a passkey" }
+    private var title: String { m.isRegister ? String(localized: "Save a passkey") : String(localized: "Sign in with a passkey") }
     private var subtitle: String {
-        m.isRegister && !m.registerUser.isEmpty ? "\(m.rp) · \(m.registerUser)" : m.rp
+        m.isRegister && !m.registerUser.isEmpty ? String(localized: "\(m.rp) \u{00B7} \(m.registerUser)") : m.rp
     }
 
     private func titleBlock(_ id: String) -> some View {
         HStack(spacing: 12) {
             AFTile(side: 44, radius: Radius.xl) { Image(systemName: "person.badge.key").font(.title3) }
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.headline).accessibilityIdentifier(id)
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader).accessibilityIdentifier(id)
                 Text(subtitle).font(.subheadline).foregroundStyle(t.textSecondary)
             }
             Spacer()
@@ -428,7 +428,7 @@ struct PasskeySheet: View {
         lockedBody
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    PrimaryButton(title: "Unlock with Face ID", systemImage: "faceid", busy: m.phase == .loading, id: "pk-face-id") {
+                    PrimaryButton(title: String(localized: "Unlock with Face ID"), systemImage: "faceid", busy: m.phase == .loading, id: "pk-face-id") {
                         Task { await m.unlockWithFaceId() }
                     }
                     if !m.isLinked {
@@ -446,26 +446,28 @@ struct PasskeySheet: View {
             VStack(alignment: .leading, spacing: 16) {
                 titleBlock("pk-register-title")
                 Text("Unlock Pass to choose where this passkey goes.").font(.body).foregroundStyle(t.textSecondary)
-                    .lineLimit(1).minimumScaleFactor(0.8)
+                    .lineLimit(size.isAccessibilitySize ? nil : 1).minimumScaleFactor(size.isAccessibilitySize ? 1 : 0.8)
                     .padding(.horizontal, 20).accessibilityIdentifier("pk-locked")
                 Spacer()
             }
         } else {
-            AFMessage(symbol: "lock", title: "Pass is locked",
-                      text: "Unlock to sign in to \(m.rp) with a passkey.", titleId: "pk-locked")
+            AFMessage(symbol: "lock", title: String(localized: "Pass is locked"),
+                      text: String(localized: "Unlock to sign in to \(m.rp) with a passkey."), titleId: "pk-locked")
         }
     }
 
     private var passwordEntry: some View {
-        VStack(spacing: 14) {
-            Text("Enter your password").font(.title2.weight(.semibold)).padding(.top, 20)
-            BBField(label: "Password", icon: "lock", text: $password, secure: true, id: "pk-password",
-                    onSubmit: { Task { await m.unlock(password: password) } }) { EmptyView() }
-            if m.wrongPassword { ErrorLine(text: "Wrong password. Try again.") }
-            PrimaryButton(title: "Unlock", id: "pk-unlock") { Task { await m.unlock(password: password) } }
-            Spacer()
+        ScrollView {
+            VStack(spacing: 14) {
+                Text("Enter your password").font(.title2.weight(.semibold)).padding(.top, 20).accessibilityAddTraits(.isHeader)
+                BBField(label: String(localized: "Password"), icon: "lock", text: $password, secure: true, id: "pk-password",
+                        onSubmit: { Task { await m.unlock(password: password) } }) { EmptyView() }
+                if m.wrongPassword { ErrorLine(text: String(localized: "Wrong password. Try again.")) }
+                PrimaryButton(title: String(localized: "Unlock"), id: "pk-unlock") { Task { await m.unlock(password: password) } }
+            }
+            .padding(.horizontal, 20)
         }
-        .padding(.horizontal, 20)
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     // Registration after unlock (PI-O10b): the target login as the one row.
@@ -478,18 +480,20 @@ struct PasskeySheet: View {
                         Button { m.saveAsNew = false } label: {
                             rowLabel(title: m.target, sub: m.registerUser, trailing: m.saveAsNew ? "" : "checkmark", letter: true)
                         }.buttonStyle(.plain).accessibilityIdentifier("pk-target")
+                            .accessibilityAddTraits(m.saveAsNew ? [] : .isSelected)
                     }
                     Button { m.saveAsNew = true } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "plus").font(.body).frame(width: 34)
+                            Image(systemName: "plus").font(.body).frame(width: 34).accessibilityHidden(true)
                             Text("A new login").font(.body)
                             Spacer()
-                            if m.saveAsNew || !m.matched { Image(systemName: "checkmark").font(.footnote.weight(.semibold)) }
+                            if m.saveAsNew || !m.matched { Image(systemName: "checkmark").font(.footnote.weight(.semibold)).accessibilityHidden(true) }
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("pk-new-login")
+                        .accessibilityAddTraits(m.saveAsNew || !m.matched ? .isSelected : [])
                 } header: { AFHeader("Save into") }
                 Section {
-                    PrimaryButton(title: "Save passkey", id: "pk-create") { Task { await m.createPasskey() } }
+                    PrimaryButton(title: String(localized: "Save passkey"), id: "pk-create") { Task { await m.createPasskey() } }
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 } footer: {
                     Text("The passkey stays in your vault on this iPhone. It syncs only if you turn on sync.")
@@ -508,11 +512,12 @@ struct PasskeySheet: View {
                     ForEach(m.candidates) { c in
                         Button { chosen = c.id } label: { rowLabel(title: c.title, sub: c.user) }
                             .buttonStyle(.plain).accessibilityIdentifier("pk-row-\(c.title)")
+                            .accessibilityAddTraits(c.id == (chosen.isEmpty ? m.candidates.first?.id : chosen) ? .isSelected : [])
                     }
                 }
                 Section {
                     VStack(spacing: 8) {
-                        PrimaryButton(title: "Continue with Face ID", systemImage: "faceid", id: "pk-continue") {
+                        PrimaryButton(title: String(localized: "Continue with Face ID"), systemImage: "faceid", id: "pk-continue") {
                             if let c = m.candidates.first(where: { $0.id == chosen }) ?? m.candidates.first { Task { await m.sign(c) } }
                         }
                         if !m.isLinked {
@@ -542,7 +547,7 @@ struct PasskeySheet: View {
             Spacer()
             if !trailing.isEmpty {
                 Image(systemName: trailing).font(.footnote.weight(.semibold))
-                    .foregroundStyle(trailing == "chevron.right" ? t.textQuaternary : .primary)
+                    .foregroundStyle(trailing == "chevron.right" ? t.textQuaternary : .primary).accessibilityHidden(true)
             }
         }
         .contentShape(Rectangle())
@@ -550,9 +555,9 @@ struct PasskeySheet: View {
 
     // PI-09f shape
     private func errorView(_ msg: String) -> some View {
-        AFMessage(symbol: "exclamationmark.circle", title: "Pass can't use a passkey right now", text: msg, textId: "pk-error", danger: true)
+        AFMessage(symbol: "exclamationmark.circle", title: String(localized: "Pass can't use a passkey right now"), text: msg, textId: "pk-error", danger: true)
             .safeAreaInset(edge: .bottom) {
-                GlassButton(title: "Cancel", id: "pk-error-cancel") { m.cancel() }
+                GlassButton(title: String(localized: "Cancel"), id: "pk-error-cancel") { m.cancel() }
                     .padding(.horizontal, 20).padding(.bottom, 8)
             }
     }

@@ -15,7 +15,11 @@ final class AutoFillStatus: ObservableObject {
             if v == "off" { isOn = false; return }
         }
         #endif
+        let was = isOn
         isOn = await ASCredentialIdentityStore.shared.state().isEnabled
+        // Switched off in Settings: iOS drops the store's identities itself; void any write still in flight so none
+        // (password, one-time code or passkey) is put back. Switched on again: App.swift writes them on this foreground.
+        if was && !isOn { PasskeyIdentities.startClear() }
     }
 
     /// At most one system prompt per 10 s; inside that window it opens Settings instead.
