@@ -93,6 +93,11 @@ pub(crate) fn parse_import(format: &str, data: &[u8], now_ms: i64) -> Result<Imp
         "1password-csv" => beebeeb_pass_import::import_1password_csv(data, now_ms),
         "bitwarden-json" => beebeeb_pass_import::import_bitwarden_json(data, now_ms),
         "chrome-csv" => beebeeb_pass_import::import_chrome_csv(data, now_ms),
+        // Filled in by c5 (cxf) and c6 (the rest); until then they are refused.
+        "cxf" | "bitwarden-csv" | "proton-json" | "proton-csv" | "keepass-xml" | "keepass-csv"
+        | "kdbx" | "apple-passwords-csv" => {
+            return Err(PassFfiError::msg(format!("unsupported format: {format}")));
+        }
         other => return Err(PassFfiError::msg(format!("unknown import format: {other}"))),
     };
     r.map_err(PassFfiError::msg)
@@ -130,7 +135,11 @@ pub(crate) fn preview_of(import: &Import) -> ImportPreview {
 
 /// What an import would add. Nothing is stored; `PassSession::import_commit` writes it.
 #[uniffi::export]
-pub fn import_preview(format: String, data: Vec<u8>) -> Result<ImportPreview, PassFfiError> {
+pub fn import_preview(
+    format: String,
+    data: Vec<u8>,
+    _password: Option<String>,
+) -> Result<ImportPreview, PassFfiError> {
     Ok(preview_of(&parse_import(&format, &data, now_ms())?))
 }
 

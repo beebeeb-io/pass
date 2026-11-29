@@ -18,10 +18,12 @@ pub enum ItemType {
     ApiCredential,
     Document,
     Passkey,
+    /// The account entry of a local vault (c2 fills in its fields).
+    Account,
 }
 
 impl ItemType {
-    pub const ALL: [ItemType; 13] = [
+    pub const ALL: [ItemType; 14] = [
         ItemType::Login,
         ItemType::Note,
         ItemType::Card,
@@ -35,6 +37,7 @@ impl ItemType {
         ItemType::ApiCredential,
         ItemType::Document,
         ItemType::Passkey,
+        ItemType::Account,
     ];
 
     /// Human label, for clients without their own strings.
@@ -53,6 +56,7 @@ impl ItemType {
             ItemType::ApiCredential => "API credential",
             ItemType::Document => "Document",
             ItemType::Passkey => "Passkey",
+            ItemType::Account => "Account",
         }
     }
 
@@ -284,7 +288,7 @@ pub fn template(t: ItemType) -> Vec<FieldSpec> {
         }
         ItemType::Password => vec![fs("Password", Hidden)],
         ItemType::Document => vec![fs("Notes", Multiline)],
-        ItemType::Note | ItemType::Custom | ItemType::Passkey => vec![],
+        ItemType::Note | ItemType::Custom | ItemType::Passkey | ItemType::Account => vec![],
     }
 }
 
