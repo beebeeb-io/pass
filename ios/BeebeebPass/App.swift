@@ -1,7 +1,19 @@
 import SwiftUI
+import UIKit
+
+/// No third-party keyboard anywhere in Pass: a keyboard extension sees every key typed into it, and the editor's
+/// masked fields are plain text fields (iOS refuses custom keyboards only for secure ones). Other extension points
+/// (share, AutoFill, ...) stay allowed.
+final class PassAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     shouldAllowExtensionPointIdentifier extensionPointIdentifier: UIApplication.ExtensionPointIdentifier) -> Bool {
+        extensionPointIdentifier != .keyboard
+    }
+}
 
 @main
 struct BeebeebPassApp: App {
+    @UIApplicationDelegateAdaptor(PassAppDelegate.self) private var appDelegate
     @StateObject private var model = AppModel()
     @StateObject private var autofill = AutoFillStatus.shared
     @Environment(\.scenePhase) private var phase

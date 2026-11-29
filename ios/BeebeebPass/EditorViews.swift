@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // PI-07 .. PI-07i, PI-20: add and edit a login, note, card or identity, with custom fields and a TOTP secret.
 // Logic stays in the crates: saving goes through the uniffi session (seal + PUT), the code check through totpState.
@@ -218,6 +219,8 @@ struct ItemEditor: View {
     @State private var original: Draft?
     @State private var meter: (score: Int, bits: Int)?
     @FocusState private var focus: String?
+    /// The masked field is UIKit-backed, so it reports its own focus (the amber ring).
+    @State private var maskedFocus: String?
     /// New items switch type live; an edit shows the item's type and keeps it (a type change would drop the stored
     /// fields, so the other segments are NEEDS DATA there).
     var onPickKind: ((NewKind) -> Void)? = nil
@@ -244,14 +247,27 @@ struct ItemEditor: View {
         let s = draft.totp.trimmingCharacters(in: .whitespaces)
         return submitted && !s.isEmpty && app.totp(s) == nil ? "That isn't a valid authenticator secret." : nil
     }
-    /// A website needs a scheme and a host: "crm northwind" is not an address.
-    private var urlError: String? {
-        let s = draft.url.trimmingCharacters(in: .whitespaces)
-        guard submitted, !s.isEmpty else { return nil }
-        if !s.contains(where: \.isWhitespace), let c = URLComponents(string: s),
-           let scheme = c.scheme?.lowercased(), scheme == "http" || scheme == "https",
-           let h = c.host, h.contains(".") || h == "localhost" { return nil }
-        return "Enter the full address, for example https://crm.northwind.studio."
+    private var urlError: String? { submitted ? Self.websiteError(draft.url) : nil }
+
+    /// The Website rule. Valid: empty, http(s):// with a host, or a host / host+path without a scheme ("github.com",
+    /// "login.github.com/orgs/x": logins saved from a prompt or a passkey store no scheme, SiteMatch adds https://).
+    /// The host needs a dot, or is localhost. Not valid: spaces ("crm northwind"), a single word, any other scheme.
+    /// The value is saved as typed.
+    static func websiteError(_ raw: String) -> String? {
+        let s = raw.trimmingCharacters(in: .whitespaces)
+        if s.isEmpty { return nil }
+        let copy = "Enter the full address, for example https://crm.northwind.studio."
+        guard !s.contains(where: \.isWhitespace) else { return copy }
+        let lower = s.lowercased()
+        let full: String
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") { full = s }
+        else if s.contains("://") { return copy }
+        else { full = "https://" + s }
+        // "mailto:a@b.co" behind the added https:// parses as user info, "javascript:x" as a dotless host: refused.
+        guard let c = URLComponents(string: full), c.user == nil, c.password == nil, let h = c.host?.lowercased() else { return copy }
+        if h == "localhost" { return nil }
+        let labels = h.split(separator: ".", omittingEmptySubsequences: false)
+        return labels.count >= 2 && !labels.contains(where: \.isEmpty) ? nil : copy
     }
     private var isLogin: Bool { draft.type == "login" }
     private var isNote: Bool { draft.type == "note" }
@@ -340,9 +356,11 @@ struct ItemEditor: View {
 
     private func frameFill(_ id: String, error: Bool) -> some View {
         RoundedRectangle(cornerRadius: Radius.xl).fill(error ? t.red.opacity(0.08) : t.field)
-            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(error ? t.red.opacity(0.6) : focus == id ? t.accent : t.cardBorder,
-                                                                      lineWidth: error || focus == id ? 1.5 : 0.5))
+            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(error ? t.red.opacity(0.6) : focused(id) ? t.accent : t.cardBorder,
+                                                                      lineWidth: error || focused(id) ? 1.5 : 0.5))
     }
+
+    private func focused(_ id: String) -> Bool { focus == id || maskedFocus == id }
 
     private func input(_ id: String, icon: String? = nil, placeholder: String, text: Binding<String>, secure: Bool = false,
                        mono: Bool = false, error: Bool = false, url: Bool = false, keyboard: UIKeyboardType = .default) -> some View {
@@ -354,26 +372,23 @@ struct ItemEditor: View {
                                 @ViewBuilder trailing: () -> T) -> some View {
         HStack(spacing: 10) {
             if let icon { Image(systemName: icon).foregroundStyle(t.textTertiary).frame(width: 18) }
-            Group {
-                if secure {
-                    // Dots are drawn here over a clear plain TextField: iOS leaves secure text out of screenshots, and a
-                    // SecureField next to a user name field is what makes iOS offer "Save Password?" (task 59).
-                    ZStack(alignment: .leading) {
-                        TextField(placeholder, text: text).foregroundStyle(.clear).tint(t.accent)
-                        if !text.wrappedValue.isEmpty {
-                            Text(String(repeating: "\u{2022}", count: text.wrappedValue.count)).foregroundStyle(t.text)
-                                .lineLimit(1).allowsHitTesting(false).accessibilityHidden(true)
-                        }
-                    }
-                } else { TextField(placeholder, text: text) }
+            if secure {
+                // Dots are drawn over a clear plain text field: a secure field next to a user name field is what makes
+                // iOS offer "Save Password?" (task 59). MaskedField closes what the clear text would leave open.
+                MaskedField(id: id, placeholder: placeholder, text: text, mono: mono,
+                            keyboard: keyboard == .default ? .asciiCapable : keyboard, tint: t.accent, dots: t.text) {
+                    maskedFocus = $0 ? id : (maskedFocus == id ? nil : maskedFocus)
+                }
+            } else {
+                TextField(placeholder, text: text)
+                    .focused($focus, equals: id)
+                    .font(mono ? .bbMono : .body)
+                    .textInputAutocapitalization(url || mono || icon != nil ? .never : .sentences)
+                    .autocorrectionDisabled(url || mono || icon != nil)
+                    .textContentType(nil)
+                    .keyboardType(url ? .URL : keyboard)
+                    .accessibilityIdentifier(id)
             }
-            .focused($focus, equals: id)
-            .font(mono ? .bbMono : .body)
-            .textInputAutocapitalization(url || mono || icon != nil || secure ? .never : .sentences)
-            .autocorrectionDisabled(url || mono || icon != nil || secure)
-            .textContentType(nil)
-            .keyboardType(url ? .URL : secure && keyboard == .default ? .asciiCapable : keyboard)
-            .accessibilityIdentifier(id)
             trailing()
         }
         .padding(.horizontal, 14).frame(minHeight: 46)
@@ -530,6 +545,112 @@ struct ItemEditor: View {
     }
 }
 
+/// A masked value (password, card number, hidden or one-time-code field) while the eye is off: a plain text field with
+/// clear text and the dots drawn over it. Not a secure field and no password content type, so iOS never offers
+/// "Save Password?". What clear text would leave open is closed here (review A2):
+/// - VoiceOver and UI tests read "N characters", never the text;
+/// - the edit menu offers Paste only: no copy, cut, select, share, look up or translate, and no drag out;
+/// - nothing is learned from it (no autocorrect, spell check or predictions).
+/// Third-party keyboards are refused for the whole app (PassAppDelegate).
+struct MaskedField: View {
+    let id: String
+    let placeholder: String
+    @Binding var text: String
+    var mono = false
+    var keyboard: UIKeyboardType = .asciiCapable
+    let tint: Color
+    let dots: Color
+    var onFocus: (Bool) -> Void = { _ in }
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            MaskedInput(id: id, placeholder: placeholder, text: $text, mono: mono, keyboard: keyboard, tint: tint, onFocus: onFocus)
+            if !text.isEmpty {
+                Text(String(repeating: "\u{2022}", count: text.count)).font(mono ? .bbMono : .body).foregroundStyle(dots)
+                    .lineLimit(1).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+    }
+
+    /// What accessibility reads for a masked value of this text: the length only.
+    static func spoken(_ text: String) -> String { text.count == 1 ? "1 character" : "\(text.count) characters" }
+}
+
+final class MaskedTextField: UITextField {
+    /// Paste stays; every other edit-menu action (copy, cut, select, select all, share, look up, translate, ...) is off.
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        action == #selector(paste(_:)) && super.canPerformAction(action, withSender: sender)
+    }
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        for m in [UIMenu.Identifier.lookup, .share, .learn, .replace, .autoFill, .textStyle, .speech] { builder.remove(menu: m) }
+    }
+    override var accessibilityValue: String? {
+        get { (text ?? "").isEmpty ? super.accessibilityValue : MaskedField.spoken(text ?? "") }
+        set { super.accessibilityValue = newValue }
+    }
+}
+
+private struct MaskedInput: UIViewRepresentable {
+    let id: String
+    let placeholder: String
+    @Binding var text: String
+    let mono: Bool
+    let keyboard: UIKeyboardType
+    let tint: Color
+    let onFocus: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> MaskedTextField {
+        let f = MaskedTextField()
+        f.delegate = context.coordinator
+        f.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        f.textColor = .clear
+        f.isSecureTextEntry = false
+        f.textContentType = nil
+        f.autocapitalizationType = .none
+        f.autocorrectionType = .no
+        f.spellCheckingType = .no
+        f.smartQuotesType = .no
+        f.smartDashesType = .no
+        f.smartInsertDeleteType = .no
+        f.inlinePredictionType = .no
+        f.textDragInteraction?.isEnabled = false
+        f.adjustsFontForContentSizeCategory = true
+        f.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        f.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        f.accessibilityIdentifier = id
+        return f
+    }
+
+    func updateUIView(_ f: MaskedTextField, context: Context) {
+        context.coordinator.parent = self
+        if f.text != text { f.text = text }
+        if f.placeholder != placeholder { f.placeholder = placeholder }
+        if !placeholder.isEmpty { f.accessibilityLabel = placeholder }
+        let body = UIFont.preferredFont(forTextStyle: .body)
+        f.font = mono ? UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: UIFont.labelFontSize, weight: .regular)) : body
+        if f.keyboardType != keyboard { f.keyboardType = keyboard }
+        f.tintColor = UIColor(tint)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: MaskedTextField, context: Context) -> CGSize? {
+        let i = uiView.intrinsicContentSize
+        let w = proposal.width ?? i.width
+        return CGSize(width: w.isFinite ? w : i.width, height: i.height)
+    }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: MaskedInput
+        init(_ p: MaskedInput) { parent = p }
+        @objc func changed(_ f: UITextField) { if parent.text != f.text ?? "" { parent.text = f.text ?? "" } }
+        func textFieldDidBeginEditing(_ f: UITextField) { parent.onFocus(true) }
+        func textFieldDidEndEditing(_ f: UITextField) { parent.onFocus(false) }
+        func textFieldShouldReturn(_ f: UITextField) -> Bool { f.resignFirstResponder(); return true }
+    }
+}
+
 private let fieldKinds: [(label: String, kind: String, icon: String, hint: String)] = [
     ("Text", "text", "textformat", "A label and a value"),
     ("Hidden", "hidden", "eye.slash", "Masked until you reveal it"),
@@ -609,15 +730,16 @@ private struct NameFieldView: View {
                 Text("This is also the name an agent uses to ask for it.").font(.footnote).foregroundStyle(t.textSecondary).padding(.leading, 4)
                     .padding(.bottom, 14)
                 Text("Value").font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
-                ZStack(alignment: .leading) {
-                    TextField("Value", text: $value).foregroundStyle(masked ? .clear : t.text).tint(t.accent)
-                        .accessibilityIdentifier("new-field-value")
-                    if masked && !value.isEmpty {
-                        Text(String(repeating: "\u{2022}", count: value.count)).foregroundStyle(t.text)
-                            .lineLimit(1).allowsHitTesting(false).accessibilityHidden(true)
+                Group {
+                    if masked {
+                        MaskedField(id: "new-field-value", placeholder: "Value", text: $value, mono: true, keyboard: .default,
+                                    tint: t.accent, dots: t.text)
+                    } else {
+                        TextField("Value", text: $value).foregroundStyle(t.text).tint(t.accent)
+                            .font(.body).textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(nil)
+                            .accessibilityIdentifier("new-field-value")
                     }
                 }
-                    .font(masked ? .bbMono : .body).textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(nil)
                     .padding(.horizontal, 14).frame(minHeight: 46)
                     .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
                     .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
