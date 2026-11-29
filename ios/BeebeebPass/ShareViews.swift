@@ -359,7 +359,7 @@ private struct DestructiveButton: View {
         Button(role: .destructive, action: action) {
             ZStack { if busy { ProgressView() } else { Text(title).font(.headline) } }.frame(maxWidth: .infinity)
         }
-        .buttonStyle(.glassProminent).controlSize(.large).tint(t.dark ? t.red : .oklch(0.62, 0.21, 25)).foregroundStyle(.white)   // the frames' --color-red
+        .buttonStyle(.glassProminent).controlSize(.large).tint(t.red).foregroundStyle(.white)
         .disabled(busy).accessibilityIdentifier(id)
     }
 }
@@ -1078,9 +1078,11 @@ private struct PersonLine: View {
     var sub: String?
     let pill: InvitePill
     var compact = false   // PI-21o: rows as tall as their text, no minimum
+    var tint: Color?      // PI-21o: the frame tints each person's avatar; nil keeps the plain tile
     var body: some View {
         HStack(spacing: 12) {
-            Text(initial.uppercased()).font(.subheadline.weight(.semibold)).frame(width: avatar, height: avatar).background(t.tile, in: Circle())
+            Text(initial.uppercased()).font(.subheadline.weight(.semibold)).foregroundStyle(tint == nil ? t.text : Color.black.opacity(0.85))
+                .frame(width: avatar, height: avatar).background(tint ?? t.tile, in: Circle())
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.body).lineLimit(1).truncationMode(.middle)
                 if let sub { Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(1) }
@@ -1089,6 +1091,14 @@ private struct PersonLine: View {
             pill
         }.padding(.horizontal, 14).padding(.vertical, compact ? 4 : 10).frame(minHeight: compact ? nil : 56)
     }
+}
+
+/// PI-21o: the board's avatar tints, one per person by their place in the list (pink, then beige, as the frame draws them).
+private func personTint(_ index: Int, dark: Bool) -> Color {
+    let light: [(Double, Double, Double)] = [(247, 203, 202), (231, 217, 189)]
+    let night: [(Double, Double, Double)] = [(205, 147, 146), (188, 168, 128)]
+    let c = (dark ? night : light)[index % 2]
+    return Color(.sRGB, red: c.0 / 255, green: c.1 / 255, blue: c.2 / 255, opacity: 1)
 }
 
 private func inviteCard<C: View>(_ t: Theme, @ViewBuilder _ c: () -> C) -> some View {
@@ -1357,12 +1367,12 @@ struct CancelInviteSheet: View {
             if let error { InviteBanner(kind: .err, title: "Couldn't cancel the invite", text: error, id: "cancel-invite-error") }
             Text("PEOPLE WITH ACCESS").font(.footnote).tracking(0.4).foregroundStyle(t.textTertiary).padding(.leading, 16).padding(.top, 8).padding(.bottom, -4)
             inviteCard(t) {
-                ForEach(shares.members) { m in
-                    PersonLine(initial: String(m.email.prefix(1)), title: m.email, pill: InvitePill(text: m.role == "owner" ? "Owner, you" : InviteMap.roleWord(m.role)), compact: true)
+                ForEach(Array(shares.members.enumerated()), id: \.element.id) { i, m in
+                    PersonLine(initial: String(m.email.prefix(1)), title: m.email, pill: InvitePill(text: m.role == "owner" ? "Owner, you" : InviteMap.roleWord(m.role)), compact: true, tint: personTint(i, dark: t.dark))
                         .accessibilityElement(children: .combine).accessibilityIdentifier("cancel-invite-person")
                     Divider().overlay(t.separator).padding(.leading, 58)
                 }
-                PersonLine(initial: String(label.prefix(1)), title: label, sub: InviteMap.roleWord(invite.role), pill: InvitePill(text: "Pending"), compact: true)
+                PersonLine(initial: String(label.prefix(1)), title: label, sub: InviteMap.roleWord(invite.role), pill: InvitePill(text: "Pending"), compact: true, tint: personTint(shares.members.count, dark: t.dark))
                     .accessibilityElement(children: .combine).accessibilityIdentifier("cancel-invite-person")
             }
             DestructiveButton(title: error == nil ? "Cancel the invite" : "Try again", busy: working, id: "cancel-invite-confirm") { Task { await run() } }
