@@ -59,6 +59,7 @@ struct AutoFillSetupView: View {
                 .frame(minWidth: badge, minHeight: badge)
                 .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(text).font(.body).frame(maxWidth: .infinity, alignment: .leading)
                 if let sub {
@@ -66,7 +67,7 @@ struct AutoFillSetupView: View {
                     Text(sub).font(.caption.monospaced()).foregroundStyle(t.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }.fixedSize(horizontal: false, vertical: true)
-        }.padding(.vertical, 4).accessibilityElement(children: .combine)
+            }.fixedSize(horizontal: false, vertical: true).accessibilityElement(children: .combine)
+        }.padding(.vertical, 4)
     }
 }
