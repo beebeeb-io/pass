@@ -2,7 +2,8 @@ import XCTest
 import Security
 @testable import Beebeeb_Pass
 
-/// Simulator only: writes Drive-shaped items into the shared group and removes them again.
+/// Simulator only: writes Drive-shaped items into the shared group and removes them again. On a device that group
+/// holds the real Drive sign-in, so every test is skipped there before anything is written or deleted.
 final class DriveKeychainTests: XCTestCase {
     private let pass = URL(string: "https://api.beebeeb.io")!
     private let g = DriveKeychain.group
@@ -52,8 +53,20 @@ final class DriveKeychainTests: XCTestCase {
         return n
     }
 
-    override func setUp() { wipe() }
-    override func tearDown() { wipe() }
+    override func setUpWithError() throws {
+        #if targetEnvironment(simulator)
+        wipe()
+        #else
+        throw XCTSkip("simulator only: these tests write and delete items in the keychain group shared with Drive")
+        #endif
+    }
+
+    // tearDown also runs after a skipped setUp, so the wipe is guarded here too.
+    override func tearDown() {
+        #if targetEnvironment(simulator)
+        wipe()
+        #endif
+    }
 
     func testAbsentIsNil() { XCTAssertNil(DriveKeychain.detect(passApiBase: pass)) }
 

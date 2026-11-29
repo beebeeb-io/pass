@@ -2,12 +2,26 @@ import XCTest
 import Security
 @testable import Beebeeb_Pass
 
+/// Simulator only: `KeyStore.wipe()` deletes the account and linked Pass keys. On a device those are the real ones,
+/// so every test is skipped there before anything is written or deleted.
 final class KeyStoreLinkedTests: XCTestCase {
     private let ks = KeyStore()
     private let service = "io.beebeeb.pass.vault"
 
-    override func setUp() { ks.wipe() }
-    override func tearDown() { ks.wipe() }
+    override func setUpWithError() throws {
+        #if targetEnvironment(simulator)
+        ks.wipe()
+        #else
+        throw XCTSkip("simulator only: these tests write and wipe the Pass keychain items, linked keys included")
+        #endif
+    }
+
+    // tearDown also runs after a skipped setUp, so the wipe is guarded here too.
+    override func tearDown() {
+        #if targetEnvironment(simulator)
+        ks.wipe()
+        #endif
+    }
 
     private func group(_ account: String, service: String? = nil) -> String? {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
