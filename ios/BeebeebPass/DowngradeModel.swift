@@ -27,7 +27,7 @@ final class DowngradeModel: ObservableObject {
     /// Owned vaults copied; shared vaults are never in the run.
     private(set) var copiedIds: [String] = []
     private let session: PassSession
-    private let note = "The copy failed and nothing was kept on this iPhone. Your account is unchanged. Try again."
+    private let note = String(localized: "The copy failed and nothing was kept on this iPhone. Your account is unchanged. Try again.")
 
     init(session: PassSession) { self.session = session }
 
@@ -58,8 +58,13 @@ final class DowngradeModel: ObservableObject {
             words = (try? s.localPhraseWords()) ?? []
             step = .report
         } catch {
-            let raw = AppModel.message(error)
-            self.error = raw.contains("already_exists") ? "This iPhone already has an offline vault." : raw.contains("verify") ? note : raw
+            // The core's code decides the sentence, and only when `AppModel.message` had no sentence of its own for
+            // it (it then hands the code back as it came).
+            let shown = AppModel.message(error)
+            var code = ""
+            if case PassFfiError.Failed(let m) = error, m == shown { code = m }
+            self.error = code.contains("already_exists") ? String(localized: "This iPhone already has an offline vault.")
+                : code.contains("verify") ? note : shown
             step = .password
         }
     }

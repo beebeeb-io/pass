@@ -32,15 +32,20 @@ final class ActivityModel: ObservableObject {
     }
 
     nonisolated static func describe(_ new: PassItem, _ old: PassItem?) -> String {
-        guard let old else { return "Added \(new.typeLabel.lowercased())" }
+        guard let old else {
+            return String(localized: "Added \(new.typeLabel.lowercased())", comment: "Activity: an item was made; the value is its type, such as login")
+        }
+        // Field names are the item's own data; the four fixed parts are words of the app.
         var changed: [String] = []
-        if new.title != old.title { changed.append("title") }
+        if new.title != old.title { changed.append(String(localized: "title", comment: "Activity: the part of an item that changed")) }
         let names = Set(new.fields.map(\.name)).union(old.fields.map(\.name))
         for n in names.sorted() where new.field(n) != old.field(n) { changed.append(n) }
-        if new.urls != old.urls { changed.append("website") }
-        if new.notes != old.notes { changed.append("notes") }
-        if new.totp != old.totp { changed.append("one-time code") }
-        return changed.isEmpty ? "Edited" : "Changed " + changed.joined(separator: ", ")
+        if new.urls != old.urls { changed.append(String(localized: "website", comment: "Activity: the part of an item that changed")) }
+        if new.notes != old.notes { changed.append(String(localized: "notes", comment: "Activity: the part of an item that changed")) }
+        if new.totp != old.totp { changed.append(String(localized: "one-time code", comment: "Activity: the part of an item that changed")) }
+        if changed.isEmpty { return String(localized: "Edited", comment: "Activity: an item changed, no part named") }
+        return String(localized: "Changed \(changed.formatted(.list(type: .and, width: .narrow)))",
+                      comment: "Activity: the value is the list of parts that changed, such as title, notes")
     }
 }
 
@@ -49,6 +54,15 @@ final class ActivityModel: ObservableObject {
 struct AgentRequest: Identifiable {
     enum Outcome: String {
         case released = "Released", timedOut = "Timed out", denied = "Denied", notDelivered = "Not delivered"
+        /// The badge text. The raw value stays the English key.
+        var label: LocalizedStringResource {
+            switch self {
+            case .released: "Released"
+            case .timedOut: "Timed out"
+            case .denied: "Denied"
+            case .notDelivered: "Not delivered"
+            }
+        }
         var symbol: String {
             switch self {
             case .released: "checkmark"
@@ -100,7 +114,17 @@ struct ActivityView: View {
     @StateObject private var model = ActivityModel()
     @State private var chip = "All"
     @ScaledMetric(relativeTo: .title2) private var emptyTile: CGFloat = 52
-    private static let chips = ["All", "Released", "Denied", "Failed"]
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// The chip's key (filter value and identifier) and the word drawn on it.
+    private static let chips: [(key: String, title: LocalizedStringResource)] = [
+        ("All", "All"), ("Released", "Released"), ("Denied", "Denied"), ("Failed", "Failed")]
+
+    /// Day header dates. English keeps the frames' order ("2 Nov", "Fri 30 Oct"); other languages use their own.
+    private static func dayFormatter(_ fixed: String, template: String) -> DateFormatter {
+        let f = DateFormatter()
+        if Locale.current.language.languageCode == .english { f.dateFormat = fixed } else { f.setLocalizedDateFormatFromTemplate(template) }
+        return f
+    }
 
     /// Agent requests and the moment that counts as now for their day labels. nil = no source (NEEDS DATA): every
     /// build but a DEBUG one started with BB_DEBUG_ACTIVITY=agents, which lists PI-14's rows.
@@ -123,8 +147,8 @@ struct ActivityView: View {
     private var agentDays: [(String, [AgentRequest])] {
         guard let now = agents?.now else { return [] }
         let cal = Calendar.current
-        let short = DateFormatter(); short.dateFormat = "d MMM"
-        let long = DateFormatter(); long.dateFormat = "EEE d MMM"
+        let short = Self.dayFormatter("d MMM", template: "dMMM")
+        let long = Self.dayFormatter("EEE d MMM", template: "EEEdMMM")
         let today = cal.startOfDay(for: now)
         var order: [Date] = []
         var buckets: [Date: [AgentRequest]] = [:]
@@ -135,13 +159,16 @@ struct ActivityView: View {
         }
         return order.map { d in
             let back = cal.dateComponents([.day], from: d, to: today).day
-            let label = back == 0 ? "Today, \(short.string(from: d))" : back == 1 ? "Yesterday, \(short.string(from: d))" : long.string(from: d)
-            return (label.uppercased(), buckets[d] ?? [])
+            let label = back == 0 ? String(localized: "Today, \(short.string(from: d))", comment: "Activity day header; the value is a date such as 2 Nov")
+                : back == 1 ? String(localized: "Yesterday, \(short.string(from: d))", comment: "Activity day header; the value is a date such as 1 Nov")
+                : long.string(from: d)
+            return (label, buckets[d] ?? [])
         }
     }
     private var days: [(String, [ActivityEntry])] {
         let cal = Calendar.current
-        let f = DateFormatter(); f.dateFormat = "EEE, d MMM"
+        let f = Self.dayFormatter("EEE, d MMM", template: "EEEdMMM")
+        let short = Self.dayFormatter("d MMM", template: "dMMM")
         var order: [Date] = []
         var buckets: [Date: [ActivityEntry]] = [:]
         for e in shown {
@@ -150,9 +177,10 @@ struct ActivityView: View {
             buckets[d, default: []].append(e)
         }
         return order.map { d in
-            let label = cal.isDateInToday(d) ? "Today, \(d.formatted(.dateTime.day().month(.abbreviated)))"
-                : cal.isDateInYesterday(d) ? "Yesterday, \(d.formatted(.dateTime.day().month(.abbreviated)))" : f.string(from: d)
-            return (label.uppercased(), buckets[d] ?? [])
+            let label = cal.isDateInToday(d) ? String(localized: "Today, \(short.string(from: d))", comment: "Activity day header; the value is a date such as 2 Nov")
+                : cal.isDateInYesterday(d) ? String(localized: "Yesterday, \(short.string(from: d))", comment: "Activity day header; the value is a date such as 1 Nov")
+                : f.string(from: d)
+            return (label, buckets[d] ?? [])
         }
     }
 
@@ -162,13 +190,15 @@ struct ActivityView: View {
 
     /// PI-O07: a local vault has no feed; the Offline pill and the needs-sync card under the large title.
     private var localBody: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: Space.sm) {
+        // The pill beside its line as PI-O07 draws it; one under the other at the accessibility sizes.
+        let line = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.sm)) : AnyLayout(HStackLayout(spacing: Space.sm))
+        return VStack(spacing: 0) {
+            line {
                 OfflinePill()
                 Text("On this iPhone only").font(.body).foregroundStyle(t.textSecondary)
                     .accessibilityIdentifier("local-only-label")
-                Spacer(minLength: 0)
-            }.padding(.horizontal, Space.lg).padding(.top, Space.sm)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Space.lg).padding(.top, Space.sm)
             NeedsSyncCard(area: "Activity", title: "Activity needs sync", icon: "waveform.path.ecg",
                           message: "Activity across your devices and agent approvals need a Beebeeb account. Your vault stays encrypted; we still can't read it.", largeTitle: true)
         }
@@ -189,18 +219,23 @@ struct ActivityView: View {
                     .accessibilityIdentifier("activity-subtitle")
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.sm) {
-                        ForEach(Self.chips, id: \.self) { c in
-                            Button { chip = c } label: {
-                                Text(c).font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(chip == c ? t.surface : t.textSecondary)
+                        ForEach(Self.chips, id: \.key) { c in
+                            Button { chip = c.key } label: {
+                                Text(c.title).font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(chip == c.key ? t.surface : t.textSecondary)
                                     .padding(.horizontal, 14).padding(.vertical, 7)
-                                    .background(chip == c ? t.text : t.badge, in: Capsule())
+                                    .background(chip == c.key ? t.text : t.badge, in: Capsule())
+                                    // The chip is drawn 34 pt high; its tap area is 44 pt.
+                                    .frame(minHeight: 44).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                                .accessibilityIdentifier("activity-chip-\(c)")
+                                .accessibilityAddTraits(chip == c.key ? .isSelected : [])
+                                .accessibilityIdentifier("activity-chip-\(c.key)")
                         }
                     }
                 }
+                // Takes back what the taller tap area adds, so the chips sit where PI-14 draws them.
+                .padding(.vertical, -5)
               }
               .textCase(nil).listRowInsets(EdgeInsets())
             }
@@ -232,21 +267,21 @@ struct ActivityView: View {
                 }
             }
             ForEach(days, id: \.0) { label, rows in
-                Section(label) {
+                Section {
                     ForEach(rows) { e in
                         row(e).accessibilityElement(children: .combine).accessibilityIdentifier("activity-row-\(e.title)")
                             .listRowBackground(t.card)
                     }
-                }
+                } header: { Text(verbatim: label).textCase(.uppercase) }
             }
             ForEach(agentDays, id: \.0) { label, rows in
-                Section(label) {
+                Section {
                     ForEach(rows) { r in
                         agentRow(r).accessibilityElement(children: .combine)
                             .accessibilityIdentifier("activity-row-\(r.title)")
                             .listRowBackground(t.card)
                     }
-                }
+                } header: { Text(verbatim: label).textCase(.uppercase) }
             }
         }
         // PI-14: the grouped page colour behind the cards, so the day groups read as cards in light mode too.
@@ -260,37 +295,46 @@ struct ActivityView: View {
 
     private func row(_ e: ActivityEntry) -> some View {
         let created = e.kind == "created"
+        let big = typeSize.isAccessibilitySize
+        let badge = (created ? Text("Added", comment: "Activity badge: the item was made") : Text("Edited", comment: "Activity badge: the item was changed"))
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background(created ? t.green.opacity(0.15) : t.badge, in: Capsule())
+            .foregroundStyle(created ? t.green : t.textSecondary)
         return HStack(spacing: Space.md) {
             IconTile(systemName: created ? "plus" : "pencil")
-            VStack(alignment: .leading, spacing: 2) {
-                Text(e.title).font(.body.weight(.medium)).lineLimit(1)
-                Text("\(e.detail) · \(time(e.at))").font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(1)
+            VStack(alignment: .leading, spacing: big ? 6 : 2) {
+                Text(verbatim: e.title).font(.body.weight(.medium)).lineLimit(big ? nil : 1)
+                Text(verbatim: "\(e.detail) · \(time(e.at))").font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(big ? nil : 1)
+                // At the accessibility sizes the badge moves under the text, so both lines wrap in full.
+                if big { badge }
             }
             Spacer(minLength: Space.sm)
-            Text(created ? "Added" : "Edited").font(.caption.weight(.semibold))
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(created ? t.green.opacity(0.15) : t.badge, in: Capsule())
-                .foregroundStyle(created ? t.green : t.textSecondary)
+            if !big { badge }
         }
     }
     /// PI-14: status tile, the item's title with the field's name in mono, "<tool> on <device> · time", and the
     /// outcome badge. Released is green, Not delivered red, Timed out and Denied neutral.
     private func agentRow(_ r: AgentRequest) -> some View {
         let tone: Color? = r.outcome == .released ? t.green : r.outcome == .notDelivered ? t.red : nil
+        let big = typeSize.isAccessibilitySize
+        let badge = Text(r.outcome.label).font(.caption.weight(.semibold)).lineLimit(1).fixedSize()
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background(tone?.opacity(0.15) ?? t.badge, in: Capsule())
+            .foregroundStyle(r.outcome == .notDelivered ? t.redText : tone ?? t.text)
         return HStack(spacing: Space.md) {
             IconTile(systemName: r.outcome.symbol, tint: tone ?? t.text, fill: tone?.opacity(0.15))
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(Text(r.title).font(.body.weight(.medium))) \(Text(r.field).font(.caption.monospaced()).foregroundStyle(t.textSecondary))")
-                    .lineLimit(1)
-                Text("\(r.requester) · \(time(Int64(r.at.timeIntervalSince1970 * 1000)))").font(.subheadline)
-                    .foregroundStyle(t.textSecondary).lineLimit(1)
+            VStack(alignment: .leading, spacing: big ? 6 : 2) {
+                Text("\(Text(verbatim: r.title).font(.body.weight(.medium))) \(Text(verbatim: r.field).font(.caption.monospaced()).foregroundStyle(t.textSecondary))")
+                    .lineLimit(big ? nil : 1)
+                Text(verbatim: "\(r.requester) · \(time(Int64(r.at.timeIntervalSince1970 * 1000)))").font(.subheadline)
+                    .foregroundStyle(t.textSecondary).lineLimit(big ? nil : 1)
+                // At the accessibility sizes the badge moves under the text, so both lines wrap in full.
+                if big { badge }
             }
             // The badge keeps its width; the two lines take the rest, so the time is cut only beside a wide badge.
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(r.outcome.rawValue).font(.caption.weight(.semibold)).lineLimit(1).fixedSize()
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(tone?.opacity(0.15) ?? t.badge, in: Capsule())
-                .foregroundStyle(r.outcome == .notDelivered ? t.redText : tone ?? t.text)
+            if !big { badge }
         }
     }
     private func time(_ ms: Int64) -> String {
