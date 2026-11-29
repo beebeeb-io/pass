@@ -145,6 +145,7 @@ struct VaultListView: View {
                         }.accessibilityIdentifier("shared-with-me-row")
                     }
                 }
+                .listSectionSpacing(0)   // the next section's letter header draws the gap
             }
             if !query.isEmpty && groups.isEmpty {
                 Section {
@@ -177,14 +178,20 @@ struct VaultListView: View {
                 }
             }
             ForEach(searching ? [] : groups, id: \.0) { letter, rows in
-                Section(letter) {
+                // PI-03: 16 pt from the card above to the letter, 10 pt from the letter to its card (the header draws both).
+                Section {
                     resultRows(rows)
+                } header: {
+                    Text(letter).font(.footnote).foregroundStyle(t.textSecondary)
+                        .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 6, trailing: 16))
                 }
                 .sectionIndexLabel(letter)
+                .listSectionSpacing(0)
             }
         }
         .listStyle(.insetGrouped)
-        .environment(\.defaultMinListRowHeight, 1)   // the chips row is as tall as its chips plus its own 8 pt
+        .tint(t.textSecondary)   // PI-03: the A-Z index is grey; the bar's buttons sit outside the list and keep the app tint
+        .environment(\.defaultMinListRowHeight, 1).environment(\.defaultMinListHeaderHeight, 1)   // the chips row is as tall as its chips plus its own 8 pt
         .background(WindowTap(frame: subtitleFrame, active: onScreen && !searching) { vaultsOpen = true })
         .onAppear { onScreen = true }.onDisappear { onScreen = false }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
@@ -470,17 +477,17 @@ struct ItemView: View {
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { sharing = true } label: { Image(systemName: "square.and.arrow.up") }
+                Button { sharing = true } label: { Image(systemName: "point.3.connected.trianglepath.dotted") }
                     .foregroundStyle(t.text).accessibilityIdentifier("share").accessibilityLabel("Share")
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button("Edit") { Task { editing = await app.draft(for: row) } }.foregroundStyle(t.text).accessibilityIdentifier("edit-header")
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button("Edit", systemImage: "pencil") { Task { editing = await app.draft(for: row) } }.accessibilityIdentifier("edit")
                     Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }.accessibilityIdentifier("delete")
-                } label: { Image(systemName: "ellipsis.circle") }.foregroundStyle(t.text).accessibilityIdentifier("item-menu")
+                } label: { Image(systemName: "ellipsis") }.foregroundStyle(t.text).accessibilityIdentifier("item-menu")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button("Edit") { Task { editing = await app.draft(for: row) } }.foregroundStyle(t.text).accessibilityIdentifier("edit-header")
             }
         }
         .sheet(isPresented: $sharing) { ShareSheet(row: row).environmentObject(app).environmentObject(shares) }
@@ -570,7 +577,7 @@ extension ItemView {
                     Label("Delete passkey", systemImage: "trash").font(.body.weight(.bold)).frame(maxWidth: .infinity).padding(.vertical, 12)
                         .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                         .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(t.separatorStrong, lineWidth: 1))
-                }.buttonStyle(.plain).foregroundStyle(t.redText).padding(.top, Space.sm).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                }.buttonStyle(.plain).foregroundStyle(t.red).padding(.top, Space.sm).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                     .accessibilityIdentifier("delete-passkey")
             }
         }
