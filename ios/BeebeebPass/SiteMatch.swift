@@ -28,10 +28,11 @@ enum Site {
     }
 
     nonisolated private static func parts(of s: String) -> (host: String, path: String)? {
-        let raw = s.trimmingCharacters(in: .whitespaces).lowercased()
+        // Scheme and host are case-insensitive; the path is not ("/Orgs/X" and "/orgs/x" can be two pages).
+        let raw = s.trimmingCharacters(in: .whitespaces)
         guard !raw.isEmpty else { return nil }
         let withScheme = raw.contains("://") ? raw : "https://" + raw
-        guard let c = URLComponents(string: withScheme), var h = c.host, !h.isEmpty else { return nil }
+        guard let c = URLComponents(string: withScheme), var h = c.host?.lowercased(), !h.isEmpty else { return nil }
         if h.hasPrefix("www.") { h.removeFirst(4) }
         var path = c.path
         while path.hasSuffix("/") { path.removeLast() }

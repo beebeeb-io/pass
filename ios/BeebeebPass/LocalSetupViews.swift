@@ -1027,9 +1027,8 @@ struct LocalLockedView: View {
         Task {
             do {
                 let ok = try await Task.detached(priority: .userInitiated) { try localMasterKeyMatches(w) }.value
-                NSLog("BB-VERIFY ok=%d", ok ? 1 : 0)
                 if ok { mode = .forgotNew } else { alert = .wrongWords }
-            } catch { NSLog("BB-VERIFY err %@", "\(error)"); app.error = AppModel.message(error) }
+            } catch { app.error = AppModel.message(error) }
         }
     }
 
