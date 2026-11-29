@@ -29,13 +29,13 @@ struct AutoFillOfferView: View {
                 OutlinePencil().stroke(t.text, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
                     .frame(width: 52, height: 52).accessibilityHidden(true)
             }
-        }.frame(width: 112, height: 112)
+        }.frame(width: 112, height: 112).accessibilityHidden(true)
     }
 
     private var content: some View {
-        VStack(spacing: 0) {
+        FillOrScroll { VStack(spacing: 0) {
             if local {
-                StepProgress(step: 4, total: 5, name: "AutoFill").accessibilityIdentifier("step-bar")
+                StepProgress(step: 4, total: 5, name: String(localized: "AutoFill", comment: "Offline setup: name of step 4")).accessibilityIdentifier("step-bar")
                     .padding(.top, Space.md)
             } else {
                 Wordmark().frame(maxWidth: .infinity, alignment: .leading).padding(.top, Space.xl)
@@ -44,30 +44,32 @@ struct AutoFillOfferView: View {
                 ring.padding(.top, 48).padding(.bottom, local ? 28 : 0)
                 Text(status.isOn ? "AutoFill is on" : "Fill passwords in Safari\nand other apps")
                     .font(.largeTitle.bold()).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
                 Text(status.isOn
                      ? "Tap a login field in Safari or another app and Pass offers the logins you saved for it."
                      : "Tap a login field and Pass offers your saved logins. Nothing is filled until you pick one.")
                     .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }.padding(.top, Space.lg)
-            Spacer()
+            Spacer(minLength: Space.lg)
             VStack(spacing: 6) {
                 if status.isOn {
-                    PrimaryButton(title: "Continue", id: "autofill-continue") { next() }
+                    PrimaryButton(title: String(localized: "Continue"), id: "autofill-continue") { next() }
                 } else {
-                    PrimaryButton(title: "Turn on AutoFill", id: "autofill-turn-on") { Task { await status.turnOn() } }
+                    PrimaryButton(title: String(localized: "Turn on AutoFill"), id: "autofill-turn-on") { Task { await status.turnOn() } }
                     Button("Later") { next() }
-                        .font(.headline).foregroundStyle(t.textSecondary).frame(minHeight: 44)
+                        .font(.headline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                         .accessibilityIdentifier("autofill-later")
                 }
             }
             if !local {
-                Text("Step 3 of 3").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textSecondary)
+                Text("Step 3 of 3", comment: "First run after sign-in: the AutoFill step").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textSecondary)
                     .padding(.top, 20)
             }
         }
-        .padding(.horizontal, 20).padding(.bottom, 4)
-        .background(Color.clear.accessibilityElement().accessibilityIdentifier("autofill-offer"))
+        .padding(.horizontal, 20).padding(.bottom, 4) }
+        .accessibilityElement(children: .contain).accessibilityIdentifier("autofill-offer")
     }
 
     var body: some View {
@@ -85,8 +87,9 @@ struct AutoFillOfferView: View {
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
                             Button { app.localBackToFaceID() } label: {
-                                HStack(spacing: Space.xs) { Image(systemName: "chevron.left"); Text("Face ID") }
-                            }.accessibilityIdentifier("autofill-back")
+                                HStack(spacing: Space.xs) { Image(systemName: "chevron.left").accessibilityHidden(true); Text("Face ID") }
+                            }.accessibilityLabel(Text("Back to Face ID", comment: "VoiceOver: the back button of the AutoFill step"))
+                                .accessibilityIdentifier("autofill-back")
                         }
                     }
             }

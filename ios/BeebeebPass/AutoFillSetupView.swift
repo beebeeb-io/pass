@@ -8,6 +8,7 @@ struct AutoFillSetupView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var autofill: AutoFillStatus
     @ScaledMetric(relativeTo: .body) private var badge: CGFloat = 28
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationStack {
@@ -26,15 +27,15 @@ struct AutoFillSetupView: View {
                     }
                 }
                 Section {
-                    step("1", "Open the iOS Settings app.", sub: "Settings › General › AutoFill & Passwords")
-                    step("2", "Turn on AutoFill Passwords and Passkeys.")
-                    step("3", "Under AutoFill From, choose Pass.")
+                    step(1, "Open the iOS Settings app.", sub: "Settings › General › AutoFill & Passwords")
+                    step(2, "Turn on AutoFill Passwords and Passkeys.")
+                    step(3, "Under AutoFill From, choose Pass.")
                 } footer: {
                     Text("Pass is asked for logins only when you tap a login field. It never sees the other apps you use.")
                 }
                 if !autofill.isOn {
                     Section {
-                        PrimaryButton(title: "Open AutoFill settings", id: "autofill-open-settings") {
+                        PrimaryButton(title: String(localized: "Open AutoFill settings"), id: "autofill-open-settings") {
                             Task { await autofill.openSettings() }
                         }
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
@@ -53,14 +54,18 @@ struct AutoFillSetupView: View {
         }
     }
 
-    private func step(_ n: String, _ text: String, sub: String? = nil) -> some View {
+    private func step(_ n: Int, _ text: LocalizedStringKey, sub: LocalizedStringKey? = nil) -> some View {
         HStack(spacing: 12) {
-            Text(n).font(.subheadline.weight(.semibold)).frame(width: badge, height: badge)
+            Text(n, format: .number).font(.subheadline.weight(.semibold)).frame(width: badge, height: badge)
                 .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
             VStack(alignment: .leading, spacing: 2) {
-                Text(text).font(.body)
-                if let sub { Text(sub).font(.caption.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1).minimumScaleFactor(0.7) }
+                Text(text).font(.body).fixedSize(horizontal: false, vertical: true)
+                if let sub {
+                    // One line at the usual sizes (PI-S03); at the accessibility sizes the path wraps instead of shrinking.
+                    Text(sub).font(.caption.monospaced()).foregroundStyle(t.textSecondary)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1).minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.7)
+                }
             }
-        }
+        }.accessibilityElement(children: .combine)
     }
 }

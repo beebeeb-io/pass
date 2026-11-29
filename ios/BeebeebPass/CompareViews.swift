@@ -70,8 +70,9 @@ enum CompareCodec {
         return (try? JSONDecoder().decode([PeerPin].self, from: d)) ?? []
     }
 
+    /// "3 Mar 2026": the frames' day-month-year order, with the month in the user's language.
     static func day(_ d: Date) -> String {
-        let f = DateFormatter(); f.locale = Locale(identifier: "en_GB"); f.dateFormat = "d MMM yyyy"
+        let f = DateFormatter(); f.locale = .current; f.dateFormat = "d MMM yyyy"
         return f.string(from: d)
     }
 }
@@ -87,7 +88,7 @@ struct StatusPill: View {
     var body: some View {
         let c = kind == .green ? t.green : t.redText
         HStack(spacing: 4) {
-            Image(systemName: icon).font(.caption2.weight(.bold))
+            Image(systemName: icon).font(.caption2.weight(.bold)).accessibilityHidden(true)
             Text(text).font(.caption.weight(.semibold))
         }
         .padding(.horizontal, 8).padding(.vertical, 4)
@@ -99,14 +100,17 @@ struct StatusPill: View {
 /// The fingerprint groups in a mono grid, readable one by one.
 struct FingerprintGroups: View {
     @Environment(\.theme) private var t
+    @Environment(\.dynamicTypeSize) private var typeSize
     let groups: [String]
     var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 4), alignment: .leading, spacing: 10) {
+        // Four across as the frames draw them; two across at the accessibility sizes, so a group is never shrunk or cut.
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: typeSize.isAccessibilitySize ? 2 : 4), alignment: .leading, spacing: 10) {
             ForEach(Array(groups.enumerated()), id: \.offset) { i, g in
-                Text(g).font(.system(.callout, design: .monospaced)).foregroundStyle(t.text).lineLimit(1).minimumScaleFactor(0.6)
-                    .accessibilityLabel("Group \(i + 1): " + g.map(String.init).joined(separator: " "))
+                Text(verbatim: g).font(.system(.callout, design: .monospaced)).foregroundStyle(t.text).lineLimit(1).minimumScaleFactor(0.6)
+                    .accessibilityLabel(Text("Group \(i + 1): \(g.map(String.init).joined(separator: " "))",
+                                             comment: "VoiceOver: one group of a safety number; the second value is its digits, read one by one"))
             }
-        }.accessibilityIdentifier("compare-groups")
+        }.accessibilityElement(children: .contain).accessibilityIdentifier("compare-groups")
     }
 }
 
@@ -129,11 +133,11 @@ struct CompareCard: View {
         VStack(alignment: .leading, spacing: 14) {
             if info.changed && phase != .mismatch {
                 HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "shield").foregroundStyle(t.redText).padding(.top, 2)
+                    Image(systemName: "shield").foregroundStyle(t.redText).padding(.top, 2).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Key changed for \(email)").font(.subheadline.weight(.semibold))
-                        Text(info.comparedOn.map { "It is not the key you compared on \(CompareCodec.day($0))." }
-                             ?? "It is not the key you saw before.")
+                        Text(info.comparedOn.map { String(localized: "It is not the key you compared on \(CompareCodec.day($0)).", comment: "The value is a date such as 3 Mar 2026") }
+                             ?? String(localized: "It is not the key you saw before."))
                             .font(.subheadline).foregroundStyle(t.textSecondary)
                         Text("Compare the new groups before you share.").font(.subheadline).foregroundStyle(t.textSecondary)
                     }
@@ -144,7 +148,7 @@ struct CompareCard: View {
             }
             if phase == .mismatch {
                 HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "shield").foregroundStyle(t.redText).padding(.top, 2)
+                    Image(systemName: "shield").foregroundStyle(t.redText).padding(.top, 2).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(vaultName != nil ? "Don't approve this key" : "Don't share with this key").font(.subheadline.weight(.semibold))
                         Text(vaultName != nil ? "The groups don't match, so this key may not be theirs. Nothing was shared. Check the address with them." : "The groups don't match, so this key may not be theirs. Nothing was shared. Check that the address is right.")
@@ -158,30 +162,31 @@ struct CompareCard: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text(info.changed ? "New safety number" : "Safety number")
-                        .font(.footnote).foregroundStyle(t.textSecondary).lineLimit(2)
+                        .font(.footnote).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 6)
-                    if phase == .matched { StatusPill(text: "Groups match", icon: "checkmark", id: "compare-pill-match") }
-                    if phase == .mismatch { StatusPill(text: "Didn't match", icon: "xmark", kind: .red, id: "compare-pill-mismatch") }
+                    if phase == .matched { StatusPill(text: String(localized: "Groups match"), icon: "checkmark", id: "compare-pill-match") }
+                    if phase == .mismatch { StatusPill(text: String(localized: "Didn't match", comment: "Safety number: the groups were compared and differ"), icon: "xmark", kind: .red, id: "compare-pill-mismatch") }
                 }
                 FingerprintGroups(groups: info.groups)
                 switch phase {
                 case .ask:
-                    Text(vaultName.map { "Ask them to read theirs out loud. If every group matches, only they can open \($0)." } ?? "Ask them to read theirs out loud. If every group matches, only they can open what you share.")
+                    Text(vaultName.map { String(localized: "Ask them to read theirs out loud. If every group matches, only they can open \($0).", comment: "The value is a vault's name") } ?? String(localized: "Ask them to read theirs out loud. If every group matches, only they can open what you share."))
                         .font(.subheadline).foregroundStyle(t.textSecondary)
                     VStack(spacing: 6) {
-                        GlassButton(title: "The groups match", systemImage: "checkmark", id: "compare-match", action: onMatch)
+                        GlassButton(title: String(localized: "The groups match"), systemImage: "checkmark", id: "compare-match", action: onMatch)
                         Button(action: onMismatch) {
-                            Label("They don't match", systemImage: "xmark").font(.headline).frame(maxWidth: .infinity, minHeight: 40)
+                            Label("They don't match", systemImage: "xmark").font(.headline).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(.plain).foregroundStyle(t.text).accessibilityIdentifier("compare-nomatch")
                     }
                 case .matched:
-                    Text(vaultName.map { "You compared these. Approve to share \($0) with them." } ?? "You compared these. Pass asks again only if their key changes.")
+                    Text(vaultName.map { String(localized: "You compared these. Approve to share \($0) with them.", comment: "The value is a vault's name") } ?? String(localized: "You compared these. Pass asks again only if their key changes."))
                         .font(.subheadline).foregroundStyle(t.textSecondary)
-                    GlassButton(title: "Undo", systemImage: "arrow.uturn.backward", id: "compare-undo", action: onUndo)
+                    GlassButton(title: String(localized: "Undo", comment: "Safety number: take back 'The groups match'"), systemImage: "arrow.uturn.backward", id: "compare-undo", action: onUndo)
                 case .mismatch:
                     Text("Compare again only when you can hear them yourself: in person, or on a call you started.")
                         .font(.subheadline).foregroundStyle(t.textSecondary)
-                    GlassButton(title: "Compare again", systemImage: "arrow.clockwise", id: "compare-again", action: onAgain)
+                    GlassButton(title: String(localized: "Compare again"), systemImage: "arrow.clockwise", id: "compare-again", action: onAgain)
                 }
             }
             .padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -198,9 +203,9 @@ struct VerifiedCard: View {
     let date: Date?
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: "shield").font(.title3).foregroundStyle(t.textSecondary)
+            Image(systemName: "shield").font(.title3).foregroundStyle(t.textSecondary).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(date.map { "Key compared on \(CompareCodec.day($0))" } ?? "Key compared").font(.title3)
+                Text(date.map { String(localized: "Key compared on \(CompareCodec.day($0))", comment: "The value is a date such as 3 Mar 2026") } ?? String(localized: "Key compared")).font(.title3)
                 Text("Pass asks again only if the key changes.").font(.subheadline).foregroundStyle(t.textSecondary)
             }
             Spacer(minLength: 0)
@@ -218,7 +223,7 @@ struct UnknownRecipientNote: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("No Beebeeb account for this address. They need one to receive shared items.")
                 .font(.footnote).foregroundStyle(t.redText).padding(.leading, 4).accessibilityIdentifier("share-unknown")
-            ShareLink(item: "Join me on Beebeeb so I can share with you: https://beebeeb.io") {
+            ShareLink(item: String(localized: "Join me on Beebeeb so I can share with you: https://beebeeb.io", comment: "The message sent to someone without a Beebeeb account")) {
                 Label("Send an invite to Beebeeb", systemImage: "envelope").font(.headline).frame(maxWidth: .infinity, minHeight: 34)
             }.buttonStyle(.glass).controlSize(.large).accessibilityIdentifier("share-send-invite")
         }
