@@ -9,12 +9,14 @@ struct Wordmark: View {
             Image("PassLogo").resizable().interpolation(.high).frame(width: size, height: size)
                 .clipShape(RoundedRectangle(cornerRadius: size * 0.2)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: size * 4 / 52) {
-                (Text("beebeeb").foregroundStyle(t.text) + Text(".io").foregroundStyle(t.accent))
+                // The brand name is not translated.
+                (Text(verbatim: "beebeeb").foregroundStyle(t.text) + Text(verbatim: ".io").foregroundStyle(t.accent))
                     .font(.headline.weight(.bold))
-                Text("PASS").font(.system(.caption2, design: .monospaced).weight(.medium)).tracking(1.6)
+                Text(verbatim: "PASS").font(.system(.caption2, design: .monospaced).weight(.medium)).tracking(1.6)
                     .foregroundStyle(t.textTertiary)
             }
         }
+        .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: "Beebeeb Pass"))
     }
 }
 
@@ -35,11 +37,12 @@ struct BBField<Trailing: View>: View {
             Text(label).font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
                 .accessibilityIdentifier(labelId ?? "\(id)-label")
             HStack(spacing: 10) {
-                if !icon.isEmpty { Image(systemName: icon).foregroundStyle(t.textTertiary).frame(width: 18) }
+                if !icon.isEmpty { Image(systemName: icon).foregroundStyle(t.textTertiary).frame(width: 18).accessibilityHidden(true) }
                 Group {
                     if secure && !reveal { SecureField("", text: $text) } else { TextField("", text: $text) }
                 }
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .accessibilityLabel(label)   // the field has no placeholder; the line above it names it
                 .accessibilityIdentifier(id)
                 .submitLabel(.go).onSubmit(onSubmit)
                 trailing()
@@ -79,7 +82,7 @@ struct PrimaryButton: View {
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.glassProminent).controlSize(.large).tint(t.accent)
-        .disabled(busy).accessibilityIdentifier(id)
+        .disabled(busy).accessibilityLabel(title).accessibilityIdentifier(id)
     }
     var body: some View {
         // Accent ink only while enabled. Disabled keeps the system's dimmed glass fill; the label is the
@@ -148,5 +151,50 @@ struct ErrorLine: View {
             Label(text, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(t.redText)
                 .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("error")
         }
+    }
+}
+
+/// One line (or `lines`) at the standard text sizes, as the frames show; at the accessibility sizes the text wraps
+/// instead of being cut.
+private struct FitLines: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let lines: Int
+    func body(content: Content) -> some View { content.lineLimit(typeSize.isAccessibilitySize ? nil : lines) }
+}
+
+extension View {
+    func fitLines(_ lines: Int = 1) -> some View { modifier(FitLines(lines: lines)) }
+}
+
+/// A row at the standard text sizes, a leading-aligned column at the accessibility sizes, so its parts are not
+/// squeezed or cut at Accessibility XL and above.
+struct AdaptiveStack<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    var alignment: VerticalAlignment = .center
+    var spacing: CGFloat? = nil
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: spacing, content: content)
+        } else {
+            HStack(alignment: alignment, spacing: spacing, content: content)
+        }
+    }
+}
+
+/// An icon-only button: 44 pt to tap and for VoiceOver, with a spoken label. At the standard text sizes it takes the
+/// glyph's room in the layout (22 pt), so rows keep the frames' spacing.
+struct IconButton: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let systemName: String
+    let label: Text
+    var id: String? = nil
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless).padding(typeSize.isAccessibilitySize ? 0 : -11)
+        .accessibilityLabel(label).accessibilityIdentifier(id ?? "")
     }
 }
