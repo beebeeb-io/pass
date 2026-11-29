@@ -387,7 +387,12 @@ struct ItemView: View {
         item.fields.filter { !["username", "password"].contains($0.name) && !$0.value.isEmpty }
     }
 
+    /// Item type "account" (the Beebeeb account entry) has its own screen.
     var body: some View {
+        if item.type == "account" { AccountEntryView(itemId: row.id) } else { itemBody }
+    }
+
+    private var itemBody: some View {
         List {
             Section {
                 HStack(spacing: 14) {

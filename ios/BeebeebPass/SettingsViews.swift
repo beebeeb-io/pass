@@ -79,6 +79,10 @@ struct SettingsView: View {
                 Button { vaultsSheet = true } label: { row("lock", "Vaults", "\(app.vaults.count)", chevron: true) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-vaults")
+                NavigationLink { SendLinksView() } label: { row("paperplane", "Send links", nil) }
+                    .accessibilityIdentifier("settings-send")
+                NavigationLink { EmergencyAccessView() } label: { row("person.badge.key", "Emergency access", nil) }
+                    .accessibilityIdentifier("settings-emergency")
             } header: { head("Vaults and sharing") }
             Section {
                 autoLockRow
@@ -92,18 +96,9 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings-travel")
             } header: { head("Security") }
             autofillSection
-            // PI-15f Data: a note row, no control (the app has no import or export on this screen).
+            // PI-15f Data: Import and Export, each its own screen (pass-ios-launch 02).
             Section {
-                LabeledContent {
-                    EmptyView()
-                } label: {
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Import and export")
-                            Text("Done on the web or the desktop app").font(.subheadline).foregroundStyle(t.textSecondary)
-                        }
-                    } icon: { Image(systemName: "square.and.arrow.down").foregroundStyle(Color.primary).accessibilityIdentifier("row-icon-Import and export") }
-                }.accessibilityElement(children: .combine).accessibilityIdentifier("settings-import-export")
+                dataRows
             } header: { head("Data") }
             // PI-O18: the Account row, Go offline and Sign out end the screen, in the Account section.
             Section {
@@ -165,6 +160,14 @@ struct SettingsView: View {
         } header: { head("Autofill") }
     }
 
+    /// Data rows of both modes: Import and Export.
+    @ViewBuilder private var dataRows: some View {
+        NavigationLink { ImportView(entry: .settings) } label: { row("square.and.arrow.down", "Import", nil) }
+            .accessibilityIdentifier("settings-import")
+        NavigationLink { ExportView() } label: { row("square.and.arrow.up", "Export", nil) }
+            .accessibilityIdentifier("settings-export")
+    }
+
     private var healthLink: some View {
         NavigationLink { HealthView() } label: { row("heart", "Health", weak.map { $0 == 0 ? "All good" : "\($0) weak" }) }
             .accessibilityIdentifier("settings-health")
@@ -173,12 +176,12 @@ struct SettingsView: View {
     // MARK: local vault (po-i4): Settings without an account. Nearest frame PI-15; no PIN row, no sign-out.
 
     /// PI-O70 Sharing group: (identifier suffix, row title, icon, card title, card message).
-    private static let syncAreas: [(id: String, title: String, icon: String, card: String, message: String)] = [
-        ("Share", "Shared with me", "person.2", "Sharing needs sync",
+    private static let syncAreas: [(id: String, rowId: String, title: String, icon: String, card: String, message: String)] = [
+        ("Share", "locked-Share", "Shared with me", "person.2", "Sharing needs sync",
          "Items and vaults others share with you live in a Beebeeb account. Your vault stays encrypted; we still can't read it."),
-        ("Send", "Send links", "paperplane", "Send links need sync",
+        ("Send", "settings-send", "Send links", "paperplane", "Send links need sync",
          "Send links are made and kept in a Beebeeb account. Your vault stays encrypted; we still can't read it."),
-        ("Emergency", "Emergency access", "person.badge.key", "Emergency access needs sync",
+        ("Emergency", "settings-emergency", "Emergency access", "person.badge.key", "Emergency access needs sync",
          "Emergency contacts are kept in a Beebeeb account. Your vault stays encrypted; we still can't read it."),
     ]
 
@@ -223,13 +226,14 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-export-backup")
                 if backupErr != nil { ErrorLine(text: backupErr) }
+                dataRows
             } header: { head("Data") }
             Section {
                 ForEach(Self.syncAreas, id: \.id) { a in
                     NavigationLink {
                         NeedsSyncCard(area: a.title, title: a.card, icon: a.icon, message: a.message)
                     } label: { row(a.icon, a.title, "Needs sync") }
-                        .accessibilityIdentifier("locked-\(a.id)")
+                        .accessibilityIdentifier(a.rowId)
                 }
             } header: { head("Sharing") }
             Section {
