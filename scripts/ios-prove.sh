@@ -15,14 +15,16 @@ xcrun simctl uninstall "$IOS_SIM_UDID" $IOS_BUNDLE_ID 2>/dev/null || true
 xcrun simctl install "$IOS_SIM_UDID" "$IOS_APP"
 # One line per flow in run order goes to $EVIDENCE/results.md (PASS <flow> | FAIL <flow>: <step>), then
 # "FLOWS <n> PASS <p> FAIL <f>". The first failing flow stops the run: its screen is kept as FAIL-<flow>.png, the app
-# is uninstalled and the script exits 1. Maestro's own output stays in a temp file (it can hold the typed values).
+# is uninstalled and the script exits 1. Maestro's own output stays in a temp file (it can hold the typed values), and
+# its debug output (maestro.log and commands-*.json, which hold every typed value including the phrase) goes to a temp
+# dir instead of the default ~/.maestro/tests; the EXIT trap removes both.
 RESULTS="$EVIDENCE/results.md"; : >"$RESULTS"
-MLOG="$(mktemp -t ios_prove)"; trap 'rm -f "$MLOG"' EXIT
+MLOG="$(mktemp -t ios_prove)"; MDBG="$(mktemp -d -t ios_prove_dbg)"; trap 'rm -rf "$MLOG" "$MDBG"' EXIT
 n=0; pass=0
 shot() { sleep 1; xcrun simctl io "$IOS_SIM_UDID" screenshot "$EVIDENCE/$1.png" >/dev/null 2>&1; echo "shot $1"; }
 m() {
   n=$((n+1))
-  if maestro --udid "$IOS_SIM_UDID" test -e EMAIL="$EMAIL" -e PASSWORD="$PASSWORD" -e PHRASE="$PHRASE" "$ROOT/ios/maestro/$1.yaml" >"$MLOG" 2>&1; then
+  if maestro --udid "$IOS_SIM_UDID" test --debug-output "$MDBG" -e EMAIL="$EMAIL" -e PASSWORD="$PASSWORD" -e PHRASE="$PHRASE" "$ROOT/ios/maestro/$1.yaml" >"$MLOG" 2>&1; then
     pass=$((pass+1)); echo "PASS $1" | tee -a "$RESULTS"; return 0
   fi
   local step; step="$(sed $'s/\033\\[[0-9;]*m//g' "$MLOG" | grep -E 'FAILED|❌' | head -1 | sed -E 's/^[^A-Za-z]*//; s/\.* *FAILED.*$//' || true)"
