@@ -701,18 +701,17 @@ struct AFSearchField: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(t.textSecondary)
             if active {
+                // PI-09e draws no clear button: the Search key on an empty field goes back to the suggestions.
                 TextField(prompt, text: $m.query).focused($focused).submitLabel(.search)
+                    .onSubmit { if m.query.isEmpty { m.searching = false } }
                     .accessibilityIdentifier("af-search")
-                Button { m.query = ""; m.searching = false } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(t.textQuaternary)
-                }.buttonStyle(.plain).accessibilityLabel("Close search")
             } else {
                 Text(prompt).foregroundStyle(t.textSecondary)
                 Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+        .background(active ? t.card : t.field, in: RoundedRectangle(cornerRadius: Radius.xl))   // idle: the frames' muted field
         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(active ? t.accent : t.cardBorder, lineWidth: active ? 1.5 : 1))
         .contentShape(Rectangle())
         .onTapGesture { if !active { m.searching = true } }
@@ -893,13 +892,14 @@ struct AutoFillSheet: View {
                 }
                 // PI-S08: the search field sits under the list, the footer line under it.
                 Section { AFSearchField(prompt: "Search all logins", active: false) } footer: {
-                    Label("Unlocked with \(m.unlockedWithPassword ? "your password" : "Face ID"). Pass only sees this site.",
-                          systemImage: "checkmark").font(.footnote)
+                    Label { Text("Unlocked with \(m.unlockedWithPassword ? "your password" : "Face ID"). Pass only sees this site.") }
+                        icon: { Image(systemName: "checkmark").foregroundStyle(t.green) }.font(.footnote)
                 }
             }
         }
         .listStyle(.insetGrouped)
         }
+        .background(t.bg)   // PI-09e: one sheet colour behind the search field and the list
         .textInputAutocapitalization(.never).autocorrectionDisabled()
     }
 
@@ -935,6 +935,7 @@ struct AutoFillSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityIdentifier("af-row-\(r.title)")
+        .listRowBackground(t.card)   // PI-S08: a half-height sheet greys the system row fill
     }
 
     // PI-S07: one-time codes. Rows tick every second off the clock; a code is only ever on screen, never logged.
@@ -970,6 +971,7 @@ struct AutoFillSheet: View {
             }
             .listStyle(.insetGrouped)
             }
+            .background(t.bg)
         }
         .textInputAutocapitalization(.never).autocorrectionDisabled()
     }
@@ -990,12 +992,13 @@ struct AutoFillSheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain).accessibilityIdentifier("af-row-\(r.title)-\(r.user)")
+            .listRowBackground(t.card)   // PI-S07: as PI-S08
         }
     }
 
     // PI-09f
     private func errorView(_ msg: String) -> some View {
-        AFMessage(symbol: "exclamationmark.circle", title: m.saveFailed ? "Couldn't save the password" : "Couldn't open your vault",
+        AFMessage(symbol: "info.circle", title: m.saveFailed ? "Couldn't save the password" : "Couldn't open your vault",
                   text: msg, textId: "af-error", danger: true)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
@@ -1220,8 +1223,8 @@ struct AutoFillConfigView: View {
     }
 
     private func configRow(_ symbol: String, _ title: String, _ text: String, id: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol).font(.body).rotationEffect(.degrees(symbol == "key" ? 225 : 0)).frame(width: 32).padding(.top, 2).accessibilityHidden(true)
+        HStack(alignment: .center, spacing: 12) {   // PI-S06, S06b: the icon sits at the row's middle
+            Image(systemName: symbol).font(.body).rotationEffect(.degrees(symbol == "key" ? 225 : 0)).frame(width: 32).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline.weight(.regular))
                 Text(text).font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
