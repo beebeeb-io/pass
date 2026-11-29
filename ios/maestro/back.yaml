@@ -1,5 +1,6 @@
 appId: io.beebeeb.pass.ios
+# Back from an item lands on the vault list (add-item); back from a Settings page on Settings.
 ---
 - tapOn:
     id: BackButton
-- extendedWaitUntil: { visible: { id: "settings-(account|local-title)" }, timeout: 10000 }
+- extendedWaitUntil: { visible: { id: "add-item|settings-(account|local-title)" }, timeout: 10000 }

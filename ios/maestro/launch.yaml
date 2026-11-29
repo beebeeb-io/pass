@@ -1,5 +1,7 @@
 appId: io.beebeeb.pass.ios
+# A fresh install opens on Welcome ("Use offline", "Sign in").
 ---
 - launchApp:
     clearState: false
-- waitForAnimationToEnd
+- extendedWaitUntil: { visible: { id: welcome-sign-in }, timeout: 30000 }
+- assertVisible: { id: use-offline }

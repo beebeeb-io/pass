@@ -1,5 +1,8 @@
 appId: io.beebeeb.pass.ios
+# Start: Welcome. "Sign in" there opens the sign-in form (PI-A03).
 ---
+- tapOn: { id: welcome-sign-in }
+- extendedWaitUntil: { visible: { id: email }, timeout: 10000 }
 - tapOn: { id: email }
 - inputText: ${EMAIL}
 - tapOn: { id: password }

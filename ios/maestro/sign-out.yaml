@@ -1,5 +1,9 @@
 appId: io.beebeeb.pass.ios
+# Sign out asks first (PI-O19 sheet); a signed-out app shows the sign-in form, with Welcome one step back.
 ---
 - tapOn: { text: "Settings" }   # iOS 26 tab bar buttons expose no id to maestro: tap by label
+- scrollUntilVisible: { element: { id: sign-out }, centerElement: true }
 - tapOn: { id: sign-out }
+- tapOn: { id: confirm-sign-out }
 - extendedWaitUntil: { visible: { id: sign-in }, timeout: 20000 }
+- assertVisible: { id: signin-back }
