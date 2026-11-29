@@ -27,7 +27,7 @@ struct ScanView: View {
                         Text(message).font(.footnote).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity).accessibilityIdentifier("scan-unavailable")
                         if access == .notDetermined {
-                            PrimaryButton(title: "Allow camera", id: "scan-allow") {
+                            PrimaryButton(title: String(localized: "Allow camera"), id: "scan-allow") {
                                 AVCaptureDevice.requestAccess(for: .video) { _ in
                                     DispatchQueue.main.async { access = AVCaptureDevice.authorizationStatus(for: .video) }
                                 }
@@ -37,7 +37,7 @@ struct ScanView: View {
                         }
                     }
                     if manual {
-                        HStack {
+                        AdaptiveStack {
                             TextField("Setup key or otpauth:// link", text: $pasted)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled().font(.bbMono)
                                 .accessibilityIdentifier("scan-paste")
@@ -45,7 +45,7 @@ struct ScanView: View {
                         }
                         .padding(.horizontal, 14).padding(.vertical, 12)
                         .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
-                        PrimaryButton(title: "Use this key", id: "scan-use") {
+                        PrimaryButton(title: String(localized: "Use this key"), id: "scan-use") {
                             let s = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
                             if !s.isEmpty { onCode(s); dismiss() }
                         }
@@ -63,7 +63,7 @@ struct ScanView: View {
             }
             .background(t.bg)
             .navigationTitle("Scan setup key").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("scan-cancel") } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.foregroundStyle(t.text).accessibilityIdentifier("scan-cancel") } }
         }
         // PI-07n: a partial sheet over the editor; typing a key by hand takes the full height.
         .presentationDetents([.fraction(0.62), .large], selection: $detent)
@@ -75,21 +75,22 @@ struct ScanView: View {
             RoundedRectangle(cornerRadius: Radius.xl + 6).fill(t.field)
             if cameraPresent && access == .authorized {
                 QRCamera { code in onCode(code); dismiss() }
-                    .clipShape(RoundedRectangle(cornerRadius: Radius.xl + 6)).accessibilityIdentifier("scan-camera")
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.xl + 6))
+                    .accessibilityElement().accessibilityLabel("Camera view").accessibilityIdentifier("scan-camera")
             }
             RoundedRectangle(cornerRadius: 22).fill(t.field).overlay(RoundedRectangle(cornerRadius: 22).stroke(t.text, lineWidth: 2))
                 .frame(width: 150, height: 150).opacity(access == .authorized && cameraPresent ? 0 : 1)
             Image(systemName: "plus.viewfinder").font(.largeTitle).imageScale(.large).foregroundStyle(t.textSecondary)
-                .opacity(access == .authorized && cameraPresent ? 0 : 1)
+                .opacity(access == .authorized && cameraPresent ? 0 : 1).accessibilityHidden(true)   // decoration: the text below explains
         }
         .frame(height: 250)
     }
 
     private var message: String {
-        if !cameraPresent { return "This device has no camera, so it can't scan. Paste the setup key instead." }
+        if !cameraPresent { return String(localized: "This device has no camera, so it can't scan. Paste the setup key instead.") }
         switch access {
-        case .notDetermined: return "Pass needs the camera to read the QR code. The picture never leaves this iPhone."
-        case .denied, .restricted: return "Camera access is off for Pass. Turn it on in Settings, or paste the setup key."
+        case .notDetermined: return String(localized: "Pass needs the camera to read the QR code. The picture never leaves this iPhone.")
+        case .denied, .restricted: return String(localized: "Camera access is off for Pass. Turn it on in Settings, or paste the setup key.")
         default: return ""
         }
     }
