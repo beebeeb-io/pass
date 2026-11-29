@@ -219,9 +219,9 @@ struct AFSaveRequest {
 final class AutoFillModel: ObservableObject {
     enum Phase: Equatable { case locked, password, loading, ready, error(String) }
     @Published var phase: Phase = .locked
-    @Published var all: [AFItem] = []
+    @Published var all: [AFItem] = [] { didSet { stale = true } }
     /// The vaults' usage records (one per vault), loaded with the logins.
-    @Published var usages: [LoginUsage] = []
+    @Published var usages: [LoginUsage] = [] { didSet { stale = true } }
     @Published var wrongPassword = false
     @Published var searching = false
     @Published var query = ""
@@ -238,7 +238,7 @@ final class AutoFillModel: ObservableObject {
     enum Mode { case passwords, codes, save }
     /// `.codes` after prepareOneTimeCodeCredentialList: the sheet lists one-time codes (PI-S07). `.save` for a save
     /// request: the sheet asks before it overwrites a saved password (PI-S09).
-    var mode: Mode = .passwords
+    var mode: Mode = .passwords { didSet { stale = true } }
 
     enum SaveStep: Equatable { case pick, confirm, done }
     /// The save request being handled (`.save` mode only).
@@ -305,7 +305,7 @@ final class AutoFillModel: ObservableObject {
         let s = PasskeyIdentities.debugT06Seed()
         all = Self.afItems(s.items, keepTotp: seed == "T06-codes"); usages = [s.usage]; debugPage = page
         if seed == "T06-codes" { mode = .codes }
-        rebuild(); phase = .ready
+        rebuildIfStale(); phase = .ready
         if seed == "T06-store" { Task { debugNote = await PasskeyIdentities.debugT06StoreReport() } }
     }
     #endif
@@ -337,21 +337,27 @@ final class AutoFillModel: ObservableObject {
     }
     /// The suggestions in the ranking rule's order and sections (SiteMatch.swift). Made once per page and login list
     /// in `rebuild()`, never in the sheet's `body`.
-    private(set) var ranked = RankedSections(best: [], recent: [], other: [], site: "")
-    private(set) var byId: [String: AFItem] = [:]
+    var ranked: RankedSections { rebuildIfStale(); return rankedCache }
+    var byId: [String: AFItem] { rebuildIfStale(); return byIdCache }
     /// Code mode: the logins with a code that match the page, in the ranking rule's order.
-    private(set) var codeLogins: [AFItem] = []
+    var codeLogins: [AFItem] { rebuildIfStale(); return codeLoginsCache }
+    private var rankedCache = RankedSections(best: [], recent: [], other: [], site: "")
+    private var byIdCache: [String: AFItem] = [:]
+    private var codeLoginsCache: [AFItem] = []
+    /// `all`, `usages` or `mode` changed since the caches were made (a load, the debug seed, a preview frame).
+    private var stale = true
 
-    /// Runs when `all` or `usages` change (a load, the debug seed): the ranking and the lookups the sheet reads.
+    private func rebuildIfStale() { if stale { stale = false; rebuild() } }
+
     private func rebuild() {
         let inputs = all.map { RankInput(id: $0.id, vaultId: $0.vaultId, title: $0.title, urls: $0.urls) }
-        ranked = LoginRank.sections(inputs, page: page, usage: usages)
-        byId = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        guard mode == .codes else { codeLogins = []; return }
+        rankedCache = LoginRank.sections(inputs, page: page, usage: usages)
+        byIdCache = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        guard mode == .codes else { codeLoginsCache = []; return }
         let withCode = all.filter { $0.hasCode }
         let ids = Dictionary(withCode.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let codeInputs = withCode.map { RankInput(id: $0.id, vaultId: $0.vaultId, title: $0.title, urls: $0.urls) }
-        codeLogins = LoginRank.ordered(codeInputs, page: page, usage: usages).filter { $0.tier != .usedHere }.compactMap { ids[$0.id] }
+        codeLoginsCache = LoginRank.ordered(codeInputs, page: page, usage: usages).filter { $0.tier != .usedHere }.compactMap { ids[$0.id] }
     }
     var searchResults: [AFItem] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -698,7 +704,7 @@ final class AutoFillModel: ObservableObject {
     }
 
     private func load(_ l: Loaded) {
-        all = l.items; usages = l.usages; rebuild(); openSession = l.session; phase = .ready
+        all = l.items; usages = l.usages; rebuildIfStale(); openSession = l.session; phase = .ready
         if mode == .save, let req = saveRequest { resolveSave(req) } else { fillWanted() }
     }
 
@@ -819,7 +825,7 @@ struct AFHeader: View {
     init(_ text: LocalizedStringKey) { self.text = text }
     var body: some View {
         Text(text).font(.footnote).foregroundStyle(t.textSecondary).textCase(.uppercase)
-            .accessibilityAddTraits(.isHeader)
+            .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -841,7 +847,7 @@ struct AFSearchField: View {
                     .onSubmit { if m.query.isEmpty { m.searching = false } }
                     .accessibilityIdentifier("af-search")
             } else {
-                Text(prompt).foregroundStyle(t.textSecondary)
+                Text(prompt).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
         }
@@ -1047,6 +1053,7 @@ struct AutoFillSheet: View {
                         if m.unlockedWithPassword { Text("Unlocked with your password. Pass only sees this site.") }
                         else { Text("Unlocked with Face ID. Pass only sees this site.") }
                     } icon: { Image(systemName: "checkmark").foregroundStyle(t.green).accessibilityHidden(true) }.font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -1103,7 +1110,7 @@ struct AutoFillSheet: View {
                 }
                 Section {
                     if !searching { AFSearchField(prompt: "Search all one-time codes", active: false) }
-                } footer: { Text("Tap a code to fill it. Codes change every 30 seconds.").font(.footnote) }
+                } footer: { Text("Tap a code to fill it. Codes change every 30 seconds.").font(.footnote).fixedSize(horizontal: false, vertical: true) }
             }
             .listStyle(.insetGrouped)
             }
