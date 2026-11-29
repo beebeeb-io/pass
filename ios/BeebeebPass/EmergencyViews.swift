@@ -302,10 +302,12 @@ private struct WaitRing: View {
     let days: Int
     var body: some View {
         ZStack {
+            Circle().fill(t.card)
             Circle().stroke(t.cardBorder, lineWidth: 4)
             Circle().trim(from: 0, to: max(0.02, fraction)).stroke(t.text, style: StrokeStyle(lineWidth: 4, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             Text("\(days)d").font(.caption.weight(.bold)).monospacedDigit().foregroundStyle(t.text)
+                .minimumScaleFactor(0.7).lineLimit(1).padding(6)
         }
         .frame(width: side, height: side).accessibilityHidden(true)
     }
