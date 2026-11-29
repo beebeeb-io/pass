@@ -426,13 +426,14 @@ struct ItemView: View {
                 }
             }
             ForEach(shownFields) { f in
-                let hide = (f.kind == "hidden" || f.kind == "pin") && !revealed.contains(f.id)
+                let secret = f.kind == "hidden" || f.kind == "pin" || f.kind == "otp"   // otp: an authenticator setup secret
+                let hide = secret && !revealed.contains(f.id)
                 fieldRow(item.type == "card" ? (Self.cardLabels[f.name] ?? f.name) : f.name, hide ? String(repeating: "•", count: item.type == "card" ? min(f.value.count, 16) : min(max(f.value.count, 8), 16)) : f.value,
-                         mono: f.kind == "hidden" || f.kind == "pin" || f.kind == "month", id: "field-\(f.name)", copy: f.value,
+                         mono: secret || f.kind == "month", id: "field-\(f.name)", copy: f.value,
                          icon: f.kind == "month" ? "calendar" : nil) {
-                    if f.kind == "hidden" || f.kind == "pin" {
+                    if secret {
                         Button { if revealed.contains(f.id) { revealed.remove(f.id) } else { revealed.insert(f.id) } }
-                        label: { Image(systemName: hide ? "eye" : "eye.slash") }.buttonStyle(.borderless)
+                        label: { Image(systemName: hide ? "eye" : "eye.slash") }.buttonStyle(.borderless).accessibilityIdentifier("reveal-\(f.name)")
                     }
                 }
             }
