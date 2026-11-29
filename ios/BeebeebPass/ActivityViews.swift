@@ -190,13 +190,15 @@ struct ActivityView: View {
 
     /// PI-O07: a local vault has no feed; the Offline pill and the needs-sync card under the large title.
     private var localBody: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: Space.sm) {
+        // The pill beside its line as PI-O07 draws it; one under the other at the accessibility sizes.
+        let line = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.sm)) : AnyLayout(HStackLayout(spacing: Space.sm))
+        return VStack(spacing: 0) {
+            line {
                 OfflinePill()
                 Text("On this iPhone only").font(.body).foregroundStyle(t.textSecondary)
                     .accessibilityIdentifier("local-only-label")
-                Spacer(minLength: 0)
-            }.padding(.horizontal, Space.lg).padding(.top, Space.sm)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Space.lg).padding(.top, Space.sm)
             NeedsSyncCard(area: "Activity", title: "Activity needs sync", icon: "waveform.path.ecg",
                           message: "Activity across your devices and agent approvals need a Beebeeb account. Your vault stays encrypted; we still can't read it.", largeTitle: true)
         }

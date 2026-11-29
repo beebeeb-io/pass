@@ -173,7 +173,11 @@ private struct DowngradePasswordView: View {
     /// `label` is already localised by the caller.
     private func field(_ label: String, _ text: Binding<String>, _ id: String) -> some View {
         BBField(label: label, icon: "lock", text: text, secure: true, reveal: reveal, id: id) {
-            Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
+            // The eye is drawn small; its tap area is 44 pt, laid out so the field keeps its height.
+            Button { reveal.toggle() } label: {
+                Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).padding(.vertical, -12).padding(.horizontal, -9)
                 .accessibilityLabel(revealLabel(reveal)).accessibilityIdentifier("\(id)-reveal")
         }
     }

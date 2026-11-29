@@ -183,6 +183,13 @@ struct SessionRow: Identifiable, Hashable {
 
 /// PI-A55 / A56: every signed-in device; tap another one to sign it out.
 struct DevicesView: View {
+    private var thisIPhonePill: some View {
+        HStack(spacing: 5) {
+            Circle().fill(t.green).frame(width: 6, height: 6)
+            Text("This iPhone")
+        }.font(.caption.weight(.semibold)).foregroundStyle(t.green)
+            .padding(.horizontal, 8).padding(.vertical, 4).background(t.green.opacity(0.15), in: Capsule())
+    }
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @State private var rows: [SessionRow] = []
@@ -204,14 +211,12 @@ struct DevicesView: View {
                                 Text("\(kind(r.client)) · \(r.current ? String(localized: "now", comment: "Devices: this session is in use right now") : ago(r.lastSeen))",
                                      comment: "Devices row: the kind of client, then when it was last seen")
                                     .font(.footnote).foregroundStyle(t.textSecondary)
+                                // At the accessibility sizes the pill does not fit beside the name: it goes under it.
+                                if r.current && typeSize.isAccessibilitySize { thisIPhonePill }
                             }
                             Spacer()
                             if r.current {
-                                HStack(spacing: 5) {
-                                    Circle().fill(t.green).frame(width: 6, height: 6)
-                                    Text("This iPhone")
-                                }.font(.caption.weight(.semibold)).foregroundStyle(t.green)
-                                    .padding(.horizontal, 8).padding(.vertical, 4).background(t.green.opacity(0.15), in: Capsule())
+                                if !typeSize.isAccessibilitySize { thisIPhonePill.fixedSize() }
                             } else {
                                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
                                     .accessibilityHidden(true)
@@ -332,6 +337,7 @@ struct DeleteInfoView: View {
                 Button { dismiss() } label: { Text("Cancel").font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 44) }
                     .buttonStyle(.plain).accessibilityIdentifier("delete-cancel")
             }.padding(.horizontal, 16).padding(.bottom, 8)
+                .background(t.bg)   // text that scrolls under the buttons is covered, not drawn through them
         }
     }
 }
@@ -404,6 +410,7 @@ struct DeleteConfirmView: View {
         .safeAreaInset(edge: .bottom) {
             DeleteButton(id: "delete-account") { focus = false; step2 = true }.disabled(!ready)
                 .padding(.horizontal, 16).padding(.bottom, 8)
+                .background(t.bg)   // text that scrolls under the button is covered, not drawn through it
         }
         .onAppear { focus = true }
     }
@@ -439,7 +446,11 @@ struct DeletePasswordView: View {
                         }.textInputAutocapitalization(.never).autocorrectionDisabled().focused($focus).submitLabel(.go)
                             .onSubmit { if !password.isEmpty && !busy { Task { await go() } } }
                             .accessibilityLabel("Password").accessibilityIdentifier("delete-password")
-                        Button { shown.toggle() } label: { Image(systemName: shown ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
+                        // The eye is drawn small; its tap area is 44 pt, laid out so the field keeps its height.
+                        Button { shown.toggle() } label: {
+                            Image(systemName: shown ? "eye.slash" : "eye").foregroundStyle(t.textTertiary)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).padding(.vertical, -12).padding(.horizontal, -9)
                             .accessibilityLabel(shown ? Text("Hide password") : Text("Show password")).accessibilityIdentifier("delete-reveal")
                     }
                 }
@@ -452,6 +463,7 @@ struct DeletePasswordView: View {
         .safeAreaInset(edge: .bottom) {
             DeleteButton(id: "delete-confirm-password") { Task { await go() } }.disabled(password.isEmpty || busy)
                 .padding(.horizontal, 16).padding(.bottom, 8)
+                .background(t.bg)   // text that scrolls under the button is covered, not drawn through it
         }
         .onAppear { focus = true }
     }
@@ -518,7 +530,7 @@ struct HealthItemsView: View {
                 }.padding(.vertical, 4).listRowBackground(t.selection).accessibilityElement(children: .combine)
             }
             Section {
-                if rows.isEmpty { Text("Nothing to fix here.").foregroundStyle(t.textTertiary).frame(maxWidth: .infinity).listRowBackground(t.card) }
+                if rows.isEmpty { Text("Nothing to fix here.").foregroundStyle(t.textSecondary).frame(maxWidth: .infinity).listRowBackground(t.card) }
                 ForEach(rows, id: \.id) { r in
                     NavigationLink { ItemView(row: r) } label: { ItemRow(row: r) }
                         .accessibilityIdentifier("health-item-\(r.item.title)").listRowBackground(t.card)

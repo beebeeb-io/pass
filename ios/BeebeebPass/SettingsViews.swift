@@ -49,6 +49,7 @@ struct SettingsView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @ScaledMetric(relativeTo: .body) private var avatar: CGFloat = 34
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var autoLock = Prefs.autoLockMin
     @State private var travel: Bool?
     @State private var weak: Int?
@@ -210,7 +211,10 @@ struct SettingsView: View {
                     }.foregroundStyle(.primary).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("settings-turn-on-sync")
             } header: {
-                HStack(spacing: 8) {
+                // Side by side as PI-O08 draws it; one under the other at the accessibility sizes, where the pair
+                // does not fit the width.
+                let line = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+                line {
                     HStack(spacing: 4) { Image(systemName: "icloud.slash").accessibilityHidden(true); Text("Offline") }
                         .font(.caption.weight(.semibold)).foregroundStyle(t.textSecondary)
                         .padding(.horizontal, 8).padding(.vertical, 4).background(t.tile, in: Capsule())
@@ -503,7 +507,9 @@ struct HealthView: View {
                 let n = max(app.items.filter { $0.item.password != nil }.count, 1)
                 let score = max(0, 100 - sum.total * 100 / (n * 2))
                 Section {
-                    HStack(spacing: 16) {
+                    // The ring beside the summary as PI-25 draws it; above it at the accessibility sizes.
+                    let header = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16)) : AnyLayout(HStackLayout(spacing: 16))
+                    header {
                         ZStack {
                             Circle().stroke(t.separator, lineWidth: 6)
                             Circle().trim(from: 0, to: Double(score) / 100).stroke(t.green, style: StrokeStyle(lineWidth: 6, lineCap: .round)).rotationEffect(.degrees(-90))
@@ -515,8 +521,8 @@ struct HealthView: View {
                             (sum.total == 0 ? Text("All healthy") : score >= 60 ? Text("Mostly healthy") : Text("Needs attention")).font(.headline)
                             Text("Checked on this device on \(checkedLabel).").font(.subheadline).foregroundStyle(.secondary)
                         }.accessibilityElement(children: .combine).accessibilityIdentifier("health-summary")
-                        Spacer(minLength: 0)
-                    }.padding(.vertical, 6)
+                        if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                 Section {
                     ForEach(rows, id: \.0) { k, icon, title, explain in
@@ -575,13 +581,13 @@ struct HealthFixView: View {
                     Image(systemName: "heart").font(.subheadline).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: title).font(.subheadline.weight(.semibold))
-                        Text(verbatim: explain).font(.footnote).foregroundStyle(t.textSecondary)
+                        Text(verbatim: explain).font(.footnote).foregroundStyle(t.text)
                     }
                 }.padding(.vertical, 2).listRowBackground(t.selection).accessibilityElement(children: .combine)
                     .accessibilityIdentifier("health-fix-banner")
             }
             Section {
-                if rows.isEmpty { Text("Nothing to fix here.").foregroundStyle(t.textTertiary).frame(maxWidth: .infinity) }
+                if rows.isEmpty { Text("Nothing to fix here.").foregroundStyle(t.textSecondary).frame(maxWidth: .infinity) }
                 ForEach(rows, id: \.id) { r in
                     NavigationLink { ItemView(row: r) } label: {
                         HStack(spacing: Space.sm) {
@@ -650,7 +656,7 @@ struct TravelView: View {
                             // Two keys: the verb and "They" change with the count; the second key takes the catalog's plural forms.
                             (hidden == 1 ? Text("1 vault is removed from this device until you turn it off. It isn't deleted.")
                                 : Text("\(hidden) vaults are removed from this device until you turn it off. They aren't deleted."))
-                                .font(.footnote).foregroundStyle(t.textSecondary)
+                                .font(.footnote).foregroundStyle(t.text)
                         }
                     }.padding(.vertical, 2).listRowBackground(t.selection).accessibilityElement(children: .combine)
                         .accessibilityIdentifier("travel-banner")
@@ -724,18 +730,16 @@ struct NeverOfferView: View {
     @State private var hosts = Prefs.neverOffer
     @State private var entry = ""
     @State private var adding = false
-    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         List {
             Section {
-                if hosts.isEmpty { Text("No sites yet.").foregroundStyle(.tertiary) }
+                if hosts.isEmpty { Text("No sites yet.").foregroundStyle(.secondary) }
                 ForEach(hosts, id: \.self) { h in
                     HStack(spacing: 12) {
                         Image(systemName: "globe").frame(width: 28).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: h)
                             Text("Never offer to save or fill").font(.caption.monospaced()).foregroundStyle(t.textSecondary)
-                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1).minimumScaleFactor(0.7)
                         }.layoutPriority(1)
                         Spacer()
                         Button { hosts.removeAll { $0 == h }; Prefs.neverOffer = hosts } label: {
@@ -800,6 +804,17 @@ struct NeedsSyncCard: View {
     var largeTitle = false
     @State private var sheet = false
     var body: some View {
+        // Centred as drawn while it fits; at a text size where it does not, it scrolls instead of cutting its lines.
+        ViewThatFits(in: .vertical) {
+            card
+            ScrollView { card }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("needs-sync-card")
+        .navigationTitle(Text(area)).navigationBarTitleDisplayMode(largeTitle ? .large : .inline)
+        .sheet(isPresented: $sheet) { TurnOnSyncSheet() }
+    }
+    private var card: some View {
         VStack(spacing: 14) {
             Spacer(minLength: 0)
             if icon == "lock.icloud" {
@@ -810,17 +825,16 @@ struct NeedsSyncCard: View {
                     .accessibilityHidden(true)
             }
             (title.map { Text($0) } ?? Text("\(area) needs sync.", comment: "The area is a feature name, such as Share"))
-                .font(.title3.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
+                .font(.title3.bold()).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("needs-sync-title")
             Text(message).font(.subheadline).foregroundStyle(.secondary)
-                .multilineTextAlignment(.center).accessibilityIdentifier("needs-sync-body")
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("needs-sync-body")
             PrimaryButton(title: String(localized: "Turn on sync"), id: "turn-on-sync") { sheet = true }.padding(.top, 6)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 24).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityIdentifier("needs-sync-card")
-        .navigationTitle(Text(area)).navigationBarTitleDisplayMode(largeTitle ? .large : .inline)
-        .sheet(isPresented: $sheet) { TurnOnSyncSheet() }
+        .padding(.horizontal, 24).frame(maxWidth: .infinity)
     }
 }
 
