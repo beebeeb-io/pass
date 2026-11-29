@@ -1,3 +1,4 @@
+import Security
 import SwiftUI
 
 /// List row content for the account screens: icon, title, optional second line and trailing value. The system
@@ -82,6 +83,7 @@ struct SecurityView: View {
     @State private var confirm: Confirm?
     @State private var err: String?
     enum Confirm: Identifiable { case pass, all; var id: Self { self } }
+    private static let dataLine = "Pass removes its copy of your vaults from this iPhone; they stay in your account and come back when you sign in again."
     var body: some View {
         List {
             Section {
@@ -116,8 +118,7 @@ struct SecurityView: View {
             Button(c == .all ? "Sign out of all" : "Sign out", role: .destructive) {
                 Task {
                     if c == .all {
-                        let s = app.session
-                        do { try await Task.detached { try s.revokeAll() }.value }
+                        do { try await DeviceSignOut.endDrive() }
                         catch { err = AppModel.message(error); return }
                     }
                     await app.signOut()
@@ -125,14 +126,37 @@ struct SecurityView: View {
             }.accessibilityIdentifier("security-confirm-confirm")
             Button("Cancel", role: .cancel) {}.accessibilityIdentifier("security-confirm-cancel")
         } message: { c in
+            // Sign-out wipes Pass's local copy (store.wipe()), so the frames' data sentence (the data stays on the iPhone) is not said.
             Text(c == .pass
-                 ? "This signs out Pass on this iPhone only. Drive, VPN, Chat and Mail stay signed in. Your data stays encrypted on this iPhone; signing in again opens it."
-                 : "Drive, Pass, VPN, Chat and Mail on this iPhone are signed out. Their data stays encrypted on this iPhone; signing in again opens it. Your other devices stay signed in.")
+                 ? "This signs out Pass on this iPhone only. Drive, VPN, Chat and Mail stay signed in. \(Self.dataLine)"
+                 : "Drive, Pass, VPN, Chat and Mail on this iPhone are signed out. \(Self.dataLine) Your other devices stay signed in.")
         }
         .task {
             let s = app.session
             if let j = try? await Task.detached(operation: { try s.sessions() }).value { count = SessionRow.parse(j).count }
         }
+    }
+}
+
+/// "Sign out of all Beebeeb apps" (PI-A57a; Signout-all scope 2026-11-29 (b)): this iPhone only, never logout-all.
+/// Pass's own session ends in `app.signOut()`. Drive's ends here: its token from the shared keychain group is
+/// logged out on the server (the same POST /v1/auth/logout Pass uses for itself) and then removed from the group,
+/// so no app offers "Continue as" until someone signs in again. Drive's keys and data are not touched.
+private enum DeviceSignOut {
+    /// Throws when the server could not be asked: nothing is signed out then. No Drive account here: nothing to do.
+    static func endDrive() async throws {
+        guard let base = URL(string: AppModel.apiBase), let acct = DriveKeychain.detect(passApiBase: base) else { return }
+        let f = URLSessionFetch(base: acct.apiBase.absoluteString), token = acct.token
+        let status = try await Task.detached {
+            try f.request(method: "POST", path: "/v1/auth/logout", body: nil, token: token).status
+        }.value
+        // 401: that session was already ended.
+        guard (200...299).contains(status) || status == 401 else { throw FetchError.Network(message: "sign out: http \(status)") }
+        let q: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword, kSecAttrService: DriveKeychain.stringsService,
+            kSecAttrAccount: DriveKeychain.tokenAccount, kSecAttrAccessGroup: DriveKeychain.group,
+        ]
+        SecItemDelete(q as CFDictionary)
     }
 }
 
