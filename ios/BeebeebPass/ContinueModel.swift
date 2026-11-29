@@ -37,6 +37,9 @@ struct ContinueSeam {
 }
 
 extension AppModel {
+    // The core codes of the Continue call (host_signed_out, caller_not_proven, app_session_off, offline, not enabled)
+    // become a ContinueState below; ContinueAsViews.swift shows each state with its localised text.
+
     /// No prompt. Sets or clears the card; on a first launch (no Pass account) opens the sign-in with the card, once.
     func detectDrive() async {
         guard stage == .signedOut, !store.hasAccount, let base = URL(string: Self.apiBase) else { return }
@@ -53,7 +56,7 @@ extension AppModel {
         error = nil
         continueState = .prompting
         let key: [UInt8]
-        switch await seam.unwrap("Continue to Beebeeb Pass") {
+        switch await seam.unwrap(String(localized: "Continue to Beebeeb Pass", comment: "Reason shown in the system Face ID or passcode sheet")) {
         case .key(let k): key = k
         case .cancelled: continueState = .cancelled; return
         case .failed, .unavailable: continueState = .failed; return
@@ -103,11 +106,12 @@ extension AppModel {
     func unlockLinked() async {
         guard isLinked, !busy, let sealed = store.sealedLinked, let sealedSession = store.sealedSession else { return }
         let secret: String
-        switch await store.linkedSecret(reason: "Unlock Beebeeb Pass") {
+        switch await store.linkedSecret(reason: String(localized: "Unlock Beebeeb Pass", comment: "Reason shown in the system Face ID or passcode sheet")) {
         case .secret(let s): secret = s
         case .cancelled, .failed: faceIdFailed = true; return
         case .gone:
             await signOut()
+            // Not localised here: SignInView (AuthViews.swift) recognises this notice by its English prefix "Sign in again".
             error = "Sign in again to open Pass"
             return
         }

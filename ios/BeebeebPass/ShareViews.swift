@@ -167,7 +167,9 @@ struct SharedAvatars: View {
                         .background(t.accent, in: Circle()).foregroundStyle(t.accentTextOn)
                         .overlay(Circle().stroke(t.card, lineWidth: 1.5))
                 }
-            }.accessibilityIdentifier("shared-avatars").accessibilityLabel("Shared with \(emails.count)")
+            }.accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("Shared with ^[\(emails.count) person](inflect: true)", comment: "VoiceOver: the avatars on a vault row"))
+                .accessibilityIdentifier("shared-avatars")
         }
     }
 }
@@ -194,15 +196,17 @@ struct ShareSheet: View {
     @State private var pins: [PeerPin] = []
     @State private var sharing = false   // whole vault: the Sharing view (invites) instead of the form
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var ownerYou: String { String(localized: "Owner, you", comment: "Role pill: this account owns the vault") }
     private var valid: Bool { email.contains("@") && email.contains(".") }
     private var typed: String { email.trimmingCharacters(in: .whitespaces).lowercased() }
     private var verifiedPin: PeerPin? { pins.first { $0.compared && $0.email == typed } }
     /// Share stays off while a compare is open and not confirmed.
     private var canShare: Bool { valid && !working && (wholeVault || compare == nil || phase == .matched) }
-    private var vaultName: String { app.selected?.name ?? "the vault" }
+    private var vaultName: String { app.selected?.name ?? String(localized: "the vault", comment: "Stands in for a vault's name inside a sentence") }
 
     var body: some View {
-        if app.localUnlocked { NavigationStack { NeedsSyncCard(area: "Share") } } else { accountBody }
+        if app.localUnlocked { NavigationStack { NeedsSyncCard(area: String(localized: "Share", comment: "The area that needs sync: sharing an item")) } } else { accountBody }
     }
 
     private var accountBody: some View {
@@ -217,12 +221,12 @@ struct ShareSheet: View {
                     // PI-21d: the Sharing list after an item share. NEEDS DATA PI-21d: the person's name and pronoun, so the address stands in.
                     Section {
                         VStack(alignment: .leading, spacing: Space.md) {
-                            InviteBanner(kind: .ok, title: "\(done) accepted. They can now open \(row.item.title).", text: "", id: "share-done")
-                            Text("PEOPLE WITH ACCESS").font(.footnote).tracking(0.4).foregroundStyle(t.textTertiary).padding(.leading, 16)
+                            InviteBanner(kind: .ok, title: String(localized: "\(done) accepted. They can now open \(row.item.title).", comment: "The first value is an email address, the second an item's title"), text: "", id: "share-done")
+                            peopleHeader(t).padding(.leading, 16)
                             inviteCard(t) {
-                                PersonLine(initial: String(app.email.prefix(1)), title: app.email, sub: nil, pill: InvitePill(text: "Owner, you"))
+                                PersonLine(initial: String(app.email.prefix(1)), title: app.email, sub: nil, pill: InvitePill(text: ownerYou))
                                 Divider().overlay(t.separator).padding(.leading, 58)
-                                PersonLine(initial: String(done.prefix(1)), title: done, sub: nil, pill: InvitePill(text: canEdit ? "Can edit" : "Can view", ok: true))
+                                PersonLine(initial: String(done.prefix(1)), title: done, sub: nil, pill: InvitePill(text: roleWord(canEdit ? "editor" : "viewer"), ok: true))
                             }.accessibilityIdentifier("share-people")
                         }
                     }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
@@ -238,10 +242,10 @@ struct ShareSheet: View {
                     }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                     if wholeVault { Section { VaultCard(name: vaultName, items: app.items.count) }.listRowBackground(Color.clear).listRowInsets(EdgeInsets()) }
                     Section {
-                        BBField(label: "Beebeeb address", icon: "envelope", text: $email, id: "share-email") {
-                            if compare?.changed == true { StatusPill(text: "Key changed", icon: "shield", kind: .red, id: "share-pill-changed") }
-                            else if compare != nil { StatusPill(text: "Found", icon: "checkmark", id: "share-pill-found") }
-                            else if verifiedPin != nil { StatusPill(text: "Verified", icon: "shield", id: "share-pill-verified") }
+                        BBField(label: String(localized: "Beebeeb address", comment: "Share sheet: the recipient's email address"), icon: "envelope", text: $email, id: "share-email") {
+                            if compare?.changed == true { StatusPill(text: String(localized: "Key changed"), icon: "shield", kind: .red, id: "share-pill-changed") }
+                            else if compare != nil { StatusPill(text: String(localized: "Found", comment: "Share sheet: the address has a Beebeeb account"), icon: "checkmark", id: "share-pill-found") }
+                            else if verifiedPin != nil { StatusPill(text: String(localized: "Verified", comment: "Share sheet: this person's key was compared before"), icon: "shield", id: "share-pill-verified") }
                         }
                         .overlay(alignment: .bottom) {
                             if unknown { RoundedRectangle(cornerRadius: Radius.xl).stroke(t.redText, lineWidth: 1.5).frame(height: 46).allowsHitTesting(false) }
@@ -262,16 +266,19 @@ struct ShareSheet: View {
                     // PI-21b (no account): no Permission row, the note stays.
                     Section {
                         if !unknown {
-                            HStack(spacing: Space.md) {
-                                Text("Permission").font(.body).foregroundStyle(t.text)
-                                Spacer(minLength: Space.sm)
+                            // At the accessibility sizes the label goes above the two choices, which then get the full width.
+                            let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.sm)) : AnyLayout(HStackLayout(spacing: Space.md))
+                            row {
+                                Text("Permission").font(.body).foregroundStyle(t.text).accessibilityHidden(true)
+                                if !typeSize.isAccessibilitySize { Spacer(minLength: Space.sm) }
                                 Picker("Permission", selection: $canEdit) {
                                     Text("Can view").tag(false); Text("Can edit").tag(true)
-                                }.pickerStyle(.segmented).labelsHidden().fixedSize().accessibilityIdentifier("share-permission")
+                                }.pickerStyle(.segmented).labelsHidden().fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+                                    .accessibilityLabel(Text("Permission")).accessibilityIdentifier("share-permission")
                             }.padding(.horizontal, 4)
                         }
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Image(systemName: "info.circle")
+                            Image(systemName: "info.circle").accessibilityHidden(true)
                             Text(wholeVault ? "They accept in Shared with me. Then you compare a safety number with them and approve. Nothing in \(vaultName) is shared until you do."
                                  : "The recipient needs a Beebeeb account. They get \(row.item.title) re-encrypted for them; Beebeeb can't read it.")
                         }
@@ -285,7 +292,7 @@ struct ShareSheet: View {
                     }
                     if !unknown {
                         Section {
-                            PrimaryButton(title: working ? "Sharing." : (wholeVault ? "Send invite" : "Share"), id: "share-submit") { Task { await send() } }
+                            PrimaryButton(title: working ? String(localized: "Sharing.", comment: "Share sheet: the button while the share is being sent") : (wholeVault ? String(localized: "Send invite") : String(localized: "Share", comment: "Share sheet: the button that shares the item")), id: "share-submit") { Task { await send() } }
                                 .disabled(!canShare)
                         }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                     }
@@ -338,15 +345,25 @@ struct ShareSheet: View {
 /// "3 Mar 2026"; nil for no date (0).
 private func sinceDate(_ unix: Int64) -> String? {
     guard unix > 0 else { return nil }
-    let f = DateFormatter()
-    f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "d MMM yyyy"
-    return "since " + f.string(from: Date(timeIntervalSince1970: TimeInterval(unix)))
+    return String(localized: "since \(CompareCodec.day(Date(timeIntervalSince1970: TimeInterval(unix))))", comment: "Shared with me: shared since this date, such as 3 Mar 2026")
+}
+
+/// "Can view" / "Can edit" for a member's or an invite's role.
+private func roleWord(_ role: String) -> String {
+    role == "viewer" ? String(localized: "Can view", comment: "Role: may open the items") : String(localized: "Can edit", comment: "Role: may open and change the items")
 }
 
 /// The sender is always an address, never a name.
-private func senderLabel(_ email: String) -> String { email.contains("@") ? email : "Another Beebeeb account" }
+private func senderLabel(_ email: String) -> String { email.contains("@") ? email : String(localized: "Another Beebeeb account", comment: "Stands in for a sender whose address is not known") }
 
-private func itemsWord(_ n: Int) -> String { "\(n) item\(n == 1 ? "" : "s")" }
+/// "1 item", "3 items": the plural comes from the string catalog (automatic grammar agreement).
+private func itemsWord(_ n: Int) -> String { String(localized: "^[\(n) item](inflect: true)") }
+
+/// The small caps header over a card of people (PI-21d, PI-21n, PI-21o).
+private func peopleHeader(_ t: Theme) -> some View {
+    Text("People with access").textCase(.uppercase).font(.footnote).tracking(0.4).foregroundStyle(t.textSecondary)
+        .accessibilityAddTraits(.isHeader)
+}
 
 /// Destructive full-width action: system glass prominent button tinted red.
 private struct DestructiveButton: View {
@@ -360,7 +377,7 @@ private struct DestructiveButton: View {
             ZStack { if busy { ProgressView() } else { Text(title).font(.headline) } }.frame(maxWidth: .infinity)
         }
         .buttonStyle(.glassProminent).controlSize(.large).tint(t.red).foregroundStyle(.white)
-        .disabled(busy).accessibilityIdentifier(id)
+        .disabled(busy).accessibilityLabel(title).accessibilityIdentifier(id)
     }
 }
 
@@ -371,9 +388,9 @@ private struct InfoLine: View {
     let icon: String, title: String, sub: String
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: icon).font(.body).foregroundStyle(t.textSecondary).frame(width: iconW)
+            Image(systemName: icon).font(.body).foregroundStyle(t.textSecondary).frame(width: iconW).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.body)
+                Text(title).font(.body).fixedSize(horizontal: false, vertical: true)
                 Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -424,8 +441,8 @@ private struct SheetHeading: View {
     let title: String, sub: String, id: String
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.title.bold()).accessibilityIdentifier(id)
-            Text(sub).font(.body).foregroundStyle(t.textSecondary)
+            Text(title).font(.title.bold()).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader).accessibilityIdentifier(id)
+            Text(sub).font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -448,9 +465,9 @@ private struct NoticeBanner: View {
     var body: some View {
         let c = ok ? t.green : t.redText
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: ok ? "checkmark" : "exclamationmark.circle").font(.subheadline.weight(.semibold)).foregroundStyle(c).padding(.top, 2)
+            Image(systemName: ok ? "checkmark" : "exclamationmark.circle").font(.subheadline.weight(.semibold)).foregroundStyle(c).padding(.top, 2).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(t.text)
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(t.text).fixedSize(horizontal: false, vertical: true)
                 Text(text).font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -480,29 +497,31 @@ private struct LeaveSheet: View {
     }
     private var count: Int? { if case .vault(_, let n) = target { return n }; return nil }
     private var rows: [(String, String, String)] {
+        let keeps = String(localized: "\(from) keeps it", comment: "The value is the sender's email address")
         if isVault {
             let n = count
-            return [("lock", "You lose access", n.map { "You can't open its \(itemsWord($0)) anywhere." } ?? "You can't open its items anywhere."),
-                    ("person.2", "\(from) keeps it", "Items you added stay with them."),
-                    ("trash", "Removed from this iPhone", n.map { "The \(itemsWord($0)) cached here \($0 == 1 ? "is" : "are") deleted." } ?? "The items cached here are deleted.")]
+            return [("lock", String(localized: "You lose access"), n.map { String(localized: "You can't open its ^[\($0) item](inflect: true) anywhere.") } ?? String(localized: "You can't open its items anywhere.")),
+                    ("person.2", keeps, String(localized: "Items you added stay with them.")),
+                    ("trash", String(localized: "Removed from this iPhone"), n.map { String(localized: "^[\($0) item](inflect: true) cached here: deleted.", comment: "Leave vault: what happens to the items kept on this iPhone") } ?? String(localized: "The items cached here are deleted."))]
         }
-        return [("lock", "You lose access", "You can't open it on any device."),
-                ("person.2", "\(from) keeps it", "Only they can share it with you again."),
-                ("trash", "Removed from this iPhone", "The copy cached here is deleted now.")]
+        return [("lock", String(localized: "You lose access"), String(localized: "You can't open it on any device.")),
+                ("person.2", keeps, String(localized: "Only they can share it with you again.")),
+                ("trash", String(localized: "Removed from this iPhone"), String(localized: "The copy cached here is deleted now."))]
     }
 
     var body: some View {
-        ConfirmSheet(title: isVault ? "Leave vault" : "Leave item", cancel: "Cancel", cancelId: "leave-sheet-cancel", dismiss: { dismiss() }) {
-            SheetHeading(title: "Leave \(name)?", sub: "\(from) shared this \(isVault ? "vault" : "item") with you.", id: "leave-sheet-heading")
+        ConfirmSheet(title: isVault ? String(localized: "Leave vault") : String(localized: "Leave item"), cancel: String(localized: "Cancel"), cancelId: "leave-sheet-cancel", dismiss: { dismiss() }) {
+            SheetHeading(title: String(localized: "Leave \(name)?", comment: "The value is a vault's or an item's name"),
+                         sub: isVault ? String(localized: "\(from) shared this vault with you.") : String(localized: "\(from) shared this item with you."), id: "leave-sheet-heading")
             if let error {
-                NoticeBanner(ok: false, title: "Couldn't leave \(name)",
-                             text: error.hasPrefix("You're offline")
-                                ? "Pass couldn't reach Beebeeb. Nothing changed: you still have access and nothing was removed. Try again when you're online."
+                NoticeBanner(ok: false, title: String(localized: "Couldn't leave \(name)"),
+                             text: ShareModel.isOffline(error)
+                                ? String(localized: "Pass couldn't reach Beebeeb. Nothing changed: you still have access and nothing was removed. Try again when you're online.")
                                 : error,
                              id: "leave-sheet-error")
             }
             infoCard(t, rows, id: "leave-sheet-row")
-            DestructiveButton(title: error == nil ? "Leave \(name)" : "Try again", busy: working, id: "leave-sheet-confirm") { Task { await leave() } }
+            DestructiveButton(title: error == nil ? String(localized: "Leave \(name)") : String(localized: "Try again"), busy: working, id: "leave-sheet-confirm") { Task { await leave() } }
         }
         .interactiveDismissDisabled(working)
     }
@@ -512,9 +531,11 @@ private struct LeaveSheet: View {
         switch await run() {
         case .done:
             if isVault {
-                onDone("You left \(name)", "\(count.map { "Its \(itemsWord($0)) \($0 == 1 ? "was" : "were") removed" } ?? "Its items were removed") from this iPhone. \(from) still has it and can share it with you again.")
+                onDone(String(localized: "You left \(name)"),
+                       count.map { String(localized: "^[\($0) item](inflect: true) removed from this iPhone. \(from) still has the vault and can share it with you again.") }
+                        ?? String(localized: "Its items were removed from this iPhone. \(from) still has it and can share it with you again."))
             } else {
-                onDone("You left \(name)", "It was removed from this iPhone. \(from) still has it and can share it with you again.")
+                onDone(String(localized: "You left \(name)"), String(localized: "It was removed from this iPhone. \(from) still has it and can share it with you again."))
             }
             dismiss()
         case .failed(let m): error = m
@@ -536,9 +557,9 @@ enum SharedGate {
     static func showRow(items: Int, vaults: Int) -> Bool { items > 0 || vaults > 0 || invites > 0 }
     static func rowSubtitle(items: Int, vaults: Int) -> String {
         var parts: [String] = []
-        if invites > 0 { parts.append("\(invites) invitation\(invites == 1 ? "" : "s")") }
-        if vaults > 0 { parts.append("\(vaults) vault\(vaults == 1 ? "" : "s")") }
-        if items > 0 || (vaults == 0 && invites == 0) { parts.append("\(items) item\(items == 1 ? "" : "s")") }
+        if invites > 0 { parts.append(String(localized: "^[\(invites) invitation](inflect: true)")) }
+        if vaults > 0 { parts.append(String(localized: "^[\(vaults) vault](inflect: true)")) }
+        if items > 0 || (vaults == 0 && invites == 0) { parts.append(itemsWord(items)) }
         return parts.joined(separator: " · ")
     }
     /// A read failed with core's "unknown vault": the selected vault was left. AppModel.message maps it to this text.
@@ -555,8 +576,8 @@ struct LeftVaultView: View {
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: "person.2").font(.title).foregroundStyle(t.textSecondary).frame(width: tile, height: tile)
-                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
-            Text("You left this vault.").font(.title2.bold()).accessibilityIdentifier("left-vault-title")
+                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityHidden(true)
+            Text("You left this vault.").font(.title2.bold()).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader).accessibilityIdentifier("left-vault-title")
             Text("Its items were removed from this iPhone. \(senderLabel(from)) still has it and can share it with you again.")
                 .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
         }
@@ -576,10 +597,11 @@ struct SharedWithMeView: View {
     @State private var done: (title: String, text: String)?
     @State private var declining: InviteRow?
     @State private var busyInvite: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-    private let footnote = "Leaving a shared vault removes it from your devices. It stays with the people who still share it."
+    private let footnote: LocalizedStringKey = "Leaving a shared vault removes it from your devices. It stays with the people who still share it."
 
-    private func header(_ s: String, _ id: String) -> some View {
+    private func header(_ s: LocalizedStringKey, _ id: String) -> some View {
         Text(s).accessibilityIdentifier(id)
     }
 
@@ -590,24 +612,25 @@ struct SharedWithMeView: View {
     }
 
     private func chevron() -> some View {
-        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary)
+        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary).accessibilityHidden(true)
     }
 
     private func vaultRow(_ v: SharedVaultRow) -> some View {
         let sub = ([senderLabel(v.fromEmail), sinceDate(v.joinedAt)] + [shares.vaultCounts[v.vaultId].map(itemsWord)]).compactMap { $0 }.joined(separator: " · ")
         return HStack(spacing: 12) {
             Image(systemName: "person.2").font(.subheadline).foregroundStyle(t.textSecondary)
-                .frame(width: tileSize, height: tileSize).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                .frame(width: tileSize, height: tileSize).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(v.name).font(.body).accessibilityIdentifier("shared-vault-name")
-                Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(1).truncationMode(.tail)
+                if typeSize.isAccessibilitySize { pill(v.role) }
+                Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(subLines).truncationMode(.tail)
                     .accessibilityIdentifier("shared-vault-sub")
             }
             Spacer(minLength: 8)
-            pill(v.role)
+            if !typeSize.isAccessibilitySize { pill(v.role) }
             chevron()
         }
-        .accessibilityElement(children: .contain).accessibilityIdentifier("shared-vault-row-\(v.name)")
+        .accessibilityElement(children: .combine).accessibilityIdentifier("shared-vault-row-\(v.name)")
     }
 
     private func leaveVaultButton(_ v: SharedVaultRow) -> some View {
@@ -622,18 +645,27 @@ struct SharedWithMeView: View {
         // PI-22: two lines per row, the name and one shortened line (sender and date); no field lines.
         return HStack(spacing: 12) {
             Text(String((item?.title ?? s.fromEmail).prefix(1)).uppercased()).font(.subheadline.weight(.semibold))
-                .frame(width: tileSize, height: tileSize).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                .frame(width: tileSize, height: tileSize).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item?.title ?? "Shared item").font(.body).lineLimit(1).accessibilityIdentifier("shared-title")
-                Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(1).truncationMode(.tail)
+                Text(item?.title ?? sharedItem).font(.body).lineLimit(subLines).accessibilityIdentifier("shared-title")
+                if typeSize.isAccessibilitySize { pill(s.role) }
+                Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(subLines).truncationMode(.tail)
                     .accessibilityIdentifier("shared-item-sub")
             }
             Spacer(minLength: 8)
-            pill(s.role)
+            if !typeSize.isAccessibilitySize { pill(s.role) }
             chevron()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .contain).accessibilityIdentifier("shared-row-\(s.fromEmail)")
+        .accessibilityElement(children: .combine).accessibilityIdentifier("shared-row-\(s.fromEmail)")
+        .accessibilityAction(named: Text("Leave", comment: "VoiceOver action on a shared item: stop having access")) { leaving = itemTarget(s) }
+    }
+
+    @ViewBuilder private func invitePill(_ r: InviteRow, _ st: InviteStage) -> some View {
+        if st == .accepted { InvitePill(text: String(localized: "Waiting", comment: "Invitation: accepted, the owner has not approved yet"), warn: true) }
+        else if InviteMap.stuck(r) { InvitePill(text: String(localized: "Approved", comment: "Invitation: the owner approved")) }
+        else if st == .expired { InvitePill(text: String(localized: "Expired", comment: "Invitation: no longer valid")) }
+        else { pill(r.role) }
     }
 
     @ViewBuilder private func inviteRow(_ r: InviteRow) -> some View {
@@ -641,36 +673,37 @@ struct SharedWithMeView: View {
         let sub = InviteMap.rowSub(r, sender: senderLabel(r.inviterEmail))
         let head = HStack(spacing: 12) {
             Image(systemName: "person.2").font(.subheadline).foregroundStyle(t.textSecondary)
-                .frame(width: tileSize, height: tileSize).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                .frame(width: tileSize, height: tileSize).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(InviteMap.rowTitle(r, sender: senderLabel(r.inviterEmail))).font(.body).accessibilityIdentifier("invite-name")
-                Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(2).accessibilityIdentifier("invite-sub")
+                Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(typeSize.isAccessibilitySize ? nil : 2).accessibilityIdentifier("invite-sub")
+                if typeSize.isAccessibilitySize { invitePill(r, st) }
             }
             Spacer(minLength: 8)
-            if st == .accepted { InvitePill(text: "Waiting", warn: true) }
-            else if InviteMap.stuck(r) { InvitePill(text: "Approved") }
-            else if st == .expired { InvitePill(text: "Expired") }
-            else { pill(r.role) }
-        }
+            if !typeSize.isAccessibilitySize { invitePill(r, st) }
+        }.accessibilityElement(children: .combine)
         if st == .accepted {
             NavigationLink { WaitingInviteView(invite: r).environmentObject(shares).environmentObject(app) } label: { head }
                 .accessibilityIdentifier("invite-waiting-\(r.vaultName ?? r.id)")
         } else if InviteMap.stuck(r) {
             // PI-22v's expired row: the head with a grey pill, then a red row under it. Its banner sits above INVITATIONS.
-            head.accessibilityElement(children: .contain).accessibilityIdentifier("invite-row-\(r.vaultName ?? r.id)")
+            head.accessibilityIdentifier("invite-row-\(r.vaultName ?? r.id)")
             Button(role: .destructive) { declining = r } label: {
                 Label { Text("Decline").foregroundStyle(t.redText) } icon: { Image(systemName: "minus.circle").foregroundStyle(t.textSecondary) }
             }
+                .accessibilityLabel(Text("Decline \(r.vaultName ?? InviteMap.rowTitle(r, sender: senderLabel(r.inviterEmail)))", comment: "VoiceOver: decline the invitation to this vault"))
                 .accessibilityIdentifier("invite-stuck-decline-\(r.vaultName ?? r.id)")
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 head
                 if st == .invited {
-                    HStack(spacing: 12) {
+                    // Side by side as PI-22t draws them; one above the other at the accessibility sizes.
+                    let pair = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 12))
+                    pair {
                         if InviteWired.decline {
-                            GlassButton(title: "Decline", id: "invite-decline-\(r.vaultName ?? r.id)") { declining = r }
+                            GlassButton(title: String(localized: "Decline"), id: "invite-decline-\(r.vaultName ?? r.id)") { declining = r }
                         }
-                        PrimaryButton(title: shares.acceptFailed.contains(r.id) ? "Try again" : "Accept", busy: busyInvite == r.id,
+                        PrimaryButton(title: shares.acceptFailed.contains(r.id) ? String(localized: "Try again") : String(localized: "Accept", comment: "Invitation: accept it"), busy: busyInvite == r.id,
                                       id: "invite-accept-\(r.vaultName ?? r.id)") {
                             Task { busyInvite = r.id; await shares.accept(r, app: app); busyInvite = nil }
                         }.disabled(busyInvite != nil)
@@ -684,7 +717,11 @@ struct SharedWithMeView: View {
         }
     }
 
-    private func itemTarget(_ s: SharedItemRow) -> LeaveTarget { .item(s, title: opened[s.id]?.title ?? "Shared item") }
+    private func itemTarget(_ s: SharedItemRow) -> LeaveTarget { .item(s, title: opened[s.id]?.title ?? sharedItem) }
+    /// The title of a shared item that is not opened yet.
+    private var sharedItem: String { String(localized: "Shared item", comment: "Stands in for the title of a shared item that is still loading") }
+    /// One line as the frames draw it; the accessibility sizes wrap instead of cutting the line short.
+    private var subLines: Int? { typeSize.isAccessibilitySize ? nil : 1 }
 
     var body: some View {
         let vaults = shares.sharedVaults
@@ -694,8 +731,8 @@ struct SharedWithMeView: View {
             if done != nil || shares.inviteNotice != nil || !stuck.isEmpty {
                 Section {
                     ForEach(stuck) { r in
-                        InviteBanner(kind: .info, icon: "iphone", title: "Approved, but this iPhone can't open it",
-                                     text: "You accepted on another device or signed out since. Finish it there, or decline and ask \(senderLabel(r.inviterEmail)) to invite you again.",
+                        InviteBanner(kind: .info, icon: "iphone", title: String(localized: "Approved, but this iPhone can't open it"),
+                                     text: String(localized: "You accepted on another device or signed out since. Finish it there, or decline and ask \(senderLabel(r.inviterEmail)) to invite you again."),
                                      id: "invite-stuck-\(r.vaultName ?? r.id)")
                     }
                     if let done { NoticeBanner(ok: true, title: done.title, text: done.text, id: "shared-banner") }
@@ -714,7 +751,7 @@ struct SharedWithMeView: View {
             }
             if shares.shared.isEmpty && vaults.isEmpty && shares.invites.isEmpty {
                 Section {
-                    Text("Nothing shared with you yet.").foregroundStyle(t.textTertiary).frame(maxWidth: .infinity).padding(.top, 40)
+                    Text("Nothing shared with you yet.").foregroundStyle(t.textSecondary).frame(maxWidth: .infinity).padding(.top, 40)
                         .accessibilityIdentifier("shared-empty")
                 }.listRowBackground(Color.clear)
             }
@@ -855,10 +892,10 @@ extension ShareModel {
                     finishFailed[r.id] = m.text
                     inviteNotice = InviteNotice(kind: .warn, title: m.title, text: m.text, id: "invite-notice")
                 } else if Self.isOffline(err) {
-                    inviteNotice = InviteNotice(kind: .err, title: "Couldn't open the shared vault", text: Self.acceptOffline, id: "invite-notice")
+                    inviteNotice = InviteNotice(kind: .err, title: String(localized: "Couldn't open the shared vault"), text: Self.acceptOffline, id: "invite-notice")
                 } else {
                     finishFailed[r.id] = err
-                    inviteNotice = InviteNotice(kind: .err, title: "Couldn't open the shared vault", text: err, id: "invite-notice")
+                    inviteNotice = InviteNotice(kind: .err, title: String(localized: "Couldn't open the shared vault"), text: err, id: "invite-notice")
                 }
             } else { finished = r; waitingSeen[r.id] = nil; finishFailed[r.id] = nil }
         }
@@ -866,15 +903,17 @@ extension ShareModel {
         if let f = finished {
             await app.loadVaults()
             await refresh(app: app)
-            let name = f.vaultName ?? sharedVaults.first { $0.vaultId == f.vaultId }?.name ?? "The vault"
-            let n = vaultCounts[f.vaultId].map { "Its \(itemsWord($0)) \($0 == 1 ? "is" : "are") on this iPhone now." } ?? "It is on this iPhone now."
-            inviteNotice = InviteNotice(kind: .ok, title: "\(name) is shared with you", text: "\(senderLabel(f.inviterEmail)) approved. \(n)", id: "invite-notice")
+            let name = f.vaultName ?? sharedVaults.first { $0.vaultId == f.vaultId }?.name ?? String(localized: "The vault", comment: "Stands in for a vault's name at the start of a sentence")
+            let who = senderLabel(f.inviterEmail)
+            let text = vaultCounts[f.vaultId].map { String(localized: "\(who) approved. ^[\($0) item](inflect: true) on this iPhone now.", comment: "The first value is an email address") }
+                ?? String(localized: "\(who) approved. It is on this iPhone now.", comment: "The value is an email address")
+            inviteNotice = InviteNotice(kind: .ok, title: String(localized: "\(name) is shared with you", comment: "The value is a vault's name"), text: text, id: "invite-notice")
         }
         let vaultIds = Set(sharedVaults.map(\.vaultId))
         let cancelled = InviteMap.cancelled(before: waitingSeen, now: rows, vaultIds: vaultIds)
         if let c = cancelled.first {
-            let who = senderLabel(c.inviterEmail), name = c.vaultName ?? "The vault"
-            inviteNotice = InviteNotice(kind: .info, title: "\(who) cancelled the invite", text: "Nothing was shared. \(name) is no longer in your invitations; only they can invite you again.", id: "invite-notice")
+            let who = senderLabel(c.inviterEmail), name = c.vaultName ?? String(localized: "The vault", comment: "Stands in for a vault's name at the start of a sentence")
+            inviteNotice = InviteNotice(kind: .info, title: String(localized: "\(who) cancelled the invite", comment: "The value is an email address"), text: String(localized: "Nothing was shared. \(name) is no longer in your invitations; only they can invite you again."), id: "invite-notice")
             for c in cancelled { waitingSeen[c.id] = nil }
         }
         let open = InviteMap.recipientList(rows, finishFailed: Set(finishFailed.keys))
@@ -889,15 +928,15 @@ extension ShareModel {
         }
     }
 
-    static let acceptOffline = "Pass couldn't reach Beebeeb. Nothing changed: the invite is still here. Try again when you're online."
+    static var acceptOffline: String { String(localized: "Pass couldn't reach Beebeeb. Nothing changed: the invite is still here. Try again when you're online.") }
 
     func accept(_ r: InviteRow, app: AppModel) async {
         let s = app.session, id = r.id
         let err: String? = await Task.detached { do { try s.acceptInvite(id: id); return nil } catch { return AppModel.message(error) } }.value
-        let name = r.vaultName ?? "this vault"
+        let name = r.vaultName ?? String(localized: "this vault", comment: "Stands in for a vault's name inside a sentence")
         if let err {
             acceptFailed.insert(id)
-            inviteNotice = InviteNotice(kind: .err, title: "Couldn't accept \(name)", text: Self.isOffline(err) ? Self.acceptOffline : err, id: "invite-notice")
+            inviteNotice = InviteNotice(kind: .err, title: String(localized: "Couldn't accept \(name)", comment: "The value is a vault's name"), text: Self.isOffline(err) ? Self.acceptOffline : err, id: "invite-notice")
             return
         }
         acceptFailed.remove(id); inviteNotice = nil
@@ -950,7 +989,7 @@ extension ShareModel {
         vaultInvites = rows
         if let x = g.first {
             let label = ownerLabel(x)
-            ownerNotice = InviteNotice(kind: .info, title: "\(label) declined your invite", text: "Nothing was shared. You can invite them again.", id: "owner-notice")
+            ownerNotice = InviteNotice(kind: .info, title: String(localized: "\(label) declined your invite", comment: "The value is an email address"), text: String(localized: "Nothing was shared. You can invite them again."), id: "owner-notice")
         }
     }
 
@@ -958,7 +997,7 @@ extension ShareModel {
     func ownerLabel(_ r: InviteRow) -> String {
         if let e = sentTo[r.id], !e.isEmpty { return e }
         if !r.inviteeId.isEmpty, let p = pinList.first(where: { $0.userId == r.inviteeId && !$0.email.isEmpty }) { return p.email }
-        return "A Beebeeb account"
+        return String(localized: "A Beebeeb account", comment: "Stands in for a person whose address is not known")
     }
 
     /// The safety number for the invitee of an accepted invite.
@@ -1001,7 +1040,7 @@ extension ShareModel {
         #endif
         let s = app.session, vault = r.vaultId, id = r.id
         let err: String? = await Task.detached { do { try s.cancelInvite(vaultId: vault, inviteId: id); return nil } catch { return AppModel.message(error) } }.value
-        if let err { return .failed(Self.isOffline(err) ? "You're offline. Nothing changed: the invite is still there. Try again when you're online." : err) }
+        if let err { return .failed(Self.isOffline(err) ? String(localized: "You're offline. Nothing changed: the invite is still there. Try again when you're online.") : err) }
         sentTo[id] = nil; ownerSeen[id] = nil; ownerNotice = nil
         return .done
     }
@@ -1044,9 +1083,9 @@ struct InviteBanner: View {
         let c: Color = { switch kind { case .ok: return t.green; case .err: return t.redText; case .info: return t.textSecondary; case .warn: return t.accentDeep } }()
         let bg: Color = { switch kind { case .ok: return t.green.opacity(0.16); case .err: return t.red.opacity(0.16); case .info: return t.tile; case .warn: return t.accent.opacity(0.28) } }()
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: sym).font(.subheadline.weight(.semibold)).foregroundStyle(c).padding(.top, 2)
+            Image(systemName: sym).font(.subheadline.weight(.semibold)).foregroundStyle(c).padding(.top, 2).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(t.text)
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(t.text).fixedSize(horizontal: false, vertical: true)
                 if !text.isEmpty { Text(text).font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer(minLength: 0)
@@ -1056,6 +1095,8 @@ struct InviteBanner: View {
         .accessibilityElement(children: .combine).accessibilityIdentifier(id)
     }
 }
+
+private var pendingWord: String { String(localized: "Pending", comment: "Invite: sent, not accepted yet") }
 
 /// A grey "pill" label (Pending, To approve, Declined, Can edit, Owner, you).
 private struct InvitePill: View {
@@ -1079,17 +1120,21 @@ private struct PersonLine: View {
     let pill: InvitePill
     var compact = false   // PI-21o: rows as tall as their text, no minimum
     var tint: Color?      // PI-21o: the frame tints each person's avatar; nil keeps the plain tile
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
+        let big = typeSize.isAccessibilitySize   // the address wraps and the pill goes under it
         HStack(spacing: 12) {
             Text(initial.uppercased()).font(.subheadline.weight(.semibold)).foregroundStyle(tint == nil ? t.text : Color.black.opacity(0.85))
-                .frame(width: avatar, height: avatar).background(tint ?? t.tile, in: Circle())
+                .frame(width: avatar, height: avatar).background(tint ?? t.tile, in: Circle()).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.body).lineLimit(1).truncationMode(.middle)
-                if let sub { Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(1) }
+                Text(title).font(.body).lineLimit(big ? nil : 1).truncationMode(.middle)
+                if let sub { Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(big ? nil : 1) }
+                if big { pill }
             }
             Spacer(minLength: 8)
-            pill
+            if !big { pill }
         }.padding(.horizontal, 14).padding(.vertical, compact ? 4 : 10).frame(minHeight: compact ? nil : 56)
+            .accessibilityElement(children: .combine)
     }
 }
 
@@ -1113,6 +1158,7 @@ private struct VaultCard: View {
     @Environment(\.theme) private var t
     @ScaledMetric private var avatar: CGFloat = 34
     @ScaledMetric private var tile: CGFloat = 32
+    @Environment(\.dynamicTypeSize) private var typeSize
     let name: String
     let items: Int
     var role: String?
@@ -1121,24 +1167,24 @@ private struct VaultCard: View {
         inviteCard(t) {
             HStack(spacing: 12) {
                 Image(systemName: "building.2").font(.subheadline).foregroundStyle(t.textSecondary).frame(width: tile, height: tile)
-                    .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                    .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(name).font(.body).accessibilityIdentifier("invite-vault-name")
-                    Text("Whole vault · \(itemsWord(items))").font(.subheadline).foregroundStyle(t.textSecondary)
+                    Text("Whole vault · ^[\(items) item](inflect: true)", comment: "Share sheet: the whole vault is shared; the value is how many items it holds").font(.subheadline).foregroundStyle(t.textSecondary)
                 }
                 Spacer(minLength: 8)
-                if let role { InvitePill(text: InviteMap.roleWord(role)) }
-            }.padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 60)
+                if let role { InvitePill(text: roleWord(role)) }
+            }.padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 60).accessibilityElement(children: .combine)
             if let p = person {
                 Divider().overlay(t.separator).padding(.leading, 58)
                 HStack(spacing: 12) {
-                    Text(p.initial.uppercased()).font(.subheadline.weight(.semibold)).frame(width: avatar, height: avatar).background(t.tile, in: Circle())
+                    Text(p.initial.uppercased()).font(.subheadline.weight(.semibold)).frame(width: avatar, height: avatar).background(t.tile, in: Circle()).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(p.email).font(.body).lineLimit(1).truncationMode(.middle)
+                        Text(p.email).font(.body).lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
                         Text(p.sub).font(.subheadline).foregroundStyle(t.textSecondary)
                     }
                     Spacer(minLength: 0)
-                }.padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 60)
+                }.padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 60).accessibilityElement(children: .combine)
             }
         }
     }
@@ -1164,12 +1210,12 @@ struct VaultSharingBody: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
             banner
-            Text("PEOPLE WITH ACCESS").font(.footnote).tracking(0.4).foregroundStyle(t.textTertiary).padding(.leading, 16)
+            peopleHeader(t).padding(.leading, 16)
             inviteCard(t) {
                 ForEach(Array(shares.members.enumerated()), id: \.element.id) { i, m in
-                    PersonLine(initial: String(m.email.prefix(1)), title: m.email.isEmpty ? "A Beebeeb account" : m.email,
+                    PersonLine(initial: String(m.email.prefix(1)), title: m.email.isEmpty ? String(localized: "A Beebeeb account", comment: "Stands in for a person whose address is not known") : m.email,
                                sub: owner(m) ? nil : memberSub(m),
-                               pill: owner(m) ? InvitePill(text: isMe(m) ? "Owner, you" : "Owner") : InvitePill(text: InviteMap.roleWord(m.role), ok: true))
+                               pill: owner(m) ? InvitePill(text: isMe(m) ? String(localized: "Owner, you", comment: "Role pill: this account owns the vault") : String(localized: "Owner", comment: "Role pill: owns the vault")) : InvitePill(text: roleWord(m.role), ok: true))
                     if i < shares.members.count - 1 || !rows.isEmpty { Divider().overlay(t.separator).padding(.leading, 58) }
                 }
                 ForEach(Array(rows.enumerated()), id: \.element.id) { i, r in
@@ -1196,7 +1242,7 @@ struct VaultSharingBody: View {
     private var rows: [InviteRow] { shares.vaultInvites + shares.gone }
 
     private func memberSub(_ m: VaultMember) -> String? {
-        if let p = shares.pinList.first(where: { $0.userId == m.userId && $0.compared }), let d = p.date { return "Key compared \(CompareCodec.day(d))" }
+        if let p = shares.pinList.first(where: { $0.userId == m.userId && $0.compared }), let d = p.date { return String(localized: "Key compared \(CompareCodec.day(d))", comment: "The value is a date such as 3 Mar 2026") }
         return nil
     }
 
@@ -1205,45 +1251,45 @@ struct VaultSharingBody: View {
         let st = InviteMap.stage(r)
         let pill: InvitePill = {
             switch st {
-            case .invited: return InvitePill(text: "Pending")
-            case .accepted: return InvitePill(text: "To approve", warn: true)
-            case .ready: return InvitePill(text: "Approved", ok: true)
-            case .expired: return InvitePill(text: "Expired")
-            case .declined: return InvitePill(text: "Declined")
+            case .invited: return InvitePill(text: pendingWord)
+            case .accepted: return InvitePill(text: String(localized: "To approve", comment: "Invite: accepted, waiting for the owner to approve"), warn: true)
+            case .ready: return InvitePill(text: String(localized: "Approved", comment: "Invitation: the owner approved"), ok: true)
+            case .expired: return InvitePill(text: String(localized: "Expired", comment: "Invitation: no longer valid"))
+            case .declined: return InvitePill(text: String(localized: "Declined", comment: "Invite: the person said no"))
             }
         }()
-        let role = InviteMap.roleWord(r.role)
-        return PersonLine(initial: String(label.prefix(1)), title: label, sub: st == .accepted ? "Accepted · \(role)" : role, pill: pill)
+        let role = roleWord(r.role)
+        return PersonLine(initial: String(label.prefix(1)), title: label, sub: st == .accepted ? String(localized: "Accepted · \(role)", comment: "Invite: accepted; the value is the role, such as Can edit") : role, pill: pill)
             .accessibilityElement(children: .combine).accessibilityIdentifier("sharing-invite-\(label)")
     }
 
     @ViewBuilder private var banner: some View {
         if let a = accepted.first {
             let who = shares.ownerLabel(a)
-            InviteBanner(kind: .warn, title: "\(who) accepted your invite",
-                         text: "Compare a safety number with them, then approve. Nothing in \(vaultName) is shared until you do.", id: "owner-notice")
+            InviteBanner(kind: .warn, title: String(localized: "\(who) accepted your invite", comment: "The value is an email address"),
+                         text: String(localized: "Compare a safety number with them, then approve. Nothing in \(vaultName) is shared until you do."), id: "owner-notice")
         } else if let n = shares.ownerNotice {
             InviteBanner(kind: n.kind, title: n.title, text: n.text, id: n.id)
         } else if let p = pending.first {
-            InviteBanner(kind: .info, icon: "clock", title: "Waiting for \(shares.ownerLabel(p)) to accept",
-                         text: "They see it in Shared with me. After they accept, you compare a safety number and approve. Nothing is shared until then.", id: "owner-notice")
+            InviteBanner(kind: .info, icon: "clock", title: String(localized: "Waiting for \(shares.ownerLabel(p)) to accept", comment: "The value is an email address"),
+                         text: String(localized: "They see it in Shared with me. After they accept, you compare a safety number and approve. Nothing is shared until then."), id: "owner-notice")
         }
     }
 
     @ViewBuilder private var actions: some View {
         if let a = accepted.first {
-            PrimaryButton(title: "Compare and approve", id: "invite-compare-approve") { approving = a }
+            PrimaryButton(title: String(localized: "Compare and approve"), id: "invite-compare-approve") { approving = a }
             if InviteWired.cancel {
                 Button { cancelling = a } label: {
                     Text("Cancel the invite").font(.headline).frame(maxWidth: .infinity, minHeight: 44)
                 }.buttonStyle(.plain).foregroundStyle(t.textSecondary).accessibilityIdentifier("invite-cancel")
             }
         } else if let p = pending.first {
-            if InviteWired.cancel { GlassButton(title: "Cancel the invite", id: "invite-cancel") { cancelling = p } }
+            if InviteWired.cancel { GlassButton(title: String(localized: "Cancel the invite"), id: "invite-cancel") { cancelling = p } }
         } else if !shares.gone.isEmpty {
-            GlassButton(title: "Invite again", id: "invite-again") { shares.gone = []; shares.ownerNotice = nil; onInviteAgain() }
+            GlassButton(title: String(localized: "Invite again"), id: "invite-again") { shares.gone = []; shares.ownerNotice = nil; onInviteAgain() }
         } else {
-            GlassButton(title: "Invite someone", id: "invite-again", action: onInviteAgain)
+            GlassButton(title: String(localized: "Invite someone"), id: "invite-again", action: onInviteAgain)
         }
     }
 }
@@ -1272,11 +1318,11 @@ struct ApproveInviteSheet: View {
             Form {
                 if let error {
                     Section {
-                        InviteBanner(kind: .err, title: "Couldn't approve",
-                                     text: ShareModel.isOffline(error) ? "Pass couldn't reach Beebeeb. Nothing was shared. Try again when you're online." : error, id: "approve-error")
+                        InviteBanner(kind: .err, title: String(localized: "Couldn't approve", comment: "Approve invite: the approval failed"),
+                                     text: ShareModel.isOffline(error) ? String(localized: "Pass couldn't reach Beebeeb. Nothing was shared. Try again when you're online.") : error, id: "approve-error")
                     }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 }
-                Section { VaultCard(name: vaultName, items: itemCount, role: invite.role, person: (String(label.prefix(1)), label, "Accepted your invite")) }
+                Section { VaultCard(name: vaultName, items: itemCount, role: invite.role, person: (String(label.prefix(1)), label, String(localized: "Accepted your invite"))) }
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 Section {
                     if let info {
@@ -1288,11 +1334,12 @@ struct ApproveInviteSheet: View {
                                         onUndo: { phase = .ask }, onAgain: { phase = .ask }, vaultName: vaultName)
                         }
                     } else if safetyFailed {
-                        InviteBanner(kind: .err, title: "Couldn't load their safety number",
-                                     text: "Pass couldn't reach Beebeeb. Nothing was shared. Try again when you're online.", id: "safety-error")
-                        GlassButton(title: "Try again", id: "safety-retry") { Task { await load() } }
+                        InviteBanner(kind: .err, title: String(localized: "Couldn't load their safety number"),
+                                     text: String(localized: "Pass couldn't reach Beebeeb. Nothing was shared. Try again when you're online."), id: "safety-error")
+                        GlassButton(title: String(localized: "Try again"), id: "safety-retry") { Task { await load() } }
                     } else {
                         ProgressView().frame(maxWidth: .infinity).padding(.vertical, 30)
+                            .accessibilityLabel(Text("Loading their safety number"))
                     }
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
                 Section {
@@ -1302,7 +1349,7 @@ struct ApproveInviteSheet: View {
                         .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
                 Section {
-                    PrimaryButton(title: error == nil ? "Approve" : "Try again", busy: working, id: "approve-submit") { Task { await approve() } }
+                    PrimaryButton(title: error == nil ? String(localized: "Approve", comment: "Approve invite: the button that shares the vault") : String(localized: "Try again"), busy: working, id: "approve-submit") { Task { await approve() } }
                         .disabled(!canApprove)
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
@@ -1336,14 +1383,14 @@ struct ApproveInviteSheet: View {
         working = true; error = nil; defer { working = false }
         switch await shares.approve(invite, info: info, app: app) {
         case .done:
-            shares.ownerNotice = InviteNotice(kind: .ok, title: "\(label) can now open \(vaultName)",
-                                              text: "Approved. The vault was re-encrypted for them; Beebeeb can't read it.", id: "owner-notice")
+            shares.ownerNotice = InviteNotice(kind: .ok, title: String(localized: "\(label) can now open \(vaultName)", comment: "The first value is an email address, the second a vault's name"),
+                                              text: String(localized: "Approved. The vault was re-encrypted for them; Beebeeb can't read it."), id: "owner-notice")
             await shares.refreshOwner(app: app, vault: invite.vaultId)
             dismiss()
         case .compare(let i):
             // Their key changed since it was pinned: compare the new number first.
             self.info = i; phase = .ask; verified = nil
-        case .unknownRecipient: error = "No Beebeeb account for this address."
+        case .unknownRecipient: error = String(localized: "No Beebeeb account for this address.")
         case .failed(let m): error = m
         }
     }
@@ -1362,20 +1409,20 @@ struct CancelInviteSheet: View {
     private var label: String { shares.ownerLabel(invite) }
 
     var body: some View {
-        ConfirmSheet(title: "Cancel invite", cancel: "Back", cancelId: "cancel-invite-back", dismiss: { dismiss() }) {
-            SheetHeading(title: "Cancel the invite?", sub: "\(label) can't accept it any more. Nothing was shared, so nothing is removed.", id: "cancel-invite-heading")
-            if let error { InviteBanner(kind: .err, title: "Couldn't cancel the invite", text: error, id: "cancel-invite-error") }
-            Text("PEOPLE WITH ACCESS").font(.footnote).tracking(0.4).foregroundStyle(t.textTertiary).padding(.leading, 16).padding(.top, 8).padding(.bottom, -4)
+        ConfirmSheet(title: String(localized: "Cancel invite", comment: "Sheet title: take back an invite"), cancel: String(localized: "Back"), cancelId: "cancel-invite-back", dismiss: { dismiss() }) {
+            SheetHeading(title: String(localized: "Cancel the invite?"), sub: String(localized: "\(label) can't accept it any more. Nothing was shared, so nothing is removed.", comment: "The value is an email address"), id: "cancel-invite-heading")
+            if let error { InviteBanner(kind: .err, title: String(localized: "Couldn't cancel the invite"), text: error, id: "cancel-invite-error") }
+            peopleHeader(t).padding(.leading, 16).padding(.top, 8).padding(.bottom, -4)
             inviteCard(t) {
                 ForEach(Array(shares.members.enumerated()), id: \.element.id) { i, m in
-                    PersonLine(initial: String(m.email.prefix(1)), title: m.email, pill: InvitePill(text: m.role == "owner" ? "Owner, you" : InviteMap.roleWord(m.role)), compact: true, tint: personTint(i, dark: t.dark))
+                    PersonLine(initial: String(m.email.prefix(1)), title: m.email, pill: InvitePill(text: m.role == "owner" ? String(localized: "Owner, you", comment: "Role pill: this account owns the vault") : roleWord(m.role)), compact: true, tint: personTint(i, dark: t.dark))
                         .accessibilityElement(children: .combine).accessibilityIdentifier("cancel-invite-person")
                     Divider().overlay(t.separator).padding(.leading, 58)
                 }
-                PersonLine(initial: String(label.prefix(1)), title: label, sub: InviteMap.roleWord(invite.role), pill: InvitePill(text: "Pending"), compact: true, tint: personTint(shares.members.count, dark: t.dark))
+                PersonLine(initial: String(label.prefix(1)), title: label, sub: roleWord(invite.role), pill: InvitePill(text: pendingWord), compact: true, tint: personTint(shares.members.count, dark: t.dark))
                     .accessibilityElement(children: .combine).accessibilityIdentifier("cancel-invite-person")
             }
-            DestructiveButton(title: error == nil ? "Cancel the invite" : "Try again", busy: working, id: "cancel-invite-confirm") { Task { await run() } }
+            DestructiveButton(title: error == nil ? String(localized: "Cancel the invite") : String(localized: "Try again"), busy: working, id: "cancel-invite-confirm") { Task { await run() } }
         }
     }
 
@@ -1397,16 +1444,16 @@ private struct DeclineSheet: View {
     let invite: InviteRow
     @State private var working = false
     @State private var error: String?
-    private var name: String { invite.vaultName ?? "this vault" }
+    private var name: String { invite.vaultName ?? String(localized: "this vault", comment: "Stands in for a vault's name inside a sentence") }
     private var from: String { senderLabel(invite.inviterEmail) }
 
     var body: some View {
-        ConfirmSheet(title: "Decline invite", cancel: "Cancel", cancelId: "decline-cancel", dismiss: { dismiss() }) {
-            SheetHeading(title: "Decline \(name)?", sub: "\(from) invited you to this vault.", id: "decline-heading")
-            if let error { InviteBanner(kind: .err, title: "Couldn't decline", text: error, id: "decline-error") }
-            infoCard(t, [("lock", "Nothing is shared", "You don't get access to its items."),
-                         ("person.2", "\(from) is told", "Only they can invite you again.")])
-            DestructiveButton(title: error == nil ? "Decline invite" : "Try again", busy: working, id: "decline-confirm") { Task { await run() } }
+        ConfirmSheet(title: String(localized: "Decline invite", comment: "Sheet title: say no to an invitation"), cancel: String(localized: "Cancel"), cancelId: "decline-cancel", dismiss: { dismiss() }) {
+            SheetHeading(title: String(localized: "Decline \(name)?", comment: "The value is a vault's name"), sub: String(localized: "\(from) invited you to this vault.", comment: "The value is an email address"), id: "decline-heading")
+            if let error { InviteBanner(kind: .err, title: String(localized: "Couldn't decline", comment: "Decline invite: the decline failed"), text: error, id: "decline-error") }
+            infoCard(t, [("lock", String(localized: "Nothing is shared"), String(localized: "You don't get access to its items.")),
+                         ("person.2", String(localized: "\(from) is told", comment: "The value is an email address"), String(localized: "Only they can invite you again."))])
+            DestructiveButton(title: error == nil ? String(localized: "Decline invite") : String(localized: "Try again"), busy: working, id: "decline-confirm") { Task { await run() } }
         }
     }
 
@@ -1427,7 +1474,7 @@ struct WaitingInviteView: View {
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
     let invite: InviteRow
-    private var name: String { invite.vaultName ?? "Shared vault" }
+    private var name: String { invite.vaultName ?? String(localized: "Shared vault", comment: "Stands in for the name of a shared vault") }
     private var from: String { senderLabel(invite.inviterEmail) }
 
     var body: some View {
@@ -1435,33 +1482,33 @@ struct WaitingInviteView: View {
             VStack(alignment: .leading, spacing: Space.md) {
                 HStack(spacing: 14) {
                     Image(systemName: "person.2").font(.title).foregroundStyle(t.textSecondary).frame(width: tile, height: tile)
-                        .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
+                        .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(name).font(.title.bold())
-                        Text("\(from) · \(InviteMap.roleWord(invite.role))").font(.body).foregroundStyle(t.textSecondary)
+                        Text(name).font(.title.bold()).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                        Text(verbatim: "\(from) · \(roleWord(invite.role))").font(.body).foregroundStyle(t.textSecondary)
                     }
                 }.padding(.top, 8)
-                InviteBanner(kind: .info, icon: "clock", title: "Waiting for \(from) to approve",
-                             text: "You accepted. Nothing in \(name) is shared with you until they compare this safety number with you and approve.", id: "waiting-banner")
+                InviteBanner(kind: .info, icon: "clock", title: String(localized: "Waiting for \(from) to approve", comment: "The value is an email address"),
+                             text: String(localized: "You accepted. Nothing in \(name) is shared with you until they compare this safety number with you and approve."), id: "waiting-banner")
                 if !invite.acceptedHere {
-                    InviteBanner(kind: .info, icon: "iphone", title: "Accepted on another device",
-                                 text: "You accepted this invite on another device. Once \(from) approves, \(name) opens there. Open Pass on that device to finish.", id: "other-device-banner")
+                    InviteBanner(kind: .info, icon: "iphone", title: String(localized: "Accepted on another device"),
+                                 text: String(localized: "You accepted this invite on another device. Once \(from) approves, \(name) opens there. Open Pass on that device to finish."), id: "other-device-banner")
                 } else {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Safety number").font(.footnote).foregroundStyle(t.textSecondary)
+                    Text("Safety number").font(.footnote).foregroundStyle(t.textSecondary).accessibilityAddTraits(.isHeader)
                     if let d = shares.inviteNumbers[invite.id] {
                         FingerprintGroups(groups: d.split(separator: " ").map(String.init))
-                    } else { ProgressView() }
+                    } else { ProgressView().accessibilityLabel(Text("Loading the safety number")) }
                     Text("When \(from) asks, read these out loud: in person, or on a call they started.").font(.subheadline).foregroundStyle(t.textSecondary)
                 }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
                     .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                     .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-                    .accessibilityIdentifier("waiting-number")
+                    .accessibilityElement(children: .contain).accessibilityIdentifier("waiting-number")
                 }
                 Text("\(name) opens on this iPhone once they approve. You can leave this screen.").font(.subheadline).foregroundStyle(t.textSecondary).padding(.horizontal, 4)
             }.padding(.horizontal, 16).padding(.bottom, 40)
         }
-        .background(t.bg).navigationTitle("").navigationBarTitleDisplayMode(.inline)
+        .background(t.bg).navigationTitle(Text(verbatim: "")).navigationBarTitleDisplayMode(.inline)
         .task {
             // Check again while this screen is open; the vault opens here as soon as the owner approves.
             while !Task.isCancelled {
