@@ -209,16 +209,24 @@ enum PasskeyIdentities {
         let ids = all(seed.items, usage: [seed.usage.vaultId: seed.usage])
         let totpLogins = seed.items.filter { $0.item.totp?.isEmpty == false }.count
         do { try await store.replaceCredentialIdentities(ids) } catch { return "store enabled=1 write=failed" }
-        let back = await store.credentialIdentities(forService: nil, credentialIdentityTypes: .oneTimeCode)
-        let everything = await store.credentialIdentities(forService: nil, credentialIdentityTypes: [])
+        let built = ids.compactMap { $0 as? ASOneTimeCodeCredentialIdentity }
+        let builtRecords = Set(built.compactMap(\.recordIdentifier)).sorted().joined(separator: ",")
+        // The store commits a write asynchronously: read until the identities are there, 8 seconds at most.
+        var back: [any ASCredentialIdentity] = [], everything: [any ASCredentialIdentity] = []
+        for _ in 0..<16 {
+            back = await store.credentialIdentities(forService: nil, credentialIdentityTypes: .oneTimeCode)
+            everything = await store.credentialIdentities(forService: nil, credentialIdentityTypes: [.password, .passkey, .oneTimeCode])
+            if !back.isEmpty { break }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
         func text(_ i: any ASCredentialIdentity) -> String {
             [i.serviceIdentifier.identifier, i.user, i.recordIdentifier ?? "", (i as? ASOneTimeCodeCredentialIdentity)?.label ?? ""].joined(separator: " ")
         }
-        let leaks = everything.filter { i in debugT06Secrets.contains { text(i).contains($0) } }.count
+        let leaks = (everything + ids).filter { i in debugT06Secrets.contains { text(i).contains($0) } }.count
         let trashed = everything.filter { ($0.recordIdentifier ?? "").hasSuffix("/t-trash") }.count
         let records = Set(back.compactMap(\.recordIdentifier)).sorted().joined(separator: ",")
         try? await store.replaceCredentialIdentities([])
-        return "store enabled=1 written=\(ids.count) codes=\(back.count) totpLogins=\(totpLogins) records=\(records) all=\(everything.count) trashed=\(trashed) secrets=\(leaks)"
+        return "store enabled=1 written=\(ids.count) builtCodes=\(built.count) builtRecords=\(builtRecords) codes=\(back.count) totpLogins=\(totpLogins) records=\(records) all=\(everything.count) trashed=\(trashed) secrets=\(leaks)"
     }
 #endif
 }

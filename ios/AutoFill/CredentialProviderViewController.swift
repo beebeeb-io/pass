@@ -851,7 +851,6 @@ struct AFMessage: View {
 struct AutoFillSheet: View {
     @EnvironmentObject var m: AutoFillModel
     @Environment(\.theme) private var t
-    @Environment(\.dynamicTypeSize) private var size
     @State private var password = ""
 
     var body: some View {
@@ -864,7 +863,8 @@ struct AutoFillSheet: View {
                     // PI-S09b has no Cancel: the password is saved, Done ends the request.
                     if !(m.mode == .save && m.phase == .ready && m.saveStep == .done) {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") { m.close() }.accessibilityIdentifier("af-cancel")
+                            // PI-S08: Cancel is ink, not the amber tint (amber on the bar fails contrast).
+                            Button("Cancel") { m.close() }.tint(t.text).accessibilityIdentifier("af-cancel")
                         }
                     }
                 }
@@ -1049,7 +1049,7 @@ struct AutoFillSheet: View {
                     VStack(alignment: .leading, spacing: 2) {
                         // One string ("%@ · %@"), the account name in the secondary colour; two lines at accessibility sizes.
                         Text("\(Text(r.title)) \u{00B7} \(Text(r.user).foregroundStyle(t.textSecondary))")
-                            .font(.body.weight(.medium)).lineLimit(size.isAccessibilitySize ? 3 : 1)
+                            .font(.body.weight(.medium)).lineLimit(3)   // wraps, never clipped
                         Text(AFCode.grouped(c.code)).font(.body.monospaced().weight(.medium))
                             .speechSpellsOutCharacters()   // VoiceOver reads the digits one by one
                             .accessibilityIdentifier("af-code-\(r.title)-\(r.user)")

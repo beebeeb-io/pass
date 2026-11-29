@@ -232,7 +232,9 @@ struct LoginUsage {
 //   3. a login saved for a subdomain of this host (or for a parent host that is not the bare registrable domain)
 //   4. a login saved for the registrable domain (or another host under it)
 //   5. a login with no matching website that was picked here before (through search)
-//   within each group: the most recently used on this host first, then title (case-insensitive), then id.
+//   within each group: the most recently used on this host first, then the most recently used on the login's own
+//   matching website (a login used on github.com an hour ago comes before a never-used one when gist.github.com
+//   asks), then title (case-insensitive), then id.
 // Trashed and deleted items never reach this rule: `Decode.items` drops them when the vault is read.
 //
 // The sheet shows that order cut into PI-S08's sections, never reordered: "Best match" is group 1 (group 2 when no
@@ -258,9 +260,11 @@ struct RankedLogin: Equatable { var id: String; var tier: MatchTier; var depth: 
 enum LoginRank {
     /// The rule: every login that matches the page (or was used here), in order.
     static func ordered(_ logins: [RankInput], page: SitePage, usage: [LoginUsage]) -> [RankedLogin] {
-        var rows: [(RankedLogin, String)] = []
+        // (the placed login, its title, its last use on the host of the saved website that matched)
+        var rows: [(RankedLogin, String, Date)] = []
         for l in logins {
-            let used = usage.first { $0.vaultId == l.vaultId }?.lastUsed(itemId: l.id, host: page.host)
+            let u = usage.first { $0.vaultId == l.vaultId }
+            let used = u?.lastUsed(itemId: l.id, host: page.host)
             var best: (tier: MatchTier, depth: Int, url: String)?
             for url in l.urls {
                 guard let m = Site.tier(saved: url, page: page) else { continue }
@@ -268,15 +272,17 @@ enum LoginRank {
                 best = (m.tier, m.depth, url)
             }
             if let b = best {
-                rows.append((RankedLogin(id: l.id, tier: b.tier, depth: b.depth, usedHere: used, url: b.url), l.title))
+                let own = Site.host(of: b.url).flatMap { u?.lastUsed(itemId: l.id, host: $0) } ?? .distantPast
+                rows.append((RankedLogin(id: l.id, tier: b.tier, depth: b.depth, usedHere: used, url: b.url), l.title, own))
             } else if used != nil, !page.host.isEmpty {
-                rows.append((RankedLogin(id: l.id, tier: .usedHere, depth: 0, usedHere: used, url: l.urls.first), l.title))
+                rows.append((RankedLogin(id: l.id, tier: .usedHere, depth: 0, usedHere: used, url: l.urls.first), l.title, .distantPast))
             }
         }
         rows.sort { a, b in
             if a.0.tier != b.0.tier { return a.0.tier < b.0.tier }
             if a.0.depth != b.0.depth { return a.0.depth > b.0.depth }
             if a.0.usedHere != b.0.usedHere { return (a.0.usedHere ?? .distantPast) > (b.0.usedHere ?? .distantPast) }
+            if a.2 != b.2 { return a.2 > b.2 }
             let c = a.1.localizedCaseInsensitiveCompare(b.1)
             return c == .orderedSame ? a.0.id < b.0.id : c == .orderedAscending
         }
