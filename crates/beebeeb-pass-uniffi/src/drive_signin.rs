@@ -129,6 +129,8 @@ impl PassSession {
             });
         }
         if !has_pass(&block_on(products(&g.auth))?) {
+            // Nobody will hold this session: best-effort revoke with the NEW token, then forget it locally.
+            block_on(g.auth.sign_out_remote());
             g.auth.drop_keys();
             g.client.lock();
             g.client = new_client(&g.driver);
@@ -454,12 +456,22 @@ mod tests {
     }
 
     #[test]
-    fn pass_not_enabled_keeps_sign_in_drops_keys() {
+    fn pass_not_enabled_revokes_new_session_and_drops_keys() {
         let mut srv = Server::new();
         srv.products = r#"["drive"]"#;
-        let (r, s) = run(Arc::new(srv));
+        let srv = Arc::new(srv);
+        let (r, s) = run(srv.clone());
         assert_eq!(r.unwrap(), ContinueResult::NotEnabled);
-        assert!(s.is_signed_in() && !s.is_unlocked());
+        assert!(!s.is_signed_in() && !s.is_unlocked());
+        let log = srv.log.lock().unwrap();
+        let revokes = log
+            .iter()
+            .filter(|(m, p, _)| m == "POST" && p == "/v1/auth/logout")
+            .collect::<Vec<_>>();
+        assert_eq!(revokes.len(), 1);
+        assert_eq!(revokes[0].2.as_deref(), Some(NEW));
+        // the revoke is the last call: nothing uses the session after it
+        assert_eq!(log.last().unwrap().1, "/v1/auth/logout");
     }
 
     #[test]
