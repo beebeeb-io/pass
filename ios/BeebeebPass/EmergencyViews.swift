@@ -274,7 +274,7 @@ private struct GrantRow: View {
 
     var body: some View {
         let texts = VStack(alignment: .leading, spacing: 2) {
-            Text(who).font(.body.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? 3 : 1).truncationMode(.middle)
+            Text(who).font(.body.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
             Text(line).font(.subheadline).foregroundStyle(t.textSecondary)
         }
         Group {
@@ -297,7 +297,7 @@ private struct GrantRow: View {
 /// The ring of PI-24b: how much of the wait is over, with the days left inside.
 private struct WaitRing: View {
     @Environment(\.theme) private var t
-    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 44
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 48
     let fraction: Double
     let days: Int
     var body: some View {
@@ -305,7 +305,7 @@ private struct WaitRing: View {
             Circle().stroke(t.cardBorder, lineWidth: 4)
             Circle().trim(from: 0, to: max(0.02, fraction)).stroke(t.text, style: StrokeStyle(lineWidth: 4, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-            Text("\(days)d").font(.caption2.weight(.semibold)).monospacedDigit()
+            Text("\(days)d").font(.caption.weight(.bold)).monospacedDigit().foregroundStyle(t.text)
         }
         .frame(width: side, height: side).accessibilityHidden(true)
     }
@@ -367,7 +367,7 @@ struct EmergencyAccessView: View {
             } header: { Text("Trusted contacts") }
 
             Section {
-                GlassButton(title: String(localized: "Add a trusted contact"), systemImage: "plus", id: "emergency-add") { adding = true }
+                GlassButton(title: String(localized: "Add a trusted contact"), systemImage: "plus", id: "emergency-add") { adding = true }.tint(t.text)
             } footer: {
                 Text("You choose how long they wait. Beebeeb can't open your vault for you or for them.")
                     .font(.footnote).foregroundStyle(t.textSecondary).padding(.top, 6)
@@ -563,7 +563,7 @@ struct EmergencyGrantView: View {
             PrimaryButton(title: String(localized: "Deny the request"), busy: working == "deny", id: "emergency-deny") { Task { await decide(g, approve: false) } }
                 .disabled(working != nil)
             GlassButton(title: String(localized: "Allow now"), id: "emergency-allow") { Task { await decide(g, approve: true) } }
-                .disabled(working != nil)
+                .tint(t.text).disabled(working != nil)
         case "released":
             heading(g, String(localized: "\(who) can open your vault"),
                     allowed.map { String(localized: "Allowed \(EmergencyFormat.stamp($0))") })
@@ -592,7 +592,7 @@ struct EmergencyGrantView: View {
         } else if infoFailed {
             InviteBanner(kind: .err, title: String(localized: "Couldn't load their safety number"),
                          text: String(localized: "Pass couldn't reach Beebeeb. Nothing was shared. Try again when you're online."), id: "safety-error")
-            GlassButton(title: String(localized: "Try again"), id: "safety-retry") { Task { await load() } }
+            GlassButton(title: String(localized: "Try again"), id: "safety-retry") { Task { await load() } }.tint(t.text)
         } else {
             ProgressView().frame(maxWidth: .infinity).padding(.vertical, 30)
         }
@@ -638,7 +638,7 @@ struct EmergencyGrantView: View {
                 PrimaryButton(title: String(localized: "Open the vault"), id: "emergency-open") { showVault = true }
             } else if let openError {
                 InviteBanner(kind: .err, title: String(localized: "Couldn't open the vault"), text: openError, id: "emergency-open-error")
-                GlassButton(title: String(localized: "Try again"), id: "emergency-open-retry") { Task { await openVaults(g) } }
+                GlassButton(title: String(localized: "Try again"), id: "emergency-open-retry") { Task { await openVaults(g) } }.tint(t.text)
             } else {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, 20).accessibilityIdentifier("emergency-opening")
             }
