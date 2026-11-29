@@ -1,4 +1,5 @@
-appId: io.beebeeb.pass.ios.test
+# The variant's bundle id: scripts/ios-lib.sh exports MAESTRO_APP_ID from PASS_VARIANT (default prod on the simulator).
+appId: ${MAESTRO_APP_ID}
 # After the phrase the first run has two more steps before the vault: Face ID (step 2 of 3; the simulator has none
 # enrolled, so "Continue with password") and the AutoFill offer (step 3 of 3, "Not now").
 ---

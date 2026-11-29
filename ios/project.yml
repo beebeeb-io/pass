@@ -7,8 +7,38 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
+    # Variant: `prod` (the App Store app) or `test` (installs beside it: own bundle ids, app group and keychain group).
+    # Pick on the command line: xcodebuild ... PASS_VARIANT=test. Every id below is looked up by $(PASS_VARIANT);
+    # the scripts read the BB_*_<variant> lines from this file, so keep one per line.
+    PASS_VARIANT: prod
+    BB_APP_ID_prod: io.beebeeb.pass.ios
+    BB_APP_ID_test: io.beebeeb.pass.ios.test
+    BB_APP_GROUP_prod: group.io.beebeeb.pass
+    BB_APP_GROUP_test: group.io.beebeeb.pass.test
+    BB_DISPLAY_NAME_prod: Beebeeb Pass
+    BB_DISPLAY_NAME_test: Pass Test
+    BB_ENT_SUFFIX_prod: ""
+    BB_ENT_SUFFIX_test: "-Test"
+    BB_APP_ID: $(BB_APP_ID_$(PASS_VARIANT))
+    BB_APP_GROUP: $(BB_APP_GROUP_$(PASS_VARIANT))
+    BB_DISPLAY_NAME: $(BB_DISPLAY_NAME_$(PASS_VARIANT))
+    BB_ENT_SUFFIX: $(BB_ENT_SUFFIX_$(PASS_VARIANT))
+    # App Transport Security: plain http to the local stack is allowed in Debug and in the test variant only.
+    # The Info.plists carry no ATS key; the post-build script of each target adds it when this is YES.
+    BB_LOCAL_NETWORKING_prod: "NO"
+    BB_LOCAL_NETWORKING_test: "YES"
+    BB_LOCAL_NETWORKING: $(BB_LOCAL_NETWORKING_$(PASS_VARIANT))
+    # API base (Info.plist BBApiBase). Only prod Release points at production; Debug and the test variant default to
+    # the local dev API. Override on the command line: xcodebuild ... API_BASE=http://<mac>.local:3121/api
+    BB_API_BASE_prod: "https://api.beebeeb.io/api"
+    BB_API_BASE_test: "http://localhost:3001/api"
+    BB_API_BASE: $(BB_API_BASE_$(PASS_VARIANT))
+  configs:
+    Debug:
+      BB_LOCAL_NETWORKING: "YES"
+      BB_API_BASE: "http://localhost:3001/api"
 targets:
   BeebeebPass:
     type: application
@@ -27,10 +57,21 @@ targets:
         link: true
       - target: AutoFill
         embed: true
+    postBuildScripts: &ats
+      - name: Local networking (Debug and test variant only)
+        basedOnDependencyAnalysis: false
+        inputFiles: ["$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)"]
+        script: |
+          set -e
+          P="$TARGET_BUILD_DIR/$INFOPLIST_PATH"
+          /usr/libexec/PlistBuddy -c 'Delete :NSAppTransportSecurity' "$P" >/dev/null 2>&1 || true
+          if [ "$BB_LOCAL_NETWORKING" = YES ]; then
+            /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity dict' -c 'Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true' "$P"
+          fi
     settings:
       base:
-        CODE_SIGN_ENTITLEMENTS: BeebeebPass/BeebeebPass.entitlements
-        PRODUCT_BUNDLE_IDENTIFIER: io.beebeeb.pass.ios.test
+        CODE_SIGN_ENTITLEMENTS: BeebeebPass/BeebeebPass$(BB_ENT_SUFFIX).entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: $(BB_APP_ID)
         PRODUCT_NAME: Beebeeb Pass
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: BeebeebPass/Info.plist
@@ -39,12 +80,10 @@ targets:
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         # The module map inside the xcframework exposes beebeeb_pass_uniffiFFI to the generated Swift.
         OTHER_LDFLAGS: ["-lc++"]
-        API_BASE: "https://api.beebeeb.io/api"
+        API_BASE: $(BB_API_BASE)
         DEVELOPMENT_TEAM: R8352WDJJR
         CODE_SIGN_STYLE: Automatic
       configs:
-        Debug:
-          API_BASE: "http://localhost:3001/api"
         Release:
           EXCLUDED_SOURCE_FILE_NAMES: "CredentialProviderViewController.swift Passkeys.swift"
   AutoFill:
@@ -68,23 +107,21 @@ targets:
       - framework: ../target/apple/BeebeebPassFFI.xcframework
         embed: false
         link: true
+    postBuildScripts: *ats
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.beebeeb.pass.ios.test.autofill
+        PRODUCT_BUNDLE_IDENTIFIER: $(BB_APP_ID).autofill
         PRODUCT_NAME: AutoFill
         INFOPLIST_FILE: AutoFill/Info.plist
         GENERATE_INFOPLIST_FILE: NO
-        CODE_SIGN_ENTITLEMENTS: AutoFill/AutoFill.entitlements
+        CODE_SIGN_ENTITLEMENTS: AutoFill/AutoFill$(BB_ENT_SUFFIX).entitlements
         TARGETED_DEVICE_FAMILY: "1"
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         OTHER_LDFLAGS: ["-lc++"]
-        API_BASE: "https://api.beebeeb.io/api"
+        API_BASE: $(BB_API_BASE)
         DEVELOPMENT_TEAM: R8352WDJJR
         CODE_SIGN_STYLE: Automatic
         APPLICATION_EXTENSION_API_ONLY: YES
-      configs:
-        Debug:
-          API_BASE: "http://localhost:3001/api"
   BeebeebPassTests:
     type: bundle.unit-test
     platform: iOS

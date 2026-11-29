@@ -4,7 +4,7 @@
 <dict>
   <key>com.apple.developer.authentication-services.autofill-credential-provider</key><true/>
   <key>com.apple.developer.associated-domains</key><array><string>webcredentials:pass.beebeeb.io</string></array>
-  <key>com.apple.security.application-groups</key><array><string>group.io.beebeeb.pass.test</string></array>
-  <key>keychain-access-groups</key><array><string>$(AppIdentifierPrefix)io.beebeeb.pass.test.shared</string></array>
+  <key>com.apple.security.application-groups</key><array><string>group.io.beebeeb.pass</string></array>
+  <key>keychain-access-groups</key><array><string>$(AppIdentifierPrefix)io.beebeeb.pass.shared</string></array>
 </dict>
 </plist>
