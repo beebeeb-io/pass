@@ -1091,28 +1091,36 @@ struct AFSaveBody: View {
                 heading("Change password for \(site)", "Pick the saved login to update.", id: "af-pick-title")
             }
             if m.saveRequest != nil {
+                // PI-09l draws the field as its own box, the strength line under it on the sheet, and the header in
+                // sentence case (not AFHeader's small caps).
                 Section {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text(m.saveRequest?.password ?? "").font(.callout.monospaced()).lineLimit(1).minimumScaleFactor(0.6)
-                                .accessibilityIdentifier("af-new-password")
-                            Spacer(minLength: 8)
-                            Button { m.regenerateNewPassword() } label: {
-                                Label("New", systemImage: "arrow.triangle.2.circlepath").font(.footnote.weight(.medium))
-                                    .padding(.horizontal, 10).padding(.vertical, 6).background(t.tile, in: Capsule())
-                            }.buttonStyle(.plain).accessibilityIdentifier("af-new-generate")
-                        }
-                        let b = m.newPasswordBits
-                        let lit = b >= 100 ? 4 : b >= 75 ? 3 : b >= 50 ? 2 : 1
-                        HStack(spacing: 6) {
-                            ForEach(1...4, id: \.self) { i in
-                                Capsule().fill(i <= lit ? (b >= 50 ? t.green : t.red) : t.tile).frame(height: 4)
+                    HStack {
+                        Text(m.saveRequest?.password ?? "").font(.callout.monospaced()).lineLimit(1).minimumScaleFactor(0.6)
+                            .accessibilityIdentifier("af-new-password")
+                        Spacer(minLength: 8)
+                        Button { m.regenerateNewPassword() } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.clockwise").foregroundStyle(t.textSecondary)
+                                Text("New").foregroundStyle(t.text)
                             }
-                            Text("\(b >= 100 ? "Very strong" : b >= 75 ? "Strong" : b >= 50 ? "Fair" : "Weak") \u{00B7} \(b) bits")
-                                .font(.footnote).foregroundStyle(t.textSecondary).lineLimit(1).fixedSize().padding(.leading, 4)
+                            .font(.footnote.weight(.medium))
+                            .padding(.horizontal, 10).padding(.vertical, 6).background(t.tile, in: Capsule())
+                        }.buttonStyle(.plain).accessibilityIdentifier("af-new-generate")
+                    }
+                } header: {
+                    Text("New password").font(.footnote).foregroundStyle(t.textSecondary).textCase(nil)
+                } footer: {
+                    let b = m.newPasswordBits
+                    let lit = b >= 100 ? 4 : b >= 75 ? 3 : b >= 50 ? 2 : 1
+                    HStack(spacing: 6) {
+                        ForEach(1...4, id: \.self) { i in
+                            Capsule().fill(i <= lit ? (b >= 50 ? t.green : t.red) : t.tile).frame(height: 4)
                         }
-                    }.padding(.vertical, 4)
-                } header: { AFHeader("New password") }
+                        Text("\(b >= 100 ? "Very strong" : b >= 75 ? "Strong" : b >= 50 ? "Fair" : "Weak") \u{00B7} \(b) bits")
+                            .font(.footnote).foregroundStyle(t.textSecondary).lineLimit(1).fixedSize().padding(.leading, 4)
+                    }
+                    .listRowInsets(EdgeInsets(top: 10, leading: 2, bottom: 0, trailing: 2))
+                }
             }
         }
         .listStyle(.insetGrouped)
