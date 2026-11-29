@@ -104,7 +104,7 @@ struct VaultListView: View {
                 .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
             .listSectionSeparator(.hidden).listRowSeparator(.hidden).listSectionSpacing(Space.xs)
-            if plainTop {
+            if plainTop && !loading {   // PI-03b: chips, then the placeholder card only
                 Section {
                     do {
                         HStack(spacing: Space.md) {
