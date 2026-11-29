@@ -863,7 +863,9 @@ enum InviteDebug {
 #endif
 
 extension ShareModel {
-    static func isOffline(_ m: String) -> Bool { m.hasPrefix("You're offline") }
+    static func isOffline(_ m: String) -> Bool { m == offlineMessage }
+    /// The same value as AppModel.message returns for a network error.
+    static let offlineMessage = String(localized: "You're offline. Check your connection and try again.")
 
     // MARK: recipient
 
@@ -1014,7 +1016,7 @@ extension ShareModel {
     func approve(_ r: InviteRow, info: CompareInfo, app: AppModel) async -> ShareOutcome {
         let s = app.session, vault = r.vaultId, id = r.id, email = sentTo[r.id] ?? ""
         #if DEBUG
-        if let st = InviteDebug.ownerStage { return st == "fail" ? .failed("You're offline. Check your connection and try again.") : .done }
+        if let st = InviteDebug.ownerStage { return st == "fail" ? .failed(Self.offlineMessage) : .done }
         #endif
         return await Task.detached {
             do {
@@ -1374,7 +1376,7 @@ struct ApproveInviteSheet: View {
         case "verified": verified = .some(Date(timeIntervalSince1970: 1_763_900_000))
         default: break
         }
-        if InviteDebug.ownerStage == "fail" { error = "You're offline. Check your connection and try again." }
+        if InviteDebug.ownerStage == "fail" { error = ShareModel.offlineMessage }
         #endif
     }
 

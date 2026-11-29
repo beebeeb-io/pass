@@ -111,8 +111,7 @@ extension AppModel {
         case .cancelled, .failed: faceIdFailed = true; return
         case .gone:
             await signOut()
-            // Not localised here: SignInView (AuthViews.swift) recognises this notice by its English prefix "Sign in again".
-            error = "Sign in again to open Pass"
+            error = String(localized: "Sign in again to open Pass", comment: "Notice on the sign-in screen: the Drive link is gone")
             return
         }
         faceIdFailed = false

@@ -28,23 +28,13 @@ struct FaceIdOfferView: View {
         FillOrScroll { VStack(spacing: 0) {
             if local {
                 // The vault exists now, so there is no step back; the bar shows step 3 of the 5.
-                VStack(alignment: .leading, spacing: 12) {
-                    Color.clear.frame(height: 22)
-                    HStack(spacing: 8) {
-                        HStack(spacing: 8) {
-                            ForEach(1...5, id: \.self) { i in
-                                Capsule().fill(i <= 3 ? t.text : t.cardBorder).frame(height: 2)
-                                    .accessibilityIdentifier(i <= 3 ? "step-seg-on" : "step-seg-off")
-                            }
-                        }
-                        Text("3 of 5", comment: "Offline setup: step 3 of the 5").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textSecondary).fixedSize()
-                        Text("Face ID").font(.system(.caption, design: .monospaced)).foregroundStyle(t.textSecondary).fixedSize()
-                    }.accessibilityElement(children: .ignore)
-                        .accessibilityLabel(Text("Step 3 of 5: Face ID", comment: "VoiceOver: the progress bar of the offline setup"))
-                        .accessibilityIdentifier("step-bar")
-                }.padding(.top, Space.xl)
+                StepProgress(step: 3, total: 5, name: String(localized: "Face ID", comment: "Offline setup: name of step 3"))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text("Step 3 of 5: Face ID", comment: "VoiceOver: the progress bar of the offline setup"))
+                    .accessibilityIdentifier("step-bar")
+                    .padding(.top, Space.xl)
             } else {
-                Wordmark().frame(maxWidth: .infinity, alignment: .leading).padding(.top, Space.xl)
+                Wordmark().frame(maxWidth: .infinity, alignment: .leading).padding(.top, Space.xl).accessibilityHidden(true)
             }
             // PI-01d sets the title close under the ring and the text close under the title; the offline step
             // (PI-K13) keeps its wider gaps.
@@ -90,7 +80,7 @@ struct FaceIdOfferView: View {
             }
             if !local {
                 Text("Step 2 of 3", comment: "First run after sign-in: the Face ID step").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textSecondary)
-                    .padding(.top, 20)
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 20)
             }
         }.padding(.horizontal, 20).padding(.bottom, 4) }
     }
