@@ -51,6 +51,22 @@ final class ContinueModelTests: XCTestCase {
         XCTAssertNil(m.driveCard)
     }
 
+    func testPersistFailureRevokesOnceAndFails() async {
+        let calls = CallLog()
+        let m = AppModel(); var s = seam(calls: calls)
+        s.persist = { _, _ in throw PassFfiError.Failed(message: "keychain") }
+        s.revoke = { calls.revoked += 1 }
+        m.seam = s
+        await m.detectDrive()
+        await m.continueAsDrive()
+        XCTAssertEqual(calls.revoked, 1)
+        XCTAssertEqual(m.continueState, .failed)
+        XCTAssertNotEqual(m.stage, .unlocked)
+        XCTAssertFalse(m.session.isSignedIn())
+        XCTAssertFalse(m.store.hasAccount)
+        XCTAssertFalse(calls.opened)
+    }
+
     func testCancelledAndFailedKeyMapToState() async {
         let m = AppModel(); m.seam = seam(key: .cancelled)
         await m.continueAsDrive()
@@ -128,4 +144,5 @@ final class CallLog: @unchecked Sendable {
     var host: (String, String, Data)?
     var persisted: String?
     var opened = false
+    var revoked = 0
 }

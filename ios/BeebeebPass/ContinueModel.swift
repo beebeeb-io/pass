@@ -18,6 +18,8 @@ struct ContinueSeam {
     var persist: ((PassSession, String) throws -> Void)?
     /// nil = loadPeers + loadVaults; tests skip the vault open.
     var openVault: (() async -> Void)?
+    /// nil = the revoke `signOut` uses (POST /v1/auth/logout with the session's token, best effort); tests count calls.
+    var revoke: (() async -> Void)? = nil
 
     static let live = ContinueSeam(
         detect: { DriveKeychain.detect(passApiBase: $0) },
@@ -74,7 +76,13 @@ extension AppModel {
             do {
                 if let p = seam.persist { try p(s, driveCard?.email ?? email) }
                 else { try persistLinked(s, email: driveCard?.email ?? email) }
-            } catch { continueState = .failed; return }
+            } catch {
+                // The server session is live but nothing holds it: end it, then forget it here too.
+                if let r = seam.revoke { await r() } else { let f = appFetch; await Task.detached { f.revoke() }.value }
+                s.signOut()
+                store.wipe()   // a half-written linked account does not stay in the keychain
+                continueState = .failed; return
+            }
             email = driveCard?.email ?? email
             continueState = .idle; driveCard = nil; showSignIn = false
             stage = .unlocked      // no Face ID offer after Continue
