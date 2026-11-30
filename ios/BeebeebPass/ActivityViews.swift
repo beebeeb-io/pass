@@ -272,7 +272,7 @@ struct ActivityView: View {
                         row(e).accessibilityElement(children: .combine).accessibilityIdentifier("activity-row-\(e.title)")
                             .listRowBackground(t.card)
                     }
-                } header: { Text(verbatim: label).textCase(.uppercase) }
+                } header: { Text(verbatim: label).textCase(.uppercase).sectionText() }
             }
             ForEach(agentDays, id: \.0) { label, rows in
                 Section {
@@ -281,7 +281,7 @@ struct ActivityView: View {
                             .accessibilityIdentifier("activity-row-\(r.title)")
                             .listRowBackground(t.card)
                     }
-                } header: { Text(verbatim: label).textCase(.uppercase) }
+                } header: { Text(verbatim: label).textCase(.uppercase).sectionText() }
             }
         }
         // PI-14: the grouped page colour behind the cards, so the day groups read as cards in light mode too.
@@ -300,7 +300,7 @@ struct ActivityView: View {
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 10).padding(.vertical, 4)
             .background(created ? t.greenTint : t.badge, in: Capsule())
-            .foregroundStyle(created ? t.green : t.textSecondary)
+            .foregroundStyle(created ? t.greenText : t.textSecondary)
         return HStack(spacing: Space.md) {
             IconTile(systemName: created ? "plus" : "pencil")
             VStack(alignment: .leading, spacing: big ? 6 : 2) {
@@ -316,7 +316,7 @@ struct ActivityView: View {
     /// PI-14: status tile, the item's title with the field's name in mono, "<tool> on <device> · time", and the
     /// outcome badge. Released is green, Not delivered red, Timed out and Denied neutral.
     private func agentRow(_ r: AgentRequest) -> some View {
-        let tone: Color? = r.outcome == .released ? t.green : r.outcome == .notDelivered ? t.red : nil
+        let tone: Color? = r.outcome == .released ? t.greenText : r.outcome == .notDelivered ? t.red : nil
         let big = typeSize.isAccessibilitySize
         let badge = Text(r.outcome.label).font(.caption.weight(.semibold)).lineLimit(1).fixedSize()
             .padding(.horizontal, 10).padding(.vertical, 4)

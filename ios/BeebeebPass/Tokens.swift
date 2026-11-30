@@ -32,7 +32,7 @@ struct Theme {
     let bg, surface, card, cardBorder, field: Color
     let text, textSecondary, textTertiary, textQuaternary: Color
     let separator, separatorStrong, tile, badge, selection: Color
-    let accent, accentDeep, accentTextOn, red, redText, green: Color
+    let accent, accentDeep, accentTextOn, red, redText, green, greenText: Color
     /// Opaque tints of amber, green and red on a card: pills and tiles that carry text sit on these, not on a translucent fill.
     let accentTint, greenTint, redTint: Color
 
@@ -56,9 +56,10 @@ struct Theme {
                      accent: amber, accentDeep: dark ? .oklch(0.76, 0.15, 72) : .oklch(0.52, 0.14, 72),
                      accentTextOn: on,
                      // Light red is the board's --color-red (fills: Continue on PI-A58, Delete passkey on PI-18). Red text reads redText.
-                     red: dark ? .oklch(0.65, 0.21, 25) : .oklch(0.62, 0.21, 25),
+                     red: dark ? .oklch(0.58, 0.21, 25) : .oklch(0.58, 0.21, 25),
                      redText: dark ? .oklch(0.70, 0.19, 25) : .oklch(0.48, 0.19, 25),
                      green: dark ? .oklch(0.72, 0.16, 155) : .oklch(0.55, 0.15, 155),
+                     greenText: dark ? .oklch(0.72, 0.16, 155) : .oklch(0.48, 0.13, 155),
                      accentTint: .solid(light: 0xFCEBB8, dark: 0x594814), greenTint: .solid(light: 0xD6ECE3, dark: 0x20372B),
                      redTint: .solid(light: 0xF9DDDA, dark: 0x4A2422))
     }
@@ -66,6 +67,13 @@ struct Theme {
 
 private struct ThemeKey: EnvironmentKey { static let defaultValue = Theme.make(dark: false) }
 extension EnvironmentValues { var theme: Theme { get { self[ThemeKey.self] } set { self[ThemeKey.self] = newValue } } }
+
+/// List section header and footer text: system grey is 3.29:1 on the grouped background, so it reads textSecondary.
+private struct SectionTextStyle: ViewModifier {
+    @Environment(\.theme) private var t
+    func body(content: Content) -> some View { content.foregroundStyle(t.textSecondary) }
+}
+extension View { func sectionText() -> some View { modifier(SectionTextStyle()) } }
 
 /// Injects the theme for the current colour scheme.
 struct Themed<Content: View>: View {

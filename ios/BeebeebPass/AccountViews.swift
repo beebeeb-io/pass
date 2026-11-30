@@ -30,7 +30,7 @@ private struct AcctRow: View {
 }
 
 /// Section header as the frames draw it: small capitals.
-private func head(_ title: LocalizedStringResource) -> some View { Text(title).font(.footnote).textCase(.uppercase) }
+private func head(_ title: LocalizedStringResource) -> some View { Text(title).font(.footnote).textCase(.uppercase).sectionText() }
 
 private extension View {
     /// Inset-grouped list on the app surface, rows on the card colour.
@@ -61,7 +61,7 @@ struct AccountView: View {
             Section {
                 AcctRow(icon: "key", title: "Recovery phrase", sub: "Shown once at sign-up", tile: true).listRowBackground(t.card)
             } header: { head("Recovery") } footer: {
-                Text("We can't show it again. Keep your 12 words on paper or in a password manager.")
+                Text("We can't show it again. Keep your 12 words on paper or in a password manager.").sectionText()
             }
             Section {
                 HStack(spacing: 12) {
@@ -70,7 +70,7 @@ struct AccountView: View {
                         .padding(.horizontal, 8).padding(.vertical, 4).background(t.badge, in: Capsule())
                 }.frame(minHeight: 44).listRowBackground(t.card).accessibilityElement(children: .combine)
             } header: { head("This account uses") } footer: {
-                Text("State on this iPhone. One account and one phrase for every product; each keeps its own encryption keys.")
+                Text("State on this iPhone. One account and one phrase for every product; each keeps its own encryption keys.").sectionText()
             }
             Section {
                 NavigationLink { SecurityView() } label: { AcctRow(icon: "lock.shield", title: "Sign-in and devices") }
@@ -104,7 +104,7 @@ struct SecurityView: View {
                 }.accessibilityIdentifier("security-sign-out-all").listRowBackground(t.card)
             } header: { head("Sign out") } footer: {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Signing out of Pass signs out Pass on this iPhone only. The other Beebeeb apps stay signed in.")
+                    Text("Signing out of Pass signs out Pass on this iPhone only. The other Beebeeb apps stay signed in.").sectionText()
                     ErrorLine(text: err)
                 }
             }
@@ -112,7 +112,7 @@ struct SecurityView: View {
                 NavigationLink { DeleteInfoView() } label: { AcctRow(icon: "trash", title: "Delete your Beebeeb account", red: true) }
                     .accessibilityIdentifier("security-delete").listRowBackground(t.card)
             } header: { head("Delete") } footer: {
-                Text("Permanently destroys your encryption keys and all data. This cannot be undone.")
+                Text("Permanently destroys your encryption keys and all data. This cannot be undone.").sectionText()
             }
         }
         .accountList(t).navigationTitle("Sign-in and devices").navigationBarTitleDisplayMode(.large)
@@ -187,7 +187,7 @@ struct DevicesView: View {
         HStack(spacing: 5) {
             Circle().fill(t.green).frame(width: 6, height: 6)
             Text("This iPhone")
-        }.font(.caption.weight(.semibold)).foregroundStyle(t.green)
+        }.font(.caption.weight(.semibold)).foregroundStyle(t.greenText)
             .padding(.horizontal, 8).padding(.vertical, 4).background(t.greenTint, in: Capsule())
     }
     @EnvironmentObject var app: AppModel
@@ -337,7 +337,7 @@ struct DeleteInfoView: View {
                 AcctRow(icon: "link", title: "Shared links", sub: "Stop working at once").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                 AcctRow(icon: "person.2", title: "Team access", sub: "Memberships revoked").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                 AcctRow(icon: "iphone", title: "Every device", sub: "Signed out at next contact").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-            } header: { head("What gets deleted") } footer: { Text("Audit logs are kept for 12 months (GDPR Art. 17).").font(.footnote) }
+            } header: { head("What gets deleted") } footer: { Text("Audit logs are kept for 12 months (GDPR Art. 17).").sectionText() }
             if typeSize.isAccessibilitySize {
                 actions.listRowBackground(Color.clear).listRowSeparator(.hidden)
             }

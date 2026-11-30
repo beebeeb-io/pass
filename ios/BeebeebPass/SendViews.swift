@@ -184,7 +184,7 @@ struct SendLinksView: View {
                             .accessibilityHint("Opens the choice to revoke this link")
                             .swipeActions { Button("Revoke", role: .destructive) { Task { await revoke(r) } } }
                     }
-                } header: { Text("Active").font(.footnote).textCase(.uppercase).accessibilityIdentifier("send-active-head") }
+                } header: { Text("Active").font(.footnote).textCase(.uppercase).sectionText().accessibilityIdentifier("send-active-head") }
                 footer: { if finished.isEmpty { hint } }
             }
             if !finished.isEmpty {
@@ -194,7 +194,7 @@ struct SendLinksView: View {
                             .accessibilityElement(children: .contain)
                             .accessibilityIdentifier("send-finished-\(model.titles[r.id] ?? r.id)")
                     }
-                } header: { Text("Finished").font(.footnote).textCase(.uppercase).accessibilityIdentifier("send-finished-head") }
+                } header: { Text("Finished").font(.footnote).textCase(.uppercase).sectionText().accessibilityIdentifier("send-finished-head") }
                 footer: { hint }
             }
         }
@@ -214,7 +214,7 @@ struct SendLinksView: View {
     }
 
     private var hint: some View {
-        Text("Revoke a link before it is opened and it stops working at once.").font(.footnote).accessibilityIdentifier("send-hint")
+        Text("Revoke a link before it is opened and it stops working at once.").font(.footnote).sectionText().accessibilityIdentifier("send-hint")
     }
 
     private func revoke(_ r: SendRow) async {

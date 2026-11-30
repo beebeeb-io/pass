@@ -13,7 +13,7 @@ struct ImportView: View {
         case .setup: LocalImportView()
         case .settings:
             List {
-                Text("Coming soon").foregroundStyle(.secondary).accessibilityIdentifier("importView-coming-soon")
+                Text("Coming soon").sectionText().accessibilityIdentifier("importView-coming-soon")
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Import").navigationBarTitleDisplayMode(.inline)

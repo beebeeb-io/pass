@@ -175,7 +175,7 @@ struct AutoFillPreview: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(Self.host).font(.footnote.monospaced())
                 Text("Northwind CRM").font(.largeTitle.bold())
-                Text("Sign in to continue.").foregroundStyle(.secondary)
+                Text("Sign in to continue.").sectionText()
                 if !history.isEmpty { Text(history).font(.footnote.monospaced()) }
                 Spacer()
             }

@@ -113,7 +113,7 @@ struct SettingsView: View {
                             .frame(width: avatar, height: avatar).background(t.tile, in: Circle()).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Account")
-                            Text(verbatim: app.email).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            Text(verbatim: app.email).font(.caption.monospaced()).foregroundStyle(t.textSecondary)
                                 .accessibilityIdentifier("settings-email")
                         }
                     }
@@ -136,7 +136,7 @@ struct SettingsView: View {
                         Image(systemName: "rectangle.portrait.and.arrow.right").foregroundStyle(Color.primary)
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("sign-out")
-            } header: { head("Account") } footer: { Text("Go offline copies your own vaults to this iPhone, then stops syncing here.") }
+            } header: { head("Account") } footer: { Text("Go offline copies your own vaults to this iPhone, then stops syncing here.").sectionText() }
         }
         .bbList(t)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
@@ -203,7 +203,7 @@ struct SettingsView: View {
                         Image(systemName: "icloud.slash").frame(width: 28).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Turn on sync")
-                            Text("Use this vault on your other devices").font(.subheadline).foregroundStyle(.secondary)
+                            Text("Use this vault on your other devices").font(.subheadline).foregroundStyle(t.textSecondary)
                         }
                         Spacer()
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
@@ -255,7 +255,7 @@ struct SettingsView: View {
                         Image(systemName: "trash").foregroundStyle(Color.primary)
                     }
                 }.navigationLinkIndicatorVisibility(.hidden).accessibilityIdentifier("settings-remove-vault")
-            } footer: { Text("Asks for your master key first. Exported backups are not touched.") }
+            } footer: { Text("Asks for your master key first. Exported backups are not touched.").sectionText() }
         }
         .bbList(t)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
@@ -295,16 +295,16 @@ struct SettingsView: View {
             List {
                 Section {
                     Text("Your vault and keys are removed from this iPhone. Your data stays encrypted on Beebeeb; signing in again opens it. Your other devices stay signed in.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(t.textSecondary)
                 }
                 Section {
                     Toggle("Keep a copy on this iPhone as an offline vault", isOn: $keepCopy).accessibilityIdentifier("keep-copy")
-                } footer: { Text("Vaults shared with you are not copied") }
+                } footer: { Text("Vaults shared with you are not copied").sectionText() }
                 Section {
                     Button(role: .destructive) {
                         confirmSignOut = false
                         if keepCopy { keepCopy = false; goOffline = true } else { Task { await app.signOut() } }
-                    } label: { (keepCopy ? Text("Continue") : Text("Sign out")).frame(maxWidth: .infinity) }
+                    } label: { (keepCopy ? Text("Continue") : Text("Sign out")).foregroundStyle(t.redText).frame(maxWidth: .infinity) }
                         .accessibilityIdentifier("confirm-sign-out")
                     Button { confirmSignOut = false; keepCopy = false } label: { Text("Cancel").frame(maxWidth: .infinity) }
                         .accessibilityIdentifier("cancel-sign-out")
@@ -325,7 +325,7 @@ struct SettingsView: View {
             .buttonStyle(.plain).tint(Color.primary).accessibilityIdentifier("autolock-picker")
     }
     /// Section header as the frames draw it: small capitals.
-    private func head(_ title: LocalizedStringResource) -> some View { Text(title).font(.footnote).textCase(.uppercase) }
+    private func head(_ title: LocalizedStringResource) -> some View { Text(title).font(.footnote).textCase(.uppercase).sectionText() }
     /// The row's icon is decoration: the title beside it says what the row is. Its identifier keeps the English key.
     private func iconLabel(_ icon: String, _ title: LocalizedStringResource) -> some View {
         Label { Text(title) } icon: { Image(systemName: icon).rotationEffect(.degrees(icon == "key" ? -135 : 0)).foregroundStyle(Color.primary)
@@ -405,7 +405,7 @@ struct VaultsSheet: View {
                             Text("Create a vault"); Spacer()
                         }.frame(minHeight: plainRow).contentShape(Rectangle())
                     }.foregroundStyle(.primary).listRowInsets(Self.rowInsets).accessibilityIdentifier("create-a-vault")
-                } header: { Text("Vaults").font(.footnote).textCase(.uppercase) }
+                } header: { Text("Vaults").font(.footnote).textCase(.uppercase).sectionText() }
                 Section {
                     ForEach(Self.types, id: \.key) { ty in
                         Button { typeFilter = ty.key } label: {
@@ -418,7 +418,7 @@ struct VaultsSheet: View {
                         }.foregroundStyle(.primary).listRowInsets(Self.rowInsets).accessibilityIdentifier("type-filter-\(ty.key.isEmpty ? "all" : ty.key)")
                             .accessibilityAddTraits(typeFilter == ty.key ? .isSelected : [])
                     }
-                } header: { Text("Types").font(.footnote).textCase(.uppercase) }
+                } header: { Text("Types").font(.footnote).textCase(.uppercase).sectionText() }
                 if creating {
                     Section {
                         TextField("Name", text: $name).accessibilityIdentifier("new-vault-name")
@@ -521,7 +521,7 @@ struct HealthView: View {
                             .accessibilityValue(Text(Double(score) / 100, format: .percent)).accessibilityIdentifier("health-score")
                         VStack(alignment: .leading, spacing: 2) {
                             (sum.total == 0 ? Text("All healthy") : score >= 60 ? Text("Mostly healthy") : Text("Needs attention")).font(.headline)
-                            Text("Checked on this device on \(checkedLabel).").font(.subheadline).foregroundStyle(.secondary)
+                            Text("Checked on this device on \(checkedLabel).").font(.subheadline).foregroundStyle(t.textSecondary)
                         }.accessibilityElement(children: .combine).accessibilityIdentifier("health-summary")
                         if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
@@ -532,11 +532,11 @@ struct HealthView: View {
                             HStack(spacing: 12) {
                                 if k == "weak" { iconTile(icon, tint: t.redText, fill: t.red.opacity(0.15)) } else { iconTile(icon) }
                                 Text(title).lineLimit(typeSize.isAccessibilitySize ? nil : 1); Spacer()
-                                Text(verbatim: sum.count(k).formatted()).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("health-\(k)")
+                                Text(verbatim: sum.count(k).formatted()).font(.caption).foregroundStyle(t.textSecondary).accessibilityIdentifier("health-\(k)")
                             }
                         }.accessibilityIdentifier("health-row-\(k)")
                     }
-                } header: { Text("To fix").font(.footnote).textCase(.uppercase) }
+                } header: { Text("To fix").font(.footnote).textCase(.uppercase).sectionText() }
                 Section {
                     HStack(spacing: 12) {
                         iconTile("shield", tint: t.green, fill: t.green.opacity(0.15))
@@ -544,12 +544,12 @@ struct HealthView: View {
                             let b = sum.count("breached")
                             (b == 0 ? Text("No passwords found in breaches") : Text("^[\(b) password](inflect: true) found in breaches"))
                                 .accessibilityValue(Text(verbatim: "\(b)")).accessibilityIdentifier("health-breached")
-                            Text("Last checked \(checkedLabel)").font(.subheadline).foregroundStyle(.secondary)
+                            Text("Last checked \(checkedLabel)").font(.subheadline).foregroundStyle(t.textSecondary)
                         }
                         Spacer(minLength: 0)
                     }
-                } header: { Text("Breaches").font(.footnote).textCase(.uppercase) } footer: {
-                    Text("Checks run on this device. Only a short hash prefix is sent to look up a breach list, never a password.")
+                } header: { Text("Breaches").font(.footnote).textCase(.uppercase).sectionText() } footer: {
+                    Text("Checks run on this device. Only a short hash prefix is sent to look up a breach list, never a password.").sectionText()
                 }
             } else if let err { Section { ErrorLine(text: err) } }
             else { Section { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40) }.listRowBackground(Color.clear) }
@@ -666,8 +666,8 @@ struct TravelView: View {
             }
             Section {
                 ForEach(app.vaults) { v in SafeRow(vault: v, safe: $safe) }
-            } header: { Text("Safe for travel").font(.footnote).textCase(.uppercase) } footer: {
-                Text("Turning it off brings the hidden vaults back after you unlock with your password.")
+            } header: { Text("Safe for travel").font(.footnote).textCase(.uppercase).sectionText() } footer: {
+                Text("Turning it off brings the hidden vaults back after you unlock with your password.").sectionText()
             }
             if err != nil { Section { ErrorLine(text: err) } }
         }
@@ -735,7 +735,7 @@ struct NeverOfferView: View {
     var body: some View {
         List {
             Section {
-                if hosts.isEmpty { Text("No sites yet.").foregroundStyle(.secondary) }
+                if hosts.isEmpty { Text("No sites yet.").foregroundStyle(t.textSecondary) }
                 ForEach(hosts, id: \.self) { h in
                     AdaptiveStack(spacing: 12) {
                         HStack(spacing: 12) {
@@ -754,7 +754,7 @@ struct NeverOfferView: View {
                         }.buttonStyle(.plain).accessibilityLabel("Remove \(h)").accessibilityIdentifier("never-offer-remove-\(h)")
                     }
                 }
-            } header: { Text("Sites").font(.footnote).textCase(.uppercase) }
+            } header: { Text("Sites").font(.footnote).textCase(.uppercase).sectionText() }
             Section {
                 if adding {
                     HStack {
@@ -771,7 +771,7 @@ struct NeverOfferView: View {
                         Label("Add a site", systemImage: "plus").font(.body.weight(.semibold)).frame(maxWidth: .infinity)
                     }.foregroundStyle(.primary).accessibilityIdentifier("never-offer-add-site")
                 }
-            } footer: { Text("Pass stays quiet on these sites. Items for them are still in your vault.") }
+            } footer: { Text("Pass stays quiet on these sites. Items for them are still in your vault.").sectionText() }
         }
         .bbList(t)
         .navigationTitle("Never offer on").navigationBarTitleDisplayMode(.inline)
@@ -824,7 +824,7 @@ struct NeedsSyncCard: View {
             if icon == "lock.icloud" {
                 Image(systemName: icon).font(.title).foregroundStyle(.tertiary).accessibilityHidden(true)
             } else {
-                Image(systemName: icon).font(.title2).foregroundStyle(.secondary)
+                Image(systemName: icon).font(.title2).foregroundStyle(t.textSecondary)
                     .frame(width: tile, height: tile).background(t.tile, in: RoundedRectangle(cornerRadius: 14))
                     .accessibilityHidden(true)
             }
@@ -832,7 +832,7 @@ struct NeedsSyncCard: View {
                 .font(.title3.bold()).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("needs-sync-title")
-            Text(message).font(.subheadline).foregroundStyle(.secondary)
+            Text(message).font(.subheadline).foregroundStyle(t.textSecondary)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("needs-sync-body")
             PrimaryButton(title: String(localized: "Turn on sync"), id: "turn-on-sync") { sheet = true }.padding(.top, 6)
@@ -857,12 +857,12 @@ struct LocalPhraseSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let shown = words {
-                        Text("Your master key: 12 words. Anyone with these words can open your vault.").font(.subheadline).foregroundStyle(.secondary)
+                        Text("Your master key: 12 words. Anyone with these words can open your vault.").font(.subheadline).foregroundStyle(t.textSecondary)
                         // One column at the accessibility sizes: three would cut the words.
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 3), spacing: 8) {
                             ForEach(Array(shown.enumerated()), id: \.offset) { i, w in
                                 HStack(spacing: 8) {
-                                    Text(verbatim: "\(i + 1)").font(.caption2.monospaced()).foregroundStyle(.tertiary)
+                                    Text(verbatim: "\(i + 1)").font(.caption2.monospaced()).foregroundStyle(t.textTertiary)
                                         .frame(minWidth: 18, alignment: .trailing)
                                     Text(verbatim: w).font(.callout.monospaced()).lineLimit(1).minimumScaleFactor(0.7)
                                     Spacer(minLength: 0)
@@ -872,10 +872,10 @@ struct LocalPhraseSheet: View {
                                 .accessibilityLabel(Text("Word \(i + 1): \(w)", comment: "One of the 12 master key words, read by VoiceOver"))
                             }
                         }.accessibilityIdentifier("phrase-words")
-                        Text("Write them on paper. Don't screenshot them or send them.").font(.subheadline).foregroundStyle(.tertiary)
+                        Text("Write them on paper. Don't screenshot them or send them.").font(.subheadline).foregroundStyle(t.textTertiary)
                         PrimaryButton(title: String(localized: "Done"), id: "phrase-done") { words = nil; dismiss() }.padding(.top, 8)
                     } else {
-                        Text("Confirm it is you before the words are shown.").font(.subheadline).foregroundStyle(.secondary)
+                        Text("Confirm it is you before the words are shown.").font(.subheadline).foregroundStyle(t.textSecondary)
                         if app.localFaceIdOn() {
                             PrimaryButton(title: String(localized: "Use Face ID"), busy: working, id: "phrase-faceid") { Task { await faceId() } }
                         }
