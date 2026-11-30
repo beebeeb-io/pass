@@ -735,13 +735,15 @@ struct NeverOfferView: View {
             Section {
                 if hosts.isEmpty { Text("No sites yet.").foregroundStyle(.secondary) }
                 ForEach(hosts, id: \.self) { h in
-                    HStack(spacing: 12) {
-                        Image(systemName: "globe").frame(width: 28).accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: h)
-                            Text("Never offer to save or fill").font(.caption.monospaced()).foregroundStyle(t.textSecondary)
-                        }.layoutPriority(1)
-                        Spacer()
+                    AdaptiveStack(spacing: 12) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "globe").frame(width: 28).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: h)
+                                Text("Never offer to save or fill").font(.caption.monospaced()).foregroundStyle(t.textSecondary)
+                            }.layoutPriority(1)
+                            Spacer(minLength: 0)
+                        }
                         Button { hosts.removeAll { $0 == h }; Prefs.neverOffer = hosts } label: {
                             Text("Remove").font(.footnote.weight(.semibold)).lineLimit(1).fixedSize().padding(.horizontal, 12).padding(.vertical, 6)
                                 .background(t.tile, in: Capsule())

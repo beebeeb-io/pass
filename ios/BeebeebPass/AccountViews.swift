@@ -293,6 +293,18 @@ struct DevicesView: View {
 struct DeleteInfoView: View {
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var next = false
+    private var actions: some View {
+        VStack(spacing: 8) {
+            // A Button, not a NavigationLink: inside a List a link draws as a row with a chevron, not the red button.
+            Button { next = true } label: {
+                Text("Continue").font(.headline).frame(maxWidth: .infinity)
+            }.buttonStyle(.glassProminent).controlSize(.large).tint(t.red).accessibilityIdentifier("delete-continue")
+            Button { dismiss() } label: { Text("Cancel").font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 44) }
+                .buttonStyle(.plain).accessibilityIdentifier("delete-cancel")
+        }
+    }
     var body: some View {
         List {
             // The frame wraps this title over two lines; the system large title truncates it, so it is drawn here.
@@ -326,18 +338,19 @@ struct DeleteInfoView: View {
                 AcctRow(icon: "person.2", title: "Team access", sub: "Memberships revoked").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                 AcctRow(icon: "iphone", title: "Every device", sub: "Signed out at next contact").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
             } header: { head("What gets deleted") } footer: { Text("Audit logs are kept for 12 months (GDPR Art. 17).").font(.footnote) }
+            if typeSize.isAccessibilitySize {
+                actions.listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
         }
         .accountList(t).listSectionSpacing(.compact).navigationTitle("").navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .navigationDestination(isPresented: $next) { DeleteConfirmView() }
         .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 8) {
-                NavigationLink { DeleteConfirmView() } label: {
-                    Text("Continue").font(.headline).frame(maxWidth: .infinity)
-                }.buttonStyle(.glassProminent).controlSize(.large).tint(t.red).accessibilityIdentifier("delete-continue")
-                Button { dismiss() } label: { Text("Cancel").font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 44) }
-                    .buttonStyle(.plain).accessibilityIdentifier("delete-cancel")
-            }.padding(.horizontal, 16).padding(.bottom, 8)
-                .background(t.bg)   // text that scrolls under the buttons is covered, not drawn through them
+            // At the accessibility sizes the buttons are the last rows of the list, so they never cover the card.
+            if !typeSize.isAccessibilitySize {
+                actions.padding(.horizontal, 16).padding(.bottom, 8)
+                    .background(t.bg)   // text that scrolls under the buttons is covered, not drawn through them
+            }
         }
     }
 }
@@ -380,6 +393,7 @@ struct DeleteConfirmView: View {
     @State private var understood = false
     @State private var step2 = false
     @FocusState private var focus: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     private var ready: Bool { typed == "DELETE" && understood }
     var body: some View {
         ScrollView {
@@ -402,15 +416,22 @@ struct DeleteConfirmView: View {
                 // A tick box: with the toggle trait VoiceOver reads the value 1/0 as on/off.
                 }.buttonStyle(.plain).accessibilityAddTraits([.isButton, .isToggle]).accessibilityValue(Text(verbatim: understood ? "1" : "0"))
                     .accessibilityIdentifier("delete-understood")
-            }.padding(.horizontal, 20).padding(.top, 4)
+                // At the accessibility sizes the button scrolls with the rest, so the keyboard never stacks it on the tick box.
+                if typeSize.isAccessibilitySize {
+                    DeleteButton(id: "delete-account") { focus = false; step2 = true }.disabled(!ready).padding(.top, 8)
+                }
+            }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, typeSize.isAccessibilitySize ? 16 : 0)
         }
+        .scrollDismissesKeyboard(typeSize.isAccessibilitySize ? .immediately : .interactively)   // the button below the keyboard is reached by scrolling
         .background(t.bg.ignoresSafeArea())
         .navigationTitle("Type DELETE to confirm").navigationBarTitleDisplayMode(.large).toolbar(.hidden, for: .tabBar)
         .navigationDestination(isPresented: $step2) { DeletePasswordView() }
         .safeAreaInset(edge: .bottom) {
-            DeleteButton(id: "delete-account") { focus = false; step2 = true }.disabled(!ready)
-                .padding(.horizontal, 16).padding(.bottom, 8)
-                .background(t.bg)   // text that scrolls under the button is covered, not drawn through it
+            if !typeSize.isAccessibilitySize {
+                DeleteButton(id: "delete-account") { focus = false; step2 = true }.disabled(!ready)
+                    .padding(.horizontal, 16).padding(.bottom, 8)
+                    .background(t.bg)   // text that scrolls under the button is covered, not drawn through it
+            }
         }
         .onAppear { focus = true }
     }
@@ -427,6 +448,7 @@ struct DeletePasswordView: View {
     @State private var busy = false
     @State private var done = false
     @FocusState private var focus: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         Group { if done { deletedView } else { passwordStep } }
             .background(t.bg.ignoresSafeArea())
@@ -457,13 +479,18 @@ struct DeletePasswordView: View {
                 if let err {
                     Text(verbatim: err).font(.footnote).foregroundStyle(t.redText).padding(.leading, 4).accessibilityIdentifier("delete-error")
                 }
-            }.padding(.horizontal, 20).padding(.top, 4)
+                if typeSize.isAccessibilitySize {
+                    DeleteButton(id: "delete-confirm-password") { Task { await go() } }.disabled(password.isEmpty || busy).padding(.top, 8)
+                }
+            }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, typeSize.isAccessibilitySize ? 16 : 0)
         }
         .navigationTitle("Confirm it's you").navigationBarTitleDisplayMode(.large)
         .safeAreaInset(edge: .bottom) {
-            DeleteButton(id: "delete-confirm-password") { Task { await go() } }.disabled(password.isEmpty || busy)
-                .padding(.horizontal, 16).padding(.bottom, 8)
-                .background(t.bg)   // text that scrolls under the button is covered, not drawn through it
+            if !typeSize.isAccessibilitySize {
+                DeleteButton(id: "delete-confirm-password") { Task { await go() } }.disabled(password.isEmpty || busy)
+                    .padding(.horizontal, 16).padding(.bottom, 8)
+                    .background(t.bg)   // text that scrolls under the button is covered, not drawn through it
+            }
         }
         .onAppear { focus = true }
     }
