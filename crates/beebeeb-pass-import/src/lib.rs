@@ -40,6 +40,34 @@ pub enum ImportError {
     Format(&'static str, String),
     #[error("encrypted exports are not supported; export unencrypted")]
     Encrypted,
+    /// The source is password-protected and none was given.
+    #[error("password_required")]
+    PasswordRequired,
+    /// A password was given and it does not open the source.
+    #[error("wrong_password")]
+    WrongPassword,
+    /// The bytes are not the chosen source's export (or the format id is unknown).
+    #[error("unknown_format")]
+    UnknownFormat,
+}
+
+impl ImportError {
+    /// The parsers report the two password cases as plain `Format` messages; lift them to the typed arms.
+    fn typed(self) -> Self {
+        match &self {
+            ImportError::Format(_, m)
+                if m == "password required" || m == "the file password is required" =>
+            {
+                ImportError::PasswordRequired
+            }
+            ImportError::Format(_, m)
+                if m == "wrong password" || m == "wrong password or damaged file" =>
+            {
+                ImportError::WrongPassword
+            }
+            _ => self,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,6 +284,11 @@ impl Format {
     }
 
     pub fn from_id(id: &str) -> Option<Format> {
+        // Aliases the apps use: Apple Passwords exports the Safari csv layout.
+        let id = match id {
+            "apple-passwords-csv" => "safari-csv",
+            other => other,
+        };
         Format::ALL.into_iter().find(|f| f.id() == id)
     }
 
@@ -265,8 +298,18 @@ impl Format {
     }
 }
 
-/// Parse `bytes` as `format`. `password` is only read by formats that need one.
+/// Parse `bytes` as `format`. `password` is only read by formats that need one. A missing password is
+/// [`ImportError::PasswordRequired`], a wrong one [`ImportError::WrongPassword`].
 pub fn import(
+    format: Format,
+    bytes: &[u8],
+    now_ms: i64,
+    password: Option<&str>,
+) -> Result<Import, ImportError> {
+    dispatch(format, bytes, now_ms, password).map_err(ImportError::typed)
+}
+
+fn dispatch(
     format: Format,
     bytes: &[u8],
     now_ms: i64,
