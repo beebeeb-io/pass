@@ -93,8 +93,9 @@ pub(crate) fn parse_import(format: &str, data: &[u8], now_ms: i64) -> Result<Imp
         "1password-csv" => beebeeb_pass_import::import_1password_csv(data, now_ms),
         "bitwarden-json" => beebeeb_pass_import::import_bitwarden_json(data, now_ms),
         "chrome-csv" => beebeeb_pass_import::import_chrome_csv(data, now_ms),
-        // Filled in by c5 (cxf) and c6 (the rest); until then they are refused.
-        "cxf" | "bitwarden-csv" | "proton-json" | "proton-csv" | "keepass-xml" | "keepass-csv"
+        "cxf" => beebeeb_pass_import::import(beebeeb_pass_import::Format::Cxf, data, now_ms, None),
+        // Filled in by c6; until then they are refused.
+        "bitwarden-csv" | "proton-json" | "proton-csv" | "keepass-xml" | "keepass-csv"
         | "kdbx" | "apple-passwords-csv" => {
             return Err(PassFfiError::msg(format!("unsupported format: {format}")));
         }

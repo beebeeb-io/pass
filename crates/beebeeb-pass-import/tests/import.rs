@@ -84,7 +84,7 @@ fn registry_ids_unique_and_round_trip() {
         assert_eq!(Format::from_id(f.id()), Some(f));
         assert!(!f.extensions().is_empty() && !f.label().is_empty());
     }
-    assert_eq!(Format::ALL.len(), 19);
+    assert_eq!(Format::ALL.len(), 20);
 }
 
 #[test]
