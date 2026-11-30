@@ -229,9 +229,9 @@ fn generator_obeys_spec() {
 #[test]
 fn import_preview_counts_and_rejects_unknown_format() {
     let csv = b"name,url,username,password,note\nExample,https://example.com,me,pw,\n";
-    let p = import_preview("chrome-csv".into(), csv.to_vec()).unwrap();
+    let p = import_preview("chrome-csv".into(), csv.to_vec(), None).unwrap();
     assert_eq!((p.total, p.logins, p.other), (1, 1, 0));
-    assert!(import_preview("keepass".into(), vec![]).is_err());
+    assert!(import_preview("keepass".into(), vec![], None).is_err());
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn import_commit_writes_sealed_items() {
     s.new_local_vault(vault.clone()).unwrap();
     let csv = b"name,url,username,password,note\nExample,https://example.com,me,hunter2,\n";
     let out = s
-        .import_commit(vault, "chrome-csv".into(), csv.to_vec())
+        .import_commit(vault, "chrome-csv".into(), csv.to_vec(), None)
         .unwrap();
     assert_eq!(out.preview.total, 1);
     assert_eq!(out.imported + out.failed.len() as u64, 1);
