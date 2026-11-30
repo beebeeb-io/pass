@@ -7,7 +7,7 @@ use beebeeb_pass::auth::AuthSession;
 
 use crate::driver::{HttpFetch, NativeDriver};
 use crate::session::PassSession;
-use crate::{PassFfiError, block_on};
+use crate::{block_on, PassFfiError};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -95,6 +95,11 @@ impl PassSignUp {
                 Err(PassFfiError::msg("wrong_words"))
             }
         })
+    }
+
+    /// The "I saved it" tick: replaces `confirm_words` (call `phrase` first).
+    pub fn acknowledge_saved(&self) -> R<()> {
+        self.with(|s| Ok(s.acknowledge_saved()?))
     }
 
     /// Creates the account; returns the signed-in, unlocked session. The sign-up is spent after this.

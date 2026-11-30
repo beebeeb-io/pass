@@ -5,9 +5,7 @@ use std::sync::Arc;
 
 use beebeeb_pass::auth::prove_phrase_for_email;
 
-use crate::account::PassSignUp;
 use crate::driver::{HttpFetch, NativeDriver};
-use crate::local::LocalCreate;
 use crate::session::PassSession;
 use crate::{block_on, PassFfiError};
 
@@ -36,22 +34,6 @@ pub fn prove_master_key(fetch: Arc<dyn HttpFetch>, email: String, words: Vec<Str
             Err(PassFfiError::MasterKeyMismatch)
         }
         r => Ok(r?),
-    }
-}
-
-#[uniffi::export]
-impl LocalCreate {
-    /// c1: replaces the confirm-3 requirement.
-    pub fn acknowledge_saved(&self) -> R<()> {
-        Err(PassFfiError::not_implemented("acknowledge_saved"))
-    }
-}
-
-#[uniffi::export]
-impl PassSignUp {
-    /// c1: replaces the confirm-3 requirement.
-    pub fn acknowledge_saved(&self) -> R<()> {
-        Err(PassFfiError::not_implemented("acknowledge_saved"))
     }
 }
 

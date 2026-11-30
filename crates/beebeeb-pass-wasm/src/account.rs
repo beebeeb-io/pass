@@ -15,7 +15,7 @@ use js_sys::Function;
 use wasm_bindgen::prelude::*;
 
 use crate::driver::FetchDriver;
-use crate::session::{PassSession, err, pe};
+use crate::session::{err, pe, PassSession};
 
 fn session_from(auth: AuthSession<FetchDriver>, driver: FetchDriver) -> PassSession {
     let client = SyncClient::new(
@@ -114,6 +114,12 @@ impl PassSignUp {
         } else {
             Err(err("wrong_words"))
         }
+    }
+
+    /// The "I saved it" tick, in place of confirmWords (call phrase first).
+    #[wasm_bindgen(js_name = acknowledgeSaved)]
+    pub fn acknowledge_saved(&mut self) -> Result<(), JsError> {
+        self.su()?.acknowledge_saved().map_err(pe)
     }
 
     /// Creates the account; resolves the signed-in, unlocked session. The sign-up is spent after this.

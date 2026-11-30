@@ -459,7 +459,7 @@ async fn trip(same_root: bool, merge: bool) {
     let (shared, vault, pk_key, atts) = seed_local(&lroot, merge).await;
     let fake = Fake::default();
     let mut local_view = snap(&mut lc(&shared), &lroot).await;
-    assert_eq!(local_view.1.len(), 13 + if merge { 2 } else { 0 });
+    assert_eq!(local_view.1.len(), ItemType::ALL.len() + if merge { 2 } else { 0 });
 
     // the account side
     let mut account_items: BTreeMap<Uuid, Item> = BTreeMap::new();

@@ -175,6 +175,7 @@ pub struct LocalCreate {
     master: Option<MasterKey>,
     positions: Vec<usize>,
     confirmed: bool,
+    acknowledged: bool,
 }
 
 impl LocalCreate {
@@ -191,6 +192,7 @@ impl LocalCreate {
             master: Some(master),
             positions: picked,
             confirmed: false,
+            acknowledged: false,
         })
     }
 
@@ -229,14 +231,28 @@ impl LocalCreate {
         self.confirmed
     }
 
-    /// Seals the root under `password`. Refused until the words are confirmed; the words are gone after.
+    /// The "I saved it" tick, in place of re-typing words: the person has written the 12 words down.
+    pub fn acknowledge_saved(&mut self) -> Result<(), PassError> {
+        if self.master.is_none() {
+            return Err(PassError::Auth("wrong_state".into()));
+        }
+        self.acknowledged = true;
+        Ok(())
+    }
+
+    /// True once `finish` is allowed: the words were acknowledged or confirmed.
+    pub fn can_finish(&self) -> bool {
+        self.acknowledged || self.confirmed
+    }
+
+    /// Seals the root under `password`. Refused until the words are acknowledged or confirmed; the words are gone after.
     /// A refused call (words not confirmed, weak password) leaves `self` intact for a retry.
     pub fn finish(
         &mut self,
         password: &str,
         now_ms: i64,
     ) -> Result<(LocalRoot, LocalRootFile), PassError> {
-        if !self.confirmed {
+        if !self.can_finish() {
             return Err(PassError::Auth("phrase_not_confirmed".into()));
         }
         check_password(password)?;
