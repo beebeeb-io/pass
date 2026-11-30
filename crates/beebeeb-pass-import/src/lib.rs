@@ -318,7 +318,7 @@ fn dispatch(
     match format {
         Format::OnePux => import_1pux(bytes, now_ms),
         Format::OnePasswordCsv => import_1password_csv(bytes, now_ms),
-        Format::BitwardenJson => import_bitwarden_json(bytes, now_ms),
+        Format::BitwardenJson => bitwarden::import(bytes, now_ms, password),
         Format::BitwardenCsv => bitwarden_csv::import(bytes, now_ms, password),
         Format::ChromeCsv => import_chrome_csv(bytes, now_ms),
         Format::FirefoxCsv => firefox::import(bytes, now_ms, password),
