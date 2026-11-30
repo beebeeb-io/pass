@@ -8,7 +8,6 @@ struct AutoFillSetupView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var autofill: AutoFillStatus
     @ScaledMetric(relativeTo: .body) private var badge: CGFloat = 28
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationStack {
@@ -55,17 +54,20 @@ struct AutoFillSetupView: View {
     }
 
     private func step(_ n: Int, _ text: LocalizedStringKey, sub: LocalizedStringKey? = nil) -> some View {
-        HStack(spacing: 12) {
-            Text(n, format: .number).font(.subheadline.weight(.semibold)).frame(width: badge, height: badge)
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(n, format: .number).font(.subheadline.weight(.semibold))
+                .frame(minWidth: badge, minHeight: badge)
                 .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(text).font(.body).fixedSize(horizontal: false, vertical: true)
+                Text(text).font(.body).frame(maxWidth: .infinity, alignment: .leading)
                 if let sub {
-                    // One line at the usual sizes (PI-S03); at the accessibility sizes the path wraps instead of shrinking.
+                    // The path wraps rather than shrinking or clipping, at any size.
                     Text(sub).font(.caption.monospaced()).foregroundStyle(t.textSecondary)
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1).minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }
-        }.accessibilityElement(children: .combine)
+            }.fixedSize(horizontal: false, vertical: true).accessibilityElement(children: .combine)
+        }.padding(.vertical, 4)
     }
 }

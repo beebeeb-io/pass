@@ -35,10 +35,10 @@ struct AutoFillOfferView: View {
     private var content: some View {
         FillOrScroll { VStack(spacing: 0) {
             if local {
-                StepProgress(step: 4, total: 5, name: String(localized: "AutoFill", comment: "Offline setup: name of step 4")).accessibilityIdentifier("step-bar")
+                StepProgress(step: 4, total: 5, name: String(localized: "AutoFill", comment: "Offline setup: name of step 4")).accessibilityIdentifier("step-bar").frame(minHeight: 44).contentShape(Rectangle())
                     .padding(.top, Space.md)
             } else {
-                Wordmark().frame(maxWidth: .infinity, alignment: .leading).padding(.top, Space.xl)
+                Wordmark().frame(maxWidth: .infinity, alignment: .leading).padding(.top, Space.xl).accessibilityHidden(true)
             }
             VStack(spacing: Space.sm) {
                 ring.padding(.top, 48).padding(.bottom, local ? 28 : 0)
@@ -65,7 +65,7 @@ struct AutoFillOfferView: View {
             }
             if !local {
                 Text("Step 3 of 3", comment: "First run after sign-in: the AutoFill step").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textSecondary)
-                    .padding(.top, 20)
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 20)
             }
         }
         .padding(.horizontal, 20).padding(.bottom, 4) }

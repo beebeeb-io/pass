@@ -265,7 +265,7 @@ enum InviteMap {
     }
 
     /// Row title: the vault name once finished; before that the name is encrypted under the vault key, so the row names the sender.
-    static func rowTitle(_ r: InviteRow, sender: String) -> String { r.vaultName ?? "Shared vault from \(sender)" }
+    static func rowTitle(_ r: InviteRow, sender: String) -> String { r.vaultName ?? String(localized: "Shared vault from \(sender)", comment: "Invitation row title when the vault name is still sealed; the sender's address") }
     /// Row second line; without a name the title already names the sender and the role pill says the role.
     static func rowSub(_ r: InviteRow, sender: String) -> String {
         [r.vaultName == nil ? nil : sender, shortDate(r.created)].compactMap { $0 }.joined(separator: " · ")
@@ -274,10 +274,12 @@ enum InviteMap {
     /// Calm text for a failed finish; nil when the error is not one of the two that need the person.
     static func finishFailure(_ raw: String, sender: String) -> (title: String, text: String)? {
         if raw.contains("invite_not_accepted") {
-            return ("This invite wasn't accepted on this iPhone", "Accept it here first. If you accepted it on another device, finish it there.")
+            return (String(localized: "This invite wasn't accepted on this iPhone", comment: "Finish failed: title"),
+                    String(localized: "Accept it here first. If you accepted it on another device, finish it there.", comment: "Finish failed: what to do"))
         }
         if raw.contains("peer_key_changed") {
-            return ("\(sender)'s key changed", "Nothing was shared. Ask them to invite you again, and compare the safety number with them before you accept.")
+            return (String(localized: "\(sender)'s key changed", comment: "Finish failed: title; the sender's address"),
+                    String(localized: "Nothing was shared. Ask them to invite you again, and compare the safety number with them before you accept.", comment: "Finish failed: what to do"))
         }
         return nil
     }
@@ -294,12 +296,13 @@ enum InviteMap {
         return before.values.filter { !ids.contains($0.id) && !($0.inviteeId.isEmpty ? false : memberIds.contains($0.inviteeId)) }.sorted { $0.id < $1.id }
     }
 
-    static func roleWord(_ role: String) -> String { role == "viewer" ? "Can view" : "Can edit" }
+    static func roleWord(_ role: String) -> String { role == "viewer" ? String(localized: "Can view", comment: "Role: may open the items") : String(localized: "Can edit", comment: "Role: may open and change the items") }
 
     /// "22 Nov" for a Unix-seconds date; nil for none.
     static func shortDate(_ unix: Int64) -> String? {
         guard unix > 0 else { return nil }
-        let f = DateFormatter(); f.locale = Locale(identifier: "en_GB"); f.dateFormat = "d MMM"
+        let f = DateFormatter(); f.locale = Locale.current
+        f.setLocalizedDateFormatFromTemplate("dMMM")   // "22 Nov" in English (UK order), the user's order elsewhere
         return f.string(from: Date(timeIntervalSince1970: TimeInterval(unix)))
     }
 }
