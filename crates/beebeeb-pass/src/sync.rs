@@ -20,6 +20,8 @@ use crate::usage::{UsageMap, USAGE_BLOB_ID};
 
 use serde::Serialize;
 
+const USAGE_PUT_TRIES: usize = 4;
+
 const MAX_ATTEMPTS: usize = 4;
 /// Server limit per vault.
 pub const MAX_ITEMS_PER_VAULT: usize = 10_000;
@@ -189,21 +191,23 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
 
     /// Merges the transport's blob into the in-memory map (newest per key wins). A transport without one, or
     /// offline, leaves the memory map as is.
-    async fn merge_usage(&mut self, vault_id: &Uuid) -> Result<(), PassError> {
+    /// Returns the version to put against (0 when there is no blob or no transport support).
+    async fn merge_usage(&mut self, vault_id: &Uuid) -> Result<u64, PassError> {
         self.key(vault_id)?;
         match self.transport.usage_get(vault_id).await {
-            Ok(Some(s)) => {
-                let remote = self.open_usage(vault_id, &s)?;
-                self.usage.entry(*vault_id).or_default().merge(&remote);
+            Ok(r) => {
+                if let Some(s) = r.blob {
+                    let remote = self.open_usage(vault_id, &s)?;
+                    self.usage.entry(*vault_id).or_default().merge(&remote);
+                }
+                Ok(r.version)
             }
-            Ok(None) => {}
-            Err(TransportError::Network(_)) => {}
+            Err(TransportError::Network(_)) => Ok(0),
             Err(TransportError::Http {
                 status: 404 | 501, ..
-            }) => {}
-            Err(e) => return Err(e.into()),
+            }) => Ok(0),
+            Err(e) => Err(e.into()),
         }
-        Ok(())
     }
 
     /// Records that `key` was used for the item at `at_ms`: merges what the transport holds, adds the use,
@@ -216,29 +220,45 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         key: &str,
         at_ms: i64,
     ) -> Result<(), PassError> {
-        self.merge_usage(vault_id).await?;
+        let mut version = self.merge_usage(vault_id).await?;
         let map = self.usage.entry(*vault_id).or_default();
         if !map.record(item_id, key, at_ms) {
             return Ok(());
         }
         map.prune(map.newest());
-        let mut blob = Item::new(ItemType::Custom, "usage", 0);
-        blob.notes = serde_json::to_string(&*map).map_err(|e| PassError::Format(e.to_string()))?;
-        let sealed = encrypt_item_with_key(
-            self.key(vault_id)?,
-            &ItemKey::generate(),
-            vault_id,
-            &USAGE_BLOB_ID,
-            &blob,
-        )?;
-        match self.transport.usage_put(vault_id, &b64(&sealed)).await {
-            Ok(()) => Ok(()),
-            Err(TransportError::Network(_)) => Ok(()),
-            Err(TransportError::Http {
-                status: 404 | 501, ..
-            }) => Ok(()),
-            Err(e) => Err(e.into()),
+        // A put against a stale version conflicts: re-read, merge (newest wins), seal again, retry.
+        for _ in 0..USAGE_PUT_TRIES {
+            let map = self.usage.entry(*vault_id).or_default();
+            let mut blob = Item::new(ItemType::Custom, "usage", 0);
+            blob.notes =
+                serde_json::to_string(&*map).map_err(|e| PassError::Format(e.to_string()))?;
+            let sealed = encrypt_item_with_key(
+                self.key(vault_id)?,
+                &ItemKey::generate(),
+                vault_id,
+                &USAGE_BLOB_ID,
+                &blob,
+            )?;
+            match self
+                .transport
+                .usage_put(vault_id, &b64(&sealed), version)
+                .await
+            {
+                Ok(_) => return Ok(()),
+                Err(TransportError::Conflict { .. }) => {
+                    version = self.merge_usage(vault_id).await?;
+                    let map = self.usage.entry(*vault_id).or_default();
+                    map.prune(map.newest());
+                }
+                Err(TransportError::Network(_)) => return Ok(()),
+                Err(TransportError::Http {
+                    status: 404 | 501, ..
+                }) => return Ok(()),
+                Err(e) => return Err(e.into()),
+            }
         }
+        // Still losing the race: the use stays in memory and goes out with the next one.
+        Ok(())
     }
 
     /// Item id, then key, then last-used ms, merged with what the transport holds.
