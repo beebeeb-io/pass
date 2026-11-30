@@ -219,7 +219,7 @@ private struct ContactAvatar: View {
     var body: some View {
         Text(EmergencyFormat.initials(who)).font((large ? Font.subheadline : .caption).weight(.bold)).foregroundStyle(t.text)
             .frame(width: side * (large ? 1.3 : 1), height: side * (large ? 1.3 : 1))
-            .background(t.accent.opacity(0.28), in: Circle())
+            .background(t.accentTint, in: Circle())
             .accessibilityHidden(true)
     }
 }
@@ -237,7 +237,7 @@ private struct EmergencyPill: View {
             Text(text).font(.caption.weight(.semibold))
         }
         .foregroundStyle(c).padding(.horizontal, 9).padding(.vertical, 4)
-        .background(kind == .green ? t.green.opacity(0.16) : kind == .amber ? t.accent.opacity(0.28) : t.badge, in: Capsule())
+        .background(kind == .green ? t.greenTint : kind == .amber ? t.accentTint : t.badge, in: Capsule())
     }
 }
 
@@ -381,7 +381,7 @@ struct EmergencyAccessView: View {
                 } header: { Text("People who trust you") }
             }
         }
-        .listStyle(.insetGrouped)
+        .bbList(t)
         .navigationTitle("Emergency access").navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("emergency-access-screen")
         .refreshable { await model.refresh(app: app) }
@@ -441,7 +441,7 @@ private struct AddContactSheet: View {
             .navigationTitle("Add a trusted contact").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("emergency-add-cancel") } }
         }
-        .presentationDetents([.large])
+        .presentationDetents([.large]).bbSheet(t)
         .interactiveDismissDisabled(working)
     }
 
@@ -758,7 +758,7 @@ struct EmergencyVaultView: View {
                 } header: { Text(v.name) }
             }
         }
-        .listStyle(.insetGrouped)
+        .bbList(t)
         .navigationTitle("Emergency access").navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("emergency-vault-screen")
     }
@@ -795,7 +795,7 @@ struct EmergencyItemView: View {
                 Section { Text(item.notes).textSelection(.enabled) } header: { Text("Notes") }
             }
         }
-        .listStyle(.insetGrouped)
+        .bbList(t)
         .navigationTitle("Emergency access").navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("emergency-item-screen")
     }

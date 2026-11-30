@@ -299,7 +299,7 @@ struct ActivityView: View {
         let badge = (created ? Text("Added", comment: "Activity badge: the item was made") : Text("Edited", comment: "Activity badge: the item was changed"))
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 10).padding(.vertical, 4)
-            .background(created ? t.green.opacity(0.15) : t.badge, in: Capsule())
+            .background(created ? t.greenTint : t.badge, in: Capsule())
             .foregroundStyle(created ? t.green : t.textSecondary)
         return HStack(spacing: Space.md) {
             IconTile(systemName: created ? "plus" : "pencil")
@@ -320,7 +320,7 @@ struct ActivityView: View {
         let big = typeSize.isAccessibilitySize
         let badge = Text(r.outcome.label).font(.caption.weight(.semibold)).lineLimit(1).fixedSize()
             .padding(.horizontal, 10).padding(.vertical, 4)
-            .background(tone?.opacity(0.15) ?? t.badge, in: Capsule())
+            .background((r.outcome == .released ? t.greenTint : r.outcome == .notDelivered ? t.redTint : t.badge), in: Capsule())
             .foregroundStyle(r.outcome == .notDelivered ? t.redText : tone ?? t.text)
         return HStack(spacing: Space.md) {
             IconTile(systemName: r.outcome.symbol, tint: tone ?? t.text, fill: tone?.opacity(0.15))

@@ -198,7 +198,7 @@ struct SendLinksView: View {
                 footer: { hint }
             }
         }
-        .listStyle(.insetGrouped)
+        .bbList(t)
         .navigationTitle("Send links").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { Button("New") { new = true }.accessibilityIdentifier("send-new") }
@@ -359,7 +359,7 @@ struct NewSendLinkView: View {
                 else { Button("Done") { dismiss() }.accessibilityIdentifier("send-done") }
             }
         }
-        .sheet(isPresented: $picking) { SendFieldPicker { picked = $0; error = nil } }
+        .sheet(isPresented: $picking) { SendFieldPicker { picked = $0; error = nil }.bbSheet(t) }
         .accessibilityIdentifier(ready == nil ? "send-new-screen" : "send-ready-screen")
     }
 
@@ -436,7 +436,7 @@ struct NewSendLinkView: View {
                     .font(.footnote).foregroundStyle(t.text).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(t.accent.opacity(0.28), in: RoundedRectangle(cornerRadius: Radius.xl))
+            .background(t.accentTint, in: RoundedRectangle(cornerRadius: Radius.xl))
             .accessibilityElement(children: .combine).accessibilityIdentifier("send-key-note")
             ErrorLine(text: error)
             PrimaryButton(title: "Create link", busy: working, id: "send-create") { Task { await create() } }
@@ -607,7 +607,7 @@ private struct SendFieldPicker: View {
                     } header: { Text(r.item.title) }
                 }
             }
-            .listStyle(.insetGrouped)
+            .bbList(t)
             .searchable(text: $query, prompt: Text("Search items"))
             .navigationTitle("Choose a field").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() }.accessibilityIdentifier("send-pick-cancel") } }

@@ -188,7 +188,7 @@ struct DevicesView: View {
             Circle().fill(t.green).frame(width: 6, height: 6)
             Text("This iPhone")
         }.font(.caption.weight(.semibold)).foregroundStyle(t.green)
-            .padding(.horizontal, 8).padding(.vertical, 4).background(t.green.opacity(0.15), in: Capsule())
+            .padding(.horizontal, 8).padding(.vertical, 4).background(t.greenTint, in: Capsule())
     }
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
@@ -329,7 +329,7 @@ struct DeleteInfoView: View {
                         Text("Within 30 days your encrypted data is permanently shredded. After that, not you, not us and not a court order can get it back.")
                             .font(.footnote).foregroundStyle(t.text)
                     }
-                }.listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)).listRowBackground(t.red.opacity(0.15))
+                }.listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)).listRowBackground(t.redTint)
                     .accessibilityElement(children: .combine)
             }
             Section {

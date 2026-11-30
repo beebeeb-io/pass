@@ -198,3 +198,12 @@ struct IconButton: View {
         .accessibilityLabel(label).accessibilityIdentifier(id ?? "")
     }
 }
+
+extension View {
+    /// Inset-grouped list on the opaque app surface (rows on the card colour), no system material behind the text.
+    func bbList(_ t: Theme) -> some View {
+        self.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(t.bg)
+    }
+    /// A sheet on the opaque theme surface instead of Liquid Glass.
+    func bbSheet(_ t: Theme) -> some View { self.presentationBackground(t.bg) }
+}

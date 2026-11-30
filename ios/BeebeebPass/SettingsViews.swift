@@ -138,10 +138,10 @@ struct SettingsView: View {
                 }.buttonStyle(.plain).accessibilityIdentifier("sign-out")
             } header: { head("Account") } footer: { Text("Go offline copies your own vaults to this iPhone, then stops syncing here.") }
         }
-        .listStyle(.insetGrouped)
+        .bbList(t)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
-        .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().presentationDetents([.fraction(0.62), .large]) }
+        .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().bbList(t).presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.62), .large]).bbSheet(t) }
         .onAppear { neverCount = Prefs.neverOffer.count }
         .sheet(isPresented: $confirmSignOut) { signOutSheet }
         .task {
@@ -257,14 +257,14 @@ struct SettingsView: View {
                 }.navigationLinkIndicatorVisibility(.hidden).accessibilityIdentifier("settings-remove-vault")
             } footer: { Text("Asks for your master key first. Exported backups are not touched.") }
         }
-        .listStyle(.insetGrouped)
+        .bbList(t)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
         #if DEBUG
         .defaultScrollAnchor(UserDefaults.standard.bool(forKey: "BBDebugScrollEnd") ? .bottom : .top)
         #endif
         .sheet(isPresented: $syncSheet) { TurnOnSyncSheet() }
-        .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().presentationDetents([.fraction(0.62), .large]) }
+        .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().bbList(t).presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.62), .large]).bbSheet(t) }
         .onAppear { neverCount = Prefs.neverOffer.count }
         .sheet(isPresented: $phraseGate) { LocalPhraseSheet() }
         #if DEBUG
@@ -310,8 +310,9 @@ struct SettingsView: View {
                         .accessibilityIdentifier("cancel-sign-out")
                 }
             }
+            .bbList(t)
             .navigationTitle("Sign out of Beebeeb Pass?").navigationBarTitleDisplayMode(.inline)
-        }.presentationDetents([.fraction(0.62), .large])
+        }.presentationDetents([.fraction(0.62), .large]).bbSheet(t)
     }
 
     /// PI-15 / PI-O08: the value in grey with a chevron, the choices in a menu.
@@ -433,6 +434,7 @@ struct VaultsSheet: View {
                     }
                 }
             }
+            .bbList(t)
             .environment(\.defaultMinListRowHeight, plainRow)
             .listSectionSpacing(0)
             .task(id: app.vaults.map(\.id)) {
@@ -444,7 +446,7 @@ struct VaultsSheet: View {
             }
             .navigationTitle("Vaults and types").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.accessibilityIdentifier("vaults-done") } }
-        }.presentationDetents([.fraction(0.62), .large])
+        }.presentationDetents([.fraction(0.62), .large]).bbSheet(t)
     }
 }
 
@@ -552,7 +554,7 @@ struct HealthView: View {
             } else if let err { Section { ErrorLine(text: err) } }
             else { Section { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40) }.listRowBackground(Color.clear) }
         }
-        .listStyle(.insetGrouped)
+        .bbList(t)
         .navigationTitle("Health").navigationBarTitleDisplayMode(.inline)
         .task {
             let s = app.session, ids = app.vaults.map(\.id)
@@ -612,7 +614,7 @@ struct HealthFixView: View {
             }
         }
         .navigationDestination(item: $changing) { ItemView(row: $0) }
-        .listStyle(.insetGrouped).navigationTitle(Text(verbatim: title)).navigationBarTitleDisplayMode(.inline)
+        .bbList(t).navigationTitle(Text(verbatim: title)).navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -669,7 +671,7 @@ struct TravelView: View {
             }
             if err != nil { Section { ErrorLine(text: err) } }
         }
-        .listStyle(.insetGrouped)
+        .bbList(t)
         .navigationTitle("Travel mode").navigationBarTitleDisplayMode(.inline)
         .alert("Turn off travel mode", isPresented: $askPassword) {
             SecureField("Password", text: $password)
@@ -771,7 +773,7 @@ struct NeverOfferView: View {
                 }
             } footer: { Text("Pass stays quiet on these sites. Items for them are still in your vault.") }
         }
-        .listStyle(.insetGrouped)
+        .bbList(t)
         .navigationTitle("Never offer on").navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -886,7 +888,7 @@ struct LocalPhraseSheet: View {
             }
             .navigationTitle("Recovery phrase").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { words = nil; dismiss() }.accessibilityIdentifier("phrase-cancel") } }
-        }.presentationDetents([.large])
+        }.presentationDetents([.large]).bbSheet(t)
     }
     private func reveal() {
         do { words = try app.session.localPhraseWords(); err = nil }

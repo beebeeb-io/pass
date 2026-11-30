@@ -3,6 +3,11 @@ import SwiftUI
 // Design tokens ported from desktop/src/tokens.rs (the Pass board). Same oklch values, light and dark.
 
 extension Color {
+    /// An opaque light/dark colour. Fills that carry text are opaque, so the text sits on a token and not on a blur.
+    static func solid(light: UInt32, dark: UInt32) -> Color {
+        func ui(_ v: UInt32) -> UIColor { UIColor(red: CGFloat((v >> 16) & 255) / 255, green: CGFloat((v >> 8) & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1) }
+        return Color(UIColor { $0.userInterfaceStyle == .dark ? ui(dark) : ui(light) })
+    }
     /// oklch(l, c, h°) to sRGB, alpha optional.
     static func oklch(_ l: Double, _ c: Double, _ h: Double, _ a: Double = 1) -> Color {
         let hr = h * .pi / 180
@@ -28,6 +33,8 @@ struct Theme {
     let text, textSecondary, textTertiary, textQuaternary: Color
     let separator, separatorStrong, tile, badge, selection: Color
     let accent, accentDeep, accentTextOn, red, redText, green: Color
+    /// Opaque tints of amber, green and red on a card: pills and tiles that carry text sit on these, not on a translucent fill.
+    let accentTint, greenTint, redTint: Color
 
     static func make(dark: Bool) -> Theme {
         // Surfaces and text are system semantic colours; only amber, red and green are brand.
@@ -35,7 +42,7 @@ struct Theme {
         let on = Color.oklch(0.22, 0.01, 70)
         return Theme(dark: dark, bg: Color(.systemGroupedBackground), surface: Color(.systemBackground),
                      card: Color(.secondarySystemGroupedBackground), cardBorder: Color(.separator),
-                     field: Color(.tertiarySystemFill),
+                     field: .solid(light: 0xE1E1E6, dark: 0x2C2C2E),
                      text: Color(.label),
                      // The board's ink scale (desktop/src/tokens.rs). Text tokens reach 4.5:1 on bg, surface and card, light and dark
                      // (ratios in board/evidence/pass-ios-launch/24/results.md). Dark tertiary is lifted from the board's 0.62 to 0.68
@@ -44,14 +51,16 @@ struct Theme {
                      textTertiary: dark ? .oklch(0.68, 0.008, 80) : .oklch(0.52, 0.010, 78),
                      textQuaternary: dark ? .oklch(0.62, 0.008, 78) : .oklch(0.54, 0.008, 80),
                      separator: Color(.separator), separatorStrong: Color(.opaqueSeparator),
-                     tile: Color(.quaternarySystemFill), badge: Color(.tertiarySystemFill),
-                     selection: Color(.secondarySystemFill),
+                     tile: .solid(light: 0xEDEDF0, dark: 0x252527), badge: .solid(light: 0xE6E6EA, dark: 0x343436),
+                     selection: .solid(light: 0xE9E9EC, dark: 0x3A3A3C),
                      accent: amber, accentDeep: dark ? .oklch(0.76, 0.15, 72) : .oklch(0.52, 0.14, 72),
                      accentTextOn: on,
                      // Light red is the board's --color-red (fills: Continue on PI-A58, Delete passkey on PI-18). Red text reads redText.
                      red: dark ? .oklch(0.65, 0.21, 25) : .oklch(0.62, 0.21, 25),
                      redText: dark ? .oklch(0.70, 0.19, 25) : .oklch(0.48, 0.19, 25),
-                     green: dark ? .oklch(0.72, 0.16, 155) : .oklch(0.55, 0.15, 155))
+                     green: dark ? .oklch(0.72, 0.16, 155) : .oklch(0.55, 0.15, 155),
+                     accentTint: .solid(light: 0xFCEBB8, dark: 0x594814), greenTint: .solid(light: 0xD6ECE3, dark: 0x20372B),
+                     redTint: .solid(light: 0xF9DDDA, dark: 0x4A2422))
     }
 }
 
