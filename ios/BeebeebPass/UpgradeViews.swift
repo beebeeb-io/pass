@@ -6,7 +6,9 @@ import SwiftUI
 struct TurnOnSyncSheet: View {
     @EnvironmentObject var app: AppModel
     var resuming = false
-    var body: some View { UpgradeFlow(app: app, resuming: resuming) }
+    /// "Create an account" from the local setup: opens on the create-account email step instead of the intro.
+    var createFirst = false
+    var body: some View { UpgradeFlow(app: app, resuming: resuming, createFirst: createFirst) }
 }
 
 extension View {
@@ -31,7 +33,11 @@ private struct UpgradeFlow: View {
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
 
-    init(app: AppModel, resuming: Bool) { _m = StateObject(wrappedValue: UpgradeModel(app: app, resuming: resuming)) }
+    init(app: AppModel, resuming: Bool, createFirst: Bool = false) {
+        let model = UpgradeModel(app: app, resuming: resuming)
+        if createFirst { model.startCreate() }
+        _m = StateObject(wrappedValue: model)
+    }
 
     var body: some View {
         NavigationStack {
@@ -52,6 +58,10 @@ private struct UpgradeFlow: View {
             case .signIn: SignInStep(m: m, close: close)
             case .secondFactor: SecondStep(m: m, close: close)
             case .prove: ProveStep(m: m, close: close)
+            case .createEmail: CreateEmailStep(m: m)
+            case .createVerify: CreateVerifyStep(m: m)
+            case .createTerms: CreateTermsStep(m: m)
+            case .createPassword: CreatePasswordStep(m: m)
             case .preview: PreviewStep(m: m, close: close)
             case .choose: ChooseStep(m: m, close: close)
             case .duplicates: DuplicatesStep(m: m, close: close)
@@ -219,7 +229,7 @@ private struct IntroStep: View {
         Spacer()
         Foot {
             PrimaryButton(title: "Sign in", id: "upgrade-start") { m.start() }
-            GlassButton(title: "Create a Beebeeb account", id: "upgrade-create") { web("https://app.beebeeb.io") }
+            GlassButton(title: "Create a Beebeeb account", id: "upgrade-create") { m.startCreate() }
                 .tint(t.text)
             HStack(spacing: 4) {
                 Button("Get Beebeeb") { web("https://beebeeb.io") }.underline().accessibilityIdentifier("upgrade-plans")
@@ -445,7 +455,7 @@ private struct PreviewStep: View {
                     .frame(maxWidth: .infinity, minHeight: 44).accessibilityIdentifier("upgrade-cancel")
             }
         }
-        .toolbar { BackItem(title: "Back") { m.step = .prove } }
+        .toolbar { BackItem(title: "Back") { m.step = m.creating ? .createPassword : .prove } }
         .navigationBarBackButtonHidden(true)
     }
 
@@ -590,7 +600,7 @@ private struct DoneStep: View {
     @Environment(\.theme) private var t
     private var vaultName: String { (m.plan?.vaults.count ?? 0) == 1 ? (m.plan?.vaults.first?.name ?? "Personal") : "your account" }
     var body: some View {
-        let n = Int(m.report?.itemsOk ?? 0)
+        let n = m.itemsUploaded
         VStack(alignment: .leading, spacing: 0) {
             Spacer().frame(height: 64)
             Image(systemName: "checkmark").font(.largeTitle.weight(.semibold)).foregroundStyle(t.green)
@@ -601,7 +611,8 @@ private struct DoneStep: View {
                 Image(systemName: "lock").foregroundStyle(t.accentDeep).frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Your account's master key").font(.body.weight(.semibold))
-                    Text("From now on, your account's 12 words open this vault.").font(.subheadline).foregroundStyle(t.textSecondary)
+                    Text(m.creating ? "This vault's 12 words are now your account's 12 words." : "From now on, your account's 12 words open this vault.")
+                        .font(.subheadline).foregroundStyle(t.textSecondary)
                 }
                 Spacer(minLength: 0)
             }
