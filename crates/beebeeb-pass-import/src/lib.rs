@@ -9,6 +9,7 @@ mod beebeeb;
 mod bitwarden;
 mod bitwarden_csv;
 mod chrome;
+mod cxf;
 mod dashlane_csv;
 mod dashlane_json;
 mod firefox;
@@ -160,10 +161,12 @@ pub enum Format {
     ProtonJson,
     ProtonCsv,
     Beebeeb,
+    /// FIDO Credential Exchange (CXF) json.
+    Cxf,
 }
 
 impl Format {
-    pub const ALL: [Format; 19] = [
+    pub const ALL: [Format; 20] = [
         Format::OnePux,
         Format::OnePasswordCsv,
         Format::BitwardenJson,
@@ -183,6 +186,7 @@ impl Format {
         Format::ProtonJson,
         Format::ProtonCsv,
         Format::Beebeeb,
+        Format::Cxf,
     ];
 
     pub fn id(self) -> &'static str {
@@ -206,6 +210,7 @@ impl Format {
             Format::ProtonJson => "proton-json",
             Format::ProtonCsv => "proton-csv",
             Format::Beebeeb => "beebeeb",
+            Format::Cxf => "cxf",
         }
     }
 
@@ -230,6 +235,7 @@ impl Format {
             Format::ProtonJson => "Proton Pass (json)",
             Format::ProtonCsv => "Proton Pass (csv)",
             Format::Beebeeb => "Beebeeb Pass (encrypted export)",
+            Format::Cxf => "Credential Exchange (cxf)",
         }
     }
 
@@ -240,7 +246,8 @@ impl Format {
             Format::BitwardenJson
             | Format::DashlaneJson
             | Format::KeeperJson
-            | Format::ProtonJson => &["json"],
+            | Format::ProtonJson
+            | Format::Cxf => &["json"],
             Format::KeepassXml => &["xml"],
             Format::Kdbx => &["kdbx"],
             Format::Beebeeb => &["bbpass", "zip"],
@@ -285,6 +292,7 @@ pub fn import(
         Format::ProtonJson => proton_json::import(bytes, now_ms, password),
         Format::ProtonCsv => proton_csv::import(bytes, now_ms, password),
         Format::Beebeeb => beebeeb::import(bytes, now_ms, password),
+        Format::Cxf => cxf::import(bytes, now_ms),
     }
 }
 

@@ -414,6 +414,7 @@ impl PassSession {
         vault_id: String,
         format: String,
         data: Vec<u8>,
+        _password: Option<String>,
     ) -> R<ImportOutcome> {
         let vid = uuid(&vault_id)?;
         let stamp = now_ms();
