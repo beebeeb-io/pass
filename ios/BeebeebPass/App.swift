@@ -16,6 +16,7 @@ struct BeebeebPassApp: App {
     @UIApplicationDelegateAdaptor(PassAppDelegate.self) private var appDelegate
     @StateObject private var model = AppModel()
     @StateObject private var autofill = AutoFillStatus.shared
+    @StateObject private var prebuilt = PrebuiltTabs()
     @Environment(\.scenePhase) private var phase
     init() { SecretFile.sweepLeftovers() }
     var body: some Scene {
@@ -33,22 +34,32 @@ struct BeebeebPassApp: App {
     private var root: some View {
         Group {
             Themed {
-                switch model.stage {
-                case .signedOut: if model.showSignIn { SignInView() } else { WelcomeView() }
-                case .localSetup(let step): LocalSetupView(step: step)
-                case .localLocked: LocalLockedView()
-                case .signUp: SignUpView()
-                case .secondFactor: SecondFactorView()
-                case .recovery: RecoveryView()
-                case .faceIdOffer: FaceIdOfferView()
-                case .autofillOffer: AutoFillOfferView()
-                case .locked: UnlockView()
-                case .unlocked: MainTabs()
+                ZStack {
+                    // Below the lock screen: built during the unlock, shown only once the stage is .unlocked.
+                    if model.stage == .unlocked || prebuilt.building {
+                        let live = model.stage == .unlocked
+                        MainTabs().opacity(live ? 1 : 0).allowsHitTesting(live).accessibilityHidden(!live)
+                    }
+                    switch model.stage {
+                    case .signedOut: if model.showSignIn { SignInView() } else { WelcomeView() }
+                    case .localSetup(let step): LocalSetupView(step: step)
+                    case .localLocked: LocalLockedView()
+                    case .signUp: SignUpView()
+                    case .secondFactor: SecondFactorView()
+                    case .recovery: RecoveryView()
+                    case .faceIdOffer: FaceIdOfferView()
+                    case .autofillOffer: AutoFillOfferView()
+                    case .locked: UnlockView()
+                    case .unlocked: EmptyView()
+                    }
                 }
             }
             .upgradeResumeHost()
             .environmentObject(model)
             .environmentObject(autofill)
+            .environmentObject(prebuilt)
+            .onChange(of: model.stage) { _, st in if st != .locked { prebuilt.building = false } }
+            .onReceive(model.$stage.dropFirst()) { if $0 == .unlocked { LaunchTiming.mark("unlocked") } }   // willSet: the moment the derivation ended
             .task { await autofill.refresh() }
             .task { await DebugSeed.runIfRequested() }
             .task { if model.stage == .signedOut { await model.detectDrive() } }

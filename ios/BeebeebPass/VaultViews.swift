@@ -217,7 +217,13 @@ struct VaultListView: View {
         }
         .refreshable { await app.loadVaults(); await shares.refresh(app: app) }
         .onChange(of: phase) { _, p in if p == .active, app.stage == .unlocked { Task { await app.loadVaults(); await shares.refresh(app: app) } } }
-        .task(id: app.selected?.id) { if app.selected != nil { shares.leftVault = nil }; await shares.refresh(app: app) }
+        // Waits for `stage == .unlocked`: MainTabs may be built behind the lock screen while the unlock runs (App.swift), and
+        // a share refresh before AppModel.loadPeers() has put the peer pins back would pin wrongly. The id carries the stage, so the task starts when it turns.
+        .task(id: ReadyKey(unlocked: app.stage == .unlocked, vault: app.selected?.id)) {
+            guard app.stage == .unlocked else { return }
+            if app.selected != nil { shares.leftVault = nil }
+            await shares.refresh(app: app)
+        }
         .navigationDestination(isPresented: $sharedOpen) { SharedWithMeView().environmentObject(shares) }
         .sheet(isPresented: $sharingVault) {
             if let row = app.items.first ?? app.selected.flatMap({ VaultItem.anchor(vault: $0.id) }) { ShareSheet(row: row, startWhole: true).environmentObject(app).environmentObject(shares) }
@@ -239,6 +245,7 @@ struct VaultListView: View {
                             ItemRow(row: row, avatars: shares.avatars(for: row.id, me: app.email))
                         }
                         .accessibilityIdentifier("row-\(row.item.title)")
+                        .onAppear { LaunchTiming.mark("first_row") }
                         .swipeActions(edge: .trailing) {
                             Button("Delete", systemImage: "trash", role: .destructive) { deleting = row }
                         }
@@ -840,3 +847,6 @@ final class VaultListCache {
         return s
     }
 }
+
+/// The id of VaultListView's share-refresh task: it restarts when the stage turns unlocked or the vault changes.
+private struct ReadyKey: Equatable { let unlocked: Bool; let vault: String? }

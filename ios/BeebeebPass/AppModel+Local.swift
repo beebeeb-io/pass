@@ -122,6 +122,7 @@ extension AppModel {
             _ = await run({ f.revoke(); return true })
         }
         await PasskeyIdentities.clear()
+        ItemCache.clear()   // the account's sealed item cache goes with its keys, as in signOut()
         LoginUsage.removeAll()
         store.wipe()
         password = ""; email = ""
@@ -152,6 +153,7 @@ extension AppModel {
     /// po-i13: the local vault was removed from this device (core call + Face ID Keychain item done): back to Welcome (PI-O01).
     func didRemoveLocalVault() {
         PasskeyIdentities.startClear()   // po-i16: queued now, so any later write lands behind it
+        ItemCache.clear()
         LoginUsage.removeAll()
         session.lock()
         session = PassSession.signedOut(fetch: fetch)

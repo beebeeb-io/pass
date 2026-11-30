@@ -299,10 +299,25 @@ struct UnlockView: View {
     @Environment(\.theme) private var t
     @State private var password = ""
     @State private var usePassword = false
+    @EnvironmentObject private var prebuilt: PrebuiltTabs
+    /// Runs an unlock with the tabs built behind this screen; a failed unlock drops them again.
+    private func warmed(_ work: @escaping () async -> Void) {
+        LaunchTiming.reset(); LaunchTiming.mark("tap")
+        prebuilt.building = true
+        Task { await work(); if app.stage != .unlocked { prebuilt.building = false } }
+    }
+    private func warmedAwait(_ work: () async -> Void) async {
+        LaunchTiming.reset(); LaunchTiming.mark("tap")
+        prebuilt.building = true
+        await work()
+        if app.stage != .unlocked { prebuilt.building = false }
+    }
     private func submit() {
         guard !password.isEmpty, !app.busy else { return }
         let pw = password; password = ""
-        Task { await app.unlock(password: pw) }
+        // The keyboard goes away now, under the derivation: its first removal in the process is not paid after it.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        warmed { await app.unlock(password: pw) }
     }
     private static let headerTop: CGFloat = 92, logoToTitle: CGFloat = 2, titleToSub: CGFloat = 0
     var body: some View {
@@ -327,11 +342,11 @@ struct UnlockView: View {
             ErrorLine(text: app.error)
             if app.isLinked {
                 ContinueButton(title: app.faceIdFailed ? "Try Face ID again" : "Unlock with Face ID", icon: "faceid", busy: app.busy, id: "unlock-linked") {
-                    Task { await app.unlockLinked() }
+                    warmed { await app.unlockLinked() }
                 }
             } else if app.faceIdEnabled && !usePassword {
                 PrimaryButton(title: app.faceIdFailed ? "Try Face ID again" : "Unlock with Face ID", busy: app.busy, id: "faceid-unlock") {
-                    Task { await app.unlockWithFaceID() }
+                    warmed { await app.unlockWithFaceID() }
                 }
                 Button("Use password") { usePassword = true }.foregroundStyle(t.textTertiary).accessibilityIdentifier("use-password")
             } else {
@@ -344,8 +359,8 @@ struct UnlockView: View {
             }
         }.padding(.horizontal, 20).padding(.bottom, 12)
         .task {
-            if app.isLinked { if app.debugStageName == nil { await app.unlockLinked() } }
-            else if app.faceIdEnabled { await app.unlockWithFaceID() }
+            if app.isLinked { if app.debugStageName == nil { await warmedAwait { await app.unlockLinked() } } }
+            else if app.faceIdEnabled { await warmedAwait { await app.unlockWithFaceID() } }
         }
     }
 }
