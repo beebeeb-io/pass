@@ -24,13 +24,21 @@ pub enum LinkStatus {
     Expired,
 }
 
-/// A request waiting for this (approving) device.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PendingLink {
+/// What the approving device shows before it approves: which device asks, when, from roughly where.
+/// Times are unix seconds. `country` is an ISO alpha-2 code (the server never sends an IP).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkRequestInfo {
     pub link_id: String,
     pub device_name: String,
+    pub device_kind: String,
     pub created_at: i64,
+    pub expires_at: i64,
+    pub status: String,
+    pub country: Option<String>,
 }
+
+/// A request waiting for this (approving) device.
+pub type PendingLink = LinkRequestInfo;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -194,7 +202,29 @@ struct PendingRow {
     id: String,
     device_name: String,
     #[serde(default)]
+    device_kind: String,
+    #[serde(default)]
     created_at: String,
+    #[serde(default)]
+    expires_at: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    country: Option<String>,
+}
+
+impl From<PendingRow> for LinkRequestInfo {
+    fn from(r: PendingRow) -> Self {
+        LinkRequestInfo {
+            link_id: r.id,
+            device_name: r.device_name,
+            device_kind: r.device_kind,
+            created_at: unix_seconds(&r.created_at),
+            expires_at: unix_seconds(&r.expires_at),
+            status: r.status,
+            country: r.country.filter(|c| !c.is_empty()),
+        }
+    }
 }
 
 /// RFC 3339 (`2026-11-17T10:20:30.123Z`) to unix seconds; 0 when it does not parse.
@@ -542,17 +572,27 @@ pub async fn link_ack<D: HttpDriver>(driver: &D, link_id: &str) -> Result<(), Pa
     Ok(())
 }
 
-/// Approver: pending requests for this account.
-pub async fn link_pending<D: HttpDriver>(driver: &D) -> Result<Vec<PendingLink>, PassError> {
+/// Approver: requests this account's devices have claimed and not yet approved (the notification path).
+pub async fn link_pending<D: HttpDriver>(driver: &D) -> Result<Vec<LinkRequestInfo>, PassError> {
     let a: PendingAnswer = call(driver, "GET", "/v1/devices/links/pending", None).await?;
-    Ok(a.links
-        .into_iter()
-        .map(|r| PendingLink {
-            link_id: r.id,
-            device_name: r.device_name,
-            created_at: unix_seconds(&r.created_at),
-        })
-        .collect())
+    Ok(a.links.into_iter().map(Into::into).collect())
+}
+
+/// Approver: what `link_id` is, before Face ID and approve. An unknown, expired, consumed or foreign
+/// id is the same 404, so it is the same error here.
+pub async fn link_lookup<D: HttpDriver>(
+    driver: &D,
+    link_id: &str,
+) -> Result<LinkRequestInfo, PassError> {
+    if link_id.is_empty()
+        || !link_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err(bad("link: bad link id"));
+    }
+    let r: PendingRow = call(driver, "GET", &format!("/v1/devices/link/{link_id}"), None).await?;
+    Ok(r.into())
 }
 
 /// Approver: approves after the user typed the new device's `code`, with the account master key.

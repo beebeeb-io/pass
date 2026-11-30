@@ -244,6 +244,21 @@ fn finish_and_check(relay: &Fake, link: &LinkStart) {
 }
 
 #[test]
+fn lookup_returns_what_the_approver_sees() {
+    let relay = Fake::default();
+    let link = block_on(link_start(&relay, "Firefox on Linux")).unwrap();
+    let info = block_on(link_lookup(&relay, &link.link_id)).unwrap();
+    assert_eq!(info.link_id, link.link_id);
+    assert_eq!(info.device_name, "Firefox on Linux");
+    assert_eq!(info.status, "pending");
+    assert_eq!(info.created_at, 0, "the fake sends no created_at");
+    assert_eq!(info.expires_at, 1_794_996_300);
+    assert_eq!(info.country, None);
+    assert!(block_on(link_lookup(&relay, "lnk-nope")).is_err());
+    assert!(block_on(link_lookup(&relay, "../x")).is_err());
+}
+
+#[test]
 fn qr_path_hands_over_the_key() {
     let relay = Fake::default();
     let link = block_on(link_start(&relay, "Firefox on Linux")).unwrap();

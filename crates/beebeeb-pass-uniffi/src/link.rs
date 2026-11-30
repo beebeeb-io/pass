@@ -132,7 +132,16 @@ impl PassSession {
         on_worker(move || core::link_cancel(&link_id))
     }
 
-    /// Approver: JSON `[{link_id, device_name, created_at}]`.
+    /// Approver: JSON `LinkRequestInfo` (`{link_id, device_name, device_kind, created_at, expires_at,
+    /// status, country}`, times in unix seconds) for one link, before approving.
+    pub fn link_lookup(self: Arc<Self>, link_id: String) -> R<String> {
+        on_worker(move || {
+            let driver = self.g().driver.clone();
+            json(&block_on(core::link_lookup(&driver, &link_id))?)
+        })
+    }
+
+    /// Approver: JSON array of `LinkRequestInfo` for links this account claimed and has not approved.
     pub fn link_pending(self: Arc<Self>) -> R<String> {
         on_worker(move || {
             let driver = self.g().driver.clone();
