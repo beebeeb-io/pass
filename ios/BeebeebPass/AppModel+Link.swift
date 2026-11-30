@@ -7,6 +7,7 @@ enum LinkPhase: Equatable { case waiting, approved, denied, expired }
 struct LinkInfo: Equatable {
     let id: String, qrPath: String, size: Int, code: String, deadline: Date
     var phase: LinkPhase
+    var anon = false   // started with no sign-in: no password anywhere in this link
 }
 
 extension AppModel {
@@ -21,16 +22,21 @@ extension AppModel {
         await beginLink()
     }
 
+    /// PI-A07 with nothing typed: the link opens with no session; the approving device gives this one a
+    /// session and the master key. Nothing about an account is known here until it is approved.
+    func signInWithoutPassword() async { await beginLink(anon: true) }
+
     /// New code (first time, "Ask again", "Get a new code"): 300 s lifetime, polled every 2 s.
-    func beginLink() async {
+    func beginLink(anon: Bool? = nil) async {
+        let anon = anon ?? (link?.anon ?? false)
         linkTask?.cancel()
         if let old = link { let s = session; let id = old.id; _ = await run({ s.linkCancel(linkId: id); return true }) }
         let s = session, name = UIDevice.current.name
-        guard let j = await run({ try s.linkStart(deviceName: name) }),
+        guard let j = await run({ try (anon ? s.linkStartAnon(deviceName: name) : s.linkStart(deviceName: name)) }),
               let o = try? JSONSerialization.jsonObject(with: Data(j.utf8)) as? [String: Any],
               let id = o["link_id"] as? String, let qr = o["qr_svg_path"] as? String,
               let size = o["size"] as? Int, let code = o["code"] as? String else { return }
-        link = LinkInfo(id: id, qrPath: qr, size: size, code: code, deadline: Date().addingTimeInterval(300), phase: .waiting)
+        link = LinkInfo(id: id, qrPath: qr, size: size, code: code, deadline: Date().addingTimeInterval(300), phase: .waiting, anon: anon)
         linkTask = Task { [weak self] in await self?.pollLink(id) }
     }
 
@@ -64,6 +70,7 @@ extension AppModel {
     }
 
     private func finishLink(_ id: String) async {
+        if link?.anon == true { await finishLinkDevice(id); return }
         let s = session, pw = password, device = store.deviceId
         let ok: (Data, Data)? = await run {
             let sealed = try s.linkFinish(linkId: id, password: pw)
@@ -74,8 +81,29 @@ extension AppModel {
         link?.phase = .approved
     }
 
+    /// Anonymous link, approved: adopts the minted session and the key (core), then keeps both behind this
+    /// device's Face ID / passcode secret, the same slot a Drive-linked account uses. No password exists.
+    private func finishLinkDevice(_ id: String) async {
+        let s = session, st = store, device = store.deviceId
+        var throwaway = Data(count: 32)   // core seals once under this; the stored blob is made right after, under the keychain secret
+        _ = throwaway.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
+        let ok: Bool? = await run {
+            _ = try s.linkFinishDevice(linkId: id, deviceSecret: throwaway)
+            try st.linkedEnable { try s.sealMasterKeySecret(secret: $0) }
+            st.saveLinked(session: try s.sealSession(deviceId: device), email: "")
+            return true
+        }
+        throwaway.resetBytes(in: 0..<throwaway.count)
+        guard ok != nil else { await endLink(id, .expired); return }
+        link?.phase = .approved
+    }
+
     /// PI-A08 "Open Pass": same hand-off as the 12-word step.
     func openAfterLink() {
+        if link?.anon == true {   // signed in on this device already: straight to the vault, no Face ID offer
+            link = nil; stage = .unlocked; loadPeers(); Task { await loadVaults() }
+            return
+        }
         password = ""; link = nil
         biometryAvailable = KeyStore.biometryAvailable
         stage = .faceIdOffer
@@ -84,7 +112,9 @@ extension AppModel {
     /// Back, or "Use email and password instead": drop the link and the password session.
     func leaveLink() async {
         linkTask?.cancel()
+        let anon = link?.anon == true
         if let l = link { let s = session; _ = await run({ s.linkCancel(linkId: l.id); return true }) }
+        if anon { link = nil; error = nil; return }   // nothing was signed in
         await signOut()
     }
 
