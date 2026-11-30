@@ -820,6 +820,19 @@ mod tests {
     }
 
     #[test]
+    fn save_journal_round_trips_through_the_backend() {
+        let (_, st) = local_session(Arc::default());
+        let b = crate::local::StorageBackend(st);
+        assert!(load_journal(&b).unwrap().is_none());
+        let j = Journal {
+            verified: true,
+            ..Default::default()
+        };
+        save_journal(&b, &j).unwrap();
+        assert!(load_journal(&b).unwrap().unwrap().verified);
+    }
+
+    #[test]
     fn mappings_round_trip() {
         let id = Uuid::new_v4();
         let t = target_in(&UpgradeTargetFfi::Merge {
