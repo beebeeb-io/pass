@@ -438,11 +438,11 @@ impl PassSession {
         vault_id: String,
         format: String,
         data: Vec<u8>,
-        _password: Option<String>,
+        password: Option<String>,
     ) -> R<ImportOutcome> {
         let vid = uuid(&vault_id)?;
         let stamp = now_ms();
-        let import = parse_import(&format, &data, stamp)?;
+        let import = parse_import(&format, &data, stamp, password)?;
         let mut g = self.g();
         block_on(g.client.pull(&vid))?;
         let (mut imported, mut failed) = (0u64, Vec::new());

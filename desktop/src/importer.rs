@@ -30,7 +30,11 @@ pub fn parse(
         ImportError::Format(..) if format.needs_password() => {
             "That isn't a valid file, or the password is wrong."
         }
-        ImportError::Format(..) => "That file isn't a valid export in the chosen format.",
+        ImportError::PasswordRequired => "This file is protected. Enter its password.",
+        ImportError::WrongPassword => "That isn't a valid file, or the password is wrong.",
+        ImportError::Format(..) | ImportError::UnknownFormat => {
+            "That file isn't a valid export in the chosen format."
+        }
     })
 }
 

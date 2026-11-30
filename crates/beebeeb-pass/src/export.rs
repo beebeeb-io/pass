@@ -41,6 +41,7 @@ use crate::health;
 use crate::http::HttpDriver;
 use crate::model::Item;
 use crate::sync::SyncClient;
+use beebeeb_core::product_keys::ProductKey;
 
 /// Name of the JSON entry in the encrypted file.
 pub const JSON_ENTRY: &str = "beebeeb-pass.json";
@@ -58,15 +59,15 @@ struct ExVault {
 
 /// Pulls the chosen vaults (in the order given; an unknown id is [`PassError::UnknownVault`]) and returns
 /// their items, sorted by creation time then id for a stable file.
-async fn collect<D: HttpDriver, T: PassTransport, C: PassCache>(
-    auth: &AuthSession<D>,
+async fn collect<T: PassTransport, C: PassCache>(
+    root: &ProductKey,
     client: &mut SyncClient<T, C>,
     vault_ids: &[Uuid],
 ) -> Result<Vec<ExVault>, PassError> {
     if vault_ids.is_empty() {
         return Err(PassError::Format("no vault chosen".into()));
     }
-    let infos = client.list_vaults(auth.pass_root()?).await?;
+    let infos = client.list_vaults(root).await?;
     let mut out = Vec::with_capacity(vault_ids.len());
     for id in vault_ids {
         let info = infos
@@ -184,12 +185,8 @@ pub async fn export_encrypted<D: HttpDriver, T: PassTransport, C: PassCache>(
     file_password: &str,
 ) -> Result<Vec<u8>, PassError> {
     check_file_password(file_password)?;
-    let vaults = collect(auth, client, vault_ids).await?;
-    let doc: Vec<VaultDoc<'_>> = vaults
-        .iter()
-        .map(|v| (v.id, v.name.as_str(), v.icon.as_str(), v.items.as_slice()))
-        .collect();
-    let mut out = ArchiveWriter::new(file_password, &document(&doc)?)?;
+    let vaults = collect(auth.pass_root()?, client, vault_ids).await?;
+    let mut out = archive(&vaults, file_password)?;
     for v in &vaults {
         for (item_id, item) in &v.items {
             for (n, att) in item.attachments.iter().enumerate() {
@@ -199,6 +196,27 @@ pub async fn export_encrypted<D: HttpDriver, T: PassTransport, C: PassCache>(
         }
     }
     out.finish()
+}
+
+fn archive(vaults: &[ExVault], file_password: &str) -> Result<ArchiveWriter, PassError> {
+    let doc: Vec<VaultDoc<'_>> = vaults
+        .iter()
+        .map(|v| (v.id, v.name.as_str(), v.icon.as_str(), v.items.as_slice()))
+        .collect();
+    ArchiveWriter::new(file_password, &document(&doc)?)
+}
+
+/// [`export_encrypted`] for a local (offline) vault set: `root` is the local root, there is no account and
+/// no network. Local items carry no attachment blobs, so the archive holds the items only.
+pub async fn export_encrypted_local<T: PassTransport, C: PassCache>(
+    root: &ProductKey,
+    client: &mut SyncClient<T, C>,
+    vault_ids: &[Uuid],
+    file_password: &str,
+) -> Result<Vec<u8>, PassError> {
+    check_file_password(file_password)?;
+    let vaults = collect(root, client, vault_ids).await?;
+    archive(&vaults, file_password)?.finish()
 }
 
 /// Neutralises spreadsheet formulas: a leading `=`, `+`, `-`, `@`, tab or CR gets a `'` in front.
@@ -238,11 +256,29 @@ pub async fn export_csv<D: HttpDriver, T: PassTransport, C: PassCache>(
     if confirm_token.trim().is_empty() {
         return Err(PassError::Auth("step_up_required".into()));
     }
-    let vaults = collect(auth, client, vault_ids).await?;
+    let vaults = collect(auth.pass_root()?, client, vault_ids).await?;
+    csv_of(&vaults)
+}
+
+/// [`export_csv`] for a local (offline) vault set; the same empty-token speed bump applies.
+pub async fn export_csv_local<T: PassTransport, C: PassCache>(
+    root: &ProductKey,
+    client: &mut SyncClient<T, C>,
+    vault_ids: &[Uuid],
+    confirm_token: &str,
+) -> Result<Vec<u8>, PassError> {
+    if confirm_token.trim().is_empty() {
+        return Err(PassError::Auth("step_up_required".into()));
+    }
+    let vaults = collect(root, client, vault_ids).await?;
+    csv_of(&vaults)
+}
+
+fn csv_of(vaults: &[ExVault]) -> Result<Vec<u8>, PassError> {
     let mut w = csv::WriterBuilder::new().from_writer(Vec::new());
     let fail = |e: csv::Error| PassError::Format(e.to_string());
     w.write_record(CSV_HEADER).map_err(fail)?;
-    for v in &vaults {
+    for v in vaults {
         for (_, item) in v.items.iter().filter(|(_, i)| i.trashed.is_none()) {
             let row = [
                 item.title.clone(),
@@ -270,8 +306,8 @@ pub async fn export_csv<D: HttpDriver, T: PassTransport, C: PassCache>(
 pub const CXF_VERSION: (u32, u32) = (1, 0);
 
 fn b64u(bytes: &[u8]) -> String {
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -427,8 +463,8 @@ fn cxf_item(id: &Uuid, item: &Item) -> serde_json::Value {
         creds.push(t);
     }
     for p in &item.passkeys {
-        use base64::engine::general_purpose::STANDARD;
         use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
         let Ok(der) = STANDARD.decode(&p.key) else {
             continue;
         };
@@ -512,7 +548,7 @@ pub async fn export_cxf<D: HttpDriver, T: PassTransport, C: PassCache>(
     vault_ids: &[Uuid],
     now_ms: i64,
 ) -> Result<Vec<u8>, PassError> {
-    let vaults = collect(auth, client, vault_ids).await?;
+    let vaults = collect(auth.pass_root()?, client, vault_ids).await?;
     let doc: Vec<VaultDoc<'_>> = vaults
         .iter()
         .map(|v| (v.id, v.name.as_str(), v.icon.as_str(), v.items.as_slice()))

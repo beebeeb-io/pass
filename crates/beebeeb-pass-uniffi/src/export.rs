@@ -2,21 +2,30 @@
 
 use beebeeb_pass::export;
 
-use crate::session::{uuid, PassSession};
-use crate::{block_on, PassFfiError};
+use crate::session::{PassSession, uuid};
+use crate::{PassFfiError, block_on};
 
 type R<T> = Result<T, PassFfiError>;
 
 #[uniffi::export]
 impl PassSession {
-    /// ZIP with AES-256 entries under `file_password`.
+    /// ZIP with AES-256 entries under `file_password`. Works in local (offline) mode too.
     pub fn export_encrypted(&self, vault_ids: Vec<String>, file_password: String) -> R<Vec<u8>> {
         let ids = vault_ids
             .iter()
             .map(|s| uuid(s))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut g = self.ga()?;
+        let mut g = self.g();
         let g = &mut *g;
+        if let Some(root) = g.local.as_ref() {
+            return Ok(block_on(export::export_encrypted_local(
+                root.pass_root(),
+                &mut g.client,
+                &ids,
+                &file_password,
+            ))?);
+        }
+        g.acct()?;
         Ok(block_on(export::export_encrypted(
             &g.auth,
             &mut g.client,
@@ -25,14 +34,24 @@ impl PassSession {
         ))?)
     }
 
-    /// Unencrypted CSV; `confirm_token` comes from `step_up`.
+    /// Unencrypted CSV; `confirm_token` comes from `step_up` (any non-empty token in local mode, which has no
+    /// account to step up against).
     pub fn export_csv(&self, vault_ids: Vec<String>, confirm_token: String) -> R<Vec<u8>> {
         let ids = vault_ids
             .iter()
             .map(|s| uuid(s))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut g = self.ga()?;
+        let mut g = self.g();
         let g = &mut *g;
+        if let Some(root) = g.local.as_ref() {
+            return Ok(block_on(export::export_csv_local(
+                root.pass_root(),
+                &mut g.client,
+                &ids,
+                &confirm_token,
+            ))?);
+        }
+        g.acct()?;
         Ok(block_on(export::export_csv(
             &g.auth,
             &mut g.client,
