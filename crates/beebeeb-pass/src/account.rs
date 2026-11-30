@@ -170,6 +170,14 @@ impl<D: HttpDriver> SignUp<D> {
         self.flow.confirm_phrase(&answers).is_ok()
     }
 
+    /// The "I saved it" tick, in place of `confirm_words`. Needs the phrase shown first (`phrase`).
+    pub fn acknowledge_saved(&mut self) -> Result<(), PassError> {
+        if !self.password_set {
+            return Err(code_err("wrong_state"));
+        }
+        self.flow.acknowledge_phrase_saved().map_err(su_err)
+    }
+
     /// Finishes: creates the account and signs in (unlocked); returns the session.
     pub async fn finish(self, device_name: &str) -> Result<AuthSession<D>, PassError> {
         let Self {

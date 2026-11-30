@@ -1,8 +1,6 @@
 //! Core-track stubs (c1 no-confirm-3, c2 account entry, c3 key proof, c5 export). Each returns
 //! "not implemented" until its task fills it in; the task then moves the method next to its real home.
 
-use crate::local::LocalCreate;
-use crate::account::PassSignUp;
 use crate::session::PassSession;
 use crate::PassFfiError;
 
@@ -25,30 +23,9 @@ pub fn prove_master_key(_api_base: String, _email: String, _words: Vec<String>) 
 }
 
 #[uniffi::export]
-impl LocalCreate {
-    /// c1: replaces the confirm-3 requirement.
-    pub fn acknowledge_saved(&self) -> R<()> {
-        Err(PassFfiError::not_implemented("acknowledge_saved"))
-    }
-}
-
-#[uniffi::export]
-impl PassSignUp {
-    /// c1: replaces the confirm-3 requirement.
-    pub fn acknowledge_saved(&self) -> R<()> {
-        Err(PassFfiError::not_implemented("acknowledge_saved"))
-    }
-}
-
-#[uniffi::export]
 impl PassSession {
     /// c2: creates the account on the local master key and writes the account entry.
-    pub fn create_account(
-        &self,
-        _email: String,
-        _password: String,
-        _email_code: String,
-    ) -> R<()> {
+    pub fn create_account(&self, _email: String, _password: String, _email_code: String) -> R<()> {
         Err(PassFfiError::not_implemented("create_account"))
     }
 

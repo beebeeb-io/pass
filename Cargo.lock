@@ -546,7 +546,7 @@ dependencies = [
 [[package]]
 name = "beebeeb-api"
 version = "0.3.0"
-source = "git+https://github.com/beebeeb-io/core?rev=2814c1482e9b45081efc9b64b07e71c99bd4e60f#2814c1482e9b45081efc9b64b07e71c99bd4e60f"
+source = "git+https://github.com/beebeeb-io/core?rev=6557d1bf72a6cb0cf6a85088c6f0922711f370f3#6557d1bf72a6cb0cf6a85088c6f0922711f370f3"
 dependencies = [
  "beebeeb-core",
  "beebeeb-types",
@@ -559,7 +559,7 @@ dependencies = [
 [[package]]
 name = "beebeeb-core"
 version = "0.3.0"
-source = "git+https://github.com/beebeeb-io/core?rev=2814c1482e9b45081efc9b64b07e71c99bd4e60f#2814c1482e9b45081efc9b64b07e71c99bd4e60f"
+source = "git+https://github.com/beebeeb-io/core?rev=6557d1bf72a6cb0cf6a85088c6f0922711f370f3#6557d1bf72a6cb0cf6a85088c6f0922711f370f3"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm",
@@ -733,9 +733,10 @@ dependencies = [
 [[package]]
 name = "beebeeb-types"
 version = "0.3.0"
-source = "git+https://github.com/beebeeb-io/core?rev=2814c1482e9b45081efc9b64b07e71c99bd4e60f#2814c1482e9b45081efc9b64b07e71c99bd4e60f"
+source = "git+https://github.com/beebeeb-io/core?rev=6557d1bf72a6cb0cf6a85088c6f0922711f370f3#6557d1bf72a6cb0cf6a85088c6f0922711f370f3"
 dependencies = [
  "serde",
+ "uuid",
 ]
 
 [[package]]

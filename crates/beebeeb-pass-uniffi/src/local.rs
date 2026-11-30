@@ -215,6 +215,11 @@ impl LocalCreate {
         self.with(|c| Ok(c.confirm_words(&answers)?))
     }
 
+    /// The "I saved it" tick: replaces `confirm_words` (which stays for older callers).
+    pub fn acknowledge_saved(&self) -> R<()> {
+        self.with(|c| Ok(c.acknowledge_saved()?))
+    }
+
     /// Seals the root under `password`, saves it and opens the unlocked session with a "Personal"
     /// vault. Fails `phrase_not_confirmed` before the words are confirmed, `already_exists` if the
     /// storage holds a vault. Spent after a successful call.
@@ -231,7 +236,7 @@ impl LocalCreate {
         }
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut c = g.take().ok_or_else(|| PassFfiError::msg("wrong_state"))?;
-        if !c.is_confirmed() {
+        if !c.can_finish() {
             *g = Some(c);
             return Err(PassError::Auth("phrase_not_confirmed".into()).into());
         }
