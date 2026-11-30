@@ -39,16 +39,6 @@ pub fn prove_master_key(fetch: Arc<dyn HttpFetch>, email: String, words: Vec<Str
 
 #[uniffi::export]
 impl PassSession {
-    /// c2: creates the account on the local master key and writes the account entry.
-    pub fn create_account(&self, _email: String, _password: String, _email_code: String) -> R<()> {
-        Err(PassFfiError::not_implemented("create_account"))
-    }
-
-    /// c2: the account entry of this vault, if any.
-    pub fn account_entry(&self) -> R<Option<AccountEntry>> {
-        Err(PassFfiError::not_implemented("account_entry"))
-    }
-
     /// c6: export in local mode (no account, no step-up).
     pub fn export_local(&self, _vault_ids: Vec<String>, _format: String) -> R<Vec<u8>> {
         Err(PassFfiError::not_implemented("export_local"))

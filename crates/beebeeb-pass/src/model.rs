@@ -292,6 +292,62 @@ pub fn template(t: ItemType) -> Vec<FieldSpec> {
     }
 }
 
+/// The account entry of a local vault (an `ItemType::Account` item, wire "account"): who the account is, so a
+/// local vault can sync later. Decision: one entry per account, kept in the vault that was open when the account
+/// was made (newest `created_ms` wins if a merge ever leaves two). It never holds the master key, the words or
+/// a session token; `password` is set only when Pass generated the account password.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountEntry {
+    pub email: String,
+    pub api_base: String,
+    pub user_id: String,
+    pub created_ms: i64,
+    pub password: Option<String>,
+}
+
+const F_EMAIL: &str = "Email";
+const F_API: &str = "API base";
+const F_USER: &str = "User ID";
+const F_CREATED: &str = "Created";
+const F_PASSWORD: &str = "Password";
+
+impl AccountEntry {
+    pub fn to_item(&self) -> Item {
+        let mut it = Item::new(ItemType::Account, self.email.clone(), self.created_ms);
+        it.fields = vec![
+            Field::new(F_EMAIL, FieldKind::Email, self.email.clone()),
+            Field::new(F_API, FieldKind::Url, self.api_base.clone()),
+            Field::new(F_USER, FieldKind::Text, self.user_id.clone()),
+            Field::new(F_CREATED, FieldKind::Text, self.created_ms.to_string()),
+        ];
+        if let Some(p) = &self.password {
+            it.fields
+                .push(Field::new(F_PASSWORD, FieldKind::Hidden, p.clone()));
+        }
+        it
+    }
+
+    /// `None` for any other item type or an entry missing a field.
+    pub fn from_item(item: &Item) -> Option<Self> {
+        if item.item_type != ItemType::Account {
+            return None;
+        }
+        let get = |n: &str| {
+            item.fields
+                .iter()
+                .find(|f| f.name == n)
+                .map(|f| f.value.clone())
+        };
+        Some(Self {
+            email: get(F_EMAIL)?,
+            api_base: get(F_API)?,
+            user_id: get(F_USER)?,
+            created_ms: get(F_CREATED)?.parse().ok()?,
+            password: get(F_PASSWORD),
+        })
+    }
+}
+
 /// Vault metadata, sealed with the vault key under the vault-meta AAD.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultMeta {
