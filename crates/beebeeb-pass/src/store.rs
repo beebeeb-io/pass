@@ -81,6 +81,9 @@ struct StoredVault {
     items: BTreeMap<Uuid, StoredItem>,
     #[serde(default)]
     history: BTreeMap<Uuid, Vec<HistoryRow>>,
+    /// Sealed last-use blob (base64), outside the item revisions and history; empty = none.
+    #[serde(default)]
+    usage: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -435,6 +438,7 @@ fn clone_vault(v: &StoredVault) -> StoredVault {
             })
             .collect(),
         history: v.history.clone(),
+        usage: v.usage.clone(),
     }
 }
 
@@ -492,9 +496,24 @@ impl<B: LocalBackend> PassTransport for LocalTransport<B> {
                     revision: 1,
                     items: BTreeMap::new(),
                     history: BTreeMap::new(),
+                    usage: String::new(),
                 },
             );
             Ok(1)
+        })
+        .await
+    }
+
+    async fn usage_get(&self, vault_id: &Uuid) -> Result<Option<String>, TransportError> {
+        let st = self.st()?;
+        let v = st.vaults.get(vault_id).ok_or_else(not_found)?;
+        Ok((!v.usage.is_empty()).then(|| v.usage.clone()))
+    }
+
+    async fn usage_put(&self, vault_id: &Uuid, sealed_b64: &str) -> Result<(), TransportError> {
+        self.write(|m| {
+            vault_mut(m, vault_id)?.usage = sealed_b64.to_string();
+            Ok(())
         })
         .await
     }
