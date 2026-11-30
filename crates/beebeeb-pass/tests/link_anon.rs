@@ -34,6 +34,10 @@ struct Relay {
     consumed: bool,
     /// Sessions the relay minted.
     minted: u32,
+    /// Answer of GET /result instead of the normal one (status code, body).
+    result_override: Option<(u16, Value)>,
+    /// Session tokens the relay saw on POST /v1/auth/logout.
+    logouts: Vec<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -64,6 +68,11 @@ impl Fake {
             .and_then(|b| serde_json::from_str(&b).ok())
             .unwrap_or(Value::Null);
         let mut r = self.relay.borrow_mut();
+        if path == "/v1/auth/logout" {
+            let t = self.token.borrow().clone();
+            r.logouts.push(t);
+            return ok(json!({ "ok": true }));
+        }
         if path == "/v1/devices/link/start-anon" {
             r.secret = "bearer-secret-0123456789".into();
             r.session_id = body["session_id"].as_str().unwrap().into();
@@ -113,6 +122,9 @@ impl Fake {
             ("GET", "/result") => {
                 if bearer != Some(r.secret.as_str()) {
                     return status(401);
+                }
+                if let Some((code, v)) = r.result_override.clone() {
+                    return Ok((code, v.to_string()));
                 }
                 if r.consumed {
                     return status(410);
@@ -279,4 +291,62 @@ fn a_consumed_link_reads_as_expired_and_a_wrong_code_is_refused() {
         block_on(link::link_poll(&new, &start.link_id)).is_err(),
         "state is gone with the link"
     );
+}
+
+/// Starts and polls once (the bearer is held), then makes the relay answer `/result` with `answer`.
+fn started_with_result(answer: (u16, Value)) -> (Fake, link::LinkStart) {
+    let (new, _appr) = pair();
+    let start = block_on(link::link_start_anon(&new, "iPhone")).expect("start");
+    assert!(link::anon_held(&start.link_id).0, "bearer held after start");
+    new.relay.borrow_mut().result_override = Some(answer);
+    (new, start)
+}
+
+#[test]
+fn denied_and_expired_links_drop_the_bearer_and_mint_nothing() {
+    let cases = [
+        (200, json!({ "status": "denied" }), LinkStatus::Denied),
+        (200, json!({ "status": "expired" }), LinkStatus::Expired),
+        (410, json!({ "error": "gone" }), LinkStatus::Expired),
+    ];
+    for (code, body, want) in cases {
+        let (new, start) = started_with_result((code, body));
+        assert_eq!(
+            block_on(link::link_poll(&new, &start.link_id)).unwrap(),
+            want
+        );
+        assert_eq!(link::anon_held(&start.link_id), (false, false, false));
+        assert!(new.relay.borrow().logouts.is_empty());
+    }
+}
+
+#[test]
+fn an_answer_that_fails_to_open_drops_everything_and_logs_the_minted_session_out() {
+    let garbage = json!({
+        "status": "approved",
+        "nonce": STANDARD.encode([0u8; 24]),
+        "ciphertext": STANDARD.encode([1u8; 64]),
+        "session_token": "minted-session"
+    });
+    let (new, start) = started_with_result((200, garbage));
+    assert!(block_on(link::link_poll(&new, &start.link_id)).is_err());
+    assert_eq!(link::anon_held(&start.link_id), (false, false, false));
+    assert_eq!(
+        new.relay.borrow().logouts,
+        vec![Some("minted-session".to_string())],
+        "the server was asked to end the minted session, under that session"
+    );
+    assert_eq!(
+        *new.token.borrow(),
+        None,
+        "the driver holds no token afterwards"
+    );
+    let mut auth = AuthSession::new(new.clone());
+    assert!(block_on(link::link_finish_device(
+        &mut auth,
+        &start.link_id,
+        &[1u8; 32]
+    ))
+    .is_err());
+    assert!(!auth.is_signed_in());
 }

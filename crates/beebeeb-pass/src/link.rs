@@ -295,6 +295,16 @@ pub fn link_cancel(link_id: &str) {
     forget_anon(link_id);
 }
 
+/// Test hook: whether the anon bearer, the minted session and the short code are still held for a link.
+#[doc(hidden)]
+pub fn anon_held(link_id: &str) -> (bool, bool, bool) {
+    (
+        ANON_SECRETS.with(|m| m.borrow().contains_key(link_id)),
+        ANON_SESSIONS.with(|m| m.borrow().contains_key(link_id)),
+        SHORT_CODES.with(|m| m.borrow().contains_key(link_id)),
+    )
+}
+
 fn forget_anon(link_id: &str) {
     ANON_SECRETS.with(|m| m.borrow_mut().remove(link_id));
     ANON_SESSIONS.with(|m| m.borrow_mut().remove(link_id));
