@@ -7,6 +7,15 @@
 
 use std::io::Read;
 
+use aes::cipher::{
+    BlockEncrypt, BlockSizeUser, KeyInit,
+    generic_array::{GenericArray, typenum::U16},
+};
+use aes::{Aes128, Aes192, Aes256};
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use sha2::{Digest, Sha256, Sha384, Sha512};
+use zeroize::Zeroize;
+
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, Passkey, Section};
 use serde_json::Value;
 
@@ -78,12 +87,297 @@ fn join(parts: &[&str], sep: &str) -> String {
         .join(sep)
 }
 
-/// Proton Pass `.json` export, or the `.zip` holding it. `password` is not used.
+/// Armored (`-----BEGIN PGP MESSAGE-----`) or binary OpenPGP data, as Proton's encrypted export is.
+fn is_pgp(data: &[u8]) -> bool {
+    let t = data.trim_ascii_start();
+    t.starts_with(b"-----BEGIN PGP MESSAGE-----") || data.first().is_some_and(|b| b & 0x80 != 0)
+}
+
+fn dearmor(data: &[u8]) -> Result<Vec<u8>, ImportError> {
+    let bad = || ImportError::Format(NAME, "bad PGP armor".into());
+    let text = std::str::from_utf8(data).map_err(|_| bad())?;
+    let mut b64 = String::new();
+    let mut in_body = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with("-----BEGIN") {
+            in_body = false;
+            b64.clear();
+            // Armor headers (`Version: …`) run until the first blank line.
+            continue;
+        }
+        if line.starts_with("-----END") {
+            return B64.decode(b64).map_err(|_| bad());
+        }
+        if !in_body {
+            if line.is_empty() {
+                in_body = true;
+            }
+            continue;
+        }
+        if !line.starts_with('=') {
+            b64.push_str(line); // a line starting with '=' is the CRC24
+        }
+    }
+    Err(bad())
+}
+
+/// One OpenPGP packet: (tag, body). Handles old and new headers and partial body lengths.
+fn packets(mut d: &[u8]) -> Result<Vec<(u8, Vec<u8>)>, ImportError> {
+    let bad = || ImportError::Format(NAME, "damaged PGP data".into());
+    let mut out = Vec::new();
+    while let Some((&h, rest)) = d.split_first() {
+        if h & 0x80 == 0 {
+            return Err(bad());
+        }
+        d = rest;
+        let mut body = Vec::new();
+        let tag;
+        if h & 0x40 != 0 {
+            tag = h & 0x3f;
+            loop {
+                let (&l, r) = d.split_first().ok_or_else(bad)?;
+                d = r;
+                let (len, partial) = match l {
+                    0..=191 => (l as usize, false),
+                    192..=223 => {
+                        let (&l2, r) = d.split_first().ok_or_else(bad)?;
+                        d = r;
+                        (((l as usize - 192) << 8) + l2 as usize + 192, false)
+                    }
+                    255 => {
+                        let b = d.get(..4).ok_or_else(bad)?;
+                        d = &d[4..];
+                        (u32::from_be_bytes(b.try_into().unwrap()) as usize, false)
+                    }
+                    _ => (1usize << (l & 0x1f), true),
+                };
+                body.extend_from_slice(d.get(..len).ok_or_else(bad)?);
+                d = &d[len..];
+                if !partial {
+                    break;
+                }
+            }
+        } else {
+            tag = (h >> 2) & 0x0f;
+            let n = match h & 3 {
+                0 => 1,
+                1 => 2,
+                2 => 4,
+                _ => 0,
+            };
+            let len = if n == 0 {
+                d.len()
+            } else {
+                let b = d.get(..n).ok_or_else(bad)?;
+                d = &d[n..];
+                b.iter().fold(0usize, |a, x| (a << 8) | *x as usize)
+            };
+            body.extend_from_slice(d.get(..len).ok_or_else(bad)?);
+            d = &d[len..];
+        }
+        out.push((tag, body));
+    }
+    Ok(out)
+}
+
+fn hash_s2k(hash: u8, input: &[u8]) -> Option<Vec<u8>> {
+    // Digest of `input` fed as a stream is the same as one update, so callers build the repeated input.
+    Some(match hash {
+        8 => Sha256::digest(input).to_vec(),
+        9 => Sha384::digest(input).to_vec(),
+        10 => Sha512::digest(input).to_vec(),
+        _ => return None,
+    })
+}
+
+/// OpenPGP string-to-key (simple, salted, iterated-and-salted) -> `len` key bytes.
+fn s2k(spec: &[u8], password: &[u8], len: usize) -> Result<(Vec<u8>, usize), ImportError> {
+    let bad = || ImportError::Format(NAME, "unsupported PGP key derivation".into());
+    let kind = *spec.first().ok_or_else(bad)?;
+    let hash = *spec.get(1).ok_or_else(bad)?;
+    let (salt, count, used): (&[u8], usize, usize) = match kind {
+        0 => (&[], 0, 2),
+        1 => (spec.get(2..10).ok_or_else(bad)?, 0, 10),
+        3 => {
+            let c = *spec.get(10).ok_or_else(bad)? as usize;
+            (
+                spec.get(2..10).ok_or_else(bad)?,
+                (16 + (c & 15)) << ((c >> 4) + 6),
+                11,
+            )
+        }
+        _ => return Err(bad()),
+    };
+    let mut unit = salt.to_vec();
+    unit.extend_from_slice(password);
+    let total = count.max(unit.len());
+    let mut key = Vec::new();
+    let mut preload = 0usize;
+    while key.len() < len {
+        let mut input = vec![0u8; preload];
+        while input.len() < preload + total {
+            input.extend_from_slice(&unit);
+        }
+        input.truncate(preload + total);
+        key.extend(hash_s2k(hash, &input).ok_or_else(bad)?);
+        input.zeroize();
+        preload += 1;
+    }
+    key.truncate(len);
+    Ok((key, used))
+}
+
+/// OpenPGP CFB (zero IV, no resync) decrypt in place.
+fn cfb_decrypt<C: BlockEncrypt + BlockSizeUser<BlockSize = U16>>(c: &C, buf: &mut [u8]) {
+    let mut prev = [0u8; 16];
+    for chunk in buf.chunks_mut(16) {
+        let mut ks = GenericArray::<u8, U16>::from(prev);
+        c.encrypt_block(&mut ks);
+        let mut next = [0u8; 16];
+        next[..chunk.len()].copy_from_slice(chunk);
+        for (b, k) in chunk.iter_mut().zip(ks) {
+            *b ^= k;
+        }
+        prev = next;
+    }
+}
+
+fn cfb_decrypt_with(algo: u8, key: &[u8], buf: &mut [u8]) -> Option<()> {
+    match algo {
+        7 => cfb_decrypt(&Aes128::new_from_slice(key).ok()?, buf),
+        8 => cfb_decrypt(&Aes192::new_from_slice(key).ok()?, buf),
+        9 => cfb_decrypt(&Aes256::new_from_slice(key).ok()?, buf),
+        _ => return None,
+    }
+    Some(())
+}
+
+fn key_len(algo: u8) -> Option<usize> {
+    match algo {
+        7 => Some(16),
+        8 => Some(24),
+        9 => Some(32),
+        _ => None,
+    }
+}
+
+/// Literal data out of a decrypted packet stream (looking through compressed packets).
+fn literal(stream: &[u8], depth: u8) -> Result<Vec<u8>, ImportError> {
+    let bad = |m: &str| ImportError::Format(NAME, m.into());
+    for (tag, body) in packets(stream)? {
+        match tag {
+            11 => {
+                let name_len = *body.get(1).ok_or_else(|| bad("damaged PGP data"))? as usize;
+                return body
+                    .get(2 + name_len + 4..)
+                    .map(<[u8]>::to_vec)
+                    .ok_or_else(|| bad("damaged PGP data"));
+            }
+            8 if depth < 4 => {
+                let (algo, data) = body.split_first().ok_or_else(|| bad("damaged PGP data"))?;
+                let mut out = Vec::new();
+                let r = match algo {
+                    0 => {
+                        out = data.to_vec();
+                        Ok(0)
+                    }
+                    1 => flate2::read::DeflateDecoder::new(data).read_to_end(&mut out),
+                    2 => flate2::read::ZlibDecoder::new(data).read_to_end(&mut out),
+                    _ => return Err(bad("unsupported PGP compression")),
+                };
+                r.map_err(|_| bad("damaged PGP data"))?;
+                return literal(&out, depth + 1);
+            }
+            _ => {}
+        }
+    }
+    Err(bad("no data in the PGP message"))
+}
+
+/// Password-encrypted OpenPGP message (SKESK v4 + SEIPD v1), as Proton Pass writes its encrypted export.
+fn pgp_decrypt(data: &[u8], password: Option<&str>) -> Result<Vec<u8>, ImportError> {
+    let unsupported = || ImportError::Format(NAME, "unsupported PGP encryption".into());
+    let password = password
+        .filter(|p| !p.is_empty())
+        .ok_or(ImportError::PasswordRequired)?;
+    let armored;
+    let raw = if data.trim_ascii_start().starts_with(b"-----BEGIN") {
+        armored = dearmor(data)?;
+        &armored[..]
+    } else {
+        data
+    };
+    let pkts = packets(raw)?;
+    let (_, enc) = pkts
+        .iter()
+        .find(|(t, b)| *t == 18 && b.first() == Some(&1))
+        .ok_or_else(unsupported)?;
+    for (_, sk) in pkts.iter().filter(|(t, _)| *t == 3) {
+        if sk.first() != Some(&4) {
+            continue;
+        }
+        let Some(algo) = sk.get(1).copied() else {
+            continue;
+        };
+        let Some(klen) = key_len(algo) else { continue };
+        let (mut key, used) = s2k(&sk[2..], password.as_bytes(), klen)?;
+        let esk = &sk[2 + used..];
+        let (algo, mut key) = if esk.is_empty() {
+            (algo, key)
+        } else {
+            // Encrypted session key: algo byte followed by the key, under the S2K key.
+            let mut e = esk.to_vec();
+            cfb_decrypt_with(algo, &key, &mut e).ok_or_else(unsupported)?;
+            key.zeroize();
+            let a = e[0];
+            if key_len(a) != Some(e.len() - 1) {
+                e.zeroize();
+                continue;
+            }
+            let k = e[1..].to_vec();
+            e.zeroize();
+            (a, k)
+        };
+        let mut buf = enc[1..].to_vec();
+        let ok = cfb_decrypt_with(algo, &key, &mut buf).is_some()
+            && buf.len() > 18 + 22
+            && buf[14] == buf[16]
+            && buf[15] == buf[17];
+        key.zeroize();
+        if !ok {
+            buf.zeroize();
+            continue;
+        }
+        // Strip the 16-byte random prefix + 2 check bytes and the 22-byte MDC trailer.
+        let end = buf.len() - 22;
+        let res = literal(&buf[18..end], 0);
+        buf.zeroize();
+        return match res {
+            Err(ImportError::Format(..)) => Err(ImportError::WrongPassword),
+            r => r,
+        };
+    }
+    Err(ImportError::WrongPassword)
+}
+
+/// Proton Pass `.json` export, or the `.zip` holding it, or either one PGP-encrypted with the export
+/// password (the `.pgp` file Proton writes for an encrypted export).
 pub(crate) fn import(
     data: &[u8],
     now_ms: i64,
-    _password: Option<&str>,
+    password: Option<&str>,
 ) -> Result<Import, ImportError> {
+    if is_pgp(data) {
+        let mut decrypted = pgp_decrypt(data, password)?;
+        let r = import_plain(&decrypted, now_ms);
+        decrypted.zeroize();
+        r
+    } else {
+        import_plain(data, now_ms)
+    }
+}
+
+fn import_plain(data: &[u8], now_ms: i64) -> Result<Import, ImportError> {
     let err = |m: String| ImportError::Format(NAME, m);
     let json: Vec<u8> = if data.starts_with(b"PK") {
         let mut zip =

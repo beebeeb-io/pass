@@ -707,16 +707,23 @@ dependencies = [
 name = "beebeeb-pass-import"
 version = "0.1.0"
 dependencies = [
+ "aes 0.8.4",
+ "argon2",
  "base64 0.23.1",
  "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=2814c1482e9b45081efc9b64b07e71c99bd4e60f)",
  "beebeeb-pass",
+ "cbc",
  "csv",
+ "flate2",
+ "hmac 0.12.1",
  "keepass",
  "quick-xml 0.38.4",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "uuid",
+ "zeroize",
  "zip",
 ]
 
