@@ -94,6 +94,7 @@ targets:
       - path: AutoFill
         excludes: ["*.entitlements", Info.plist]
       - path: BeebeebPass/Http.swift
+      - path: BeebeebPass/ItemCache.swift
       - path: BeebeebPass/Model.swift
       - path: BeebeebPass/PasskeyIdentities.swift
       - path: BeebeebPass/SiteMatch.swift

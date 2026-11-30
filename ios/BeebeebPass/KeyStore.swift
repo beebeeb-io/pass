@@ -87,6 +87,12 @@ struct KeyStore {
         SecItemAdd(q as CFDictionary, nil)
     }
 
+    /// Replaces an item's value in place (`SecItemUpdate` is atomic: a crash leaves the old or the new value, never none).
+    /// An item that does not exist is left missing.
+    fileprivate func replace(_ account: String, _ data: Data) {
+        SecItemUpdate(base(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    }
+
     fileprivate func del(_ account: String) { SecItemDelete(base(account) as CFDictionary) }
 
     var sealed: Data? { read("sealed") }
@@ -127,13 +133,13 @@ struct KeyStore {
         return (s == errSecSuccess || s == errSecInteractionNotAllowed) && sealedBio != nil
     }
 
-    /// Stores a fresh random secret behind biometry and the matching sealed blob. Returns the secret to
-    /// seal the master key with (`seal` runs while the session is unlocked).
-    func enableFaceID(seal: (String) throws -> Data) throws {
+    /// Stores a fresh random secret behind biometry and the matching sealed blob. `seal` gets the 32 secret bytes
+    /// to seal the master key with (`sealMasterKeySecret`; it runs while the session is unlocked).
+    func enableFaceID(seal: (Data) throws -> Data) throws {
         var rnd = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, rnd.count, &rnd) == errSecSuccess else { throw BioError.failed }
         let secret = Data(rnd)
-        let blob = try seal(secret.base64EncodedString())
+        let blob = try seal(secret)
         var cfErr: Unmanaged<CFError>?
         guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
                                                        .biometryCurrentSet, &cfErr) else { throw BioError.failed }
@@ -145,11 +151,11 @@ struct KeyStore {
         put("sealed-bio", blob)
     }
 
-    /// Prompts Face ID and returns the secret. `.cancelled` = user/failed match (try again or password);
+    /// Prompts Face ID and returns the secret's 32 bytes. `.cancelled` = user/failed match (try again or password);
     /// `.gone` = the biometric set changed, the secret is invalid and was removed.
-    func faceIdSecret(reason: String) async throws -> String {
+    func faceIdSecret(reason: String) async throws -> Data {
         let q0 = base("bio-secret")
-        return try await Task.detached { () throws -> String in
+        return try await Task.detached { () throws -> Data in
             let ctx = LAContext()
             ctx.localizedReason = reason
             var q = q0
@@ -161,7 +167,7 @@ struct KeyStore {
             switch s {
             case errSecSuccess:
                 guard let d = out as? Data else { throw BioError.failed }
-                return d.base64EncodedString()
+                return d
             case errSecItemNotFound: throw BioError.gone
             default: throw BioError.cancelled
             }
@@ -226,7 +232,7 @@ struct KeyStore {
 // group); this file never names or touches `io.beebeeb.shared`.
 extension KeyStore {
     enum SignInKind { case password, drive }
-    enum LinkedSecretResult { case secret(String), cancelled, failed, gone }
+    enum LinkedSecretResult { case secret(Data), cancelled, failed, gone }
 
     fileprivate static let linkedSecretAccount = "linked-secret"
     fileprivate static let linkedBlobAccount = "sealed-linked"
@@ -235,12 +241,12 @@ extension KeyStore {
     var sealedLinked: Data? { read(Self.linkedBlobAccount) }
 
     /// Fresh 32-byte secret behind `.userPresence` (Face ID or the device passcode), this-device-only, plus
-    /// the matching sealed blob. `seal` gets the base64 secret while the session is unlocked.
-    func linkedEnable(seal: (String) throws -> Data) throws {
+    /// the matching sealed blob. `seal` gets the 32 secret bytes while the session is unlocked.
+    func linkedEnable(seal: (Data) throws -> Data) throws {
         var rnd = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, rnd.count, &rnd) == errSecSuccess else { throw BioError.failed }
         let secret = Data(rnd)
-        let blob = try seal(secret.base64EncodedString())
+        let blob = try seal(secret)
         var cfErr: Unmanaged<CFError>?
         guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
                                                        .userPresence, &cfErr) else { throw BioError.failed }
@@ -252,7 +258,7 @@ extension KeyStore {
         put(Self.linkedBlobAccount, blob)
     }
 
-    /// Prompts Face ID or the passcode and returns the base64 secret. `.cancelled` = dismissed, `.failed` =
+    /// Prompts Face ID or the passcode and returns the secret's 32 bytes. `.cancelled` = dismissed, `.failed` =
     /// no match / unreadable, `.gone` = not set or invalidated.
     func linkedSecret(reason: String) async -> LinkedSecretResult {
         let q0 = base(Self.linkedSecretAccount)
@@ -275,7 +281,7 @@ extension KeyStore {
             switch SecItemCopyMatching(q as CFDictionary, &out) {
             case errSecSuccess:
                 guard let d = out as? Data else { return .failed }
-                return .secret(d.base64EncodedString())
+                return .secret(d)
             case errSecItemNotFound: return .gone
             case errSecUserCanceled: return .cancelled
             default: return .failed
@@ -288,4 +294,31 @@ extension KeyStore {
     }
 
     var hasAccount: Bool { sealed != nil || sealedLinked != nil }
+}
+
+// MARK: Opening a blob sealed under a device secret
+
+extension KeyStore {
+    /// Which of the two secret-sealed blobs a secret opens.
+    enum SecretSlot { case bio, linked }
+
+    /// A blob in the old (password) format fails `unlockSecret` with `wrong_format`.
+    nonisolated static func isWrongFormat(_ e: Error) -> Bool {
+        if case PassFfiError.Failed(let m) = e { return m.contains("wrong_format") }
+        return "\(e)".contains("wrong_format")
+    }
+
+    /// Unlocks the account session with the Face ID or linked secret, without Argon2id (`unlockSecret`). An enrolment
+    /// made before the secret seal holds a password-format blob: it opens once with `unlockPassword` (the secret's
+    /// base64 was its password) and is resealed at once in the new format, so it is the last time. A failed reseal
+    /// keeps the old blob, which still opens. Call it off the main actor; it blocks.
+    func unlockWithSecret(_ s: PassSession, slot: SecretSlot, sealed: Data, secret: Data, sealedSession: Data, deviceId: String) throws {
+        do { try s.unlockSecret(sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: deviceId) }
+        catch where Self.isWrongFormat(error) {
+            try s.unlockPassword(sealed: sealed, password: secret.base64EncodedString(), sealedSession: sealedSession, deviceId: deviceId)
+            if let fresh = try? s.sealMasterKeySecret(secret: secret) {
+                replace(slot == .bio ? "sealed-bio" : Self.linkedBlobAccount, fresh)
+            }
+        }
+    }
 }

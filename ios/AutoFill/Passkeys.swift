@@ -117,7 +117,7 @@ final class PasskeyModel: ObservableObject {
         guard store.sealedLinked != nil, store.sealedSession != nil else { markLinkedGone(); return }
         phase = .locked; faceIdFailed = false; linkedGone = false
         switch await store.linkedSecret(reason: String(localized: "Unlock Beebeeb Pass to use a passkey")) {
-        case .secret(let s): await open(secret: Data(s.utf8), password: nil, linked: true)
+        case .secret(let s): await open(secret: s, password: nil, linked: true)
         case .cancelled, .failed: faceIdFailed = true
         case .gone: markLinkedGone()
         }
@@ -139,7 +139,7 @@ final class PasskeyModel: ObservableObject {
             }
         } else {
             guard store.sealedBio != nil, store.sealedSession != nil else { phase = .password; return }
-            do { await open(secret: Data((try await store.faceIdSecret(reason: String(localized: "Unlock Beebeeb Pass to use a passkey"))).utf8), password: nil) }
+            do { await open(secret: try await store.faceIdSecret(reason: String(localized: "Unlock Beebeeb Pass to use a passkey")), password: nil) }
             catch { faceIdFailed = true }
         }
     }
@@ -152,7 +152,7 @@ final class PasskeyModel: ObservableObject {
     private func open(secret: Data?, password: String?, linked: Bool = false) async {
         let wasPassword = phase == .password
         wrongPassword = false; phase = .loading
-        let f = fetch, local = isLocal, acct = account, device = store.deviceId
+        let f = fetch, local = isLocal, acct = account, device = store.deviceId, ks = store
         let sealed = linked ? store.sealedLinked : (secret != nil ? store.sealedBio : store.sealed), sealedSession = store.sealedSession
         let result: Result<PassSession, Error> = await Task.detached(priority: .userInitiated) {
             do {
@@ -164,8 +164,11 @@ final class PasskeyModel: ObservableObject {
                     return .success(try PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: password ?? ""))
                 }
                 guard let sealed, let sealedSession else { throw PassFfiError.Failed(message: String(localized: "Open Beebeeb Pass and sign in first.")) }
-                let pw = secret.flatMap { String(data: $0, encoding: .utf8) } ?? password ?? ""
-                try acct.unlockPassword(sealed: sealed, password: pw, sealedSession: sealedSession, deviceId: device)
+                if let secret {
+                    try ks.unlockWithSecret(acct, slot: linked ? .linked : .bio, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device)
+                } else {
+                    try acct.unlockPassword(sealed: sealed, password: password ?? "", sealedSession: sealedSession, deviceId: device)
+                }
                 return .success(acct)
             } catch { return .failure(error) }
         }.value

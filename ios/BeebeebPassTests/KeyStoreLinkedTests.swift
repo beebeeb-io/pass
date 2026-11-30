@@ -88,3 +88,22 @@ final class KeyStoreLinkedTests: XCTestCase {
         }
     }
 }
+
+/// pass-ios-launch 32: the Face ID and linked secrets reach the seal as their 32 bytes; a password-format blob is told apart.
+final class SecretSealTests: XCTestCase {
+    func testWrongFormatIsRecognised() {
+        XCTAssertTrue(KeyStore.isWrongFormat(PassFfiError.Failed(message: "wrong_format")))
+        XCTAssertFalse(KeyStore.isWrongFormat(PassFfiError.Failed(message: "wrong_secret")))
+        XCTAssertFalse(KeyStore.isWrongFormat(PassFfiError.Failed(message: "wrong_password")))
+    }
+
+    func testLinkedEnableSealsThe32SecretBytes() {
+        #if targetEnvironment(simulator)
+        let ks = KeyStore()
+        ks.wipe(); defer { ks.wipe() }
+        var seen = 0
+        _ = try? ks.linkedEnable { seen = $0.count; return Data("blob".utf8) }
+        XCTAssertEqual(seen, 32)
+        #endif
+    }
+}

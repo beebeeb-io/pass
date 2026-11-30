@@ -112,7 +112,7 @@ final class AppModel: ObservableObject {
 
     func persistLinked(_ s: PassSession, email: String) throws {
         let device = store.deviceId
-        try store.linkedEnable { try s.sealMasterKey(password: $0) }
+        try store.linkedEnable { try s.sealMasterKeySecret(secret: $0) }
         store.saveLinked(session: try s.sealSession(deviceId: device), email: email)
     }
 
@@ -197,11 +197,11 @@ final class AppModel: ObservableObject {
 
     // MARK: Face ID
 
-    /// PI-01d "Turn on Face ID": a random secret behind biometryCurrentSet seals a second master-key blob.
+    /// PI-01d "Turn on Face ID": a random secret behind biometryCurrentSet seals a second master-key blob (no Argon2id).
     func enableFaceID() async {
         let s = session, st = store
         let ok: Bool? = await run {
-            try st.enableFaceID { try s.sealMasterKey(password: $0) }
+            try st.enableFaceID { try s.sealMasterKeySecret(secret: $0) }
             return true
         }
         faceIdEnabled = ok != nil && store.faceIdEnabled
@@ -223,13 +223,13 @@ final class AppModel: ObservableObject {
     /// PI-02 / 02b: Face ID unlock. A miss leaves the screen locked with the password fallback.
     func unlockWithFaceID() async {
         guard faceIdEnabled, !busy, let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { return }
-        let secret: String
+        let secret: Data
         do { secret = try await store.faceIdSecret(reason: "Unlock Beebeeb Pass") }
         catch KeyStore.BioError.gone { disableFaceID(); error = "Face ID changed on this iPhone. Use your password."; return }
         catch { faceIdFailed = true; return }
         faceIdFailed = false
-        let s = session, device = store.deviceId
-        guard let ahead = await unlockSession({ try s.unlockPassword(sealed: sealedBio, password: secret, sealedSession: sealedSession, deviceId: device) }) else {
+        let s = session, device = store.deviceId, st = store
+        guard let ahead = await unlockSession({ try st.unlockWithSecret(s, slot: .bio, sealed: sealedBio, secret: secret, sealedSession: sealedSession, deviceId: device) }) else {
             if session.lockState() == "vault_closed" { await signOut() }
             return
         }

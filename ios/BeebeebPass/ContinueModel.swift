@@ -105,7 +105,7 @@ extension AppModel {
     /// The lock screen's unlock for a Drive-linked account: the stored secret opens the sealed key.
     func unlockLinked() async {
         guard isLinked, !busy, let sealed = store.sealedLinked, let sealedSession = store.sealedSession else { return }
-        let secret: String
+        let secret: Data
         switch await store.linkedSecret(reason: String(localized: "Unlock Beebeeb Pass", comment: "Reason shown in the system Face ID or passcode sheet")) {
         case .secret(let s): secret = s
         case .cancelled, .failed: faceIdFailed = true; return
@@ -115,9 +115,9 @@ extension AppModel {
             return
         }
         faceIdFailed = false
-        let s = session, device = store.deviceId
+        let s = session, device = store.deviceId, st = store
         let ok: Bool? = await run {
-            try s.unlockPassword(sealed: sealed, password: secret, sealedSession: sealedSession, deviceId: device)
+            try st.unlockWithSecret(s, slot: .linked, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device)
             return true
         }
         guard ok != nil else {

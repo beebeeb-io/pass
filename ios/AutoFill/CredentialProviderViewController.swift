@@ -614,10 +614,10 @@ final class AutoFillModel: ObservableObject {
         if isLinked { await unlockLinked(); return }
         guard let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { phase = .password; return }
         phase = .locked; faceIdFailed = false
-        let secret: String
+        let secret: Data
         do { secret = try await store.faceIdSecret(reason: unlockReason) }
         catch { faceIdFailed = true; return }
-        await open(sealed: sealedBio, password: secret, sealedSession: sealedSession)
+        await open(sealed: sealedBio, secret: secret, slot: .bio, sealedSession: sealedSession)
     }
 
     /// Linked mode: one secret read (Face ID, the system offers the passcode), same `open` path as Face ID.
@@ -625,7 +625,7 @@ final class AutoFillModel: ObservableObject {
         guard let sealed = store.sealedLinked, let sealedSession = store.sealedSession else { markLinkedGone(); return }
         phase = .locked; faceIdFailed = false; linkedGone = false
         switch await store.linkedSecret(reason: unlockReason) {
-        case .secret(let secret): await open(sealed: sealed, password: secret, sealedSession: sealedSession)
+        case .secret(let secret): await open(sealed: sealed, secret: secret, slot: .linked, sealedSession: sealedSession)
         case .cancelled, .failed: faceIdFailed = true
         case .gone: markLinkedGone()
         }
@@ -691,7 +691,7 @@ final class AutoFillModel: ObservableObject {
                     s = try PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: password ?? "")
                 }
                 opened = s
-                return .success(Loaded(items: try Self.logins(s, keep: keep), usages: try Self.loadUsages(s), session: s))
+                return .success(Loaded(items: try Self.logins(s, keep: keep, cached: false).items, usages: try Self.loadUsages(s), session: s))
             } catch { opened?.lock(); return .failure(error) }
         }.value
         switch result {
@@ -721,7 +721,8 @@ final class AutoFillModel: ObservableObject {
         }
     }
 
-    private struct Loaded: @unchecked Sendable { var items: [AFItem]; var usages: [LoginUsage]; var session: PassSession }
+    /// `since`: per vault, the revision of the cached list the items came from (`ItemCache`); the changes after it are pulled once the sheet shows.
+    private struct Loaded: @unchecked Sendable { var items: [AFItem]; var usages: [LoginUsage]; var session: PassSession; var since: [String: UInt64] = [:] }
 
     nonisolated private static func loadUsages(_ s: PassSession) throws -> [LoginUsage] {
         try Decode.vaults(try s.listVaults()).map { LoginUsage.load(session: s, vaultId: $0.id) }
@@ -729,17 +730,43 @@ final class AutoFillModel: ObservableObject {
 
     /// Every vault in the list is read fresh at each unlock; `Decode.items` drops trashed and deleted items, and a vault
     /// that was left or revoked is no longer listed, so none of those can show in the sheet.
-    nonisolated private static func logins(_ s: PassSession, keep: AFKeep) throws -> [AFItem] {
+    /// A vault with a sealed cache (`ItemCache`, written by the app) is read from it, no pull: `since` gets its revision.
+    nonisolated private static func logins(_ s: PassSession, keep: AFKeep, cached: Bool = true) throws -> (items: [AFItem], since: [String: UInt64]) {
         var out: [AFItem] = []
+        var since: [String: UInt64] = [:]
         for v in try Decode.vaults(try s.listVaults()) {
             // One vault's decoded items at a time: only the sheet's fields leave this scope.
             try autoreleasepool {
-                out += afItems(try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id), keep: keep, sorted: false)
+                if cached, let c = ItemCache.load(session: s, vaultId: v.id) {
+                    out += afItems(c.items, keep: keep, sorted: false); since[v.id] = c.revision
+                } else {
+                    out += afItems(try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id), keep: keep, sorted: false)
+                }
             }
         }
         out.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         malloc_zone_pressure_relief(nil, 0)   // the decoded vaults are freed: hand their pages back to the system
-        return out
+        return (out, since)
+    }
+
+    /// The changes since the cached revisions, applied to the list on screen: a changed id leaves, its live form comes back.
+    /// Quiet on any error (offline): the cached list stays, and the pick reads the login fresh.
+    private func applyChanges(_ since: [String: UInt64], session s: PassSession, keep: AFKeep) async {
+        guard !since.isEmpty else { return }
+        let delta: [(vault: String, changed: Set<String>, live: [AFItem])] = await Task.detached(priority: .userInitiated) {
+            var out: [(String, Set<String>, [AFItem])] = []
+            for (vid, rev) in since {
+                guard let json = try? s.pullItems(vaultId: vid, since: rev), let d = try? ItemCache.rows(json), !d.rows.isEmpty,
+                      let live = try? Decode.items(json, vault: vid) else { continue }
+                out.append((vid, Set(d.rows.map(\.id)), Self.afItems(live, keep: keep, sorted: false)))
+            }
+            return out
+        }.value
+        guard !delta.isEmpty, openSession === s else { return }
+        var list = all
+        for d in delta { list.removeAll { $0.vaultId == d.vault && d.changed.contains($0.id) }; list += d.live }
+        list.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        all = list
     }
 
     /// The logins among the vault's items, by title (the order search shows), with the secrets `keep` names and no others.
@@ -763,19 +790,27 @@ final class AutoFillModel: ObservableObject {
     /// What this unlock keeps of the secrets: see `AFItem`.
     private var keep: AFKeep { AFKeep(totp: mode == .codes, passwordsFor: mode == .save ? page : nil) }
 
-    private func open(sealed: Data, password: String, sealedSession: Data) async {
-        let s = session, device = store.deviceId, keep = keep
+    /// `secret`: the Face ID or linked secret, opened without Argon2id (an old password-format blob opens once and is resealed).
+    private func open(sealed: Data, secret: Data? = nil, slot: KeyStore.SecretSlot = .bio, password: String = "", sealedSession: Data) async {
+        let s = session, device = store.deviceId, keep = keep, ks = store
         wrongPassword = false
         let wasPassword = phase == .password
         phase = .loading
         let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
             do {
-                try s.unlockPassword(sealed: sealed, password: password, sealedSession: sealedSession, deviceId: device)
-                return .success(Loaded(items: try Self.logins(s, keep: keep), usages: try Self.loadUsages(s), session: s))
+                if let secret {
+                    try ks.unlockWithSecret(s, slot: slot, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device)
+                } else {
+                    try s.unlockPassword(sealed: sealed, password: password, sealedSession: sealedSession, deviceId: device)
+                }
+                let l = try Self.logins(s, keep: keep)
+                return .success(Loaded(items: l.items, usages: try Self.loadUsages(s), session: s, since: l.since))
             } catch { s.lock(); return .failure(error) }
         }.value
         switch result {
-        case .success(let l): load(l)
+        case .success(let l):
+            load(l)
+            Task { await applyChanges(l.since, session: l.session, keep: keep) }
         case .failure(let e):
             if wasPassword && AppModelMessage.isWrongPassword(e) { wrongPassword = true; phase = .password }
             else { phase = .error(AppModelMessage.text(e)) }
@@ -1052,7 +1087,7 @@ struct AutoFillSheet: View {
                     Label {
                         if m.unlockedWithPassword { Text("Unlocked with your password. Pass only sees this site.") }
                         else { Text("Unlocked with Face ID. Pass only sees this site.") }
-                    } icon: { Image(systemName: "checkmark").foregroundStyle(t.green).accessibilityHidden(true) }.font(.footnote)
+                    } icon: { Image(systemName: "checkmark").foregroundStyle(t.green).accessibilityHidden(true) }.font(.footnote).foregroundStyle(t.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -1110,7 +1145,7 @@ struct AutoFillSheet: View {
                 }
                 Section {
                     if !searching { AFSearchField(prompt: "Search all one-time codes", active: false) }
-                } footer: { Text("Tap a code to fill it. Codes change every 30 seconds.").font(.footnote).fixedSize(horizontal: false, vertical: true) }
+                } footer: { Text("Tap a code to fill it. Codes change every 30 seconds.").font(.footnote).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true) }
             }
             .listStyle(.insetGrouped)
             }
