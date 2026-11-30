@@ -294,9 +294,11 @@ struct DeleteInfoView: View {
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var next = false
     private var actions: some View {
         VStack(spacing: 8) {
-            NavigationLink { DeleteConfirmView() } label: {
+            // A Button, not a NavigationLink: inside a List a link draws as a row with a chevron, not the red button.
+            Button { next = true } label: {
                 Text("Continue").font(.headline).frame(maxWidth: .infinity)
             }.buttonStyle(.glassProminent).controlSize(.large).tint(t.red).accessibilityIdentifier("delete-continue")
             Button { dismiss() } label: { Text("Cancel").font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 44) }
@@ -342,6 +344,7 @@ struct DeleteInfoView: View {
         }
         .accountList(t).listSectionSpacing(.compact).navigationTitle("").navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .navigationDestination(isPresented: $next) { DeleteConfirmView() }
         .safeAreaInset(edge: .bottom) {
             // At the accessibility sizes the buttons are the last rows of the list, so they never cover the card.
             if !typeSize.isAccessibilitySize {
