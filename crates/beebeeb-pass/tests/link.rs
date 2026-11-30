@@ -4,16 +4,16 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use beebeeb_core::device_link::{AccountKeyMaterial, DeviceLinkQr, seal_for_new_device};
+use base64::Engine;
+use beebeeb_core::device_link::{seal_for_new_device, AccountKeyMaterial, DeviceLinkQr};
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_pass::PassError;
-use beebeeb_pass::TransportError;
 use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::link::*;
-use serde_json::{Value, json};
+use beebeeb_pass::PassError;
+use beebeeb_pass::TransportError;
+use serde_json::{json, Value};
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
@@ -465,4 +465,89 @@ fn sealed_blob_from_before_the_dedupe_still_opens() {
     assert_eq!(m.to_bytes()[..], MASTER[..]);
     let fresh = beebeeb_pass::persist::seal_master("old pw", &m).unwrap();
     assert_eq!(open_sealed(&fresh, "old pw"), Some(MASTER));
+}
+
+/// Records each request and answers from a fixed script (the relay's lookup-by-* shapes).
+struct Lookup {
+    seen: RefCell<Vec<(String, Value)>>,
+    status: u16,
+}
+
+impl HttpDriver for Lookup {
+    async fn request(
+        &self,
+        _method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
+        let body: Value = body
+            .map(|b| serde_json::from_str(&b).unwrap())
+            .unwrap_or(Value::Null);
+        self.seen.borrow_mut().push((path.into(), body));
+        let view = json!({"id": "lnk-9", "session_id": "x", "public_key": "x", "device_name": "iPhone (new)",
+            "device_kind": "ios", "status": "pending", "created_at": "2026-11-18T10:00:00Z",
+            "expires_at": "2026-11-18T10:10:00Z", "pairing_code": "ABCDE-FGHJK"});
+        Ok((
+            self.status,
+            if self.status == 200 {
+                view.to_string()
+            } else {
+                "{}".into()
+            },
+        ))
+    }
+}
+
+#[test]
+fn lookup_by_session_takes_the_qr_text_and_keeps_v2() {
+    let relay = Lookup {
+        seen: RefCell::new(vec![]),
+        status: 200,
+    };
+    let link = block_on(link_start_anon(&relay, "iPhone (new)")).unwrap();
+    assert_eq!(link.pairing_code, "ABCDE-FGHJK");
+    let qr = link_qr_payload(&link.link_id).unwrap();
+    assert!(qr.starts_with("beebeeb-link:v2:"), "the QR stays v2");
+    let sid = STANDARD.encode(DeviceLinkQr::parse(&qr).unwrap().session_id());
+    relay.seen.borrow_mut().clear();
+    let info = block_on(link_lookup_by_session(&relay, &qr)).unwrap();
+    assert_eq!(info.link_id, "lnk-9");
+    assert_eq!(info.device_name, "iPhone (new)");
+    assert_eq!(
+        relay.seen.borrow()[0].0,
+        "/v1/devices/link/lookup-by-session"
+    );
+    assert_eq!(relay.seen.borrow()[0].1["session_id"], sid.as_str());
+    block_on(link_lookup_by_session(&relay, &sid)).unwrap();
+    let n = relay.seen.borrow().len();
+    assert!(block_on(link_lookup_by_session(&relay, "nope")).is_err());
+    assert!(block_on(link_lookup_by_session(&relay, "beebeeb-link:v1:AAAA")).is_err());
+    assert_eq!(
+        relay.seen.borrow().len(),
+        n,
+        "bad input never reaches the relay"
+    );
+    link_cancel(&link.link_id);
+}
+
+#[test]
+fn lookup_by_code_normalises_and_a_miss_is_an_error() {
+    let relay = Lookup {
+        seen: RefCell::new(vec![]),
+        status: 200,
+    };
+    let info = block_on(link_lookup_by_code(&relay, " abcde-fghjk ")).unwrap();
+    assert_eq!(info.link_id, "lnk-9");
+    assert_eq!(relay.seen.borrow()[0].0, "/v1/devices/link/lookup-by-code");
+    assert_eq!(relay.seen.borrow()[0].1["code"], "ABCDEFGHJK");
+    block_on(link_lookup_by_code(&relay, "oOiIl-00000")).unwrap();
+    assert_eq!(relay.seen.borrow()[1].1["code"], "0011100000");
+    assert!(block_on(link_lookup_by_code(&relay, "ABCDE")).is_err());
+    assert!(block_on(link_lookup_by_code(&relay, "ABCDE-FGHJU")).is_err());
+    assert_eq!(relay.seen.borrow().len(), 2);
+    let miss = Lookup {
+        seen: RefCell::new(vec![]),
+        status: 404,
+    };
+    assert!(block_on(link_lookup_by_code(&miss, "ABCDE-FGHJK")).is_err());
 }

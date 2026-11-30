@@ -141,6 +141,50 @@ impl PassSession {
         })
     }
 
+    /// Approver: JSON `LinkRequestInfo` for the link a scanned QR names (`scanned` is the QR text, v2, or
+    /// its base64 session id). Unknown, expired, consumed and foreign are the same 404.
+    pub fn link_lookup_by_session(self: Arc<Self>, scanned: String) -> R<String> {
+        on_worker(move || {
+            let driver = self.g().driver.clone();
+            json(&block_on(core::link_lookup_by_session(&driver, &scanned))?)
+        })
+    }
+
+    /// Approver: JSON `LinkRequestInfo` for the link whose new device shows `pairing_code` (`XXXXX-XXXXX`).
+    /// Single use; a wrong or spent code is the same 404; attempts are rate limited.
+    pub fn link_lookup_by_code(self: Arc<Self>, pairing_code: String) -> R<String> {
+        on_worker(move || {
+            let driver = self.g().driver.clone();
+            json(&block_on(core::link_lookup_by_code(
+                &driver,
+                &pairing_code,
+            ))?)
+        })
+    }
+
+    /// Approver: proves the key, finds the link by its QR and claims it with the typed `code`. JSON
+    /// `LinkRequestInfo`; continue with `link_anon_review` and `link_approve_typed` on its `link_id`.
+    pub fn link_claim_by_session(self: Arc<Self>, scanned: String, code: String) -> R<String> {
+        on_worker(move || {
+            let g = self.g();
+            json(&block_on(core::link_claim_by_session(
+                &g.auth, &scanned, &code,
+            ))?)
+        })
+    }
+
+    /// Approver: like `link_claim_by_session`, for the link found by its pairing code (the claim spends it).
+    pub fn link_claim_by_code(self: Arc<Self>, pairing_code: String, code: String) -> R<String> {
+        on_worker(move || {
+            let g = self.g();
+            json(&block_on(core::link_claim_by_code(
+                &g.auth,
+                &pairing_code,
+                &code,
+            ))?)
+        })
+    }
+
     /// Approver: JSON array of `LinkRequestInfo` for links this account claimed and has not approved.
     pub fn link_pending(self: Arc<Self>) -> R<String> {
         on_worker(move || {
