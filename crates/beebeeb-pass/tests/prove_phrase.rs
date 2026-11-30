@@ -91,6 +91,18 @@ impl HttpDriver for Fake {
                     (400, r#"{"error":"invalid_recovery_phrase"}"#.into())
                 }
             }
+            (_, "/v1/auth/recover-with-phrase-start") => {
+                let b: serde_json::Value = serde_json::from_str(&body.unwrap()).unwrap();
+                assert_eq!(b["email"], "a@b.nl");
+                let got = base64::engine::general_purpose::STANDARD
+                    .decode(b["recovery_check"].as_str().unwrap())
+                    .unwrap();
+                if got == self.stored_check {
+                    (200, r#"{"recovery_token":"t"}"#.into())
+                } else {
+                    (400, r#"{"error":"invalid_recovery_phrase"}"#.into())
+                }
+            }
             _ => (404, "{}".into()),
         })
     }
@@ -171,4 +183,21 @@ fn unproved_unlock_installs_a_fake_key_which_is_why_first_sign_in_must_not_use_i
     let mut a = session(&f);
     a.unlock_with_recovery_phrase(FAKE).unwrap();
     assert!(a.is_unlocked());
+}
+
+/// c3: the proof without a session (restore paths): fake words are refused, right words pass, and
+/// nothing but the check is sent.
+#[test]
+fn prove_phrase_for_email_refuses_fake_words_and_accepts_the_real_ones() {
+    use beebeeb_pass::auth::prove_phrase_for_email;
+    let (phrase, real) = generate_recovery_phrase().unwrap();
+    let f = Fake::new(Mode::NoBinding, &real);
+    let r = block_on(prove_phrase_for_email(&f, " A@B.nl ", FAKE));
+    assert!(matches!(r, Err(PassError::Auth(c)) if c == "wrong_words"));
+    block_on(prove_phrase_for_email(&f, "a@b.nl", &phrase)).unwrap();
+    assert!(f
+        .calls
+        .borrow()
+        .iter()
+        .all(|(m, p)| m == "POST" && p == "/v1/auth/recover-with-phrase-start"));
 }

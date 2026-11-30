@@ -356,6 +356,36 @@ pub async fn prove_account_key<D: HttpDriver>(
     }
 }
 
+/// Proves 12 words are the master key of the account `email` WITHOUT a session (a device that never
+/// signed in, a restore): sends core's phrase-recovery check (`recover-with-phrase-start`, no auth) and
+/// stores nothing. Any refusal of the check (400/401/403/404) is `Auth("wrong_words")`; a network or
+/// server error stays an error, so unproved words are never trusted.
+pub async fn prove_phrase_for_email<D: HttpDriver>(
+    driver: &D,
+    email: &str,
+    phrase: &str,
+) -> Result<(), PassError> {
+    use base64::Engine as _;
+    let master = master_from_phrase(phrase)?;
+    let check = beebeeb_core::opaque::compute_recovery_check(&master);
+    let body = serde_json::json!({
+        "email": beebeeb_core::auth_flow::sign_in::canonical_email(email),
+        "recovery_check": base64::engine::general_purpose::STANDARD.encode(*check),
+    });
+    let (status, text) = driver
+        .request(
+            "POST",
+            "/v1/auth/recover-with-phrase-start",
+            Some(body.to_string()),
+        )
+        .await?;
+    match status {
+        200..=299 => Ok(()),
+        400 | 401 | 403 | 404 => Err(PassError::Auth("wrong_words".into())),
+        _ => Err(crate::error::TransportError::Http { status, body: text }.into()),
+    }
+}
+
 /// The key the 12 words of a master key open, the way the web client reads it: the phrase is first
 /// normalised through core (trim, lowercase, every run of Unicode whitespace -> one space), then core's
 /// `recover_from_phrase` derives the key. Core's derivation alone is strict (lowercase words, no stray
