@@ -8,6 +8,7 @@ struct LinkInfo: Equatable {
     let id: String, qrPath: String, size: Int, code: String, deadline: Date
     var phase: LinkPhase
     var anon = false   // started with no sign-in: no password anywhere in this link
+    var pairing = ""   // XXXXX-XXXXX, the relay's code the approver can type instead of scanning (anonymous links)
 }
 
 extension AppModel {
@@ -36,7 +37,8 @@ extension AppModel {
               let o = try? JSONSerialization.jsonObject(with: Data(j.utf8)) as? [String: Any],
               let id = o["link_id"] as? String, let qr = o["qr_svg_path"] as? String,
               let size = o["size"] as? Int, let code = o["code"] as? String else { return }
-        link = LinkInfo(id: id, qrPath: qr, size: size, code: code, deadline: Date().addingTimeInterval(300), phase: .waiting, anon: anon)
+        link = LinkInfo(id: id, qrPath: qr, size: size, code: code, deadline: Date().addingTimeInterval(300), phase: .waiting, anon: anon,
+                        pairing: o["pairing_code"] as? String ?? "")
         linkTask = Task { [weak self] in await self?.pollLink(id) }
     }
 
@@ -167,5 +169,109 @@ extension AppModel {
         password = ""; showSignIn = false
         biometryAvailable = KeyStore.biometryAvailable
         stage = .faceIdOffer
+    }
+}
+
+// MARK: approving a sign-in from this (signed-in) device (PI-A12..A17)
+
+/// What the approving screen shows before it approves: from `LinkRequestInfo` (the server's own measures).
+struct LinkRequest: Equatable, Identifiable {
+    let linkId: String, name: String, kind: String, country: String?
+    let createdAt: Date, expiresAt: Date, status: String
+    var id: String { linkId }
+
+    init?(json o: [String: Any]) {
+        guard let id = o["link_id"] as? String, let name = o["device_name"] as? String else { return nil }
+        linkId = id; self.name = name
+        kind = o["device_kind"] as? String ?? ""
+        country = (o["country"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        createdAt = Date(timeIntervalSince1970: (o["created_at"] as? Double) ?? 0)
+        expiresAt = Date(timeIntervalSince1970: (o["expires_at"] as? Double) ?? 0)
+        status = o["status"] as? String ?? ""
+    }
+    static func parse(_ j: String) -> LinkRequest? {
+        (try? JSONSerialization.jsonObject(with: Data(j.utf8)) as? [String: Any]).flatMap { LinkRequest(json: $0) }
+    }
+    static func parseList(_ j: String) -> [LinkRequest] {
+        ((try? JSONSerialization.jsonObject(with: Data(j.utf8))) as? [[String: Any]] ?? []).compactMap { LinkRequest(json: $0) }
+    }
+
+    /// The country name in the user's language, from the ISO code.
+    var countryName: String? {
+        country.map { Locale.current.localizedString(forRegionCode: $0) ?? $0 }
+    }
+    var expired: Bool { status == "expired" || expiresAt < Date() }
+}
+
+@MainActor
+final class ApproveModel: ObservableObject {
+    enum Step: Equatable { case find, review(LinkRequest), approved(LinkRequest), denied(LinkRequest), expired }
+    @Published var step: Step = .find
+    @Published var working = false
+    @Published var error: String?
+    @Published var pending: [LinkRequest] = []
+    private let app: AppModel
+    init(app: AppModel) { self.app = app }
+
+    /// The QR text the camera read, or the pairing code the user typed. A miss is always the server's one 404.
+    func find(scanned: String? = nil, pairing: String? = nil) async {
+        guard !working else { return }
+        working = true; error = nil
+        defer { working = false }
+        let s = app.session
+        let j: String? = try? await Task.detached { () -> String in
+            if let q = scanned { return try s.linkLookupBySession(scanned: q) }
+            return try s.linkLookupByCode(pairingCode: pairing ?? "")
+        }.value
+        guard let j, let r = LinkRequest.parse(j) else {
+            error = String(localized: "No sign-in request matches that. Check the code, or ask the other device for a new one.")
+            return
+        }
+        step = r.expired ? .expired : .review(r)
+    }
+
+    /// Requests this account already claimed and nobody approved (the notification path).
+    func loadPending() async {
+        let s = app.session
+        let j = try? await Task.detached { try s.linkPending() }.value
+        pending = (j.map(LinkRequest.parseList) ?? []).filter { !$0.expired }
+    }
+
+    /// Face ID (or the passcode) first, then the typed code is answered and the key goes over, encrypted for that device.
+    func approve(_ r: LinkRequest, code: String) async {
+        guard !working else { return }
+        working = true; error = nil
+        defer { working = false }
+        let ctx = LAContext()
+        do {
+            try await ctx.evaluatePolicy(.deviceOwnerAuthentication,
+                                         localizedReason: String(localized: "Approve Pass on \(r.name)"))
+        } catch { return }   // cancelled: stay on the request, nothing was sent
+        let s = app.session, id = r.linkId, c = code.trimmingCharacters(in: .whitespaces)
+        let outcome: String? = await Task.detached { () -> String? in
+            for _ in 0..<40 {   // the new device answers within a poll (2 s); wait up to 40 s
+                do {
+                    if try s.linkAnonReview(linkId: id, code: c).isEmpty { try await Task.sleep(for: .seconds(1)); continue }
+                    try s.linkApproveTyped(linkId: id, code: c)
+                    return nil
+                } catch let e {
+                    let m = AppModel.message(e)
+                    if m.contains("link_waiting") { try? await Task.sleep(for: .seconds(1)); continue }
+                    return m
+                }
+            }
+            return String(localized: "The other device did not answer. Check its screen and try again.")
+        }.value
+        if let outcome { error = outcome; return }
+        step = .approved(r)
+    }
+
+    func deny(_ r: LinkRequest) async {
+        guard !working else { return }
+        working = true; error = nil
+        defer { working = false }
+        let s = app.session, id = r.linkId
+        do { try await Task.detached { try s.linkDeny(linkId: id) }.value; step = .denied(r) }
+        catch let e { error = AppModel.message(e) }
     }
 }
