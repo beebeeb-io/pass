@@ -66,6 +66,50 @@ impl PassSession {
         })
     }
 
+    /// Opens a `seal_master_key_secret` blob with the 32-byte device secret (no Argon2id), then the sealed
+    /// session. Not a password try. Fails with `bad_secret_length`, `wrong_secret` or `wrong_format` (a
+    /// password blob: fall back to `unlock_password`, then reseal); a 401 leaves `vault_closed`.
+    pub fn unlock_secret(
+        &self,
+        sealed: Vec<u8>,
+        secret: Vec<u8>,
+        sealed_session: Vec<u8>,
+        device_id: String,
+    ) -> R<()> {
+        let secret = zeroize::Zeroizing::new(secret);
+        let mut g = self.ga()?;
+        let r = block_on(lock::unlock_secret(
+            &mut g.auth,
+            &sealed,
+            &secret,
+            &sealed_session,
+            &device_id,
+        ));
+        if lock::lock_state(&g.auth) == LockState::VaultClosed {
+            g.client = new_client(&g.driver);
+        }
+        r.map_err(|e| match e {
+            beebeeb_pass::PassError::Auth(code) => PassFfiError::msg(code),
+            e => e.into(),
+        })
+    }
+
+    /// Seals the unlocked master key under the 32-byte device secret (HKDF-SHA256, own salt, v2 header);
+    /// `unlock_secret` opens it. Open-verified before it returns: write it beside the old blob, rename
+    /// over, and only then drop the old one.
+    pub fn seal_master_key_secret(&self, secret: Vec<u8>) -> R<Vec<u8>> {
+        let secret = zeroize::Zeroizing::new(secret);
+        let g = self.ga()?;
+        let master = g
+            .auth
+            .master_key()
+            .ok_or_else(|| PassFfiError::msg("locked"))?;
+        beebeeb_pass::persist::seal_master_secret(&secret, master).map_err(|e| match e {
+            beebeeb_pass::PassError::Auth(code) => PassFfiError::msg(code),
+            e => e.into(),
+        })
+    }
+
     /// Back-off state of the lock screen.
     pub fn attempt_state(&self) -> AttemptState {
         let a = lock::attempts();

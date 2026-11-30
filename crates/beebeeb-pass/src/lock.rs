@@ -5,7 +5,7 @@
 use std::sync::Mutex;
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::screen_lock::{AttemptState, TryDecision, next_try, wait_after_ms};
+use beebeeb_core::screen_lock::{next_try, wait_after_ms, AttemptState, TryDecision};
 use core_flows::flows::LockState as CoreLockState;
 use serde::{Deserialize, Serialize};
 
@@ -147,6 +147,23 @@ pub async fn unlock_password<D: HttpDriver>(
     reset_attempts();
     let token = crate::persist::open_session(&master, device_id, sealed_session)?;
     resume(auth, &master, &token, Proof::Password).await
+}
+
+/// Opens a secret-sealed blob (`persist::seal_master_secret`, HKDF, no Argon2id) with the 32-byte device
+/// secret and resumes the sealed session as [`unlock_password`] does. Not a password try: the back-off is
+/// untouched. `wrong_format` means the blob is a password blob: the host falls back to `unlock_password`
+/// and reseals. A refused token (401) leaves the vault closed.
+pub async fn unlock_secret<D: HttpDriver>(
+    auth: &mut AuthSession<D>,
+    sealed: &[u8],
+    secret: &[u8],
+    sealed_session: &[u8],
+    device_id: &str,
+) -> Result<(), PassError> {
+    auth.apply_ended();
+    let master = crate::persist::open_master_secret(sealed, secret)?;
+    let token = crate::persist::open_session(&master, device_id, sealed_session)?;
+    resume(auth, &master, &token, Proof::Platform).await
 }
 
 /// Current back-off state.
