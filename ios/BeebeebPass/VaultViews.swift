@@ -23,6 +23,11 @@ struct VaultListView: View {
     /// Interfaces 6f: "" all types, "passkey" items with a passkey, else an item `type`. Written by VaultsSheet's TYPES
     /// section and by the chips; search ignores it and keeps its own scope chip.
     @AppStorage("vault-type-filter") private var typeFilter = ""
+    /// Search result, letter groups, typed list and reused count, worked out once per change of items, query, type or chip.
+    @State private var cache = VaultListCache()
+    private var view: VaultListCache.Snapshot { cache.snapshot(items: app.items, query: query, chip: chip, typeFilter: typeFilter) }
+    /// PI-03b: after unlock the pull is running and nothing has arrived yet.
+    private var loading: Bool { app.busy && app.items.isEmpty }
     private static let chips = ["All", "Logins", "Notes", "Servers", "Cards"]
     private static let chipKeys = ["All": "", "Logins": "login", "Notes": "note", "Servers": "server", "Cards": "card"]
     private func ofType(_ i: VaultItem) -> Bool {
@@ -32,29 +37,13 @@ struct VaultListView: View {
         default: return i.item.type == typeFilter
         }
     }
-    /// The items of the chosen type: the list without a search, and the count in the subtitle.
-    private var typed: [VaultItem] { app.items.filter(ofType) }
     private var subtitle: String {
         let place = app.localUnlocked ? String(localized: "On this iPhone only") : app.selected?.name ?? String(localized: "Personal", comment: "Name of the default vault")
+        if loading { return place }
         // AttributedString applies the plural agreement; String(localized:) alone leaves the markup in.
-        return String(AttributedString(localized: "\(place) · ^[\(typed.count) item](inflect: true)", comment: "Line under the Vault title: the vault's name, then how many items it shows").characters)
+        return String(AttributedString(localized: "\(place) · ^[\(view.typed.count) item](inflect: true)", comment: "Line under the Vault title: the vault's name, then how many items it shows").characters)
     }
     private func chipOn(_ c: String) -> Bool { searching ? chip == c : Self.chipKeys[c] == typeFilter }
-    private func matches(_ i: VaultItem) -> Bool {
-        switch chip {
-        case "Logins": return i.item.type == "login"
-        case "Notes": return i.item.type == "note"
-        case "Servers": return i.item.type == "server" || i.item.type == "ssh" || i.item.type == "api_credential"
-        case "Cards": return i.item.type == "card"
-        default: return true
-        }
-    }
-    /// Count of passwords used by more than one login (display only).
-    private var reusedCount: Int {
-        let pw = app.items.compactMap { $0.item.password }.filter { !$0.isEmpty }
-        return Dictionary(grouping: pw, by: { $0 }).values.filter { $0.count > 1 }.reduce(0) { $0 + $1.count }
-    }
-
     /// DEBUG stage for PI-22r: SIMCTL_CHILD_BB_DEBUG_LEFT_VAULT=1 shows the left-vault state without a real leave.
     private var debugLeft: Bool {
         #if DEBUG
@@ -72,21 +61,6 @@ struct VaultListView: View {
         if ProcessInfo.processInfo.environment["BB_DEBUG_SHARED_HEADER"] == "1" { return false }
         #endif
         return !shares.sharedVaults.contains { $0.vaultId == v.id }
-    }
-
-    private var filtered: [VaultItem] {
-        guard searching else { return typed }
-        return app.items.filter(matches).filter {
-            $0.item.title.localizedCaseInsensitiveContains(query) || $0.subtitle.localizedCaseInsensitiveContains(query)
-                || ($0.item.username ?? "").localizedCaseInsensitiveContains(query)
-                || $0.item.urls.contains { $0.localizedCaseInsensitiveContains(query) }
-                || $0.item.passkeys.contains { $0.rpId.localizedCaseInsensitiveContains(query) }
-                || $0.item.fields.contains { $0.name.localizedCaseInsensitiveContains(query) }
-        }
-    }
-    private var groups: [(String, [VaultItem])] {
-        Dictionary(grouping: filtered) { String($0.item.title.first.map { $0.isLetter ? Character($0.uppercased()) : "#" } ?? "#") }
-            .sorted { $0.key < $1.key }
     }
 
     private var showLeft: Bool {
@@ -108,7 +82,8 @@ struct VaultListView: View {
     }
 
     var body: some View {
-        List {
+        let v = view
+        return List {
             Section {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.sm) {
@@ -129,7 +104,7 @@ struct VaultListView: View {
                 .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
             .listSectionSeparator(.hidden).listRowSeparator(.hidden).listSectionSpacing(Space.xs)
-            if plainTop {
+            if plainTop && !loading {   // PI-03b: chips, then the placeholder card only
                 Section {
                     do {
                         HStack(spacing: Space.md) {
@@ -137,7 +112,7 @@ struct VaultListView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Health").font(.body.weight(.medium))
                                 Group {
-                                    if reusedCount > 0 { Text("\(reusedCount) reused", comment: "Health row: number of passwords used by more than one login") }
+                                    if v.reusedCount > 0 { Text("\(v.reusedCount) reused", comment: "Health row: number of passwords used by more than one login") }
                                     else { Text("No reused passwords") }
                                 }.font(.subheadline).foregroundStyle(t.textSecondary)
                             }
@@ -163,7 +138,7 @@ struct VaultListView: View {
                 }
                 .listSectionSpacing(0)   // the next section's letter header draws the gap
             }
-            if !query.isEmpty && groups.isEmpty {
+            if !query.isEmpty && v.groups.isEmpty {
                 Section {
                     VStack(spacing: Space.md) {
                         Image(systemName: "magnifyingglass").font(.title2).foregroundStyle(t.textSecondary)
@@ -180,20 +155,22 @@ struct VaultListView: View {
             }
             if showLeft {
                 Section { LeftVaultView(from: shares.leftVault?.fromEmail ?? "").frame(minHeight: 360).listRowBackground(Color.clear) }
+            } else if loading {
+                Section { LoadingRows() }
             } else if app.items.isEmpty && !app.busy {
                 Section { Text("No items yet.").foregroundStyle(t.textTertiary).frame(maxWidth: .infinity).listRowBackground(Color.clear) }
             }
-            if searching && !filtered.isEmpty {
+            if searching && !v.filtered.isEmpty {
                 Section {
-                    resultRows(filtered)
+                    resultRows(v.filtered)
                 } header: {
-                    Text("^[\(filtered.count) result](inflect: true)", comment: "Header over the search results").textCase(.uppercase).accessibilityIdentifier("search-results-header")
+                    Text("^[\(v.filtered.count) result](inflect: true)", comment: "Header over the search results").textCase(.uppercase).accessibilityIdentifier("search-results-header")
                 } footer: {
                     Text("Search runs on this iPhone, over titles, usernames and websites. Nothing you type is sent.")
                         .accessibilityIdentifier("search-footer")
                 }
             }
-            ForEach(searching ? [] : groups, id: \.0) { letter, rows in
+            ForEach(searching ? [] : v.groups, id: \.0) { letter, rows in
                 // PI-03: 16 pt from the card above to the letter, 10 pt from the letter to its card (the header draws both).
                 Section {
                     resultRows(rows)
@@ -214,7 +191,7 @@ struct VaultListView: View {
         .listSectionIndexVisibility(searching ? .hidden : .visible)
         .accessibilityIdentifier("vault-list")
         .navigationTitle("Vault")
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: Text("Search ^[\(app.items.count) item](inflect: true)", comment: "Placeholder of the vault search field"))
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: loading ? Text("Search", comment: "Placeholder of the vault search field while the vault loads") : Text("Search ^[\(app.items.count) item](inflect: true)", comment: "Placeholder of the vault search field"))
         .toolbar {
             // PI-03 / PI-O03 / PI-03h: the "<vault> · n items" line with the frame's chevron sits between the title and
             // the search field and opens Vaults and types. The bar's large-title area delivers no taps to SwiftUI, so
@@ -764,3 +741,102 @@ extension AppModel {
     }
 }
 #endif
+
+
+/// PI-03b: seven grey placeholder rows in one card while the vault loads after unlock.
+private struct LoadingRows: View {
+    @Environment(\.theme) private var t
+    private static let widths: [(CGFloat, CGFloat)] = [(0.5, 0.3), (0.35, 0.38), (0.6, 0.22), (0.4, 0.32), (0.5, 0.26), (0.34, 0.34), (0.55, 0.3)]
+    var body: some View {
+        ForEach(Array(Self.widths.enumerated()), id: \.offset) { _, w in
+            HStack(spacing: Space.md) {
+                RoundedRectangle(cornerRadius: Radius.md).fill(t.tile).frame(width: 30, height: 30)
+                GeometryReader { g in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Capsule().fill(t.tile).frame(width: g.size.width * w.0, height: 10)
+                        Capsule().fill(t.tile).frame(width: g.size.width * w.1, height: 10)
+                    }.frame(maxHeight: .infinity, alignment: .center)
+                }.frame(height: 34)
+            }
+            .padding(.vertical, 4)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Loading your vault", comment: "VoiceOver label of the placeholder rows while the vault loads"))
+        .accessibilityIdentifier("vault-loading")
+    }
+}
+
+/// Memoised list work. Not observed: `snapshot` is called from `body` and recomputes only when an input changed.
+/// Search matches what `localizedCaseInsensitiveContains` matched per field (case folded in the current locale,
+/// diacritics kept), against one prepared text per item, built when the items change.
+final class VaultListCache {
+    struct Snapshot {
+        var typed: [VaultItem] = []
+        var filtered: [VaultItem] = []
+        var groups: [(String, [VaultItem])] = []
+        var reusedCount = 0
+    }
+    private struct Key: Equatable { var items: [VaultItem]; var query: String; var chip: String; var typeFilter: String }
+    private var key: Key?
+    private var snap = Snapshot()
+    private var itemsKey: [VaultItem]?
+    private var haystacks: [String] = []
+    private var reused = 0
+
+    private static func fold(_ s: String) -> String { s.folding(options: .caseInsensitive, locale: .current) }
+
+    private static func typeOK(_ i: VaultItem, _ f: String) -> Bool {
+        switch f {
+        case "": return true
+        case "passkey": return !i.item.passkeys.isEmpty
+        default: return i.item.type == f
+        }
+    }
+    private static func chipOK(_ i: VaultItem, _ chip: String) -> Bool {
+        switch chip {
+        case "Logins": return i.item.type == "login"
+        case "Notes": return i.item.type == "note"
+        case "Servers": return i.item.type == "server" || i.item.type == "ssh" || i.item.type == "api_credential"
+        case "Cards": return i.item.type == "card"
+        default: return true
+        }
+    }
+    private static func slowMatch(_ i: VaultItem, _ q: String) -> Bool {
+        i.item.title.localizedCaseInsensitiveContains(q) || i.subtitle.localizedCaseInsensitiveContains(q)
+            || (i.item.username ?? "").localizedCaseInsensitiveContains(q)
+            || i.item.urls.contains { $0.localizedCaseInsensitiveContains(q) }
+            || i.item.passkeys.contains { $0.rpId.localizedCaseInsensitiveContains(q) }
+            || i.item.fields.contains { $0.name.localizedCaseInsensitiveContains(q) }
+    }
+
+    func snapshot(items: [VaultItem], query: String, chip: String, typeFilter: String) -> Snapshot {
+        let k = Key(items: items, query: query, chip: chip, typeFilter: typeFilter)
+        if k == key { return snap }
+        if itemsKey != items {
+            itemsKey = items
+            haystacks = items.map { i in
+                ([i.item.title, i.subtitle, i.item.username ?? ""] + i.item.urls + i.item.passkeys.map(\.rpId) + i.item.fields.map(\.name))
+                    .map(Self.fold).joined(separator: "\n")
+            }
+            let pw = items.compactMap { $0.item.password }.filter { !$0.isEmpty }
+            reused = Dictionary(grouping: pw, by: { $0 }).values.filter { $0.count > 1 }.reduce(0) { $0 + $1.count }
+        }
+        var s = Snapshot()
+        s.reusedCount = reused
+        s.typed = items.filter { Self.typeOK($0, typeFilter) }
+        if query.isEmpty {
+            s.filtered = s.typed
+        } else if query.contains("\n") {
+            s.filtered = items.filter { Self.chipOK($0, chip) && Self.slowMatch($0, query) }   // a newline would match across fields
+        } else {
+            let q = Self.fold(query)
+            s.filtered = items.indices.compactMap { n in
+                Self.chipOK(items[n], chip) && haystacks[n].contains(q) ? items[n] : nil
+            }
+        }
+        s.groups = Dictionary(grouping: s.filtered) { String($0.item.title.first.map { $0.isLetter ? Character($0.uppercased()) : "#" } ?? "#") }
+            .sorted { $0.key < $1.key }
+        key = k; snap = s
+        return s
+    }
+}
