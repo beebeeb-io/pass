@@ -422,6 +422,7 @@ struct DeleteConfirmView: View {
                 }
             }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, typeSize.isAccessibilitySize ? 16 : 0)
         }
+        .scrollDismissesKeyboard(typeSize.isAccessibilitySize ? .immediately : .interactively)   // the button below the keyboard is reached by scrolling
         .background(t.bg.ignoresSafeArea())
         .navigationTitle("Type DELETE to confirm").navigationBarTitleDisplayMode(.large).toolbar(.hidden, for: .tabBar)
         .navigationDestination(isPresented: $step2) { DeletePasswordView() }
