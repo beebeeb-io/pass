@@ -444,7 +444,7 @@ struct PasskeySheet: View {
     /// The extension never asks for the password (Argon2id, 256 MiB): the app unlocks the vault.
     private var handOver: some View {
         AFMessage(symbol: "lock", title: String(localized: "Open Beebeeb Pass to unlock"),
-                  text: String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here again."), titleId: "pk-hand-over")
+                  text: KeyStore.biometryAvailable ? String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here again.") : String(localized: "Open Beebeeb Pass to unlock."), titleId: "pk-hand-over")
     }
 
     // Registration after unlock (PI-O10b): the target login as the one row.

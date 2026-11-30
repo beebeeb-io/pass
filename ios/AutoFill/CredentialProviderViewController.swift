@@ -1016,7 +1016,9 @@ struct AutoFillSheet: View {
     /// The extension never asks for the password (it would run Argon2id, 256 MiB, in an extension): the app unlocks the vault.
     private var handOver: some View {
         AFMessage(symbol: "lock", title: String(localized: "Open Beebeeb Pass to unlock"),
-                  text: String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here again. Nothing is filled until you pick a login."),
+                  text: KeyStore.biometryAvailable
+                    ? String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here again. Nothing is filled until you pick a login.")
+                    : String(localized: "Open Beebeeb Pass to unlock. Nothing is filled until you pick a login."),
                   titleId: "af-hand-over")
             .safeAreaInset(edge: .bottom) {
                 Button("Cancel") { m.close() }.font(.headline).foregroundStyle(.primary).padding(.vertical, 8)

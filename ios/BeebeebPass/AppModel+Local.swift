@@ -63,7 +63,8 @@ extension AppModel {
     func localEnableFaceID() async {
         let s = session, st = store
         let ok: Bool? = await run {
-            let secret = try st.localFaceIdEnable()
+            var secret = try st.localFaceIdEnable()
+            defer { KeyStore.wipe(&secret) }
             do { try s.localAddSecret(credential: localFaceCredential, secret: secret) }
             catch { st.localFaceIdDisable(); throw error }
             return true
@@ -163,13 +164,14 @@ extension AppModel {
     /// PI-O04 / PI-O51: Face ID unlock. Returns the alert to show on a miss; nil when unlocked or not applicable.
     func localUnlockFaceID() async -> LocalLockAlert? {
         guard !busy else { return nil }
-        let secret: Data
+        var secret: Data
         switch await KeyStore().localFaceIdSecretResult(reason: "Unlock Beebeeb Pass") {
         case .cancelled: return .faceCancelled
         case .failed: return .faceFailed
         case .unavailable: error = "Face ID changed on this iPhone. Use your password."; return .faceFailed
         case .secret(let d): secret = d
         }
+        defer { KeyStore.wipe(&secret) }
         let f = fetch
         guard let s = await run({ try PassSession.localOpenSecret(storage: GroupStorage.shared, fetch: f, credential: localFaceCredential, secret: secret) })
         else { return .faceFailed }

@@ -227,10 +227,11 @@ final class AppModel: ObservableObject {
     /// PI-02 / 02b: Face ID unlock. A miss leaves the screen locked with the password fallback.
     func unlockWithFaceID() async {
         guard faceIdEnabled, !busy, let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { return }
-        let secret: Data
+        var secret: Data
         do { secret = try await store.faceIdSecret(reason: "Unlock Beebeeb Pass") }
         catch KeyStore.BioError.gone { disableFaceID(); error = "Face ID changed on this iPhone. Use your password."; return }
         catch { faceIdFailed = true; return }
+        defer { KeyStore.wipe(&secret) }
         faceIdFailed = false
         let matchedAt = Date()
         let s = session, device = store.deviceId, st = store

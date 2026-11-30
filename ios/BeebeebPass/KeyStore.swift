@@ -99,6 +99,24 @@ struct KeyStore {
         bytes.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
     }
 
+    /// Zeroes a secret `Data` in its own buffer (memset_s, not optimised away). Release every other holder of the buffer
+    /// first (a query dictionary that took the Data keeps a copy-on-write reference: wiping then wipes a copy and leaves
+    /// the original). Owners call it as `defer { KeyStore.wipe(&secret) }`.
+    static func wipe(_ d: inout Data) {
+        d.withUnsafeMutableBytes { if let p = $0.baseAddress { _ = memset_s(p, $0.count, 0, $0.count) } }
+    }
+
+    /// SecItemAdd of a secret behind an access control. The query dictionary lives only inside this call, so it
+    /// no longer holds the Data when the caller wipes it afterwards.
+    fileprivate static func addSecret(_ query: [String: Any], _ secret: Data, _ ac: SecAccessControl) -> Bool {
+        var q = query
+        q[kSecValueData as String] = secret
+        q[kSecAttrAccessControl as String] = ac
+        let ok = SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+        q.removeAll()
+        return ok
+    }
+
     fileprivate func del(_ account: String) { SecItemDelete(base(account) as CFDictionary) }
 
     var sealed: Data? { read("sealed") }
@@ -146,16 +164,13 @@ struct KeyStore {
         defer { Self.scrub(&rnd) }
         guard SecRandomCopyBytes(kSecRandomDefault, rnd.count, &rnd) == errSecSuccess else { throw BioError.failed }
         var secret = Data(rnd)
-        defer { secret.resetBytes(in: 0..<secret.count) }
+        defer { Self.wipe(&secret) }
         let blob = try seal(secret)
         var cfErr: Unmanaged<CFError>?
         guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
                                                        .biometryCurrentSet, &cfErr) else { throw BioError.failed }
         disableFaceID()
-        var q = base("bio-secret")
-        q[kSecValueData as String] = secret
-        q[kSecAttrAccessControl as String] = ac
-        guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else { throw BioError.failed }
+        guard Self.addSecret(base("bio-secret"), secret, ac) else { throw BioError.failed }
         put("sealed-bio", blob)
     }
 
@@ -199,15 +214,12 @@ struct KeyStore {
         var rnd = [UInt8](repeating: 0, count: 32)
         defer { Self.scrub(&rnd) }
         guard SecRandomCopyBytes(kSecRandomDefault, rnd.count, &rnd) == errSecSuccess else { throw BioError.failed }
-        let secret = Data(rnd)   // returned: the caller zeroes it once it has sealed with it
+        var secret = Data(rnd)   // returned: the caller zeroes it (`KeyStore.wipe`) once it has sealed with it
         var cfErr: Unmanaged<CFError>?
         guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
-                                                       .biometryCurrentSet, &cfErr) else { throw BioError.failed }
+                                                       .biometryCurrentSet, &cfErr) else { Self.wipe(&secret); throw BioError.failed }
         localFaceIdDisable()
-        var q = base(Self.localBioAccount)
-        q[kSecValueData as String] = secret
-        q[kSecAttrAccessControl as String] = ac
-        guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else { throw BioError.failed }
+        guard Self.addSecret(base(Self.localBioAccount), secret, ac) else { Self.wipe(&secret); throw BioError.failed }
         return secret
     }
 
@@ -256,16 +268,13 @@ extension KeyStore {
         defer { Self.scrub(&rnd) }
         guard SecRandomCopyBytes(kSecRandomDefault, rnd.count, &rnd) == errSecSuccess else { throw BioError.failed }
         var secret = Data(rnd)
-        defer { secret.resetBytes(in: 0..<secret.count) }
+        defer { Self.wipe(&secret) }
         let blob = try seal(secret)
         var cfErr: Unmanaged<CFError>?
         guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
                                                        .userPresence, &cfErr) else { throw BioError.failed }
         del(Self.linkedSecretAccount); del(Self.linkedBlobAccount)
-        var q = base(Self.linkedSecretAccount)
-        q[kSecValueData as String] = secret
-        q[kSecAttrAccessControl as String] = ac
-        guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else { throw BioError.failed }
+        guard Self.addSecret(base(Self.linkedSecretAccount), secret, ac) else { throw BioError.failed }
         put(Self.linkedBlobAccount, blob)
     }
 
@@ -325,26 +334,39 @@ extension KeyStore {
     /// is the last time; a failed seal or keychain update keeps the old blob, which still opens. The AutoFill extension
     /// passes `false`: it never runs the password KDF, `wrong_format` is thrown and it hands over to the app.
     /// Call it off the main actor; it blocks.
+    /// `seal` and `update` are test seams (a failing seal, a failing keychain update); the app leaves them nil.
     func unlockWithSecret(_ s: PassSession, slot: SecretSlot, sealed: Data, secret: Data, sealedSession: Data, deviceId: String,
-                          passwordFallback: Bool = true) throws {
+                          passwordFallback: Bool = true, seal: (() throws -> Data)? = nil,
+                          update: ((String, Data) -> Bool)? = nil) throws {
         do { try s.unlockSecret(sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: deviceId) }
         catch where passwordFallback && Self.isWrongFormat(error) {
             try Self.openLegacy(s, secret: secret, sealed: sealed, sealedSession: sealedSession, deviceId: deviceId)
-            resealLegacy(slot: slot) { try s.sealMasterKeySecret(secret: secret) }
+            resealLegacy(slot: slot, seal: seal ?? { try s.sealMasterKeySecret(secret: secret) }, update: update)
         }
     }
 
-    /// The old blob's password was the secret's base64; the String lives only inside this call.
+    /// The old blob's password was the secret's base64. It is built in a byte buffer, turned into the one String the
+    /// FFI call takes, and both are wiped (the String's own storage, in place) when the call returns.
     private static func openLegacy(_ s: PassSession, secret: Data, sealed: Data, sealedSession: Data, deviceId: String) throws {
-        try s.unlockPassword(sealed: sealed, password: secret.base64EncodedString(), sealedSession: sealedSession, deviceId: deviceId)
+        var b64 = [UInt8](secret.base64EncodedData())
+        defer { scrub(&b64) }
+        var password = String(unsafeUninitializedCapacity: b64.count) { buf in
+            _ = buf.initialize(from: b64)
+            return b64.count
+        }
+        defer {
+            password.withUTF8 { _ = memset_s(UnsafeMutableRawPointer(mutating: $0.baseAddress), $0.count, 0, $0.count) }
+        }
+        try s.unlockPassword(sealed: sealed, password: password, sealedSession: sealedSession, deviceId: deviceId)
     }
 
     /// Seals the unlocked master key in the new format (`seal`) and updates the keychain item in place. True when the
     /// item holds the new blob; a failed seal or a failed `SecItemUpdate` leaves the old blob, which still opens.
     @discardableResult
-    func resealLegacy(slot: SecretSlot, seal: () throws -> Data) -> Bool {
+    func resealLegacy(slot: SecretSlot, seal: () throws -> Data, update: ((String, Data) -> Bool)? = nil) -> Bool {
         guard let fresh = try? seal() else { return false }
-        return replace(slot == .bio ? "sealed-bio" : Self.linkedBlobAccount, fresh)
+        let account = slot == .bio ? "sealed-bio" : Self.linkedBlobAccount
+        return (update ?? { self.replace($0, $1) })(account, fresh)
     }
 }
 
