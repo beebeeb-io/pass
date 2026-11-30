@@ -1,13 +1,168 @@
 import SwiftUI
 
-/// Export from Settings. Stub from pass-ios-launch 02; its task fills it.
+/// Export from Settings: an encrypted Beebeeb backup (file password) or an unencrypted CSV (after the account
+/// password and a plain-text warning). The bytes go to the share sheet only; the app writes them to a private temp
+/// folder, never to a shared location, and wipes buffer and file when the sheet closes.
 struct ExportView: View {
+    enum Kind: Hashable { case backup, csv }
+
+    @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
+    @State private var kind: Kind = .backup
+    @State private var vaultId: String?
+    @State private var filePassword = ""
+    @State private var again = ""
+    @State private var accountPassword = ""
+    @State private var confirmCsv = false
+    @State private var busy = false
+    @State private var err: String?
+    @State private var shared: SharedFile?
+
+    private var vault: VaultInfo? { app.vaults.first { $0.id == vaultId } ?? app.selected ?? app.vaults.first }
+    private var backupReady: Bool { filePassword.count >= 8 && filePassword == again }
+    private var csvReady: Bool { app.localUnlocked || !accountPassword.isEmpty }
+
     var body: some View {
-        List {
-            Text("Coming soon").sectionText().accessibilityIdentifier("exportView-coming-soon")
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.lg) {
+                if app.vaults.count > 1 { vaultPicker }
+                Picker("Format", selection: $kind) {
+                    Text("Encrypted Pass file").tag(Kind.backup)
+                    Text("CSV, unencrypted").tag(Kind.csv)
+                }.pickerStyle(.segmented).accessibilityIdentifier("export-kind")
+                if kind == .backup { backupForm } else { csvForm }
+                ErrorLine(text: err)
+            }.padding(.horizontal, 20).padding(.vertical, Space.md)
         }
-        .listStyle(.insetGrouped)
         .navigationTitle("Export").navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $shared) { f in ShareFileSheet(url: f.url) { ExportFiles.remove(f.url); shared = nil } }
+        .alert("Export as plain text?", isPresented: $confirmCsv) {
+            Button("Export CSV", role: .destructive) { Task { await runCsv() } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("The file holds every password unencrypted. Anyone who gets it can read them. Delete it once you are done.") }
+        .onAppear { ExportFiles.sweep() }
         .accessibilityIdentifier("export-screen")
+    }
+
+    private var vaultPicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("VAULT").font(.footnote).foregroundStyle(t.textTertiary).padding(.leading, 16)
+            Menu {
+                ForEach(app.vaults) { v in Button(v.name) { vaultId = v.id } }
+            } label: {
+                HStack {
+                    Text(vault?.name ?? "").font(.body)
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(t.textQuaternary).accessibilityHidden(true)
+                }.padding(.horizontal, 16).padding(.vertical, 14).card(t).foregroundStyle(t.text)
+            }.accessibilityIdentifier("export-vault")
+        }
+    }
+
+    private func notice(_ icon: String, _ title: String, _ body: String, id: String, warn: Bool) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon).font(.body).foregroundStyle(warn ? t.red : t.textSecondary).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.callout.weight(.semibold))
+                Text(body).font(.callout).foregroundStyle(t.textSecondary)
+            }
+            Spacer(minLength: 0)
+        }.padding(14).background(warn ? t.red.opacity(0.12) : t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
+        .accessibilityElement(children: .combine).accessibilityIdentifier(id)
+    }
+
+    private var backupForm: some View {
+        VStack(alignment: .leading, spacing: Space.lg) {
+            notice("shield", String(localized: "Encrypted with a password you choose"),
+                   String(localized: "Only that password opens the file. Beebeeb can't recover it."), id: "export-backup-note", warn: false)
+            BBField(label: String(localized: "File password"), icon: "lock", text: $filePassword, secure: true, id: "export-file-password") { EmptyView() }
+            BBField(label: String(localized: "Repeat the file password"), icon: "lock", text: $again, secure: true, id: "export-file-password-again") { EmptyView() }
+            if !again.isEmpty && filePassword != again {
+                Text("The two passwords differ.").font(.subheadline).foregroundStyle(t.red).accessibilityIdentifier("export-mismatch")
+            } else {
+                Text("Use at least 8 characters.").font(.subheadline).foregroundStyle(t.textTertiary)
+            }
+            PrimaryButton(title: String(localized: "Export backup"), busy: busy, id: "export-backup") { Task { await runBackup() } }
+                .disabled(!backupReady || busy)
+        }
+    }
+
+    private var csvForm: some View {
+        VStack(alignment: .leading, spacing: Space.lg) {
+            notice("exclamationmark.triangle", String(localized: "Plain text"),
+                   String(localized: "A CSV holds every password unencrypted. Prefer the encrypted file unless another app needs a CSV."),
+                   id: "export-csv-warning", warn: true)
+            if !app.localUnlocked {
+                BBField(label: String(localized: "Your account password"), icon: "lock", text: $accountPassword, secure: true, id: "export-account-password") { EmptyView() }
+                Text("We ask again because an export contains everything.").font(.subheadline).foregroundStyle(t.textTertiary)
+            }
+            PrimaryButton(title: String(localized: "Export CSV"), busy: busy, id: "export-csv") { confirmCsv = true }
+                .disabled(!csvReady || busy)
+        }
+    }
+
+    private func hand(_ bytes: [UInt8], name: String) {
+        var bytes = bytes
+        defer { ExportFiles.wipe(&bytes) }
+        if let u = ExportFiles.write(bytes, name: name) { shared = SharedFile(url: u); err = nil }
+        else { err = String(localized: "The file could not be written. Try again.") }
+    }
+
+    private func runBackup() async {
+        guard let v = vault, backupReady else { return }
+        busy = true; defer { busy = false }
+        let s = app.session, id = v.id, pw = filePassword
+        do {
+            let out = try await Task.detached(priority: .userInitiated) { try s.exportEncrypted(vaultIds: [id], filePassword: pw) }.value
+            hand([UInt8](out), name: "beebeeb-pass-backup.bbpass")
+            filePassword = ""; again = ""
+        } catch { err = AppModel.message(error) }
+    }
+
+    private func runCsv() async {
+        guard let v = vault else { return }
+        busy = true; defer { busy = false }
+        let s = app.session, id = v.id, pw = accountPassword, local = app.localUnlocked
+        do {
+            let out = try await Task.detached(priority: .userInitiated) { () -> Data in
+                // The offline vault has no account to step up against; the core takes any non-empty token there.
+                let token = local ? "offline" : try s.stepUp(password: pw)
+                return Data(try s.exportCsv(vaultIds: [id], confirmToken: token))
+            }.value
+            hand([UInt8](out), name: "beebeeb-pass-export.csv")
+            accountPassword = ""
+        } catch {
+            let raw = AppModel.message(error)
+            err = raw.contains("password") || raw.contains("credential") ? String(localized: "Incorrect password. Nothing was exported.") : raw
+        }
+    }
+}
+
+/// Export files live in their own temp folder, are written with complete file protection and removed when the share
+/// sheet closes; leftovers (a crash mid-share) are swept when the screen opens.
+enum ExportFiles {
+    private static let prefix = "export-"
+
+    static func write(_ bytes: [UInt8], name: String, in base: URL = FileManager.default.temporaryDirectory) -> URL? {
+        let dir = base.appendingPathComponent(prefix + UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let u = dir.appendingPathComponent(name)
+            try Data(bytes).write(to: u, options: [.atomic, .completeFileProtection])
+            return u
+        } catch { return nil }
+    }
+
+    static func remove(_ file: URL) { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+
+    static func sweep(in base: URL = FileManager.default.temporaryDirectory) {
+        let all = (try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? []
+        for u in all where u.lastPathComponent.hasPrefix(prefix) { try? FileManager.default.removeItem(at: u) }
+    }
+
+    /// Overwrites the buffer with zeros so the plaintext does not outlive the handoff.
+    static func wipe(_ bytes: inout [UInt8]) {
+        bytes.withUnsafeMutableBytes { if let p = $0.baseAddress { memset_s(p, $0.count, 0, $0.count) } }
+        bytes.removeAll()
     }
 }
