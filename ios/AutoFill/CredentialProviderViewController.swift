@@ -218,23 +218,19 @@ struct AFSaveRequest {
 
 @MainActor
 final class AutoFillModel: ObservableObject {
-    enum Phase: Equatable { case locked, password, loading, ready, error(String) }
+    /// `handOver`: the extension cannot open the vault itself (no Face ID secret, or a seal in the old format); only the app
+    /// runs the password KDF and reseals. The extension never asks for the password.
+    enum Phase: Equatable { case locked, handOver, loading, ready, error(String) }
     @Published var phase: Phase = .locked
     @Published var all: [AFItem] = [] { didSet { stale = true } }
     /// The vaults' usage records (one per vault), loaded with the logins.
     @Published var usages: [LoginUsage] = [] { didSet { stale = true } }
-    @Published var wrongPassword = false
     @Published var searching = false
     @Published var query = ""
     @Published var faceIdFailed = false
-    /// The list was opened with the password, not Face ID (PI-09b footer).
-    @Published var unlockedWithPassword = false
     /// Face ID is offered for the offline vault until the first prompt says it is unavailable (no way to ask
     /// the keychain without prompting).
     @Published private var localFaceIdGone = false
-    /// A password unlock of the offline vault died with the extension (Argon2 256 MiB): do not run it again
-    /// unprompted, send the user to Face ID or the app.
-    @Published var killedBefore = false
 
     enum Mode { case passwords, codes, save }
     /// `.codes` after prepareOneTimeCodeCredentialList: the sheet lists one-time codes (PI-S07). `.save` for a save
@@ -320,8 +316,6 @@ final class AutoFillModel: ObservableObject {
     @Published var linkedGone = false
 
     private static let localFaceCredential = "face-id"
-    private static let openingKey = "autofill-local-password-open"
-    private static var flags: UserDefaults? { UserDefaults(suiteName: GroupStorage.groupId) }
 
     var page: SitePage {
         #if DEBUG
@@ -591,7 +585,7 @@ final class AutoFillModel: ObservableObject {
 
     #if DEBUG
     /// Preview leg `PI-S09-save`: opens the offline vault the driver made, then runs the save request for real.
-    func debugOpenLocal(password: String) async { await openLocal(secret: nil, password: password) }
+    func debugOpenLocal(password: String) async { await openLocalDebug(password: password) }
     #endif
 
     /// Cancel: lock, then end the request.
@@ -607,17 +601,18 @@ final class AutoFillModel: ObservableObject {
         if isLocal { await startLocal(); return }
         if isLinked { await unlockLinked(); return }
         if !signedIn { phase = .error(String(localized: "Open Beebeeb Pass and sign in first.")); return }
-        if hasFaceId { await unlockWithFaceId() } else { phase = .password }
+        if hasFaceId { await unlockWithFaceId() } else { phase = .handOver }
     }
 
     func unlockWithFaceId() async {
         if isLocal { await unlockLocalWithFaceId(); return }
         if isLinked { await unlockLinked(); return }
-        guard let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { phase = .password; return }
+        guard let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { phase = .handOver; return }
         phase = .locked; faceIdFailed = false
-        let secret: Data
+        var secret: Data
         do { secret = try await store.faceIdSecret(reason: unlockReason) }
         catch { faceIdFailed = true; return }
+        defer { secret.resetBytes(in: 0..<secret.count) }
         faceIdMatchedAt = Date()
         await open(sealed: sealedBio, secret: secret, slot: .bio, sealedSession: sealedSession)
     }
@@ -627,7 +622,9 @@ final class AutoFillModel: ObservableObject {
         guard let sealed = store.sealedLinked, let sealedSession = store.sealedSession else { markLinkedGone(); return }
         phase = .locked; faceIdFailed = false; linkedGone = false
         switch await store.linkedSecret(reason: unlockReason) {
-        case .secret(let secret): await open(sealed: sealed, secret: secret, slot: .linked, sealedSession: sealedSession)
+        case .secret(var secret):
+            defer { secret.resetBytes(in: 0..<secret.count) }
+            await open(sealed: sealed, secret: secret, slot: .linked, sealedSession: sealedSession)
         case .cancelled, .failed: faceIdFailed = true
         case .gone: markLinkedGone()
         }
@@ -638,70 +635,62 @@ final class AutoFillModel: ObservableObject {
         phase = .error(String(localized: "Pass couldn't read the vault on this iPhone, so nothing was filled. Open Pass to check it, then try again."))
     }
 
-    func unlock(password: String) async {
-        unlockedWithPassword = !isLinked
-        if isLinked { await unlockLinked(); return }
-        if isLocal { await unlockLocal(password: password); return }
-        guard let sealed = store.sealed, let sealedSession = store.sealedSession else { return }
-        await open(sealed: sealed, password: password, sealedSession: sealedSession)
-    }
-
     // MARK: offline vault (no network, no account)
 
     private func startLocal() async {
-        if Self.flags?.bool(forKey: Self.openingKey) == true {
-            // The last password unlock never finished: the system most likely killed the extension for memory.
-            Self.flags?.removeObject(forKey: Self.openingKey)
-            killedBefore = true
-            phase = .error(String(localized: "Pass ran out of memory unlocking with your password. Use Face ID or open Beebeeb Pass."))
-            return
-        }
         await unlockLocalWithFaceId()
     }
 
     private func unlockLocalWithFaceId() async {
-        phase = .locked; faceIdFailed = false; killedBefore = false
+        phase = .locked; faceIdFailed = false
         switch await store.localFaceIdSecretResult(reason: unlockReason) {
-        case .secret(let secret):
-            await openLocal(secret: secret, password: nil)
+        case .secret(var secret):
+            defer { secret.resetBytes(in: 0..<secret.count) }
+            await openLocal(secret: secret)
         case .cancelled, .failed:
             faceIdFailed = true
         case .unavailable:
-            localFaceIdGone = true; phase = .password
+            localFaceIdGone = true; phase = .handOver
         }
     }
 
-    private func unlockLocal(password: String) async {
-        Self.flags?.set(true, forKey: Self.openingKey)
-        await openLocal(secret: nil, password: password)
-        Self.flags?.removeObject(forKey: Self.openingKey)
-    }
-
-    private func openLocal(secret: Data?, password: String?) async {
+    #if DEBUG
+    /// Preview leg only (compiled out of release builds, so never in the shipped extension): the offline vault opened
+    /// with the password the driver made it with.
+    private func openLocalDebug(password: String) async {
         let f = fetch, keep = keep
-        let wasPassword = phase == .password
-        wrongPassword = false
         phase = .loading
         let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
             var opened: PassSession?
             do {
-                let s: PassSession
-                if let secret {
-                    s = try PassSession.localOpenSecret(storage: GroupStorage.shared, fetch: f,
-                                                        credential: Self.localFaceCredential, secret: secret)
-                } else {
-                    s = try PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: password ?? "")
-                }
+                let s = try PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: password)
                 opened = s
                 return .success(Loaded(items: try Self.logins(s, keep: keep, cached: false).items, usages: try Self.loadUsages(s), session: s))
             } catch { opened?.lock(); return .failure(error) }
         }.value
         switch result {
         case .success(let l): load(l)
-        case .failure(let e):
-            if wasPassword && AppModelMessage.isWrongPassword(e) { wrongPassword = true; phase = .password }
-            else if secret != nil { localFaceIdGone = true; phase = .password }   // the secret no longer opens the vault
-            else { phase = .error(AppModelMessage.text(e)) }
+        case .failure(let e): phase = .error(AppModelMessage.text(e))
+        }
+    }
+    #endif
+
+    private func openLocal(secret: Data) async {
+        let f = fetch, keep = keep
+        phase = .loading
+        let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
+            var opened: PassSession?
+            do {
+                let s = try PassSession.localOpenSecret(storage: GroupStorage.shared, fetch: f,
+                                                        credential: Self.localFaceCredential, secret: secret)
+                opened = s
+                return .success(Loaded(items: try Self.logins(s, keep: keep, cached: false).items, usages: try Self.loadUsages(s), session: s))
+            } catch { opened?.lock(); return .failure(error) }
+        }.value
+        switch result {
+        case .success(let l): load(l)
+        case .failure:
+            localFaceIdGone = true; phase = .handOver   // the secret no longer opens the vault: the app unlocks it
         }
     }
 
@@ -711,7 +700,11 @@ final class AutoFillModel: ObservableObject {
 
     private func load(_ l: Loaded) {
         all = l.items; usages = l.usages; rebuildIfStale(); openSession = l.session; phase = .ready
-        if let t = faceIdMatchedAt { faceIdMatchedAt = nil; Self.timing.notice("faceid_to_rows_ms=\(Int(Date().timeIntervalSince(t) * 1000)) items=\(l.items.count)") }
+        if let t = faceIdMatchedAt { faceIdMatchedAt = nil; 
+            #if DEBUG
+            Self.timing.notice("faceid_to_rows_ms=\(Int(Date().timeIntervalSince(t) * 1000)) items=\(l.items.count)")
+            #endif
+        }
         if mode == .save, let req = saveRequest { resolveSave(req) } else { fillWanted() }
     }
 
@@ -797,19 +790,14 @@ final class AutoFillModel: ObservableObject {
     /// What this unlock keeps of the secrets: see `AFItem`.
     private var keep: AFKeep { AFKeep(totp: mode == .codes, passwordsFor: mode == .save ? page : nil) }
 
-    /// `secret`: the Face ID or linked secret, opened without Argon2id (an old password-format blob opens once and is resealed).
-    private func open(sealed: Data, secret: Data? = nil, slot: KeyStore.SecretSlot = .bio, password: String = "", sealedSession: Data) async {
+    /// `secret`: the Face ID or linked secret, opened without Argon2id. A blob in the old (password) format does not open
+    /// here (no fallback): the extension hands over to the app, which opens it with the password and reseals.
+    private func open(sealed: Data, secret: Data, slot: KeyStore.SecretSlot = .bio, sealedSession: Data) async {
         let s = session, device = store.deviceId, keep = keep, ks = store
-        wrongPassword = false
-        let wasPassword = phase == .password
         phase = .loading
         let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
             do {
-                if let secret {
-                    try ks.unlockWithSecret(s, slot: slot, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device)
-                } else {
-                    try s.unlockPassword(sealed: sealed, password: password, sealedSession: sealedSession, deviceId: device)
-                }
+                try ks.unlockWithSecret(s, slot: slot, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device, passwordFallback: false)
                 let l = try Self.logins(s, keep: keep)
                 return .success(Loaded(items: l.items, usages: try Self.loadUsages(s), session: s, since: l.since))
             } catch { s.lock(); return .failure(error) }
@@ -819,7 +807,7 @@ final class AutoFillModel: ObservableObject {
             load(l)
             Task { await applyChanges(l.since, session: l.session, keep: keep) }
         case .failure(let e):
-            if wasPassword && AppModelMessage.isWrongPassword(e) { wrongPassword = true; phase = .password }
+            if KeyStore.isWrongFormat(e) { phase = .handOver }
             else { phase = .error(AppModelMessage.text(e)) }
         }
     }
@@ -970,7 +958,6 @@ struct AFMessage: View {
 struct AutoFillSheet: View {
     @EnvironmentObject var m: AutoFillModel
     @Environment(\.theme) private var t
-    @State private var password = ""
 
     var body: some View {
         NavigationStack {
@@ -993,7 +980,7 @@ struct AutoFillSheet: View {
     @ViewBuilder private var content: some View {
         switch m.phase {
         case .locked, .loading: locked
-        case .password: passwordEntry
+        case .handOver: handOver
         case .ready:
             switch m.mode {
             case .codes: codes
@@ -1012,7 +999,7 @@ struct AutoFillSheet: View {
                       : m.mode == .codes
                       ? String(localized: "Unlock to see the one-time codes saved for this site. Nothing is filled until you pick one.")
                       : m.isLocal
-                      ? String(localized: "Use Face ID, or open Beebeeb Pass and unlock it with your password. Nothing is filled until you pick a login.")
+                      ? String(localized: "Use Face ID, or open Beebeeb Pass to unlock it. Nothing is filled until you pick a login.")
                       : String(localized: "Unlock to see the logins saved for this site. Nothing is filled until you pick one."),
                   titleId: "af-locked", offlineBadge: m.isLocal)
             .safeAreaInset(edge: .bottom) {
@@ -1021,30 +1008,20 @@ struct AutoFillSheet: View {
                                   busy: m.phase == .loading, id: "af-face-id") {
                         Task { await m.unlockWithFaceId() }
                     }
-                    if !m.isLinked && !m.isLocal {
-                        Button("Use password") { m.phase = .password }.font(.headline).foregroundStyle(.primary)
-                            .padding(.vertical, 8).accessibilityIdentifier("af-use-password")
-                    }
                 }
                 .padding(.horizontal, 20).padding(.bottom, 8)
             }
     }
 
-    private var passwordEntry: some View {
-        ScrollView {
-            VStack(spacing: 14) {
-                Text("Enter your password").font(.title2.weight(.semibold)).padding(.top, 20).accessibilityAddTraits(.isHeader)
-                BBField(label: String(localized: "Password"), icon: "lock", text: $password, secure: true, id: "af-password",
-                        onSubmit: { Task { await m.unlock(password: password) } }) { EmptyView() }
-                if m.wrongPassword { ErrorLine(text: String(localized: "Wrong password. Try again.")) }
-                PrimaryButton(title: String(localized: "Unlock"), id: "af-unlock") { Task { await m.unlock(password: password) } }
-                if m.hasFaceId {
-                    Button("Use Face ID") { Task { await m.unlockWithFaceId() } }.font(.headline)
-                }
+    /// The extension never asks for the password (it would run Argon2id, 256 MiB, in an extension): the app unlocks the vault.
+    private var handOver: some View {
+        AFMessage(symbol: "lock", title: String(localized: "Open Beebeeb Pass to unlock"),
+                  text: String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here again. Nothing is filled until you pick a login."),
+                  titleId: "af-hand-over")
+            .safeAreaInset(edge: .bottom) {
+                Button("Cancel") { m.close() }.font(.headline).foregroundStyle(.primary).padding(.vertical, 8)
+                    .accessibilityIdentifier("af-hand-over-cancel").padding(.horizontal, 20).padding(.bottom, 8)
             }
-            .padding(.horizontal, 20)
-        }
-        .scrollBounceBehavior(.basedOnSize)
     }
 
     // PI-S08 / S08b / 09d / 09e: ranked sections, then search over the whole vault
@@ -1092,8 +1069,7 @@ struct AutoFillSheet: View {
                 // PI-S08: the search field sits under the list, the footer line under it.
                 Section { AFSearchField(prompt: "Search all logins", active: false) } footer: {
                     Label {
-                        if m.unlockedWithPassword { Text("Unlocked with your password. Pass only sees this site.") }
-                        else { Text("Unlocked with Face ID. Pass only sees this site.") }
+                        Text("Unlocked with Face ID. Pass only sees this site.")
                     } icon: { Image(systemName: "checkmark").foregroundStyle(t.green).accessibilityHidden(true) }.font(.footnote).foregroundStyle(t.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1192,8 +1168,7 @@ struct AutoFillSheet: View {
                 VStack(spacing: 8) {
                     if m.linkedGone {
                         EmptyView()
-                    } else if m.killedBefore && m.hasFaceId {
-                        PrimaryButton(title: String(localized: "Use Face ID"), id: "af-retry") { Task { await m.unlockWithFaceId() } }
+
                     } else if m.signedIn {
                         PrimaryButton(title: String(localized: "Try again"), id: "af-retry") { Task { await m.start() } }
                     }
