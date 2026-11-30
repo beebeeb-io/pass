@@ -59,8 +59,7 @@ struct SignInView: View {
 
     private func viaDevice() {
         guard !app.busy else { return }
-        guard !email.isEmpty, !password.isEmpty else { app.error = "Enter your email and password first. Another device approves a sign-in for this account."; return }
-        Task { await app.signInViaDevice(email: email.trimmingCharacters(in: .whitespaces), password: password) }
+        Task { await app.signInWithoutPassword() }
     }
 
     var body: some View {
