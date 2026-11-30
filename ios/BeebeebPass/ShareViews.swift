@@ -1475,6 +1475,7 @@ struct WaitingInviteView: View {
     @EnvironmentObject var shares: ShareModel
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     let invite: InviteRow
     private var name: String { invite.vaultName ?? String(localized: "Shared vault", comment: "Stands in for the name of a shared vault") }
     private var from: String { senderLabel(invite.inviterEmail) }
@@ -1482,7 +1483,8 @@ struct WaitingInviteView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.md) {
-                HStack(spacing: 14) {
+                // The accessibility sizes put the tile above the name so the name gets the full width.
+                (typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 14))) {
                     Image(systemName: "person.2").font(.title).foregroundStyle(t.textSecondary).frame(width: tile, height: tile)
                         .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
