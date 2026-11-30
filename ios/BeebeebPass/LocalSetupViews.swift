@@ -266,7 +266,7 @@ struct SharedFile: Identifiable { let id = UUID(); let url: URL }
 
 /// Files that hold secrets and are handed to the share sheet; swept from the temp folder at every launch.
 enum SecretFile {
-    static let leftoverNames = ["beebeeb-master-key.txt", "import-report.csv", "beebeeb-pass.bbpass-backup"]
+    static let leftoverNames = ["beebeeb-master-key.txt", "import-report.csv", "beebeeb-pass.bbpass-backup", "beebeeb-pass-backup.bbpass"]
 
     /// Writes `text` into `dir` (default: the temp folder) with complete file protection; returns its URL.
     static func write(_ name: String, _ text: String, in dir: URL = FileManager.default.temporaryDirectory) -> URL? {
