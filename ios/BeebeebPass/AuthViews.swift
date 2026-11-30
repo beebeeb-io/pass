@@ -53,8 +53,9 @@ struct SignInView: View {
 
     private static let mismatchCopy = "That email and password do not match an account. Nothing was unlocked."
     private var mismatch: Bool { app.error == "Wrong email or password." }
-    private static let endedNotice = "Sign in again"
-    private static let web = "https://app.beebeeb.io"
+    /// ContinueModel's text, compared as the same localized value so the check holds in every language.
+    private static let endedNotice = String(localized: "Sign in again to open Pass", comment: "Notice on the sign-in screen: the Drive link is gone")
+    @State private var trouble = false
 
     private func viaDevice() {
         guard !app.busy else { return }
@@ -66,6 +67,9 @@ struct SignInView: View {
         if app.link != nil { DeviceLinkView() } else {
             form.fullScreenCover(isPresented: Binding(get: { app.continueState != .idle }, set: { if !$0 { app.cancelContinue() } })) {
                 ContinueAsView()
+            }
+            .fullScreenCover(isPresented: $trouble) {
+                TroubleView(email: email, viaDevice: { trouble = false; viaDevice() }).environmentObject(app).environment(\.theme, t)
             }
         }
     }
@@ -112,13 +116,11 @@ struct SignInView: View {
                     .accessibilityIdentifier("error")
             }
             HStack {
-                if let u = URL(string: Self.web + "/forgot-password") {
-                    Link("Forgot password?", destination: u).underline().accessibilityIdentifier("forgot-password")
-                }
+                Button("Forgot password?") { trouble = true }.underline().accessibilityIdentifier("forgot-password")
                 Spacer(minLength: 0)
                 // "Use a passkey" does nothing yet: hidden under the NEEDS DATA rule (PI-A03 shows it once passkeys exist).
             }.font(.subheadline).fixedSize(horizontal: false, vertical: true).foregroundStyle(t.textSecondary)
-            ErrorLine(text: mismatch || (app.error ?? "").hasPrefix(Self.endedNotice) ? nil : app.error)
+            ErrorLine(text: mismatch || app.error == Self.endedNotice ? nil : app.error)
         }
     }
 
@@ -141,7 +143,7 @@ struct SignInView: View {
                             .font(.body).foregroundStyle(t.textSecondary)
                             .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                     }
-                    if let notice = app.error, notice.hasPrefix(Self.endedNotice) {
+                    if let notice = app.error, notice == Self.endedNotice {
                         ContinueNotice(title: notice, text: "Your iPhone passcode was turned off. Nothing in your vault was lost.", id: "session-ended")
                     }
                     if let card = app.driveCard {
@@ -230,66 +232,55 @@ struct SecondFactorView: View {
     }
 }
 
-/// PI-A23/A24: first sign-in on this device, the 12 words bring the master key. One box per word; pasting
-/// the whole phrase into any box spreads it across the boxes.
+/// PI-K50/K51: no device is left, so the 12 words bring the master key. One box per word; pasting the whole
+/// phrase into any box spreads it. The words are proved against the account before anything is stored.
 struct RecoveryView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @State private var words = Array(repeating: "", count: 12)
+    @State private var lost = false
     @FocusState private var focus: Int?
 
     private var phrase: String { words.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: " ") }
     private var complete: Bool { !words.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
+    private var wrong: Bool { app.wrongWords && app.error == AppModel.wrongWordsCopy }
 
-    private func spread(_ i: Int, _ v: String) {
-        let parts = v.lowercased().split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "," }).map(String.init)
-        if parts.count == 1, v.last?.isWhitespace == true, i < 11 { words[i] = parts[0]; focus = i + 1; return }
-        guard parts.count > 1 else { words[i] = v.lowercased().filter { !$0.isWhitespace }; return }
-        for (k, p) in parts.enumerated() where i + k < 12 { words[i + k] = p }
-        focus = min(i + parts.count, 11)
-    }
-
-    private func box(_ i: Int) -> some View {
-        HStack(spacing: 8) {
-            Text("\(i + 1)").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 16, alignment: .trailing)
-            TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) }))
-                .font(.bbMono).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(i == 11 ? .go : .next)
-                .focused($focus, equals: i)
-                .onSubmit { if i < 11 { focus = i + 1 } else if complete { go() } }
-                .accessibilityIdentifier(i == 0 ? "phrase" : "word-\(i + 1)")
-        }
-        .padding(.horizontal, 10).frame(height: 44)
-        .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
-        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(focus == i ? t.accent : t.cardBorder, lineWidth: focus == i ? 2 : 0.5))
-    }
-
-    private func go() { Task { await app.finishWithPhrase(phrase) } }
+    private func go() { guard complete, !app.busy else { return }; Task { await app.finishWithPhrase(phrase) } }
 
     var body: some View {
+        if app.link != nil { DeviceLinkView() } else { content }
+    }
+
+    private var content: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Space.lg) {
+            VStack(alignment: .leading, spacing: Space.md) {
                 Text("Set up this device").font(.largeTitle.bold())
-                Text("This iPhone doesn't have your vault key yet. Enter your 12-word recovery phrase. Beebeeb never sees it.")
+                Text("This iPhone doesn't have your encryption keys yet. Restore them to continue.")
                     .font(.body).foregroundStyle(t.textSecondary)
-                Text("Your phrase, one word per box. Paste all 12 words into any box to fill them.")
-                    .font(.footnote).foregroundStyle(t.textTertiary)
-                VStack(spacing: 8) {
-                    ForEach(0..<4, id: \.self) { r in
-                        HStack(spacing: 8) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } }
-                    }
+                if wrong {
+                    LinkBanner(tone: .red, icon: "exclamationmark.circle", title: AppModel.wrongWordsCopy, text: String(localized: "Check them against what you saved. Nothing was restored."))
+                        .accessibilityIdentifier("words-wrong")
                 }
+                (Text("Your password is right. Enter your master key (12 words; paste all 12 into any box), or ")
+                 + Text("[approve from another device](beebeeb://approve)").underline() + Text("."))
+                    .font(.footnote).foregroundStyle(t.textTertiary)
+                    .environment(\.openURL, OpenURLAction { _ in Task { await app.beginLink() }; return .handled })
+                    .accessibilityIdentifier("approve-instead")
+                PhraseGrid(words: $words, focus: $focus, flagged: wrong, onDone: go)
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }.scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading, spacing: Space.md) {
-            ErrorLine(text: app.error)
-            PrimaryButton(title: "Unlock", busy: app.busy, id: "recover", action: go).disabled(!complete)
-            Button("I lost my recovery phrase") { if let u = URL(string: "https://app.beebeeb.io/recover-with-phrase") { UIApplication.shared.open(u) } }
-                .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
-                .accessibilityIdentifier("lost-phrase")
+                if !wrong { ErrorLine(text: app.error) }
+                PrimaryButton(title: "Restore keys", systemImage: "key", busy: app.busy, id: "recover", action: go).disabled(!complete)
+                Button("I've lost my master key") { lost = true }
+                    .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("lost-phrase")
             }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
         }
-        .authBack("Sign in", id: "recover-back") { Task { await app.signOut() } }
+        .authBack("Sign in", id: "recover-back") { app.wrongWords = false; Task { await app.signOut() } }
+        .fullScreenCover(isPresented: $lost) { LostKeyView().environmentObject(app).environment(\.theme, t) }
+        .onAppear { app.wrongWords = false; app.error = nil }
     }
 }
 
