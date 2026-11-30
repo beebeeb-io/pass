@@ -43,9 +43,8 @@ struct PasskeyCandidate: Identifiable, Hashable {
 
 @MainActor
 final class PasskeyModel: ObservableObject {
-    enum Phase: Equatable { case locked, password, loading, confirmRegister, pick, error(String) }
+    enum Phase: Equatable { case locked, handOver, loading, confirmRegister, pick, error(String) }
     @Published var phase: Phase = .locked
-    @Published var wrongPassword = false
     @Published var faceIdFailed = false
     @Published var candidates: [PasskeyCandidate] = []
     @Published var target = ""          // where a new passkey will be saved (a login title, or "New login")
@@ -103,13 +102,7 @@ final class PasskeyModel: ObservableObject {
 
     func start() async {
         if !isLocal && !isLinked && store.sealed == nil { phase = .error(String(localized: "Open Beebeeb Pass and sign in first.")); return }
-        #if DEBUG
-        // Simulator evidence: BB_PASSKEY_DEBUG_PASSWORD unlocks without a Face ID prompt (the sim has no enrolment).
-        if let pw = ProcessInfo.processInfo.environment["BB_PASSKEY_DEBUG_PASSWORD"] ?? UserDefaults(suiteName: GroupStorage.groupId)?.string(forKey: "bb-passkey-debug-password") {
-            await unlock(password: pw); return
-        }
-        #endif
-        if hasFaceId { await unlockWithFaceId() } else { phase = .password }
+        if hasFaceId { await unlockWithFaceId() } else { phase = .handOver }
     }
 
     /// Linked path for register and sign-in: one secret read (Face ID, the system offers the passcode), then `open`.
@@ -117,7 +110,9 @@ final class PasskeyModel: ObservableObject {
         guard store.sealedLinked != nil, store.sealedSession != nil else { markLinkedGone(); return }
         phase = .locked; faceIdFailed = false; linkedGone = false
         switch await store.linkedSecret(reason: String(localized: "Unlock Beebeeb Pass to use a passkey")) {
-        case .secret(let s): await open(secret: s, password: nil, linked: true)
+        case .secret(var s):
+            defer { s.resetBytes(in: 0..<s.count) }
+            await open(secret: s, linked: true)
         case .cancelled, .failed: faceIdFailed = true
         case .gone: markLinkedGone()
         }
@@ -133,50 +128,42 @@ final class PasskeyModel: ObservableObject {
         phase = .locked; faceIdFailed = false
         if isLocal {
             switch await store.localFaceIdSecretResult(reason: String(localized: "Unlock Beebeeb Pass to use a passkey")) {
-            case .secret(let s): await open(secret: s, password: nil)
+            case .secret(var s):
+                defer { s.resetBytes(in: 0..<s.count) }
+                await open(secret: s)
             case .cancelled, .failed: faceIdFailed = true
-            case .unavailable: phase = .password
+            case .unavailable: phase = .handOver
             }
         } else {
-            guard store.sealedBio != nil, store.sealedSession != nil else { phase = .password; return }
-            do { await open(secret: try await store.faceIdSecret(reason: String(localized: "Unlock Beebeeb Pass to use a passkey")), password: nil) }
-            catch { faceIdFailed = true }
+            guard store.sealedBio != nil, store.sealedSession != nil else { phase = .handOver; return }
+            do {
+                var s = try await store.faceIdSecret(reason: String(localized: "Unlock Beebeeb Pass to use a passkey"))
+                defer { s.resetBytes(in: 0..<s.count) }
+                await open(secret: s)
+            } catch { faceIdFailed = true }
         }
     }
 
-    func unlock(password: String) async {
-        if isLinked { await unlockLinked(); return }
-        await open(secret: nil, password: password)
-    }
-
-    private func open(secret: Data?, password: String?, linked: Bool = false) async {
-        let wasPassword = phase == .password
-        wrongPassword = false; phase = .loading
+    /// Opens with the Face ID or linked secret only; a password-format seal hands over to the app (no fallback).
+    private func open(secret: Data, linked: Bool = false) async {
+        phase = .loading
         let f = fetch, local = isLocal, acct = account, device = store.deviceId, ks = store
-        let sealed = linked ? store.sealedLinked : (secret != nil ? store.sealedBio : store.sealed), sealedSession = store.sealedSession
+        let sealed = linked ? store.sealedLinked : store.sealedBio, sealedSession = store.sealedSession
         let result: Result<PassSession, Error> = await Task.detached(priority: .userInitiated) {
             do {
                 if local {
-                    if let secret {
-                        return .success(try PassSession.localOpenSecret(storage: GroupStorage.shared, fetch: f,
-                                                                        credential: Self.localFaceCredential, secret: secret))
-                    }
-                    return .success(try PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: password ?? ""))
+                    return .success(try PassSession.localOpenSecret(storage: GroupStorage.shared, fetch: f,
+                                                                    credential: Self.localFaceCredential, secret: secret))
                 }
                 guard let sealed, let sealedSession else { throw PassFfiError.Failed(message: String(localized: "Open Beebeeb Pass and sign in first.")) }
-                if let secret {
-                    try ks.unlockWithSecret(acct, slot: linked ? .linked : .bio, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device)
-                } else {
-                    try acct.unlockPassword(sealed: sealed, password: password ?? "", sealedSession: sealedSession, deviceId: device)
-                }
+                try ks.unlockWithSecret(acct, slot: linked ? .linked : .bio, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device, passwordFallback: false)
                 return .success(acct)
             } catch { return .failure(error) }
         }.value
         switch result {
         case .failure(let e):
             if linked { markLinkedGone() }
-            else if wasPassword && AppModelMessage.isWrongPassword(e) { wrongPassword = true; phase = .password }
-            else if secret != nil { phase = .password }
+            else if isLocal || KeyStore.isWrongFormat(e) { phase = .handOver }
             else { phase = .error(AppModelMessage.text(e)) }
         case .success(let s):
             live = s; userVerified = true; stage = "unlocked"
@@ -382,7 +369,6 @@ struct PasskeySheet: View {
     @EnvironmentObject var m: PasskeyModel
     @Environment(\.theme) private var t
     @Environment(\.dynamicTypeSize) private var size
-    @State private var password = ""
     @State private var chosen = ""
 
     var body: some View {
@@ -402,7 +388,7 @@ struct PasskeySheet: View {
     @ViewBuilder private var content: some View {
         switch m.phase {
         case .locked, .loading: locked
-        case .password: passwordEntry
+        case .handOver: handOver
         case .confirmRegister: confirm
         case .pick: pick
         case .error(let msg): errorView(msg)
@@ -434,10 +420,6 @@ struct PasskeySheet: View {
                     PrimaryButton(title: String(localized: "Unlock with Face ID"), systemImage: "faceid", busy: m.phase == .loading, id: "pk-face-id") {
                         Task { await m.unlockWithFaceId() }
                     }
-                    if !m.isLinked {
-                        Button("Use password") { m.phase = .password }.font(.headline).foregroundStyle(.primary)
-                            .padding(.vertical, 8).accessibilityIdentifier("pk-use-password")
-                    }
                 }
                 .padding(.horizontal, 20).padding(.bottom, 8)
             }
@@ -459,18 +441,10 @@ struct PasskeySheet: View {
         }
     }
 
-    private var passwordEntry: some View {
-        ScrollView {
-            VStack(spacing: 14) {
-                Text("Enter your password").font(.title2.weight(.semibold)).padding(.top, 20).accessibilityAddTraits(.isHeader)
-                BBField(label: String(localized: "Password"), icon: "lock", text: $password, secure: true, id: "pk-password",
-                        onSubmit: { Task { await m.unlock(password: password) } }) { EmptyView() }
-                if m.wrongPassword { ErrorLine(text: String(localized: "Wrong password. Try again.")) }
-                PrimaryButton(title: String(localized: "Unlock"), id: "pk-unlock") { Task { await m.unlock(password: password) } }
-            }
-            .padding(.horizontal, 20)
-        }
-        .scrollBounceBehavior(.basedOnSize)
+    /// The extension never asks for the password (Argon2id, 256 MiB): the app unlocks the vault.
+    private var handOver: some View {
+        AFMessage(symbol: "lock", title: String(localized: "Open Beebeeb Pass to unlock"),
+                  text: String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here again."), titleId: "pk-hand-over")
     }
 
     // Registration after unlock (PI-O10b): the target login as the one row.
@@ -522,10 +496,6 @@ struct PasskeySheet: View {
                     VStack(spacing: 8) {
                         PrimaryButton(title: String(localized: "Continue with Face ID"), systemImage: "faceid", id: "pk-continue") {
                             if let c = m.candidates.first(where: { $0.id == chosen }) ?? m.candidates.first { Task { await m.sign(c) } }
-                        }
-                        if !m.isLinked {
-                            Button("Use a password instead") { m.phase = .password }.font(.headline).foregroundStyle(.primary)
-                                .padding(.vertical, 8).accessibilityIdentifier("pk-use-password")
                         }
                     }
                     .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)

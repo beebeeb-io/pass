@@ -95,8 +95,8 @@ impl PassSession {
     }
 
     /// Seals the unlocked master key under the 32-byte device secret (HKDF-SHA256, own salt, v2 header);
-    /// `unlock_secret` opens it. Open-verified before it returns: write it beside the old blob, rename
-    /// over, and only then drop the old one.
+    /// `unlock_secret` opens it. Open-verified before it returns, so a host that replaces the old blob
+    /// with it (the iOS host updates the keychain item in place) only ever writes a blob that opens.
     pub fn seal_master_key_secret(&self, secret: Vec<u8>) -> R<Vec<u8>> {
         let secret = zeroize::Zeroizing::new(secret);
         let g = self.ga()?;

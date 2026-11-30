@@ -46,11 +46,11 @@ pub fn open_master(sealed: &[u8], password: &str) -> Result<MasterKey, PassError
         beebeeb_core::blob::decrypt_blob(&kek.to_bytes(), blob)
             .map_err(|_| PassError::Auth("wrong_password".into()))?,
     );
-    let bytes: [u8; 32] = plain
-        .as_slice()
-        .try_into()
-        .map_err(|_| PassError::Auth("wrong_password".into()))?;
-    Ok(MasterKey::from_bytes(bytes))
+    let bytes = Zeroizing::new(
+        <[u8; 32]>::try_from(plain.as_slice())
+            .map_err(|_| PassError::Auth("wrong_password".into()))?,
+    );
+    Ok(MasterKey::from_bytes(*bytes))
 }
 
 /// Seals the session token under a key derived from the master key, bound to `device_id`.
@@ -99,18 +99,20 @@ fn secret_kek(secret: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, PassErr
 }
 
 /// Seals `master` under a random 32-byte device secret (HKDF-SHA256, no Argon2id):
-/// `magic+version(4) || salt(32) || nonce(12) || ciphertext`. The blob is open-verified before it is
+/// `magic+version(4) || salt(32) || nonce(12) || ciphertext`; the header (magic, version, salt) is the AEAD's
+/// associated data, so a flipped header byte fails to open. The blob is open-verified before it is
 /// returned, so a host that renames it over an older blob never loses the older one to a bad write.
 pub fn seal_master_secret(secret: &[u8], master: &MasterKey) -> Result<Vec<u8>, PassError> {
     let mut salt = [0u8; SECRET_SALT_LEN];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut salt);
     let kek = secret_kek(secret, &salt)?;
-    let blob = beebeeb_core::blob::encrypt_blob(&kek, &master.to_bytes()[..])
-        .map_err(|e| PassError::Encrypt(e.to_string()))?;
     let mut out = SECRET_MAGIC.to_vec();
     out.extend_from_slice(&salt);
+    let master_bytes = Zeroizing::new(master.to_bytes());
+    let blob = seal_raw_with_aad(&FileKey::from_bytes(*kek), &master_bytes[..], &out)
+        .map_err(|e| PassError::Encrypt(e.to_string()))?;
     out.extend_from_slice(&blob);
-    if open_master_secret(&out, secret)?.to_bytes() != master.to_bytes() {
+    if *Zeroizing::new(open_master_secret(&out, secret)?.to_bytes()) != *master_bytes {
         return Err(PassError::Encrypt("seal_verify".into()));
     }
     Ok(out)
@@ -127,15 +129,16 @@ pub fn open_master_secret(sealed: &[u8], secret: &[u8]) -> Result<MasterKey, Pas
     if sealed.len() != head + 60 || !sealed.starts_with(SECRET_MAGIC) {
         return Err(PassError::Auth("wrong_format".into()));
     }
-    let (salt, blob) = sealed[SECRET_MAGIC.len()..].split_at(SECRET_SALT_LEN);
+    let (header, blob) = sealed.split_at(head);
+    let salt = &header[SECRET_MAGIC.len()..];
     let kek = secret_kek(secret, salt)?;
     let plain = Zeroizing::new(
-        beebeeb_core::blob::decrypt_blob(&kek, blob)
+        open_raw_with_aad(&FileKey::from_bytes(*kek), blob, header)
             .map_err(|_| PassError::Auth("wrong_secret".into()))?,
     );
-    let bytes: [u8; 32] = plain
-        .as_slice()
-        .try_into()
-        .map_err(|_| PassError::Auth("wrong_secret".into()))?;
-    Ok(MasterKey::from_bytes(bytes))
+    let bytes = Zeroizing::new(
+        <[u8; 32]>::try_from(plain.as_slice())
+            .map_err(|_| PassError::Auth("wrong_secret".into()))?,
+    );
+    Ok(MasterKey::from_bytes(*bytes))
 }

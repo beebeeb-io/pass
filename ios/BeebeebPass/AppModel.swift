@@ -239,10 +239,14 @@ final class AppModel: ObservableObject {
             return
         }
         stage = .unlocked
+        #if DEBUG
         Self.timing.notice("faceid_to_unlocked_ms=\(Int(Date().timeIntervalSince(matchedAt) * 1000))")
+        #endif
         loadPeers()
         await loadVaults(ahead: ahead)
+        #if DEBUG
         Self.timing.notice("faceid_to_loaded_ms=\(Int(Date().timeIntervalSince(matchedAt) * 1000))")
+        #endif
     }
 
     // MARK: peer pins (core's peer store, sealed under the master key, kept in the keychain)
