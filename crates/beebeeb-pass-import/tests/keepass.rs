@@ -1,5 +1,5 @@
 use beebeeb_pass::model::{FieldKind, Item, ItemType};
-use beebeeb_pass_import::{Format, ImportError, guess, import};
+use beebeeb_pass_import::{guess, import, Format, ImportError};
 
 const NOW: i64 = 1_700_000_000_000;
 const MASTER: &str = "fixture-master-pw";
@@ -38,12 +38,11 @@ fn check_shared(items: &[Item]) {
     );
     assert_eq!(root.urls, ["https://example.test/login"]);
     assert_eq!(root.notes, "line one\nline two");
-    assert!(
-        root.totp
-            .as_deref()
-            .unwrap()
-            .starts_with("otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP")
-    );
+    assert!(root
+        .totp
+        .as_deref()
+        .unwrap()
+        .starts_with("otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP"));
     assert_eq!(field(root, "Recovery code"), Some("1111-2222"));
     assert!(root.favorite);
     assert_eq!(root.tags, ["work"]);
@@ -113,10 +112,7 @@ fn kdbx_fixture_fails_with_another_password() {
         Some("not-the-password"),
     )
     .unwrap_err();
-    assert!(
-        matches!(e, ImportError::Format("kdbx", ref m) if m == "wrong password"),
-        "{e}"
-    );
+    assert!(matches!(e, ImportError::WrongPassword), "{e}");
     assert!(import(Format::Kdbx, &fx("keepass.kdbx"), NOW, None).is_err());
     assert!(import(Format::Kdbx, &fx("keepass.kdbx"), NOW, Some("")).is_err());
     assert!(import(Format::Kdbx, b"garbage", NOW, Some(MASTER)).is_err());
