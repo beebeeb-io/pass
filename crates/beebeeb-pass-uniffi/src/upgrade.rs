@@ -269,6 +269,8 @@ impl PassSession {
             &mut journal,
         ))
         .map_err(code)?;
+        // Saved so `upgrade_finalize` (the verified-journal gate) can retire the local vault after this call.
+        save_journal(&b, &journal)?;
         if !verified(&report) {
             return Err(verify_failed());
         }

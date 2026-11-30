@@ -1,0 +1,115 @@
+{
+ "version": {
+  "major": 1,
+  "minor": 0
+ },
+ "exporterRpId": "example.org",
+ "exporterDisplayName": "Fictional",
+ "timestamp": 1700000000,
+ "accounts": [
+  {
+   "id": "AAAA",
+   "username": "u",
+   "email": "u@example.org",
+   "collections": [],
+   "items": [
+    {
+     "id": "TWFpbA",
+     "creationAt": 1600000000,
+     "modifiedAt": 1650000000,
+     "title": "Mail",
+     "scope": {
+      "urls": [
+       "https://mail.example.org"
+      ],
+      "androidApps": []
+     },
+     "credentials": [
+      {
+       "type": "basic-auth",
+       "username": {
+        "fieldType": "string",
+        "value": "a@example.org"
+       },
+       "password": {
+        "fieldType": "concealed-string",
+        "value": "pw-1"
+       }
+      }
+     ]
+    },
+    {
+     "id": "QmFuaw",
+     "creationAt": 1600000000,
+     "modifiedAt": 1650000000,
+     "title": "Bank",
+     "scope": {
+      "urls": [
+       "https://bank.example.org"
+      ],
+      "androidApps": []
+     },
+     "credentials": [
+      {
+       "type": "basic-auth",
+       "username": {
+        "fieldType": "string",
+        "value": "alice"
+       },
+       "password": {
+        "fieldType": "concealed-string",
+        "value": "pw-2"
+       }
+      }
+     ]
+    },
+    {
+     "id": "Q2hhdA",
+     "creationAt": 1600000000,
+     "modifiedAt": 1650000000,
+     "title": "Chat",
+     "scope": {
+      "urls": [
+       "https://chat.example.org"
+      ],
+      "androidApps": []
+     },
+     "credentials": [
+      {
+       "type": "basic-auth",
+       "username": {
+        "fieldType": "string",
+        "value": "bob"
+       },
+       "password": {
+        "fieldType": "concealed-string",
+        "value": "pw-3"
+       }
+      }
+     ]
+    },
+    {
+     "id": "cGs",
+     "creationAt": 1600000000,
+     "title": "Example passkey",
+     "scope": {
+      "urls": [
+       "https://example.org"
+      ]
+     },
+     "credentials": [
+      {
+       "type": "passkey",
+       "credentialId": "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",
+       "rpId": "example.org",
+       "username": "alice",
+       "userDisplayName": "Alice",
+       "userHandle": "dXNlci0x",
+       "key": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg7IlgxiCC3IkKzLhr1T7gTGYLLe_IlO5TMVEO_CnpRLGhRANCAAR4pdTcGuirrODSV12UmrCN9v0usSaOD6dw64GqxvedAoRoKsc3thsKeGEMzyenN4DK7zUF8wuHFYEEI5zohZHf"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

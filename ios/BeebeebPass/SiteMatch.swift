@@ -120,11 +120,16 @@ enum Site {
 
 // MARK: usage
 
-/// Last use per item per key (the host, and host + path), one per vault. Sealed by core as the JSON of a `note` item
-/// with one extra key; the file is simple on purpose: key -> unix milliseconds, newest wins.
+/// Last use per item per key (the host, and host + path), one per vault. Stored by core (`recordUse` / `lastUsed`),
+/// sealed with the vault key and synced with the vault, so "Recently used here" follows the person across devices.
+/// The old per-vault sealed file in the app group is merged in once (newest wins), then deleted.
 struct LoginUsage {
+    typealias UsageMap = [String: [String: Int64]]
+
     let vaultId: String
-    private var map: [String: [String: Int64]] = [:]
+    private var map: UsageMap = [:]
+    /// Uses recorded since load, not yet handed to core.
+    private var pending: [(item: String, key: String, ms: Int64)] = []
 
     nonisolated static let maxKeys = 20
     nonisolated static let maxAgeDays = 400
@@ -137,17 +142,53 @@ struct LoginUsage {
         return c.appendingPathComponent("usage", isDirectory: true).appendingPathComponent(safe + ".bin")
     }
 
-    nonisolated static func load(session: PassSession, vaultId: String) -> LoginUsage {
-        var u = LoginUsage(vaultId: vaultId)
-        guard let url = fileURL(vaultId), let data = try? Data(contentsOf: url),
+    /// Merges `local` into `synced`, newest time per (item, key) winning. `push` is every entry whose time beats
+    /// (or is missing from) `synced`: what core must still be told.
+    nonisolated static func merge(local: UsageMap, into synced: UsageMap) -> (merged: UsageMap, push: [(item: String, key: String, ms: Int64)]) {
+        var merged = synced
+        var push: [(item: String, key: String, ms: Int64)] = []
+        for (item, keys) in local {
+            for (key, ms) in keys where ms > (merged[item]?[key] ?? Int64.min) {
+                merged[item, default: [:]][key] = ms
+                push.append((item, key, ms))
+            }
+        }
+        return (merged, push)
+    }
+
+    /// The old file's map, nil when there is none or it cannot be opened.
+    nonisolated private static func readLegacy(session: PassSession, vaultId: String, url: URL) -> UsageMap? {
+        guard let data = try? Data(contentsOf: url),
               let json = try? session.openItem(vaultId: vaultId, itemId: vaultId, envelope: data),
               let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-              let raw = o["usage"] as? [String: Any] else { return u }
+              let raw = o["usage"] as? [String: Any] else { return nil }
+        var out: UsageMap = [:]
         for (item, keys) in raw {
             guard let k = keys as? [String: Any] else { continue }
             var m: [String: Int64] = [:]
             for (key, v) in k { if let n = (v as? NSNumber)?.int64Value { m[key] = n } }
-            if !m.isEmpty { u.map[item] = m }
+            if !m.isEmpty { out[item] = m }
+        }
+        return out
+    }
+
+    nonisolated static func load(session: PassSession, vaultId: String) -> LoginUsage {
+        var u = LoginUsage(vaultId: vaultId)
+        let synced = (try? session.lastUsed(vaultId: vaultId)) ?? [:]
+        u.map = synced
+        // First launch after the update: fold the old file in, tell core, and only then delete the file.
+        if let url = fileURL(vaultId), FileManager.default.fileExists(atPath: url.path) {
+            if let local = readLegacy(session: session, vaultId: vaultId, url: url) {
+                let r = merge(local: local, into: synced)
+                var ok = true
+                for p in r.push {
+                    do { try session.recordUse(vaultId: vaultId, itemId: p.item, key: p.key, atMs: p.ms) } catch { ok = false; break }
+                }
+                if ok { u.map = r.merged; try? FileManager.default.removeItem(at: url) }
+            } else {
+                // Unreadable file (wrong key, corrupt): nothing to keep.
+                try? FileManager.default.removeItem(at: url)
+            }
         }
         u.prune(now: .now)
         return u
@@ -157,7 +198,8 @@ struct LoginUsage {
         let ms = Int64(at.timeIntervalSince1970 * 1000)
         var m = map[itemId] ?? [:]
         m[page.host] = max(m[page.host] ?? 0, ms)
-        if !page.path.isEmpty { m[page.label] = max(m[page.label] ?? 0, ms) }
+        pending.append((itemId, page.host, ms))
+        if !page.path.isEmpty { m[page.label] = max(m[page.label] ?? 0, ms); pending.append((itemId, page.label, ms)) }
         map[itemId] = m
         prune(now: at)
     }
@@ -199,22 +241,11 @@ struct LoginUsage {
         return date(map[itemId]?.values.max())
     }
 
-    /// Seals through core and writes the vault's file atomically. DEBUG `BB_DEBUG_USAGE=1` writes nothing.
+    /// Hands the uses recorded since load to core (offline-safe: core queues them for the next sync).
+    /// DEBUG `BB_DEBUG_USAGE=1` writes nothing.
     func save(session: PassSession, vaultId: String) {
         if Self.debugDate != nil { return }
-        guard let url = Self.fileURL(vaultId) else { return }
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        let item: [String: Any] = [
-            "v": 2, "type": "note", "title": "usage", "fields": [], "sections": [], "urls": [], "notes": "", "tags": [],
-            "favorite": false, "pinned": false, "passkeys": [], "attachments": [], "created": now, "updated": now,
-            "usage": map,
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: item),
-              let json = String(data: data, encoding: .utf8),
-              let sealed = try? session.sealItem(vaultId: vaultId, itemId: vaultId, itemJson: json) else { return }
-        let fm = FileManager.default
-        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? sealed.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        for p in pending { try? session.recordUse(vaultId: vaultId, itemId: p.item, key: p.key, atMs: p.ms) }
     }
 
     static func removeAll() {

@@ -87,7 +87,8 @@ final class DowngradeModel: ObservableObject {
         let s = app.session
         _ = await Task.detached { () -> Bool in
             do {
-                let secret = try KeyStore().localFaceIdEnable()
+                var secret = try KeyStore().localFaceIdEnable()
+                defer { KeyStore.wipe(&secret) }
                 do { try s.localAddSecret(credential: "face-id", secret: secret) }
                 catch { KeyStore().localFaceIdDisable(); throw error }
                 return true

@@ -338,7 +338,6 @@ struct LocalSetupView: View {
     var body: some View {
         switch step {
         case .master: LocalMasterKeyView()
-        case .confirm: LocalMasterKeyView()
         case .password: LocalPasswordView()
         case .faceId: FaceIdOfferView(local: true)
         case .autofill: AutoFillOfferView(local: true)
@@ -347,14 +346,15 @@ struct LocalSetupView: View {
     }
 }
 
-/// PI-K10: the 12 words, once. No Later, no skip.
+/// PI-K10: the 12 words and the saved tick. No Later, no skip, no re-typing.
 struct LocalMasterKeyView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @Environment(\.dynamicTypeSize) private var sizeCategory
     @State private var saved = false
     @State private var copied = false
-    @State private var shared: SharedFile?
+    @State private var exporting = false
+    @State private var kit = KitDocument(text: "")
 
     private var text: String { app.localWords.joined(separator: " ") }
 
@@ -368,7 +368,8 @@ struct LocalMasterKeyView: View {
     private func save() {
         let body = "Beebeeb master key\n\n" + app.localWords.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
             + "\n\nAnyone with these words can open your vault. Keep this file somewhere safe, outside Beebeeb.\n"
-        if let u = tempFile("beebeeb-master-key.txt", body) { shared = SharedFile(url: u) }
+        // Handed to the system file exporter: the person picks where it goes. Never written by the app, never logged.
+        kit = KitDocument(text: body); exporting = true
     }
 
     private var copyButton: some View {
@@ -410,13 +411,24 @@ struct LocalMasterKeyView: View {
             .padding(.horizontal, 20).padding(.bottom, 12)
         }
         .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: "I saved it, verify", busy: false, id: "master-verify") { app.localMasterSaved() }
+            PrimaryButton(title: "Continue", busy: false, id: "master-continue") { app.localMasterSaved() }
                 .disabled(!saved)
                 .padding(.horizontal, 20).padding(.bottom, 12)
         }
         .localNav(back: "Welcome", id: "master-back") { app.cancelLocalSetup() }
-        .sheet(item: $shared) { f in ShareFileSheet(url: f.url) { try? FileManager.default.removeItem(at: f.url); shared = nil } }
+        .fileExporter(isPresented: $exporting, document: kit, contentType: .plainText, defaultFilename: "beebeeb-master-key") { _ in
+            kit = KitDocument(text: "")
+        }
     }
+}
+
+/// The master-key copy as a plain text document for `.fileExporter`.
+struct KitDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.plainText] }
+    var text: String
+    init(text: String) { self.text = text }
+    init(configuration: ReadConfiguration) throws { text = String(decoding: configuration.file.regularFileContents ?? Data(), as: UTF8.self) }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: Data(text.utf8)) }
 }
 
 /// PI-K12 / PI-K12b: the password for this device. Continue writes the vault.
