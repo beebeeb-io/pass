@@ -86,7 +86,7 @@ struct StatusPill: View {
     var kind: Kind = .green
     var id: String
     var body: some View {
-        let c = kind == .green ? t.green : t.redText
+        let c = kind == .green ? t.greenText : t.redText
         HStack(spacing: 4) {
             Image(systemName: icon).font(.caption2.weight(.bold)).accessibilityHidden(true)
             Text(text).font(.caption.weight(.semibold))

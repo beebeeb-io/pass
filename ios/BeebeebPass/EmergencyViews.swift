@@ -231,7 +231,7 @@ private struct EmergencyPill: View {
     let text: String
     let kind: Kind
     var body: some View {
-        let c: Color = kind == .green ? t.green : kind == .amber ? t.accentDeep : t.textSecondary
+        let c: Color = kind == .green ? t.greenText : kind == .amber ? t.accentDeep : t.textSecondary
         HStack(spacing: 5) {
             if kind == .green { Circle().fill(c).frame(width: 5, height: 5).accessibilityHidden(true) }
             Text(text).font(.caption.weight(.semibold))
@@ -366,7 +366,7 @@ struct EmergencyAccessView: View {
                     Text("No trusted contacts yet").foregroundStyle(t.textSecondary).accessibilityIdentifier("emergency-empty")
                 }
                 ForEach(model.granted) { g in link(g) }
-            } header: { Text("Trusted contacts") }
+            } header: { Text("Trusted contacts").sectionText() }
 
             Section {
                 GlassButton(title: String(localized: "Add a trusted contact"), systemImage: "plus", id: "emergency-add") { adding = true }.tint(t.text)
@@ -378,7 +378,7 @@ struct EmergencyAccessView: View {
             if !model.received.isEmpty {
                 Section {
                     ForEach(model.received) { g in link(g) }
-                } header: { Text("People who trust you") }
+                } header: { Text("People who trust you").sectionText() }
             }
         }
         .bbList(t)

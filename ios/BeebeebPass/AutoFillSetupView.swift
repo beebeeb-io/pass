@@ -30,7 +30,7 @@ struct AutoFillSetupView: View {
                     step(2, "Turn on AutoFill Passwords and Passkeys.")
                     step(3, "Under AutoFill From, choose Pass.")
                 } footer: {
-                    Text("Pass is asked for logins only when you tap a login field. It never sees the other apps you use.")
+                    Text("Pass is asked for logins only when you tap a login field. It never sees the other apps you use.").sectionText()
                 }
                 if !autofill.isOn {
                     Section {

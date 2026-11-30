@@ -5,7 +5,7 @@ struct AccountEntryView: View {
     let itemId: String
     var body: some View {
         List {
-            Text("Coming soon").foregroundStyle(.secondary).accessibilityIdentifier("accountEntryView-coming-soon")
+            Text("Coming soon").sectionText().accessibilityIdentifier("accountEntryView-coming-soon")
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Beebeeb account").navigationBarTitleDisplayMode(.inline)

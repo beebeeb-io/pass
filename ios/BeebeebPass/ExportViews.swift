@@ -4,7 +4,7 @@ import SwiftUI
 struct ExportView: View {
     var body: some View {
         List {
-            Text("Coming soon").foregroundStyle(.secondary).accessibilityIdentifier("exportView-coming-soon")
+            Text("Coming soon").sectionText().accessibilityIdentifier("exportView-coming-soon")
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Export").navigationBarTitleDisplayMode(.inline)
