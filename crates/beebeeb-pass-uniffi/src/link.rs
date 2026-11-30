@@ -56,6 +56,51 @@ impl PassSession {
         })
     }
 
+    /// New device that never signed in: opens a link with no session. Same JSON as `link_start`. The
+    /// per-link bearer stays inside; the approver learns `link_id` from the host's QR and types `code`.
+    pub fn link_start_anon(self: Arc<Self>, device_name: String) -> R<String> {
+        on_worker(move || {
+            let driver = self.g().driver.clone();
+            json(&block_on(core::link_start_anon(&driver, &device_name))?)
+        })
+    }
+
+    /// Short code (`"123 456"`) both screens show once the approver answered; empty before.
+    pub fn link_short_code(self: Arc<Self>, link_id: String) -> String {
+        on_worker(move || core::link_short_code(&link_id).unwrap_or_default())
+    }
+
+    /// After `"approved"` on an anonymous link: adopts the session the approval minted and seals the key
+    /// for this device only under `device_secret` (the blob for `open_master_secret`). No password.
+    pub fn link_finish_device(
+        self: Arc<Self>,
+        link_id: String,
+        device_secret: Vec<u8>,
+    ) -> R<Vec<u8>> {
+        on_worker(move || {
+            let mut g = self.g();
+            Ok(block_on(core::link_finish_device(
+                &mut g.auth,
+                &link_id,
+                &device_secret,
+            ))?)
+        })
+    }
+
+    /// Approver of an anonymous link: JSON `{device_name, short_code}` to compare, or `""` while the new
+    /// device has not answered (call again shortly). Then `link_approve_typed` approves.
+    pub fn link_anon_review(self: Arc<Self>, link_id: String, code: String) -> R<String> {
+        on_worker(move || {
+            let g = self.g();
+            Ok(
+                match block_on(core::link_anon_review_session(&g.auth, &link_id, &code))? {
+                    Some(r) => json(&r)?,
+                    None => String::new(),
+                },
+            )
+        })
+    }
+
     /// `"waiting" | "approved" | "denied" | "expired"`. A wrong code is an error.
     pub fn link_poll(self: Arc<Self>, link_id: String) -> R<String> {
         on_worker(move || {

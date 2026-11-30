@@ -61,9 +61,18 @@ enum NewState {
 
 struct ApproverState {
     approver: TypedCodeApprover,
+    /// Our own PAKE message, for the short code both screens show.
+    outbound: Vec<u8>,
+    device_name: String,
 }
 
 thread_local! {
+    /// Per-link bearer secret of a link started without sign-in (new device only).
+    static ANON_SECRETS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    /// Session minted for an approved anonymous link, until [`link_finish_device`] adopts it.
+    static ANON_SESSIONS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    /// Short code (from the PAKE transcript) of a new-device link, once the approver answered.
+    static SHORT_CODES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
     static NEW: RefCell<HashMap<String, NewState>> = RefCell::new(HashMap::new());
     static APPROVERS: RefCell<HashMap<String, ApproverState>> = RefCell::new(HashMap::new());
 }
@@ -100,6 +109,48 @@ fn seg(id: &str) -> Result<&str, PassError> {
     Ok(id)
 }
 
+/// Header carrying the per-link bearer secret of an anonymous link.
+const SECRET_HEADER: &str = "X-Device-Link-Secret";
+
+/// `call` for a new-device route: an anonymous link authenticates with its bearer secret, a signed-in one
+/// with the driver's session.
+async fn rcall<D: HttpDriver, R: serde::de::DeserializeOwned>(
+    driver: &D,
+    id: &str,
+    method: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> Result<R, PassError> {
+    let secret = ANON_SECRETS.with(|m| m.borrow().get(id).cloned());
+    let Some(secret) = secret else {
+        return call(driver, method, path, body).await;
+    };
+    let (status, text) = driver
+        .request_with_headers(
+            method,
+            path,
+            body.map(|b| b.to_string()),
+            &[(SECRET_HEADER, secret.as_str())],
+        )
+        .await?;
+    Ok(crate::http::parse(status, &text)?)
+}
+
+/// The short code both screens show, derived from the two PAKE messages of the link (equal on both
+/// sides only when the same two parties talked): six digits, `123 456`.
+fn short_code(new_device_msg: &[u8], approver_msg: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"beebeeb/pass/link-short-code/v1");
+    for part in [new_device_msg, approver_msg] {
+        h.update((part.len() as u32).to_be_bytes());
+        h.update(part);
+    }
+    let d = h.finalize();
+    let n = u32::from_be_bytes([d[0], d[1], d[2], d[3]]) % 1_000_000;
+    format!("{:03} {:03}", n / 1000, n % 1000)
+}
+
 async fn call<D: HttpDriver, R: serde::de::DeserializeOwned>(
     driver: &D,
     method: &str,
@@ -127,6 +178,9 @@ struct ResultAnswer {
     nonce: Option<String>,
     #[serde(default)]
     ciphertext: Option<String>,
+    /// Only an anonymous link, once, with the approval: the session minted for this device.
+    #[serde(default)]
+    session_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -252,6 +306,13 @@ pub fn link_qr_payload(link_id: &str) -> Option<String> {
 /// abandoned link leaves no key in memory. Unknown ids are a no-op.
 pub fn link_cancel(link_id: &str) {
     NEW.with(|m| m.borrow_mut().remove(link_id));
+    forget_anon(link_id);
+}
+
+fn forget_anon(link_id: &str) {
+    ANON_SECRETS.with(|m| m.borrow_mut().remove(link_id));
+    ANON_SESSIONS.with(|m| m.borrow_mut().remove(link_id));
+    SHORT_CODES.with(|m| m.borrow_mut().remove(link_id));
 }
 
 /// Drops every link state on this thread: new-device links (an approved master key included) and approver
@@ -259,6 +320,9 @@ pub fn link_cancel(link_id: &str) {
 pub fn link_clear_all() {
     NEW.with(|m| m.borrow_mut().clear());
     APPROVERS.with(|m| m.borrow_mut().clear());
+    ANON_SECRETS.with(|m| m.borrow_mut().clear());
+    ANON_SESSIONS.with(|m| m.borrow_mut().clear());
+    SHORT_CODES.with(|m| m.borrow_mut().clear());
 }
 
 /// New device: one poll. Also answers the approver's typed-code message when it has arrived.
@@ -286,8 +350,9 @@ async fn poll_step<D: HttpDriver>(
         s @ NewState::Approved(_) => return (Ok(LinkStatus::Approved), Some(s)),
         s => s,
     };
-    let result: ResultAnswer = match call(
+    let result: ResultAnswer = match rcall(
         driver,
+        id,
         "GET",
         &format!("/v1/devices/link/{id}/result"),
         None,
@@ -295,13 +360,24 @@ async fn poll_step<D: HttpDriver>(
     .await
     {
         Ok(r) => r,
+        // An anonymous link that expired or was already consumed answers 410.
+        Err(PassError::Transport(crate::error::TransportError::Http { status: 410, .. })) => {
+            forget_anon(id);
+            return (Ok(LinkStatus::Expired), None);
+        }
         Err(e) => return (Err(e), Some(state)),
     };
     match result.status.as_str() {
         "pending" => {}
         "denied" => return (Ok(LinkStatus::Denied), None),
         "expired" => return (Ok(LinkStatus::Expired), None),
-        "approved" => return approved_step(id, state, &result),
+        "approved" => {
+            // The answer carries the session once and the link is consumed: keep it before anything can fail.
+            if let Some(t) = result.session_token.clone() {
+                ANON_SESSIONS.with(|m| m.borrow_mut().insert(id.to_string(), t));
+            }
+            return approved_step(id, state, &result);
+        }
         _ => return (Err(bad("link: link is no longer pending")), None),
     }
     // Still pending: a typed-code approver may have spoken first.
@@ -309,8 +385,9 @@ async fn poll_step<D: HttpDriver>(
         return (Ok(LinkStatus::Waiting), Some(state));
     };
     // `role` names the caller, not the message: the relay answers with the other side's message.
-    let pake: PakeAnswer = match call(
+    let pake: PakeAnswer = match rcall(
         driver,
+        id,
         "GET",
         &format!("/v1/devices/link/{id}/pake?role=new_device"),
         None,
@@ -333,15 +410,22 @@ async fn poll_step<D: HttpDriver>(
         Err(e) => return (Err(core_err(e)), None),
     };
     let body = serde_json::json!({ "role": "new_device", "message": STANDARD.encode(&outbound) });
-    match call::<D, serde_json::Value>(
+    match rcall::<D, serde_json::Value>(
         driver,
+        id,
         "POST",
         &format!("/v1/devices/link/{id}/pake"),
         Some(body),
     )
     .await
     {
-        Ok(_) => (Ok(LinkStatus::Waiting), Some(NewState::Typed(receiver))),
+        Ok(_) => {
+            SHORT_CODES.with(|m| {
+                m.borrow_mut()
+                    .insert(id.to_string(), short_code(&outbound, &message))
+            });
+            (Ok(LinkStatus::Waiting), Some(NewState::Typed(receiver)))
+        }
         // The answer did not reach the relay and the link is consumed: the user starts a new link.
         Err(e) => (Err(e), None),
     }
@@ -460,25 +544,7 @@ pub async fn link_approve_typed_with_master<D: HttpDriver>(
 ) -> Result<(), PassError> {
     let id = seg(link_id)?;
     if !APPROVERS.with(|m| m.borrow().contains_key(id)) {
-        let d: DetailAnswer = call(driver, "GET", &format!("/v1/devices/link/{id}"), None).await?;
-        if d.status != "pending" {
-            return Err(bad("link: link is no longer pending"));
-        }
-        let session_id = b64_fixed::<16>(Some(&d.session_id))?;
-        let (approver, outbound) =
-            TypedCodeApprover::start(code, &session_id, &d.device_name).map_err(core_err)?;
-        let body = serde_json::json!({ "role": "approver", "message": STANDARD.encode(&outbound) });
-        call::<D, serde_json::Value>(
-            driver,
-            "POST",
-            &format!("/v1/devices/link/{id}/pake"),
-            Some(body),
-        )
-        .await?;
-        APPROVERS.with(|m| {
-            m.borrow_mut()
-                .insert(id.to_string(), ApproverState { approver })
-        });
+        approver_start(driver, id, code).await?;
     }
     let pake: PakeAnswer = call(
         driver,
@@ -496,7 +562,7 @@ pub async fn link_approve_typed_with_master<D: HttpDriver>(
         }
     }
     let message = b64_vec(pake.message.as_deref())?;
-    let ApproverState { approver } = APPROVERS
+    let ApproverState { approver, .. } = APPROVERS
         .with(|m| m.borrow_mut().remove(id))
         .ok_or_else(|| bad("link: unknown link"))?;
     let confirmed = match approver.confirm(&message) {
@@ -528,6 +594,190 @@ pub async fn link_approve_typed_with_master<D: HttpDriver>(
     )
     .await?;
     Ok(())
+}
+
+/// Approver: reads the link, answers the new device's PAKE message with the typed `code` and stores the
+/// approver state (the first step of [`link_approve_typed_with_master`]).
+async fn approver_start<D: HttpDriver>(driver: &D, id: &str, code: &str) -> Result<(), PassError> {
+    let d: DetailAnswer = call(driver, "GET", &format!("/v1/devices/link/{id}"), None).await?;
+    if d.status != "pending" {
+        return Err(bad("link: link is no longer pending"));
+    }
+    let session_id = b64_fixed::<16>(Some(&d.session_id))?;
+    let (approver, outbound) =
+        TypedCodeApprover::start(code, &session_id, &d.device_name).map_err(core_err)?;
+    let body = serde_json::json!({ "role": "approver", "message": STANDARD.encode(&outbound) });
+    call::<D, serde_json::Value>(
+        driver,
+        "POST",
+        &format!("/v1/devices/link/{id}/pake"),
+        Some(body),
+    )
+    .await?;
+    APPROVERS.with(|m| {
+        m.borrow_mut().insert(
+            id.to_string(),
+            ApproverState {
+                approver,
+                outbound,
+                device_name: d.device_name,
+            },
+        )
+    });
+    Ok(())
+}
+
+/// What the approver of an anonymous link checks before approving.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnonReview {
+    pub device_name: String,
+    /// Six digits from the PAKE transcript; the new device shows the same code.
+    pub short_code: String,
+}
+
+/// Approver of a link a device started without signing in (`link_id` from its QR): answers its PAKE message
+/// with the typed `code` and, once the new device has answered, returns its name and the short code to
+/// compare. `None`: the new device has not answered yet, call again shortly. Approving is then
+/// [`link_approve_typed_with_master`] with the same id and code (it deny-and-drops on a wrong code).
+pub async fn link_anon_review<D: HttpDriver>(
+    driver: &D,
+    link_id: &str,
+    code: &str,
+) -> Result<Option<AnonReview>, PassError> {
+    let id = seg(link_id)?;
+    if !APPROVERS.with(|m| m.borrow().contains_key(id)) {
+        approver_start(driver, id, code).await?;
+    }
+    let pake: PakeAnswer = call(
+        driver,
+        "GET",
+        &format!("/v1/devices/link/{id}/pake?role=approver"),
+        None,
+    )
+    .await?;
+    match pake.status.as_str() {
+        "ready" => {}
+        "pending" => return Ok(None),
+        _ => {
+            APPROVERS.with(|m| m.borrow_mut().remove(id));
+            return Err(bad("link: link is no longer pending"));
+        }
+    }
+    let message = b64_vec(pake.message.as_deref())?;
+    APPROVERS
+        .with(|m| {
+            m.borrow().get(id).map(|s| AnonReview {
+                device_name: s.device_name.clone(),
+                short_code: short_code(&message, &s.outbound),
+            })
+        })
+        .map(Some)
+        .ok_or_else(|| bad("link: unknown link"))
+}
+
+/// [`link_anon_review`] by session: proves the account key first (the server lets only a key-proven session
+/// answer a link), once per link.
+pub async fn link_anon_review_session<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    link_id: &str,
+    code: &str,
+) -> Result<Option<AnonReview>, PassError> {
+    let master = auth
+        .master_key()
+        .ok_or_else(|| PassError::Auth("master_key_unavailable".into()))?;
+    let id = seg(link_id)?;
+    if !APPROVERS.with(|m| m.borrow().contains_key(id)) {
+        prove_key(auth.driver(), master).await?;
+    }
+    link_anon_review(auth.driver(), link_id, code).await
+}
+
+/// New device that never signed in: opens a link with no session. The relay answers a link id and a
+/// per-link bearer secret that only this device holds (kept here, never returned to the host); an
+/// approving signed-in device then gives it a session and the master key. The same `LinkStart` as
+/// [`link_start`]; the approver learns `link_id` from the host's own QR (it is no secret: it opens nothing
+/// without the bearer) and types `code`.
+pub async fn link_start_anon<D: HttpDriver>(
+    driver: &D,
+    device_name: &str,
+) -> Result<LinkStart, PassError> {
+    let session = Uuid::new_v4();
+    let link = NewDeviceLink::generate(*session.as_bytes(), device_name)
+        .map_err(|e| PassError::Format(e.to_string()))?;
+    #[derive(Deserialize)]
+    struct Anon {
+        id: String,
+        link_secret: String,
+    }
+    let body = serde_json::json!({
+        "session_id": STANDARD.encode(session.as_bytes()),
+        "public_key": STANDARD.encode(link.public_key()),
+        "device_name": link.device_name(),
+    });
+    let a: Anon = call(driver, "POST", "/v1/devices/link/start-anon", Some(body)).await?;
+    seg(&a.id)?;
+    let (qr_svg_path, size) = qr_path(&link.qr_payload())?;
+    let code = link.typed_code().to_string();
+    ANON_SECRETS.with(|m| m.borrow_mut().insert(a.id.clone(), a.link_secret));
+    NEW.with(|m| m.borrow_mut().insert(a.id.clone(), NewState::Started(link)));
+    Ok(LinkStart {
+        link_id: a.id,
+        qr_svg_path,
+        size,
+        code,
+    })
+}
+
+/// New device: the short code of a link to compare with the approver's screen, once the approver answered.
+pub fn link_short_code(link_id: &str) -> Option<String> {
+    SHORT_CODES.with(|m| m.borrow().get(link_id).cloned())
+}
+
+/// Anonymous new device, after `Approved`: adopts the session the relay minted for the approval and
+/// seals the delivered master key for THIS device only under `device_secret` (the host's keychain or
+/// secure-enclave secret; no password), the blob for [`crate::persist::open_master_secret`]. The link is
+/// already consumed on the relay.
+pub async fn link_finish_device<D: HttpDriver>(
+    auth: &mut AuthSession<D>,
+    link_id: &str,
+    device_secret: &[u8],
+) -> Result<Vec<u8>, PassError> {
+    let id = seg(link_id)?;
+    let token = ANON_SESSIONS
+        .with(|m| m.borrow().get(id).cloned())
+        .ok_or_else(|| bad("link: no session for this link"))?;
+    let master = NEW.with(|m| {
+        let mut m = m.borrow_mut();
+        match m.remove(id) {
+            Some(NewState::Approved(k)) => Ok(k),
+            Some(other) => {
+                m.insert(id.to_string(), other);
+                Err(bad("link: not approved yet"))
+            }
+            None => Err(bad("link: unknown link")),
+        }
+    })?;
+    let sealed = match crate::persist::seal_master_secret(device_secret, &master) {
+        Ok(s) => s,
+        Err(e) => {
+            NEW.with(|m| {
+                m.borrow_mut()
+                    .insert(id.to_string(), NewState::Approved(master))
+            });
+            return Err(e);
+        }
+    };
+    auth.adopt_session(&token);
+    if let Err(e) = auth.unlock(&master) {
+        auth.sign_out();
+        NEW.with(|m| {
+            m.borrow_mut()
+                .insert(id.to_string(), NewState::Approved(master))
+        });
+        return Err(e);
+    }
+    forget_anon(id);
+    Ok(sealed)
 }
 
 /// Approver, by session: uses the master key the session holds while unlocked (after sign-up, unlock,
