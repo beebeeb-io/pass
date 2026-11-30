@@ -88,17 +88,53 @@ extension AppModel {
         await signOut()
     }
 
-    /// First sign-in on this device: the recovery phrase opens the master key; the password then seals it
-    /// (with the session) for the next unlock.
+    /// PI-K50: "Set up this device" after email + password. The words are proved against the account
+    /// (c3 `proveMasterKey`) before anything is opened or stored; wrong words show K51 and store nothing.
     func finishWithPhrase(_ phrase: String) async {
-        let s = session, pw = password, device = store.deviceId
-        let ok: (Data, Data)? = await run {
-            try s.unlockWithRecoveryPhrase(phrase: phrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-            return (try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device))
+        let s = session, pw = password, device = store.deviceId, f = fetch, em = email
+        let words = phrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        enum Outcome: Sendable { case wrong, done(Data, Data) }
+        let r: Outcome? = await run {
+            do { try proveMasterKey(fetch: f, email: em, words: words) }
+            catch PassFfiError.MasterKeyMismatch { return .wrong }
+            try s.unlockWithRecoveryPhrase(phrase: words.joined(separator: " "))
+            return .done(try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device))
         }
-        guard let (sealed, sealedSession) = ok else { return }
+        switch r {
+        case .none: return
+        case .some(.wrong): wrongWords = true; error = Self.wrongWordsCopy; return
+        case .some(.done(let sealed, let sealedSession)):
+            wrongWords = false
+            store.save(sealed: sealed, session: sealedSession, email: email)
+            password = ""
+            biometryAvailable = KeyStore.biometryAvailable
+            stage = .faceIdOffer
+        }
+    }
+
+    static var wrongWordsCopy: String { String(localized: "These words don't match your master key", comment: "K51 banner title") }
+
+    // MARK: forgot password with the master key (PI-K55..K57)
+
+    /// Words are proved with `recoverStart`; nothing changes until `recoverFinish` sets the new password.
+    func recoverVerify(email em: String, phrase: String) async -> Bool {
+        let f = fetch
+        let ok: Bool? = await run { try recoverStart(fetch: f, email: em, phrase: phrase); return true }
+        if ok != nil { email = em }
+        return ok != nil
+    }
+
+    func recoverSetPassword(_ pw: String) async {
+        let device = store.deviceId
+        let r: (PassSession, Data, Data)? = await run {
+            let s = try recoverFinish(newPassword: pw)
+            return (s, try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device))
+        }
+        guard let (s, sealed, sealedSession) = r else { return }
+        session = s
         store.save(sealed: sealed, session: sealedSession, email: email)
-        password = ""
+        password = ""; showSignIn = false
         biometryAvailable = KeyStore.biometryAvailable
         stage = .faceIdOffer
     }
