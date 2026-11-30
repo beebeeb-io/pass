@@ -14,7 +14,7 @@ struct ImportView: View {
 
 /// One row per source family; the file picked decides which of its formats parses (`format(fileName:head:)`).
 enum ImportSource: CaseIterable, Identifiable {
-    case onePassword, bitwarden, proton, chrome, apple, firefox, lastpass, dashlane, nordpass, keeper, keepass, beebeeb
+    case onePassword, bitwarden, proton, chrome, apple, firefox, lastpass, dashlane, nordpass, keeper, keepass, beebeeb, appleDirect
     var id: Self { self }
     static var all: [ImportSource] { allCases }
     /// Rows of the setup step (PI-K14); Settings lists every source.
@@ -33,6 +33,7 @@ enum ImportSource: CaseIterable, Identifiable {
         case .keeper: return "Keeper"
         case .keepass: return "KeePass"
         case .beebeeb: return "Beebeeb backup"
+        case .appleDirect: return "Apple Passwords (direct)"
         }
     }
     /// The row title in the setup list (PI-K14 says "Proton", "Chrome").
@@ -48,6 +49,7 @@ enum ImportSource: CaseIterable, Identifiable {
         case .dashlane, .keeper: return ".csv or .json export"
         case .keepass: return ".kdbx, .xml or .csv"
         case .beebeeb: return "Encrypted export, needs its file password"
+        case .appleDirect: return "No file, passkeys included"
         }
     }
     var letter: String {
@@ -75,6 +77,7 @@ enum ImportSource: CaseIterable, Identifiable {
         case .keeper: return ["keeper-csv", "keeper-json"]
         case .keepass: return ["kdbx", "keepass-xml", "keepass-csv"]
         case .beebeeb: return ["beebeeb"]
+        case .appleDirect: return ["cxf"]
         }
     }
     var slug: String {
@@ -83,6 +86,7 @@ enum ImportSource: CaseIterable, Identifiable {
         case .proton: return "proton-pass"
         case .chrome: return "chrome"
         case .apple: return "apple-passwords"
+        case .appleDirect: return "apple-passwords-direct"
         default: return name.lowercased().replacingOccurrences(of: " ", with: "-")
         }
     }
@@ -163,6 +167,12 @@ final class ImportModel: ObservableObject {
         let data: Data
         do { data = try Data(contentsOf: url) } catch { screen = .failed(source, String(localized: "That file couldn't be read. Choose another file, or pick another source.")); return }
         await preview(ImportLocked(source: source, format: source.format(fileName: name, head: data.prefix(4096)), fileName: name, data: data), password: nil)
+    }
+
+    /// Credential Exchange data from the system: no file, nothing stored; it previews like a file does.
+    func loadCXF(_ data: Data) async {
+        lastSource = .appleDirect
+        await preview(ImportLocked(source: .appleDirect, format: "cxf", fileName: "Apple Passwords", data: data), password: nil)
     }
 
     private static func raw(_ e: Error) -> String {
@@ -266,6 +276,8 @@ struct LocalImportView: View {
     @State private var shared: SharedFile?
     @State private var showAll = false
     @State private var filePassword = ""
+    @State private var showDirect = false
+    @ObservedObject private var exchange = CredentialExchangeInbox.shared
     private var inSettings: Bool { entry == .settings }
 
     /// Debug builds only: `-BBDebugImportFile <path>` is the file for any pick; `-BBDebugImportDir <dir>` holds one file per
@@ -282,7 +294,16 @@ struct LocalImportView: View {
         #endif
     }
 
+    /// Data the system handed over (Credential Exchange): previewed like a picked file.
+    private func takeExchange() {
+        #if DEBUG
+        if exchange.pending == nil, let p = UserDefaults.standard.string(forKey: "BBDebugCXFFixture"), let d = FileManager.default.contents(atPath: p) { exchange.put(d) }
+        #endif
+        if let d = exchange.take() { Task { await model.loadCXF(d) } }
+    }
+
     private func pick(_ s: ImportSource) {
+        if s == .appleDirect { showDirect = true; return }
         if let path = debugFile(for: s) { Task { await model.load(URL(fileURLWithPath: path), source: s) } }
         else { model.picking = s }
     }
@@ -303,10 +324,15 @@ struct LocalImportView: View {
             model.finishPick(result)
         }
         .sheet(item: $shared) { f in ShareFileSheet(url: f.url) { try? FileManager.default.removeItem(at: f.url); shared = nil } }
+        .alert("Move from Apple Passwords", isPresented: $showDirect) {
+            Button("OK", role: .cancel) {}
+        } message: { Text("Open Passwords, choose Export Data to Another App, then pick Pass. No file is made.") }
+        .onChange(of: exchange.pending) { _, _ in takeExchange() }
         .modifier(SettingsImportChrome(active: inSettings, atOffer: { if case .offer = model.screen { return true } else { return false } }(),
                                        back: { filePassword = ""; model.screen = .offer }))
         .onAppear {
             model.targetVaultId = app.selected?.id
+            takeExchange()
             #if DEBUG
             if let n = app.debugStageName, n.hasPrefix("import-") { model.debug(n) }
             #endif
@@ -329,7 +355,7 @@ struct LocalImportView: View {
                     Image(systemName: "chevron.right").font(.footnote).foregroundStyle(t.textQuaternary).accessibilityHidden(true)
                 }.padding(.horizontal, 16).padding(.vertical, 12).contentShape(Rectangle())
             }.buttonStyle(.plain).foregroundStyle(t.text).accessibilityIdentifier("import-source-\(s.slug)")
-            if inSettings {
+            if inSettings && s != .appleDirect {
                 Link(destination: s.help) {
                     Text("How to export from \(s.name)").font(.footnote).underline().foregroundStyle(t.textSecondary)
                         .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
@@ -514,14 +540,14 @@ struct LocalImportView: View {
                     }.padding(.horizontal, 16).padding(.vertical, 12).card(t)
                 }.buttonStyle(.plain).foregroundStyle(t.text).accessibilityIdentifier("skipped-report")
             }
-            HStack(alignment: .top, spacing: 12) {
+            if d.source != .appleDirect { HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "trash").font(.body.weight(.light)).foregroundStyle(t.textSecondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Delete the export file").font(.callout.weight(.semibold))
                     Text("\(d.fileName) holds your passwords unencrypted. Delete it from Files.").font(.callout).foregroundStyle(t.textSecondary)
                 }
                 Spacer(minLength: 0)
-            }.padding(14).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityIdentifier("delete-note")
+            }.padding(14).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityIdentifier("delete-note") }
             Spacer()
             if inSettings {
                 PrimaryButton(title: String(localized: "Done"), busy: false, id: "import-done") { Task { await app.loadVaults(); dismiss() } }

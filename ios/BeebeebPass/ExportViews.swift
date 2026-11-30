@@ -36,6 +36,7 @@ struct ExportView: View {
                     Text("CSV, unencrypted").tag(Kind.csv)
                 }.pickerStyle(.segmented).accessibilityIdentifier("export-kind")
                 if kind == .backup { backupForm } else { csvForm }
+                exchangeRow
                 ErrorLine(text: err)
             }.padding(.horizontal, 20).padding(.vertical, Space.md)
         }
@@ -103,6 +104,29 @@ struct ExportView: View {
             PrimaryButton(title: String(localized: "Export CSV"), busy: busy, id: "export-csv") { confirmCsv = true }
                 .disabled(!csvReady || busy)
         }
+    }
+
+    /// Credential Exchange: straight to another app through iOS, no file; Face ID first.
+    private var exchangeRow: some View {
+        Button { Task { await runExchange() } } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "arrow.up.forward.app").font(.title3.weight(.light)).foregroundStyle(t.textSecondary).frame(width: 28).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Export to another app").font(.body)
+                    Text("Passwords and passkeys, no file").font(.callout).foregroundStyle(t.textTertiary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(t.textQuaternary).accessibilityHidden(true)
+            }.padding(.horizontal, 16).padding(.vertical, 12).card(t).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(t.text).disabled(busy).accessibilityIdentifier("export-to-app")
+    }
+
+    private func runExchange() async {
+        guard let v = vault else { return }
+        busy = true; defer { busy = false }
+        do { try await CredentialExchange.export(session: app.session, vaultIds: [v.id]); err = nil }
+        catch CredentialExchange.Failure.cancelled { err = nil }
+        catch { err = String(localized: "The move to the other app didn't finish. Nothing was changed in Pass.") }
     }
 
     private func hand(_ bytes: [UInt8], name: String) {
