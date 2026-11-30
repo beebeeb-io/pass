@@ -1,8 +1,8 @@
 //! HTTP wire types (JSON, bytes as standard base64) and the transport the sync client talks through.
 //! The HTTP implementation is `http::HttpTransport`; tests use a fake server.
 
-use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -85,6 +85,20 @@ pub struct PutItem {
     pub base_revision: u64,
 }
 
+/// `GET /v1/pass/vaults/{id}/usage`: the sealed last-use blob (null until first put) and its version.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageBlob {
+    pub blob: Option<String>,
+    pub version: u64,
+}
+
+/// `PUT .../usage` body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutUsage {
+    pub blob: String,
+    pub expected_version: u64,
+}
+
 /// 409 body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConflictBody {
@@ -154,12 +168,18 @@ pub trait PassTransport {
         ))
     }
 
-    /// The vault's sealed last-use blob (standard base64), if the transport keeps one. Defaults to none.
-    async fn usage_get(&self, _vault_id: &Uuid) -> Result<Option<String>, TransportError> {
-        Ok(None)
+    /// The vault's sealed last-use blob (standard base64) and its version. Defaults to none, version 0.
+    async fn usage_get(&self, _vault_id: &Uuid) -> Result<UsageBlob, TransportError> {
+        Ok(UsageBlob::default())
     }
-    /// Replaces the vault's sealed last-use blob. It is not an item: no item revision, no history.
-    async fn usage_put(&self, _vault_id: &Uuid, _sealed_b64: &str) -> Result<(), TransportError> {
+    /// Replaces the vault's sealed last-use blob; returns the new version. A stale `expected_version` is
+    /// `TransportError::Conflict { current_revision: <current version> }`. Not an item: no item revision.
+    async fn usage_put(
+        &self,
+        _vault_id: &Uuid,
+        _sealed_b64: &str,
+        _expected_version: u64,
+    ) -> Result<u64, TransportError> {
         Err(unsupported())
     }
 

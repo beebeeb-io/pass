@@ -4,16 +4,20 @@
 //! network is a wifi item, an api key an api credential, basic-auth (or a bare totp) a login, a lone passkey
 //! a passkey item, a lone note a note and lone custom fields a custom item. A passkey keeps its private key
 //! (PKCS#8, re-sealed in the form the provider reads), rp id, user handle and credential id; CXF carries no
-//! signature counter, and Pass passkeys count from 0. Credential types this importer does not know are
+//! signature counter (an exporter must leave out passkeys with a non-zero one, and an importer starts at 0), and
+//! Pass passkeys count from 0. A passkey's fido2Extensions are listed as skipped, not carried.
+//!
+//! Checked against CXF 1.0 PS (2025-08-14), section 3 and Appendix A; see tests/cxf_spec.rs. A generated-password
+//! credential alone becomes a Password item. Credential types this importer does not know are
 //! listed in [Preview::skipped] with their type, never dropped silently. Timestamps in CXF are unix seconds.
 
-use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use beebeeb_core::webauthn_cred::CredentialKey;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, Passkey};
 use serde_json::Value;
 
-use crate::{Builder, Import, ImportError, add_field, add_url};
+use crate::{add_field, add_url, Builder, Import, ImportError};
 
 fn bad(m: impl Into<String>) -> ImportError {
     ImportError::Format("cxf", m.into())
@@ -98,6 +102,7 @@ fn rank(kind: &str) -> u8 {
         "wifi" => 2,
         "api-key" => 3,
         "basic-auth" => 4,
+        "generated-password" => 5,
         _ => 9,
     }
 }
@@ -111,10 +116,12 @@ fn set_field(item: &mut Item, name: &str, value: &str) {
 }
 
 fn totp_uri(c: &Value, title: &str) -> Option<String> {
+    // Base32 per CXF 3.3.16; the alphabet is upper case, so a lower-case export still reads.
     let secret: String = text(c, "secret")
         .chars()
         .filter(|c| !c.is_whitespace())
-        .collect();
+        .collect::<String>()
+        .to_ascii_uppercase();
     if secret.is_empty() {
         return None;
     }
@@ -199,6 +206,7 @@ fn item(it: &Value, now_ms: i64, b: &mut Builder) {
         Some("wifi") => ItemType::Wifi,
         Some("api-key") => ItemType::ApiCredential,
         Some("basic-auth") => ItemType::Login,
+        Some("generated-password") => ItemType::Password,
         _ if has("totp") => ItemType::Login,
         _ if has("passkey") => ItemType::Passkey,
         _ if has("note") => ItemType::Note,
@@ -229,7 +237,7 @@ fn item(it: &Value, now_ms: i64, b: &mut Builder) {
     for c in creds {
         let kind = text(c, "type");
         match kind {
-            "basic-auth" | "credit-card" | "wifi" | "api-key" => {
+            "basic-auth" | "credit-card" | "wifi" | "api-key" | "generated-password" => {
                 if rank(kind) != rank(primary.unwrap_or("")) || seen_primary {
                     b.skip(
                         label(&title),
@@ -239,6 +247,10 @@ fn item(it: &Value, now_ms: i64, b: &mut Builder) {
                 }
                 seen_primary = true;
                 match kind {
+                    "generated-password" => {
+                        // A plain tstr, not an EditableField.
+                        set_field(&mut out, "Password", &fv(c.get("password")));
+                    }
                     "basic-auth" => {
                         set_field(&mut out, "Username", &fv(c.get("username")));
                         set_field(&mut out, "Password", &fv(c.get("password")));
@@ -257,12 +269,19 @@ fn item(it: &Value, now_ms: i64, b: &mut Builder) {
                         set_field(&mut out, "SSID", &fv(c.get("ssid")));
                         set_field(&mut out, "Password", &fv(c.get("passphrase")));
                         set_field(&mut out, "Security", &fv(c.get("networkSecurityType")));
+                        if fv(c.get("hidden")) == "true" {
+                            add_field(&mut out, "Hidden network", FieldKind::Text, "true");
+                        }
                     }
                     _ => {
                         set_field(&mut out, "Key ID", &fv(c.get("username")));
                         set_field(&mut out, "Secret", &fv(c.get("key")));
                         set_field(&mut out, "Endpoint", &fv(c.get("url")));
-                        for (k, name) in [("keyType", "Key type"), ("expiryDate", "Expires")] {
+                        for (k, name) in [
+                            ("keyType", "Key type"),
+                            ("validFrom", "Valid from"),
+                            ("expiryDate", "Expires"),
+                        ] {
                             add_field(&mut out, name, FieldKind::Text, &fv(c.get(k)));
                         }
                     }
@@ -274,7 +293,18 @@ fn item(it: &Value, now_ms: i64, b: &mut Builder) {
                 None => b.skip(label(&title), "totp without secret"),
             },
             "passkey" => match passkey(c, created) {
-                Ok(p) => out.passkeys.push(p),
+                Ok(p) => {
+                    out.passkeys.push(p);
+                    if let Some(ext) = c.get("fido2Extensions").and_then(Value::as_object) {
+                        let names: Vec<&str> = ext.keys().map(String::as_str).collect();
+                        if !names.is_empty() {
+                            b.skip(
+                                label(&title),
+                                format!("passkey extensions not imported: {}", names.join(", ")),
+                            );
+                        }
+                    }
+                }
                 Err(why) => b.skip(label(&title), why),
             },
             "note" => {

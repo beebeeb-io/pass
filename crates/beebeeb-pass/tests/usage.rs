@@ -47,11 +47,11 @@ impl PassTransport for Shared {
     async fn item_history(&self, v: &Uuid, i: &Uuid) -> Result<HistoryResponse, TransportError> {
         self.0.item_history(v, i).await
     }
-    async fn usage_get(&self, v: &Uuid) -> Result<Option<String>, TransportError> {
+    async fn usage_get(&self, v: &Uuid) -> Result<UsageBlob, TransportError> {
         self.0.usage_get(v).await
     }
-    async fn usage_put(&self, v: &Uuid, s: &str) -> Result<(), TransportError> {
-        self.0.usage_put(v, s).await
+    async fn usage_put(&self, v: &Uuid, s: &str, ver: u64) -> Result<u64, TransportError> {
+        self.0.usage_put(v, s, ver).await
     }
 }
 
@@ -141,4 +141,117 @@ fn two_devices_converge_and_items_are_untouched() {
         .unwrap()
         .revisions
         .is_empty());
+}
+
+// --- Over the HTTP mapping: a mock server that speaks the usage routes, two devices, separate state. ---
+
+use beebeeb_pass::envelope::{encrypt_item_with_key, ItemKey};
+use beebeeb_pass::http::{HttpDriver, HttpTransport};
+use beebeeb_pass::usage::USAGE_BLOB_ID;
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct MockState {
+    blob: Option<String>,
+    version: u64,
+    /// A foreign write that lands just before the next PUT (forces one 409).
+    race: Option<String>,
+    puts: u32,
+}
+
+#[derive(Clone, Default)]
+struct MockServer(Arc<Mutex<MockState>>);
+
+impl HttpDriver for MockServer {
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
+        assert!(path.ends_with("/usage"), "unexpected {path}");
+        let mut s = self.0.lock().unwrap();
+        match method {
+            "GET" => Ok((
+                200,
+                serde_json::json!({"blob": s.blob, "version": s.version}).to_string(),
+            )),
+            "PUT" => {
+                s.puts += 1;
+                if let Some(r) = s.race.take() {
+                    s.blob = Some(r);
+                    s.version += 1;
+                }
+                let b: serde_json::Value = serde_json::from_str(&body.unwrap()).unwrap();
+                if b["expected_version"].as_u64().unwrap() != s.version {
+                    let cur = s.version;
+                    return Ok((
+                        409,
+                        serde_json::json!({"error":"version_conflict","current_version":cur})
+                            .to_string(),
+                    ));
+                }
+                s.blob = Some(b["blob"].as_str().unwrap().to_string());
+                s.version += 1;
+                Ok((200, serde_json::json!({"version": s.version}).to_string()))
+            }
+            _ => Ok((405, String::new())),
+        }
+    }
+}
+
+type HttpClient = SyncClient<HttpTransport<MockServer>, MemoryCache>;
+
+fn http_device(server: &MockServer, vault: Uuid) -> HttpClient {
+    let mut c = SyncClient::new(
+        HttpTransport(server.clone()),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    );
+    c.add_vault_key(vault, VaultKey::from_bytes([9u8; 32]));
+    c
+}
+
+#[test]
+fn http_two_devices_rank_the_other_devices_use_first() {
+    let server = MockServer::default();
+    let vault = Uuid::new_v4();
+    let (mut a, mut b) = (http_device(&server, vault), http_device(&server, vault));
+    block_on(a.record_use(&vault, "item", "x.com", 5000)).unwrap();
+    // B never used anything; after sync it sees A's use, and its own older use does not beat it.
+    block_on(b.record_use(&vault, "item", "y.com", 1000)).unwrap();
+    let lb = block_on(b.last_used(&vault)).unwrap();
+    assert_eq!(lb["item"]["x.com"], 5000);
+    let mut ranked: Vec<_> = lb["item"].iter().collect();
+    ranked.sort_by_key(|(_, t)| std::cmp::Reverse(**t));
+    assert_eq!(ranked[0].0, "x.com");
+    assert_eq!(server.0.lock().unwrap().version, 2);
+}
+
+#[test]
+fn http_put_conflict_gets_merges_and_retries() {
+    let server = MockServer::default();
+    let vault = Uuid::new_v4();
+    let mut a = http_device(&server, vault);
+    // Another device writes between A's get and A's put.
+    let mut foreign = UsageMap::default();
+    foreign.record("item", "z.com", 9000);
+    let mut blob = Item::new(ItemType::Custom, "usage", 0);
+    blob.notes = serde_json::to_string(&foreign).unwrap();
+    let sealed = encrypt_item_with_key(
+        &VaultKey::from_bytes([9u8; 32]),
+        &ItemKey::generate(),
+        &vault,
+        &USAGE_BLOB_ID,
+        &blob,
+    )
+    .unwrap();
+    server.0.lock().unwrap().race = Some(b64(&sealed));
+
+    block_on(a.record_use(&vault, "item", "x.com", 100)).unwrap();
+    assert_eq!(server.0.lock().unwrap().puts, 2); // 409, then the retry
+    let mut b = http_device(&server, vault);
+    let lb = block_on(b.last_used(&vault)).unwrap();
+    assert_eq!(lb["item"]["z.com"], 9000);
+    assert_eq!(lb["item"]["x.com"], 100);
 }
