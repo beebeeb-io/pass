@@ -104,7 +104,7 @@ final class ImportModel: ObservableObject {
         do { data = try Data(contentsOf: url) } catch { screen = .failed(source, "That file couldn't be read. Choose another file, or pick another source."); return }
         let fmt = source.format
         let r: Result<ImportPreview, Error> = await Task.detached {
-            do { return .success(try importPreview(format: fmt, data: data)) } catch { return .failure(error) }
+            do { return .success(try importPreview(format: fmt, data: data, password: nil)) } catch { return .failure(error) }
         }.value
         switch r {
         case .failure:
@@ -130,7 +130,7 @@ final class ImportModel: ObservableObject {
         screen = .running(p)
         let fmt = p.source.format, data = p.data
         let r: Result<ImportOutcome, Error> = await Task.detached(priority: .userInitiated) {
-            do { return .success(try session.importCommit(vaultId: vaultId, format: fmt, data: data)) } catch { return .failure(error) }
+            do { return .success(try session.importCommit(vaultId: vaultId, format: fmt, data: data, password: nil)) } catch { return .failure(error) }
         }.value
         switch r {
         case .failure(let e): screen = .failed(p.source, AppModel.message(e))
