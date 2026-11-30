@@ -18,7 +18,7 @@ use crate::attach::{self, copy_frames, CHUNK_SIZE};
 use crate::cache::PassCache;
 use crate::envelope::{unwrap_vault_key, wrap_vault_key, ItemKey, VaultKey};
 use crate::error::{PassError, TransportError};
-use crate::model::{Attachment, Item, ItemType};
+use crate::model::{AccountEntry, Attachment, Item, ItemType};
 use crate::store::LocalBackend;
 use crate::sync::{SyncClient, VaultInfo};
 
@@ -964,4 +964,68 @@ pub async fn verify<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassC
         journal.placeholder = None;
     }
     Ok(rep)
+}
+
+/// A new account made on a local master key.
+pub struct NewAccount {
+    pub user_id: String,
+    pub session_token: Zeroizing<String>,
+}
+
+/// Creates the account for `email` on the local master key: core's sign-up with the 12 words adopted (no new
+/// phrase, no prove step, the key is local). `email_code` is the code the host already asked for; its ticket
+/// is taken here (the first verify leg), so no mail is sent. Fails with `wrong_key` if the server's key is not
+/// `master` (nothing is stored). The caller unlocks a session with the token and uploads the vault.
+pub async fn create_account<D: crate::http::HttpDriver>(
+    driver: &D,
+    email: &str,
+    password: &str,
+    email_code: &str,
+    phrase: &str,
+    master: &beebeeb_core::kdf::MasterKey,
+) -> Result<NewAccount, PassError> {
+    use crate::account::{check_breach, load_policy, send, su_err};
+    use beebeeb_core::signup_flow::SignupFlow;
+    let policy = load_policy(driver).await?;
+    let terms_version = policy.terms_version.clone();
+    let mut flow = SignupFlow::new(policy);
+    // Only sets the address: the code was mailed before this call, the request is dropped unsent.
+    flow.send_code(email).map_err(su_err)?;
+    let req = flow.verify_code(email_code).map_err(su_err)?;
+    let resp = send(driver, &req).await?;
+    flow.on_code_verified(&resp).map_err(su_err)?;
+    let req = flow.breach_request(password);
+    if let Some((status, body)) = check_breach(driver, req).await {
+        flow.on_breach_response(status, &body);
+    }
+    flow.set_password(password, password).map_err(su_err)?;
+    flow.adopt_phrase(phrase).map_err(su_err)?;
+    let req = flow.register_start().map_err(su_err)?;
+    let resp = send(driver, &req).await?;
+    let mut req = flow.on_register_start(&resp).map_err(su_err)?;
+    if let (Some(v), Some(serde_json::Value::Object(o))) = (terms_version, req.body.as_mut()) {
+        o.insert("terms_version".into(), serde_json::Value::String(v));
+    }
+    let resp = send(driver, &req).await?;
+    let created = flow.on_register_finish(&resp).map_err(su_err)?;
+    if *created.master_key.to_bytes() != *master.to_bytes() {
+        return Err(PassError::Auth("wrong_key".into()));
+    }
+    driver.set_session_token(Some(created.session_token.as_str()));
+    if let Some(req) = flow.terms_request() {
+        // The account exists already: a failed terms record must not undo the sign-up.
+        let _ = send(driver, &req).await;
+    }
+    Ok(NewAccount {
+        user_id: created.user_id,
+        session_token: created.session_token,
+    })
+}
+
+/// The account entry of a vault's items (live, newest `created_ms` first wins).
+pub fn find_account_entry<'a>(items: impl IntoIterator<Item = &'a Item>) -> Option<AccountEntry> {
+    items
+        .into_iter()
+        .filter_map(AccountEntry::from_item)
+        .max_by_key(|e| e.created_ms)
 }

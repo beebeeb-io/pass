@@ -227,7 +227,9 @@ impl PassSession {
     /// Unlocks with the 12-word recovery phrase. Needs a sign-in.
     pub fn unlock_with_recovery_phrase(&self, phrase: String) -> R<()> {
         // First sign-in: the words are proved against the account before any key is installed.
-        Ok(block_on(self.ga()?.auth.unlock_with_phrase_proved(&phrase))?)
+        Ok(block_on(
+            self.ga()?.auth.unlock_with_phrase_proved(&phrase),
+        )?)
     }
 
     /// Drops `pass_root`, every vault key and the decrypted cache. The sign-in stays.
@@ -249,6 +251,27 @@ impl PassSession {
     pub fn is_unlocked(&self) -> bool {
         let g = self.g();
         g.local.is_some() || g.auth.is_unlocked()
+    }
+
+    /// c2: the account entry of this session's vaults (newest wins), if any. Local mode or account.
+    pub fn account_entry(&self) -> R<Option<crate::prove::AccountEntry>> {
+        let mut g = self.g();
+        let g = &mut *g;
+        let root = Inner::root_in(&g.auth, &g.local)?;
+        let vaults = block_on(g.client.list_vaults(root))?;
+        let mut found = Vec::new();
+        for v in &vaults {
+            let (_, rows) = block_on(g.client.fetch_since(&v.id, 0))?;
+            found.extend(rows.into_iter().filter_map(|r| r.item));
+        }
+        Ok(
+            beebeeb_pass::upgrade::find_account_entry(&found).map(|e| crate::prove::AccountEntry {
+                email: e.email,
+                api_base: e.api_base,
+                user_id: e.user_id,
+                created_ms: e.created_ms,
+            }),
+        )
     }
 
     /// Lists vaults and unwraps their keys. JSON `[{id, role, revision, name, icon}]`.
