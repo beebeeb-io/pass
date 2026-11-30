@@ -64,6 +64,16 @@ fn secret_seal() {
     // fresh salt per seal
     assert_ne!(sealed, seal_master_secret(&secret, &master).unwrap());
 
+    // the header is bound: a flipped byte in magic, version or salt fails to open
+    for i in 0..36 {
+        let mut bad = sealed.clone();
+        bad[i] ^= 1;
+        assert!(
+            open_master_secret(&bad, &secret).is_err(),
+            "header byte {i}"
+        );
+    }
+
     // wrong secret, bad lengths
     assert_eq!(
         code(open_master_secret(&sealed, &[1u8; 32]).err().unwrap()),

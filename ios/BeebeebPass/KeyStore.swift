@@ -88,9 +88,15 @@ struct KeyStore {
     }
 
     /// Replaces an item's value in place (`SecItemUpdate` is atomic: a crash leaves the old or the new value, never none).
-    /// An item that does not exist is left missing.
-    fileprivate func replace(_ account: String, _ data: Data) {
-        SecItemUpdate(base(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    /// An item that does not exist is left missing. True when the keychain took the new value.
+    @discardableResult
+    fileprivate func replace(_ account: String, _ data: Data) -> Bool {
+        SecItemUpdate(base(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecSuccess
+    }
+
+    /// Zeroes random bytes once they are copied out (the stack/array copy; `Data` copies are zeroed by their owner).
+    fileprivate static func scrub(_ bytes: inout [UInt8]) {
+        bytes.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
     }
 
     fileprivate func del(_ account: String) { SecItemDelete(base(account) as CFDictionary) }
@@ -137,8 +143,10 @@ struct KeyStore {
     /// to seal the master key with (`sealMasterKeySecret`; it runs while the session is unlocked).
     func enableFaceID(seal: (Data) throws -> Data) throws {
         var rnd = [UInt8](repeating: 0, count: 32)
+        defer { Self.scrub(&rnd) }
         guard SecRandomCopyBytes(kSecRandomDefault, rnd.count, &rnd) == errSecSuccess else { throw BioError.failed }
-        let secret = Data(rnd)
+        var secret = Data(rnd)
+        defer { secret.resetBytes(in: 0..<secret.count) }
         let blob = try seal(secret)
         var cfErr: Unmanaged<CFError>?
         guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
@@ -189,8 +197,9 @@ struct KeyStore {
     /// the secret for `local_add_secret("face-id", ..)`. Replaces any earlier local secret.
     func localFaceIdEnable() throws -> Data {
         var rnd = [UInt8](repeating: 0, count: 32)
+        defer { Self.scrub(&rnd) }
         guard SecRandomCopyBytes(kSecRandomDefault, rnd.count, &rnd) == errSecSuccess else { throw BioError.failed }
-        let secret = Data(rnd)
+        let secret = Data(rnd)   // returned: the caller zeroes it once it has sealed with it
         var cfErr: Unmanaged<CFError>?
         guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
                                                        .biometryCurrentSet, &cfErr) else { throw BioError.failed }
@@ -244,8 +253,10 @@ extension KeyStore {
     /// the matching sealed blob. `seal` gets the 32 secret bytes while the session is unlocked.
     func linkedEnable(seal: (Data) throws -> Data) throws {
         var rnd = [UInt8](repeating: 0, count: 32)
+        defer { Self.scrub(&rnd) }
         guard SecRandomCopyBytes(kSecRandomDefault, rnd.count, &rnd) == errSecSuccess else { throw BioError.failed }
-        let secret = Data(rnd)
+        var secret = Data(rnd)
+        defer { secret.resetBytes(in: 0..<secret.count) }
         let blob = try seal(secret)
         var cfErr: Unmanaged<CFError>?
         guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
@@ -309,16 +320,37 @@ extension KeyStore {
     }
 
     /// Unlocks the account session with the Face ID or linked secret, without Argon2id (`unlockSecret`). An enrolment
-    /// made before the secret seal holds a password-format blob: it opens once with `unlockPassword` (the secret's
-    /// base64 was its password) and is resealed at once in the new format, so it is the last time. A failed reseal
-    /// keeps the old blob, which still opens. Call it off the main actor; it blocks.
-    func unlockWithSecret(_ s: PassSession, slot: SecretSlot, sealed: Data, secret: Data, sealedSession: Data, deviceId: String) throws {
+    /// made before the secret seal holds a password-format blob (`wrong_format`). In the app (`passwordFallback`) it opens
+    /// once with `unlockPassword` (the secret's base64 was its password) and is resealed at once in the new format, so it
+    /// is the last time; a failed seal or keychain update keeps the old blob, which still opens. The AutoFill extension
+    /// passes `false`: it never runs the password KDF, `wrong_format` is thrown and it hands over to the app.
+    /// Call it off the main actor; it blocks.
+    func unlockWithSecret(_ s: PassSession, slot: SecretSlot, sealed: Data, secret: Data, sealedSession: Data, deviceId: String,
+                          passwordFallback: Bool = true) throws {
         do { try s.unlockSecret(sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: deviceId) }
-        catch where Self.isWrongFormat(error) {
-            try s.unlockPassword(sealed: sealed, password: secret.base64EncodedString(), sealedSession: sealedSession, deviceId: deviceId)
-            if let fresh = try? s.sealMasterKeySecret(secret: secret) {
-                replace(slot == .bio ? "sealed-bio" : Self.linkedBlobAccount, fresh)
-            }
+        catch where passwordFallback && Self.isWrongFormat(error) {
+            try Self.openLegacy(s, secret: secret, sealed: sealed, sealedSession: sealedSession, deviceId: deviceId)
+            resealLegacy(slot: slot) { try s.sealMasterKeySecret(secret: secret) }
         }
     }
+
+    /// The old blob's password was the secret's base64; the String lives only inside this call.
+    private static func openLegacy(_ s: PassSession, secret: Data, sealed: Data, sealedSession: Data, deviceId: String) throws {
+        try s.unlockPassword(sealed: sealed, password: secret.base64EncodedString(), sealedSession: sealedSession, deviceId: deviceId)
+    }
+
+    /// Seals the unlocked master key in the new format (`seal`) and updates the keychain item in place. True when the
+    /// item holds the new blob; a failed seal or a failed `SecItemUpdate` leaves the old blob, which still opens.
+    @discardableResult
+    func resealLegacy(slot: SecretSlot, seal: () throws -> Data) -> Bool {
+        guard let fresh = try? seal() else { return false }
+        return replace(slot == .bio ? "sealed-bio" : Self.linkedBlobAccount, fresh)
+    }
 }
+
+#if DEBUG
+extension KeyStore {
+    /// Simulator proof only: overwrites the sealed Face ID blob (the item must exist).
+    func proofSetBio(_ d: Data) -> Bool { replace("sealed-bio", d) }
+}
+#endif
