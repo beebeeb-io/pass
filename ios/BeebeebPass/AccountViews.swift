@@ -75,6 +75,8 @@ struct AccountView: View {
             Section {
                 NavigationLink { SecurityView() } label: { AcctRow(icon: "lock.shield", title: "Sign-in and devices") }
                     .accessibilityIdentifier("account-security").listRowBackground(t.card)
+                NavigationLink { ApproveFlowView(app: app) } label: { AcctRow(icon: "iphone.badge.checkmark", title: "Approve a sign-in", sub: "Let another device in") }
+                    .accessibilityIdentifier("account-approve").listRowBackground(t.card)
             } header: { head("Pass") }
         }
         .accountList(t).navigationTitle("Account").navigationBarTitleDisplayMode(.large)

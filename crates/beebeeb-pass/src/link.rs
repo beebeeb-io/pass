@@ -13,6 +13,10 @@ pub struct LinkStart {
     pub size: u32,
     /// Short code to type on the approving device.
     pub code: String,
+    /// Anonymous link only: the relay's pairing code (`XXXXX-XXXXX`) the approver types to find this
+    /// link without scanning. Grants nothing by itself; empty for a signed-in start.
+    #[serde(default)]
+    pub pairing_code: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,13 +28,21 @@ pub enum LinkStatus {
     Expired,
 }
 
-/// A request waiting for this (approving) device.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PendingLink {
+/// What the approving device shows before it approves: which device asks, when, from roughly where.
+/// Times are unix seconds. `country` is an ISO alpha-2 code (the server never sends an IP).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkRequestInfo {
     pub link_id: String,
     pub device_name: String,
+    pub device_kind: String,
     pub created_at: i64,
+    pub expires_at: i64,
+    pub status: String,
+    pub country: Option<String>,
 }
+
+/// A request waiting for this (approving) device.
+pub type PendingLink = LinkRequestInfo;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -194,7 +206,29 @@ struct PendingRow {
     id: String,
     device_name: String,
     #[serde(default)]
+    device_kind: String,
+    #[serde(default)]
     created_at: String,
+    #[serde(default)]
+    expires_at: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    country: Option<String>,
+}
+
+impl From<PendingRow> for LinkRequestInfo {
+    fn from(r: PendingRow) -> Self {
+        LinkRequestInfo {
+            link_id: r.id,
+            device_name: r.device_name,
+            device_kind: r.device_kind,
+            created_at: unix_seconds(&r.created_at),
+            expires_at: unix_seconds(&r.expires_at),
+            status: r.status,
+            country: r.country.filter(|c| !c.is_empty()),
+        }
+    }
 }
 
 /// RFC 3339 (`2026-11-17T10:20:30.123Z`) to unix seconds; 0 when it does not parse.
@@ -277,6 +311,7 @@ pub async fn link_start<D: HttpDriver>(
         qr_svg_path,
         size,
         code,
+        pairing_code: String::new(),
     })
 }
 
@@ -542,17 +577,132 @@ pub async fn link_ack<D: HttpDriver>(driver: &D, link_id: &str) -> Result<(), Pa
     Ok(())
 }
 
-/// Approver: pending requests for this account.
-pub async fn link_pending<D: HttpDriver>(driver: &D) -> Result<Vec<PendingLink>, PassError> {
+/// Approver: requests this account's devices have claimed and not yet approved (the notification path).
+pub async fn link_pending<D: HttpDriver>(driver: &D) -> Result<Vec<LinkRequestInfo>, PassError> {
     let a: PendingAnswer = call(driver, "GET", "/v1/devices/links/pending", None).await?;
-    Ok(a.links
-        .into_iter()
-        .map(|r| PendingLink {
-            link_id: r.id,
-            device_name: r.device_name,
-            created_at: unix_seconds(&r.created_at),
-        })
-        .collect())
+    Ok(a.links.into_iter().map(Into::into).collect())
+}
+
+/// Approver: what `link_id` is, before Face ID and approve. An unknown, expired, consumed or foreign
+/// id is the same 404, so it is the same error here.
+pub async fn link_lookup<D: HttpDriver>(
+    driver: &D,
+    link_id: &str,
+) -> Result<LinkRequestInfo, PassError> {
+    if link_id.is_empty()
+        || !link_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err(bad("link: bad link id"));
+    }
+    let r: PendingRow = call(driver, "GET", &format!("/v1/devices/link/{link_id}"), None).await?;
+    Ok(r.into())
+}
+
+/// The 16-byte session id (base64) of what the approver scanned: the QR text (`beebeeb-link:v2:…`; core
+/// refuses v1) or the bare base64 session id the host already parsed.
+fn qr_session_id(scanned: &str) -> Result<String, PassError> {
+    let scanned = scanned.trim();
+    if scanned.starts_with("beebeeb-link:") {
+        let qr = beebeeb_core::device_link::DeviceLinkQr::parse(scanned).map_err(core_err)?;
+        return Ok(STANDARD.encode(qr.session_id()));
+    }
+    let raw = STANDARD
+        .decode(scanned)
+        .map_err(|_| bad("link: bad session id"))?;
+    if raw.len() != 16 {
+        return Err(bad("link: bad session id"));
+    }
+    Ok(STANDARD.encode(raw))
+}
+
+/// The 10 Crockford base32 characters of a typed pairing code (case, spaces and dashes ignored; I and L
+/// read as 1, O as 0), as the relay hashes them; `None` when it cannot be one.
+fn normalize_pairing_code(raw: &str) -> Option<String> {
+    const ALPHABET: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let mut out = String::with_capacity(10);
+    for c in raw.chars().filter(|c| !c.is_whitespace() && *c != '-') {
+        let c = match c.to_ascii_uppercase() {
+            'I' | 'L' => '1',
+            'O' => '0',
+            c => c,
+        };
+        if !ALPHABET.contains(c) {
+            return None;
+        }
+        out.push(c);
+    }
+    (out.len() == 10).then_some(out)
+}
+
+/// Approver: finds the link a QR names. `scanned` is the QR text (or its base64 session id); the relay
+/// resolves it and answers the same 404 for an unknown, expired, consumed or foreign link. The returned
+/// `link_id` is what every later call takes. The session must have proven the account key (the relay
+/// refuses a legacy or impersonated one); [`link_claim_by_session`] does that first.
+pub async fn link_lookup_by_session<D: HttpDriver>(
+    driver: &D,
+    scanned: &str,
+) -> Result<LinkRequestInfo, PassError> {
+    let body = serde_json::json!({ "session_id": qr_session_id(scanned)? });
+    let r: PendingRow = call(
+        driver,
+        "POST",
+        "/v1/devices/link/lookup-by-session",
+        Some(body),
+    )
+    .await?;
+    seg(&r.id)?;
+    Ok(r.into())
+}
+
+/// Approver: finds the link whose new device shows `pairing_code` (any case, dash optional). Single use,
+/// dies with the link; a wrong or spent code is the relay's usual 404, and attempts are rate limited.
+pub async fn link_lookup_by_code<D: HttpDriver>(
+    driver: &D,
+    pairing_code: &str,
+) -> Result<LinkRequestInfo, PassError> {
+    let code = normalize_pairing_code(pairing_code).ok_or_else(|| bad("link: bad pairing code"))?;
+    let r: PendingRow = call(
+        driver,
+        "POST",
+        "/v1/devices/link/lookup-by-code",
+        Some(serde_json::json!({ "code": code })),
+    )
+    .await?;
+    seg(&r.id)?;
+    Ok(r.into())
+}
+
+/// Approver: proves the key, finds the link by its QR and claims it (answers the new device's PAKE
+/// message with the typed `code`). Then poll [`link_anon_review_session`] and approve with the returned id.
+pub async fn link_claim_by_session<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    scanned: &str,
+    code: &str,
+) -> Result<LinkRequestInfo, PassError> {
+    let master = auth
+        .master_key()
+        .ok_or_else(|| PassError::Auth("master_key_unavailable".into()))?;
+    prove_key(auth.driver(), master).await?;
+    let info = link_lookup_by_session(auth.driver(), scanned).await?;
+    approver_start(auth.driver(), &info.link_id, code).await?;
+    Ok(info)
+}
+
+/// [`link_claim_by_session`] for a link found by its pairing code; the claim spends the code.
+pub async fn link_claim_by_code<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    pairing_code: &str,
+    code: &str,
+) -> Result<LinkRequestInfo, PassError> {
+    let master = auth
+        .master_key()
+        .ok_or_else(|| PassError::Auth("master_key_unavailable".into()))?;
+    prove_key(auth.driver(), master).await?;
+    let info = link_lookup_by_code(auth.driver(), pairing_code).await?;
+    approver_start(auth.driver(), &info.link_id, code).await?;
+    Ok(info)
 }
 
 /// Approver: approves after the user typed the new device's `code`, with the account master key.
@@ -752,6 +902,8 @@ pub async fn link_start_anon<D: HttpDriver>(
     struct Anon {
         id: String,
         link_secret: String,
+        #[serde(default)]
+        pairing_code: String,
     }
     let body = serde_json::json!({
         "session_id": STANDARD.encode(session.as_bytes()),
@@ -772,6 +924,7 @@ pub async fn link_start_anon<D: HttpDriver>(
         qr_svg_path,
         size,
         code,
+        pairing_code: a.pairing_code,
     })
 }
 
