@@ -62,10 +62,7 @@ enum NewState {
 
 enum ApproverState {
     /// Our message went out; the new device has not answered (or we have not read it) yet.
-    Started {
-        approver: TypedCodeApprover,
-        device_name: String,
-    },
+    Started { approver: TypedCodeApprover },
     /// The new device's answer was confirmed (it knew the code); the short code comes from the confirmed key.
     Confirmed(ConfirmedTypedApproval),
 }
@@ -646,13 +643,8 @@ async fn approver_start<D: HttpDriver>(driver: &D, id: &str, code: &str) -> Resu
     )
     .await?;
     APPROVERS.with(|m| {
-        m.borrow_mut().insert(
-            id.to_string(),
-            ApproverState::Started {
-                approver,
-                device_name: d.device_name,
-            },
-        )
+        m.borrow_mut()
+            .insert(id.to_string(), ApproverState::Started { approver })
     });
     Ok(())
 }
@@ -760,7 +752,10 @@ pub async fn link_start_anon<D: HttpDriver>(
     seg(&a.id)?;
     let (qr_svg_path, size) = qr_path(&link.qr_payload())?;
     let code = link.typed_code().to_string();
-    ANON_SECRETS.with(|m| m.borrow_mut().insert(a.id.clone(), a.link_secret));
+    ANON_SECRETS.with(|m| {
+        m.borrow_mut()
+            .insert(a.id.clone(), Zeroizing::new(a.link_secret))
+    });
     NEW.with(|m| m.borrow_mut().insert(a.id.clone(), NewState::Started(link)));
     Ok(LinkStart {
         link_id: a.id,
