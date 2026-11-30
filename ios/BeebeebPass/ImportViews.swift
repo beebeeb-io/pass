@@ -268,16 +268,22 @@ struct LocalImportView: View {
     @State private var filePassword = ""
     private var inSettings: Bool { entry == .settings }
 
-    private var debugFile: String? {
+    /// Debug builds only: `-BBDebugImportFile <path>` is the file for any pick; `-BBDebugImportDir <dir>` holds one file per
+    /// source named by its slug (1password.1pux, chrome.csv, ...), so a driver can run every source without the system picker.
+    private func debugFile(for s: ImportSource) -> String? {
         #if DEBUG
-        UserDefaults.standard.string(forKey: "BBDebugImportFile")
+        if let p = UserDefaults.standard.string(forKey: "BBDebugImportFile") { return p }
+        guard let dir = UserDefaults.standard.string(forKey: "BBDebugImportDir"),
+              let f = ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).first(where: { ($0 as NSString).deletingPathExtension == s.slug })
+        else { return nil }
+        return (dir as NSString).appendingPathComponent(f)
         #else
-        nil
+        return nil
         #endif
     }
 
     private func pick(_ s: ImportSource) {
-        if let path = debugFile { Task { await model.load(URL(fileURLWithPath: path), source: s) } }
+        if let path = debugFile(for: s) { Task { await model.load(URL(fileURLWithPath: path), source: s) } }
         else { model.picking = s }
     }
 
@@ -535,7 +541,7 @@ struct LocalImportView: View {
             Spacer()
             PrimaryButton(title: "Choose another file", busy: false, id: "choose-another") {
                 #if DEBUG
-                if let path = debugFile { Task { await model.load(URL(fileURLWithPath: path), source: s) }; return }
+                if let path = debugFile(for: s) { Task { await model.load(URL(fileURLWithPath: path), source: s) }; return }
                 #endif
                 model.picking = s
             }
