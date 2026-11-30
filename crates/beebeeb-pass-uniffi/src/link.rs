@@ -78,6 +78,7 @@ impl PassSession {
         device_secret: Vec<u8>,
     ) -> R<Vec<u8>> {
         on_worker(move || {
+            let device_secret = zeroize::Zeroizing::new(device_secret);
             let mut g = self.g();
             Ok(block_on(core::link_finish_device(
                 &mut g.auth,

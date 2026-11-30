@@ -237,7 +237,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot 0.12.5",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -546,10 +546,10 @@ dependencies = [
 [[package]]
 name = "beebeeb-api"
 version = "0.3.0"
-source = "git+https://github.com/beebeeb-io/core?rev=6557d1bf72a6cb0cf6a85088c6f0922711f370f3#6557d1bf72a6cb0cf6a85088c6f0922711f370f3"
+source = "git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475#f3f48112a370c884708a2ee3f46129ab20f43475"
 dependencies = [
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=6557d1bf72a6cb0cf6a85088c6f0922711f370f3)",
- "beebeeb-types 0.3.0 (git+https://github.com/beebeeb-io/core?rev=6557d1bf72a6cb0cf6a85088c6f0922711f370f3)",
+ "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
+ "beebeeb-types 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -601,13 +601,13 @@ dependencies = [
 [[package]]
 name = "beebeeb-core"
 version = "0.3.0"
-source = "git+https://github.com/beebeeb-io/core?rev=6557d1bf72a6cb0cf6a85088c6f0922711f370f3#6557d1bf72a6cb0cf6a85088c6f0922711f370f3"
+source = "git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475#f3f48112a370c884708a2ee3f46129ab20f43475"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm",
  "argon2",
  "base64 0.23.1",
- "beebeeb-types 0.3.0 (git+https://github.com/beebeeb-io/core?rev=6557d1bf72a6cb0cf6a85088c6f0922711f370f3)",
+ "beebeeb-types 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
  "bip39",
  "blake3",
  "chrono",
@@ -646,7 +646,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "beebeeb-api",
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=6557d1bf72a6cb0cf6a85088c6f0922711f370f3)",
+ "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
  "bip39",
  "csv",
  "hkdf 0.12.4",
@@ -673,7 +673,7 @@ dependencies = [
 name = "beebeeb-pass-desktop"
 version = "0.1.0"
 dependencies = [
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=6557d1bf72a6cb0cf6a85088c6f0922711f370f3)",
+ "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
  "beebeeb-pass",
  "beebeeb-pass-import",
  "beebeeb-pass-nm",
@@ -696,7 +696,7 @@ dependencies = [
 name = "beebeeb-pass-e2e"
 version = "0.1.0"
 dependencies = [
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=6557d1bf72a6cb0cf6a85088c6f0922711f370f3)",
+ "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
  "beebeeb-pass",
  "serde_json",
  "sha2 0.10.9",
@@ -752,7 +752,7 @@ dependencies = [
 name = "beebeeb-pass-uniffi"
 version = "0.1.0"
 dependencies = [
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=6557d1bf72a6cb0cf6a85088c6f0922711f370f3)",
+ "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
  "beebeeb-pass",
  "beebeeb-pass-import",
  "serde",
@@ -767,7 +767,7 @@ dependencies = [
 name = "beebeeb-pass-wasm"
 version = "0.1.0"
 dependencies = [
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=6557d1bf72a6cb0cf6a85088c6f0922711f370f3)",
+ "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
  "beebeeb-pass",
  "beebeeb-pass-import",
  "getrandom 0.2.17",
@@ -792,7 +792,7 @@ dependencies = [
 [[package]]
 name = "beebeeb-types"
 version = "0.3.0"
-source = "git+https://github.com/beebeeb-io/core?rev=6557d1bf72a6cb0cf6a85088c6f0922711f370f3#6557d1bf72a6cb0cf6a85088c6f0922711f370f3"
+source = "git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475#f3f48112a370c884708a2ee3f46129ab20f43475"
 dependencies = [
  "serde",
  "uuid",
@@ -1829,7 +1829,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3566,7 +3566,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4450,7 +4450,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5071,10 +5071,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6020,7 +6020,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

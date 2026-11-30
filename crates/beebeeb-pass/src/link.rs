@@ -38,11 +38,12 @@ use std::collections::HashMap;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use beebeeb_core::device_link::{
-    AccountKeyMaterial, NewDeviceLink, PakeSealedAccountKeyMaterial, SealedAccountKeyMaterial,
-    TypedCodeApprover, TypedCodeReceiver,
+    AccountKeyMaterial, ConfirmedTypedApproval, NewDeviceLink, PakeSealedAccountKeyMaterial,
+    SealedAccountKeyMaterial, TypedCodeApprover, TypedCodeReceiver,
 };
 use beebeeb_core::kdf::MasterKey;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 /// `PassError::Auth` code of [`link_approve_typed_with_master`] while the new device has not answered yet:
 /// call it again a moment later (same link id; the typed code is not asked again).
@@ -59,18 +60,21 @@ enum NewState {
     Approved(MasterKey),
 }
 
-struct ApproverState {
-    approver: TypedCodeApprover,
-    /// Our own PAKE message, for the short code both screens show.
-    outbound: Vec<u8>,
-    device_name: String,
+enum ApproverState {
+    /// Our message went out; the new device has not answered (or we have not read it) yet.
+    Started {
+        approver: TypedCodeApprover,
+        device_name: String,
+    },
+    /// The new device's answer was confirmed (it knew the code); the short code comes from the confirmed key.
+    Confirmed(ConfirmedTypedApproval),
 }
 
 thread_local! {
     /// Per-link bearer secret of a link started without sign-in (new device only).
-    static ANON_SECRETS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    static ANON_SECRETS: RefCell<HashMap<String, Zeroizing<String>>> = RefCell::new(HashMap::new());
     /// Session minted for an approved anonymous link, until [`link_finish_device`] adopts it.
-    static ANON_SESSIONS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    static ANON_SESSIONS: RefCell<HashMap<String, Zeroizing<String>>> = RefCell::new(HashMap::new());
     /// Short code (from the PAKE transcript) of a new-device link, once the approver answered.
     static SHORT_CODES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
     static NEW: RefCell<HashMap<String, NewState>> = RefCell::new(HashMap::new());
@@ -121,7 +125,7 @@ async fn rcall<D: HttpDriver, R: serde::de::DeserializeOwned>(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Result<R, PassError> {
-    let secret = ANON_SECRETS.with(|m| m.borrow().get(id).cloned());
+    let secret: Option<Zeroizing<String>> = ANON_SECRETS.with(|m| m.borrow().get(id).cloned());
     let Some(secret) = secret else {
         return call(driver, method, path, body).await;
     };
@@ -134,21 +138,6 @@ async fn rcall<D: HttpDriver, R: serde::de::DeserializeOwned>(
         )
         .await?;
     Ok(crate::http::parse(status, &text)?)
-}
-
-/// The short code both screens show, derived from the two PAKE messages of the link (equal on both
-/// sides only when the same two parties talked): six digits, `123 456`.
-fn short_code(new_device_msg: &[u8], approver_msg: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(b"beebeeb/pass/link-short-code/v1");
-    for part in [new_device_msg, approver_msg] {
-        h.update((part.len() as u32).to_be_bytes());
-        h.update(part);
-    }
-    let d = h.finalize();
-    let n = u32::from_be_bytes([d[0], d[1], d[2], d[3]]) % 1_000_000;
-    format!("{:03} {:03}", n / 1000, n % 1000)
 }
 
 async fn call<D: HttpDriver, R: serde::de::DeserializeOwned>(
@@ -180,7 +169,7 @@ struct ResultAnswer {
     ciphertext: Option<String>,
     /// Only an anonymous link, once, with the approval: the session minted for this device.
     #[serde(default)]
-    session_token: Option<String>,
+    session_token: Option<Zeroizing<String>>,
 }
 
 #[derive(Deserialize)]
@@ -350,7 +339,7 @@ async fn poll_step<D: HttpDriver>(
         s @ NewState::Approved(_) => return (Ok(LinkStatus::Approved), Some(s)),
         s => s,
     };
-    let result: ResultAnswer = match rcall(
+    let mut result: ResultAnswer = match rcall(
         driver,
         id,
         "GET",
@@ -369,16 +358,33 @@ async fn poll_step<D: HttpDriver>(
     };
     match result.status.as_str() {
         "pending" => {}
-        "denied" => return (Ok(LinkStatus::Denied), None),
-        "expired" => return (Ok(LinkStatus::Expired), None),
+        "denied" => {
+            forget_anon(id);
+            return (Ok(LinkStatus::Denied), None);
+        }
+        "expired" => {
+            forget_anon(id);
+            return (Ok(LinkStatus::Expired), None);
+        }
         "approved" => {
             // The answer carries the session once and the link is consumed: keep it before anything can fail.
-            if let Some(t) = result.session_token.clone() {
+            if let Some(t) = result.session_token.take() {
                 ANON_SESSIONS.with(|m| m.borrow_mut().insert(id.to_string(), t));
             }
-            return approved_step(id, state, &result);
+            let (res, keep) = approved_step(id, state, &result);
+            if res.is_err() {
+                // The key could not be opened: the minted session is useless to this device; end it.
+                if let Some(t) = ANON_SESSIONS.with(|m| m.borrow().get(id).cloned()) {
+                    logout_minted(driver, &t).await;
+                }
+                forget_anon(id);
+            }
+            return (res, keep);
         }
-        _ => return (Err(bad("link: link is no longer pending")), None),
+        _ => {
+            forget_anon(id);
+            return (Err(bad("link: link is no longer pending")), None);
+        }
     }
     // Still pending: a typed-code approver may have spoken first.
     let NewState::Started(link) = state else {
@@ -407,8 +413,12 @@ async fn poll_step<D: HttpDriver>(
     };
     let (receiver, outbound) = match link.answer_typed_code(&message) {
         Ok(x) => x,
-        Err(e) => return (Err(core_err(e)), None),
+        Err(e) => {
+            forget_anon(id);
+            return (Err(core_err(e)), None);
+        }
     };
+    let short = receiver.short_code().to_string();
     let body = serde_json::json!({ "role": "new_device", "message": STANDARD.encode(&outbound) });
     match rcall::<D, serde_json::Value>(
         driver,
@@ -420,15 +430,22 @@ async fn poll_step<D: HttpDriver>(
     .await
     {
         Ok(_) => {
-            SHORT_CODES.with(|m| {
-                m.borrow_mut()
-                    .insert(id.to_string(), short_code(&outbound, &message))
-            });
+            SHORT_CODES.with(|m| m.borrow_mut().insert(id.to_string(), short));
             (Ok(LinkStatus::Waiting), Some(NewState::Typed(receiver)))
         }
         // The answer did not reach the relay and the link is consumed: the user starts a new link.
-        Err(e) => (Err(e), None),
+        Err(e) => {
+            forget_anon(id);
+            (Err(e), None)
+        }
     }
+}
+
+/// Ends a session minted for an anonymous link that this device could not use (best effort).
+async fn logout_minted<D: HttpDriver>(driver: &D, token: &str) {
+    driver.set_session_token(Some(token));
+    let _ = driver.request("POST", "/v1/auth/logout", None).await;
+    driver.set_session_token(None);
 }
 
 fn approved_step(
@@ -562,22 +579,7 @@ pub async fn link_approve_typed_with_master<D: HttpDriver>(
         }
     }
     let message = b64_vec(pake.message.as_deref())?;
-    let ApproverState { approver, .. } = APPROVERS
-        .with(|m| m.borrow_mut().remove(id))
-        .ok_or_else(|| bad("link: unknown link"))?;
-    let confirmed = match approver.confirm(&message) {
-        Ok(c) => c,
-        Err(e) => {
-            // Wrong code or changed device facts: nothing is sealed and the new device sees the end.
-            let _ = link_deny(driver, id).await;
-            return Err(match e {
-                beebeeb_core::CoreError::Decryption => {
-                    PassError::Auth("confirmation_failed".into())
-                }
-                e => core_err(e),
-            });
-        }
-    };
+    let confirmed = confirm_approver(driver, id, &message).await?;
     let copy = MasterKey::from_bytes(*master.to_bytes());
     let sealed = confirmed
         .seal(AccountKeyMaterial::from_master_key(copy))
@@ -594,6 +596,35 @@ pub async fn link_approve_typed_with_master<D: HttpDriver>(
     )
     .await?;
     Ok(())
+}
+
+/// The confirmed approval of link `id`: confirms the new device's `message` once (state `Started`), or takes
+/// the one confirmed earlier by [`link_anon_review`]. A wrong code denies the link.
+async fn confirm_approver<D: HttpDriver>(
+    driver: &D,
+    id: &str,
+    message: &[u8],
+) -> Result<ConfirmedTypedApproval, PassError> {
+    let state = APPROVERS
+        .with(|m| m.borrow_mut().remove(id))
+        .ok_or_else(|| bad("link: unknown link"))?;
+    let approver = match state {
+        ApproverState::Confirmed(c) => return Ok(c),
+        ApproverState::Started { approver, .. } => approver,
+    };
+    match approver.confirm(message) {
+        Ok(c) => Ok(c),
+        Err(e) => {
+            // Wrong code or changed device facts: nothing is sealed and the new device sees the end.
+            let _ = link_deny(driver, id).await;
+            Err(match e {
+                beebeeb_core::CoreError::Decryption => {
+                    PassError::Auth("confirmation_failed".into())
+                }
+                e => core_err(e),
+            })
+        }
+    }
 }
 
 /// Approver: reads the link, answers the new device's PAKE message with the typed `code` and stores the
@@ -617,9 +648,8 @@ async fn approver_start<D: HttpDriver>(driver: &D, id: &str, code: &str) -> Resu
     APPROVERS.with(|m| {
         m.borrow_mut().insert(
             id.to_string(),
-            ApproverState {
+            ApproverState::Started {
                 approver,
-                outbound,
                 device_name: d.device_name,
             },
         )
@@ -648,6 +678,16 @@ pub async fn link_anon_review<D: HttpDriver>(
     if !APPROVERS.with(|m| m.borrow().contains_key(id)) {
         approver_start(driver, id, code).await?;
     }
+    let already = APPROVERS.with(|m| match m.borrow().get(id) {
+        Some(ApproverState::Confirmed(c)) => Some(AnonReview {
+            device_name: c.device_name().to_string(),
+            short_code: c.short_code().to_string(),
+        }),
+        _ => None,
+    });
+    if already.is_some() {
+        return Ok(already);
+    }
     let pake: PakeAnswer = call(
         driver,
         "GET",
@@ -664,15 +704,17 @@ pub async fn link_anon_review<D: HttpDriver>(
         }
     }
     let message = b64_vec(pake.message.as_deref())?;
-    APPROVERS
-        .with(|m| {
-            m.borrow().get(id).map(|s| AnonReview {
-                device_name: s.device_name.clone(),
-                short_code: short_code(&message, &s.outbound),
-            })
-        })
-        .map(Some)
-        .ok_or_else(|| bad("link: unknown link"))
+    // Confirm now: the short code is derived from the confirmed PAKE key, so a wrong code ends here.
+    let confirmed = confirm_approver(driver, id, &message).await?;
+    let review = AnonReview {
+        device_name: confirmed.device_name().to_string(),
+        short_code: confirmed.short_code().to_string(),
+    };
+    APPROVERS.with(|m| {
+        m.borrow_mut()
+            .insert(id.to_string(), ApproverState::Confirmed(confirmed))
+    });
+    Ok(Some(review))
 }
 
 /// [`link_anon_review`] by session: proves the account key first (the server lets only a key-proven session
