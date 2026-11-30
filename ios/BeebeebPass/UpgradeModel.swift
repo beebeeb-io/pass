@@ -42,6 +42,7 @@ final class UpgradeModel: ObservableObject {
     private var password = ""
     private var finalized = false
     private var accountMade = false
+    private var needsUpload = false
     private var touched = false   // sign_in locks the session's local vault; cancel then re-locks the app
     private nonisolated static let saved = "upgrade-choice"   // "separate" | "merge:<id>" | "…|newer"
     /// The Keep/Merge choice survives a lost UserDefaults: it is also written next to the offline vault (Application Support).
@@ -220,6 +221,9 @@ final class UpgradeModel: ObservableObject {
         let keep = generatedPassword
         done = 0; total = 0; step = .progress; error = nil
         touched = true
+        // A first try may have made the account and then failed in the upload: the session is signed in then, so
+        // Try again resumes at the upload and never asks for the account a second time.
+        if !accountMade && s.isSignedIn() { accountMade = true; needsUpload = true }
         if !accountMade {
             let ok: Bool? = await work({
                 if keep { try s.createAccountGenerated(email: em, password: pw, emailCode: code, apiBase: base) }
@@ -232,6 +236,11 @@ final class UpgradeModel: ObservableObject {
                 return
             }
             accountMade = true
+        }
+        if needsUpload {
+            let bridge = ProgressBridge { [weak self] d, t in Task { @MainActor in self?.done = d; self?.total = t } }
+            guard let rep = await work({ try s.upgradeRun(target: .separate, rule: .keepBoth, progress: bridge) }) else { step = .failed; return }
+            report = rep; needsUpload = false
         }
         await finalize()
     }
