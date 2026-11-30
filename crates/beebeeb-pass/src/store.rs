@@ -84,6 +84,9 @@ struct StoredVault {
     /// Sealed last-use blob (base64), outside the item revisions and history; empty = none.
     #[serde(default)]
     usage: String,
+    /// Bumps on every `usage_put`; a put with another expected version conflicts.
+    #[serde(default)]
+    usage_version: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -439,6 +442,7 @@ fn clone_vault(v: &StoredVault) -> StoredVault {
             .collect(),
         history: v.history.clone(),
         usage: v.usage.clone(),
+        usage_version: v.usage_version,
     }
 }
 
@@ -497,6 +501,7 @@ impl<B: LocalBackend> PassTransport for LocalTransport<B> {
                     items: BTreeMap::new(),
                     history: BTreeMap::new(),
                     usage: String::new(),
+                    usage_version: 0,
                 },
             );
             Ok(1)
@@ -504,16 +509,31 @@ impl<B: LocalBackend> PassTransport for LocalTransport<B> {
         .await
     }
 
-    async fn usage_get(&self, vault_id: &Uuid) -> Result<Option<String>, TransportError> {
+    async fn usage_get(&self, vault_id: &Uuid) -> Result<UsageBlob, TransportError> {
         let st = self.st()?;
         let v = st.vaults.get(vault_id).ok_or_else(not_found)?;
-        Ok((!v.usage.is_empty()).then(|| v.usage.clone()))
+        Ok(UsageBlob {
+            blob: (!v.usage.is_empty()).then(|| v.usage.clone()),
+            version: v.usage_version,
+        })
     }
 
-    async fn usage_put(&self, vault_id: &Uuid, sealed_b64: &str) -> Result<(), TransportError> {
+    async fn usage_put(
+        &self,
+        vault_id: &Uuid,
+        sealed_b64: &str,
+        expected_version: u64,
+    ) -> Result<u64, TransportError> {
         self.write(|m| {
-            vault_mut(m, vault_id)?.usage = sealed_b64.to_string();
-            Ok(())
+            let v = vault_mut(m, vault_id)?;
+            if v.usage_version != expected_version {
+                return Err(TransportError::Conflict {
+                    current_revision: v.usage_version,
+                });
+            }
+            v.usage = sealed_b64.to_string();
+            v.usage_version += 1;
+            Ok(v.usage_version)
         })
         .await
     }
