@@ -347,3 +347,10 @@ extension KeyStore {
         return replace(slot == .bio ? "sealed-bio" : Self.linkedBlobAccount, fresh)
     }
 }
+
+#if DEBUG
+extension KeyStore {
+    /// Simulator proof only: overwrites the sealed Face ID blob (the item must exist).
+    func proofSetBio(_ d: Data) -> Bool { replace("sealed-bio", d) }
+}
+#endif
