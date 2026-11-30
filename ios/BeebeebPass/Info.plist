@@ -17,6 +17,8 @@
   <key>LSRequiresIPhoneOS</key><true/>
   <key>BBApiBase</key><string>$(API_BASE)</string>
   <key>BBAppGroup</key><string>$(BB_APP_GROUP)</string>
+  <key>NSUserActivityTypes</key>
+  <array><string>ASCredentialExchangeActivity</string></array>
   <key>UILaunchScreen</key><dict/>
   <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
 </dict>
