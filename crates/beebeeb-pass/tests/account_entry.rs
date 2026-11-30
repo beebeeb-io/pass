@@ -51,8 +51,16 @@ fn sealed_entry_never_holds_master_key_or_words() {
     let plain = serde_json::to_vec(&opened).unwrap();
     assert!(!contains(&plain, &*master.to_bytes()));
     assert!(!contains(&plain, hex(&*master.to_bytes()).as_bytes()));
-    for w in phrase.split_whitespace() {
-        assert!(!contains(&plain, w.as_bytes()), "word {w} in the entry");
+    // Single words are 3-8 letter dictionary words ("account", "example", ...) and legitimately occur
+    // in the entry's own field names and values, so a per-word scan flakes on the random phrase.
+    // Adjacent word pairs cannot occur by chance in the fixture; the whole phrase is checked below.
+    let words: Vec<&str> = phrase.split_whitespace().collect();
+    for pair in words.windows(2) {
+        let joined = pair.join(" ");
+        assert!(
+            !contains(&plain, joined.as_bytes()),
+            "words {joined} in the entry"
+        );
     }
     assert!(!contains(&plain, phrase.as_bytes()));
 }
