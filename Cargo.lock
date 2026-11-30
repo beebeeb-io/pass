@@ -546,10 +546,10 @@ dependencies = [
 [[package]]
 name = "beebeeb-api"
 version = "0.3.0"
-source = "git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475#f3f48112a370c884708a2ee3f46129ab20f43475"
+source = "git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae#cc10840e1b854f0172c919df4034e84d9f8d3cae"
 dependencies = [
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
- "beebeeb-types 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
+ "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
+ "beebeeb-types 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -601,13 +601,13 @@ dependencies = [
 [[package]]
 name = "beebeeb-core"
 version = "0.3.0"
-source = "git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475#f3f48112a370c884708a2ee3f46129ab20f43475"
+source = "git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae#cc10840e1b854f0172c919df4034e84d9f8d3cae"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm",
  "argon2",
  "base64 0.23.1",
- "beebeeb-types 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
+ "beebeeb-types 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
  "bip39",
  "blake3",
  "chrono",
@@ -646,7 +646,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "beebeeb-api",
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
+ "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
  "bip39",
  "csv",
  "hkdf 0.12.4",
@@ -673,7 +673,7 @@ dependencies = [
 name = "beebeeb-pass-desktop"
 version = "0.1.0"
 dependencies = [
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
+ "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
  "beebeeb-pass",
  "beebeeb-pass-import",
  "beebeeb-pass-nm",
@@ -696,7 +696,7 @@ dependencies = [
 name = "beebeeb-pass-e2e"
 version = "0.1.0"
 dependencies = [
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
+ "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
  "beebeeb-pass",
  "serde_json",
  "sha2 0.10.9",
@@ -752,7 +752,7 @@ dependencies = [
 name = "beebeeb-pass-uniffi"
 version = "0.1.0"
 dependencies = [
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
+ "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
  "beebeeb-pass",
  "beebeeb-pass-import",
  "serde",
@@ -767,7 +767,7 @@ dependencies = [
 name = "beebeeb-pass-wasm"
 version = "0.1.0"
 dependencies = [
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475)",
+ "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
  "beebeeb-pass",
  "beebeeb-pass-import",
  "getrandom 0.2.17",
@@ -792,7 +792,7 @@ dependencies = [
 [[package]]
 name = "beebeeb-types"
 version = "0.3.0"
-source = "git+https://github.com/beebeeb-io/core?rev=f3f48112a370c884708a2ee3f46129ab20f43475#f3f48112a370c884708a2ee3f46129ab20f43475"
+source = "git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae#cc10840e1b854f0172c919df4034e84d9f8d3cae"
 dependencies = [
  "serde",
  "uuid",
