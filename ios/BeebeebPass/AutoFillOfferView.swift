@@ -35,7 +35,7 @@ struct AutoFillOfferView: View {
     private var content: some View {
         FillOrScroll { VStack(spacing: 0) {
             if local {
-                StepProgress(step: 4, total: 5, name: String(localized: "AutoFill", comment: "Offline setup: name of step 4")).accessibilityIdentifier("step-bar")
+                StepProgress(step: 4, total: 5, name: String(localized: "AutoFill", comment: "Offline setup: name of step 4")).accessibilityIdentifier("step-bar").frame(minHeight: 44).contentShape(Rectangle())
                     .padding(.top, Space.md)
             } else {
                 Wordmark().frame(maxWidth: .infinity, alignment: .leading).padding(.top, Space.xl).accessibilityHidden(true)

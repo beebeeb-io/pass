@@ -31,7 +31,7 @@ struct FaceIdOfferView: View {
                 StepProgress(step: 3, total: 5, name: String(localized: "Face ID", comment: "Offline setup: name of step 3"))
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text("Step 3 of 5: Face ID", comment: "VoiceOver: the progress bar of the offline setup"))
-                    .accessibilityIdentifier("step-bar")
+                    .accessibilityIdentifier("step-bar").frame(minHeight: 44).contentShape(Rectangle())
                     .padding(.top, Space.xl)
             } else {
                 Wordmark().frame(maxWidth: .infinity, alignment: .leading).padding(.top, Space.xl).accessibilityHidden(true)
