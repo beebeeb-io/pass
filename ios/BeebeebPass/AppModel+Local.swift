@@ -3,8 +3,8 @@ import LocalAuthentication
 import Security
 import SwiftUI
 
-/// Offline create steps (PI-K10..K14): 1 Master key (words, then confirm 3), 2 Password, 3 Face ID, 4 AutoFill, 5 Import.
-enum LocalStep: Int, Equatable { case master = 1, confirm, password, faceId, autofill, importFiles }
+/// Offline create steps (PI-K10..K14): 1 Master key (words and the saved tick), 2 Password, 3 Face ID, 4 AutoFill, 5 Import.
+enum LocalStep: Int, Equatable { case master = 1, password, faceId, autofill, importFiles }
 
 // MARK: offline vault (po-i2): create, unlock, recover
 
@@ -23,7 +23,7 @@ extension AppModel {
             let c = try LocalCreate.begin()
             localCreate = c
             localWords = try c.words().split(separator: " ").map(String.init)
-            localChallenge = try c.challengePositions().map(Int.init)
+            localChallenge = []
             stage = .localSetup(.master)
         } catch { self.error = Self.message(error) }
     }
@@ -36,13 +36,11 @@ extension AppModel {
 
     func localSetupBack(to step: LocalStep) { error = nil; wrongWords = false; stage = .localSetup(step) }
 
-    /// First-time setup shows the words and asks only for the "I saved my master key" checkbox. Core still gates
-    /// `finish` on its confirm step, so the client hands it the words it just made at the asked positions (no weaker check).
+    /// PI-K10 Continue: the "I have saved my master key" tick, no re-typing. Core opens `finish` on it.
     func localMasterSaved() {
         guard let c = localCreate else { return }
-        let a = localChallenge.map { $0 >= 1 && $0 <= localWords.count ? localWords[$0 - 1] : "" }
         do {
-            try c.confirmWords(answers: a)
+            try c.acknowledgeSaved()
             wrongWords = false; error = nil
             stage = .localSetup(.password)
         } catch { self.error = Self.message(error) }
