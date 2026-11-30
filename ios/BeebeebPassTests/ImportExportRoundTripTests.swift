@@ -44,14 +44,14 @@ final class ImportExportRoundTripTests: XCTestCase {
         let before = try items(a, va)
         XCTAssertEqual(before.count, 3)
 
-        let backup = try a.exportEncrypted(vaultIds: [va], filePassword: "file-password-9")
-        let preview = try importPreview(format: "beebeeb", data: Data(backup), password: "file-password-9")
+        let backup = try a.exportEncrypted(vaultIds: [va], filePassword: "Tangerine-Quartz-Lantern-82-Orbit")
+        let preview = try importPreview(format: "beebeeb", data: Data(backup), password: "Tangerine-Quartz-Lantern-82-Orbit")
         XCTAssertEqual(preview.total, 3)
-        XCTAssertThrowsError(try importPreview(format: "beebeeb", data: Data(backup), password: "wrong-password"))
+        XCTAssertThrowsError(try importPreview(format: "beebeeb", data: Data(backup), password: "Wrong-Quartz-Lantern-82-Orbit"))
 
         let (b, vb) = try session("b")
         XCTAssertEqual(try items(b, vb).count, 0)
-        let out = try b.importCommit(vaultId: vb, format: "beebeeb", data: Data(backup), password: "file-password-9")
+        let out = try b.importCommit(vaultId: vb, format: "beebeeb", data: Data(backup), password: "Tangerine-Quartz-Lantern-82-Orbit")
         XCTAssertEqual(out.imported, 3)
         XCTAssertTrue(out.failed.isEmpty)
         let after = try items(b, vb)

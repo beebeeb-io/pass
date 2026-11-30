@@ -91,7 +91,7 @@ enum ImportSource: CaseIterable, Identifiable {
 
     /// The family's format for this file: the crate's guess when it belongs to the family, else by extension, else the first.
     func format(fileName: String, head: Data) -> String {
-        if let g = guessImportFormat(fileName: fileName, firstBytes: [UInt8](head.prefix(4096))), formats.contains(g) { return g }
+        if let g = guessImportFormat(fileName: fileName, firstBytes: Data(head.prefix(4096))), formats.contains(g) { return g }
         let ext = (fileName as NSString).pathExtension.lowercased()
         let byExt: [String: String] = ["1pux": "1pux", "kdbx": "kdbx", "xml": "keepass-xml"]
         if let f = byExt[ext], formats.contains(f) { return f }

@@ -19,8 +19,13 @@ struct ExportView: View {
     @State private var shared: SharedFile?
 
     private var vault: VaultInfo? { app.vaults.first { $0.id == vaultId } ?? app.selected ?? app.vaults.first }
-    private var backupReady: Bool { filePassword.count >= 8 && filePassword == again }
-    private var csvReady: Bool { app.localUnlocked || !accountPassword.isEmpty }
+    /// The core refuses a file password below "strong" (score 4): the zip key is cheap to brute-force, so the password carries it.
+    private var strong: Bool {
+        guard let j = try? strength(password: filePassword), let o = try? JSONSerialization.jsonObject(with: Data(j.utf8)) as? [String: Any] else { return false }
+        return ((o["score"] as? Int) ?? 0) >= 4
+    }
+    private var backupReady: Bool { strong && filePassword == again }
+    private var csvReady: Bool { !accountPassword.isEmpty }
 
     var body: some View {
         ScrollView {
@@ -80,7 +85,7 @@ struct ExportView: View {
             if !again.isEmpty && filePassword != again {
                 Text("The two passwords differ.").font(.subheadline).foregroundStyle(t.red).accessibilityIdentifier("export-mismatch")
             } else {
-                Text("Use at least 8 characters.").font(.subheadline).foregroundStyle(t.textTertiary)
+                Text("Use a long, unusual password. Short or common ones are refused.").font(.subheadline).foregroundStyle(filePassword.isEmpty || strong ? t.textTertiary : t.red).accessibilityIdentifier("export-strength")
             }
             PrimaryButton(title: String(localized: "Export backup"), busy: busy, id: "export-backup") { Task { await runBackup() } }
                 .disabled(!backupReady || busy)
@@ -92,10 +97,9 @@ struct ExportView: View {
             notice("exclamationmark.triangle", String(localized: "Plain text"),
                    String(localized: "A CSV holds every password unencrypted. Prefer the encrypted file unless another app needs a CSV."),
                    id: "export-csv-warning", warn: true)
-            if !app.localUnlocked {
-                BBField(label: String(localized: "Your account password"), icon: "lock", text: $accountPassword, secure: true, id: "export-account-password") { EmptyView() }
-                Text("We ask again because an export contains everything.").font(.subheadline).foregroundStyle(t.textTertiary)
-            }
+            BBField(label: app.localUnlocked ? String(localized: "Your vault password") : String(localized: "Your account password"), icon: "lock",
+                    text: $accountPassword, secure: true, id: "export-account-password") { EmptyView() }
+            Text("We ask again because an export contains everything.").font(.subheadline).foregroundStyle(t.textTertiary)
             PrimaryButton(title: String(localized: "Export CSV"), busy: busy, id: "export-csv") { confirmCsv = true }
                 .disabled(!csvReady || busy)
         }
@@ -116,7 +120,11 @@ struct ExportView: View {
             let out = try await Task.detached(priority: .userInitiated) { try s.exportEncrypted(vaultIds: [id], filePassword: pw) }.value
             hand([UInt8](out), name: "beebeeb-pass-backup.bbpass")
             filePassword = ""; again = ""
-        } catch { err = AppModel.message(error) }
+        } catch {
+            if case PassFfiError.Failed(let m) = error, m.contains("too weak") {
+                err = String(localized: "That file password is too easy to guess. Use a longer one, such as four unrelated words.")
+            } else { err = AppModel.message(error) }
+        }
     }
 
     private func runCsv() async {
@@ -125,18 +133,26 @@ struct ExportView: View {
         let s = app.session, id = v.id, pw = accountPassword, local = app.localUnlocked
         do {
             let out = try await Task.detached(priority: .userInitiated) { () -> Data in
-                // The offline vault has no account to step up against; the core takes any non-empty token there.
-                let token = local ? "offline" : try s.stepUp(password: pw)
+                // The offline vault has no account to step up against: its own password is asked, and the core
+                // takes any non-empty token there.
+                let token: String
+                if local {
+                    let f = URLSessionFetch(base: "http://localhost:0")
+                    guard (try? PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: pw)) != nil else { throw ExportError.wrongPassword }
+                    token = "offline"
+                } else { token = try s.stepUp(password: pw) }
                 return Data(try s.exportCsv(vaultIds: [id], confirmToken: token))
             }.value
             hand([UInt8](out), name: "beebeeb-pass-export.csv")
             accountPassword = ""
         } catch {
             let raw = AppModel.message(error)
-            err = raw.contains("password") || raw.contains("credential") ? String(localized: "Incorrect password. Nothing was exported.") : raw
+            err = error is ExportError || raw.contains("password") || raw.contains("credential") ? String(localized: "Incorrect password. Nothing was exported.") : raw
         }
     }
 }
+
+private enum ExportError: Error { case wrongPassword }
 
 /// Export files live in their own temp folder, are written with complete file protection and removed when the share
 /// sheet closes; leftovers (a crash mid-share) are swept when the screen opens.
