@@ -40,4 +40,26 @@ impl PassSession {
             &confirm_token,
         ))?)
     }
+
+    /// Credential Exchange (FIDO CXF JSON) of the vaults, passkey private keys included, so the bytes are
+    /// plaintext secrets: the caller hands them to the system and keeps no copy. The platform's own
+    /// confirmation (Face ID) is the caller's step; no step-up token is taken.
+    pub fn export_cxf(&self, vault_ids: Vec<String>) -> R<Vec<u8>> {
+        let ids = vault_ids
+            .iter()
+            .map(|s| uuid(s))
+            .collect::<Result<Vec<_>, _>>()?;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let mut g = self.ga()?;
+        let g = &mut *g;
+        Ok(block_on(export::export_cxf(
+            &g.auth,
+            &mut g.client,
+            &ids,
+            now_ms,
+        ))?)
+    }
 }
