@@ -57,11 +57,6 @@ impl PassSession {
         Err(PassFfiError::not_implemented("account_entry"))
     }
 
-    /// c5: Credential Exchange (FIDO CXF JSON) of the vaults.
-    pub fn export_cxf(&self, _vault_ids: Vec<String>) -> R<Vec<u8>> {
-        Err(PassFfiError::not_implemented("export_cxf"))
-    }
-
     /// c6: export in local mode (no account, no step-up).
     pub fn export_local(&self, _vault_ids: Vec<String>, _format: String) -> R<Vec<u8>> {
         Err(PassFfiError::not_implemented("export_local"))
