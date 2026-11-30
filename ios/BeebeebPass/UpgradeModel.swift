@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-enum UpgradeStep: Equatable { case intro, signIn, secondFactor, prove, preview, choose, duplicates, progress, done, failed }
+enum UpgradeStep: Equatable { case intro, signIn, secondFactor, prove, createEmail, createVerify, createTerms, createPassword, preview, choose, duplicates, progress, done, failed }
 
 enum UpgradeChoice: Equatable { case separate, merge(String) }
 
@@ -27,12 +27,21 @@ final class UpgradeModel: ObservableObject {
     @Published var total: UInt64 = 0
     @Published var report: VerifyReportFfi?
     @Published var email = ""
+    @Published var codeLength = 8
+    @Published var minPassword = 12
+    @Published var resent = false
+    /// True on the create-account path: the vault's own master key is used, so there is no prove step.
+    @Published var creating = false
     let resuming: Bool
+    private var signUp: PassSignUp?
+    private var emailCode = ""
+    private var generatedPassword = false
 
     private unowned let app: AppModel
     private let session: PassSession
     private var password = ""
     private var finalized = false
+    private var accountMade = false
     private var touched = false   // sign_in locks the session's local vault; cancel then re-locks the app
     private nonisolated static let saved = "upgrade-choice"   // "separate" | "merge:<id>" | "…|newer"
     /// The Keep/Merge choice survives a lost UserDefaults: it is also written next to the offline vault (Application Support).
@@ -93,6 +102,8 @@ final class UpgradeModel: ObservableObject {
     var localItems: Int { Int(plan?.vaults.reduce(0) { $0 + $1.items } ?? 0) }
     var hasAccountVaults: Bool { !(plan?.accountVaults.isEmpty ?? true) }
     var canCancel: Bool { step != .progress && step != .done }
+    /// The item count the done step names: the verified run's, or the preview's on the create path.
+    var itemsUploaded: Int { report.map { Int($0.itemsOk) } ?? localItems }
     /// The run's `total` counts steps: one per new vault (Keep separate), one per item, one per attachment. The
     /// progress line counts items, so the vault steps (they come first) are taken off: 5 items read "of 5", not "of 6".
     private var vaultSteps: UInt64 { choice == .separate ? UInt64(plan?.vaults.count ?? 0) : 0 }
@@ -154,6 +165,77 @@ final class UpgradeModel: ObservableObject {
 
     func start() { error = nil; step = .signIn }
 
+    // MARK: create an account on the local vault (PI-A31..A37 content, then PI-O13 / O16)
+
+    func startCreate() { error = nil; creating = true; step = .createEmail }
+
+    /// Asks for the email code. The code is only checked by `createAccount`, with the password.
+    func createSendCode(email: String) async {
+        let f = app.appFetch
+        let e = email.trimmingCharacters(in: .whitespaces)
+        guard let su = await work({ try signUpStart(fetch: f, email: e) }) else { return }
+        signUp = su; self.email = e
+        codeLength = Int((try? su.codeLength()) ?? 8)
+        minPassword = Int((try? su.minLength()) ?? 12)
+        resent = false
+        step = .createVerify
+    }
+
+    func createResend() async {
+        guard let su = signUp else { return }
+        resent = await work({ try su.resendCode() }) != nil
+    }
+
+    func createCodeEntered(_ code: String) { emailCode = code.trimmingCharacters(in: .whitespaces); error = nil; step = .createTerms }
+
+    func createTermsAccepted() { error = nil; step = .createPassword }
+
+    /// The password step is done: read the local vault's counts for the preview. `generated` is true only when the
+    /// password is the one Pass suggested, unedited; the account entry then keeps it.
+    func createPasswordSet(_ pw: String, generated: Bool) async {
+        password = pw; generatedPassword = generated
+        let s = session
+        guard let p = await work({ try Self.localPlan(s) }) else { return }
+        plan = p
+        error = nil
+        step = .preview
+    }
+
+    /// What the local vaults hold, in the shape of the upgrade plan (no account vaults, no duplicates).
+    nonisolated static func localPlan(_ s: PassSession) throws -> UpgradePlanFfi {
+        var out: [PlanVaultFfi] = []
+        for v in try Decode.vaults(try s.listVaults()) {
+            let items = try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id).filter { $0.item.type != "account" }
+            out.append(PlanVaultFfi(id: v.id, name: v.name, items: UInt64(items.count),
+                                    passkeys: UInt64(items.reduce(0) { $0 + $1.item.passkeys.count }),
+                                    totp: UInt64(items.filter { $0.item.totp != nil }.count),
+                                    attachments: 0, attachmentBytes: 0, historyDropped: 0))
+        }
+        return UpgradePlanFfi(vaults: out, accountVaults: [], sameRoot: true, duplicates: [])
+    }
+
+    /// Creates the account on this iPhone's own key (c2), uploads and verifies, then finalizes and seals as at sign-in.
+    func createRun() async {
+        let s = session, em = email, pw = password, code = emailCode, base = AppModel.apiBase
+        let keep = generatedPassword
+        done = 0; total = 0; step = .progress; error = nil
+        touched = true
+        if !accountMade {
+            let ok: Bool? = await work({
+                if keep { try s.createAccountGenerated(email: em, password: pw, emailCode: code, apiBase: base) }
+                else { try s.createAccount(email: em, password: pw, emailCode: code, apiBase: base) }
+                return true
+            })
+            guard ok != nil else {
+                // A wrong or expired code goes back to its step; anything else stays on the failed screen.
+                if error == String(localized: "That code is wrong or expired. Check it or ask for a new one.") { step = .createVerify } else { step = .failed }
+                return
+            }
+            accountMade = true
+        }
+        await finalize()
+    }
+
     func signIn(email: String, password pw: String) async {
         let s = session
         touched = true
@@ -190,6 +272,7 @@ final class UpgradeModel: ObservableObject {
 
     func afterPreview() {
         error = nil
+        if creating { Task { await createRun() }; return }
         if hasAccountVaults { choice = nil; step = .choose } else { choice = .separate; Task { await run() } }
     }
 
@@ -246,7 +329,7 @@ final class UpgradeModel: ObservableObject {
     /// Retry after a failure: re-run the copy (the journal resumes), or only the finalize/seal when the copy verified.
     func retry() async {
         error = nil
-        if report != nil || finalized { await finalize() } else { await run() }
+        if creating { await createRun() } else if report != nil || finalized { await finalize() } else { await run() }
     }
 
     func openVault() async { await app.finishUpgrade() }
@@ -280,8 +363,7 @@ enum UpgradeDebugSeed {
                 let fetch = URLSessionFetch(base: base)
                 let c = try LocalCreate.begin()
                 let words = try c.words()
-                let list = words.split(separator: " ").map(String.init)
-                try c.confirmWords(answers: try c.challengePositions().map { list[Int($0) - 1] })
+                try c.acknowledgeSaved()
                 let s = try c.finish(storage: GroupStorage.shared, fetch: fetch, password: pw, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
                 let vaults = try Decode.vaults(try s.listVaults())
                 guard let v = vaults.first else { return "error: no vault\n" }
