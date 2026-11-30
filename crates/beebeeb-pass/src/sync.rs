@@ -15,7 +15,8 @@ use crate::envelope::{
 };
 use crate::error::{PassError, TransportError};
 use crate::merge::{merge_items, MergePolicy};
-use crate::model::{Item, VaultMeta};
+use crate::model::{Item, ItemType, VaultMeta};
+use crate::usage::{UsageMap, USAGE_BLOB_ID};
 
 use serde::Serialize;
 
@@ -72,6 +73,8 @@ pub struct SyncClient<T: PassTransport, C: PassCache> {
     rows: Vec<VaultRow>,
     /// Unix ms of the last successful sync, set by the host (no clock here: wasm has none); 0 = never.
     last_synced: u64,
+    /// Last-use maps as last merged, per vault (see `usage`). Kept so an offline use is not lost.
+    usage: HashMap<Uuid, UsageMap>,
 }
 
 impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
@@ -85,6 +88,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             tombstones: HashMap::new(),
             rows: Vec::new(),
             last_synced: 0,
+            usage: HashMap::new(),
         }
     }
 
@@ -102,6 +106,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         self.item_keys.retain(|(v, _), _| v != vault_id);
         self.tombstones.retain(|(v, _), _| v != vault_id);
         self.rows.retain(|r| &r.id != vault_id);
+        self.usage.remove(vault_id);
         for (id, _) in self.cache.list_items(vault_id)? {
             self.cache.remove_item(vault_id, &id)?;
         }
@@ -174,6 +179,78 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         self.keys
             .get(vault_id)
             .ok_or(PassError::UnknownVault(*vault_id))
+    }
+
+    fn open_usage(&self, vault_id: &Uuid, b64s: &str) -> Result<UsageMap, PassError> {
+        let item =
+            decrypt_item_keyed(self.key(vault_id)?, vault_id, &USAGE_BLOB_ID, &unb64(b64s)?)?.0;
+        serde_json::from_str(&item.notes).map_err(|e| PassError::Format(format!("usage: {e}")))
+    }
+
+    /// Merges the transport's blob into the in-memory map (newest per key wins). A transport without one, or
+    /// offline, leaves the memory map as is.
+    async fn merge_usage(&mut self, vault_id: &Uuid) -> Result<(), PassError> {
+        self.key(vault_id)?;
+        match self.transport.usage_get(vault_id).await {
+            Ok(Some(s)) => {
+                let remote = self.open_usage(vault_id, &s)?;
+                self.usage.entry(*vault_id).or_default().merge(&remote);
+            }
+            Ok(None) => {}
+            Err(TransportError::Network(_)) => {}
+            Err(TransportError::Http {
+                status: 404 | 501, ..
+            }) => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+
+    /// Records that `key` was used for the item at `at_ms`: merges what the transport holds, adds the use,
+    /// prunes (20 keys per item, 400 days) and writes the sealed map back. Not an item write: no revision, no
+    /// history. A failed network write keeps the use in memory and is not an error.
+    pub async fn record_use(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &str,
+        key: &str,
+        at_ms: i64,
+    ) -> Result<(), PassError> {
+        self.merge_usage(vault_id).await?;
+        let map = self.usage.entry(*vault_id).or_default();
+        if !map.record(item_id, key, at_ms) {
+            return Ok(());
+        }
+        map.prune(map.newest());
+        let mut blob = Item::new(ItemType::Custom, "usage", 0);
+        blob.notes = serde_json::to_string(&*map).map_err(|e| PassError::Format(e.to_string()))?;
+        let sealed = encrypt_item_with_key(
+            self.key(vault_id)?,
+            &ItemKey::generate(),
+            vault_id,
+            &USAGE_BLOB_ID,
+            &blob,
+        )?;
+        match self.transport.usage_put(vault_id, &b64(&sealed)).await {
+            Ok(()) => Ok(()),
+            Err(TransportError::Network(_)) => Ok(()),
+            Err(TransportError::Http {
+                status: 404 | 501, ..
+            }) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Item id, then key, then last-used ms, merged with what the transport holds.
+    pub async fn last_used(
+        &mut self,
+        vault_id: &Uuid,
+    ) -> Result<
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, i64>>,
+        PassError,
+    > {
+        self.merge_usage(vault_id).await?;
+        Ok(self.usage.get(vault_id).cloned().unwrap_or_default().0)
     }
 
     /// Create a vault: the caller passes the key already wrapped (`wrap_vault_key`). Returns its revision.

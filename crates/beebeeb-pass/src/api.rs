@@ -154,6 +154,15 @@ pub trait PassTransport {
         ))
     }
 
+    /// The vault's sealed last-use blob (standard base64), if the transport keeps one. Defaults to none.
+    async fn usage_get(&self, _vault_id: &Uuid) -> Result<Option<String>, TransportError> {
+        Ok(None)
+    }
+    /// Replaces the vault's sealed last-use blob. It is not an item: no item revision, no history.
+    async fn usage_put(&self, _vault_id: &Uuid, _sealed_b64: &str) -> Result<(), TransportError> {
+        Err(unsupported())
+    }
+
     // Attachments. Defaults are 501 (never `Network`: that would trigger the snapshot fallbacks in sync).
     async fn attachment_create(
         &self,

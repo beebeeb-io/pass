@@ -1,27 +1,31 @@
-//! Synced last use (c4 fills this in). Stubs only: they return "not implemented".
+//! Synced last use of a login. Mirrors the core `usage` module.
 
 use std::collections::HashMap;
 
-use crate::PassFfiError;
-use crate::session::PassSession;
+use crate::session::{uuid, PassSession};
+use crate::{block_on, PassFfiError};
 
 type R<T> = Result<T, PassFfiError>;
 
 #[uniffi::export]
 impl PassSession {
     /// Records that `key` (host or host+path, as SiteMatch builds it) was used for the item at `at_ms`.
-    pub fn record_use(
-        &self,
-        _vault_id: String,
-        _item_id: String,
-        _key: String,
-        _at_ms: i64,
-    ) -> R<()> {
-        Err(PassFfiError::not_implemented("record_use"))
+    /// Sealed with the vault key, outside item history; the newest time per key wins across devices.
+    pub fn record_use(&self, vault_id: String, item_id: String, key: String, at_ms: i64) -> R<()> {
+        let mut g = self.g();
+        block_on(
+            g.client
+                .record_use(&uuid(&vault_id)?, &item_id, &key, at_ms),
+        )?;
+        Ok(())
     }
 
     /// Item id, then key, then last-used ms.
-    pub fn last_used(&self, _vault_id: String) -> R<HashMap<String, HashMap<String, i64>>> {
-        Err(PassFfiError::not_implemented("last_used"))
+    pub fn last_used(&self, vault_id: String) -> R<HashMap<String, HashMap<String, i64>>> {
+        let mut g = self.g();
+        let m = block_on(g.client.last_used(&uuid(&vault_id)?))?;
+        Ok(m.into_iter()
+            .map(|(i, k)| (i, k.into_iter().collect()))
+            .collect())
     }
 }
