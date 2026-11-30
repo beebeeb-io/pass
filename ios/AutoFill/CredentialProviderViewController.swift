@@ -1,3 +1,4 @@
+import os
 import AuthenticationServices
 import Darwin
 import SwiftUI
@@ -617,6 +618,7 @@ final class AutoFillModel: ObservableObject {
         let secret: Data
         do { secret = try await store.faceIdSecret(reason: unlockReason) }
         catch { faceIdFailed = true; return }
+        faceIdMatchedAt = Date()
         await open(sealed: sealedBio, secret: secret, slot: .bio, sealedSession: sealedSession)
     }
 
@@ -703,8 +705,13 @@ final class AutoFillModel: ObservableObject {
         }
     }
 
+    /// Set when Face ID matched; `load` logs the milliseconds to the ready list (the launch measurement, nothing else is logged).
+    private var faceIdMatchedAt: Date?
+    private static let timing = Logger(subsystem: "io.beebeeb.pass.timing", category: "autofill-faceid")
+
     private func load(_ l: Loaded) {
         all = l.items; usages = l.usages; rebuildIfStale(); openSession = l.session; phase = .ready
+        if let t = faceIdMatchedAt { faceIdMatchedAt = nil; Self.timing.notice("faceid_to_rows_ms=\(Int(Date().timeIntervalSince(t) * 1000)) items=\(l.items.count)") }
         if mode == .save, let req = saveRequest { resolveSave(req) } else { fillWanted() }
     }
 

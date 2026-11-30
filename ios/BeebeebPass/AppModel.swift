@@ -1,4 +1,5 @@
 import Foundation
+import os
 import LocalAuthentication
 import Security
 import SwiftUI
@@ -109,6 +110,9 @@ final class AppModel: ObservableObject {
         return nil
         #endif
     }
+
+    /// Face ID timing (milliseconds only, nothing else) for the launch measurement: `log show` on the simulator.
+    nonisolated private static let timing = Logger(subsystem: "io.beebeeb.pass.timing", category: "faceid")
 
     func persistLinked(_ s: PassSession, email: String) throws {
         let device = store.deviceId
@@ -228,14 +232,17 @@ final class AppModel: ObservableObject {
         catch KeyStore.BioError.gone { disableFaceID(); error = "Face ID changed on this iPhone. Use your password."; return }
         catch { faceIdFailed = true; return }
         faceIdFailed = false
+        let matchedAt = Date()
         let s = session, device = store.deviceId, st = store
         guard let ahead = await unlockSession({ try st.unlockWithSecret(s, slot: .bio, sealed: sealedBio, secret: secret, sealedSession: sealedSession, deviceId: device) }) else {
             if session.lockState() == "vault_closed" { await signOut() }
             return
         }
         stage = .unlocked
+        Self.timing.notice("faceid_to_unlocked_ms=\(Int(Date().timeIntervalSince(matchedAt) * 1000))")
         loadPeers()
         await loadVaults(ahead: ahead)
+        Self.timing.notice("faceid_to_loaded_ms=\(Int(Date().timeIntervalSince(matchedAt) * 1000))")
     }
 
     // MARK: peer pins (core's peer store, sealed under the master key, kept in the keychain)
