@@ -4,15 +4,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use beebeeb_core::kdf::MasterKey;
+use beebeeb_pass::TransportError;
 use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::lock::{
-    attempts, lock, lock_state, reset_attempts, unlock_password, unlock_secret, LockState,
+    LockState, attempts, lock, lock_state, reset_attempts, unlock_password, unlock_secret,
 };
 use beebeeb_pass::persist::{
     open_master, open_master_secret, seal_master, seal_master_secret, seal_session,
 };
-use beebeeb_pass::TransportError;
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
@@ -151,14 +151,16 @@ fn secret_seal() {
     // 401: vault closed
     lock(&mut auth);
     *fake.status.borrow_mut() = 401;
-    assert!(block_on(unlock_secret(
-        &mut auth,
-        &sealed,
-        &secret,
-        &sealed_session,
-        "dev-1"
-    ))
-    .is_err());
+    assert!(
+        block_on(unlock_secret(
+            &mut auth,
+            &sealed,
+            &secret,
+            &sealed_session,
+            "dev-1"
+        ))
+        .is_err()
+    );
     assert_eq!(lock_state(&auth), LockState::VaultClosed);
     // password path still works
     *fake.status.borrow_mut() = 200;

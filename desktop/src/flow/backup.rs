@@ -2,7 +2,7 @@
 //! due, and restore one into an empty data folder. Everything in a backup is already ciphertext.
 use std::path::{Path, PathBuf};
 
-use beebeeb_pass::backup::{backup_peek, backup_restore, backup_write, BackupInfo, BACKUP_EXT};
+use beebeeb_pass::backup::{BACKUP_EXT, BackupInfo, backup_peek, backup_restore, backup_write};
 use beebeeb_pass::local::{LocalRoot, LocalRootFile};
 use beebeeb_pass::store::MemoryBackend;
 use zeroize::Zeroizing;

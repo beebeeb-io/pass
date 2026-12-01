@@ -63,7 +63,8 @@ pub fn unlock_local(s: &Shared, dir: &Path, how: How) -> Result<Opened, Fail> {
         }
         How::Hello => {
             let secret = hello::secret(false).map_err(Fail::Hello)?;
-            LocalRoot::open_secret(&file, crate::flow::local::LOCAL_PLATFORM, &secret).map_err(wrong)?
+            LocalRoot::open_secret(&file, crate::flow::local::LOCAL_PLATFORM, &secret)
+                .map_err(wrong)?
         }
     };
     let store = block_on(LocalTransport::open(FsBackend::new(dir))).map_err(|_| Fail::Disk)?;

@@ -9,10 +9,10 @@
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 
-use beebeeb_pass::auth::{master_from_phrase, AuthSession, SignInOutcome};
-use beebeeb_pass::http::{native::UreqDriver, HttpDriver};
+use beebeeb_pass::auth::{AuthSession, SignInOutcome, master_from_phrase};
+use beebeeb_pass::http::{HttpDriver, native::UreqDriver};
 use beebeeb_pass::link::prove_key;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());

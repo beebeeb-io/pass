@@ -312,14 +312,15 @@ mod tests {
         let p = download(&shared, vault, item, &att.id, "nine.bin", &out).unwrap();
         assert_eq!(std::fs::read(p).unwrap(), data);
         let v = delete_attachment(&shared, &dir, vault, item, &att.id).unwrap();
-        assert!(v
-            .items
-            .iter()
-            .find(|(i, _)| *i == item)
-            .unwrap()
-            .1
-            .attachments
-            .is_empty());
+        assert!(
+            v.items
+                .iter()
+                .find(|(i, _)| *i == item)
+                .unwrap()
+                .1
+                .attachments
+                .is_empty()
+        );
         assert_eq!(usage(&shared).unwrap(), (0, 0));
         assert!(!dir.join("cache.json").exists());
         assert_eq!(server.calls(), 0);

@@ -1,6 +1,6 @@
 //! c2: the account entry is a sealed vault item that never holds the master key or the words.
 use beebeeb_core::recovery::generate_recovery_phrase;
-use beebeeb_pass::envelope::{decrypt_item_keyed, encrypt_item, VaultKey};
+use beebeeb_pass::envelope::{VaultKey, decrypt_item_keyed, encrypt_item};
 use beebeeb_pass::model::{AccountEntry, Item, ItemType};
 use beebeeb_pass::upgrade::find_account_entry;
 use uuid::Uuid;

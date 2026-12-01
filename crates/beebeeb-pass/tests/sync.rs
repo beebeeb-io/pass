@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use beebeeb_pass::api::*;
 use beebeeb_pass::cache::{MemoryCache, PassCache};
-use beebeeb_pass::envelope::{wrap_vault_key, VaultKey};
+use beebeeb_pass::envelope::{VaultKey, wrap_vault_key};
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, VaultMeta};
 use beebeeb_pass::sync::SyncClient;
@@ -359,7 +359,7 @@ fn failed_pull_does_not_advance_revision() {
 fn personal_vault_key_roundtrip_through_the_server() {
     block_on(async {
         use beebeeb_core::kdf::MasterKey;
-        use beebeeb_core::product_keys::{derive_product_key, Product};
+        use beebeeb_core::product_keys::{Product, derive_product_key};
         let root = derive_product_key(&MasterKey::from_bytes([3u8; 32]), Product::Pass).unwrap();
         let server = Fake::default();
         let vid = Uuid::new_v4();
@@ -523,7 +523,7 @@ fn drop_vault_forgets_key_and_items_but_keeps_others() {
 fn list_vaults_drops_a_vault_the_listing_no_longer_has() {
     block_on(async {
         use beebeeb_core::kdf::MasterKey;
-        use beebeeb_core::product_keys::{derive_product_key, Product};
+        use beebeeb_core::product_keys::{Product, derive_product_key};
         let root = derive_product_key(&MasterKey::from_bytes([3u8; 32]), Product::Pass).unwrap();
         let server = Fake::default();
         let mut a = SyncClient::new(server.clone(), MemoryCache::new(), MergePolicy::Surface);

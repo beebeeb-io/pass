@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::product_keys::{derive_product_key, Product, ProductKey};
+use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
 use beebeeb_pass::api::*;
 use beebeeb_pass::attach::{self, CHUNK_SIZE};
 use beebeeb_pass::cache::{MemoryCache, PassCache};
@@ -865,7 +865,10 @@ fn merge_keep_newer_vault_holds_account_items_plus_local_minus_duplicates() {
         k.pull(&into).await.unwrap();
         k.delete_item(&into, &acc[2]).await.unwrap();
         let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
-        assert_eq!((rep.vault_items, rep.expected_items), (TYPED + 2, TYPED + 3));
+        assert_eq!(
+            (rep.vault_items, rep.expected_items),
+            (TYPED + 2, TYPED + 3)
+        );
         assert!(!rep.mismatches.is_empty() && !j.verified);
     });
 }
@@ -1087,17 +1090,19 @@ fn lost_put_in_merge_is_resumed_as_done() {
         let saved = st();
         let t = Target::Merge { into };
         fake.0.borrow_mut().lose_put = true;
-        assert!(go(
-            &seed,
-            &fake,
-            &lroot,
-            &aroot,
-            &t,
-            DuplicateRule::KeepBoth,
-            &saved
-        )
-        .await
-        .is_err());
+        assert!(
+            go(
+                &seed,
+                &fake,
+                &lroot,
+                &aroot,
+                &t,
+                DuplicateRule::KeepBoth,
+                &saved
+            )
+            .await
+            .is_err()
+        );
         go(
             &seed,
             &fake,

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use beebeeb_pass::attach;
 
-use crate::session::{json, uuid, PassSession};
-use crate::{block_on, PassFfiError};
+use crate::session::{PassSession, json, uuid};
+use crate::{PassFfiError, block_on};
 
 type R<T> = Result<T, PassFfiError>;
 

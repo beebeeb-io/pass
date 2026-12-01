@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 
-use crate::session::{uuid, PassSession};
-use crate::{block_on, PassFfiError};
+use crate::session::{PassSession, uuid};
+use crate::{PassFfiError, block_on};
 
 type R<T> = Result<T, PassFfiError>;
 

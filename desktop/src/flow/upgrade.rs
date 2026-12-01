@@ -10,7 +10,7 @@ use beebeeb_pass::upgrade::{
 use zeroize::Zeroizing;
 
 use super::*;
-use crate::local::{erase_local, FsBackend};
+use crate::local::{FsBackend, erase_local};
 use crate::net::block_on;
 
 /// Prove the account key on the signed-in session before anything uploads. `None` proves the local master
@@ -186,11 +186,7 @@ fn finalize_with(
     let mut sess = lock(s);
     let token = sess.token().ok_or(Fail::Failed)?;
     // Hello is asked here (its own prompt); a cancelled or failed prompt means no Hello, never a stuck upgrade.
-    let hello = if want_hello {
-        ask_hello()
-    } else {
-        None
-    };
+    let hello = if want_hello { ask_hello() } else { None };
     let bag = {
         let master = sess.auth().master_key().ok_or(Fail::Failed)?;
         Keybag::create(api, email, master, &token, &password, hello.as_deref())
@@ -224,8 +220,8 @@ mod tests {
     use beebeeb_pass::store::LocalTransport;
 
     use super::*;
-    use crate::net::fake::Server;
     use crate::net::Net;
+    use crate::net::fake::Server;
     use std::sync::{Arc, Mutex};
 
     const PW: &str = "correct horse battery staple 91!";
@@ -546,14 +542,16 @@ mod tests {
         let r = rig(6, true);
         prove(&r.shared, None).unwrap();
         r.server.offline_after_puts(3);
-        assert!(run(
-            &r.shared,
-            &r.dir,
-            Target::Separate,
-            DuplicateRule::KeepBoth,
-            &mut |_| {}
-        )
-        .is_err());
+        assert!(
+            run(
+                &r.shared,
+                &r.dir,
+                Target::Separate,
+                DuplicateRule::KeepBoth,
+                &mut |_| {}
+            )
+            .is_err()
+        );
         assert!(pending(&r.dir).is_some());
         r.server
             .offline

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::product_keys::{derive_product_key, Product, ProductKey};
+use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
 use beebeeb_pass::api::*;
 use beebeeb_pass::attach::{self, CHUNK_SIZE};
 use beebeeb_pass::cache::MemoryCache;
@@ -19,7 +19,7 @@ use beebeeb_pass::passkey_provider;
 use beebeeb_pass::store::{LocalTransport, MemoryBackend};
 use beebeeb_pass::sync::SyncClient;
 use beebeeb_pass::upgrade::{self, DuplicateRule, Journal, Target};
-use beebeeb_pass::{downgrade, TransportError};
+use beebeeb_pass::{TransportError, downgrade};
 use uuid::Uuid;
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
@@ -459,7 +459,10 @@ async fn trip(same_root: bool, merge: bool) {
     let (shared, vault, pk_key, atts) = seed_local(&lroot, merge).await;
     let fake = Fake::default();
     let mut local_view = snap(&mut lc(&shared), &lroot).await;
-    assert_eq!(local_view.1.len(), ItemType::ALL.len() + if merge { 2 } else { 0 });
+    assert_eq!(
+        local_view.1.len(),
+        ItemType::ALL.len() + if merge { 2 } else { 0 }
+    );
 
     // the account side
     let mut account_items: BTreeMap<Uuid, Item> = BTreeMap::new();

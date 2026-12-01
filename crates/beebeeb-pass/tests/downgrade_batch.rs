@@ -3,16 +3,16 @@
 use std::sync::{Arc, Mutex};
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::product_keys::{derive_product_key, Product};
+use beebeeb_core::product_keys::{Product, derive_product_key};
+use beebeeb_pass::PassError;
 use beebeeb_pass::cache::MemoryCache;
 use beebeeb_pass::downgrade;
-use beebeeb_pass::envelope::{wrap_vault_key, VaultKey};
+use beebeeb_pass::envelope::{VaultKey, wrap_vault_key};
 use beebeeb_pass::local::LocalRoot;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, ItemType, VaultMeta};
 use beebeeb_pass::store::{LocalBackend, LocalTransport, MemoryBackend, STORE_FILE};
 use beebeeb_pass::sync::SyncClient;
-use beebeeb_pass::PassError;
 use uuid::Uuid;
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {

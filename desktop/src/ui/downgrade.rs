@@ -3,7 +3,7 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::app::{DownStep, DELETE_WORD};
+use crate::app::{DELETE_WORD, DownStep};
 
 pub(super) fn view(s: &State, t: &Theme) -> El {
     let body = match s.downgrade.step {

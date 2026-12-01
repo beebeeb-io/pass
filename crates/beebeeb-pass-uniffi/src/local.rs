@@ -2,17 +2,17 @@
 
 use std::sync::Arc;
 
+use beebeeb_pass::PassError;
 use beebeeb_pass::local::{
-    master_key_word_suggestions, LocalCreate as CoreLocalCreate, LocalRoot, LocalRootFile,
-    PASSWORD_CREDENTIAL,
+    LocalCreate as CoreLocalCreate, LocalRoot, LocalRootFile, PASSWORD_CREDENTIAL,
+    master_key_word_suggestions,
 };
 use beebeeb_pass::model::VaultMeta;
 use beebeeb_pass::store::{LocalBackend, LocalTransport};
-use beebeeb_pass::PassError;
 
 use crate::driver::{HttpFetch, NativeDriver};
-use crate::session::{new_local_client, Inner, PassSession};
-use crate::{block_on, PassFfiError};
+use crate::session::{Inner, PassSession, new_local_client};
+use crate::{PassFfiError, block_on};
 
 type R<T> = Result<T, PassFfiError>;
 

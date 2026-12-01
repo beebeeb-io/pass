@@ -1,12 +1,12 @@
 //! Local root: every way in opens the same key; wrong inputs are Auth errors. Few tests: each
 //! Argon2 call is 256 MiB.
+use beebeeb_pass::PassError;
 use beebeeb_pass::api::*;
 use beebeeb_pass::auth::master_from_phrase;
 use beebeeb_pass::local::{LocalRoot, LocalRootFile, ROOT_FILE};
 use beebeeb_pass::store::{LocalBackend, LocalTransport, MemoryBackend, STORE_FILE};
-use beebeeb_pass::PassError;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use uuid::Uuid;
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {

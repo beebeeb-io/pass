@@ -4,7 +4,7 @@
 use beebeeb_core::product_keys::ProductKey;
 use uuid::Uuid;
 
-use crate::api::{b64, unb64, CreateVault, PassTransport, PutItem, Role};
+use crate::api::{CreateVault, PassTransport, PutItem, Role, b64, unb64};
 use crate::attach::copy_frames;
 use crate::cache::PassCache;
 use crate::envelope::wrap_vault_key;
@@ -101,7 +101,7 @@ pub async fn run_with_revisions<R: PassTransport, RC: PassCache, B: LocalBackend
             Some(v) if v.role != Role::Owner => {
                 return Err(PassError::Format(
                     "only vaults you own can be copied".into(),
-                ))
+                ));
             }
             _ => {}
         }

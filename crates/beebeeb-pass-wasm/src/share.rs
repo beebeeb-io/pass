@@ -1,14 +1,14 @@
 //! Vault and item sharing (tasks 41, 78): thin wrappers over `beebeeb_pass::share`.
 
+use beebeeb_pass::PassError;
 use beebeeb_pass::api::Role;
 use beebeeb_pass::cache::PassCache;
 use beebeeb_pass::peers::{self, PeerStore};
 use beebeeb_pass::share;
-use beebeeb_pass::PassError;
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 
-use crate::session::{err, now_ms, pe, to_js, uuid, PassSession};
+use crate::session::{PassSession, err, now_ms, pe, to_js, uuid};
 
 // The pin store of this page (crypto-review H1.4/H1.5). The host persists it as the KV blob `peers`: `peersLoad` after
 // unlock, `peersBlob` whenever `peersDirty()` is true. One per page (wasm is single-threaded); an async call works on a

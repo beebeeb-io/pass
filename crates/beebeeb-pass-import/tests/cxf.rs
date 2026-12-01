@@ -1,12 +1,12 @@
 //! Credential Exchange (CXF) import and the export round trip. Keys are generated here; none is a real one.
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64U;
 use base64::Engine;
-use beebeeb_core::webauthn_cred::{verify, CredentialKey};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64U;
+use beebeeb_core::webauthn_cred::{CredentialKey, verify};
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, Passkey};
 use beebeeb_pass::passkey_provider::get_with_client_data_hash;
 use beebeeb_pass_import::*;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 const NOW: i64 = 1_700_000_000_000;
@@ -69,11 +69,12 @@ fn three_logins_and_a_passkey_import_and_the_passkey_signs() {
     assert_eq!(chat.fields[0].value, "bob");
     assert_eq!(chat.tags, ["work"]);
     assert_eq!(chat.notes, "backup code 1234");
-    assert!(chat
-        .totp
-        .as_deref()
-        .unwrap()
-        .contains("secret=JBSWY3DPEHPK3PXP"));
+    assert!(
+        chat.totp
+            .as_deref()
+            .unwrap()
+            .contains("secret=JBSWY3DPEHPK3PXP")
+    );
     assert_eq!(chat.created, 1_600_000_000_000);
 
     let pk = r
@@ -91,13 +92,15 @@ fn three_logins_and_a_passkey_import_and_the_passkey_signs() {
     // The imported record signs, and the signature verifies against the original public key.
     let hash = [5u8; 32];
     let a = get_with_client_data_hash(rec, "example.org", &hash, true, true).unwrap();
-    assert!(verify(
-        &key.cose_public_key(),
-        &a.authenticator_data,
-        &hash,
-        &a.signature
-    )
-    .unwrap());
+    assert!(
+        verify(
+            &key.cose_public_key(),
+            &a.authenticator_data,
+            &hash,
+            &a.signature
+        )
+        .unwrap()
+    );
 }
 
 #[test]
@@ -119,13 +122,15 @@ fn passkey_with_public_key_in_the_der_imports() {
     let rec = &r.items[0].passkeys[0];
     let hash = [1u8; 32];
     let a = get_with_client_data_hash(rec, "example.org", &hash, false, false).unwrap();
-    assert!(verify(
-        &key.cose_public_key(),
-        &a.authenticator_data,
-        &hash,
-        &a.signature
-    )
-    .unwrap());
+    assert!(
+        verify(
+            &key.cose_public_key(),
+            &a.authenticator_data,
+            &hash,
+            &a.signature
+        )
+        .unwrap()
+    );
 }
 
 #[test]

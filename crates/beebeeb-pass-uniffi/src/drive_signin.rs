@@ -4,14 +4,14 @@
 
 use std::sync::Arc;
 
+use beebeeb_pass::PassError;
 use beebeeb_pass::link::prove_key;
 use beebeeb_pass::products::{has_pass, products};
-use beebeeb_pass::PassError;
 use zeroize::Zeroizing;
 
 use crate::driver::HttpFetch;
-use crate::session::{new_client, PassSession};
-use crate::{block_on, PassFfiError};
+use crate::session::{PassSession, new_client};
+use crate::{PassFfiError, block_on};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -95,7 +95,7 @@ impl PassSession {
             s => {
                 return Err(err(
                     &field(&text, "error").unwrap_or_else(|| format!("app-session: http {s}"))
-                ))
+                ));
             }
         }
         let token = Zeroizing::new(
@@ -398,12 +398,15 @@ mod tests {
         assert_eq!(msg(r), "app_session_bad_key_state");
         assert!(!s.is_signed_in() && !s.is_unlocked());
         let log = srv.log.lock().unwrap();
-        assert!(log
-            .iter()
-            .any(|(m, p, t)| m == "POST" && p == "/v1/auth/logout" && t.as_deref() == Some(NEW)));
-        assert!(!log
-            .iter()
-            .any(|(_, p, _)| p.starts_with("/v1/auth/key-proof/")));
+        assert!(
+            log.iter().any(|(m, p, t)| m == "POST"
+                && p == "/v1/auth/logout"
+                && t.as_deref() == Some(NEW))
+        );
+        assert!(
+            !log.iter()
+                .any(|(_, p, _)| p.starts_with("/v1/auth/key-proof/"))
+        );
     }
 
     #[test]
@@ -447,12 +450,15 @@ mod tests {
         assert_eq!(msg(r), "wrong_key");
         assert!(!s.is_signed_in() && !s.is_unlocked());
         let log = srv.log.lock().unwrap();
-        assert!(log
-            .iter()
-            .any(|(m, p, t)| m == "POST" && p == "/v1/auth/logout" && t.as_deref() == Some(NEW)));
-        assert!(!log
-            .iter()
-            .any(|(_, p, t)| p == "/v1/auth/logout" && t.as_deref() == Some(HOST)));
+        assert!(
+            log.iter().any(|(m, p, t)| m == "POST"
+                && p == "/v1/auth/logout"
+                && t.as_deref() == Some(NEW))
+        );
+        assert!(
+            !log.iter()
+                .any(|(_, p, t)| p == "/v1/auth/logout" && t.as_deref() == Some(HOST))
+        );
     }
 
     #[test]
@@ -480,9 +486,10 @@ mod tests {
         let own: Arc<dyn HttpFetch> = srv.clone();
         let s = PassSession::signed_out(own);
         let host: Arc<dyn HttpFetch> = srv.clone();
-        assert!(s
-            .continue_as(host, HOST.into(), vec![1; 5], "x".into())
-            .is_err());
+        assert!(
+            s.continue_as(host, HOST.into(), vec![1; 5], "x".into())
+                .is_err()
+        );
         assert!(srv.log.lock().unwrap().is_empty());
     }
 }

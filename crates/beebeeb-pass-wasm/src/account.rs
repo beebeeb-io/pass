@@ -15,7 +15,7 @@ use js_sys::Function;
 use wasm_bindgen::prelude::*;
 
 use crate::driver::FetchDriver;
-use crate::session::{err, pe, PassSession};
+use crate::session::{PassSession, err, pe};
 
 fn session_from(auth: AuthSession<FetchDriver>, driver: FetchDriver) -> PassSession {
     let client = SyncClient::new(

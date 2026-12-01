@@ -461,12 +461,7 @@ fn unlock_ring(off: bool, t: &Theme) -> El {
 }
 
 /// A centred, dark link under a button ("Not now, I'll use my password").
-fn link_center(
-    key: &str,
-    words: &str,
-    t: &Theme,
-    on: impl Fn(&mut State) + 'static,
-) -> El {
+fn link_center(key: &str, words: &str, t: &Theme, on: impl Fn(&mut State) + 'static) -> El {
     // The press goes on the keyed, focusable row (the one UIA clicks), not on the full-width wrapper.
     row().center().child(
         row()
@@ -527,11 +522,12 @@ fn platform(s: &State, t: &Theme) -> El {
                 .mt(4.0)
                 .on_press(|s: &mut State| s.local_create(true)),
         )
-        .child(
-            link_center("local-hello-off", "Not now, I'll use my password", t, |s: &mut State| {
-                s.local_create(false)
-            }),
-        )
+        .child(link_center(
+            "local-hello-off",
+            "Not now, I'll use my password",
+            t,
+            |s: &mut State| s.local_create(false),
+        ))
     } else {
         c = c
             .child(title("title", &format!("{name} isn't available"), t).mt(4.0))
@@ -561,18 +557,16 @@ fn platform(s: &State, t: &Theme) -> El {
             .mt(4.0)
             .on_press(|s: &mut State| s.local_create(false)),
         );
-        c.child(
-            link_center(
-                "local-open-settings",
-                if cfg!(windows) {
-                    "Open Windows settings"
-                } else {
-                    "Open System Settings"
-                },
-                t,
-                |s: &mut State| s.open_unlock_settings(),
-            ),
-        )
+        c.child(link_center(
+            "local-open-settings",
+            if cfg!(windows) {
+                "Open Windows settings"
+            } else {
+                "Open System Settings"
+            },
+            t,
+            |s: &mut State| s.open_unlock_settings(),
+        ))
     }
 }
 

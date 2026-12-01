@@ -12,10 +12,10 @@ mod common;
 use beebeeb_pass::account::SignUp;
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::product_keys::{derive_product_key, Product, ProductKey};
+use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
 use beebeeb_pass::api::PassTransport;
 use beebeeb_pass::cache::{MemoryCache, PassCache};
-use beebeeb_pass::http::{native::UreqDriver, HttpTransport};
+use beebeeb_pass::http::{HttpTransport, native::UreqDriver};
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, VaultMeta};
 use beebeeb_pass::sync::SyncClient;

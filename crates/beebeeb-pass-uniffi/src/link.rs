@@ -4,13 +4,13 @@
 //! `beebeeb_pass::link` keeps a started link in a thread-local, while the host (Swift) calls from any
 //! thread. So every call here runs on one dedicated worker thread, and the link state stays in one place.
 
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use beebeeb_pass::link::{self as core, LinkStatus};
 
-use crate::session::{json, PassSession};
-use crate::{block_on, PassFfiError};
+use crate::session::{PassSession, json};
+use crate::{PassFfiError, block_on};
 
 type R<T> = Result<T, PassFfiError>;
 type Job = Box<dyn FnOnce() + Send>;
