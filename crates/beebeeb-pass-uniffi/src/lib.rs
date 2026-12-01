@@ -39,7 +39,7 @@ pub use driver::{FetchError, HttpBytesReply, HttpFetch, HttpReply};
 pub use health::strength;
 pub use local::{LocalCreate, LocalStorage, PasswordCheckFfi, local_exists, local_password_check};
 pub use lock::{AttemptState, pin_valid};
-pub use prove::{AccountEntry, prove_master_key};
+pub use prove::AccountEntry;
 pub use send::send_open;
 pub use session::{
     ImportOutcome, PassSession, SavedItem, SignInResult, SyncResult, VaultCreated, new_id,

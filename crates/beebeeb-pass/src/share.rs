@@ -847,6 +847,11 @@ pub async fn share_item<D: HttpDriver, T: PassTransport, C: PassCache>(
         .get_item(vault_id, item_id)?
         .ok_or_else(|| PassError::Format("item not cached".into()))?
         .item;
+    if item.item_type == crate::model::ItemType::Account {
+        return Err(PassError::Format(
+            "the account entry cannot be shared".into(),
+        ));
+    }
     let ciphertext = seal_item_copy(ik, vault_id, item_id, &item)?;
     let v = call(
         auth,

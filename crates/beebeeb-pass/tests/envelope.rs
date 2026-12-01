@@ -112,7 +112,13 @@ fn every_template_type_serialises() {
     for t in ItemType::ALL {
         let it = Item::from_template(t, "x", 1);
         let val = serde_json::to_value(&it).unwrap();
-        assert_eq!(val["type"], t.name());
+        // The account entry travels as a marked login (see model.rs).
+        let wire = if t == ItemType::Account {
+            "login".into()
+        } else {
+            t.name()
+        };
+        assert_eq!(val["type"], wire);
         let back: Item = serde_json::from_value(val).unwrap();
         assert_eq!(back, it);
         for f in &it.fields {

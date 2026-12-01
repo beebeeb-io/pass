@@ -997,8 +997,8 @@ pub struct NewAccount {
 
 /// Creates the account for `email` on the local master key: core's sign-up with the 12 words adopted (no new
 /// phrase, no prove step, the key is local). `email_code` is the code the host already asked for; its ticket
-/// is taken here (the first verify leg), so no mail is sent. Fails with `wrong_key` if the server's key is not
-/// `master` (nothing is stored). The caller unlocks a session with the token and uploads the vault.
+/// is taken here (the first verify leg), so no mail is sent. Fails with `wrong_key` if `phrase` is not `master`'s words (checked first: no request is sent, no
+/// account is made). The caller unlocks a session with the token and uploads the vault.
 pub async fn create_account<D: crate::http::HttpDriver>(
     driver: &D,
     email: &str,
@@ -1009,6 +1009,11 @@ pub async fn create_account<D: crate::http::HttpDriver>(
 ) -> Result<NewAccount, PassError> {
     use crate::account::{check_breach, load_policy, send, su_err};
     use beebeeb_core::signup_flow::SignupFlow;
+    // Before any request: the words must be `master`, so a wrong key creates no account.
+    let from_words = crate::auth::master_from_phrase(phrase)?;
+    if *from_words.to_bytes() != *master.to_bytes() {
+        return Err(PassError::Auth("wrong_key".into()));
+    }
     let policy = load_policy(driver).await?;
     let terms_version = policy.terms_version.clone();
     let mut flow = SignupFlow::new(policy);
@@ -1031,9 +1036,7 @@ pub async fn create_account<D: crate::http::HttpDriver>(
     }
     let resp = send(driver, &req).await?;
     let created = flow.on_register_finish(&resp).map_err(su_err)?;
-    if *created.master_key.to_bytes() != *master.to_bytes() {
-        return Err(PassError::Auth("wrong_key".into()));
-    }
+    debug_assert_eq!(*created.master_key.to_bytes(), *master.to_bytes());
     driver.set_session_token(Some(created.session_token.as_str()));
     if let Some(req) = flow.terms_request() {
         // The account exists already: a failed terms record must not undo the sign-up.
