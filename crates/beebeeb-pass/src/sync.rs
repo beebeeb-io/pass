@@ -7,16 +7,16 @@ use uuid::Uuid;
 
 use beebeeb_core::product_keys::ProductKey;
 
-use crate::api::{CreateVault, PassTransport, PutItem, Role, UpdateVault, VaultRow, b64, unb64};
+use crate::api::{b64, unb64, CreateVault, PassTransport, PutItem, Role, UpdateVault, VaultRow};
 use crate::cache::{CachedItem, PassCache};
 use crate::envelope::{
-    self, ItemKey, VaultKey, decrypt_item_keyed, decrypt_vault_meta, encrypt_item_with_key,
-    encrypt_vault_meta,
+    self, decrypt_item_keyed, decrypt_vault_meta, encrypt_item_with_key, encrypt_vault_meta,
+    ItemKey, VaultKey,
 };
 use crate::error::{PassError, TransportError};
-use crate::merge::{MergePolicy, merge_items};
+use crate::merge::{merge_items, MergePolicy};
 use crate::model::{Item, ItemType, VaultMeta};
-use crate::usage::{USAGE_BLOB_ID, UsageMap};
+use crate::usage::{UsageMap, USAGE_BLOB_ID};
 
 use serde::Serialize;
 
@@ -197,8 +197,11 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         match self.transport.usage_get(vault_id).await {
             Ok(r) => {
                 if let Some(s) = r.blob {
-                    let remote = self.open_usage(vault_id, &s)?;
-                    self.usage.entry(*vault_id).or_default().merge(&remote);
+                    // An unreadable blob (corrupt, other key) is not a permanent failure: skip it, the
+                    // next put (against `r.version`) replaces it with the in-memory map.
+                    if let Ok(remote) = self.open_usage(vault_id, &s) {
+                        self.usage.entry(*vault_id).or_default().merge(&remote);
+                    }
                 }
                 Ok(r.version)
             }

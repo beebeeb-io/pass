@@ -7,8 +7,6 @@ use std::io::{Cursor, Read};
 use std::rc::Rc;
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_pass::PassError;
-use beebeeb_pass::TransportError;
 use beebeeb_pass::api::*;
 use beebeeb_pass::attach;
 use beebeeb_pass::auth::AuthSession;
@@ -18,6 +16,8 @@ use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, VaultMeta};
 use beebeeb_pass::sync::SyncClient;
+use beebeeb_pass::PassError;
+use beebeeb_pass::TransportError;
 use uuid::Uuid;
 
 /// Passes the strength gate.
@@ -377,4 +377,56 @@ fn generated_passphrase_is_accepted() {
         let zip = enc(&e, &[e.vault], &pw).unwrap_or_else(|err| panic!("{pw:?} refused: {err}"));
         assert!(read_entry(&zip, export::JSON_ENTRY, &pw).is_ok());
     }
+}
+
+#[test]
+fn local_export_includes_attachments_and_cxf_works() {
+    use beebeeb_pass::store::{LocalTransport, MemoryBackend};
+    let root = beebeeb_core::product_keys::ProductKey::from_bytes([5u8; 32]);
+    let transport = block_on(LocalTransport::open(MemoryBackend::default())).unwrap();
+    let mut c = SyncClient::new(transport, MemoryCache::new(), MergePolicy::LastWriterWins);
+    let (vault, _) = block_on(c.create_new_vault(
+        &root,
+        &VaultMeta {
+            name: "Personal".into(),
+            icon: "key".into(),
+            color: String::new(),
+        },
+    ))
+    .unwrap();
+    let item_id = Uuid::new_v4();
+    block_on(c.save_item(&vault, &item_id, login("Mail", "me@x.io", "pw1", "n1"))).unwrap();
+    let bytes: Vec<u8> = (0..70_000u32).map(|i| (i * 13 % 251) as u8).collect();
+    block_on(attach::upload(
+        &mut c,
+        &vault,
+        &item_id,
+        "a.bin",
+        "application/octet-stream",
+        &bytes,
+        &mut |_, _| {},
+    ))
+    .unwrap();
+
+    let zip = block_on(export::export_encrypted_local(
+        &root,
+        &mut c,
+        &[vault],
+        STRONG,
+    ))
+    .unwrap();
+    assert_eq!(
+        read_entry(&zip, &format!("attachments/{item_id}/0"), STRONG).unwrap(),
+        bytes
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&read_entry(&zip, export::JSON_ENTRY, STRONG).unwrap()).unwrap();
+    assert_eq!(
+        json["vaults"][0]["items"][0]["item"]["attachments"][0]["name"],
+        "a.bin"
+    );
+
+    let cxf = block_on(export::export_cxf_local(&root, &mut c, &[vault], 5_000)).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&cxf).unwrap();
+    assert_eq!(v["accounts"][0]["items"].as_array().unwrap().len(), 1);
 }

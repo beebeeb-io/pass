@@ -207,7 +207,8 @@ fn archive(vaults: &[ExVault], file_password: &str) -> Result<ArchiveWriter, Pas
 }
 
 /// [`export_encrypted`] for a local (offline) vault set: `root` is the local root, there is no account and
-/// no network. Local items carry no attachment blobs, so the archive holds the items only.
+/// no network. Attachment blobs are read through the client's (local) transport and included: a backup
+/// that dropped them would lose data.
 pub async fn export_encrypted_local<T: PassTransport, C: PassCache>(
     root: &ProductKey,
     client: &mut SyncClient<T, C>,
@@ -216,7 +217,16 @@ pub async fn export_encrypted_local<T: PassTransport, C: PassCache>(
 ) -> Result<Vec<u8>, PassError> {
     check_file_password(file_password)?;
     let vaults = collect(root, client, vault_ids).await?;
-    archive(&vaults, file_password)?.finish()
+    let mut out = archive(&vaults, file_password)?;
+    for v in &vaults {
+        for (item_id, item) in &v.items {
+            for (n, att) in item.attachments.iter().enumerate() {
+                let bytes = attach::download(client, &v.id, item_id, &att.id).await?;
+                out.attachment(item_id, n, &bytes)?;
+            }
+        }
+    }
+    out.finish()
 }
 
 /// Neutralises spreadsheet formulas: a leading `=`, `+`, `-`, `@`, tab or CR gets a `'` in front.
@@ -306,8 +316,8 @@ fn csv_of(vaults: &[ExVault]) -> Result<Vec<u8>, PassError> {
 pub const CXF_VERSION: (u32, u32) = (1, 0);
 
 fn b64u(bytes: &[u8]) -> String {
-    use base64::Engine;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -463,8 +473,8 @@ fn cxf_item(id: &Uuid, item: &Item) -> serde_json::Value {
         creds.push(t);
     }
     for p in &item.passkeys {
-        use base64::Engine;
         use base64::engine::general_purpose::STANDARD;
+        use base64::Engine;
         let Ok(der) = STANDARD.decode(&p.key) else {
             continue;
         };
@@ -548,7 +558,26 @@ pub async fn export_cxf<D: HttpDriver, T: PassTransport, C: PassCache>(
     vault_ids: &[Uuid],
     now_ms: i64,
 ) -> Result<Vec<u8>, PassError> {
-    let vaults = collect(auth.pass_root()?, client, vault_ids).await?;
+    cxf_from(auth.pass_root()?, client, vault_ids, now_ms).await
+}
+
+/// [`export_cxf`] for a local (offline) vault set: `root` is the local root, no account.
+pub async fn export_cxf_local<T: PassTransport, C: PassCache>(
+    root: &ProductKey,
+    client: &mut SyncClient<T, C>,
+    vault_ids: &[Uuid],
+    now_ms: i64,
+) -> Result<Vec<u8>, PassError> {
+    cxf_from(root, client, vault_ids, now_ms).await
+}
+
+async fn cxf_from<T: PassTransport, C: PassCache>(
+    root: &ProductKey,
+    client: &mut SyncClient<T, C>,
+    vault_ids: &[Uuid],
+    now_ms: i64,
+) -> Result<Vec<u8>, PassError> {
+    let vaults = collect(root, client, vault_ids).await?;
     let doc: Vec<VaultDoc<'_>> = vaults
         .iter()
         .map(|v| (v.id, v.name.as_str(), v.icon.as_str(), v.items.as_slice()))
