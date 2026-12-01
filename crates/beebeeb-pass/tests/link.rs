@@ -4,16 +4,16 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use beebeeb_core::device_link::{seal_for_new_device, AccountKeyMaterial, DeviceLinkQr};
+use base64::engine::general_purpose::STANDARD;
+use beebeeb_core::device_link::{AccountKeyMaterial, DeviceLinkQr, seal_for_new_device};
 use beebeeb_core::kdf::MasterKey;
+use beebeeb_pass::PassError;
+use beebeeb_pass::TransportError;
 use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::link::*;
-use beebeeb_pass::PassError;
-use beebeeb_pass::TransportError;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());

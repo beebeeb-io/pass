@@ -4,14 +4,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_core::opaque::{derive_x25519_private, derive_x25519_public};
 use beebeeb_pass::api::*;
 use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::cache::{CachedItem, MemoryCache, PassCache};
-use beebeeb_pass::envelope::{decrypt_item, encrypt_item, ItemKey, VaultKey};
+use beebeeb_pass::envelope::{ItemKey, VaultKey, decrypt_item, encrypt_item};
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType};
@@ -19,7 +19,7 @@ use beebeeb_pass::peers::{self, PeerStore};
 use beebeeb_pass::share::*;
 use beebeeb_pass::sync::SyncClient;
 use beebeeb_pass::{PassError, TransportError};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
@@ -321,9 +321,11 @@ fn invite_approve_finish_decrypt_fingerprint_remove() {
         let iid = inv[0].id.clone();
         // Approving before accept fails: the invitee is unknown to the owner.
         // (The fake lists the invitee id at once, so only finish is gated on approval.)
-        assert!(finish_invite(&bob.auth, &mut bob.client, &mut bstore, &iid)
-            .await
-            .is_err());
+        assert!(
+            finish_invite(&bob.auth, &mut bob.client, &mut bstore, &iid)
+                .await
+                .is_err()
+        );
         accept_invite(&bob.auth, &mut bstore, &iid).await.unwrap();
         assert!(invites(&bob.auth, &bstore).await.unwrap()[0].accepted_here);
         let fp = safety(&alice.auth, &bob.id.to_string())
@@ -363,12 +365,10 @@ fn invite_approve_finish_decrypt_fingerprint_remove() {
             beebeeb_pass::envelope::unwrap_vault_key(bob.auth.pass_root().unwrap(), &vault, &raw)
                 .unwrap();
         assert_eq!(back.as_bytes(), vk.as_bytes());
-        assert!(beebeeb_pass::envelope::unwrap_vault_key(
-            alice.auth.pass_root().unwrap(),
-            &vault,
-            &raw
-        )
-        .is_err());
+        assert!(
+            beebeeb_pass::envelope::unwrap_vault_key(alice.auth.pass_root().unwrap(), &vault, &raw)
+                .is_err()
+        );
 
         // Safety number: equal on both sides, 12 groups of 5.
         let fa = fingerprint(&alice.auth, &bob.id.to_string()).await.unwrap();
@@ -623,18 +623,20 @@ fn first_contact_needs_a_compare_for_invite_and_item_share() {
         assert_eq!(sealed_invites(&server), 0);
         assert!(astore.peers().is_empty());
         // compared without the fingerprint of what was shown is not a compare.
-        assert!(approve_invite(
-            &alice.auth,
-            &mut alice.client,
-            &mut astore,
-            &vault,
-            &iid,
-            "bob@x.eu",
-            true,
-            ""
-        )
-        .await
-        .is_err());
+        assert!(
+            approve_invite(
+                &alice.auth,
+                &mut alice.client,
+                &mut astore,
+                &vault,
+                &iid,
+                "bob@x.eu",
+                true,
+                ""
+            )
+            .await
+            .is_err()
+        );
 
         // First item share to another address.
         let (a, ik) = (Uuid::new_v4(), ItemKey::generate());
@@ -1030,12 +1032,14 @@ fn another_user_id_for_a_pinned_address_is_a_change() {
         .await
         .unwrap_err();
         assert_eq!(code(&e).0, "peer_key_changed");
-        assert!(server
-            .borrow()
-            .shares
-            .iter()
-            .filter(|s| s.to == evil_id)
-            .all(|s| s.wrapped.is_none()));
+        assert!(
+            server
+                .borrow()
+                .shares
+                .iter()
+                .filter(|s| s.to == evil_id)
+                .all(|s| s.wrapped.is_none())
+        );
     });
 }
 
@@ -1179,9 +1183,11 @@ fn item_shares_list_revoke_and_show_the_sender_mark() {
         .await
         .unwrap();
         assert!(shared_items(&carol.auth, &cstore).await.unwrap()[0].from_compared);
-        assert!(!cstore
-            .mark_compared(&alice.id.to_string(), &"0".repeat(64))
-            .unwrap());
+        assert!(
+            !cstore
+                .mark_compared(&alice.id.to_string(), &"0".repeat(64))
+                .unwrap()
+        );
 
         // Alice's list carries the address from her pin store; revoking removes the share.
         let mine = my_item_shares(&alice.auth, &astore).await.unwrap();
@@ -1201,10 +1207,12 @@ fn item_shares_list_revoke_and_show_the_sender_mark() {
         revoke_item_share(&alice.auth, &mine[0].share_id)
             .await
             .unwrap();
-        assert!(my_item_shares(&alice.auth, &astore)
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            my_item_shares(&alice.auth, &astore)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     });
 }
 
@@ -1474,15 +1482,19 @@ fn owner_cancel_removes_a_pending_invite_and_a_plain_member_is_forbidden() {
         ));
         assert_eq!(vault_invites(&alice.auth, &vault).await.unwrap().len(), 1);
         // An id of another vault is refused client-side.
-        assert!(cancel_invite(&alice.auth, &Uuid::new_v4(), &iid)
-            .await
-            .is_err());
+        assert!(
+            cancel_invite(&alice.auth, &Uuid::new_v4(), &iid)
+                .await
+                .is_err()
+        );
         // The owner cancels.
         cancel_invite(&alice.auth, &vault, &iid).await.unwrap();
         assert!(vault_invites(&alice.auth, &vault).await.unwrap().is_empty());
-        assert!(invites(&bob.auth, &PeerStore::new())
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            invites(&bob.auth, &PeerStore::new())
+                .await
+                .unwrap()
+                .is_empty()
+        );
     });
 }

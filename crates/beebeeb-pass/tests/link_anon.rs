@@ -4,14 +4,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use beebeeb_core::kdf::MasterKey;
+use beebeeb_pass::TransportError;
 use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::link::{self, LinkStatus};
-use beebeeb_pass::TransportError;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
@@ -239,11 +239,13 @@ fn an_anon_device_links_and_gets_a_session_and_the_key() {
     assert_eq!(new.relay.borrow().minted, 1);
     // The relay never held the key in the clear: only the PAKE-wrapped answer went through it.
     let (_, ct) = new.relay.borrow().approved.clone().unwrap();
-    assert!(!STANDARD
-        .decode(ct)
-        .unwrap()
-        .windows(32)
-        .any(|w| w == [7u8; 32]));
+    assert!(
+        !STANDARD
+            .decode(ct)
+            .unwrap()
+            .windows(32)
+            .any(|w| w == [7u8; 32])
+    );
 }
 
 #[test]
@@ -257,12 +259,14 @@ fn without_an_approval_the_device_never_gets_a_session() {
         );
     }
     let mut auth = AuthSession::new(new.clone());
-    assert!(block_on(link::link_finish_device(
-        &mut auth,
-        &start.link_id,
-        &[1u8; 32]
-    ))
-    .is_err());
+    assert!(
+        block_on(link::link_finish_device(
+            &mut auth,
+            &start.link_id,
+            &[1u8; 32]
+        ))
+        .is_err()
+    );
     assert!(!auth.is_signed_in());
     assert_eq!(*new.token.borrow(), None);
     assert_eq!(new.relay.borrow().minted, 0);
@@ -342,11 +346,13 @@ fn an_answer_that_fails_to_open_drops_everything_and_logs_the_minted_session_out
         "the driver holds no token afterwards"
     );
     let mut auth = AuthSession::new(new.clone());
-    assert!(block_on(link::link_finish_device(
-        &mut auth,
-        &start.link_id,
-        &[1u8; 32]
-    ))
-    .is_err());
+    assert!(
+        block_on(link::link_finish_device(
+            &mut auth,
+            &start.link_id,
+            &[1u8; 32]
+        ))
+        .is_err()
+    );
     assert!(!auth.is_signed_in());
 }

@@ -6,18 +6,18 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::product_keys::{derive_product_key, Product};
+use beebeeb_core::product_keys::{Product, derive_product_key};
+use beebeeb_pass::TransportError;
 use beebeeb_pass::api::*;
 use beebeeb_pass::attach::{self, CHUNK_SIZE};
 use beebeeb_pass::cache::MemoryCache;
 use beebeeb_pass::downgrade;
-use beebeeb_pass::envelope::{wrap_vault_key, VaultKey};
+use beebeeb_pass::envelope::{VaultKey, wrap_vault_key};
 use beebeeb_pass::local::{LocalRoot, LocalRootFile};
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, ItemType, Passkey, VaultMeta};
 use beebeeb_pass::store::{LocalTransport, MemoryBackend};
 use beebeeb_pass::sync::SyncClient;
-use beebeeb_pass::TransportError;
 use uuid::Uuid;
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {

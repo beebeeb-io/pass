@@ -1,7 +1,7 @@
 //! c1: a create with only the "I saved it" tick yields a root that opens with the same 12 words;
 //! the key proof still refuses wrong words. One Argon2 create (256 MiB), so a single test.
-use beebeeb_pass::local::{LocalCreate, LocalRoot};
 use beebeeb_pass::PassError;
+use beebeeb_pass::local::{LocalCreate, LocalRoot};
 
 const PW: &str = "Correct-Horse-9-Battery";
 

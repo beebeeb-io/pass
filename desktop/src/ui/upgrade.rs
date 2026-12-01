@@ -2,7 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::app::upgrade::{preview_lines, Pick, UpStep};
+use crate::app::upgrade::{Pick, UpStep, preview_lines};
 use beebeeb_pass::upgrade::DuplicateRule;
 
 pub(super) fn view(s: &State, t: &Theme) -> El {
@@ -387,7 +387,10 @@ pub(crate) fn dropped_line(progress: Option<(u64, u64)>) -> String {
         Some((n, m)) => format!(
             "The connection dropped at item {n} of {m}. Nothing was lost: your vault is still on this PC, offline."
         ),
-        None => "The connection dropped. Nothing was lost: your vault is still on this PC, offline.".into(),
+        None => {
+            "The connection dropped. Nothing was lost: your vault is still on this PC, offline."
+                .into()
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 //! SSH key generation for the `ssh` item type (ed25519, OpenSSH format). Randomness from `OsRng`.
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
-use ssh_key::{private::Ed25519Keypair, Algorithm, HashAlg, LineEnding, PrivateKey, PublicKey};
+use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey, PublicKey, private::Ed25519Keypair};
 
 use crate::error::PassError;
 
@@ -129,11 +129,13 @@ mod tests {
         assert!(ssh_inspect("", "").is_err());
         assert!(ssh_inspect("ssh-ed25519 notbase64!!", "").is_err());
         assert!(ssh_inspect("hello world", "").is_err());
-        assert!(ssh_inspect(
-            "",
-            "-----BEGIN OPENSSH PRIVATE KEY-----\nzzz\n-----END OPENSSH PRIVATE KEY-----"
-        )
-        .is_err());
+        assert!(
+            ssh_inspect(
+                "",
+                "-----BEGIN OPENSSH PRIVATE KEY-----\nzzz\n-----END OPENSSH PRIVATE KEY-----"
+            )
+            .is_err()
+        );
     }
 
     // Throwaway test keys (generated with ssh-keygen, used nowhere).

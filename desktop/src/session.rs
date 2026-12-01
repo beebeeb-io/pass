@@ -8,7 +8,7 @@ use std::path::Path;
 
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_core::product_keys::ProductKey;
-use beebeeb_pass::api::{unb64, PassTransport, Role, VaultRow};
+use beebeeb_pass::api::{PassTransport, Role, VaultRow, unb64};
 use beebeeb_pass::auth::{AuthSession, SignInOutcome};
 use beebeeb_pass::cache::{MemoryCache, PassCache};
 use beebeeb_pass::envelope::unwrap_vault_key;
@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::keybag::write_atomic;
 use crate::local::FsBackend;
-use crate::net::{block_on, Net};
+use crate::net::{Net, block_on};
 use crate::store::OpenVault;
 
 const SNAPSHOT: &str = "cache.json";

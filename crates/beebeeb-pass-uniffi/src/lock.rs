@@ -7,8 +7,8 @@ use beebeeb_pass::lock::{self, LockState, Proof};
 use beebeeb_pass::pin::{PinFailure, PinRecord};
 use beebeeb_pass::snapshot;
 
-use crate::session::{new_client, Inner, PassSession};
-use crate::{block_on, now_ms, PassFfiError};
+use crate::session::{Inner, PassSession, new_client};
+use crate::{PassFfiError, block_on, now_ms};
 
 type R<T> = Result<T, PassFfiError>;
 

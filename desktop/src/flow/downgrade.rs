@@ -2,17 +2,17 @@
 //! vault. The account is only read until `delete_vaults`, and sign-out happens in the app after `save_root`.
 use std::path::Path;
 
+use beebeeb_pass::TransportError;
 use beebeeb_pass::api::PassTransport;
 use beebeeb_pass::downgrade::{self, CopiedRevision, DowngradePlan};
 use beebeeb_pass::local::{LocalRoot, LocalRootFile};
 use beebeeb_pass::store::LocalTransport;
 use beebeeb_pass::upgrade::{Progress, VerifyReport};
-use beebeeb_pass::TransportError;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::*;
-use crate::local::{erase_local, has_local, FsBackend};
+use crate::local::{FsBackend, erase_local, has_local};
 use crate::net::block_on;
 
 /// A finished, verified copy: the new root (in memory until it is saved) and what the check found.

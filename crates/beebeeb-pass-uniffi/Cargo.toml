@@ -21,7 +21,7 @@ required-features = ["cli"]
 [dependencies]
 beebeeb-pass = { path = "../beebeeb-pass" }
 beebeeb-pass-import = { path = "../beebeeb-pass-import" }
-beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "071a0c199f50791b51ee1569e06c8c0cf26c5a34", default-features = false }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "bd6470d031c4c02f113e9d72613d1a5efae7520a", default-features = false }
 uniffi = "0.31"
 zeroize = "1"
 serde.workspace = true

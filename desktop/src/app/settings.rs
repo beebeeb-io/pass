@@ -364,7 +364,7 @@ mod tests {
     }
 
     fn local_app() -> (State, Vec<String>) {
-        use crate::net::{fake::Server, Net};
+        use crate::net::{Net, fake::Server};
         let dir = std::env::temp_dir().join(format!("bbpass-rm-{}", Uuid::new_v4()));
         let mut s = State::with(
             dir,

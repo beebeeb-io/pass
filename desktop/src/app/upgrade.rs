@@ -221,7 +221,11 @@ impl State {
         if self.busy || self.upgrade.step != UpStep::Failed {
             return;
         }
-        let keep = self.upgrade.plan.as_ref().map(|p| p.already_in_account.clone());
+        let keep = self
+            .upgrade
+            .plan
+            .as_ref()
+            .map(|p| p.already_in_account.clone());
         let (session, dir) = (self.session.clone(), self.dir.clone());
         self.problem = None;
         self.spawn(move || {

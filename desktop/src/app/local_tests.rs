@@ -163,13 +163,14 @@ mod tests {
         settle(&mut s);
         assert!(s.problem.is_none(), "{:?}", s.problem);
         let id = s.selected_id().expect("the edited item stays selected");
-        assert!(s
-            .open
-            .as_ref()
-            .unwrap()
-            .items
-            .iter()
-            .any(|(i, it)| *i == id && it.title == edited));
+        assert!(
+            s.open
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .any(|(i, it)| *i == id && it.title == edited)
+        );
 
         // Attach 1 MiB.
         let blob: Vec<u8> = (0..1024 * 1024u32)

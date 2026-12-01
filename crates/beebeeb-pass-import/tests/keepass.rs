@@ -1,5 +1,5 @@
 use beebeeb_pass::model::{FieldKind, Item, ItemType};
-use beebeeb_pass_import::{guess, import, Format, ImportError};
+use beebeeb_pass_import::{Format, ImportError, guess, import};
 
 const NOW: i64 = 1_700_000_000_000;
 const MASTER: &str = "fixture-master-pw";
@@ -38,11 +38,12 @@ fn check_shared(items: &[Item]) {
     );
     assert_eq!(root.urls, ["https://example.test/login"]);
     assert_eq!(root.notes, "line one\nline two");
-    assert!(root
-        .totp
-        .as_deref()
-        .unwrap()
-        .starts_with("otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP"));
+    assert!(
+        root.totp
+            .as_deref()
+            .unwrap()
+            .starts_with("otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP")
+    );
     assert_eq!(field(root, "Recovery code"), Some("1111-2222"));
     assert!(root.favorite);
     assert_eq!(root.tags, ["work"]);

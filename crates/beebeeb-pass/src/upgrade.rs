@@ -13,10 +13,10 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::api::{b64, unb64, CreateVault, PassTransport, PutItem};
-use crate::attach::{self, copy_frames, CHUNK_SIZE};
+use crate::api::{CreateVault, PassTransport, PutItem, b64, unb64};
+use crate::attach::{self, CHUNK_SIZE, copy_frames};
 use crate::cache::PassCache;
-use crate::envelope::{unwrap_vault_key, wrap_vault_key, ItemKey, VaultKey};
+use crate::envelope::{ItemKey, VaultKey, unwrap_vault_key, wrap_vault_key};
 use crate::error::{PassError, TransportError};
 use crate::model::{AccountEntry, Attachment, Item, ItemType};
 use crate::store::LocalBackend;
@@ -138,7 +138,10 @@ fn account_tag(root: &ProductKey) -> String {
     let mut h = Sha256::new();
     h.update(b"beebeeb-pass-upgrade-account-v1");
     h.update(root.as_bytes());
-    h.finalize()[..16].iter().map(|b| format!("{b:02x}")).collect()
+    h.finalize()[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Deletes an upgrade journal that is not verified (start over). `Ok(true)` when one was removed; a
@@ -383,11 +386,8 @@ async fn put_resealed<D: PassTransport>(
     plain: &[u8],
 ) -> Result<(), PassError> {
     let raw = Zeroizing::new(unb64(&att.key)?);
-    let kb: Zeroizing<[u8; 32]> = Zeroizing::new(
-        raw.as_slice()
-            .try_into()
-            .map_err(|_| PassError::Decrypt)?,
-    );
+    let kb: Zeroizing<[u8; 32]> =
+        Zeroizing::new(raw.as_slice().try_into().map_err(|_| PassError::Decrypt)?);
     let enc_err = |e: &dyn std::fmt::Display| PassError::Encrypt(e.to_string());
     let mut enc = ChunkEncryptor::for_push_with_file_key(
         FileKey::from_bytes(*kb),
@@ -595,14 +595,19 @@ async fn run_separate<L: PassTransport, LC: PassCache, R: PassTransport, RC: Pas
         for l in items.iter().filter(|l| l.vault == v.id) {
             let step = format!("i:{}:{}", v.id, l.id);
             let hash = stored.get(&l.id).map(|ct| hash_hex(ct));
-            if journal.done.contains(&step) && hash.is_some() && journal.hashes.get(&step) == hash.as_ref() {
+            if journal.done.contains(&step)
+                && hash.is_some()
+                && journal.hashes.get(&step) == hash.as_ref()
+            {
                 tk.tick(1);
             } else {
                 let ct = stored
                     .get(&l.id)
                     .ok_or_else(|| fmt("local item has no stored row"))?;
                 put_separate(remote.transport(), &v.id, &l.id, ct).await?;
-                journal.hashes.insert(step.clone(), hash.unwrap_or_default());
+                journal
+                    .hashes
+                    .insert(step.clone(), hash.unwrap_or_default());
                 journal.done.insert(step);
                 save(journal)?;
                 tk.tick(1);
@@ -702,7 +707,16 @@ async fn run_merge<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCa
             tk.tick(1);
         } else {
             let own = journal.done.contains(&step);
-            put_want(remote, into, &target_id, &want, l.key.as_ref(), own, &mut map).await?;
+            put_want(
+                remote,
+                into,
+                &target_id,
+                &want,
+                l.key.as_ref(),
+                own,
+                &mut map,
+            )
+            .await?;
             journal.hashes.insert(step.clone(), l.ct_hash.clone());
             journal.done.insert(step);
             save(journal)?;
@@ -714,7 +728,8 @@ async fn run_merge<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCa
                 tk.tick(1);
                 continue;
             }
-            let mut reseal = (want.attachments[i].id != a.id).then(|| want.attachments[i].id.clone());
+            let mut reseal =
+                (want.attachments[i].id != a.id).then(|| want.attachments[i].id.clone());
             if reseal.is_none() {
                 let copied = copy_att(
                     local.transport(),
@@ -736,8 +751,16 @@ async fn run_merge<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCa
                         want.attachments[i].id = n.clone();
                         reseal = Some(n);
                         let item_step = format!("i:{}:{}", l.vault, l.id);
-                        put_want(remote, into, &target_id, &want, l.key.as_ref(), true, &mut map)
-                            .await?;
+                        put_want(
+                            remote,
+                            into,
+                            &target_id,
+                            &want,
+                            l.key.as_ref(),
+                            true,
+                            &mut map,
+                        )
+                        .await?;
                         journal.done.insert(item_step);
                     }
                     Err(e) => return Err(e),

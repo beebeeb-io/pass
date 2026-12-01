@@ -6,8 +6,8 @@ use beebeeb_pass::peers::PeerStore;
 use beebeeb_pass::share;
 use std::sync::Mutex;
 
-use crate::session::{json, uuid, PassSession};
-use crate::{block_on, PassFfiError};
+use crate::session::{PassSession, json, uuid};
+use crate::{PassFfiError, block_on};
 
 type R<T> = Result<T, PassFfiError>;
 

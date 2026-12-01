@@ -1,7 +1,7 @@
 //! Removing a local vault from the device: the words are checked first; nothing else is touched.
+use beebeeb_pass::PassError;
 use beebeeb_pass::local::{LocalRoot, LocalRootFile};
 use beebeeb_pass::store::{LocalBackend, MemoryBackend};
-use beebeeb_pass::PassError;
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());

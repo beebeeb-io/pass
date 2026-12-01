@@ -2,7 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
-use beebeeb_pass::generator::{generate_pin, pin_entropy_bits, GeneratorError, PassphraseOptions};
+use beebeeb_pass::generator::{GeneratorError, PassphraseOptions, generate_pin, pin_entropy_bits};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenMode {

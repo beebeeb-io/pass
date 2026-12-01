@@ -1,7 +1,7 @@
 //! The health jobs and what the summary says about a report. The checks are `beebeeb_pass::health`; only a
 //! five-character hash prefix of each distinct password leaves the PC, and only while "Check for breaches" is on.
 
-use beebeeb_pass::health::{health_report, strength, Flag, HealthReport};
+use beebeeb_pass::health::{Flag, HealthReport, health_report, strength};
 use beebeeb_pass::model::{FieldKind, Item, ItemType};
 
 use crate::net::block_on;
@@ -233,7 +233,7 @@ mod tests {
         use std::sync::{Arc, Mutex};
 
         use crate::local::FsBackend;
-        use crate::net::{fake::Server, Net};
+        use crate::net::{Net, fake::Server};
         use crate::session::Session;
 
         let dir = std::env::temp_dir().join(format!("bbpass-health-{}", Uuid::new_v4()));
