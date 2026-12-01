@@ -181,6 +181,16 @@ struct KeyStore {
         return try await Task.detached { () throws -> Data in
             let ctx = LAContext()
             ctx.localizedReason = reason
+            // The match is asked for here, in code, and not left to the keychain's access control alone: the
+            // simulator's keychain hands the item out without any biometry (pass-ios-launch 52), so the unlock
+            // must not depend on it. The read below reuses this evaluated context (no second prompt on a device).
+            do { try await ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) }
+            catch let e as LAError {
+                switch e.code {
+                case .biometryNotEnrolled, .biometryNotAvailable, .passcodeNotSet: throw BioError.gone
+                default: throw BioError.cancelled
+                }
+            } catch { throw BioError.cancelled }
             var q = q0
             q[kSecReturnData as String] = true
             q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -230,6 +240,13 @@ struct KeyStore {
         return try await Task.detached { () throws -> Data in
             let ctx = LAContext()
             ctx.localizedReason = reason
+            do { try await ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) }
+            catch let e as LAError {
+                switch e.code {
+                case .biometryNotEnrolled, .biometryNotAvailable, .passcodeNotSet: throw BioError.gone
+                default: throw BioError.cancelled
+                }
+            } catch { throw BioError.cancelled }
             var q = q0
             q[kSecReturnData as String] = true
             q[kSecMatchLimit as String] = kSecMatchLimitOne
