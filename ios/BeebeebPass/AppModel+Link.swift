@@ -96,7 +96,14 @@ extension AppModel {
             return true
         }
         throwaway.resetBytes(in: 0..<throwaway.count)
-        guard ok != nil else { await endLink(id, .expired); return }
+        guard ok != nil else {
+            // The session was adopted but the keychain write failed: nothing may stay signed in that this device cannot reopen.
+            let f = fetch
+            st.wipe()
+            _ = await run({ f.revoke(); s.signOut(); return true })
+            await endLink(id, .expired)
+            return
+        }
         link?.phase = .approved
     }
 
@@ -123,14 +130,15 @@ extension AppModel {
     /// PI-K50: "Set up this device" after email + password. The words are proved against the account
     /// (c3 `proveMasterKey`) before anything is opened or stored; wrong words show K51 and store nothing.
     func finishWithPhrase(_ phrase: String) async {
-        let s = session, pw = password, device = store.deviceId, f = fetch, em = email
+        let s = session, pw = password, device = store.deviceId
         let words = phrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             .split(whereSeparator: { $0.isWhitespace }).map(String.init)
         enum Outcome: Sendable { case wrong, done(Data, Data) }
         let r: Outcome? = await run {
-            do { try proveMasterKey(fetch: f, email: em, words: words) }
+            // No proveMasterKey here: it starts a real account recovery (mail, push, 3/h). The unlock proves the words itself.
+            do { try s.unlockWithRecoveryPhrase(phrase: words.joined(separator: " ")) }
             catch PassFfiError.MasterKeyMismatch { return .wrong }
-            try s.unlockWithRecoveryPhrase(phrase: words.joined(separator: " "))
+            catch let e where Self.isWrongWords(e) { return .wrong }
             return .done(try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device))
         }
         switch r {
@@ -143,6 +151,12 @@ extension AppModel {
             biometryAvailable = KeyStore.biometryAvailable
             stage = .faceIdOffer
         }
+    }
+
+    nonisolated static func isWrongWords(_ e: Error) -> Bool {
+        let raw: String
+        if case PassFfiError.Failed(let m) = e { raw = m } else { raw = "\(e)" }
+        return raw.contains("wrong_words") || raw.contains("wrong_phrase") || raw.contains("invalid recovery phrase")
     }
 
     static var wrongWordsCopy: String { String(localized: "These words don't match your master key", comment: "K51 banner title") }
@@ -219,15 +233,38 @@ final class ApproveModel: ObservableObject {
         working = true; error = nil
         defer { working = false }
         let s = app.session
-        let j: String? = try? await Task.detached { () -> String in
-            if let q = scanned { return try s.linkLookupBySession(scanned: q) }
-            return try s.linkLookupByCode(pairingCode: pairing ?? "")
-        }.value
-        guard let j, let r = LinkRequest.parse(j) else {
-            error = String(localized: "No sign-in request matches that. Check the code, or ask the other device for a new one.")
+        let j: String
+        do {
+            j = try await Task.detached { () -> String in
+                if let q = scanned { return try s.linkLookupBySession(scanned: q) }
+                return try s.linkLookupByCode(pairingCode: pairing ?? "")
+            }.value
+        } catch let e {
+            error = Self.findError(e)
             return
         }
+        guard let r = LinkRequest.parse(j) else { error = Self.noMatchCopy; return }
         step = r.expired ? .expired : .review(r)
+    }
+
+    nonisolated static var noMatchCopy: String { String(localized: "No sign-in request matches that. Check the code, or ask the other device for a new one.") }
+
+    /// Only the server's 404 means "no match". A 403 is this session not being key-proven; anything else is its own error.
+    nonisolated static func findError(_ e: Error) -> String {
+        let raw: String
+        if case PassFfiError.Failed(let m) = e { raw = m } else if case FetchError.Network(let m) = e { raw = m } else { raw = "\(e)" }
+        if raw.contains("key_binding_missing") || raw.contains("403") || raw.contains("forbidden") || raw.contains("not_proven") {
+            return String(localized: "This device can't approve sign-ins yet. Sign in with your password once on this device, then try again.")
+        }
+        if raw.contains("404") || raw.contains("not_found") { return noMatchCopy }
+        return AppModel.message(e)
+    }
+
+    /// The approving code is wrong: the other device shows a different one.
+    nonisolated static func approveError(_ raw: String) -> String {
+        if raw.contains("confirmation_failed") { return String(localized: "That code doesn't match the one on the other device. Check it and try again.") }
+        if raw.contains("link_waiting") { return String(localized: "The other device did not answer. Check its screen and try again.") }
+        return raw
     }
 
     /// Requests this account already claimed and nobody approved (the notification path).
@@ -246,7 +283,13 @@ final class ApproveModel: ObservableObject {
         do {
             try await ctx.evaluatePolicy(.deviceOwnerAuthentication,
                                          localizedReason: String(localized: "Approve Pass on \(r.name)"))
-        } catch { return }   // cancelled: stay on the request, nothing was sent
+        } catch let e as LAError {
+            // Cancelled: stay on the request, nothing was sent. No device passcode: say so, the approval needs one.
+            if e.code == .passcodeNotSet {
+                error = String(localized: "Set a passcode on this iPhone to approve sign-ins. Pass asks for it before it sends the key.")
+            }
+            return
+        } catch { return }
         let s = app.session, id = r.linkId, c = code.trimmingCharacters(in: .whitespaces)
         let outcome: String? = await Task.detached { () -> String? in
             for _ in 0..<40 {   // the new device answers within a poll (2 s); wait up to 40 s
@@ -262,7 +305,7 @@ final class ApproveModel: ObservableObject {
             }
             return String(localized: "The other device did not answer. Check its screen and try again.")
         }.value
-        if let outcome { error = outcome; return }
+        if let outcome { error = Self.approveError(outcome); return }
         step = .approved(r)
     }
 

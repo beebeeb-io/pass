@@ -172,9 +172,14 @@ final class AppModel: ObservableObject {
         if raw.contains("code") && (raw.contains("invalid") || raw.contains("expired") || raw.contains("wrong")) {
             return String(localized: "That code is wrong or expired. Check it or ask for a new one.")
         }
+        if raw.contains("key_binding_missing") { return String(localized: "Sign in with your password once on this device, then try again.") }
+        if raw.contains("pass_not_enabled") { return AppModel.syncNeedsPlanCopy }
         if raw.contains("rate_limited") { return String(localized: "Too many tries. Wait a moment and try again.") }
         return calm(raw)
     }
+
+    /// Pass sync is a paid plan or trial only: no price, no purchase link, no web link.
+    nonisolated static var syncNeedsPlanCopy: String { String(localized: "Sync comes with a Beebeeb plan. Your vault stays offline on this iPhone.") }
 
     /// Raw core or server text ("http 409: {...}", "bad format ...") never reaches the person.
     nonisolated static func calm(_ raw: String) -> String {

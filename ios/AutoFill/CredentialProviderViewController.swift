@@ -1017,7 +1017,7 @@ struct AutoFillSheet: View {
     private var handOver: some View {
         AFMessage(symbol: "lock", title: String(localized: "Open Beebeeb Pass to unlock"),
                   text: KeyStore.biometryAvailable
-                    ? String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here again. Nothing is filled until you pick a login.")
+                    ? String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here, if you turned it on in Pass. Nothing is filled until you pick a login.")
                     : String(localized: "Open Beebeeb Pass to unlock. Nothing is filled until you pick a login."),
                   titleId: "af-hand-over")
             .safeAreaInset(edge: .bottom) {
