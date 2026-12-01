@@ -41,6 +41,7 @@ final class UpgradeModel: ObservableObject {
     private let session: PassSession
     private var password = ""
     private var finalized = false
+    private var sealed = false
     private var accountMade = false
     private var needsUpload = false
     private var touched = false   // sign_in locks the session's local vault; cancel then re-locks the app
@@ -143,7 +144,8 @@ final class UpgradeModel: ObservableObject {
             ("no_session_token", "Your sign-in ended. Sign in again to continue."),
             ("locked", "Unlock your vault and try again."),
             ("unauthorized", "Your sign-in ended. Sign in again to continue."),
-            ("pass_not_enabled", "Beebeeb Pass isn't turned on for this account."),
+            ("pass_not_enabled", AppModel.syncNeedsPlanCopy),
+            ("key_binding_missing", "Sign in with your password once on this device, then try again."),
             ("quota", "Your account is out of storage. Free some space and try again."),
             ("account_vault_empty", "That vault has nothing to merge into. Choose Separate instead."),
         ]
@@ -325,11 +327,20 @@ final class UpgradeModel: ObservableObject {
         let s = session
         step = .progress
         if !finalized {
+            // The account master is this vault's own key on the create path, so it is sealed and stored first: a failed
+            // keychain write then leaves the offline vault whole, never a wiped vault with nothing to open the account.
+            if creating && !sealed {
+                guard await app.sealAfterUpgrade(email: email, password: password, generated: generatedPassword) else { step = .failed; return }
+                sealed = true
+            }
             guard await work({ try s.upgradeFinalize() }) != nil else { step = .failed; return }
             finalized = true
             app.handOffToAccount()   // the offline vault file is gone: a lock from here is the account lock
         }
-        guard await app.sealAfterUpgrade(email: email, password: password) else { step = .failed; return }
+        if !sealed {
+            guard await app.sealAfterUpgrade(email: email, password: password, generated: generatedPassword) else { step = .failed; return }
+            sealed = true
+        }
         password = ""
         Self.clearChoice()
         step = .done

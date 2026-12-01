@@ -100,12 +100,32 @@ extension AppModel {
 
     /// po-i6, after `upgradeFinalize`: the session is the account session. Seals the account master and the session as at
     /// sign-in, and removes the offline vault's Face ID secret (its credential went with the wiped vault file).
-    func sealAfterUpgrade(email: String, password pw: String) async -> Bool {
-        let s = session, device = store.deviceId
-        let r: (Data, Data)? = await run { (try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device)) }
-        guard let (sealed, sealedSession) = r else { return false }
-        store.save(sealed: sealed, session: sealedSession, email: email)
-        store.localFaceIdDisable()
+    /// What the account entry keeps on this device after the upgrade. A Pass-made password is never stored (nor known to
+    /// the person), so that entry opens with the Face ID / passcode secret alone; a typed one is sealed as before, and
+    /// Face ID is carried over when the offline vault had it (else the first lock would leave only a password nobody knows).
+    enum SealPlan: Equatable { case password, passwordAndFaceId, linked }
+    nonisolated static func sealPlan(faceOn: Bool, generated: Bool) -> SealPlan {
+        generated ? .linked : (faceOn ? .passwordAndFaceId : .password)
+    }
+
+    func sealAfterUpgrade(email: String, password pw: String, generated: Bool = false) async -> Bool {
+        let s = session, st = store, device = store.deviceId
+        let plan = Self.sealPlan(faceOn: localFaceIdOn(), generated: generated)
+        let ok: Bool? = await run {
+            switch plan {
+            case .linked:
+                try st.linkedEnable { try s.sealMasterKeySecret(secret: $0) }
+                st.saveLinked(session: try s.sealSession(deviceId: device), email: email)
+            case .password, .passwordAndFaceId:
+                let sealed = try s.sealMasterKey(password: pw)
+                let sealedSession = try s.sealSession(deviceId: device)
+                st.save(sealed: sealed, session: sealedSession, email: email)
+                if plan == .passwordAndFaceId { try st.enableFaceID { try s.sealMasterKeySecret(secret: $0) } }
+            }
+            return true
+        }
+        guard ok != nil else { return false }
+        faceIdEnabled = store.faceIdEnabled
         self.email = email
         return true
     }
@@ -137,6 +157,7 @@ extension AppModel {
     /// pass-apple-127, Turn on sync: called right after `upgradeFinalize` succeeded. The offline vault file is wiped, so a
     /// lock from here (done step, or after a failed seal) goes to the account lock, never to PI-O04. Safe to call twice.
     func handOffToAccount() {
+        store.localFaceIdDisable()   // its credential went with the wiped vault file; the account entry has its own secret
         localUnlocked = false
         objectWillChange.send()
     }
