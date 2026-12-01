@@ -790,6 +790,11 @@ final class VaultListCache {
     private var haystacks: [String] = []
     private var reused = 0
 
+    /// Section letter of a title: the first character upper-cased as a String ("ß" gives "SS"), "#" when it is not a letter.
+    static func groupKey(_ title: String) -> String {
+        guard let c = title.first, c.isLetter else { return "#" }
+        return String(c).uppercased()
+    }
     private static func fold(_ s: String) -> String { s.folding(options: .caseInsensitive, locale: .current) }
 
     private static func typeOK(_ i: VaultItem, _ f: String) -> Bool {
@@ -841,7 +846,7 @@ final class VaultListCache {
                 Self.chipOK(items[n], chip) && haystacks[n].contains(q) ? items[n] : nil
             }
         }
-        s.groups = Dictionary(grouping: s.filtered) { String($0.item.title.first.map { $0.isLetter ? Character($0.uppercased()) : "#" } ?? "#") }
+        s.groups = Dictionary(grouping: s.filtered) { Self.groupKey($0.item.title) }
             .sorted { $0.key < $1.key }
         key = k; snap = s
         return s

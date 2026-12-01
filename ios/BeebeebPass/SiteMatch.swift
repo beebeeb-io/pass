@@ -156,12 +156,23 @@ struct LoginUsage {
         return (merged, push)
     }
 
-    /// The old file's map, nil when there is none or it cannot be opened.
-    nonisolated private static func readLegacy(session: PassSession, vaultId: String, url: URL) -> UsageMap? {
-        guard let data = try? Data(contentsOf: url),
-              let json = try? session.openItem(vaultId: vaultId, itemId: vaultId, envelope: data),
-              let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-              let raw = o["usage"] as? [String: Any] else { return nil }
+    enum LegacyRead { case ok(UsageMap), corrupt, unreadable }
+
+    /// A wrong key or damaged bytes: the file can never be read, so it may go. Anything else (a locked session, an I/O
+    /// error) is only "not now" and the file stays.
+    nonisolated static func isDecodeFailure(_ e: Error) -> Bool {
+        if case PassFfiError.Failed(let m) = e { let l = m.lowercased(); return l.contains("decryption failed") || l.contains("bad format") }
+        return false
+    }
+
+    /// The old file's map; `.corrupt` only when it is certainly unusable, `.unreadable` when it could not be opened now.
+    nonisolated private static func readLegacy(session: PassSession, vaultId: String, url: URL) -> LegacyRead {
+        guard let data = try? Data(contentsOf: url) else { return .unreadable }
+        let json: String
+        do { json = try session.openItem(vaultId: vaultId, itemId: vaultId, envelope: data) }
+        catch { return isDecodeFailure(error) ? .corrupt : .unreadable }
+        guard let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let raw = o["usage"] as? [String: Any] else { return .corrupt }
         var out: UsageMap = [:]
         for (item, keys) in raw {
             guard let k = keys as? [String: Any] else { continue }
@@ -169,7 +180,7 @@ struct LoginUsage {
             for (key, v) in k { if let n = (v as? NSNumber)?.int64Value { m[key] = n } }
             if !m.isEmpty { out[item] = m }
         }
-        return out
+        return .ok(out)
     }
 
     nonisolated static func load(session: PassSession, vaultId: String) -> LoginUsage {
@@ -178,16 +189,18 @@ struct LoginUsage {
         u.map = synced
         // First launch after the update: fold the old file in, tell core, and only then delete the file.
         if let url = fileURL(vaultId), FileManager.default.fileExists(atPath: url.path) {
-            if let local = readLegacy(session: session, vaultId: vaultId, url: url) {
+            switch readLegacy(session: session, vaultId: vaultId, url: url) {
+            case .ok(let local):
                 let r = merge(local: local, into: synced)
                 var ok = true
                 for p in r.push {
                     do { try session.recordUse(vaultId: vaultId, itemId: p.item, key: p.key, atMs: p.ms) } catch { ok = false; break }
                 }
                 if ok { u.map = r.merged; try? FileManager.default.removeItem(at: url) }
-            } else {
-                // Unreadable file (wrong key, corrupt): nothing to keep.
-                try? FileManager.default.removeItem(at: url)
+            case .corrupt:
+                try? FileManager.default.removeItem(at: url)   // wrong key or damaged: nothing to keep
+            case .unreadable:
+                break   // locked or not readable right now: keep it for the next load
             }
         }
         u.prune(now: .now)

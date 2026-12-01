@@ -1,6 +1,7 @@
 import AuthenticationServices
 import Foundation
 import LocalAuthentication
+import SwiftUI
 import UIKit
 
 /// Credential Exchange (iOS 26): move passwords and passkeys between Pass and another app through the system, no file.
@@ -19,6 +20,23 @@ final class CredentialExchangeInbox: ObservableObject {
 }
 
 enum CredentialExchange {
+    /// The ONE switch for direct Apple Passwords import (default off): the Import row, the system activity handler and the
+    /// Info.plist key `ASCredentialExchangeActivity` (NSUserActivityTypes) all ship together with it. Off, the app never
+    /// receives an export, so none sits in memory. Export to another app does not depend on it.
+    static let importEnabled = false
+
+    /// Hands the system's exchange activity to `handle` only when the import flag is on.
+    struct ImportHandler: ViewModifier {
+        let model: AppModel
+        func body(content: Content) -> some View {
+            if CredentialExchange.importEnabled {
+                content.onContinueUserActivity(CredentialExchange.activityType) { activity in
+                    Task { await CredentialExchange.handle(activity, model: model) }
+                }
+            } else { content }
+        }
+    }
+
     /// The activity type iOS continues into the app with.
     static var activityType: String { ASCredentialExchangeActivity }
 
@@ -27,6 +45,7 @@ enum CredentialExchange {
     /// The scene hands the activity over: fetch the CXF data from the system and queue it for the Import screen.
     @MainActor static func handle(_ activity: NSUserActivity, model: AppModel) async {
         let inbox = CredentialExchangeInbox.shared
+        guard importEnabled else { return }
         guard let token = activity.userInfo?[ASCredentialImportToken] as? UUID else {
             inbox.failure = String(localized: "Apple Passwords didn't send anything. Start the move again from Passwords."); return
         }
