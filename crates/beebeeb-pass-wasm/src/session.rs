@@ -138,7 +138,7 @@ impl PassSession {
         self.auth.unlock(&MasterKey::from_bytes(mk)).map_err(pe)
     }
 
-    /// Unlocks with the 12-word recovery phrase. Needs a sign-in.
+    /// Unlocks with the 12 words of the master key. Needs a sign-in.
     #[wasm_bindgen(js_name = unlockWithRecoveryPhrase)]
     pub async fn unlock_with_recovery_phrase(&mut self, phrase: &str) -> Result<(), JsError> {
         self.auth

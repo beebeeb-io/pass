@@ -381,6 +381,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bbpass-down-{}", Uuid::new_v4()));
         let mut s = State::with(dir, Net::new(fx.clone()), "http://test/api".into(), false);
         let (phrase, _) = generate_recovery_phrase().unwrap();
+        fx.inner.seed_phrase(&phrase);
         s.session.lock().unwrap().adopt_session("tok-1");
         s.email.text = "guus@beebeeb.io".into();
         s.signin_password = Some(Zeroizing::new("hunter2".into()));

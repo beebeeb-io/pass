@@ -10,7 +10,7 @@ export interface SignUpLike {
   verifyEmail(code: string): Promise<void>
   resendCode?(): Promise<void>
   acceptTerms(): Promise<void>
-  setPassword(password: string): Promise<void>
+  setPassword(password: string): Promise<void> // after confirmWords
   minLength?(): number
   /** Digits in the e-mail code: core's sign-up policy. */
   codeLength(): number

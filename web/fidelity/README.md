@@ -125,7 +125,7 @@ Fixture login pages are served on the first free port of 5181-5189; a route also
 
 | Surface | Size | States |
 | --- | --- | --- |
-| Popup (`popup-*`) | 360x560 | sign-in (empty, typed, wrong), two-step, not enabled, recovery phrase, list (all, for this site, small vault, search, no result, type chip, empty, no vault, load error, health badge), item (hidden, revealed, one-time code, copy toast), generator (password, passphrase), new item, edit, new login, locked (password, wrong, PIN, wrong PIN, passkey, session ended) |
+| Popup (`popup-*`) | 360x560 | sign-in (empty, typed, wrong), two-step, not enabled, master key, list (all, for this site, small vault, search, no result, type chip, empty, no vault, load error, health badge), item (hidden, revealed, one-time code, copy toast), generator (password, passphrase), new item, edit, new login, locked (password, wrong, PIN, wrong PIN, passkey, session ended) |
 | Inline menu (`inline-*`) | 960x600 on the fixture | closed, open with matches, search with no result, no match, sign-up generate, locked |
 | Prompts (`prompt-*`) | 960x600 | save (new login on a new site), update (known login, new password) |
 | Verify window (`verify-*`) | 480x600 | waiting, password form, wrong password |

@@ -29,6 +29,8 @@ enum Mode {
     ProofRefuses,
     /// Old account: no key binding; the stored recovery check decides.
     NoBinding,
+    /// The first key-proof finish is refused (expired challenge / dead session), the next one accepted.
+    ExpiredOnce,
 }
 
 #[derive(Clone)]
@@ -45,6 +47,13 @@ impl Fake {
             stored_check: *compute_recovery_check(real),
             calls: Default::default(),
         }
+    }
+    fn count(&self, path: &str) -> usize {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|(_, p)| p == path)
+            .count()
     }
     fn writes_other_than_proof(&self) -> usize {
         self.calls
@@ -76,6 +85,24 @@ impl HttpDriver for Fake {
                 .to_string(),
             ),
             (Mode::ProofRefuses, "/v1/auth/key-proof/finish") => (401, "{}".into()),
+            (Mode::ExpiredOnce, "/v1/auth/key-proof/start") => (
+                200,
+                serde_json::json!({
+                    "session_id": uuid::Uuid::from_u128(1).to_string(),
+                    "account_id": uuid::Uuid::from_u128(2).to_string(),
+                    // a fresh challenge per start
+                    "nonce": enc([self.count("/v1/auth/key-proof/start") as u8; 32]),
+                    "server_public_key": enc([9; 32]),
+                })
+                .to_string(),
+            ),
+            (Mode::ExpiredOnce, "/v1/auth/key-proof/finish") => {
+                if self.count("/v1/auth/key-proof/finish") == 1 {
+                    (401, "{}".into())
+                } else {
+                    (200, "{}".into())
+                }
+            }
             (Mode::NoBinding, "/v1/auth/key-proof/start") => (
                 409,
                 r#"{"code":"key_binding_missing","message":"no key binding"}"#.into(),
@@ -178,6 +205,37 @@ fn a_server_error_installs_nothing() {
     a.adopt_session("tok");
     assert!(block_on(a.unlock_with_phrase_proved(&phrase)).is_err());
     assert!(!a.is_unlocked());
+}
+
+/// Item 8: a 401 on finish can be an expired challenge or a dead session; the proof retries once with a
+/// fresh challenge, and a right phrase then unlocks.
+#[test]
+fn a_401_on_finish_retries_once_with_a_fresh_challenge_and_then_unlocks() {
+    let (phrase, real) = generate_recovery_phrase().unwrap();
+    let f = Fake::new(Mode::ExpiredOnce, &real);
+    let mut a = session(&f);
+    block_on(a.unlock_with_phrase_proved(&phrase)).unwrap();
+    assert!(a.is_unlocked());
+    assert_eq!(
+        f.count("/v1/auth/key-proof/start"),
+        2,
+        "a fresh challenge was not requested"
+    );
+    assert_eq!(f.count("/v1/auth/key-proof/finish"), 2);
+    assert_eq!(f.count("/v1/auth/verify-recovery-check"), 0);
+    assert_eq!(f.writes_other_than_proof(), 0);
+}
+
+/// The retry is once only: a second 401 is the wrong key.
+#[test]
+fn a_second_401_is_refused_after_exactly_one_retry() {
+    let (_p, real) = generate_recovery_phrase().unwrap();
+    let f = Fake::new(Mode::ProofRefuses, &real);
+    let mut a = session(&f);
+    let r = block_on(a.unlock_with_phrase_proved(FAKE));
+    assert_refused_and_empty(&f, &a, r);
+    assert_eq!(f.count("/v1/auth/key-proof/start"), 2);
+    assert_eq!(f.count("/v1/auth/key-proof/finish"), 2);
 }
 
 /// Documents the bug the proof closes: the unproved unlock installs a fake phrase's key.

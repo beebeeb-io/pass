@@ -54,7 +54,7 @@ export interface SessionLike {
   signOut(): void
   isSignedIn(): boolean
   isUnlocked(): boolean
-  unlockWithRecoveryPhrase(phrase: string): Promise<void>
+  unlockWithRecoveryPhrase(phrase: string): void | Promise<void>
   unlockSealed(sealed: Uint8Array, password: string): void
   listVaults(): Promise<any>
   pullItems(vaultId: string, since: number): Promise<any>

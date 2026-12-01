@@ -249,6 +249,11 @@ pub mod fake {
             self.inner.lock().unwrap().proof_master = Some(*master.to_bytes());
         }
 
+        /// The key-proof route accepts only a proof made with the master of these 12 words.
+        pub fn seed_phrase(&self, phrase: &str) {
+            self.seed_proof(&beebeeb_pass::auth::master_from_phrase(phrase).unwrap());
+        }
+
         /// Item PUTs that reached the server.
         pub fn puts(&self) -> u32 {
             self.inner.lock().unwrap().puts

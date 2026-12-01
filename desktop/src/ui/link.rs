@@ -50,7 +50,7 @@ fn qr(q: &Qr) -> El {
 }
 
 fn new_device(s: &State, phase: &NewPhase, t: &Theme) -> El {
-    let back = outline("link-back", "Use my recovery phrase instead", t)
+    let back = outline("link-back", "Use my master key instead", t)
         .on_press(|s: &mut State| s.close_link());
     match phase {
         NewPhase::Starting => col()

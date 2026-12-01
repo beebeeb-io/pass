@@ -407,13 +407,10 @@ mod tests {
     /// Signed in on the fake server, with "Personal" (one item) and, when `second`, "Work" (one item).
     fn account(second: bool) -> (State, Uuid, Uuid) {
         let dir = std::env::temp_dir().join(format!("bbpass-po19-{}", Uuid::new_v4()));
-        let mut s = State::with(
-            dir,
-            Net::new(Server::default()),
-            "http://test/api".into(),
-            false,
-        );
+        let server = Server::default();
+        let mut s = State::with(dir, Net::new(server.clone()), "http://test/api".into(), false);
         let (phrase, _) = generate_recovery_phrase().unwrap();
+        server.seed_phrase(&phrase);
         s.session.lock().unwrap().adopt_session("tok-1");
         s.email.text = "guus@beebeeb.io".into();
         s.signin_password = Some(Zeroizing::new("hunter2".into()));

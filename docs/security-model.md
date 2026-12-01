@@ -74,7 +74,7 @@ host: the master key, vault keys and token are dropped from memory, not just hid
 - **Unlock** by password (opens `sealed`; wrong tries back off through core's attempt state), 6-digit PIN or
   passkey. PIN and passkey count as a platform check: they open the screen level only. PIN and passkey need the
   network; password unlock works offline and read-only from `snapshot`.
-- **Server rejects the token (401):** full sign-in (password and 2FA). The sealed key stays, so no recovery phrase.
+- **Server rejects the token (401):** full sign-in (password and 2FA). The sealed key stays, so the 12 words are not asked for.
 - **3 wrong PINs:** the server deletes the PIN and revokes the session; the client wipes `pin` and `session` and
   shows sign-in.
 - **Sign-out** revokes the session and wipes every key above except settings. A new browser needs the recovery
@@ -216,7 +216,7 @@ wait period passes without the grantor declining, or when the grantor approves.
   item ids, ciphertext sizes and timing, sharing relations and roles, attachment sizes (counted in quota), Send
   link expiry and open counts, and the first five hex characters of a password hash when you check a password for
   breaches (k-anonymity against our own range endpoint, never a third party).
-- **Cannot read:** item contents, titles, tags, vault names, attachments, the master key, the recovery phrase,
+- **Cannot read:** item contents, titles, tags, vault names, attachments, the master key (the 12 words),
   passwords, the Send link key, or the local PIN salt and blob.
 - **Travel mode:** vaults not marked safe vanish from the list and item routes while it is on; this is access
   control on top of encryption, not a replacement for it. Other devices drop hidden vaults only the next time they
@@ -262,8 +262,8 @@ Each claim below names the function that does it (`crates/beebeeb-pass/src` unle
 
 ### Keys
 
-- The hierarchy is phrase master, then `pass_root`, then vault keys. `LocalRoot::create` (`local.rs`) makes
-  the 12-word phrase and its master key with core's `generate_recovery_phrase`; `LocalRoot::from_master` derives
+- The hierarchy is the master key (12 words), then `pass_root`, then vault keys. `LocalRoot::create` (`local.rs`) makes
+  the 12 words of the master key and the key derived from them with core's `generate_recovery_phrase`; `LocalRoot::from_master` derives
   `pass_root` with core's `derive_product_key(master, Product::Pass)`; `envelope::wrap_vault_key` wraps each
   vault key under `pass_root`, bound to the vault id. The vault key is what seals items.
 - Three seals open the master key. All are in `root.json` (`LocalRootFile`):
@@ -282,7 +282,7 @@ Each claim below names the function that does it (`crates/beebeeb-pass/src` unle
     accepted only if it opens this seal. `LocalRoot::phrase` reads the phrase back once the vault is open, so
     the words can be shown again.
 - The phrase is the account phrase. A local vault's phrase can become the account's: web "I already have a
-  recovery phrase" calls core's `SignupFlow::adopt_phrase` (`beebeeb-core/src/signup_flow.rs`). Then local master,
+  master key" calls core's `SignupFlow::adopt_phrase` (`beebeeb-core/src/signup_flow.rs`). Then local master,
   `pass_root` and vault keys equal the account's, which is what `UpgradePlan.same_root` reports.
 
 ### Someone with a copy of the files
@@ -369,5 +369,5 @@ Each claim below names the function that does it (`crates/beebeeb-pass/src` unle
 - Deleting the app, or its data folder, deletes the vault. Nothing is kept anywhere else. Only a backup the
   person made and kept elsewhere brings it back.
 - A lost password and a lost phrase lose the vault. There is no server copy, no support reset and no recovery
-  key: the phrase seal and the password seal are the only ways in, and a backup does not change that.
+  path besides the master key: the phrase seal and the password seal are the only ways in, and a backup does not change that.
 - Malware running as the person on an unlocked device, and a key logger, are out of scope, as for account vaults.

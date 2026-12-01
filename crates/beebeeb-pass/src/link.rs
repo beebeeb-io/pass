@@ -1010,6 +1010,15 @@ struct ProofStart {
 /// becomes `proven`, which approving a device requires. Public so a host holding the master key itself
 /// (the `link_approve_typed_with_master` path) can prove before approving.
 pub async fn prove_key<D: HttpDriver>(driver: &D, master: &MasterKey) -> Result<(), PassError> {
+    // A 401 can also be an expired challenge or a dead session: retry once with a fresh challenge before
+    // calling it the wrong key.
+    match prove_key_once(driver, master).await {
+        Err(PassError::Auth(c)) if c == "wrong_key" => prove_key_once(driver, master).await,
+        r => r,
+    }
+}
+
+async fn prove_key_once<D: HttpDriver>(driver: &D, master: &MasterKey) -> Result<(), PassError> {
     use base64::engine::general_purpose::STANDARD_NO_PAD;
     use beebeeb_core::key_proof::{KeyProofBinding, KeyProofChallenge, answer_challenge};
     let st: ProofStart = call(driver, "POST", "/v1/auth/key-proof/start", None).await?;

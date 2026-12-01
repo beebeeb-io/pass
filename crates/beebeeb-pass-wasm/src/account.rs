@@ -15,7 +15,7 @@ use js_sys::Function;
 use wasm_bindgen::prelude::*;
 
 use crate::driver::FetchDriver;
-use crate::session::{PassSession, err, pe};
+use crate::session::{err, pe, PassSession};
 
 fn session_from(auth: AuthSession<FetchDriver>, driver: FetchDriver) -> PassSession {
     let client = SyncClient::new(
@@ -30,8 +30,8 @@ fn session_from(auth: AuthSession<FetchDriver>, driver: FetchDriver) -> PassSess
     }
 }
 
-/// Sign-up in progress; the steps run in order (verifyEmail, acceptTerms, setPassword, phrase,
-/// confirmWords, finish). Errors carry core's code (`wrong_code`, `password_breached`, ...).
+/// Sign-up in progress; the steps run in order (verifyEmail, acceptTerms, phrase, confirmWords,
+/// setPassword, finish): the master key first, then the password. Errors carry core's code (`wrong_code`, `password_breached`, ...).
 #[wasm_bindgen]
 pub struct PassSignUp {
     inner: Option<SignUp<FetchDriver>>,
@@ -80,7 +80,8 @@ impl PassSignUp {
         self.su()?.set_password(password).await.map_err(pe)
     }
 
-    /// The 12 recovery words, space separated; shown once.
+    /// The 12 words of the master key, space separated; shown once. Available once the email is verified and
+    /// the terms accepted, before the password.
     pub fn phrase(&mut self) -> Result<String, JsError> {
         let words = self.su()?.phrase();
         if words.is_empty() {

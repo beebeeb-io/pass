@@ -1,4 +1,4 @@
-//! Makes a throwaway account (with a real recovery phrase) on the localhost dev stack for the offline pilot.
+//! Makes a throwaway account (with a real master key) on the localhost dev stack for the offline pilot.
 //! Env: BB_E2E_API (localhost only), BB_MAILPIT_URL (the dev Mailpit, localhost), BB_SIGNUP_OUT (a file that gets
 //! BB_VERIFY_EMAIL / BB_VERIFY_PASSWORD / BB_VERIFY_PHRASE lines, mode 0600). Prints nothing secret.
 
@@ -62,7 +62,6 @@ fn make_offline_account() {
         let code = mail_code(&mailpit, su.code_length() as usize);
         su.verify_email(&code).await.expect("verify");
         su.accept_terms();
-        su.set_password(&password).await.expect("password");
         let words = su.phrase();
         let answers: Vec<(usize, String)> = su
             .challenge_positions()
@@ -70,6 +69,7 @@ fn make_offline_account() {
             .map(|p| (p, words[p - 1].to_uppercase()))
             .collect();
         assert!(su.confirm_words(&answers));
+        su.set_password(&password).await.expect("password");
         su.finish("pilot").await.expect("finish");
         let mut f = std::fs::OpenOptions::new()
             .write(true)

@@ -167,7 +167,7 @@ final class AppModel: ObservableObject {
         if raw.contains("network") || raw.contains("offline") || raw.contains("Internet") || raw.contains("connect") {
             return String(localized: "You're offline. Check your connection and try again.")
         }
-        if raw.contains("invalid recovery phrase") { return String(localized: "That master key doesn't match this account. Check each word and try again.") }
+        if raw.contains("invalid recovery phrase") { return String(localized: "These words don't match your master key. Check them against what you saved.") }
         if raw.contains("wrong_words") { return String(localized: "These words don't match your master key. Check them against what you saved.") }
         if raw.contains("code") && (raw.contains("invalid") || raw.contains("expired") || raw.contains("wrong")) {
             return String(localized: "That code is wrong or expired. Check it or ask for a new one.")

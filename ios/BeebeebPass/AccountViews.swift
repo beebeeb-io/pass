@@ -59,7 +59,7 @@ struct AccountView: View {
                 }.padding(.vertical, 4).listRowBackground(t.card)
             }
             Section {
-                AcctRow(icon: "key", title: "Recovery phrase", sub: "Shown once at sign-up", tile: true).listRowBackground(t.card)
+                AcctRow(icon: "key", title: "Master key", sub: "Shown once at sign-up", tile: true).listRowBackground(t.card)
             } header: { head("Recovery") } footer: {
                 Text("We can't show it again. Keep your 12 words on paper or in a password manager.").sectionText()
             }
