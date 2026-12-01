@@ -41,7 +41,7 @@ pub fn second_factor(s: &Shared, code: &str) -> Result<(), Fail> {
         })
 }
 
-/// First sign-in, last step: the recovery phrase opens the master key, the vault loads, and the keybag is
+/// First sign-in, last step: the 12 words of the master key are entered, the vault loads, and the keybag is
 /// written so the next unlock needs only Hello or the password. `want_hello` asks the platform unlock to bind a key.
 pub fn recover(
     s: &Shared,
@@ -56,6 +56,15 @@ pub fn recover(
     let mut sess = lock(s);
     // Kept so a failed attempt can be retried from the same screen: only the keys go, not the sign-in.
     let token = sess.token();
+    // Prove the words against the account before any key is installed: a fake phrase stores nothing.
+    crate::net::block_on(beebeeb_pass::auth::prove_account_key(
+        sess.auth().driver(),
+        &master,
+    ))
+    .map_err(|e| match e {
+        PassError::Auth(c) if c == "wrong_words" => Fail::WrongKey,
+        e => fail(&e),
+    })?;
     sess.unlock(&master).map_err(|_| Fail::Failed)?;
     // Whatever goes wrong from here, the keys must not stay in the session: a half-finished sign-in is locked.
     let r = recover_finish(&mut sess, dir, api, email, password, &master, want_hello);
@@ -98,7 +107,7 @@ fn recover_finish(
     })
 }
 
-/// The recovery-phrase step's state. After a failed attempt (bad phrase, disk, network) the entered words stay
+/// The master key step's state. After a failed attempt (bad words, disk, network) the entered words stay
 /// here, in memory only, so the screen can show the error and the person can retry without retyping. The words
 /// are zeroised when the step succeeds, is left (`leave`) or is dropped.
 #[derive(Default)]

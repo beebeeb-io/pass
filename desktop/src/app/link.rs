@@ -149,7 +149,7 @@ impl State {
         g.appr = ApprPhase::List(None);
     }
 
-    /// New device: after the password sign-in, ask another device to approve (instead of the recovery phrase).
+    /// New device: after the password sign-in, ask another device to approve (instead of the master key).
     pub fn start_link_new(&mut self) {
         let Some(password) = self.signin_password.clone() else {
             self.problem = Some("Sign in again to continue.");
@@ -334,7 +334,7 @@ impl State {
             .appr = p;
     }
 
-    /// Leave the screen: any running job stops; back to the vault, or to the recovery step of a first sign-in.
+    /// Leave the screen: any running job stops; back to the vault, or to the master key step of a first sign-in.
     pub fn close_link(&mut self) {
         self.link.cancel.store(true, Ordering::Relaxed);
         self.link.problem = None;

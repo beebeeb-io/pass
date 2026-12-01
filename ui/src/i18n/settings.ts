@@ -61,7 +61,7 @@ export const en: Record<string, string> = {
   'settings.ask': 'Ask before revealing a password',
   'settings.ask.sub': 'Needs your PIN or password once per item.',
   'settings.lockNow': 'Lock now',
-  'settings.autolock.note': 'These are Pass’s own guards for the vault. They are not another recovery phrase.',
+  'settings.autolock.note': 'These are Pass’s own guards for the vault. They are not another master key.',
   'settings.autofill.title': 'Autofill',
   'settings.autofill.group': 'Offer to fill and save',
   'settings.autofill.logins': 'Logins',

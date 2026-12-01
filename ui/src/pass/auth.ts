@@ -159,16 +159,22 @@ export async function verifySecondFactor(core: PassCore, code: string): Promise<
 export async function unlockWithPhrase(core: PassCore, phrase: string, password: string): Promise<void> {
   if (!core.session || !core.session.isSignedIn()) throw new NotSignedIn()
   if (!core.env.sealMasterKey) throw new Error('sealing unavailable')
-  const sealed = await core.env.sealMasterKey(phrase, password) // rejects an invalid phrase
   await checkProducts(core)
   if (core.notEnabled) return dropKeys(core) // closed beta: the screen shows it, the phrase was never judged
-  core.session.unlockWithRecoveryPhrase(phrase)
+  await core.session.unlockWithRecoveryPhrase(phrase) // async in wasm (proves the key first): never overlap it with the next call
+  let sealed: Uint8Array
+  try {
+    sealed = await core.env.sealMasterKey(phrase, password) // only after the proof; rejects an invalid phrase
+  } catch (e) {
+    core.session.lock()
+    throw e
+  }
   try {
     await core.session.listVaults() // a wrong phrase derives another key: the vault keys fail to unwrap
   } catch {
     if (core.notEnabled) return dropKeys(core) // a 403 from the Pass API is not a wrong phrase
     core.session.lock()
-    throw new Error('That recovery phrase does not open this account.')
+    throw new Error('That master key does not open this account.')
   }
   const em = (await core.email()).toLowerCase()
   await core.env.local.set({ sealed: { email: em, b64: b64(sealed) } })

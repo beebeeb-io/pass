@@ -1,5 +1,5 @@
-// Forgot password (PM-A45..A50): options, honest dead end, recovery phrase, wrong phrase, new password, done.
-// The phrase and the new key material only ever go to PassApi (wasm).
+// Forgot password (PM-A45..A50): options, honest dead end, master key, wrong words, new password, done.
+// The master key words and the new key material only ever go to PassApi (wasm).
 import type { PassApi } from '../pass.ts'
 import { errMessage } from '../pass.ts'
 import type { AppOptions } from './ctx.ts'

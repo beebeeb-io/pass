@@ -88,7 +88,7 @@ struct AccountView: View {
                     }.padding(14)
                 }
                 sectionHeader("Recovery", t)
-                Card { AcctRow(icon: "key", title: "Recovery phrase", sub: "Shown once at sign-up") }
+                Card { AcctRow(icon: "key", title: "Master key", sub: "Shown once at sign-up") }
                 footnote("We can't show it again. Keep your 12 words on paper or in a password manager.", t)
                 sectionHeader("This account uses", t)
                 Card {

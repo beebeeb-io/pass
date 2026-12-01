@@ -1,4 +1,5 @@
-// Create an account (PM-A31..A44): email, code, terms, password, phrase (shown once) + three-word check, device name, done.
+// Create an account (PM-A31..A44, PM-K01..K06): email, code, terms, master key (12 words, shown once) + three-word check, password
+// for this device, device name, done.
 // Every key and account step goes through PassApi (wasm); the screen only collects text.
 import type { PassApi } from '../pass.ts'
 import { errMessage } from '../pass.ts'
@@ -11,9 +12,9 @@ import { plainError } from './format.ts'
 import { callout, field, strengthMeter } from './ui.ts'
 import { t } from '../i18n.ts'
 
-type Step = 'email' | 'verify' | 'terms' | 'password' | 'phrase' | 'confirm' | 'device' | 'creating' | 'done'
-const NAMES: Record<string, string> = { email: 'email', verify: 'verify', terms: 'terms', password: 'password', phrase: 'phrase', confirm: 'confirm', device: 'device' }
-const NUM: Record<string, number> = { email: 1, verify: 2, terms: 3, password: 4, phrase: 5, confirm: 5, device: 6 }
+type Step = 'email' | 'verify' | 'terms' | 'phrase' | 'confirm' | 'password' | 'device' | 'creating' | 'done'
+const NAMES: Record<string, string> = { email: 'email', verify: 'verify', terms: 'terms', phrase: 'phrase', confirm: 'confirm', password: 'password', device: 'device' }
+const NUM: Record<string, number> = { email: 1, verify: 2, terms: 3, phrase: 4, confirm: 4, password: 5, device: 6 }
 const TERMS_URL = 'https://beebeeb.io/terms'
 const PRIVACY_URL = 'https://beebeeb.io/privacy'
 /** Fallback only: the real minimum is core's `minLength()` via PassApi.signUpMinLength. */
@@ -60,7 +61,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     return f
   }
 
-  const stepEmail = () => {
+  const stepEmail = (notice?: string) => {
     const em = h('input', { type: 'email', autocomplete: 'email', value: email, required: true })
     const out = txt({ label: t('signup.email.label'), icon: 'mail', input: em, hint: t('signup.email.hint', { n: codeLength || 8 }) })
     const go = h('button', { class: 'primary', type: 'submit' }, t('signup.email.go'))
@@ -72,6 +73,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
       stepVerify()
     }, (e) => (e as Error).message === t('signup.email.invalid') ? t('signup.email.invalid') : errMessage((e as Error).message) || t('signup.error'))
     draw(back(() => void done(), t('signup.welcome')), bar('email'), h('h1', {}, t('signup.title')), h('p', { class: 'sub' }, t('signup.email.sub')),
+      h('div', { class: 'hint', role: 'status', hidden: !notice }, notice ?? ''),
       form(run, out.el, go),
       h('button', { class: 'link', type: 'button', onclick: () => void done() }, t('signup.signin')))
     em.focus()
@@ -111,7 +113,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     const go = h('button', { class: 'primary', type: 'submit', disabled: true }, t('signup.continue'))
     const sync = () => agree.checked && know.checked ? go.removeAttribute('disabled') : go.setAttribute('disabled', '')
     agree.addEventListener('change', sync); know.addEventListener('change', sync)
-    const run = guard(go, out, async () => { await pass.signUpAcceptTerms(); stepPassword() })
+    const run = guard(go, out, async () => { await pass.signUpAcceptTerms(); await stepPhrase() })
     const link = (href: string, ic: string, title: string, sub: string) => h('a', { class: 'row', href, target: '_blank', rel: 'noopener noreferrer' },
       icon(ic, 18), h('span', { class: 'txt' }, h('span', { class: 't' }, title), h('span', { class: 's' }, sub)), icon('chevron-right', 16).cloneNode(true))
     const check = (box: HTMLInputElement, text: string) => h('label', { class: 'row su-check', for: box.id }, box, text)
@@ -164,7 +166,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     const run = guard(go, out, async () => {
       if (pw.value !== pw2.value) throw new Error(t('signup.pw.mismatch'))
       await pass.signUpSetPassword(pw.value)
-      await stepPhrase()
+      stepDevice()
     }, (e) => {
       const r = raw(e)
       if (r.includes(t('signup.pw.mismatch').toLowerCase())) return t('signup.pw.mismatch')
@@ -174,7 +176,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
       return errMessage((e as Error).message) || t('signup.error')
     })
     const pwf = txt({ label: t('signup.pw.label'), icon: 'lock', input: pw, actions: [eye] })
-    draw(back(stepTerms), ...head('password', t('signup.pw.title'), t('signup.pw.sub')),
+    draw(back(() => stepEmail(t('signup.pw.restart')), t('signup.name.phrase')), ...head('password', t('signup.pw.title'), t('signup.pw.sub')),
       form(run, pwf.el, meter, weakMsg, out.el, h('p', { class: 'su-note' }, t('signup.pw.note')), go))
     pw.focus()
   }
@@ -188,16 +190,16 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     const sm = (ic: string, label: string, fn: () => void) => h('button', { type: 'button', class: 'sm', onclick: fn }, icon(ic, 14), label)
     const saveFile = () => {
       const url = URL.createObjectURL(new Blob([phrase.join(' ') + '\n'], { type: 'text/plain' }))
-      const a = h('a', { href: url, download: 'beebeeb-recovery-phrase.txt' }) as HTMLAnchorElement
+      const a = h('a', { href: url, download: 'beebeeb-master-key.txt' }) as HTMLAnchorElement
       a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
     }
-    draw(back(() => void stepPassword()), ...head('phrase', t('signup.phrase.title'), t('signup.phrase.sub')),
+    draw(back(() => stepTerms()), ...head('phrase', t('signup.phrase.title'), t('signup.phrase.sub')),
       h('ol', { class: 'su-words' }, ...phrase.map((w, i) => h('li', {}, h('span', { class: 'n' }, String(i + 1)), h('span', { class: 'w' }, w)))),
-      callout({ tone: 'bad', icon: 'alert', title: t('signup.phrase.warn.title'), body: t('signup.phrase.warn.body') }),
       h('div', { class: 'su-actions' },
         sm('link', t('signup.phrase.copy'), () => void copyText(pass, phrase.join(' '), t('signup.phrase.copied'))),
         sm('download', t('signup.phrase.save'), saveFile),
         sm('file', t('signup.phrase.print'), () => window.print())),
+      h('p', { class: 'su-note' }, t('signup.phrase.warn')),
       h('label', { class: 'su-check', for: 'su-wrote' }, wrote, t('signup.phrase.wrote')), go)
     focusHead()
   }
@@ -212,6 +214,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     const asked = positions
     const inputs = asked.map((p) => h('input', { type: 'text', class: 'mono', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: true }))
     const fields = asked.map((p, i) => txt({ label: t('signup.confirm.word', { n: p }), input: inputs[i]! }))
+    const [a = 0, b = 0, c = 0] = asked
     const errBox = h('div', { class: 'error', role: 'alert', hidden: true })
     const out = { setError(m?: string) {
       if (m === undefined) fields.forEach((f) => f.setError())
@@ -223,7 +226,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
       const words: Record<number, string> = {}
       asked.forEach((p, i) => { words[p] = inputs[i]!.value })
       await pass.signUpConfirmWords(words)
-      stepDevice()
+      stepPassword()
     }, (e) => {
       if (!/wrong|words|match/.test(raw(e))) return plainError(new Error(errMessage((e as Error).message) || (e as Error).message))
       // Only the field that differs is marked, and only on the field itself.
@@ -233,7 +236,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
       go.removeAttribute('disabled')
       return ''
     })
-    draw(back(() => void stepPhrase()), ...head('confirm', t('signup.confirm.title'), t('signup.confirm.sub')),
+    draw(back(() => void stepPhrase(), t('signup.name.phrase')), ...head('confirm', t('signup.confirm.title'), t('signup.confirm.sub', { a, b, c })),
       form(run, ...fields.map((f) => f.el), errBox, go),
       h('button', { class: 'link', type: 'button', onclick: () => void stepPhrase() }, t('signup.confirm.show')))
     inputs[0]?.focus()
@@ -256,7 +259,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
         er.textContent = m; er.hidden = false
       }
     }
-    draw(back(() => void stepConfirm()), ...head('device', t('signup.device.title'), t('signup.device.sub')),
+    draw(back(stepPassword, t('signup.name.password')), ...head('device', t('signup.device.title'), t('signup.device.sub')),
       form(run, out.el, go))
     name.focus()
   }

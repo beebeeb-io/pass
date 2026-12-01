@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proof run on the simulator against the localhost dev API: sign in, unlock with the recovery phrase, lock,
+# Proof run on the simulator against the localhost dev API: sign in, unlock with the master key, lock,
 # unlock with the password, open a login, reveal, sign out. A simctl screenshot per screen goes to
 # $EVIDENCE next to its Pass design frame name. Ends signed out (in-app Sign out) and wipes the app container.
 #   BB_API_LOG=… BB_API_BASE=http://localhost:3011 IOS_SIM_UDID=… scripts/ios-prove.sh <email> <password> "<12 words>"

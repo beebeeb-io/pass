@@ -1,6 +1,6 @@
 //! Sign-in and unlock for every Pass client. No crypto here: the OPAQUE sign-in is
 //! `beebeeb_core::auth_flow::sign_in::SignIn` (login-start, login-finish, optional second factor),
-//! the master key arrives from the caller (device key store, recovery phrase via core, device link)
+//! the master key arrives from the caller (device key store, the 12 words via core, device link)
 //! and `pass_root` is `derive_product_key(master, Product::Pass)`.
 //!
 //! Signed in (a session token, held by the [`HttpDriver`]) and unlocked (a `pass_root`) are separate:
@@ -10,10 +10,10 @@
 use beebeeb_core::auth_flow::sign_in::{PendingSecondFactor, SignIn, SignInStep};
 use beebeeb_core::auth_flow::{AuthFlowError, HttpRequest, HttpResponse, Method};
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
+use beebeeb_core::product_keys::{derive_product_key, Product, ProductKey};
 use core_flows::flows::{LockFlow, LockLevel, LockState as CoreLockState, StartFacts};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::error::PassError;
@@ -168,7 +168,7 @@ impl<D: HttpDriver> AuthSession<D> {
     /// read nothing.
     pub fn unlock(&mut self, master: &MasterKey) -> Result<(), PassError> {
         self.install_keys(master)?;
-        // The strongest proof (key from the device store, recovery phrase, device link).
+        // The strongest proof (key from the device store, the 12 words, device link).
         let _ = self.flow.known_device_unlocked();
         Ok(())
     }
@@ -186,9 +186,23 @@ impl<D: HttpDriver> AuthSession<D> {
         Ok(())
     }
 
-    /// Unlocks with the 12-word recovery phrase (core derives the master key).
+    /// Unlocks with the 12 words WITHOUT checking them against the account: only for a caller that
+    /// already proved them (recover_finish, after `recover_start` sent the recovery check). A first
+    /// sign-in uses [`Self::unlock_with_phrase_proved`].
     pub fn unlock_with_recovery_phrase(&mut self, phrase: &str) -> Result<(), PassError> {
         let master = master_from_phrase(phrase)?;
+        self.unlock(&master)
+    }
+
+    /// First sign-in with the 12 words: proves the key against the account before any key is installed.
+    /// A phrase that is not the account's is `Auth("wrong_words")`, nothing is installed and nothing is
+    /// written; a network or server error also installs nothing.
+    pub async fn unlock_with_phrase_proved(&mut self, phrase: &str) -> Result<(), PassError> {
+        let master = master_from_phrase(phrase)?;
+        if !self.signed_in || self.ended.load(Ordering::SeqCst) {
+            return Err(auth_err(AuthFlowError::WrongState));
+        }
+        prove_account_key(&self.driver, &master).await?;
         self.unlock(&master)
     }
 
@@ -303,7 +317,46 @@ impl From<AuthFlowError> for PassError {
     }
 }
 
-/// The master key a recovery phrase opens, the way the web client reads it: the phrase is first
+/// Proves `master` is the signed-in account's key. First the key-proof challenge (`prove_key`); an old
+/// account without a key binding (409 `key_binding_missing`) falls back to the stored recovery check
+/// (`POST /v1/auth/verify-recovery-check`). A refusal is `Auth("wrong_words")`. If the fallback cannot
+/// answer (no check stored for the account answers as a refusal; a missing route or any other error stays
+/// an error), the key is not trusted: nothing is installed.
+pub async fn prove_account_key<D: HttpDriver>(
+    driver: &D,
+    master: &MasterKey,
+) -> Result<(), PassError> {
+    use crate::error::TransportError;
+    let wrong = || PassError::Auth("wrong_words".into());
+    match crate::link::prove_key(driver, master).await {
+        Ok(()) => Ok(()),
+        Err(PassError::Auth(c)) if c == "wrong_key" => Err(wrong()),
+        Err(PassError::Transport(TransportError::Http { status: 409, body }))
+            if body.contains("key_binding_missing") =>
+        {
+            use base64::Engine as _;
+            let check = beebeeb_core::opaque::compute_recovery_check(master);
+            let body = serde_json::json!({
+                "recovery_check": base64::engine::general_purpose::STANDARD.encode(*check),
+            });
+            let (status, text) = driver
+                .request(
+                    "POST",
+                    "/v1/auth/verify-recovery-check",
+                    Some(body.to_string()),
+                )
+                .await?;
+            match status {
+                200..=299 => Ok(()),
+                400 if text.contains("invalid_recovery_phrase") => Err(wrong()),
+                _ => Err(TransportError::Http { status, body: text }.into()),
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The key the 12 words of a master key open, the way the web client reads it: the phrase is first
 /// normalised through core (trim, lowercase, every run of Unicode whitespace -> one space), then core's
 /// `recover_from_phrase` derives the key. Core's derivation alone is strict (lowercase words, no stray
 /// whitespace), so a phrase typed with a capital, a line break or a non-breaking space from a paste

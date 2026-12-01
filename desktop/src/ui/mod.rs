@@ -1,4 +1,4 @@
-//! The screens: Drive's sign-in frames (email and password, second factor, recovery phrase, lock screen) and the
+//! The screens: Drive's sign-in frames (email and password, second factor, master key, lock screen) and the
 //! vault's list, editor, generator, importer and quick-access panel.
 
 use rune::{col, el, row, spacer, text, text_input, Cx, El, TextEdit, TextStyle};

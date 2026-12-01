@@ -215,14 +215,14 @@ async function unlockScreen(usePassword = false): Promise<void> {
     ...(info.pin ? [h('button', { class: 'link', onclick: () => void unlockScreen() }, 'Use PIN')] : []))
 }
 
-/** First unlock on this device: signing in proves the password, but only the recovery phrase opens the vaults. */
+/** First unlock on this device: signing in proves the password, but only the master key opens the vaults. */
 function phraseScreen() {
   const err = h('div', { class: 'error', hidden: '' })
   const phrase = h('textarea', { rows: '3', autocomplete: 'off', spellcheck: 'false', autofocus: '' })
   const pw = h('input', { type: 'password', autocomplete: 'current-password' })
   const go = h('button', { class: 'primary', type: 'submit' }, 'Unlock')
   const form = h('form', { class: 'screen bare' },
-    h('label', {}, 'Recovery phrase', phrase), ...(carriedPw ? [] : [h('label', {}, 'Password', pw)]), err, go)
+    h('label', {}, 'Master key (12 words)', phrase), ...(carriedPw ? [] : [h('label', {}, 'Password', pw)]), err, go)
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault()
     go.setAttribute('disabled', '')
@@ -238,7 +238,7 @@ function phraseScreen() {
     }
   })
   show(lockup(), h('h1', {}, 'Unlock this device'),
-    h('p', { class: 'sub' }, 'Enter your 12-word recovery phrase once. It is sealed on this device, so later you only need your password.'),
+    h('p', { class: 'sub' }, 'Enter your master key (12 words) once. It is sealed on this device, so later you only need your password.'),
     form, h('button', { class: 'link', onclick: async () => { await pass.signOut(); await render() } }, 'Cancel'))
 }
 
