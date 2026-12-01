@@ -1022,12 +1022,13 @@ pub async fn create_account<D: crate::http::HttpDriver>(
     let req = flow.verify_code(email_code).map_err(su_err)?;
     let resp = send(driver, &req).await?;
     flow.on_code_verified(&resp).map_err(su_err)?;
+    // The master key comes first (core d16f88d): adopting the words counts as confirmed, then the password opens.
+    flow.adopt_phrase(phrase).map_err(su_err)?;
     let req = flow.breach_request(password);
     if let Some((status, body)) = check_breach(driver, req).await {
         flow.on_breach_response(status, &body);
     }
     flow.set_password(password, password).map_err(su_err)?;
-    flow.adopt_phrase(phrase).map_err(su_err)?;
     let req = flow.register_start().map_err(su_err)?;
     let resp = send(driver, &req).await?;
     let mut req = flow.on_register_start(&resp).map_err(su_err)?;
