@@ -108,6 +108,14 @@ struct SettingsView: View {
             Section {
                 dataRows
             } header: { head("Data") }
+            #if DEBUG
+            // pass-ios-launch 44 (18): DEBUG only, the two-simulator usage-sync proof. Make a login with a passkey in this
+            // vault, and record a use of it (core PUTs it to /vaults/{id}/usage). Not in Release builds.
+            Section {
+                Button("Debug: add a passkey login") { Task { await app.debugAccountPasskey(use: false) } }.accessibilityIdentifier("debug-passkey-new")
+                Button("Debug: use the passkey") { Task { await app.debugAccountPasskey(use: true) } }.accessibilityIdentifier("debug-passkey-use")
+            }
+            #endif
             // PI-O18: the Account row, Go offline and Sign out end the screen, in the Account section.
             Section {
                 NavigationLink { AccountView() } label: {
