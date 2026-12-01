@@ -826,7 +826,11 @@ mod tests {
     fn approver_lookups_prove_the_key_first_when_the_session_holds_the_master() {
         let server = Arc::new(Server::default());
         let (s, _) = local_session(server.clone());
-        s.g().auth.unlock(&MasterKey::from_bytes([7; 32])).unwrap();
+        {
+            let mut g = s.g();
+            g.auth.adopt_session("tok");
+            g.auth.unlock(&MasterKey::from_bytes([7; 32])).unwrap();
+        }
         let sid = "AAAAAAAAAAAAAAAAAAAAAA==".to_string();
         let info = s.clone().link_lookup_by_session(sid).unwrap();
         assert!(info.contains("link-1"));
@@ -848,7 +852,11 @@ mod tests {
             ..Default::default()
         });
         let (s, _) = local_session(refuse.clone());
-        s.g().auth.unlock(&MasterKey::from_bytes([7; 32])).unwrap();
+        {
+            let mut g = s.g();
+            g.auth.adopt_session("tok");
+            g.auth.unlock(&MasterKey::from_bytes([7; 32])).unwrap();
+        }
         assert!(s.link_lookup_by_code("ABCDE-FGHJK".into()).is_err());
         assert!(
             !refuse
