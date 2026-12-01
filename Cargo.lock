@@ -548,54 +548,12 @@ name = "beebeeb-api"
 version = "0.3.0"
 source = "git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae#cc10840e1b854f0172c919df4034e84d9f8d3cae"
 dependencies = [
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
- "beebeeb-types 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
+ "beebeeb-core",
+ "beebeeb-types",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "zeroize",
-]
-
-[[package]]
-name = "beebeeb-core"
-version = "0.3.0"
-source = "git+https://github.com/beebeeb-io/core?rev=2814c1482e9b45081efc9b64b07e71c99bd4e60f#2814c1482e9b45081efc9b64b07e71c99bd4e60f"
-dependencies = [
- "aes 0.8.4",
- "aes-gcm",
- "argon2",
- "base64 0.23.1",
- "beebeeb-types 0.3.0 (git+https://github.com/beebeeb-io/core?rev=2814c1482e9b45081efc9b64b07e71c99bd4e60f)",
- "bip39",
- "blake3",
- "chrono",
- "curve25519-dalek",
- "flate2",
- "hkdf 0.12.4",
- "hmac 0.12.1",
- "hmac 0.13.0",
- "image",
- "opaque-ke",
- "p256",
- "rand",
- "rayon",
- "reed-solomon-erasure",
- "rusqlite",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "sha1 0.10.7",
- "sha1 0.11.0",
- "sha2 0.10.9",
- "spake2",
- "subtle",
- "thiserror 2.0.21",
- "unicode-normalization",
- "uuid",
- "windows-sys 0.61.2",
- "x25519-dalek",
- "zeroize",
- "zip",
 ]
 
 [[package]]
@@ -607,7 +565,7 @@ dependencies = [
  "aes-gcm",
  "argon2",
  "base64 0.23.1",
- "beebeeb-types 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
+ "beebeeb-types",
  "bip39",
  "blake3",
  "chrono",
@@ -646,7 +604,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "beebeeb-api",
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
+ "beebeeb-core",
  "bip39",
  "csv",
  "hkdf 0.12.4",
@@ -673,7 +631,7 @@ dependencies = [
 name = "beebeeb-pass-desktop"
 version = "0.1.0"
 dependencies = [
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
+ "beebeeb-core",
  "beebeeb-pass",
  "beebeeb-pass-import",
  "beebeeb-pass-nm",
@@ -696,7 +654,7 @@ dependencies = [
 name = "beebeeb-pass-e2e"
 version = "0.1.0"
 dependencies = [
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
+ "beebeeb-core",
  "beebeeb-pass",
  "serde_json",
  "sha2 0.10.9",
@@ -710,7 +668,7 @@ dependencies = [
  "aes 0.8.4",
  "argon2",
  "base64 0.23.1",
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=2814c1482e9b45081efc9b64b07e71c99bd4e60f)",
+ "beebeeb-core",
  "beebeeb-pass",
  "cbc",
  "csv",
@@ -752,7 +710,7 @@ dependencies = [
 name = "beebeeb-pass-uniffi"
 version = "0.1.0"
 dependencies = [
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
+ "beebeeb-core",
  "beebeeb-pass",
  "beebeeb-pass-import",
  "serde",
@@ -767,7 +725,7 @@ dependencies = [
 name = "beebeeb-pass-wasm"
 version = "0.1.0"
 dependencies = [
- "beebeeb-core 0.3.0 (git+https://github.com/beebeeb-io/core?rev=cc10840e1b854f0172c919df4034e84d9f8d3cae)",
+ "beebeeb-core",
  "beebeeb-pass",
  "beebeeb-pass-import",
  "getrandom 0.2.17",
@@ -779,14 +737,6 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "zeroize",
-]
-
-[[package]]
-name = "beebeeb-types"
-version = "0.3.0"
-source = "git+https://github.com/beebeeb-io/core?rev=2814c1482e9b45081efc9b64b07e71c99bd4e60f#2814c1482e9b45081efc9b64b07e71c99bd4e60f"
-dependencies = [
- "serde",
 ]
 
 [[package]]

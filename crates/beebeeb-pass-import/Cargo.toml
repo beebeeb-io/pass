@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 base64 = "0.23"
-beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "2814c1482e9b45081efc9b64b07e71c99bd4e60f", default-features = false }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "cc10840e1b854f0172c919df4034e84d9f8d3cae", default-features = false }
 beebeeb-pass = { path = "../beebeeb-pass" }
 csv = "1"
 serde.workspace = true
