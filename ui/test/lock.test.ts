@@ -20,7 +20,7 @@ function setup(init: Record<string, any>, pinUnlock?: SessionLike['pinUnlock']) 
     let unlocked = false
     return {
       signIn: async () => 'signed_in', verifySecondFactor: async () => {}, createVault: async () => ({ id: 'v', revision: 1 }),
-      updateVaultMeta: async () => 1, signOutRemote: async () => {}, unlockWithRecoveryPhrase() {}, unlockSealed() {},
+      updateVaultMeta: async () => 1, signOutRemote: async () => {}, async unlockWithRecoveryPhrase() {}, unlockSealed() {},
       listVaults: async () => [], pullItems: async () => ({}), saveItem: async () => 1, deleteItem: async () => 1,
       lock: () => void (unlocked = false), signOut: () => void log.push('signOut'), free: () => void log.push('free'),
       isSignedIn: () => true, isUnlocked: () => unlocked,
