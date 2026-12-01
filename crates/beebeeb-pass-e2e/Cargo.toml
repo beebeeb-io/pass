@@ -8,7 +8,7 @@ publish = false
 
 [dev-dependencies]
 beebeeb-pass = { path = "../beebeeb-pass", features = ["native-http"] }
-beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "2814c1482e9b45081efc9b64b07e71c99bd4e60f", default-features = false }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "d16f88d426a18ff302deb516357808d35a90e4dc", default-features = false }
 serde_json.workspace = true
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
