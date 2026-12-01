@@ -484,9 +484,13 @@ impl HttpDriver for Lookup {
             .map(|b| serde_json::from_str(&b).unwrap())
             .unwrap_or(Value::Null);
         self.seen.borrow_mut().push((path.into(), body));
-        let view = json!({"id": "lnk-9", "session_id": "x", "public_key": "x", "device_name": "iPhone (new)",
+        // The real start-anon route also returns the per-link bearer secret (server c7/c9b); lookups do not.
+        let mut view = json!({"id": "lnk-9", "session_id": "x", "public_key": "x", "device_name": "iPhone (new)",
             "device_kind": "ios", "status": "pending", "created_at": "2026-11-18T10:00:00Z",
             "expires_at": "2026-11-18T10:10:00Z", "pairing_code": "ABCDE-FGHJK"});
+        if path.ends_with("/link/start-anon") {
+            view["link_secret"] = json!("bearer-secret");
+        }
         Ok((
             self.status,
             if self.status == 200 {
