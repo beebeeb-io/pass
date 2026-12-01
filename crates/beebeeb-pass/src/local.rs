@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use beebeeb_core::encrypt::{open_raw_with_aad, seal_raw_with_aad};
-use beebeeb_core::kdf::{derive_file_subkey, derive_master_key, FileKey, MasterKey};
-use beebeeb_core::passkey_seal::{open_master_key, seal_master_key, PasskeySealedMasterKey};
-use beebeeb_core::product_keys::{derive_product_key, Product, ProductKey};
+use beebeeb_core::kdf::{FileKey, MasterKey, derive_file_subkey, derive_master_key};
+use beebeeb_core::passkey_seal::{PasskeySealedMasterKey, open_master_key, seal_master_key};
+use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
 use beebeeb_core::recovery::generate_recovery_phrase;
 use rand::RngCore;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

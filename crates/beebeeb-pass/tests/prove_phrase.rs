@@ -195,9 +195,10 @@ fn prove_phrase_for_email_refuses_fake_words_and_accepts_the_real_ones() {
     let r = block_on(prove_phrase_for_email(&f, " A@B.nl ", FAKE));
     assert!(matches!(r, Err(PassError::Auth(c)) if c == "wrong_words"));
     block_on(prove_phrase_for_email(&f, "a@b.nl", &phrase)).unwrap();
-    assert!(f
-        .calls
-        .borrow()
-        .iter()
-        .all(|(m, p)| m == "POST" && p == "/v1/auth/recover-with-phrase-start"));
+    assert!(
+        f.calls
+            .borrow()
+            .iter()
+            .all(|(m, p)| m == "POST" && p == "/v1/auth/recover-with-phrase-start")
+    );
 }

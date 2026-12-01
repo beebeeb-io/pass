@@ -42,6 +42,8 @@ mod list;
 pub use list::{View, actions_for, counts, groups, tags};
 pub mod account;
 mod attachments;
+mod backup;
+mod downgrade;
 mod editor;
 pub mod emergency;
 mod export;
@@ -51,12 +53,9 @@ mod history;
 mod import;
 mod item;
 pub mod link;
-mod backup;
-mod downgrade;
 mod local;
 #[cfg(test)]
 mod local_tests;
-pub mod upgrade;
 #[cfg(target_os = "macos")]
 #[path = "../macos/menu.rs"]
 pub mod menu;
@@ -65,6 +64,7 @@ pub mod send;
 pub mod settings;
 pub mod share;
 pub mod travel;
+pub mod upgrade;
 #[cfg(target_os = "macos")]
 #[path = "../macos/window.rs"]
 pub mod window;

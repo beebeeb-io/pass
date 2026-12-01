@@ -4,7 +4,7 @@
 use super::*;
 
 use super::settings::{chevron, group, item_row, page_title, section_label, shell, value};
-use crate::app::account::{ago, delete_ready, initials, Confirm, Section};
+use crate::app::account::{Confirm, Section, ago, delete_ready, initials};
 use crate::app::{now_ms, settings::lock_words};
 use crate::tokens::red_fill;
 

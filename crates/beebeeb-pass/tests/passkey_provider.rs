@@ -1,13 +1,13 @@
 //! Passkey provider: create -> get against core's verifier, the fixed vector, refusals.
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use beebeeb_core::webauthn_cred::{self, CredentialKey};
+use beebeeb_pass::PassError;
 use beebeeb_pass::model::Passkey;
 use beebeeb_pass::passkey_provider::{
-    create, get, get_with_client_data_hash, rp_id_allowed, sign_assertion, AAGUID,
+    AAGUID, create, get, get_with_client_data_hash, rp_id_allowed, sign_assertion,
 };
-use beebeeb_pass::PassError;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const ORIGIN: &str = "https://login.example.com";
@@ -105,9 +105,11 @@ fn create_then_get_verifies() {
     assert_eq!(ad[32], 0x01 | 0x04 | 0x08 | 0x10);
     assert_eq!(ad[33..], [0, 0, 0, 0]);
     let cd = u(s(&a, &["response", "clientDataJSON"]));
-    assert!(String::from_utf8(cd.clone())
-        .unwrap()
-        .starts_with("{\"type\":\"webauthn.get\",\"challenge\":"));
+    assert!(
+        String::from_utf8(cd.clone())
+            .unwrap()
+            .starts_with("{\"type\":\"webauthn.get\",\"challenge\":")
+    );
     let hash: [u8; 32] = Sha256::digest(&cd).into();
     let sig = u(s(&a, &["response", "signature"]));
     assert!(webauthn_cred::verify(cose, &ad, &hash, &sig).unwrap());

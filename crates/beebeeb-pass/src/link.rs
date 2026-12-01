@@ -47,8 +47,8 @@ pub type PendingLink = LinkRequestInfo;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use beebeeb_core::device_link::{
     AccountKeyMaterial, ConfirmedTypedApproval, NewDeviceLink, PakeSealedAccountKeyMaterial,
     SealedAccountKeyMaterial, TypedCodeApprover, TypedCodeReceiver,
@@ -1011,7 +1011,7 @@ struct ProofStart {
 /// (the `link_approve_typed_with_master` path) can prove before approving.
 pub async fn prove_key<D: HttpDriver>(driver: &D, master: &MasterKey) -> Result<(), PassError> {
     use base64::engine::general_purpose::STANDARD_NO_PAD;
-    use beebeeb_core::key_proof::{answer_challenge, KeyProofBinding, KeyProofChallenge};
+    use beebeeb_core::key_proof::{KeyProofBinding, KeyProofChallenge, answer_challenge};
     let st: ProofStart = call(driver, "POST", "/v1/auth/key-proof/start", None).await?;
     let fixed = |v: &str| -> Result<[u8; 32], PassError> {
         STANDARD_NO_PAD

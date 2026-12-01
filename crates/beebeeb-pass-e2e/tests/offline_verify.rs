@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, HashSet};
 use beebeeb_pass::attach::attach_download;
 use beebeeb_pass::auth::{AuthSession, SignInOutcome};
 use beebeeb_pass::cache::{MemoryCache, PassCache};
-use beebeeb_pass::http::{native::UreqDriver, HttpTransport};
+use beebeeb_pass::http::{HttpTransport, native::UreqDriver};
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::Item;
 use beebeeb_pass::sync::SyncClient;
@@ -343,7 +343,15 @@ fn verify_offline_account() {
         let c = merge_counts(all.iter(), items);
         println!(
             "items {}/{expect} merge fixture {}/{} dups {}/2 seed {}/3 totp {}/{} passkeys {}/{} attachments {att_ok}/{att_want}",
-            c.found, c.fixture, items.len() - 2, c.dups, c.seed, c.totp, want_totp, c.pk, want_pk
+            c.found,
+            c.fixture,
+            items.len() - 2,
+            c.dups,
+            c.seed,
+            c.totp,
+            want_totp,
+            c.pk,
+            want_pk
         );
         if let Err(e) = merge_check(&c, expect, items) {
             panic!("merge check: {e}");

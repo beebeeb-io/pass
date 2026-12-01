@@ -7,7 +7,7 @@ use beebeeb_pass::auth::prove_phrase_for_email;
 
 use crate::driver::{HttpFetch, NativeDriver};
 use crate::session::PassSession;
-use crate::{block_on, PassFfiError};
+use crate::{PassFfiError, block_on};
 
 type R<T> = Result<T, PassFfiError>;
 

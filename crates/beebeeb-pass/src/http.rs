@@ -189,13 +189,19 @@ impl<D: HttpDriver> PassTransport for HttpTransport<D> {
         .map_err(|e| TransportError::Network(e.to_string()))?;
         let (status, text) = self
             .0
-            .request("PUT", &format!("/v1/pass/vaults/{vault_id}/usage"), Some(body))
+            .request(
+                "PUT",
+                &format!("/v1/pass/vaults/{vault_id}/usage"),
+                Some(body),
+            )
             .await?;
         if status == 409
             && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
             && let Some(m) = v.get("current_version").and_then(|n| n.as_u64())
         {
-            return Err(TransportError::Conflict { current_revision: m });
+            return Err(TransportError::Conflict {
+                current_revision: m,
+            });
         }
         let r: serde_json::Value = parse(status, &text)?;
         r.get("version")

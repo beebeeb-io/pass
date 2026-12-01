@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::error::PassError;
 use crate::local::{LocalRootFile, ROOT_FILE};
-use crate::store::{LocalBackend, ATT_PREFIX, STORE_FILE};
+use crate::store::{ATT_PREFIX, LocalBackend, STORE_FILE};
 
 pub const BACKUP_V: u32 = 1;
 pub const BACKUP_EXT: &str = "bbpass-backup";

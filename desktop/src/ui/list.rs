@@ -2,7 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::app::{actions_for, counts, groups, tags, View};
+use crate::app::{View, actions_for, counts, groups, tags};
 
 pub(super) const FILTERS: [(&str, Option<ItemType>); 6] = [
     ("All items", None),
@@ -646,14 +646,16 @@ fn rows(s: &State, visible: &[usize], t: &Theme) -> Vec<El> {
                 _ => ("Nothing here", "No items match this view.".to_string()),
             }
         };
-        return vec![col()
-            .w_full()
-            .px(20.0)
-            .py(40.0)
-            .gap(6.0)
-            .items_center()
-            .child(label("empty-title", title, type_::TITLE, t.text).wrap())
-            .child(label("empty-hint", &hint, type_::BODY, t.text_secondary).wrap())];
+        return vec![
+            col()
+                .w_full()
+                .px(20.0)
+                .py(40.0)
+                .gap(6.0)
+                .items_center()
+                .child(label("empty-title", title, type_::TITLE, t.text).wrap())
+                .child(label("empty-hint", &hint, type_::BODY, t.text_secondary).wrap()),
+        ];
     }
     let mut out = vec![];
     for (letter, idx) in groups(&open.items, visible) {
@@ -977,11 +979,13 @@ fn search_hint(t: &Theme) -> Vec<El> {
     } else {
         "Ctrl K"
     };
-    vec![row()
-        .h(20.0)
-        .px(6.0)
-        .radius(5.0)
-        .center()
-        .fill(t.selection_row)
-        .child(label("search-kbd", words, type_::KBD, t.text_tertiary))]
+    vec![
+        row()
+            .h(20.0)
+            .px(6.0)
+            .radius(5.0)
+            .center()
+            .fill(t.selection_row)
+            .child(label("search-kbd", words, type_::KBD, t.text_tertiary)),
+    ]
 }

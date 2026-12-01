@@ -1,9 +1,9 @@
 //! CXF 1.0 Proposed Standard (2025-08-14): the spec's own Appendix A document imports, and what Pass exports
 //! has the shapes section 3 prescribes. The fixture is the Appendix A JSON, unchanged. Keys are not real ones.
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64U;
 use base64::Engine;
-use beebeeb_core::webauthn_cred::{verify, CredentialKey};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64U;
+use beebeeb_core::webauthn_cred::{CredentialKey, verify};
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, Passkey};
 use beebeeb_pass::passkey_provider::get_with_client_data_hash;
 use beebeeb_pass_import::*;
@@ -41,7 +41,7 @@ fn appendix_a_imports() {
         );
     }
     assert_eq!(skipped(&r, "ID card").len(), 2); // file, identity-document
-                                                 // The passkey imports; its hmac-secret extension block is reported, not carried.
+    // The passkey imports; its hmac-secret extension block is reported, not carried.
     assert_eq!(
         skipped(&r, "WebAuthn.io"),
         ["passkey extensions not imported: hmacSecret"]
@@ -124,13 +124,15 @@ fn appendix_a_imports() {
             .unwrap(),
     )
     .unwrap();
-    assert!(verify(
-        &key.cose_public_key(),
-        &a.authenticator_data,
-        &hash,
-        &a.signature
-    )
-    .unwrap());
+    assert!(
+        verify(
+            &key.cose_public_key(),
+            &a.authenticator_data,
+            &hash,
+            &a.signature
+        )
+        .unwrap()
+    );
 }
 
 // ---- export shape, section 3 of the spec -------------------------------------------------------------------

@@ -22,7 +22,10 @@ fn code_err(code: &str) -> PassError {
 }
 
 /// Core's request paths are `/api/v1/...`; the driver's base URL already ends at the API root.
-pub(crate) async fn send<D: HttpDriver>(driver: &D, req: &HttpRequest) -> Result<HttpResponse, PassError> {
+pub(crate) async fn send<D: HttpDriver>(
+    driver: &D,
+    req: &HttpRequest,
+) -> Result<HttpResponse, PassError> {
     let method = match req.method {
         Method::Get => "GET",
         Method::Post => "POST",

@@ -1,8 +1,8 @@
 //! HTTP wire types (JSON, bytes as standard base64) and the transport the sync client talks through.
 //! The HTTP implementation is `http::HttpTransport`; tests use a fake server.
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

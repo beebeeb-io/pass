@@ -9,7 +9,7 @@ use beebeeb_pass::envelope::VaultKey;
 use beebeeb_pass::history;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, VaultMeta};
-use beebeeb_pass::store::{LocalBackend, LocalTransport, MemoryBackend, ATT_PREFIX, STORE_FILE};
+use beebeeb_pass::store::{ATT_PREFIX, LocalBackend, LocalTransport, MemoryBackend, STORE_FILE};
 use beebeeb_pass::sync::SyncClient;
 use beebeeb_pass::{PassError, TransportError};
 use uuid::Uuid;
@@ -238,10 +238,11 @@ fn delete_then_recreate_and_stale_conflicts() {
         let del = a.delete_item(&v, &id).await.unwrap();
         // tombstone is listed
         let rows = store.list_items(&v, 0).await.unwrap();
-        assert!(rows
-            .items
-            .iter()
-            .any(|r| r.id == id && r.deleted && r.revision == del));
+        assert!(
+            rows.items
+                .iter()
+                .any(|r| r.id == id && r.deleted && r.revision == del)
+        );
         // creating at base 0 over a tombstone is a conflict at the tombstone revision
         let r = store
             .put_item(
@@ -349,11 +350,13 @@ fn attachments_nine_mib_round_trip() {
         let got = attach::download(&mut a, &v, &id, &att.id).await.unwrap();
         assert!(got == data);
         let backend = store.0.backend().clone();
-        assert!(!backend
-            .list(&format!("{ATT_PREFIX}{}/", att.id))
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            !backend
+                .list(&format!("{ATT_PREFIX}{}/", att.id))
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         // server rules
         assert!(matches!(
@@ -383,11 +386,13 @@ fn attachments_nine_mib_round_trip() {
             .unwrap();
 
         attach::remove(&mut a, &v, &id, &att.id).await.unwrap();
-        assert!(backend
-            .list(&format!("{ATT_PREFIX}{}/", att.id))
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            backend
+                .list(&format!("{ATT_PREFIX}{}/", att.id))
+                .await
+                .unwrap()
+                .is_empty()
+        );
     });
 }
 

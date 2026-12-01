@@ -118,7 +118,7 @@ struct Acquire<'a>(&'a Gate);
 impl<'a> Future for Acquire<'a> {
     type Output = GateGuard<'a>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut g = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
         if g.0 {
             g.1.push(cx.waker().clone());
             Poll::Pending
@@ -137,7 +137,7 @@ impl Gate {
 
 impl Drop for GateGuard<'_> {
     fn drop(&mut self) {
-        let mut g = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
         g.0 = false;
         for w in g.1.drain(..) {
             w.wake();
@@ -267,7 +267,10 @@ impl<B: LocalBackend> LocalTransport<B> {
             let (bytes, g) = {
                 let st = self.st()?;
                 if st.broken {
-                    return Err(http(500, "local store: unreadable after a failed write, reopen"));
+                    return Err(http(
+                        500,
+                        "local store: unreadable after a failed write, reopen",
+                    ));
                 }
                 let f = StoreFile {
                     v: STORE_V,
@@ -323,7 +326,10 @@ impl<B: LocalBackend> LocalTransport<B> {
         let (out, deferred) = {
             let mut st = self.st()?;
             if st.broken {
-                return Err(http(500, "local store: unreadable after a failed write, reopen"));
+                return Err(http(
+                    500,
+                    "local store: unreadable after a failed write, reopen",
+                ));
             }
             let out = f(&mut st.vaults)?;
             st.seq += 1;

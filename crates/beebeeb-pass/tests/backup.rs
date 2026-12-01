@@ -1,6 +1,7 @@
 //! Backup: write, peek, restore. Few Argon2 calls (256 MiB each).
 use std::io::Write;
 
+use beebeeb_pass::PassError;
 use beebeeb_pass::api::PassTransport;
 use beebeeb_pass::attach;
 use beebeeb_pass::backup::{backup_peek, backup_restore, backup_write};
@@ -11,7 +12,6 @@ use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, ItemType, VaultMeta};
 use beebeeb_pass::store::{LocalBackend, LocalTransport, MemoryBackend};
 use beebeeb_pass::sync::SyncClient;
-use beebeeb_pass::PassError;
 use uuid::Uuid;
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {

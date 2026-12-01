@@ -11,12 +11,12 @@ use beebeeb_pass::local::{LocalRoot, LocalRootFile, ROOT_FILE};
 use beebeeb_pass::model::AccountEntry;
 use beebeeb_pass::store::{LocalBackend, LocalTransport};
 use beebeeb_pass::upgrade::{self as up, DuplicateRule, Journal, Target};
-use beebeeb_pass::{backup, downgrade, link, PassError};
+use beebeeb_pass::{PassError, backup, downgrade, link};
 use uuid::Uuid;
 
 use crate::local::{LocalStorage, StorageBackend};
-use crate::session::{new_client, new_local_client, uuid, Inner, PassSession, SignInResult};
-use crate::{block_on, now_ms, PassFfiError};
+use crate::session::{Inner, PassSession, SignInResult, new_client, new_local_client, uuid};
+use crate::{PassFfiError, block_on, now_ms};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -844,10 +844,12 @@ mod tests {
             target_in(&UpgradeTargetFfi::Separate).unwrap(),
             Target::Separate
         );
-        assert!(target_in(&UpgradeTargetFfi::Merge {
-            into_vault_id: "nope".into()
-        })
-        .is_err());
+        assert!(
+            target_in(&UpgradeTargetFfi::Merge {
+                into_vault_id: "nope".into()
+            })
+            .is_err()
+        );
         assert_eq!(rule_in(DuplicateRuleFfi::KeepBoth), DuplicateRule::KeepBoth);
         assert_eq!(
             rule_in(DuplicateRuleFfi::KeepNewer),

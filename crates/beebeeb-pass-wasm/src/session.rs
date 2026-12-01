@@ -141,7 +141,10 @@ impl PassSession {
     /// Unlocks with the 12-word recovery phrase. Needs a sign-in.
     #[wasm_bindgen(js_name = unlockWithRecoveryPhrase)]
     pub async fn unlock_with_recovery_phrase(&mut self, phrase: &str) -> Result<(), JsError> {
-        self.auth.unlock_with_phrase_proved(phrase).await.map_err(pe)
+        self.auth
+            .unlock_with_phrase_proved(phrase)
+            .await
+            .map_err(pe)
     }
 
     /// Seals the master key behind the recovery `phrase` under the account `password` (Argon2id through core,

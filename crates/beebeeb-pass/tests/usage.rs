@@ -1,4 +1,5 @@
 //! Last-use sync: newest per key wins across two devices; an item's own fields and revision never change.
+use beebeeb_pass::TransportError;
 use beebeeb_pass::api::*;
 use beebeeb_pass::cache::{MemoryCache, PassCache};
 use beebeeb_pass::envelope::VaultKey;
@@ -6,8 +7,7 @@ use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, ItemType};
 use beebeeb_pass::store::{LocalTransport, MemoryBackend};
 use beebeeb_pass::sync::SyncClient;
-use beebeeb_pass::usage::{UsageMap, MAX_AGE_MS, MAX_KEYS_PER_ITEM};
-use beebeeb_pass::TransportError;
+use beebeeb_pass::usage::{MAX_AGE_MS, MAX_KEYS_PER_ITEM, UsageMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -137,15 +137,17 @@ fn two_devices_converge_and_items_are_untouched() {
     let got = b.cache().get_item(&v, &item_id).unwrap().unwrap();
     assert_eq!(got.item.title, "Site");
     assert_eq!(got.revision, saved.revision);
-    assert!(block_on(a.transport().item_history(&v, &item_id))
-        .unwrap()
-        .revisions
-        .is_empty());
+    assert!(
+        block_on(a.transport().item_history(&v, &item_id))
+            .unwrap()
+            .revisions
+            .is_empty()
+    );
 }
 
 // --- Over the HTTP mapping: a mock server that speaks the usage routes, two devices, separate state. ---
 
-use beebeeb_pass::envelope::{encrypt_item_with_key, ItemKey};
+use beebeeb_pass::envelope::{ItemKey, encrypt_item_with_key};
 use beebeeb_pass::http::{HttpDriver, HttpTransport};
 use beebeeb_pass::usage::USAGE_BLOB_ID;
 use std::sync::Mutex;

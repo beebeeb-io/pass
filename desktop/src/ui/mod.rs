@@ -1,13 +1,13 @@
 //! The screens: Drive's sign-in frames (email and password, second factor, recovery phrase, lock screen) and the
 //! vault's list, editor, generator, importer and quick-access panel.
 
-use rune::{col, el, row, spacer, text, text_input, Cx, El, TextEdit, TextStyle};
+use rune::{Cx, El, TextEdit, TextStyle, col, el, row, spacer, text, text_input};
 
-use crate::app::{copy_secret, Pane, Screen, State, AUTO_LOCK};
+use crate::app::{AUTO_LOCK, Pane, Screen, State, copy_secret};
 use crate::draft::Draft;
 use crate::importer::FORMATS;
 use crate::store::type_name;
-use crate::tokens::{theme, type_, Theme};
+use crate::tokens::{Theme, theme, type_};
 use beebeeb_pass::generator::{MAX_LEN, MIN_LEN};
 use beebeeb_pass::model::{FieldKind, ItemType};
 
@@ -40,7 +40,7 @@ mod syncbar;
 mod travel;
 mod upgrade;
 
-use crate::app::quick::{quick_actions, QuickCopy};
+use crate::app::quick::{QuickCopy, quick_actions};
 use auth::*;
 use editor::*;
 use generator::*;
