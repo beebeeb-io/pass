@@ -162,7 +162,7 @@ export async function unlockWithPhrase(core: PassCore, phrase: string, password:
   const sealed = await core.env.sealMasterKey(phrase, password) // rejects an invalid phrase
   await checkProducts(core)
   if (core.notEnabled) return dropKeys(core) // closed beta: the screen shows it, the phrase was never judged
-  core.session.unlockWithRecoveryPhrase(phrase)
+  await core.session.unlockWithRecoveryPhrase(phrase) // async in wasm (proves the key first): never overlap it with the next call
   try {
     await core.session.listVaults() // a wrong phrase derives another key: the vault keys fail to unwrap
   } catch {
