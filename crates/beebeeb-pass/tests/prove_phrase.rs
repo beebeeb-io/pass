@@ -115,9 +115,13 @@ fn session(f: &Fake) -> AuthSession<Fake> {
 }
 
 fn assert_refused_and_empty(f: &Fake, a: &AuthSession<Fake>, r: Result<(), PassError>) {
+    assert_refused_with(f, a, r, "wrong_words");
+}
+
+fn assert_refused_with(f: &Fake, a: &AuthSession<Fake>, r: Result<(), PassError>, code: &str) {
     assert!(
-        matches!(r, Err(PassError::Auth(c)) if c == "wrong_words"),
-        "not refused as wrong_words"
+        matches!(&r, Err(PassError::Auth(c)) if c == code),
+        "not refused as {code}: {r:?}"
     );
     assert!(!a.is_unlocked(), "a key was installed");
     assert!(a.master_key().is_none());
@@ -140,7 +144,8 @@ fn fake_phrase_refused_for_an_account_without_key_binding() {
     let f = Fake::new(Mode::NoBinding, &real);
     let mut a = session(&f);
     let r = block_on(a.unlock_with_phrase_proved(FAKE));
-    assert_refused_and_empty(&f, &a, r);
+    // No binding and no way to tell: a distinct code, never wrong_words.
+    assert_refused_with(&f, &a, r, "key_binding_missing");
 }
 
 #[test]

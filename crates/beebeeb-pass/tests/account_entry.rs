@@ -20,12 +20,14 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 #[test]
-fn entry_round_trips_and_wire_type_is_account() {
+fn entry_round_trips_and_wire_type_is_a_marked_login() {
     let e = entry(Some("pw"));
     let item = e.to_item();
     assert_eq!(item.item_type, ItemType::Account);
     let json = serde_json::to_value(&item).unwrap();
-    assert_eq!(json["type"], "account");
+    // Older builds have no "account" type: it travels as a login with a marker key.
+    assert_eq!(json["type"], "login");
+    assert_eq!(json["bb_account"], true);
     assert_eq!(AccountEntry::from_item(&item), Some(e));
     assert_eq!(
         AccountEntry::from_item(&entry(None).to_item())
@@ -75,4 +77,100 @@ fn unknown_keys_of_a_newer_entry_survive_a_round_trip() {
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The Item/ItemType structs of the last released schema (origin/main model.rs: no `Account`, no catch-all,
+/// no custom serde). A vault with an account entry must still parse there: it is what shipped clients run.
+mod released {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ItemType {
+        Login,
+        Note,
+        Card,
+        Identity,
+        Password,
+        Custom,
+        Wifi,
+        Ssh,
+        Passport,
+        DriverLicence,
+        ApiCredential,
+        Document,
+        Passkey,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Field {
+        pub id: String,
+        pub name: String,
+        pub kind: String,
+        pub value: String,
+        #[serde(default)]
+        pub requestable: bool,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Item {
+        #[serde(default)]
+        pub v: u8,
+        #[serde(rename = "type")]
+        pub item_type: ItemType,
+        pub title: String,
+        #[serde(default)]
+        pub fields: Vec<Field>,
+        #[serde(default)]
+        pub sections: Vec<serde_json::Value>,
+        #[serde(default)]
+        pub urls: Vec<String>,
+        #[serde(default)]
+        pub totp: Option<String>,
+        #[serde(default)]
+        pub notes: String,
+        #[serde(default)]
+        pub tags: Vec<String>,
+        #[serde(default)]
+        pub favorite: bool,
+        #[serde(default)]
+        pub pinned: bool,
+        #[serde(default)]
+        pub passkeys: Vec<serde_json::Value>,
+        #[serde(default)]
+        pub attachments: Vec<serde_json::Value>,
+        pub created: i64,
+        pub updated: i64,
+        #[serde(flatten)]
+        pub extra: serde_json::Map<String, serde_json::Value>,
+    }
+}
+
+#[test]
+fn a_released_client_parses_a_vault_with_an_account_entry() {
+    let vault = vec![
+        Item::new(ItemType::Note, "n", 1).clone(),
+        entry(Some("pw")).to_item(),
+    ];
+    let wire = serde_json::to_string(&vault).unwrap();
+    let old: Vec<released::Item> = serde_json::from_str(&wire).unwrap();
+    assert_eq!(old[1].item_type, released::ItemType::Login);
+    assert_eq!(old[1].title, "a@example.org");
+    // And a new build maps it back to the account entry.
+    let new: Vec<Item> = serde_json::from_str(&wire).unwrap();
+    assert_eq!(new[1].item_type, ItemType::Account);
+    assert_eq!(AccountEntry::from_item(&new[1]), Some(entry(Some("pw"))));
+    // A released client that edits and saves the entry keeps the marker, so it stays an account entry.
+    let resaved = serde_json::to_string(&old[1]).unwrap();
+    let back: Item = serde_json::from_str(&resaved).unwrap();
+    assert_eq!(back.item_type, ItemType::Account);
+}
+
+#[test]
+fn an_unknown_type_never_fails_a_parse_and_is_written_back_unchanged() {
+    let mut json = serde_json::to_value(Item::new(ItemType::Note, "n", 1)).unwrap();
+    json["type"] = serde_json::json!("hologram");
+    let item: Item = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(item.item_type, ItemType::Unknown);
+    assert_eq!(serde_json::to_value(&item).unwrap(), json);
 }

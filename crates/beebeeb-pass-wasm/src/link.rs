@@ -52,7 +52,7 @@ impl PassSession {
         Ok(sealed)
     }
 
-    /// New browser that never signed in: `{linkId, qrSvgPath, size, code}`, no session needed.
+    /// New browser that never signed in: `{linkId, qrSvgPath, size, code, pairingCode}`, no session needed.
     #[wasm_bindgen(js_name = linkStartAnon)]
     pub async fn link_start_anon(&self, device_name: &str) -> Result<JsValue, JsError> {
         let s = link::link_start_anon(&self.driver, device_name)
@@ -60,6 +60,7 @@ impl PassSession {
             .map_err(pe)?;
         to_js(&serde_json::json!({
             "linkId": s.link_id, "qrSvgPath": s.qr_svg_path, "size": s.size, "code": s.code,
+            "pairing_code": s.pairing_code, "pairingCode": s.pairing_code,
         }))
     }
 

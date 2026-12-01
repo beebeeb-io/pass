@@ -45,7 +45,7 @@ function setup(opts: { conflict?: boolean } = {}) {
   const sess: SessionLike = {
     createVault: async () => ({ id: 'v', revision: 1 }), updateVaultMeta: async () => 1, signOutRemote: async () => {},
     signIn: async () => 'signed_in', verifySecondFactor: async () => {}, lock() {}, signOut() {},
-    isSignedIn: () => true, isUnlocked: () => true, unlockWithRecoveryPhrase() {}, unlockSealed() {},
+    isSignedIn: () => true, isUnlocked: () => true, async unlockWithRecoveryPhrase() {}, unlockSealed() {},
     listVaults: async () => [{ id: 'v', role: 'owner', revision: 1, name: 'P', icon: '' }],
     pullItems: async () => ({ revision: 1, items: [{ id: 'a', revision: 3, deleted: false, item: it() }, { id: 'n', revision: 1, deleted: false, item: it({ type: 'note', title: 'N', urls: [] }) }] }),
     saveItem: async (v, id, item, base) => { if (opts.conflict) throw new Error('conflict:9'); calls.push({ op: 'save', v, id, item, base }); return base + 1 },
