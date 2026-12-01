@@ -181,10 +181,12 @@ impl<D: HttpDriver> SignUp<D> {
 
     /// The "I saved it" tick, in place of `confirm_words`. Needs the phrase shown first (`phrase`).
     pub fn acknowledge_saved(&mut self) -> Result<(), PassError> {
-        if !self.password_set {
+        if !self.terms || !self.flow.email_verified() {
             return Err(code_err("wrong_state"));
         }
-        self.flow.acknowledge_phrase_saved().map_err(su_err)
+        self.flow.acknowledge_phrase_saved().map_err(su_err)?;
+        self.phrase_confirmed = true; // the tick stands in for the re-type: the password step opens
+        Ok(())
     }
 
     /// Finishes: creates the account and signs in (unlocked); returns the session.
