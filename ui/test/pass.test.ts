@@ -28,7 +28,7 @@ function env() {
         return pw === '2fa' ? 'second_factor' : 'signed_in'
       },
       verifySecondFactor: async () => {},
-      unlockWithRecoveryPhrase: (ph) => { if (ph !== PHRASE) throw new Error('bad phrase'); unlocked = true },
+      unlockWithRecoveryPhrase: async (ph) => { if (ph !== PHRASE) throw new Error('bad phrase'); unlocked = true },
       unlockSealed: (b, pw) => {
         if (new TextDecoder().decode(b) !== `sealed:${pw === '2fa' ? 'pw' : pw}`) throw new Error('wrong_password')
         unlocked = true

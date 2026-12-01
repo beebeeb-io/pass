@@ -23,7 +23,7 @@ async function unlockedPass(extra: object = {}, local: KV = kv()) {
   const sess: SessionLike = {
     createVault: async () => ({ id: 'v', revision: 1 }), updateVaultMeta: async () => 1, signOutRemote: async () => {},
     signIn: async () => 'signed_in', verifySecondFactor: async () => {},
-    unlockWithRecoveryPhrase: () => { unlocked = true }, unlockSealed: () => { unlocked = true },
+    unlockWithRecoveryPhrase: async () => { unlocked = true }, unlockSealed: () => { unlocked = true },
     lock: () => { unlocked = false }, signOut: () => {}, isSignedIn: () => true, isUnlocked: () => unlocked,
     listVaults: async () => [{ id: 'v', role: 'owner', revision: 1, name: 'P', icon: '' }],
     pullItems: async () => ({ revision: 1, items: [

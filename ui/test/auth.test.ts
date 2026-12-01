@@ -24,7 +24,7 @@ function env(opts: { remoteRejects?: boolean } = {}) {
         return pw === '2fa' ? 'second_factor' : 'signed_in'
       },
       verifySecondFactor: async (c) => { if (c !== '123456') throw new Error('invalid code') },
-      unlockWithRecoveryPhrase: (ph) => { if (ph !== PHRASE) throw new Error('bad phrase'); unlocked = true },
+      unlockWithRecoveryPhrase: async (ph) => { if (ph !== PHRASE) throw new Error('bad phrase'); unlocked = true },
       unlockSealed: (b, pw) => {
         if (new TextDecoder().decode(b) !== `sealed:${pw === '2fa' ? 'pw' : pw}`) throw new Error('wrong_password')
         unlocked = true
