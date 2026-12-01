@@ -236,6 +236,8 @@ impl PassSession {
         .map_err(code)?;
         g.auth.adopt_session(&made.session_token);
         g.auth.unlock(local.master()).map_err(code)?;
+        // The relay refuses a session that has not proven the account key (device-link lookups, approvals).
+        block_on(link::prove_key(g.auth.driver(), local.master())).map_err(code)?;
         let now = now_ms();
         let entry = AccountEntry {
             email: email.trim().to_lowercase(),
@@ -626,6 +628,15 @@ mod tests {
                         json(serde_json::json!({}))
                     }
                 }
+                (
+                    "POST",
+                    [
+                        "v1",
+                        "devices",
+                        "link",
+                        "lookup-by-session" | "lookup-by-code",
+                    ],
+                ) => json(serde_json::json!({"id": "link-1", "device_name": "New phone"})),
                 ("GET", ["v1", "pass", "vaults"]) => json(serde_json::json!({
                     "vaults": self.vaults.lock().unwrap().values().cloned().collect::<Vec<_>>()
                 })),
@@ -809,6 +820,44 @@ mod tests {
         // Plan and run need the proof.
         assert_eq!(s.upgrade_plan(None).unwrap_err().to_string(), "not_proven");
         assert!(s.is_local());
+    }
+
+    #[test]
+    fn approver_lookups_prove_the_key_first_when_the_session_holds_the_master() {
+        let server = Arc::new(Server::default());
+        let (s, _) = local_session(server.clone());
+        s.g().auth.unlock(&MasterKey::from_bytes([7; 32])).unwrap();
+        let sid = "AAAAAAAAAAAAAAAAAAAAAA==".to_string();
+        let info = s.clone().link_lookup_by_session(sid).unwrap();
+        assert!(info.contains("link-1"));
+        s.clone().link_lookup_by_code("ABCDE-FGHJK".into()).unwrap();
+        let log = server.log.lock().unwrap();
+        let at = |needle: &str| log.iter().position(|(_, p)| p.ends_with(needle)).unwrap();
+        assert!(at("/key-proof/start") < at("/key-proof/finish"));
+        assert!(at("/key-proof/finish") < at("/lookup-by-session"));
+        assert_eq!(
+            log.iter()
+                .filter(|(_, p)| p.ends_with("/key-proof/finish"))
+                .count(),
+            2
+        );
+        drop(log);
+        // A proof the relay refuses stops the lookup.
+        let refuse = Arc::new(Server {
+            refuse_finish: true,
+            ..Default::default()
+        });
+        let (s, _) = local_session(refuse.clone());
+        s.g().auth.unlock(&MasterKey::from_bytes([7; 32])).unwrap();
+        assert!(s.link_lookup_by_code("ABCDE-FGHJK".into()).is_err());
+        assert!(
+            !refuse
+                .log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, p)| p.contains("lookup-by"))
+        );
     }
 
     #[test]

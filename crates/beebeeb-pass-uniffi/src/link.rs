@@ -45,6 +45,15 @@ fn on_worker<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     rx.recv().expect("link worker answered")
 }
 
+/// The approver's lookups are refused for a session that has not proven the account key, so a session
+/// that holds the master proves first (as the claims do); one without it (a plain token) goes as it is.
+fn prove_if_unlocked(g: &crate::session::Inner) -> R<()> {
+    if let Some(master) = g.auth.master_key() {
+        block_on(core::prove_key(g.auth.driver(), master))?;
+    }
+    Ok(())
+}
+
 #[uniffi::export]
 impl PassSession {
     /// New device (signed in with the password already): JSON `{link_id, qr_svg_path, size, code}`.
@@ -145,7 +154,9 @@ impl PassSession {
     /// its base64 session id). Unknown, expired, consumed and foreign are the same 404.
     pub fn link_lookup_by_session(self: Arc<Self>, scanned: String) -> R<String> {
         on_worker(move || {
-            let driver = self.g().driver.clone();
+            let g = self.g();
+            prove_if_unlocked(&g)?;
+            let driver = g.driver.clone();
             json(&block_on(core::link_lookup_by_session(&driver, &scanned))?)
         })
     }
@@ -154,7 +165,9 @@ impl PassSession {
     /// Single use; a wrong or spent code is the same 404; attempts are rate limited.
     pub fn link_lookup_by_code(self: Arc<Self>, pairing_code: String) -> R<String> {
         on_worker(move || {
-            let driver = self.g().driver.clone();
+            let g = self.g();
+            prove_if_unlocked(&g)?;
+            let driver = g.driver.clone();
             json(&block_on(core::link_lookup_by_code(
                 &driver,
                 &pairing_code,
