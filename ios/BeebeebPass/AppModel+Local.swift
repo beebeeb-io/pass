@@ -108,9 +108,10 @@ extension AppModel {
         generated ? .linked : (faceOn ? .passwordAndFaceId : .password)
     }
 
-    func sealAfterUpgrade(email: String, password pw: String, generated: Bool = false) async -> Bool {
+    /// `faceWasOn`: the offline vault had Face ID before the upgrade (read by the caller, since finalize wipes the local store).
+    func sealAfterUpgrade(email: String, password pw: String, generated: Bool = false, faceWasOn: Bool? = nil) async -> Bool {
         let s = session, st = store, device = store.deviceId
-        let plan = Self.sealPlan(faceOn: localFaceIdOn(), generated: generated)
+        let plan = Self.sealPlan(faceOn: faceWasOn ?? localFaceIdOn(), generated: generated)
         let ok: Bool? = await run {
             switch plan {
             case .linked:

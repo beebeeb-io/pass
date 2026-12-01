@@ -322,23 +322,24 @@ final class UpgradeModel: ObservableObject {
         await finalize()
     }
 
+    /// Whether the offline vault had Face ID when the upgrade began (carried over to the account seal).
+    private var faceWasOn = false
+
     /// After a verified run: finalize (wipes the local copy), then seal the account master as at sign-in.
     func finalize() async {
         let s = session
         step = .progress
+        if !finalized { faceWasOn = app.localFaceIdOn() }   // the finalize below wipes the local store and its Face ID item
         if !finalized {
-            // The account master is this vault's own key on the create path, so it is sealed and stored first: a failed
-            // keychain write then leaves the offline vault whole, never a wiped vault with nothing to open the account.
-            if creating && !sealed {
-                guard await app.sealAfterUpgrade(email: email, password: password, generated: generatedPassword) else { step = .failed; return }
-                sealed = true
-            }
+            // The seal calls need the account side of the session, which exists only after `upgradeFinalize` (in local mode
+            // core answers `needs_account`): sealing runs right after it, and a failed seal is retried from the failed
+            // step (`finalized` stays true, the account is signed in and holds the data).
             guard await work({ try s.upgradeFinalize() }) != nil else { step = .failed; return }
             finalized = true
             app.handOffToAccount()   // the offline vault file is gone: a lock from here is the account lock
         }
         if !sealed {
-            guard await app.sealAfterUpgrade(email: email, password: password, generated: generatedPassword) else { step = .failed; return }
+            guard await app.sealAfterUpgrade(email: email, password: password, generated: generatedPassword, faceWasOn: faceWasOn) else { error = app.error; step = .failed; return }
             sealed = true
         }
         password = ""
