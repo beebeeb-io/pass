@@ -7,6 +7,8 @@ use std::io::{Cursor, Read};
 use std::rc::Rc;
 
 use beebeeb_core::kdf::MasterKey;
+use beebeeb_pass::PassError;
+use beebeeb_pass::TransportError;
 use beebeeb_pass::api::*;
 use beebeeb_pass::attach;
 use beebeeb_pass::auth::AuthSession;
@@ -16,8 +18,6 @@ use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, VaultMeta};
 use beebeeb_pass::sync::SyncClient;
-use beebeeb_pass::PassError;
-use beebeeb_pass::TransportError;
 use uuid::Uuid;
 
 /// Passes the strength gate.
@@ -382,7 +382,10 @@ fn generated_passphrase_is_accepted() {
 #[test]
 fn local_export_includes_attachments_and_cxf_works() {
     use beebeeb_pass::store::{LocalTransport, MemoryBackend};
-    let root = beebeeb_core::product_keys::ProductKey::from_bytes([5u8; 32]);
+    let mut auth = AuthSession::new(Server::default());
+    auth.assume_signed_in();
+    auth.unlock(&MasterKey::from_bytes([5u8; 32])).unwrap();
+    let root = auth.pass_root().unwrap().clone();
     let transport = block_on(LocalTransport::open(MemoryBackend::default())).unwrap();
     let mut c = SyncClient::new(transport, MemoryCache::new(), MergePolicy::LastWriterWins);
     let (vault, _) = block_on(c.create_new_vault(

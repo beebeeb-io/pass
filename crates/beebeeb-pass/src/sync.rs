@@ -7,16 +7,16 @@ use uuid::Uuid;
 
 use beebeeb_core::product_keys::ProductKey;
 
-use crate::api::{b64, unb64, CreateVault, PassTransport, PutItem, Role, UpdateVault, VaultRow};
+use crate::api::{CreateVault, PassTransport, PutItem, Role, UpdateVault, VaultRow, b64, unb64};
 use crate::cache::{CachedItem, PassCache};
 use crate::envelope::{
-    self, decrypt_item_keyed, decrypt_vault_meta, encrypt_item_with_key, encrypt_vault_meta,
-    ItemKey, VaultKey,
+    self, ItemKey, VaultKey, decrypt_item_keyed, decrypt_vault_meta, encrypt_item_with_key,
+    encrypt_vault_meta,
 };
 use crate::error::{PassError, TransportError};
-use crate::merge::{merge_items, MergePolicy};
+use crate::merge::{MergePolicy, merge_items};
 use crate::model::{Item, ItemType, VaultMeta};
-use crate::usage::{UsageMap, USAGE_BLOB_ID};
+use crate::usage::{USAGE_BLOB_ID, UsageMap};
 
 use serde::Serialize;
 

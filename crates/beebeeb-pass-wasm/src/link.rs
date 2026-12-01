@@ -4,7 +4,7 @@
 use beebeeb_pass::link::{self, LinkStatus};
 use wasm_bindgen::prelude::*;
 
-use crate::session::{err, pe, to_js, PassSession};
+use crate::session::{PassSession, err, pe, to_js};
 
 #[wasm_bindgen]
 impl PassSession {

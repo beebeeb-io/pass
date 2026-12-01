@@ -316,8 +316,8 @@ fn csv_of(vaults: &[ExVault]) -> Result<Vec<u8>, PassError> {
 pub const CXF_VERSION: (u32, u32) = (1, 0);
 
 fn b64u(bytes: &[u8]) -> String {
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -473,8 +473,8 @@ fn cxf_item(id: &Uuid, item: &Item) -> serde_json::Value {
         creds.push(t);
     }
     for p in &item.passkeys {
-        use base64::engine::general_purpose::STANDARD;
         use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
         let Ok(der) = STANDARD.decode(&p.key) else {
             continue;
         };
