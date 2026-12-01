@@ -344,6 +344,7 @@ mod tests {
         let server = crate::net::fake::Server::default();
         let (right, _) = beebeeb_core::recovery::generate_recovery_phrase().unwrap();
         let (wrong, _) = beebeeb_core::recovery::generate_recovery_phrase().unwrap();
+        server.seed_phrase(&right);
         let (dir1, dir2) = (
             std::env::temp_dir().join(format!("bbpass-ph-{}", Uuid::new_v4())),
             std::env::temp_dir().join(format!("bbpass-ph-{}", Uuid::new_v4())),

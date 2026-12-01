@@ -825,6 +825,7 @@ mod tests {
         let server = Server::default();
         let dir = temp_dir();
         let (phrase, _) = generate_recovery_phrase().unwrap();
+        server.seed_phrase(&phrase);
         let mut s = sign_in_with(&server, &dir, &phrase);
         assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
         seed(&mut s);
@@ -911,6 +912,7 @@ mod tests {
         s.signin_password = Some(Zeroizing::new("hunter2".into()));
         s.screen = Screen::Recovery;
         let (phrase, _) = generate_recovery_phrase().unwrap();
+        gate.0.seed_phrase(&phrase);
         s.phrase.text = phrase;
         s.submit_recovery();
         settle(&mut s);
@@ -1283,6 +1285,7 @@ mod tests {
         let server = Server::default();
         let dir = temp_dir();
         let (phrase, _) = generate_recovery_phrase().unwrap();
+        server.seed_phrase(&phrase);
         let mut s = first_open(&server, &dir, chrome, &phrase);
         assert_eq!(s.screen, Screen::ExtOffer, "{:?}", s.problem);
         assert!(s.open.is_some());
@@ -1305,12 +1308,10 @@ mod tests {
     #[test]
     fn a_keybag_returned_over_a_held_one_is_not_a_first_open() {
         let dir = temp_dir();
-        let mut s = first_open(
-            &Server::default(),
-            &dir,
-            chrome,
-            &generate_recovery_phrase().unwrap().0,
-        );
+        let server = Server::default();
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        server.seed_phrase(&phrase);
+        let mut s = first_open(&server, &dir, chrome, &phrase);
         assert_eq!(s.screen, Screen::ExtOffer);
         // The offer is unanswered. A token refresh or turning on Hello hands back a fresh keybag over the held one.
         s.screen = Screen::Locked;
@@ -1331,12 +1332,10 @@ mod tests {
     #[test]
     fn install_also_finishes_the_offer() {
         let dir = temp_dir();
-        let mut s = first_open(
-            &Server::default(),
-            &dir,
-            chrome,
-            &generate_recovery_phrase().unwrap().0,
-        );
+        let server = Server::default();
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        server.seed_phrase(&phrase);
+        let mut s = first_open(&server, &dir, chrome, &phrase);
         assert_eq!(s.screen, Screen::ExtOffer);
         s.ext_install();
         assert_eq!(s.screen, Screen::Vault);
@@ -1347,12 +1346,10 @@ mod tests {
     #[test]
     fn an_installed_extension_or_no_store_url_skips_the_offer() {
         let dir = temp_dir();
-        let s = first_open(
-            &Server::default(),
-            &dir,
-            none,
-            &generate_recovery_phrase().unwrap().0,
-        );
+        let server = Server::default();
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        server.seed_phrase(&phrase);
+        let s = first_open(&server, &dir, none, &phrase);
         assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
         assert!(!s.acct.prefs.ext_offer_done, "skipping is not answering");
         let _ = std::fs::remove_dir_all(dir);
