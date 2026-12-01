@@ -1,1 +1,1 @@
-passwords,passkeys,autofill,2FA,authenticator,vault,import,1Password,Bitwarden,Proton,Chrome,offline
+passwords,passkeys,autofill,2FA,authenticator,vault,import,offline

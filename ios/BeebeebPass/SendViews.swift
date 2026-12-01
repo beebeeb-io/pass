@@ -106,8 +106,11 @@ final class SendModel: ObservableObject {
     /// What is sent: free text, or one field of an item. Core's `send_create` seals an item, so the text travels as a
     /// secure note that exists in the vault only for the length of the call: saved, sealed into the link, deleted.
     func create(app: AppModel, title: String, text: String, expiry: SendExpiry, opens: Int, password: String?) async -> Result<SendReady, SendFailure> {
-        let owned: VaultInfo? = app.vaults.first { v in v.role == nil || v.role == "owner" }
-        guard let vault = (owned ?? app.selected)?.id else { return .failure(SendFailure(String(localized: "Open a vault first, then try again."))) }
+        // Only a personal vault nobody else is in: the note must never show up for a vault member, even for a moment.
+        let mine = app.vaults.filter { v in (v.role == nil || v.role == "owner") && !app.sharedVaultIds.contains(v.id) }
+        guard let vault = (mine.first { $0.name == "Personal" } ?? mine.first)?.id else {
+            return .failure(SendFailure(String(localized: "Open a vault first, then try again.")))
+        }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let note: [String: Any] = ["v": 2, "type": "note", "title": title, "fields": [Any](), "urls": [Any](), "notes": text,
                                    "tags": [Any](), "passkeys": [Any](), "attachments": [Any](), "sections": [Any](),
@@ -121,12 +124,21 @@ final class SendModel: ObservableObject {
             let rev: UInt64
             do { rev = try s.saveItem(vaultId: vault, itemId: item, itemJson: json, baseRevision: 0) }
             catch { return .failure(SendFailure(AppModel.message(error))) }
-            // The note is removed whether or not the link was made.
-            defer { _ = try? s.deleteItem(vaultId: vault, itemId: item, baseRevision: rev) }
+            // The note is removed whether or not the link was made; a delete that fails is tried again and then reported.
+            let made: Result<SendCreatedReply, SendFailure>
             do {
                 let j = try s.sendCreate(vaultId: vault, itemId: item, expiresSecs: secs, maxViews: max, password: password)
-                return .success(try JSONDecoder().decode(SendCreatedReply.self, from: Data(j.utf8)))
-            } catch { return .failure(SendFailure(AppModel.message(error))) }
+                made = .success(try JSONDecoder().decode(SendCreatedReply.self, from: Data(j.utf8)))
+            } catch { made = .failure(SendFailure(AppModel.message(error))) }
+            var deleted = false
+            for _ in 0..<3 where !deleted {
+                do { _ = try s.deleteItem(vaultId: vault, itemId: item, baseRevision: rev); deleted = true } catch { Thread.sleep(forTimeInterval: 0.4) }
+            }
+            if !deleted {
+                if case .success(let c) = made { try? s.sendRevoke(id: c.id) }   // no link for a note that stayed behind
+                return .failure(SendFailure(String(localized: "The link was not kept, because the temporary copy of your text could not be removed from your vault. Open Pass and delete the note \"\(title)\" from Personal.")))
+            }
+            return made
         }.value
         switch r {
         case .failure(let f): return .failure(f)

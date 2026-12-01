@@ -16,7 +16,7 @@ struct ImportView: View {
 enum ImportSource: CaseIterable, Identifiable {
     case onePassword, bitwarden, proton, chrome, apple, firefox, lastpass, dashlane, nordpass, keeper, keepass, beebeeb, appleDirect
     var id: Self { self }
-    static var all: [ImportSource] { allCases }
+    static var all: [ImportSource] { allCases.filter { $0 != .appleDirect || CredentialExchange.importEnabled } }
     /// Rows of the setup step (PI-K14); Settings lists every source.
     static let setupList: [ImportSource] = [.onePassword, .bitwarden, .chrome, .proton]
     var name: String {
@@ -296,6 +296,7 @@ struct LocalImportView: View {
 
     /// Data the system handed over (Credential Exchange): previewed like a picked file.
     private func takeExchange() {
+        guard CredentialExchange.importEnabled else { return }
         #if DEBUG
         if exchange.pending == nil, let p = UserDefaults.standard.string(forKey: "BBDebugCXFFixture"), let d = FileManager.default.contents(atPath: p) { exchange.put(d) }
         #endif

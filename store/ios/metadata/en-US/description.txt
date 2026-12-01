@@ -1,4 +1,4 @@
-Beebeeb Pass is a password manager that works the moment you open it. No account, no sign-up, no waiting: create a vault on your iPhone and start saving logins. Add an account later only if you want your vault on more than one device.
+Beebeeb Pass is a password manager that works the moment you open it. No account, no sign-up, no waiting: create a vault on your iPhone and start saving logins. Pass works offline for everyone. Sync comes with a Beebeeb plan, if you want your vault on more than one device.
 
 WHY BEEBEEB PASS
 
@@ -12,7 +12,7 @@ Passkeys and one-time codes
 Create and use passkeys. Store the codes for two-step sign-in and fill them from the keyboard with one tap.
 
 Bring everything with you
-Import from 1Password, Bitwarden, Proton Pass, Chrome and Apple Passwords. Import from files, or move your data straight from Apple Passwords with Credential Exchange on iOS 26. Export your vault again whenever you like. Your data is never locked in.
+Import from 1Password, Bitwarden, Proton Pass, Chrome and Apple Passwords export files. Export your vault again whenever you like. Your data is never locked in.
 
 Password health
 See weak, reused and old passwords at a glance, and generate strong new ones.
@@ -32,6 +32,6 @@ Beebeeb is built by Initlabs B.V. in the Netherlands, under European privacy law
 
 ONE ACCOUNT FOR BEEBEEB
 
-If you choose to sync, you sign in with your Beebeeb account, the same account you use for Beebeeb Drive. Plans are managed on the web at beebeeb.io, not in the app.
+If you choose to sync, you sign in with your Beebeeb account, the same account you use for Beebeeb Drive.
 
 Beebeeb Pass: your passwords, yours alone.

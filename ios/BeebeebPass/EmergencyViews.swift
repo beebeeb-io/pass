@@ -472,6 +472,7 @@ struct EmergencyGrantView: View {
     @State private var working: String?
     @State private var error: String?
     @State private var denied: Date?
+    @State private var wasOpen = false
     @State private var allowed: Date?
     @State private var asking = false
     @State private var vaults: [EmergencyVault]?
@@ -602,9 +603,15 @@ struct EmergencyGrantView: View {
 
     private func deniedBody(_ g: EmergencyGrant, at: Date) -> some View {
         Group {
-            heading(g, String(localized: "You denied \(model.who(g))'s request"), String(localized: "Denied \(EmergencyFormat.stamp(at))"))
-            InviteBanner(kind: .info, title: String(localized: "Nothing was opened"),
-                         text: String(localized: "They stay your trusted contact and can ask again. Pass emailed them."), id: "emergency-state")
+            if wasOpen {
+                heading(g, String(localized: "You revoked \(model.who(g))'s access"), String(localized: "Revoked \(EmergencyFormat.stamp(at))"))
+                InviteBanner(kind: .info, title: String(localized: "Access is closed"),
+                             text: String(localized: "They can no longer open your vault. They stay your trusted contact and can ask again. Pass emailed them."), id: "emergency-state")
+            } else {
+                heading(g, String(localized: "You denied \(model.who(g))'s request"), String(localized: "Denied \(EmergencyFormat.stamp(at))"))
+                InviteBanner(kind: .info, title: String(localized: "Nothing was opened"),
+                             text: String(localized: "They stay your trusted contact and can ask again. Pass emailed them."), id: "emergency-state")
+            }
             PrimaryButton(title: String(localized: "Done"), id: "emergency-done") { dismiss() }
         }
     }
@@ -728,7 +735,7 @@ struct EmergencyGrantView: View {
     }
 
     private func decide(_ g: EmergencyGrant, approve: Bool) async {
-        working = approve ? "allow" : "deny"; error = nil; defer { working = nil }
+        wasOpen = g.status == "released"; working = approve ? "allow" : "deny"; error = nil; defer { working = nil }
         if let e = await model.decide(app: app, g, approve: approve) { error = e; return }
         if approve { allowed = Date() } else { denied = Date() }
     }
@@ -801,8 +808,7 @@ struct EmergencyItemView: View {
     }
 
     private func isSecret(_ f: ItemField) -> Bool {
-        let n = f.name.lowercased()
-        return n == "password" || n.contains("secret") || n.contains("key") || n.contains("cvv") || n.contains("pin") || n == "number"
+        f.kind == "hidden" || f.kind == "pin" || f.kind == "otp"   // as in the item screen; a card's number and CVC are hidden fields
     }
 
     private func fieldRow(_ f: ItemField) -> some View {
