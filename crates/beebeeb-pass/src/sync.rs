@@ -197,8 +197,11 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         match self.transport.usage_get(vault_id).await {
             Ok(r) => {
                 if let Some(s) = r.blob {
-                    let remote = self.open_usage(vault_id, &s)?;
-                    self.usage.entry(*vault_id).or_default().merge(&remote);
+                    // An unreadable blob (corrupt, other key) is not a permanent failure: skip it, the
+                    // next put (against `r.version`) replaces it with the in-memory map.
+                    if let Ok(remote) = self.open_usage(vault_id, &s) {
+                        self.usage.entry(*vault_id).or_default().merge(&remote);
+                    }
                 }
                 Ok(r.version)
             }

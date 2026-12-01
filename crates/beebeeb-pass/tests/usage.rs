@@ -257,3 +257,20 @@ fn http_put_conflict_gets_merges_and_retries() {
     assert_eq!(lb["item"]["z.com"], 9000);
     assert_eq!(lb["item"]["x.com"], 100);
 }
+
+#[test]
+fn unreadable_usage_blob_is_replaced_not_fatal() {
+    let (mut a, _b, v) = two_devices();
+    block_on(a.record_use(&v, "item", "x.com", 1000)).unwrap();
+    // A device with another vault key cannot read the stored blob: it overwrites it.
+    let mut c = SyncClient::new(
+        a.transport().clone(),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    );
+    c.add_vault_key(v, VaultKey::from_bytes([3u8; 32]));
+    block_on(c.record_use(&v, "item", "y.com", 2000)).unwrap();
+    let got = block_on(c.last_used(&v)).unwrap();
+    assert_eq!(got["item"]["y.com"], 2000);
+    assert!(!got["item"].contains_key("x.com"));
+}
