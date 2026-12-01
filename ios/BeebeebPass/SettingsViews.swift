@@ -76,6 +76,9 @@ struct SettingsView: View {
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.large)
             .toolbarVisibility(.visible, for: .navigationBar)
             .fullScreenCover(isPresented: $goOffline) { DowngradeFlow(session: app.session) }
+            // Same reason: Turn on sync's finalize flips localUnlocked, which swaps localBody for accountBody; a sheet on
+            // localBody was torn down there, before the done step (proof run 16, "upgrade-open" never appeared).
+            .sheet(isPresented: $syncSheet) { TurnOnSyncSheet() }
     }
 
     private var accountBody: some View {
@@ -263,7 +266,6 @@ struct SettingsView: View {
         #if DEBUG
         .defaultScrollAnchor(UserDefaults.standard.bool(forKey: "BBDebugScrollEnd") ? .bottom : .top)
         #endif
-        .sheet(isPresented: $syncSheet) { TurnOnSyncSheet() }
         .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().bbList(t).presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.62), .large]).bbSheet(t) }
         .onAppear { neverCount = Prefs.neverOffer.count }
         .sheet(isPresented: $phraseGate) { LocalPhraseSheet() }

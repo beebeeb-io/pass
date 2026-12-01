@@ -629,7 +629,9 @@ private struct SettingsImportChrome: ViewModifier {
                         }
                     }
                 }
-                .accessibilityIdentifier("import-screen")
+                // On a background anchor: an id on the container overwrote every Text child's id ("import-done-title" read
+                // as "import-screen" in the proof run), as in UpgradeFlow.
+                .background(Color.clear.accessibilityElement().accessibilityIdentifier("import-screen"))
         } else { content }
     }
 }

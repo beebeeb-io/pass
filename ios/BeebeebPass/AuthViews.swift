@@ -280,6 +280,8 @@ struct RecoveryView: View {
         .authBack("Sign in", id: "recover-back") { app.wrongWords = false; Task { await app.signOut() } }
         .fullScreenCover(isPresented: $lost) { LostKeyView().environmentObject(app).environment(\.theme, t) }
         .onAppear { app.wrongWords = false; app.error = nil }
+        // First box focused on appear (a hardware keyboard needs no tap; the app moves on at each space).
+        .task { try? await Task.sleep(for: .milliseconds(350)); if focus == nil { focus = 0 } }
     }
 }
 
