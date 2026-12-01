@@ -16,6 +16,7 @@ struct MainTabs: View {
     #else
     @State private var tab = 0
     #endif
+    @EnvironmentObject private var app: AppModel
     var body: some View {
         TabView(selection: $tab) {
             Tab("Vault", systemImage: "key", value: 0) {
@@ -31,6 +32,7 @@ struct MainTabs: View {
             }
             .accessibilityIdentifier("settings")
         }
+        .onChange(of: app.vaultTabRequests) { _, _ in tab = 0 }
         .modifier(AutoLockWatcher())
     }
 }

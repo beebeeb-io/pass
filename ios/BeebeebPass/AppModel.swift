@@ -50,6 +50,7 @@ final class AppModel: ObservableObject {
     @Published var localWords: [String] = []
     @Published var localChallenge: [Int] = []
     @Published var wrongWords = false
+    @Published var vaultTabRequests = 0   // each bump selects the Vault tab (Open Pass after Turn on sync, from Settings)
     @Published var upgradeResume = false   // an upgrade journal is in the offline vault: offer Resume (po-i6)
     var localCreate: LocalCreate?
     #if DEBUG

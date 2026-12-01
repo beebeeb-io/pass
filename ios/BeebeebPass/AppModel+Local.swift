@@ -144,6 +144,7 @@ extension AppModel {
     /// po-i6 "Open Pass" on the done step: the account vaults open.
     func finishUpgrade() async {
         localUnlocked = false; upgradeResume = false
+        vaultTabRequests += 1
         faceIdEnabled = store.faceIdEnabled
         selected = nil
         await finishOffer()
