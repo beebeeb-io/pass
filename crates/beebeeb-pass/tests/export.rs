@@ -385,11 +385,11 @@ fn local_export_includes_attachments_and_cxf_works() {
     let mut auth = AuthSession::new(Server::default());
     auth.assume_signed_in();
     auth.unlock(&MasterKey::from_bytes([5u8; 32])).unwrap();
-    let root = auth.pass_root().unwrap().clone();
+    let root = auth.pass_root().unwrap();
     let transport = block_on(LocalTransport::open(MemoryBackend::default())).unwrap();
     let mut c = SyncClient::new(transport, MemoryCache::new(), MergePolicy::LastWriterWins);
     let (vault, _) = block_on(c.create_new_vault(
-        &root,
+        root,
         &VaultMeta {
             name: "Personal".into(),
             icon: "key".into(),
@@ -412,7 +412,7 @@ fn local_export_includes_attachments_and_cxf_works() {
     .unwrap();
 
     let zip = block_on(export::export_encrypted_local(
-        &root,
+        root,
         &mut c,
         &[vault],
         STRONG,
@@ -429,7 +429,7 @@ fn local_export_includes_attachments_and_cxf_works() {
         "a.bin"
     );
 
-    let cxf = block_on(export::export_cxf_local(&root, &mut c, &[vault], 5_000)).unwrap();
+    let cxf = block_on(export::export_cxf_local(root, &mut c, &[vault], 5_000)).unwrap();
     let v: serde_json::Value = serde_json::from_slice(&cxf).unwrap();
     assert_eq!(v["accounts"][0]["items"].as_array().unwrap().len(), 1);
 }
