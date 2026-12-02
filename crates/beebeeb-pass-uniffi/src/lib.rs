@@ -32,17 +32,18 @@ mod travel;
 mod upgrade;
 mod usage;
 
-pub use account::{PassSignUp, recover_finish, recover_start, sign_up_start};
+pub use account::{recover_finish, recover_start, sign_up_start, PassSignUp};
 pub use attach::AttachProgress;
 pub use devices::revoke_with_secret;
 pub use driver::{FetchError, HttpBytesReply, HttpFetch, HttpReply};
 pub use health::strength;
-pub use local::{LocalCreate, LocalStorage, PasswordCheckFfi, local_exists, local_password_check};
-pub use lock::{AttemptState, pin_valid};
+pub use local::{local_exists, local_password_check, LocalCreate, LocalStorage, PasswordCheckFfi};
+pub use lock::{pin_valid, AttemptState};
 pub use prove::AccountEntry;
 pub use send::send_open;
 pub use session::{
-    ImportOutcome, PassSession, SavedItem, SignInResult, SyncResult, VaultCreated, new_id,
+    new_id, CleanupOutcome, CleanupScan, ImportOutcome, ImportPlanCounts, PassSession, SavedItem,
+    SignInResult, SyncResult, VaultCreated,
 };
 pub use tools::*;
 pub use upgrade::{
