@@ -18,8 +18,11 @@ use uuid::Uuid;
 
 use crate::driver::{HttpFetch, NativeDriver};
 use crate::local::{LocalStorage, StorageBackend};
-use crate::tools::{ImportPreview, parse_import, preview_of};
-use crate::{PassFfiError, block_on, now_ms};
+use crate::tools::{parse_import, preview_of, ImportPreview};
+use crate::{block_on, now_ms, PassFfiError};
+
+/// Items per store write in `import_commit`.
+const IMPORT_BATCH: usize = 100;
 
 pub(crate) type Client = SyncClient<
     AnyTransport<HttpTransport<NativeDriver>, LocalTransport<StorageBackend>>,
@@ -446,17 +449,47 @@ impl PassSession {
         let mut g = self.g();
         block_on(g.client.pull(&vid))?;
         let (mut imported, mut failed) = (0u64, Vec::new());
-        for mut item in import.items.iter().cloned() {
-            item.created = stamp;
-            item.updated = stamp;
-            let label = item.title.clone();
-            match block_on(g.client.save_item(&vid, &Uuid::new_v4(), item)) {
-                Ok(_) => imported += 1,
-                Err(e) => failed.push(crate::tools::SkippedItem {
-                    label,
-                    reason: e.to_string(),
-                }),
+        // The offline store rewrites its whole file on every write: one write per item is quadratic (about
+        // 1000 items = 1000 rewrites of a growing file, long enough for iOS to suspend the app mid-import).
+        // Items are written in batches of IMPORT_BATCH, one file write per batch; a crash loses at most
+        // the batch in flight.
+        for chunk in import.items.chunks(IMPORT_BATCH) {
+            let local = match g.client.transport() {
+                AnyTransport::Local(t) => t.begin_batch().is_ok(),
+                _ => false,
+            };
+            let (mut ok, mut bad) = (0u64, Vec::new());
+            for item in chunk {
+                let mut item = item.clone();
+                item.created = stamp;
+                item.updated = stamp;
+                let label = item.title.clone();
+                match block_on(g.client.save_item(&vid, &Uuid::new_v4(), item)) {
+                    Ok(_) => ok += 1,
+                    Err(e) => bad.push(crate::tools::SkippedItem {
+                        label,
+                        reason: e.to_string(),
+                    }),
+                }
             }
+            let flushed = match (local, g.client.transport()) {
+                (true, AnyTransport::Local(t)) => {
+                    block_on(t.commit_batch()).map_err(|e| e.to_string())
+                }
+                _ => Ok(()),
+            };
+            if let Err(why) = flushed {
+                // The batch did not reach the disk: none of its items counts as imported.
+                for item in chunk {
+                    failed.push(crate::tools::SkippedItem {
+                        label: item.title.clone(),
+                        reason: why.clone(),
+                    });
+                }
+                continue;
+            }
+            imported += ok;
+            failed.extend(bad);
         }
         Ok(ImportOutcome {
             imported,
