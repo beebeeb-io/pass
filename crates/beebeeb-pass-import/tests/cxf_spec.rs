@@ -25,22 +25,25 @@ fn skipped(r: &Import, label: &str) -> Vec<String> {
 #[test]
 fn appendix_a_imports() {
     let r = import(Format::Cxf, APPENDIX_A, NOW, None).unwrap();
-    // 14 items: login, passkey, card, wifi, note, api key and generated password import; the other seven
-    // credential kinds (drivers-license, address, ssh-key, file, identity-document, passport, person-name) are listed.
-    assert_eq!(r.preview.total(), 7, "{:?}", r.preview.skipped);
-    for (title, kind) in [
-        ("Driver License", "drivers-license"),
-        ("House Address", "address"),
-        ("SSH Key", "ssh-key"),
-        ("Passport", "passport"),
-        ("John Doe", "person-name"),
+    // All 14 items import: nothing is skipped for its credential type.
+    assert_eq!(r.preview.total(), 14, "{:?}", r.preview.skipped);
+    for (title, ty) in [
+        ("Driver License", ItemType::DriverLicence),
+        ("House Address", ItemType::Identity),
+        ("SSH Key", ItemType::Ssh),
+        ("Passport", ItemType::Passport),
+        ("John Doe", ItemType::Identity),
     ] {
-        assert_eq!(
-            skipped(&r, title),
-            [format!("unsupported credential type: {kind}")]
+        assert!(skipped(&r, title).is_empty(), "{title}");
+        assert!(
+            r.items
+                .iter()
+                .any(|i| i.title == title && i.item_type == ty),
+            "{title}"
         );
     }
-    assert_eq!(skipped(&r, "ID card").len(), 2); // file, identity-document
+    // The file's bytes are not in the json: the item keeps its name, the loss is listed.
+    assert_eq!(skipped(&r, "ID card").len(), 1);
     // The passkey imports; its hmac-secret extension block is reported, not carried.
     assert_eq!(
         skipped(&r, "WebAuthn.io"),

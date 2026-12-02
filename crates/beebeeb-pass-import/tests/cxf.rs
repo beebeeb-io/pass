@@ -137,7 +137,7 @@ fn passkey_with_public_key_in_the_der_imports() {
 fn unknown_kinds_are_counted_as_skipped() {
     let items = vec![
         login("Ok", "https://ok.example.org", "u", "p"),
-        json!({"title": "Doc", "credentials": [{"type": "drivers-license", "number": "1"}]}),
+        json!({"title": "Doc", "credentials": [{"type": "hologram", "x": "1"}]}),
         json!({"title": "Mixed", "credentials": [
             {"type": "basic-auth", "username": "u", "password": "p"},
             {"type": "hologram", "x": 1}]}),
@@ -146,8 +146,8 @@ fn unknown_kinds_are_counted_as_skipped() {
         json!({"title": "Empty", "credentials": []}),
     ];
     let r = import(Format::Cxf, &document(items), NOW, None).unwrap();
-    // Ok and Mixed import; the unknown credential of Mixed, Doc, Bad key and Empty are listed.
-    assert_eq!(r.preview.total(), 2);
+    // Ok, Doc and Mixed import (an unknown type becomes a section); Bad key and Empty are listed.
+    assert_eq!(r.preview.total(), 3);
     let why = |label: &str| {
         r.preview
             .skipped
@@ -156,8 +156,10 @@ fn unknown_kinds_are_counted_as_skipped() {
             .map(|s| s.reason.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(why("Doc"), ["unsupported credential type: drivers-license"]);
-    assert_eq!(why("Mixed"), ["unsupported credential type: hologram"]);
+    let doc = r.items.iter().find(|i| i.title == "Doc").unwrap();
+    assert_eq!(doc.sections[0].name, "hologram");
+    assert_eq!(doc.sections[0].fields[0].value, "1");
+    assert!(why("Mixed").is_empty());
     assert_eq!(why("Empty"), ["item without credentials"]);
     assert_eq!(why("Bad key").len(), 1);
 }
