@@ -8,6 +8,10 @@ struct VaultInfo: Codable, Identifiable, Hashable {
     let icon: String?
     /// The account's role in the vault as listVaults gives it (owner, manager, editor, viewer); offline vaults list as owner.
     var role: String? = nil
+    /// The vault colour key from the sealed vault meta ("vault-1".."vault-8"; empty or unknown reads as vault-1, VaultStyle).
+    var color: String? = nil
+    /// The vault revision listVaults gives; a rename or recolour (updateVaultMetaWithColor) sends it back.
+    var revision: UInt64? = nil
 }
 
 struct ItemField: Codable, Hashable, Identifiable {
@@ -40,8 +44,12 @@ struct PassItem: Codable, Hashable {
     var trashed: Int64?
     /// Passkeys saved in this login. Public fields only: the private key in the stored record is never decoded.
     var passkeys: [PassPasskey] = []
+    /// The item's favorite flag (web's ListFilter "favorites"), false when absent.
+    var favorite: Bool = false
+    /// The item's tags, [] when absent.
+    var tags: [String] = []
 
-    enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed, passkeys }
+    enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed, passkeys, favorite, tags }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         type = try c.decode(String.self, forKey: .type)
@@ -54,6 +62,8 @@ struct PassItem: Codable, Hashable {
         updated = try c.decode(Int64.self, forKey: .updated)
         trashed = try c.decodeIfPresent(Int64.self, forKey: .trashed)
         passkeys = try c.decodeIfPresent([PassPasskey].self, forKey: .passkeys) ?? []
+        favorite = (try? c.decodeIfPresent(Bool.self, forKey: .favorite)) ?? false
+        tags = (try? c.decodeIfPresent([String].self, forKey: .tags)) ?? []
     }
 
     func field(_ name: String) -> String? { fields.first { $0.name == name }?.value }

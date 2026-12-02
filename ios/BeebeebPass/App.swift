@@ -58,6 +58,8 @@ struct BeebeebPassApp: App {
             .environmentObject(model)
             .environmentObject(autofill)
             .environmentObject(prebuilt)
+            .environmentObject(VaultIndex.shared)
+            .environmentObject(HealthStore.shared)
             .onChange(of: model.stage) { _, st in if st != .locked { prebuilt.building = false } }
             .onReceive(model.$stage.dropFirst()) { if $0 == .unlocked { LaunchTiming.mark("unlocked") } }   // willSet: the moment the derivation ended
             .task { await autofill.refresh() }

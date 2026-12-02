@@ -3,6 +3,9 @@ import SwiftUI
 /// PI-03: vault list on system chrome (large title, toolbar, searchable, inset-grouped list). The tab bar is MainTabs.
 struct VaultListView: View {
     @EnvironmentObject var app: AppModel
+    /// What the list shows (Interfaces): the selected vault, or every vault (optionally one type). Read from 09 on.
+    let scope: ListScope
+    init(scope: ListScope = .selectedVault) { self.scope = scope }
     @Environment(\.theme) private var t
     @State private var query = ""
     @State private var sharingRow: VaultItem?

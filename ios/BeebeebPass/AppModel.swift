@@ -274,6 +274,7 @@ final class AppModel: ObservableObject {
     func lock() {
         PasskeyIdentities.invalidate()   // pa-112: a sync in flight must not write after this lock; the identities stay (Guus 2026-11-27)
         session.lock(); items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []
+        VaultIndex.shared.clear(); HealthStore.shared.clear()   // no decrypted item outlives a lock
         shownRevision = nil
         faceIdFailed = false
         if localUnlocked {
@@ -378,6 +379,7 @@ final class AppModel: ObservableObject {
         shownRevision = cached ? (vid, p.revision) : nil
         Task.detached(priority: .utility) { p.persist() }
         writeIdentities(loaded: [vid: p.items], listed: listed, sharesSince: sharesSince)   // po-i16: after unlock and every save/delete
+        Task { await VaultIndex.shared.refresh(app: self) }   // every vault for Home, Vaults, Search; after the list, never before it
     }
 
     /// The QuickType identities, from the list just loaded: no second pull of the vault on screen. The other vaults come
@@ -434,6 +436,7 @@ final class AppModel: ObservableObject {
         session.signOut()
         store.wipe()
         items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []; password = ""; email = ""
+        VaultIndex.shared.clear(); HealthStore.shared.clear()
         shownRevision = nil
         SharedGate.invites = 0
         faceIdEnabled = false; faceIdFailed = false
