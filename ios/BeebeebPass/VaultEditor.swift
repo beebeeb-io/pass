@@ -94,7 +94,8 @@ struct VaultEditor: View {
                         .accessibilityIdentifier("vault-name")
                     if taken {
                         Label("You already have a vault with this name.", systemImage: "exclamationmark.circle")
-                            .font(.subheadline).foregroundStyle(t.redText).accessibilityIdentifier("vault-name-taken")
+                            .font(.subheadline).foregroundStyle(t.redText)
+                            .accessibilityElement(children: .combine).accessibilityIdentifier("vault-name-taken")
                     }
                 }
                 section(String(localized: "Icon")) {
