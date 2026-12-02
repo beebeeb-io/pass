@@ -84,18 +84,6 @@ struct HealthFixView: View {
     }
 }
 
-/// An item opened from a list that spans vaults: its vault is made the selected one (app.focus) before ItemView reads it.
-private struct FocusedItemView: View {
-    @EnvironmentObject var app: AppModel
-    let row: VaultItem
-    @State private var ready = false
-    var body: some View {
-        Group {
-            if ready { ItemView(row: row) } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-        }.task { await app.focus(vaultOf: row); ready = true }
-    }
-}
-
 /// One health report over every vault, for the Health tab and Home's score row. Dropped on lock and sign-out.
 @MainActor
 final class HealthStore: ObservableObject {
