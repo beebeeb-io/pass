@@ -126,6 +126,9 @@ struct ImportPending {
     var plan: ImportPlanCounts? = nil
     /// "Update matching items" (on by default when the vault already has items) or "Add everything as new".
     var updateMatching = false
+    /// "Keep Proton's vaults" (on by default when the file has vaults); off imports into the chosen vault with the vault names as tags.
+    var keepVaults = true
+    var keepsVaults: Bool { keepVaults && !preview.vaults.isEmpty }
     var found: Int { Int(preview.total) + preview.skipped.count }
     /// The exchange path names the sending app; file imports keep their source's title.
     var title: String { source == .appleDirect ? "Import from \(fileName)" : source.title }
@@ -138,6 +141,8 @@ struct ImportDone {
     var updated = 0
     var unchanged = 0
     var duplicates = 0
+    /// Per vault, when the import kept the source's vaults.
+    var vaults: [ImportVaultResult] = []
     let found: Int
     let skipped: [SkippedItem]
     var partial: Bool
@@ -159,6 +164,8 @@ final class ImportModel: ObservableObject {
     @Published var targetVaultId: String? { didSet { if oldValue != targetVaultId { refreshPlan() } } }
     /// Set by the view; the plan is worked out against this session's vault.
     var session: PassSession?
+    /// Set by the view; reloaded after an import that made vaults.
+    weak var app: AppModel?
     private var planTask: Task<Void, Never>?
     /// Presents the picker. SwiftUI clears it when the picker dismisses, before the completion runs,
     /// so the source the completion needs is kept apart in `pickedSource`.
@@ -238,6 +245,12 @@ final class ImportModel: ObservableObject {
         }
     }
 
+    func setKeepVaults(_ on: Bool) {
+        guard case .preview(var p) = screen else { return }
+        p.keepVaults = on
+        screen = .preview(p)
+    }
+
     func setUpdateMatching(_ on: Bool) {
         guard case .preview(var p) = screen else { return }
         p.updateMatching = on
@@ -257,6 +270,24 @@ final class ImportModel: ObservableObject {
     func commit(_ p: ImportPending, session: PassSession, vaultId: String) async {
         screen = .running(p)
         let fmt = p.format, data = p.data, pw = p.password, upd = p.updateMatching
+        if p.keepsVaults {
+            let v: Result<ImportVaultsOutcome, Error> = await Task.detached(priority: .userInitiated) {
+                do { return .success(try session.importCommitIntoVaults(fallbackVaultId: vaultId, format: fmt, data: data, password: pw, updateMatching: upd)) } catch { return .failure(error) }
+            }.value
+            switch v {
+            case .failure(let e): screen = .failed(p.source, AppModel.message(e))
+            case .success(let o):
+                await app?.loadVaults(); if let app { await VaultIndex.shared.refresh(app: app) }
+                let failed = o.failed.map { f -> SkippedItem in
+                    let parts = f.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                    return SkippedItem(label: parts.first ?? f, reason: parts.count > 1 ? parts[1] : "save failed")
+                }
+                screen = .done(ImportDone(source: p.source, fileName: p.fileName, imported: o.vaults.reduce(0) { $0 + Int($1.imported) },
+                                          updated: o.vaults.reduce(0) { $0 + Int($1.updated) }, unchanged: o.vaults.reduce(0) { $0 + Int($1.unchanged) },
+                                          vaults: o.vaults, found: p.found, skipped: p.preview.skipped + failed, partial: !o.failed.isEmpty))
+            }
+            return
+        }
         let r: Result<ImportOutcome, Error> = await Task.detached(priority: .userInitiated) {
             do { return .success(try session.importCommitMode(vaultId: vaultId, format: fmt, data: data, password: pw, updateMatching: upd)) } catch { return .failure(error) }
         }.value
@@ -275,7 +306,7 @@ final class ImportModel: ObservableObject {
         let skips = [SkippedItem(label: "a", reason: "type not supported"), SkippedItem(label: "b", reason: "type not supported"),
                      SkippedItem(label: "c", reason: "type not supported"), SkippedItem(label: "d", reason: "no password"),
                      SkippedItem(label: "e", reason: "no password"), SkippedItem(label: "f", reason: "already in your vault")]
-        let prev = ImportPreview(total: 206, logins: 171, notes: 14, cards: 12, identities: 0, other: 9, skipped: skips, collections: [])
+        let prev = ImportPreview(total: 206, logins: 171, notes: 14, cards: 12, identities: 0, other: 9, skipped: skips, collections: [], vaults: [])
         let p = ImportPending(source: .onePassword, fileName: "1password-export.1pux", size: 2_100_000, data: Data(), preview: prev)
         switch name {
         case "import-preview": screen = .preview(p)
@@ -372,6 +403,7 @@ struct LocalImportView: View {
                                        back: { filePassword = ""; model.screen = .offer }))
         .onAppear {
             model.session = app.session
+            model.app = app
             model.targetVaultId = app.selected?.id
             takeExchange()
             #if DEBUG
@@ -494,7 +526,19 @@ struct LocalImportView: View {
                         }
                         Spacer(minLength: 0)
                     }.padding(.horizontal, 16).padding(.vertical, 12).accessibilityIdentifier("preview-ready")
-                    if !p.preview.collections.isEmpty {
+                    if p.keepsVaults {
+                        Divider().padding(.leading, 66)
+                        HStack(alignment: .top, spacing: 14) {
+                            Image(systemName: "square.stack.3d.up").font(.callout).foregroundStyle(t.textSecondary)
+                                .frame(width: 36, height: 36).background(t.tile, in: RoundedRectangle(cornerRadius: 9))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("\(p.preview.vaults.count) \(p.preview.vaults.count == 1 ? "vault stays a vault" : "vaults stay vaults")").font(.body)
+                                Text(p.preview.vaults.map { "\($0.name) (\($0.items))" }.joined(separator: ", ")).font(.callout)
+                                    .foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                        }.padding(.horizontal, 16).padding(.vertical, 10).accessibilityIdentifier("preview-vaults")
+                    } else if !p.preview.collections.isEmpty {
                         Divider().padding(.leading, 66)
                         HStack(alignment: .top, spacing: 14) {
                             Image(systemName: "tag").font(.callout).foregroundStyle(t.textSecondary)
@@ -518,6 +562,7 @@ struct LocalImportView: View {
                     }
                 }.card(t)
             }
+            if !p.preview.vaults.isEmpty { keepVaultsRow(p) }
             if app.vaults.count > 1 { targetPicker }
             modeRow(p)
             Spacer(minLength: 0)
@@ -531,6 +576,17 @@ struct LocalImportView: View {
             }
         }.padding(.horizontal, 20).padding(.bottom, 12)
         .modifier(SetupBack(active: !inSettings) { model.screen = .offer })
+    }
+
+    /// "Keep Proton's vaults": on, each source vault becomes a vault; off, everything goes into the chosen vault with the vault names as tags.
+    private func keepVaultsRow(_ p: ImportPending) -> some View {
+        Toggle(isOn: Binding(get: { p.keepVaults }, set: { model.setKeepVaults($0) })) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Keep \(p.source.name == "Proton Pass" ? "Proton's" : "the source's") vaults").font(.body)
+                Text(p.keepVaults ? "Each vault is made here, or filled if you have one with that name." : "Everything goes into one vault. The vault names become tags.")
+                    .font(.callout).foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
+            }
+        }.padding(.horizontal, 16).padding(.vertical, 12).card(t).accessibilityIdentifier("import-keep-vaults")
     }
 
     /// "Update matching items" (default on when the vault has items) or "Add everything as new", with the counts.
@@ -621,6 +677,20 @@ struct LocalImportView: View {
                         Image(systemName: "chevron.right").font(.footnote).foregroundStyle(t.textQuaternary)
                     }.padding(.horizontal, 16).padding(.vertical, 12).card(t)
                 }.buttonStyle(.plain).foregroundStyle(t.text).accessibilityIdentifier("skipped-report")
+            }
+            if !d.vaults.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(d.vaults.enumerated()), id: \.offset) { i, v in
+                        if i > 0 { Divider().padding(.leading, 16) }
+                        HStack(spacing: 8) {
+                            Text("\(v.name): \(v.imported) added" + (v.updated > 0 ? ", \(v.updated) updated" : "")).font(.body)
+                            if v.created { Text("new").font(.footnote.weight(.semibold)).foregroundStyle(t.green)
+                                .padding(.horizontal, 7).padding(.vertical, 2).background(t.green.opacity(0.16), in: Capsule()) }
+                            Spacer(minLength: 0)
+                        }.padding(.horizontal, 16).padding(.vertical, 12).accessibilityElement(children: .combine)
+                         .accessibilityIdentifier("import-done-vault-\(v.name)")
+                    }
+                }.card(t)
             }
             if d.source != .appleDirect { HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "trash").font(.body.weight(.light)).foregroundStyle(t.textSecondary)
