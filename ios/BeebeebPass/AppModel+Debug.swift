@@ -49,6 +49,7 @@ extension AppModel {
             Task { let n = await PasskeyIdentities.debugLockRaceCheck(broken: n.hasSuffix("broken")); NSLog("pa112-lock-race identities=%d", n) }
         case "passkey-register": Task { await debugRegisterPasskey() }   // po-i16 real check (PasskeyIdentities.swift)
         case "usage-roundtrip": Task { await debugUsageRoundtrip() }   // task 57 real check (VaultViews.swift)
+        case "demo-vaults": Task { await debugDemoVaults() }   // pass-ios-design-1pw 02 (DemoVaults.swift)
         case "unlock-local": Task { _ = await localUnlockPassword("debug-pw-1234") }   // po-i13 real check: opens the seeded vault
         case _ where n.hasPrefix("drive-") || n.hasPrefix("continue-") || n.hasPrefix("linked-"):
             applyDriveDebugStage(n)
