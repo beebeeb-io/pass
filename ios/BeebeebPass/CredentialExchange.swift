@@ -20,10 +20,11 @@ final class CredentialExchangeInbox: ObservableObject {
 }
 
 enum CredentialExchange {
-    /// The ONE switch for direct Apple Passwords import (default off): the Import row, the system activity handler and the
-    /// Info.plist key `ASCredentialExchangeActivity` (NSUserActivityTypes) all ship together with it. Off, the app never
-    /// receives an export, so none sits in memory. Export to another app does not depend on it.
-    static let importEnabled = false
+    /// The ONE switch for direct Apple Passwords import: the Import row, the system activity handler and the Info.plist
+    /// keys (main app NSUserActivityTypes; AutoFill extension SupportsCredentialExchange) ship together, so Pass shows as an
+    /// import destination in other apps' "Export passwords" sheet (iOS 26). The activity is held until the vault is
+    /// unlocked (MainTabs shows the Import screen then). Off, the app would never receive an export.
+    static let importEnabled = true
 
     /// Hands the system's exchange activity to `handle` only when the import flag is on.
     struct ImportHandler: ViewModifier {

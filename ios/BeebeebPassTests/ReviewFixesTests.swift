@@ -17,8 +17,8 @@ final class ReviewFixesTests: XCTestCase {
         XCTAssertFalse(LoginUsage.isDecodeFailure(NSError(domain: "x", code: 1)))
     }
 
-    func testAppleDirectImportIsOffByDefault() {
-        XCTAssertFalse(CredentialExchange.importEnabled)
-        XCTAssertFalse(ImportSource.all.contains(.appleDirect))
+    func testAppleDirectImportIsOn() {
+        XCTAssertTrue(CredentialExchange.importEnabled)
+        XCTAssertTrue(ImportSource.all.contains(.appleDirect))
     }
 }

@@ -21,6 +21,15 @@ final class CredentialExchangeTests: XCTestCase {
         XCTAssertTrue(items.contains { !(($0["passkeys"] as? [Any]) ?? []).isEmpty }, "the passkey survived")
     }
 
+    /// The system's typed document goes back to CXF JSON the crate reads: fixture -> ASExportedCredentialData -> JSON keeps all 4 items.
+    func testSystemDocumentRoundTripsIntoTheImporter() throws {
+        let path = try XCTUnwrap(Bundle(for: Self.self).path(forResource: "cxf-fixture", ofType: "json") ?? ProcessInfo.processInfo.environment["CXF_FIXTURE"])
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        let doc = try CredentialExchange.decode(data)
+        let again = try CredentialExchange.encode(doc)
+        XCTAssertEqual(try importPreview(format: "cxf", data: again, password: nil).total, 4)
+    }
+
     func testWipeZeroesTheBuffer() {
         var b: [UInt8] = [1, 2, 3]
         ExportFiles.wipe(&b)

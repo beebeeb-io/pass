@@ -9,7 +9,7 @@ Two variants, picked by the `PASS_VARIANT` build setting (see `project.yml`):
 | | prod | test |
 |---|---|---|
 | Bundle id | `io.beebeeb.pass.ios` | `io.beebeeb.pass.ios.test` |
-| Name | Beebeeb Pass | Pass Test |
+| Name | Beebeeb Pass | Beebeeb Pass Test |
 | API (Release) | production | local dev API |
 | Goes to | App Store Connect / TestFlight | a phone, as a development install beside the real app |
 
@@ -45,7 +45,7 @@ scripts/ios-release.sh export --variant test        # a development .ipa for a r
 
 - prod uses `ios/ExportOptions-appstore.plist`: method `app-store-connect`, team `R8352WDJJR`, automatic signing,
   symbols uploaded.
-- test uses `ios/ExportOptions-development.plist`: a development-signed .ipa of Pass Test. Install it with
+- test uses `ios/ExportOptions-development.plist`: a development-signed .ipa of Beebeeb Pass Test. Install it with
   `xcrun devicectl device install app --device <udid> build-release/test/export/*.ipa`.
 - Signing is automatic. With `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_PATH` set, archive and export pass the App
   Store Connect API key to `xcodebuild`, so the Mac needs no signed-in Apple ID. Without them it uses the account in

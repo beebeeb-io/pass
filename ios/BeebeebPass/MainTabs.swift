@@ -17,6 +17,8 @@ struct MainTabs: View {
     @State private var tab = 0
     #endif
     @EnvironmentObject private var app: AppModel
+    @ObservedObject private var exchange = CredentialExchangeInbox.shared
+    @State private var showExchangeImport = false
     var body: some View {
         TabView(selection: $tab) {
             Tab("Vault", systemImage: "key", value: 0) {
@@ -34,6 +36,18 @@ struct MainTabs: View {
         }
         .onChange(of: app.vaultTabRequests) { _, _ in tab = 0 }
         .modifier(AutoLockWatcher())
+        // Credential Exchange: another app's export waits in the inbox until the vault is unlocked (this view only exists then).
+        .onAppear { if exchange.pending != nil { showExchangeImport = true } }
+        .onChange(of: exchange.pending != nil) { _, has in if has { showExchangeImport = true } }
+        .sheet(isPresented: $showExchangeImport) {
+            NavigationStack {
+                ImportView(entry: .settings)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { showExchangeImport = false } } }
+            }
+        }
+        .alert("Move from Apple Passwords", isPresented: Binding(get: { exchange.failure != nil }, set: { if !$0 { exchange.failure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(exchange.failure ?? "") }
     }
 }
 
