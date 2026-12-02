@@ -29,17 +29,20 @@ fn own_export_round_trip() {
     let file = pack("fixture-pass", &fx("beebeeb-pass.json"));
     let r = import(Format::Beebeeb, &file, NOW, Some("fixture-pass")).unwrap();
     let p = &r.preview;
-    // login, document (trashed), card imported; the unknown type is skipped; one attachment listed.
+    // login, document (trashed), card and the unknown type are imported (core keeps a type this build does
+    // not know, with its wire name in `extra`, so nothing is lost); one attachment is listed as skipped.
     assert_eq!((p.login, p.card), (1, 1));
     assert_eq!(p.type_counts["document"], 1);
-    assert_eq!(r.items.len(), 3);
-    assert_eq!(p.skipped.len(), 2);
+    assert_eq!(r.items.len(), 4);
+    assert_eq!(p.skipped.len(), 1);
     assert!(
         p.skipped
             .iter()
             .any(|s| s.label == "Contract" && s.reason.contains("attachment"))
     );
-    assert!(p.skipped.iter().any(|s| s.label == "From the future"));
+    let u = &r.items[3];
+    assert_eq!(u.title, "From the future");
+    assert_eq!(u.item_type, ItemType::Unknown);
 
     let l = &r.items[0];
     assert_eq!(l.item_type, ItemType::Login);
