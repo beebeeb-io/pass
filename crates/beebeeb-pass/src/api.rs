@@ -85,6 +85,45 @@ pub struct PutItem {
     pub base_revision: u64,
 }
 
+/// One entry of `POST .../items/bulk`: the single write's body plus the item id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkEntry {
+    pub id: Uuid,
+    pub ciphertext: String,
+    pub base_revision: u64,
+}
+
+/// `POST /v1/pass/vaults/{id}/items/bulk` body: 1 to [`BULK_MAX_ITEMS`] entries, under [`BULK_MAX_BYTES`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkRequest {
+    pub items: Vec<BulkEntry>,
+}
+
+pub const BULK_MAX_ITEMS: usize = 200;
+/// The server takes 1 MiB of body; chunks stay under this.
+pub const BULK_MAX_BYTES: usize = 900 * 1024;
+
+/// One result of a bulk write, in request order. `status`: created, updated, unchanged or rejected
+/// (`error`: revision_conflict + `current_revision`, payload_too_large, invalid_ciphertext, duplicate_id,
+/// limit_reached).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkResult {
+    pub id: Uuid,
+    pub status: String,
+    #[serde(default)]
+    pub revision: Option<u64>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub current_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkResponse {
+    pub revision: u64,
+    pub results: Vec<BulkResult>,
+}
+
 /// `GET /v1/pass/vaults/{id}/usage`: the sealed last-use blob (null until first put) and its version.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageBlob {
@@ -166,6 +205,16 @@ pub trait PassTransport {
         Err(TransportError::Network(
             "vault delete is not supported by this transport".into(),
         ))
+    }
+
+    /// Writes up to [`BULK_MAX_ITEMS`] items in one call (one transaction, one rate-limit token).
+    /// Defaults to unsupported (501); an older server answers 404 or 405.
+    async fn put_items_bulk(
+        &self,
+        _vault_id: &Uuid,
+        _body: &BulkRequest,
+    ) -> Result<BulkResponse, TransportError> {
+        Err(unsupported())
     }
 
     /// The vault's sealed last-use blob (standard base64) and its version. Defaults to none, version 0.

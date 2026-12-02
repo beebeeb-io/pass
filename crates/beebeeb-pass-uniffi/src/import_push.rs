@@ -11,13 +11,15 @@
 //!   the items not sent yet come back as `pending`, never as skipped: they were not written, and the same
 //!   import with "Update matching items" on writes exactly those.
 //!
-//! [`push_chunk`] is the one function that sends a chunk. Today it sends one PUT per item (a local vault:
-//! one store write per chunk); a bulk route can replace its remote half without touching the queue.
+//! [`push_chunk`] is the one function that sends a chunk: a local vault writes its store once per chunk; a
+//! synced vault sends `POST .../items/bulk` (up to 200 items, one rate-limit token per call), and falls back
+//! to one paced PUT per item when the server answers 404/405 (a server without the route).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use beebeeb_pass::api::{BulkRequest, PassTransport, BULK_MAX_BYTES, BULK_MAX_ITEMS};
 use beebeeb_pass::error::{PassError, TransportError};
 use beebeeb_pass::model::Item;
 use beebeeb_pass::transport::AnyTransport;
@@ -97,6 +99,129 @@ pub(crate) struct ChunkResult {
     /// order) were not written and go back to the front of the queue.
     pub wait: Option<u64>,
     pub retry: Vec<Job>,
+    /// Jobs this chunk did not get to (a bulk body was full, or the server has no bulk route): back to
+    /// the front of the queue, no wait.
+    pub rest: Vec<Job>,
+}
+
+/// Seconds to wait before resending a bulk call the server failed (5xx) or the network dropped. The
+/// server commits nothing on a 5xx; an entry that did land before a dropped reply comes back as a
+/// revision conflict and is saved through the merge.
+const SERVER_ERROR_RETRY: u64 = 5;
+
+/// A bulk call the server does not have (older server: 404 or 405; a transport without it: 501).
+fn no_bulk_route(e: &TransportError) -> bool {
+    matches!(
+        e,
+        TransportError::Http {
+            status: 404 | 405 | 501,
+            ..
+        }
+    )
+}
+
+/// One `POST .../items/bulk` with as many jobs of `chunk` as fit (count and body size). `Err` hands every
+/// job back when the server has no bulk route.
+fn push_bulk(client: &mut Client, vid: &Uuid, chunk: Vec<Job>) -> Result<ChunkResult, Vec<Job>> {
+    let mut r = ChunkResult::default();
+    let (mut entries, mut sent) = (Vec::new(), Vec::new());
+    let mut size = 16usize;
+    let mut jobs = chunk.into_iter();
+    while let Some(job) = jobs.next() {
+        if entries.len() == BULK_MAX_ITEMS {
+            r.rest.push(job);
+            break;
+        }
+        match client.bulk_entry(vid, &job.0, &job.1) {
+            Ok(e) => {
+                let n = e.ciphertext.len() + 96;
+                if !entries.is_empty() && size + n > BULK_MAX_BYTES {
+                    r.rest.push(job);
+                    break;
+                }
+                size += n;
+                entries.push(e);
+                sent.push(job);
+            }
+            Err(e) => r.failed.push(SkippedItem {
+                label: job.1.title.clone(),
+                reason: e.to_string(),
+            }),
+        }
+    }
+    r.rest.extend(jobs);
+    if entries.is_empty() {
+        return Ok(r);
+    }
+    let reply = block_on(
+        client
+            .transport()
+            .put_items_bulk(vid, &BulkRequest { items: entries }),
+    );
+    let resp = match reply {
+        Ok(resp) => resp,
+        Err(e) if no_bulk_route(&e) => {
+            sent.append(&mut r.rest);
+            return Err(sent);
+        }
+        Err(e) => {
+            let wait = rate_limited(&PassError::Transport(e)).unwrap_or(SERVER_ERROR_RETRY);
+            r.wait = Some(wait);
+            sent.append(&mut r.rest);
+            r.retry = sent;
+            return Ok(r);
+        }
+    };
+    let mut results = resp.results.into_iter();
+    let mut sent = sent.into_iter();
+    while let Some((id, item, upd)) = sent.next() {
+        let res = results.next().filter(|x| x.id == id);
+        match res {
+            Some(x) if matches!(x.status.as_str(), "created" | "updated" | "unchanged") => {
+                let rev = x.revision.unwrap_or(0);
+                match client.bulk_saved(vid, &id, item.clone(), rev) {
+                    Ok(()) => r.done.push(upd),
+                    Err(e) => r.failed.push(SkippedItem {
+                        label: item.title.clone(),
+                        reason: e.to_string(),
+                    }),
+                }
+            }
+            // Changed elsewhere since the pull: the single write pulls, merges and retries.
+            Some(x) if x.error.as_deref() == Some("revision_conflict") => {
+                match block_on(client.save_item(vid, &id, item.clone())) {
+                    Ok(_) => r.done.push(upd),
+                    Err(e) => match rate_limited(&e) {
+                        Some(secs) => {
+                            r.wait = Some(secs);
+                            r.retry.push((id, item, upd));
+                        }
+                        None => r.failed.push(SkippedItem {
+                            label: item.title.clone(),
+                            reason: e.to_string(),
+                        }),
+                    },
+                }
+            }
+            Some(x) => r.failed.push(SkippedItem {
+                label: item.title.clone(),
+                reason: format!("rejected: {}", x.error.unwrap_or(x.status)),
+            }),
+            // A reply that does not line up with the request: send the rest again.
+            None => {
+                r.retry.push((id, item, upd));
+                r.retry.extend(sent.by_ref());
+                r.wait.get_or_insert(SERVER_ERROR_RETRY);
+            }
+        }
+    }
+    let mut rest = std::mem::take(&mut r.rest);
+    if r.wait.is_some() {
+        r.retry.append(&mut rest);
+    } else {
+        r.rest = rest;
+    }
+    Ok(r)
 }
 
 /// The server's rate-limit answer: seconds to wait.
@@ -114,8 +239,27 @@ pub(crate) fn rate_limited(e: &PassError) -> Option<u64> {
 }
 
 /// Sends one chunk. Local vault: one store write for the chunk (all or nothing on disk). Synced vault: one
-/// PUT per item, stopping at the first 429 (that job and the rest come back in `retry`).
-pub(crate) fn push_chunk(client: &mut Client, vid: &Uuid, chunk: Vec<Job>) -> ChunkResult {
+/// bulk call while `*bulk` (cleared, and the chunk handed back in `rest`, when the server has no bulk
+/// route), else one PUT per item, stopping at the first 429 (that job and the rest come back in `retry`).
+pub(crate) fn push_chunk(
+    client: &mut Client,
+    vid: &Uuid,
+    chunk: Vec<Job>,
+    bulk: &mut bool,
+) -> ChunkResult {
+    let remote = !matches!(client.transport(), AnyTransport::Local(_));
+    if remote && *bulk {
+        match push_bulk(client, vid, chunk) {
+            Ok(r) => return r,
+            Err(jobs) => {
+                *bulk = false;
+                return ChunkResult {
+                    rest: jobs,
+                    ..Default::default()
+                };
+            }
+        }
+    }
     let local = match client.transport() {
         AnyTransport::Local(t) => t.begin_batch().is_ok(),
         _ => false,
@@ -161,12 +305,15 @@ pub(crate) fn push_chunk(client: &mut Client, vid: &Uuid, chunk: Vec<Job>) -> Ch
 /// Client-side sliding window: at most [`PACE_WRITES`] writes in any [`PACE_WINDOW`].
 pub(crate) struct Pacer {
     sent: VecDeque<Duration>,
+    /// The server takes `POST .../items/bulk` (until it answers 404/405: an older server).
+    pub(crate) bulk: bool,
 }
 
 impl Pacer {
     pub(crate) fn new() -> Self {
         Self {
             sent: VecDeque::new(),
+            bulk: true,
         }
     }
 
@@ -216,24 +363,35 @@ pub(crate) fn push_all(
     with_client(&mut |c| remote = !matches!(c.transport(), AnyTransport::Local(_)));
     progress.on_progress(0, total, 0);
     while !queue.is_empty() {
-        let n = if remote { 1 } else { IMPORT_BATCH }.min(queue.len());
+        // A bulk call or a single PUT is one write to the server's limit.
+        let n = match (remote, pacer.bulk) {
+            (false, _) => IMPORT_BATCH,
+            (true, true) => BULK_MAX_ITEMS,
+            (true, false) => 1,
+        }
+        .min(queue.len());
         if remote {
-            let wait = pacer.wait_for(clock.now(), n);
+            let wait = pacer.wait_for(clock.now(), 1);
             if !wait.is_zero() {
                 clock.sleep(wait + jitter(250));
             }
-            pacer.record(clock.now(), n);
+            pacer.record(clock.now(), 1);
         }
         let chunk: Vec<Job> = queue.drain(..n).collect();
         let mut r = ChunkResult::default();
         let mut chunk = Some(chunk);
+        let mut bulk = pacer.bulk;
         with_client(&mut |c| {
             if let Some(ch) = chunk.take() {
-                r = push_chunk(c, vid, ch);
+                r = push_chunk(c, vid, ch, &mut bulk);
             }
         });
+        pacer.bulk = bulk;
         out.done.append(&mut r.done);
         out.failed.append(&mut r.failed);
+        for j in r.rest.into_iter().rev() {
+            queue.push_front(j);
+        }
         let saved = (out.done.len() + out.failed.len()) as u64;
         let Some(secs) = r.wait else {
             refusals = 0;

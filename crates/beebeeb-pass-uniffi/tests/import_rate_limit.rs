@@ -37,6 +37,10 @@ struct Store {
     limit: usize,
     /// Answer every write with 429 (a server that keeps refusing).
     refuse_all: bool,
+    /// The server has `POST .../items/bulk` (else 404, as a server before the route).
+    bulk: bool,
+    bulk_calls: usize,
+    bulk_attempts: usize,
     accepted: usize,
     refused: usize,
 }
@@ -76,7 +80,14 @@ impl Server {
                 json!({"revision": st.revision, "items": items}).to_string(),
             );
         }
-        if method == "PUT" && path.contains("/items/") {
+        let is_bulk = method == "POST" && path.ends_with("/items/bulk");
+        if is_bulk {
+            st.bulk_attempts += 1;
+            if !st.bulk {
+                return reply(404, r#"{"error":"not_found"}"#.into());
+            }
+        }
+        if is_bulk || (method == "PUT" && path.contains("/items/")) {
             while st
                 .window
                 .front()
@@ -88,6 +99,39 @@ impl Server {
                 st.refused += 1;
                 return reply(429, RATE_429.into());
             }
+            st.window.push_back(now);
+            if is_bulk {
+                // One token per call; each entry as the single route, rejected entries change nothing.
+                st.bulk_calls += 1;
+                let b: Value = serde_json::from_str(body.unwrap()).unwrap();
+                let entries = b["items"].as_array().unwrap();
+                assert!((1..=200).contains(&entries.len()));
+                assert!(body.unwrap().len() <= 1024 * 1024);
+                let mut results = Vec::new();
+                for e in entries {
+                    let id = e["id"].as_str().unwrap().to_string();
+                    let base = e["base_revision"].as_u64().unwrap();
+                    let cur = st.items.get(&id).map_or(0, |(r, _)| *r);
+                    if base != cur {
+                        results.push(json!({"id": id, "status": "rejected",
+                            "error": "revision_conflict", "current_revision": cur}));
+                        continue;
+                    }
+                    st.accepted += 1;
+                    st.revision += 1;
+                    let rev = st.revision;
+                    let status = if cur == 0 { "created" } else { "updated" };
+                    st.items.insert(
+                        id.clone(),
+                        (rev, e["ciphertext"].as_str().unwrap().to_string()),
+                    );
+                    results.push(json!({"id": id, "status": status, "revision": rev}));
+                }
+                return reply(
+                    200,
+                    json!({"revision": st.revision, "results": results}).to_string(),
+                );
+            }
             let id = path.rsplit('/').next().unwrap().to_string();
             let b: Value = serde_json::from_str(body.unwrap()).unwrap();
             let base = b["base_revision"].as_u64().unwrap();
@@ -95,7 +139,6 @@ impl Server {
             if base != cur {
                 return reply(409, json!({"current_revision": cur}).to_string());
             }
-            st.window.push_back(now);
             st.accepted += 1;
             st.revision += 1;
             let rev = st.revision;
@@ -103,7 +146,7 @@ impl Server {
                 .insert(id, (rev, b["ciphertext"].as_str().unwrap().to_string()));
             return reply(200, json!({"revision": rev}).to_string());
         }
-        reply(200, "{}".into())
+        reply(404, r#"{"error":"not_found"}"#.into())
     }
 }
 
@@ -171,10 +214,16 @@ fn cxf(n: usize, pw: &str) -> Vec<u8> {
 /// The pin store is process-global; tests in this file must not interleave.
 static PROCESS: Mutex<()> = Mutex::new(());
 
+/// A server without the bulk route (today's production).
 fn setup(limit: usize) -> (Arc<PassSession>, Server, Clock, String) {
+    setup_with(limit, false)
+}
+
+fn setup_with(limit: usize, bulk: bool) -> (Arc<PassSession>, Server, Clock, String) {
     let clock = Clock::default();
     *clock.0.lock().unwrap() = Duration::from_secs(1_000);
     let server = Server::new(clock.clone(), limit);
+    server.st.lock().unwrap().bulk = bulk;
     let s = PassSession::with_master_key(Arc::new(server.clone()), vec![7u8; 32]).unwrap();
     s.set_import_clock(Arc::new(clock.clone()));
     let vid = new_id();
@@ -336,4 +385,163 @@ fn a_server_that_keeps_refusing_leaves_items_pending_and_a_reimport_writes_them(
     );
     sums_to(&o, 973);
     assert_eq!(server.st.lock().unwrap().items.len(), 973);
+}
+
+#[test]
+fn an_old_server_without_the_bulk_route_gets_one_bulk_try_then_paced_single_writes() {
+    let _g = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+    let (s, server, _clock, vid) = setup(300);
+    let o = s
+        .import_commit_progress(
+            vid.clone(),
+            "cxf".into(),
+            cxf(300, "pw"),
+            None,
+            true,
+            Arc::new(Log::default()),
+        )
+        .unwrap();
+    assert_eq!((o.imported, o.failed.len(), o.pending.len()), (300, 0, 0));
+    let o = s
+        .import_commit_progress(
+            vid.clone(),
+            "cxf".into(),
+            cxf(300, "new"),
+            None,
+            true,
+            Arc::new(Log::default()),
+        )
+        .unwrap();
+    assert_eq!(o.updated, 300);
+    let st = server.st.lock().unwrap();
+    assert_eq!(
+        (st.bulk_attempts, st.bulk_calls),
+        (1, 0),
+        "the session remembers the server has no route"
+    );
+    assert_eq!(st.refused, 0);
+}
+
+#[test]
+fn with_the_bulk_route_a_thousand_items_twice_take_five_calls_each() {
+    let _g = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+    let (s, server, clock, vid) = setup_with(300, true);
+    let t0 = clock.now();
+    let o = s
+        .import_commit_progress(
+            vid.clone(),
+            "cxf".into(),
+            cxf(1000, "pw"),
+            None,
+            true,
+            Arc::new(Log::default()),
+        )
+        .unwrap();
+    assert_eq!((o.imported, o.failed.len(), o.pending.len()), (1000, 0, 0));
+    sums_to(&o, 1000);
+    assert_eq!(server.st.lock().unwrap().bulk_calls, 5);
+    assert!(
+        clock.now() - t0 < Duration::from_secs(1),
+        "no pacing wait for 5 calls"
+    );
+
+    let o = s
+        .import_commit_progress(
+            vid.clone(),
+            "cxf".into(),
+            cxf(1000, "new"),
+            None,
+            true,
+            Arc::new(Log::default()),
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            o.imported,
+            o.updated,
+            o.unchanged,
+            o.failed.len(),
+            o.pending.len()
+        ),
+        (0, 1000, 0, 0, 0)
+    );
+    sums_to(&o, 1000);
+    let st = server.st.lock().unwrap();
+    assert_eq!((st.bulk_calls, st.refused, st.items.len()), (10, 0, 1000));
+
+    // The vault the client sees matches the server: a third import changes nothing.
+    drop(st);
+    let o = s
+        .import_commit_progress(
+            vid.clone(),
+            "cxf".into(),
+            cxf(1000, "new"),
+            None,
+            true,
+            Arc::new(Log::default()),
+        )
+        .unwrap();
+    assert_eq!((o.unchanged, o.updated, o.imported), (1000, 0, 0));
+}
+
+#[test]
+fn a_429_on_a_bulk_call_is_waited_out_and_the_same_chunk_is_sent_again() {
+    let _g = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+    // Two calls a minute: the third waits for the window.
+    let (s, server, clock, vid) = setup_with(2, true);
+    let t0 = clock.now();
+    let log = Arc::new(Log::default());
+    let o = s
+        .import_commit_progress(
+            vid.clone(),
+            "cxf".into(),
+            cxf(973, "pw"),
+            None,
+            true,
+            log.clone(),
+        )
+        .unwrap();
+    assert_eq!((o.imported, o.failed.len(), o.pending.len()), (973, 0, 0));
+    sums_to(&o, 973);
+    let st = server.st.lock().unwrap();
+    assert!(st.refused > 0);
+    assert_eq!((st.bulk_calls, st.items.len()), (5, 973));
+    assert!(clock.now() - t0 >= Duration::from_secs(120));
+    assert!(log.0.lock().unwrap().iter().any(|(_, _, w)| *w == 60));
+}
+
+#[test]
+fn a_bulk_revision_conflict_is_saved_through_the_merge() {
+    let _g = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+    let (s, server, _clock, vid) = setup_with(300, true);
+    s.import_commit_progress(
+        vid.clone(),
+        "cxf".into(),
+        cxf(10, "pw"),
+        None,
+        true,
+        Arc::new(Log::default()),
+    )
+    .unwrap();
+    // Another device wrote item 3 after this client's pull: bump its revision on the server only.
+    {
+        let mut st = server.st.lock().unwrap();
+        st.revision += 1;
+        let rev = st.revision;
+        let id = st.items.keys().nth(3).unwrap().clone();
+        let ct = st.items[&id].1.clone();
+        st.items.insert(id, (rev, ct));
+    }
+    let o = s
+        .import_commit_progress(
+            vid.clone(),
+            "cxf".into(),
+            cxf(10, "new"),
+            None,
+            true,
+            Arc::new(Log::default()),
+        )
+        .unwrap();
+    assert_eq!((o.updated, o.failed.len(), o.pending.len()), (10, 0, 0));
+    sums_to(&o, 10);
 }
