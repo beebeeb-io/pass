@@ -182,7 +182,11 @@ fn every_item_type_round_trips() {
     assert_eq!(r.preview.total(), ItemType::ALL.len());
     assert!(r.preview.skipped.is_empty());
     for ((_, want), got) in items.iter().zip(&r.items) {
-        assert_eq!(want, got, "{}", want.title);
+        // The import's own bookkeeping (what wrote the item) is the only difference.
+        let mut got = got.clone();
+        assert!(got.extra.remove(beebeeb_pass_import::IMPORTED_FROM).is_some());
+        got.extra.remove(beebeeb_pass_import::SOURCE_TAGS);
+        assert_eq!(want, &got, "{}", want.title);
     }
     assert_eq!(r.preview.counts()["wifi"], 1);
 }

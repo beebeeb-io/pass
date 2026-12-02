@@ -434,8 +434,7 @@ impl PassSession {
         })
     }
 
-    /// Writes an import into `vault_id` as new items. One failing item does not stop the rest; failures
-    /// are in `failed` as `label: reason`.
+    /// Writes an import into `vault_id` as new items (every item added; see `import_commit_mode`).
     pub fn import_commit(
         &self,
         vault_id: String,
@@ -443,58 +442,121 @@ impl PassSession {
         data: Vec<u8>,
         password: Option<String>,
     ) -> R<ImportOutcome> {
+        self.import_commit_mode(vault_id, format, data, password, false)
+    }
+
+    /// What an import into `vault_id` would do with "Update matching items" on: counts of items updated,
+    /// added and unchanged, existing duplicates found, and how many live items the vault holds. Writes nothing.
+    pub fn import_plan(
+        &self,
+        vault_id: String,
+        format: String,
+        data: Vec<u8>,
+        password: Option<String>,
+    ) -> R<ImportPlanCounts> {
+        let vid = uuid(&vault_id)?;
+        let import = parse_import(&format, &data, now_ms(), password)?;
+        let mut g = self.g();
+        let existing = live_items(&mut g.client, &vid)?;
+        let p = beebeeb_pass_import::plan(&existing, &import, true, now_ms());
+        Ok(ImportPlanCounts {
+            existing: existing.iter().filter(|(_, i)| i.trashed.is_none()).count() as u64,
+            updated: p.updated as u64,
+            added: p.added as u64,
+            unchanged: p.unchanged as u64,
+            duplicates_found: p.duplicates_found as u64,
+            identical_in_file: p.identical_in_file as u64,
+        })
+    }
+
+    /// Writes an import into `vault_id`. With `update_matching` an imported item that matches one already in
+    /// the vault (its stored source id, else type + title + username + first url) updates it in place;
+    /// the rest are added and items the import does not contain are left alone. Without it every item is
+    /// added. One failing item does not stop the rest; failures are in `failed` as `label: reason`.
+    pub fn import_commit_mode(
+        &self,
+        vault_id: String,
+        format: String,
+        data: Vec<u8>,
+        password: Option<String>,
+        update_matching: bool,
+    ) -> R<ImportOutcome> {
+        use beebeeb_pass_import::Action;
         let vid = uuid(&vault_id)?;
         let stamp = now_ms();
         let import = parse_import(&format, &data, stamp, password)?;
         let mut g = self.g();
-        block_on(g.client.pull(&vid))?;
-        let (mut imported, mut failed) = (0u64, Vec::new());
-        // The offline store rewrites its whole file on every write: one write per item is quadratic (about
-        // 1000 items = 1000 rewrites of a growing file, long enough for iOS to suspend the app mid-import).
-        // Items are written in batches of IMPORT_BATCH, one file write per batch; a crash loses at most
-        // the batch in flight.
-        for chunk in import.items.chunks(IMPORT_BATCH) {
-            let local = match g.client.transport() {
-                AnyTransport::Local(t) => t.begin_batch().is_ok(),
-                _ => false,
-            };
-            let (mut ok, mut bad) = (0u64, Vec::new());
-            for item in chunk {
-                let mut item = item.clone();
-                item.created = stamp;
-                item.updated = stamp;
-                let label = item.title.clone();
-                match block_on(g.client.save_item(&vid, &Uuid::new_v4(), item)) {
-                    Ok(_) => ok += 1,
-                    Err(e) => bad.push(crate::tools::SkippedItem {
-                        label,
-                        reason: e.to_string(),
-                    }),
+        let existing = live_items(&mut g.client, &vid)?;
+        let plan = beebeeb_pass_import::plan(&existing, &import, update_matching, stamp);
+        let mut jobs = Vec::new();
+        for a in &plan.actions {
+            match a {
+                Action::Add(item) => {
+                    let mut item = item.clone();
+                    item.created = stamp;
+                    item.updated = stamp;
+                    jobs.push((Uuid::new_v4(), item, false));
                 }
+                Action::Update { id, item } => jobs.push((*id, item.clone(), true)),
+                Action::Unchanged(_) => {}
             }
-            let flushed = match (local, g.client.transport()) {
-                (true, AnyTransport::Local(t)) => {
-                    block_on(t.commit_batch()).map_err(|e| e.to_string())
-                }
-                _ => Ok(()),
-            };
-            if let Err(why) = flushed {
-                // The batch did not reach the disk: none of its items counts as imported.
-                for item in chunk {
-                    failed.push(crate::tools::SkippedItem {
-                        label: item.title.clone(),
-                        reason: why.clone(),
-                    });
-                }
-                continue;
-            }
-            imported += ok;
-            failed.extend(bad);
         }
+        let (done, failed) = write_batched(&mut g.client, &vid, jobs);
         Ok(ImportOutcome {
-            imported,
+            imported: done.iter().filter(|u| !**u).count() as u64,
+            updated: done.iter().filter(|u| **u).count() as u64,
+            unchanged: plan.unchanged as u64,
+            duplicates_found: plan.duplicates_found as u64,
             failed,
             preview: preview_of(&import),
+        })
+    }
+
+    /// What the clean-up can remove from `vault_id`: items an import marked, and (best guess, for builds that
+    /// left no marker) unedited items created in one batch at the same instant.
+    pub fn import_cleanup_scan(&self, vault_id: String) -> R<CleanupScan> {
+        let vid = uuid(&vault_id)?;
+        let mut g = self.g();
+        let items = live_items(&mut g.client, &vid)?;
+        let (marked, legacy) = beebeeb_pass_import::cleanup_candidates(&items, LEGACY_BATCH);
+        Ok(CleanupScan {
+            total: items.iter().filter(|(_, i)| i.trashed.is_none()).count() as u64,
+            marked: marked.len() as u64,
+            legacy_batches: legacy.len() as u64,
+        })
+    }
+
+    /// Moves items to the trash (recoverable; nothing is deleted for good). `scope`: `marked` (items an
+    /// import wrote), `legacy` (marked plus the best-guess batches of earlier builds) or `all` (every item).
+    pub fn import_cleanup_run(&self, vault_id: String, scope: String) -> R<CleanupOutcome> {
+        let vid = uuid(&vault_id)?;
+        let stamp = now_ms();
+        let mut g = self.g();
+        let items = live_items(&mut g.client, &vid)?;
+        let (marked, legacy) = beebeeb_pass_import::cleanup_candidates(&items, LEGACY_BATCH);
+        let pick: std::collections::HashSet<Uuid> = match scope.as_str() {
+            "marked" => marked.into_iter().collect(),
+            "legacy" => marked.into_iter().chain(legacy).collect(),
+            "all" => items
+                .iter()
+                .filter(|(_, i)| i.trashed.is_none())
+                .map(|(id, _)| *id)
+                .collect(),
+            _ => return Err(PassFfiError::msg("unknown_scope")),
+        };
+        let jobs = items
+            .into_iter()
+            .filter(|(id, _)| pick.contains(id))
+            .map(|(id, mut item)| {
+                item.trashed = Some(stamp);
+                item.updated = stamp;
+                (id, item, true)
+            })
+            .collect();
+        let (done, failed) = write_batched(&mut g.client, &vid, jobs);
+        Ok(CleanupOutcome {
+            trashed: done.len() as u64,
+            failed,
         })
     }
 
@@ -528,7 +590,14 @@ impl PassSession {
 
 #[derive(uniffi::Record)]
 pub struct ImportOutcome {
+    /// Items added.
     pub imported: u64,
+    /// Existing items updated in place.
+    pub updated: u64,
+    /// Matched items whose content was already the same (not written).
+    pub unchanged: u64,
+    /// Existing items that matched an imported one but were not the one updated.
+    pub duplicates_found: u64,
     pub failed: Vec<crate::tools::SkippedItem>,
     pub preview: ImportPreview,
 }
@@ -537,4 +606,97 @@ pub struct ImportOutcome {
 #[uniffi::export]
 pub fn new_id() -> String {
     Uuid::new_v4().to_string()
+}
+
+/// Counts of an import with "Update matching items" on.
+#[derive(uniffi::Record, Debug)]
+pub struct ImportPlanCounts {
+    /// Live items in the vault now (0: nothing to update, "add everything" is the same thing).
+    pub existing: u64,
+    pub updated: u64,
+    pub added: u64,
+    pub unchanged: u64,
+    pub duplicates_found: u64,
+    pub identical_in_file: u64,
+}
+
+#[derive(uniffi::Record, Debug)]
+pub struct CleanupScan {
+    pub total: u64,
+    /// Items an import marked (source id or import marker).
+    pub marked: u64,
+    /// Unmarked, unedited items created in one batch at one instant (what builds before the marker wrote).
+    pub legacy_batches: u64,
+}
+
+#[derive(uniffi::Record, Debug)]
+pub struct CleanupOutcome {
+    pub trashed: u64,
+    pub failed: Vec<crate::tools::SkippedItem>,
+}
+
+/// A batch of this many unedited unmarked items with one creation instant is taken for an import.
+const LEGACY_BATCH: usize = 10;
+
+/// The vault's cached items after a pull, oldest first (a stable order for "the first match").
+fn live_items(c: &mut Client, vid: &Uuid) -> R<Vec<(Uuid, Item)>> {
+    use beebeeb_pass::cache::PassCache;
+    block_on(c.pull(vid))?;
+    let mut v: Vec<(Uuid, Item)> = c
+        .cache()
+        .list_items(vid)
+        .map_err(PassFfiError::msg)?
+        .into_iter()
+        .map(|(id, ci)| (id, ci.item))
+        .collect();
+    v.sort_by_key(|(id, i)| (i.created, *id));
+    Ok(v)
+}
+
+/// Saves `(id, item, is_update)` jobs in batches of `IMPORT_BATCH`, one offline-store write per batch.
+/// Returns the `is_update` flag of every job that reached the store, and the failures.
+///
+/// The offline store rewrites its whole file on every write: one write per item is quadratic (about 1000
+/// items = 1000 rewrites of a growing file, long enough for iOS to suspend the app mid-import). A crash
+/// loses at most the batch in flight.
+fn write_batched(
+    client: &mut Client,
+    vid: &Uuid,
+    jobs: Vec<(Uuid, Item, bool)>,
+) -> (Vec<bool>, Vec<crate::tools::SkippedItem>) {
+    let (mut done, mut failed) = (Vec::new(), Vec::new());
+    for chunk in jobs.chunks(IMPORT_BATCH) {
+        let local = match client.transport() {
+            AnyTransport::Local(t) => t.begin_batch().is_ok(),
+            _ => false,
+        };
+        let (mut ok, mut bad) = (Vec::new(), Vec::new());
+        for (id, item, upd) in chunk {
+            let label = item.title.clone();
+            match block_on(client.save_item(vid, id, item.clone())) {
+                Ok(_) => ok.push(*upd),
+                Err(e) => bad.push(crate::tools::SkippedItem {
+                    label,
+                    reason: e.to_string(),
+                }),
+            }
+        }
+        let flushed = match (local, client.transport()) {
+            (true, AnyTransport::Local(t)) => block_on(t.commit_batch()).map_err(|e| e.to_string()),
+            _ => Ok(()),
+        };
+        if let Err(why) = flushed {
+            // The batch did not reach the disk: none of its items counts as written.
+            for (_, item, _) in chunk {
+                failed.push(crate::tools::SkippedItem {
+                    label: item.title.clone(),
+                    reason: why.clone(),
+                });
+            }
+            continue;
+        }
+        done.extend(ok);
+        failed.extend(bad);
+    }
+    (done, failed)
 }

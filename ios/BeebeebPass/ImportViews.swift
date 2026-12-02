@@ -122,6 +122,10 @@ struct ImportPending {
     let preview: ImportPreview
     var format = ""
     var password: String? = nil
+    /// What "Update matching items" would do in the target vault; nil until it is worked out (or when it cannot be).
+    var plan: ImportPlanCounts? = nil
+    /// "Update matching items" (on by default when the vault already has items) or "Add everything as new".
+    var updateMatching = false
     var found: Int { Int(preview.total) + preview.skipped.count }
     /// The exchange path names the sending app; file imports keep their source's title.
     var title: String { source == .appleDirect ? "Import from \(fileName)" : source.title }
@@ -131,6 +135,9 @@ struct ImportDone {
     let source: ImportSource
     let fileName: String
     let imported: Int
+    var updated = 0
+    var unchanged = 0
+    var duplicates = 0
     let found: Int
     let skipped: [SkippedItem]
     var partial: Bool
@@ -149,7 +156,10 @@ enum ImportScreen {
 final class ImportModel: ObservableObject {
     @Published var screen: ImportScreen = .offer
     /// The vault the import writes into (set by the view from the selected vault).
-    @Published var targetVaultId: String?
+    @Published var targetVaultId: String? { didSet { if oldValue != targetVaultId { refreshPlan() } } }
+    /// Set by the view; the plan is worked out against this session's vault.
+    var session: PassSession?
+    private var planTask: Task<Void, Never>?
     /// Presents the picker. SwiftUI clears it when the picker dismisses, before the completion runs,
     /// so the source the completion needs is kept apart in `pickedSource`.
     @Published var picking: ImportSource? { didSet { if let p = picking { pickedSource = p } } }
@@ -207,8 +217,31 @@ final class ImportModel: ObservableObject {
                 screen = .failed(source, String(localized: "That file has no items to import. Choose the file \(source.name) saved when you exported, or pick another source."))
             } else {
                 screen = .preview(ImportPending(source: source, fileName: f.fileName, size: data.count, data: data, preview: p, format: fmt, password: password))
+                refreshPlan()
             }
         }
+    }
+
+    /// Works out, off the main thread, what updating matching items would do in the target vault (all import paths,
+    /// file and Credential Exchange, end up here). Switches "Update matching items" on when the vault has items.
+    func refreshPlan() {
+        planTask?.cancel()
+        guard case .preview(let p) = screen, let s = session, let vid = targetVaultId else { return }
+        let fmt = p.format, data = p.data, pw = p.password
+        planTask = Task {
+            let plan = try? await Task.detached(priority: .userInitiated) { try s.importPlan(vaultId: vid, format: fmt, data: data, password: pw) }.value
+            guard !Task.isCancelled, case .preview(var cur) = screen, cur.data == p.data else { return }
+            let first = cur.plan == nil
+            cur.plan = plan
+            if first || plan == nil { cur.updateMatching = (plan?.existing ?? 0) > 0 }
+            screen = .preview(cur)
+        }
+    }
+
+    func setUpdateMatching(_ on: Bool) {
+        guard case .preview(var p) = screen else { return }
+        p.updateMatching = on
+        screen = .preview(p)
     }
 
     /// The picker's completion: loads with the source captured when the picker opened.
@@ -223,16 +256,16 @@ final class ImportModel: ObservableObject {
     /// Writes into the chosen vault off the main thread. A thrown commit shows the failed screen with the error as body.
     func commit(_ p: ImportPending, session: PassSession, vaultId: String) async {
         screen = .running(p)
-        let fmt = p.format, data = p.data, pw = p.password
+        let fmt = p.format, data = p.data, pw = p.password, upd = p.updateMatching
         let r: Result<ImportOutcome, Error> = await Task.detached(priority: .userInitiated) {
-            do { return .success(try session.importCommit(vaultId: vaultId, format: fmt, data: data, password: pw)) } catch { return .failure(error) }
+            do { return .success(try session.importCommitMode(vaultId: vaultId, format: fmt, data: data, password: pw, updateMatching: upd)) } catch { return .failure(error) }
         }.value
         switch r {
         case .failure(let e): screen = .failed(p.source, AppModel.message(e))
         case .success(let o):
             let skipped = p.preview.skipped + o.failed
-            screen = .done(ImportDone(source: p.source, fileName: p.fileName, imported: Int(o.imported), found: p.found,
-                                      skipped: skipped, partial: !o.failed.isEmpty))
+            screen = .done(ImportDone(source: p.source, fileName: p.fileName, imported: Int(o.imported), updated: Int(o.updated), unchanged: Int(o.unchanged),
+                                      duplicates: Int(o.duplicatesFound), found: p.found, skipped: skipped, partial: !o.failed.isEmpty))
         }
     }
 
@@ -338,6 +371,7 @@ struct LocalImportView: View {
         .modifier(SettingsImportChrome(active: inSettings, atOffer: { if case .offer = model.screen { return true } else { return false } }(),
                                        back: { filePassword = ""; model.screen = .offer }))
         .onAppear {
+            model.session = app.session
             model.targetVaultId = app.selected?.id
             takeExchange()
             #if DEBUG
@@ -485,6 +519,7 @@ struct LocalImportView: View {
                 }.card(t)
             }
             if app.vaults.count > 1 { targetPicker }
+            modeRow(p)
             Spacer(minLength: 0)
             PrimaryButton(title: "Import \(p.preview.total) \(p.preview.total == 1 ? "item" : "items")", busy: false, id: "import-commit") {
                 guard let vid = model.targetVaultId ?? app.selected?.id else {
@@ -496,6 +531,30 @@ struct LocalImportView: View {
             }
         }.padding(.horizontal, 20).padding(.bottom, 12)
         .modifier(SetupBack(active: !inSettings) { model.screen = .offer })
+    }
+
+    /// "Update matching items" (default on when the vault has items) or "Add everything as new", with the counts.
+    private func modeRow(_ p: ImportPending) -> some View {
+        let total = Int(p.preview.total)
+        let sub: String
+        if let c = p.plan, p.updateMatching {
+            sub = String(localized: "\(c.updated) will be updated, \(c.added) added, \(c.unchanged) unchanged")
+                + (c.duplicatesFound > 0 ? String(localized: ". \(c.duplicatesFound) duplicates found, left as they are.") : "")
+        } else if p.updateMatching {
+            sub = String(localized: "Checking what is already in your vault…")
+        } else {
+            sub = String(localized: "\(total) will be added as new items. Items already in your vault stay as they are.")
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionLabel(String(localized: "IF ITEMS ARE ALREADY IN YOUR VAULT"))
+            Toggle(isOn: Binding(get: { p.updateMatching }, set: { model.setUpdateMatching($0) })) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Update matching items").font(.body)
+                    Text(sub).font(.callout).foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("import-mode-counts")
+                }
+            }.padding(.horizontal, 16).padding(.vertical, 12).card(t).accessibilityIdentifier("import-update-matching")
+        }
     }
 
     private var targetPicker: some View {
@@ -537,9 +596,12 @@ struct LocalImportView: View {
     // PI-O62 / PI-O62b
     private func done(_ d: ImportDone) -> some View {
         let skipped = d.skipped.count
-        let title = d.partial ? "Imported most of it" : "\(d.imported) \(d.imported == 1 ? "item" : "items") imported"
+        let title = d.partial ? "Imported most of it"
+            : d.updated > 0 ? "\(d.imported) added, \(d.updated) updated"
+            : "\(d.imported) \(d.imported == 1 ? "item" : "items") imported"
         let body: String
         if d.partial { body = "\(d.imported) of \(d.found) imported. The \(skipped) skipped are listed with a reason. Nothing else was changed." }
+        else if d.updated > 0 || d.unchanged > 0 { body = "\(d.unchanged) were already up to date." + (d.duplicates > 0 ? " \(d.duplicates) duplicates found in your vault were left as they are." : "") }
         else if skipped > 0 { body = "They're encrypted in your vault on this iPhone. The \(skipped) skipped are in the report." }
         else { body = "They're encrypted in your vault on this iPhone." }
         return VStack(spacing: Space.lg) {

@@ -20,14 +20,14 @@
 //! credential alone becomes a Password item. Credential types this importer does not know are
 //! listed in [Preview::skipped] with their type, never dropped silently. Timestamps in CXF are unix seconds.
 
-use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use beebeeb_core::webauthn_cred::CredentialKey;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, Passkey, Section};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-use crate::{Builder, Import, ImportError, add_field, add_url};
+use crate::{add_field, add_url, Builder, Import, ImportError};
 
 fn bad(m: impl Into<String>) -> ImportError {
     ImportError::Format("cxf", m.into())
@@ -577,6 +577,7 @@ fn item(
     now_ms: i64,
     cols: &Collections,
     titles: &HashMap<String, String>,
+    ns: &str,
     b: &mut Builder,
 ) {
     let creds = arr(it, "credentials");
@@ -613,6 +614,13 @@ fn item(
     let created = secs_any(it, &["creationAt", "created"]).unwrap_or(now_ms);
     let mut out = Item::from_template(item_type, "", created);
     out.updated = secs_any(it, &["modifiedAt", "lastModified"]).unwrap_or(created);
+    let src = text(it, "id");
+    if !src.is_empty() {
+        out.extra.insert(
+            crate::SOURCE_ID.to_string(),
+            Value::String(format!("cxf:{ns}:{src}")),
+        );
+    }
     out.favorite = it.get("favorite").and_then(Value::as_bool).unwrap_or(false);
     out.tags = arr(it, "tags")
         .iter()
@@ -820,6 +828,13 @@ pub(crate) fn import(bytes: &[u8], now_ms: i64) -> Result<Import, ImportError> {
         .and_then(Value::as_array)
         .ok_or_else(|| bad("no accounts"))?;
     let mut b = Builder::default();
+    // The sending app namespaces its item ids, so two exporters that reuse an id never collide.
+    let ns = v
+        .get("exporterDisplayName")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
     for a in accounts {
         let cols = collections(a);
         let titles: HashMap<String, String> = arr(a, "items")
@@ -828,7 +843,7 @@ pub(crate) fn import(bytes: &[u8], now_ms: i64) -> Result<Import, ImportError> {
             .filter(|(id, t)| !id.is_empty() && !t.is_empty())
             .collect();
         for it in arr(a, "items") {
-            item(it, now_ms, &cols, &titles, &mut b);
+            item(it, now_ms, &cols, &titles, &ns, &mut b);
         }
         b.collections(cols.paths);
     }

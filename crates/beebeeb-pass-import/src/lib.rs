@@ -21,6 +21,7 @@ mod keeper_json;
 mod lastpass;
 mod nordpass;
 mod onepassword;
+mod plan;
 mod proton_csv;
 mod proton_json;
 mod safari;
@@ -32,7 +33,17 @@ use beebeeb_pass::model::{Field, FieldKind, Item};
 
 pub use bitwarden::import_bitwarden_json;
 pub use chrome::import_chrome_csv;
+pub use plan::{
+    cleanup_candidates, fingerprint, is_imported, plan, source_id, Action, Plan,
+};
 pub use onepassword::{import_1password_csv, import_1pux, import_1pux_data};
+
+/// `extra` key: the source app's own id for the item (`cxf:<exporter>:<id>`), for matching a re-import.
+pub const SOURCE_ID: &str = "import_source_id";
+/// `extra` key: the format id of the import that wrote the item. Its presence marks the item as imported.
+pub const IMPORTED_FROM: &str = "imported_from";
+/// `extra` key: the tags the import applied, so an update replaces those and keeps the ones the user added.
+pub const SOURCE_TAGS: &str = "import_tags";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
@@ -318,7 +329,20 @@ pub fn import(
     now_ms: i64,
     password: Option<&str>,
 ) -> Result<Import, ImportError> {
-    dispatch(format, bytes, now_ms, password).map_err(ImportError::typed)
+    let mut r = dispatch(format, bytes, now_ms, password).map_err(ImportError::typed)?;
+    for it in &mut r.items {
+        it.extra.insert(
+            IMPORTED_FROM.to_string(),
+            serde_json::Value::String(format.id().to_string()),
+        );
+        it.extra.insert(
+            SOURCE_TAGS.to_string(),
+            serde_json::Value::Array(
+                it.tags.iter().cloned().map(serde_json::Value::String).collect(),
+            ),
+        );
+    }
+    Ok(r)
 }
 
 fn dispatch(

@@ -181,6 +181,10 @@ fn norm(mut i: Item) -> Item {
         p.id.clear();
         p.created = 0;
     }
+    // What the import writes about itself (source id, marker, imported tags) is not item content.
+    i.extra.remove(beebeeb_pass_import::SOURCE_ID);
+    i.extra.remove(beebeeb_pass_import::IMPORTED_FROM);
+    i.extra.remove(beebeeb_pass_import::SOURCE_TAGS);
     i
 }
 

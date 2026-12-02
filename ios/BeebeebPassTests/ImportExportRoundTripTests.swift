@@ -17,13 +17,13 @@ final class ImportExportRoundTripTests: XCTestCase {
 
     private func json(_ o: [String: Any]) -> String { String(data: try! JSONSerialization.data(withJSONObject: o), encoding: .utf8)! }
 
-    /// The stored items as dictionaries, without what an import renews on purpose (timestamps) or adds (the vault tag).
+    /// The stored items as dictionaries, without what an import renews on purpose (timestamps), adds (the vault tag) or records about itself (import marker).
     private func items(_ s: PassSession, _ vault: String) throws -> [[String: Any]] {
         let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(try s.pullItems(vaultId: vault, since: 0).utf8)) as? [String: Any])
         let list = try XCTUnwrap(root["items"] as? [[String: Any]])
         return list.compactMap { $0["item"] as? [String: Any] }.map { i in
             var i = i
-            for k in ["created", "updated", "tags"] { i.removeValue(forKey: k) }
+            for k in ["created", "updated", "tags", "imported_from", "import_tags", "import_source_id"] { i.removeValue(forKey: k) }
             return i
         }.sorted { ($0["title"] as? String ?? "") < ($1["title"] as? String ?? "") }
     }
