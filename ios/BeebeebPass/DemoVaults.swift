@@ -50,7 +50,7 @@ enum DemoVaults {
         case 11: return Spec(title: "GitHub", host: "github.com", user: "anna", password: fill, tags: ["work"])
         case 12: return Spec(title: "Dropbox", host: "dropbox.com", user: "anna@example.com", password: fill)
         case 13, 14, 15: return Spec(title: "Archive login \(i - 12)", host: "archive\(i - 12).example.com", user: "anna", password: fill, ageDays: 900, updatedDays: 400 + i * 10)
-        case 16: return Spec(type: "identity", title: "Anna Example", extra: [("full name", "text", "Anna Example"), ("email", "text", "anna@example.com"), ("phone", "text", "+31 6 12345678")], tags: ["personal"])
+        case 16: return Spec(type: "identity", title: "Anna Example", tags: ["personal"], extra: [("full name", "text", "Anna Example"), ("email", "text", "anna@example.com"), ("phone", "text", "+31 6 12345678")])
         case 17: return Spec(type: "note", title: "Wi-Fi at home", notes: "Router in the hall cupboard.", tags: ["home"])
         case 18: return Spec(type: "card", title: "Example Visa", extra: [("cardholder", "text", "A Example"), ("number", "hidden", "4111111111111111"), ("expiry", "text", "12/29"), ("cvc", "hidden", "123")])
         default:
