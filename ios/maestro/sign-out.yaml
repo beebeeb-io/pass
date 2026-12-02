@@ -2,7 +2,8 @@
 appId: ${MAESTRO_APP_ID}
 # Sign out asks first (PI-O19 sheet); a signed-out app shows the sign-in form, with Welcome one step back.
 ---
-- tapOn: { text: "Settings" }   # iOS 26 tab bar buttons expose no id to maestro: tap by label
+- tapOn: { id: account-menu }   # Settings is in the account menu (P1W-04), pushed on the current tab
+- tapOn: { id: menu-settings }
 - scrollUntilVisible: { element: { id: sign-out }, centerElement: true }
 - tapOn: { id: sign-out }
 - tapOn: { id: confirm-sign-out }
