@@ -19,6 +19,7 @@ mod emergency;
 mod export;
 mod health;
 mod history;
+mod import_vaults;
 mod link;
 mod local;
 mod lock;

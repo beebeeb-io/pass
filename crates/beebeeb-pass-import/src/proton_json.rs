@@ -3,7 +3,8 @@
 //! Layout: `{"version","userId","encrypted":false,"vaults":{"<shareId>":{"name","items":[{"data":
 //! {"metadata":{"name","note"},"extraFields":[…],"type","content":{…}},"state","aliasEmail","pinned",
 //! "createTime","modifyTime","files"}]}}}`; times are unix seconds, `state` 2 is trash. The vault name
-//! becomes a tag. Aliases: the alias address is kept in the notes, the alias itself cannot be created.
+//! becomes a tag and the item's source vault (`Import::item_vaults`). Aliases: the alias address is kept in
+//! the notes, the alias itself cannot be created.
 
 use std::io::Read;
 
@@ -618,8 +619,35 @@ fn import_plain(data: &[u8], now_ms: i64) -> Result<Import, ImportError> {
                     };
                 }
             }
-            b.push(item);
+            b.push_in_vault(item, vault_name);
         }
     }
     Ok(b.finish())
+}
+
+#[cfg(test)]
+mod vault_tests {
+    use super::*;
+
+    #[test]
+    fn every_item_records_its_source_vault_in_order() {
+        let data = include_bytes!("../tests/fixtures/proton-3-vaults.json");
+        let r = import(data, 1, None).unwrap();
+        assert_eq!(r.item_vaults.len(), r.items.len());
+        for (i, it) in r.items.iter().enumerate() {
+            let v = r.vault_of(i).unwrap();
+            assert!(
+                it.tags.iter().any(|t| t == v),
+                "the vault tag stays at parse time"
+            );
+        }
+        let mut names: Vec<(&str, usize)> = r
+            .preview
+            .vaults
+            .iter()
+            .map(|(n, c)| (n.as_str(), *c))
+            .collect();
+        names.sort();
+        assert_eq!(names, vec![("Family", 2), ("Personal", 4), ("Work", 3)]);
+    }
 }

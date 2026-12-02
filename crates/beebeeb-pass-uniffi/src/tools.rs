@@ -38,6 +38,33 @@ pub struct CollectionCount {
     pub count: u64,
 }
 
+/// A source vault (Proton Pass) with its items; `import_commit_into_vaults` keeps it as a vault.
+#[derive(uniffi::Record, Debug)]
+pub struct ImportVaultCount {
+    pub name: String,
+    pub items: u64,
+}
+
+/// What one Beebeeb vault received from `import_commit_into_vaults`.
+#[derive(uniffi::Record, Debug)]
+pub struct ImportVaultResult {
+    /// The vault's name (the source vault's name when it was created).
+    pub name: String,
+    pub vault_id: String,
+    /// The import created this vault.
+    pub created: bool,
+    pub imported: u64,
+    pub updated: u64,
+    pub unchanged: u64,
+}
+
+#[derive(uniffi::Record, Debug)]
+pub struct ImportVaultsOutcome {
+    pub vaults: Vec<ImportVaultResult>,
+    /// Items that were not written, as `label: reason`.
+    pub failed: Vec<String>,
+}
+
 #[derive(uniffi::Record, Debug)]
 pub struct ImportPreview {
     pub total: u64,
@@ -49,6 +76,8 @@ pub struct ImportPreview {
     pub other: u64,
     pub skipped: Vec<SkippedItem>,
     pub collections: Vec<CollectionCount>,
+    /// Source vaults, in the order the parser met them; empty for sources without vaults.
+    pub vaults: Vec<ImportVaultCount>,
 }
 
 /// `otpauth://` URI or bare base32 secret -> the code at `unix_secs`.
@@ -162,6 +191,14 @@ pub(crate) fn preview_of(import: &Import) -> ImportPreview {
             .map(|(name, n)| CollectionCount {
                 name: name.clone(),
                 count: *n as u64,
+            })
+            .collect(),
+        vaults: p
+            .vaults
+            .iter()
+            .map(|(name, n)| ImportVaultCount {
+                name: name.clone(),
+                items: *n as u64,
             })
             .collect(),
     }

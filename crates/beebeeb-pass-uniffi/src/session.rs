@@ -639,7 +639,7 @@ pub struct CleanupOutcome {
 const LEGACY_BATCH: usize = 10;
 
 /// The vault's cached items after a pull, oldest first (a stable order for "the first match").
-fn live_items(c: &mut Client, vid: &Uuid) -> R<Vec<(Uuid, Item)>> {
+pub(crate) fn live_items(c: &mut Client, vid: &Uuid) -> R<Vec<(Uuid, Item)>> {
     use beebeeb_pass::cache::PassCache;
     block_on(c.pull(vid))?;
     let mut v: Vec<(Uuid, Item)> = c
@@ -659,7 +659,7 @@ fn live_items(c: &mut Client, vid: &Uuid) -> R<Vec<(Uuid, Item)>> {
 /// The offline store rewrites its whole file on every write: one write per item is quadratic (about 1000
 /// items = 1000 rewrites of a growing file, long enough for iOS to suspend the app mid-import). A crash
 /// loses at most the batch in flight.
-fn write_batched(
+pub(crate) fn write_batched(
     client: &mut Client,
     vid: &Uuid,
     jobs: Vec<(Uuid, Item, bool)>,
