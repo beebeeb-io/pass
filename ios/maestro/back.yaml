@@ -1,6 +1,6 @@
 # The variant's bundle id: scripts/ios-lib.sh exports MAESTRO_APP_ID from PASS_VARIANT (default prod on the simulator).
 appId: ${MAESTRO_APP_ID}
-# Back from an item lands on the screen it was opened from (Home, with the floating bar: tab-home); back from a Settings page on Settings.
+# Back from an item lands on the screen it was opened from (Home, with the system tab bar: tab-home); back from a Settings page on Settings.
 ---
 - tapOn:
     id: BackButton

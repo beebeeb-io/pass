@@ -9,31 +9,65 @@ final class PrebuiltTabs: ObservableObject {
     @Published var building = false
 }
 
-/// Root of the unlocked app: three tabs (Home, Vaults, Health), one NavigationStack each, and the floating bar on each tab's
-/// root screen only. The system tab bar is hidden; a pushed screen (item, list, Settings) has no bar.
+/// The tabs of the unlocked app: Home, Vaults, Health and the search tab (the system's round search button beside the tab
+/// bar). Raw values are the DEBUG `BBDebugTab` numbers; 3 is not a tab ("open Settings on Home").
+enum MainTab: Int, CaseIterable {
+    case home = 0, vaults = 1, health = 2, search = 4
+
+    var title: LocalizedStringKey {
+        switch self { case .home: "Home"; case .vaults: "Vaults"; case .health: "Health"; case .search: "Search" }
+    }
+    var symbol: String {
+        switch self { case .home: "house"; case .vaults: "list.bullet.rectangle"; case .health: "shield"; case .search: "magnifyingglass" }
+    }
+    var identifier: String {
+        switch self { case .home: "tab-home"; case .vaults: "tab-vaults"; case .health: "tab-health"; case .search: "search-button" }
+    }
+}
+
+/// Switches the main tab from inside a tab (Home's score row opens Health). MainTabs sets it; the default does nothing.
+struct SelectTabAction {
+    let action: @MainActor (MainTab) -> Void
+    init(_ action: @escaping @MainActor (MainTab) -> Void = { _ in }) { self.action = action }
+    @MainActor func callAsFunction(_ tab: MainTab) { action(tab) }
+}
+
+private struct SelectTabKey: EnvironmentKey { static let defaultValue = SelectTabAction() }
+extension EnvironmentValues {
+    var selectTab: SelectTabAction {
+        get { self[SelectTabKey.self] }
+        set { self[SelectTabKey.self] = newValue }
+    }
+}
+
+/// Root of the unlocked app (NUI-Root): the system `TabView` with Home, Vaults and Health and the search tab, one
+/// NavigationStack each with the `AccountRoute` destinations. The system tab bar shows on tab roots and pushed screens.
 struct MainTabs: View {
     #if DEBUG
-    @State private var tab = MainTab(rawValue: min(UserDefaults.standard.integer(forKey: "BBDebugTab"), 2)) ?? .home   // po-i13: BBDebugTab 3 opens Settings without a tap
+    @State private var tab = MainTabs.debugTab()   // po-i13: BBDebugTab 0-2 a tab, 3 Settings on Home, 4 Search
     #else
     @State private var tab = MainTab.home
     #endif
     @EnvironmentObject private var app: AppModel
     @ObservedObject private var exchange = CredentialExchangeInbox.shared
     @State private var showExchangeImport = false
-    @State private var showSearch = false
     @State private var paths: [MainTab: NavigationPath] = [:]
+
+    #if DEBUG
+    private static func debugTab() -> MainTab {
+        let n = UserDefaults.standard.integer(forKey: "BBDebugTab")
+        return n == 3 ? .home : (MainTab(rawValue: n) ?? .home)
+    }
+    #endif
 
     private func path(_ t: MainTab) -> Binding<NavigationPath> {
         Binding(get: { paths[t] ?? NavigationPath() }, set: { paths[t] = $0 })
     }
 
-    /// One tab: its own stack, the bar under its root screen only (a pushed screen is not the root, so it has none).
+    /// One tab: its own stack and the account screens (Settings, Activity) it can push.
     private func stack<Root: View>(_ t: MainTab, @ViewBuilder root: () -> Root) -> some View {
         NavigationStack(path: path(t)) {
             root()
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    FloatingTabBar(selection: $tab) { showSearch = true }.padding(.bottom, Space.sm)
-                }
                 .navigationDestination(for: AccountRoute.self) { route in
                     switch route {
                     case .settings: SettingsView()
@@ -41,33 +75,26 @@ struct MainTabs: View {
                     }
                 }
         }
-        .toolbarVisibility(.hidden, for: .tabBar)
     }
 
-    /// Pushes on the current tab; from Search, Search closes first.
+    /// Pushes on the current tab's stack (Search included: it is a tab with its own stack).
     private func push(_ route: AccountRoute) {
-        let current = tab
-        if showSearch {
-            showSearch = false
-            Task { try? await Task.sleep(for: .milliseconds(400)); paths[current, default: NavigationPath()].append(route) }
-        } else {
-            paths[current, default: NavigationPath()].append(route)
-        }
+        paths[tab, default: NavigationPath()].append(route)
     }
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("Home", systemImage: "house", value: MainTab.home) { stack(.home) { HomeView() } }
+                .accessibilityIdentifier("tab-home")
             Tab("Vaults", systemImage: "list.bullet.rectangle", value: MainTab.vaults) { stack(.vaults) { VaultsTabView() } }
+                .accessibilityIdentifier("tab-vaults")
             Tab("Health", systemImage: "shield", value: MainTab.health) { stack(.health) { HealthTabView() } }
+                .accessibilityIdentifier("tab-health")
+            Tab(value: MainTab.search, role: .search) { stack(.search) { SearchView() } }
+                .accessibilityIdentifier("search-button")
         }
-        .toolbarVisibility(.hidden, for: .tabBar)
         .environment(\.selectTab, SelectTabAction { tab = $0 })
         .environment(\.accountPush, AccountPushAction { push($0) })
-        .fullScreenCover(isPresented: $showSearch) {
-            NavigationStack { SearchView() }
-                .environment(\.accountPush, AccountPushAction { push($0) })
-        }
         #if DEBUG
         .onAppear { if UserDefaults.standard.integer(forKey: "BBDebugTab") == 3 { paths[.home, default: NavigationPath()].append(AccountRoute.settings) } }
         #endif
