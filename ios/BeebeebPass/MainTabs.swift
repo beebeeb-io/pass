@@ -9,32 +9,69 @@ final class PrebuiltTabs: ObservableObject {
     @Published var building = false
 }
 
-/// Root of the unlocked app: the system tab bar, one NavigationStack per tab.
+/// Root of the unlocked app: three tabs (Home, Vaults, Health), one NavigationStack each, and the floating bar on each tab's
+/// root screen only. The system tab bar is hidden; a pushed screen (item, list, Settings) has no bar.
 struct MainTabs: View {
     #if DEBUG
-    @State private var tab = UserDefaults.standard.integer(forKey: "BBDebugTab")   // po-i13: opens Settings without a tap
+    @State private var tab = MainTab(rawValue: min(UserDefaults.standard.integer(forKey: "BBDebugTab"), 2)) ?? .home   // po-i13: BBDebugTab 3 opens Settings without a tap
     #else
-    @State private var tab = 0
+    @State private var tab = MainTab.home
     #endif
     @EnvironmentObject private var app: AppModel
     @ObservedObject private var exchange = CredentialExchangeInbox.shared
     @State private var showExchangeImport = false
+    @State private var showSearch = false
+    @State private var paths: [MainTab: NavigationPath] = [:]
+
+    private func path(_ t: MainTab) -> Binding<NavigationPath> {
+        Binding(get: { paths[t] ?? NavigationPath() }, set: { paths[t] = $0 })
+    }
+
+    /// One tab: its own stack, the bar under its root screen only (a pushed screen is not the root, so it has none).
+    private func stack<Root: View>(_ t: MainTab, @ViewBuilder root: () -> Root) -> some View {
+        NavigationStack(path: path(t)) {
+            root()
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    FloatingTabBar(selection: $tab) { showSearch = true }.padding(.bottom, Space.sm)
+                }
+                .navigationDestination(for: AccountRoute.self) { route in
+                    switch route {
+                    case .settings: SettingsView()
+                    case .activity: ActivityView()
+                    }
+                }
+        }
+        .toolbarVisibility(.hidden, for: .tabBar)
+    }
+
+    /// Pushes on the current tab; from Search, Search closes first.
+    private func push(_ route: AccountRoute) {
+        let current = tab
+        if showSearch {
+            showSearch = false
+            Task { try? await Task.sleep(for: .milliseconds(400)); paths[current, default: NavigationPath()].append(route) }
+        } else {
+            paths[current, default: NavigationPath()].append(route)
+        }
+    }
+
     var body: some View {
         TabView(selection: $tab) {
-            Tab("Vault", systemImage: "key", value: 0) {
-                NavigationStack { VaultListView() }
-            }
-            .accessibilityIdentifier("tab-vault")
-            Tab("Activity", systemImage: "waveform.path.ecg", value: 1) {
-                NavigationStack { ActivityView() }
-            }
-            .accessibilityIdentifier("tab-activity")
-            Tab("Settings", systemImage: "gearshape", value: 2) {
-                NavigationStack { SettingsView() }
-            }
-            .accessibilityIdentifier("settings")
+            Tab("Home", systemImage: "house", value: MainTab.home) { stack(.home) { HomeView() } }
+            Tab("Vaults", systemImage: "list.bullet.rectangle", value: MainTab.vaults) { stack(.vaults) { VaultsTabView() } }
+            Tab("Health", systemImage: "shield", value: MainTab.health) { stack(.health) { HealthTabView() } }
         }
-        .onChange(of: app.vaultTabRequests) { _, _ in tab = 0 }
+        .toolbarVisibility(.hidden, for: .tabBar)
+        .environment(\.selectTab, SelectTabAction { tab = $0 })
+        .environment(\.accountPush, AccountPushAction { push($0) })
+        .fullScreenCover(isPresented: $showSearch) {
+            NavigationStack { SearchView() }
+                .environment(\.accountPush, AccountPushAction { push($0) })
+        }
+        #if DEBUG
+        .onAppear { if UserDefaults.standard.integer(forKey: "BBDebugTab") == 3 { paths[.home, default: NavigationPath()].append(AccountRoute.settings) } }
+        #endif
+        .onChange(of: app.vaultTabRequests) { _, _ in tab = .home }
         .modifier(AutoLockWatcher())
         // Credential Exchange: another app's export waits in the inbox until the vault is unlocked (this view only exists then).
         .onAppear { if exchange.pending != nil { showExchangeImport = true } }

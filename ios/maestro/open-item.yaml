@@ -1,5 +1,7 @@
 # The variant's bundle id: scripts/ios-lib.sh exports MAESTRO_APP_ID from PASS_VARIANT (default prod on the simulator).
 appId: ${MAESTRO_APP_ID}
+# Home lists the item (Recently added or Favorites); the open item has no bar.
 ---
+- extendedWaitUntil: { visible: { id: "row-Northwind CRM" }, timeout: 20000 }
 - tapOn: { id: "row-Northwind CRM" }
 - extendedWaitUntil: { visible: { id: field-password }, timeout: 10000 }
