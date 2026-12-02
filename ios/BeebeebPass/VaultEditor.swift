@@ -49,12 +49,11 @@ struct VaultEditor: View {
             Group {
                 if allowed { form } else { locked }
             }
-            .background(t.bg.ignoresSafeArea())
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.foregroundStyle(t.text).accessibilityIdentifier("vault-cancel")
+                    Button("Cancel", role: .cancel) { dismiss() }.accessibilityIdentifier("vault-cancel")
                 }
                 if allowed {
                     ToolbarItem(placement: .confirmationAction) {
@@ -72,59 +71,49 @@ struct VaultEditor: View {
     }
 
     private var locked: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "lock").font(.largeTitle).foregroundStyle(t.textSecondary).accessibilityHidden(true)
-            Text("Only the owner or a manager can edit this vault.").font(.body).foregroundStyle(t.textSecondary)
-                .multilineTextAlignment(.center)
-        }
-        .padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityIdentifier("vault-readonly")
+        ContentUnavailableView("Only the owner or a manager can edit this vault.", systemImage: "lock")
+            .accessibilityIdentifier("vault-readonly")
     }
 
     private var form: some View {
-        ScrollView {
-            VStack(spacing: 22) {
-                VaultBadge(vault: preview, size: 72).padding(.top, 8)
-                    .accessibilityHidden(true).accessibilityIdentifier("vault-preview")
-                section(String(localized: "Name")) {
-                    TextField("Vault name", text: $name)
-                        .focused($nameFocused).submitLabel(.done).autocorrectionDisabled()
-                        .padding(.horizontal, 16).frame(minHeight: 48)
-                        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
-                        .accessibilityIdentifier("vault-name")
-                    if taken {
-                        Label("You already have a vault with this name.", systemImage: "exclamationmark.circle")
-                            .font(.subheadline).foregroundStyle(t.redText)
-                            .accessibilityElement(children: .combine).accessibilityIdentifier("vault-name-taken")
-                    }
+        Form {
+            Section {
+                TextField("Vault name", text: $name)
+                    .focused($nameFocused).submitLabel(.done).autocorrectionDisabled()
+                    .accessibilityIdentifier("vault-name")
+            } header: {
+                VStack(spacing: 12) {
+                    VaultBadge(vault: preview, size: 72).frame(maxWidth: .infinity)
+                        .accessibilityHidden(true).accessibilityIdentifier("vault-preview")
+                    Text("Name").frame(maxWidth: .infinity, alignment: .leading)
                 }
-                section(String(localized: "Icon")) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: tile), spacing: 10)], spacing: 10) {
-                        ForEach(VaultIcon.allCases) { i in iconButton(i) }
-                    }
-                    .padding(14).background(t.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+                .textCase(nil)
+            } footer: {
+                if taken {
+                    Text("You already have a vault with this name.").foregroundStyle(t.redText)
+                        .accessibilityIdentifier("vault-name-taken")
                 }
-                section(String(localized: "Colour")) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: swatch), spacing: 12)], spacing: 12) {
-                        ForEach(Array(VaultColor.allCases.enumerated()), id: \.element) { n, c in swatchButton(c, n + 1) }
-                    }
-                    .padding(14).background(t.card, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
-                }
-                if let notice { Label(notice, systemImage: "arrow.triangle.2.circlepath").font(.subheadline).foregroundStyle(t.text)
-                    .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("vault-conflict") }
-                ErrorLine(text: failure)
             }
-            .padding(.horizontal, 16).padding(.bottom, 24)
+            Section("Icon") {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: tile), spacing: 10)], spacing: 10) {
+                    ForEach(VaultIcon.allCases) { i in iconButton(i) }
+                }
+                .padding(.vertical, 6)
+            }
+            Section("Colour") {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: swatch), spacing: 12)], spacing: 12) {
+                    ForEach(Array(VaultColor.allCases.enumerated()), id: \.element) { n, c in swatchButton(c, n + 1) }
+                }
+                .padding(.vertical, 6)
+            }
+            if notice != nil || failure != nil {
+                Section {
+                    if let notice { Label(notice, systemImage: "arrow.triangle.2.circlepath").accessibilityIdentifier("vault-conflict") }
+                    ErrorLine(text: failure)
+                }
+            }
         }
         .scrollDismissesKeyboard(.interactively)
-    }
-
-    private func section<C: View>(_ title: String, @ViewBuilder content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
-                .accessibilityAddTraits(.isHeader)
-            content()
-        }
     }
 
     private func iconButton(_ i: VaultIcon) -> some View {
