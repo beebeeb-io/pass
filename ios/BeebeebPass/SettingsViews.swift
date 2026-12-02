@@ -181,6 +181,8 @@ struct SettingsView: View {
     @ViewBuilder private var dataRows: some View {
         NavigationLink { ImportView(entry: .settings) } label: { row("square.and.arrow.down", "Import", nil) }
             .accessibilityIdentifier("settings-import")
+        NavigationLink { ImportCleanupView() } label: { row("trash", "Delete imported items…", nil) }
+            .accessibilityIdentifier("settings-import-cleanup")
         NavigationLink { ExportView() } label: { row("square.and.arrow.up", "Export", nil) }
             .accessibilityIdentifier("settings-export")
     }
