@@ -3,7 +3,7 @@ import SwiftUI
 // Health: the PI-25 summary and the PI-25b lists (moved here unchanged from SettingsViews.swift, so Settings > Health
 // opens the same screen), the store the Health tab and Home's score row read, and the Health tab (08).
 
-/// Counts out of the health report JSON `{weak, reused, http, missing_2fa, old, breached}` (arrays or numbers).
+/// Counts out of the health report JSON `{weak, reused, http, missing2fa, old, breached}` (arrays or numbers).
 struct HealthSummary {
     let obj: [String: Any]
     init(json: String) { obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:] }
@@ -18,103 +18,14 @@ struct HealthSummary {
         if let v = obj[k] { add(v) }
         return out
     }
-    var total: Int { ["weak", "reused", "http", "missing_2fa", "old"].reduce(0) { $0 + count($1) } }
+    /// Items behind `k`: reused counts every item of every group, so a row's count equals the rows in its list.
+    func itemCount(_ k: String) -> Int { obj[k] is [Any] ? ids(k).count : count(k) }
+    var total: Int { ["weak", "reused", "http", "missing2fa", "old"].reduce(0) { $0 + count($1) } }
 }
 
-/// PI-25: health report.
+/// Settings > Health: the same content as the Health tab (one copy of the logic).
 struct HealthView: View {
-    @EnvironmentObject var app: AppModel
-    @Environment(\.theme) private var t
-    @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 30
-    @ScaledMetric(relativeTo: .body) private var ring: CGFloat = 64
-    @State private var sum: HealthSummary?
-    @State private var err: String?
-    @State private var checkedAt = Date()
-    @Environment(\.dynamicTypeSize) private var typeSize
-    private let rows: [(String, String, LocalizedStringResource, LocalizedStringResource)] = [
-        ("weak", "exclamationmark.circle", "Weak passwords", "These passwords are easy to guess. Change them to something stronger."),
-        ("reused", "heart", "Reused passwords", "These items use the same password. If one site leaks it, both are open."),
-        ("old", "clock", "Not changed in a year", "These passwords have not changed for over a year."),
-        ("missing_2fa", "clock", "Two-step sites, no code saved", "These sites offer two-factor sign-in, but it is not set up here.")]
-
-    private func iconTile(_ icon: String, tint: Color? = nil, fill: Color? = nil) -> some View {
-        Image(systemName: icon).font(.subheadline).foregroundStyle(tint ?? Color.primary).frame(width: tile, height: tile)
-            .background(fill ?? t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityHidden(true)
-    }
-    private var checkedLabel: String {
-        // English keeps the frames' "2 Nov, 08:50"; every other language gets its own order and month names.
-        let english = Locale.current.language.languageCode == .english
-        return checkedAt.formatted(.dateTime.day().month(.abbreviated).hour().minute(.twoDigits).locale(english ? Locale(identifier: "en_GB") : .current))
-            .replacingOccurrences(of: " at ", with: ", ")
-    }
-
-    /// PI-25b: the reused banner names how many items share a password ("These two items ...").
-    private static func explain(_ k: String, _ text: LocalizedStringResource, _ n: Int) -> String {
-        guard k == "reused", n > 1 else { return String(localized: text) }
-        if n == 2 { return String(localized: "These two items use the same password. If one site leaks it, both are open.") }
-        return String(localized: "These \(n) items use the same password. If one site leaks it, all of them are open.",
-                      comment: "Health, reused passwords: n is 3 or more")
-    }
-
-    var body: some View {
-        List {
-            if let sum {
-                let n = max(app.items.filter { $0.item.password != nil }.count, 1)
-                let score = max(0, 100 - sum.total * 100 / (n * 2))
-                Section {
-                    // The ring beside the summary as PI-25 draws it; above it at the accessibility sizes.
-                    let header = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16)) : AnyLayout(HStackLayout(spacing: 16))
-                    header {
-                        ZStack {
-                            Circle().stroke(t.separator, lineWidth: 6)
-                            Circle().trim(from: 0, to: Double(score) / 100).stroke(t.green, style: StrokeStyle(lineWidth: 6, lineCap: .round)).rotationEffect(.degrees(-90))
-                            Text(Double(score) / 100, format: .percent).font(.caption2.weight(.bold))
-                        }.frame(width: ring, height: ring).padding(3).padding(.leading, 4)
-                            .accessibilityElement(children: .ignore).accessibilityLabel("Health score")
-                            .accessibilityValue(Text(Double(score) / 100, format: .percent)).accessibilityIdentifier("health-score")
-                        VStack(alignment: .leading, spacing: 2) {
-                            (sum.total == 0 ? Text("All healthy") : score >= 60 ? Text("Mostly healthy") : Text("Needs attention")).font(.headline)
-                            Text("Checked on this device on \(checkedLabel).").font(.subheadline).foregroundStyle(t.textSecondary)
-                        }.accessibilityElement(children: .combine).accessibilityIdentifier("health-summary")
-                        if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
-                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                Section {
-                    ForEach(rows, id: \.0) { k, icon, title, explain in
-                        NavigationLink { HealthFixView(title: String(localized: title), explain: Self.explain(k, explain, sum.ids(k).count), ids: sum.ids(k), generate: k == "reused") } label: {
-                            HStack(spacing: 12) {
-                                if k == "weak" { iconTile(icon, tint: t.redText, fill: t.red.opacity(0.15)) } else { iconTile(icon) }
-                                Text(title).lineLimit(typeSize.isAccessibilitySize ? nil : 1); Spacer()
-                                Text(verbatim: sum.count(k).formatted()).font(.caption).foregroundStyle(t.textSecondary).accessibilityIdentifier("health-\(k)")
-                            }
-                        }.accessibilityIdentifier("health-row-\(k)")
-                    }
-                } header: { Text("To fix").font(.footnote).textCase(.uppercase).sectionText() }
-                Section {
-                    HStack(spacing: 12) {
-                        iconTile("shield", tint: t.green, fill: t.green.opacity(0.15))
-                        VStack(alignment: .leading, spacing: 2) {
-                            let b = sum.count("breached")
-                            (b == 0 ? Text("No passwords found in breaches") : Text("^[\(b) password](inflect: true) found in breaches"))
-                                .accessibilityValue(Text(verbatim: "\(b)")).accessibilityIdentifier("health-breached")
-                            Text("Last checked \(checkedLabel)").font(.subheadline).foregroundStyle(t.textSecondary)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                } header: { Text("Breaches").font(.footnote).textCase(.uppercase).sectionText() } footer: {
-                    Text("Checks run on this device. Only a short hash prefix is sent to look up a breach list, never a password.").sectionText()
-                }
-            } else if let err { Section { ErrorLine(text: err) } }
-            else { Section { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40) }.listRowBackground(Color.clear) }
-        }
-        .bbList(t)
-        .navigationTitle("Health").navigationBarTitleDisplayMode(.inline)
-        .task {
-            let s = app.session, ids = app.vaults.map(\.id)
-            do { sum = HealthSummary(json: try await Task.detached { try s.healthReport(vaultIds: ids) }.value); checkedAt = Date() }
-            catch { err = AppModel.message(error) }
-        }
-    }
+    var body: some View { HealthTabView() }
 }
 
 /// PI-25b: the items behind one "To fix" row: the banner, then each item with a Change pill that opens it.
@@ -123,12 +34,14 @@ struct HealthFixView: View {
     @Environment(\.theme) private var t
     let title: String, explain: String
     let ids: [String]
+    @ObservedObject private var index = VaultIndex.shared
+    @StateObject private var shares = ShareModel()
     /// PI-25b: the amber "Generate new passwords" button under the rows.
     var generate = false
     @State private var changing: VaultItem?
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
-        let rows = ids.compactMap { id in app.items.first { $0.id == id } }
+        let rows = ids.compactMap { index.item(id: $0) }
             .sorted { $0.item.title.localizedStandardCompare($1.item.title) == .orderedAscending }
         List {
             Section {
@@ -144,7 +57,7 @@ struct HealthFixView: View {
             Section {
                 if rows.isEmpty { Text("Nothing to fix here.").foregroundStyle(t.textSecondary).frame(maxWidth: .infinity) }
                 ForEach(rows, id: \.id) { r in
-                    NavigationLink { ItemView(row: r) } label: {
+                    NavigationLink { FocusedItemView(row: r).environmentObject(shares) } label: {
                         HStack(spacing: Space.sm) {
                             IconTile(text: String(r.item.title.prefix(1)).uppercased())
                             VStack(alignment: .leading, spacing: 2) {
@@ -166,8 +79,20 @@ struct HealthFixView: View {
                 }
             }
         }
-        .navigationDestination(item: $changing) { ItemView(row: $0) }
+        .navigationDestination(item: $changing) { FocusedItemView(row: $0).environmentObject(shares) }
         .bbList(t).navigationTitle(Text(verbatim: title)).navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// An item opened from a list that spans vaults: its vault is made the selected one (app.focus) before ItemView reads it.
+private struct FocusedItemView: View {
+    @EnvironmentObject var app: AppModel
+    let row: VaultItem
+    @State private var ready = false
+    var body: some View {
+        Group {
+            if ready { ItemView(row: row) } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+        }.task { await app.focus(vaultOf: row); ready = true }
     }
 }
 
@@ -177,6 +102,7 @@ final class HealthStore: ObservableObject {
     static let shared = HealthStore()
     @Published var summary: HealthSummary?
     @Published var checkedAt: Date?
+    @Published var failed = false
     /// Bumped by `clear()`: a report that began before it is not published.
     private var generation = 0
 
@@ -184,14 +110,15 @@ final class HealthStore: ObservableObject {
     func refresh(app: AppModel) async {
         guard VaultIndex.canRefresh(stage: app.stage) else { return }
         let s = app.session, ids = app.vaults.map(\.id), gen = generation
-        guard let json = try? await Task.detached(priority: .utility, operation: { try s.healthReport(vaultIds: ids) }).value,
-              gen == generation, app.session === s, VaultIndex.canRefresh(stage: app.stage) else { return }
-        summary = HealthSummary(json: json); checkedAt = Date()
+        let json = try? await Task.detached(priority: .utility, operation: { try s.healthReport(vaultIds: ids) }).value
+        guard gen == generation, app.session === s, VaultIndex.canRefresh(stage: app.stage) else { return }
+        guard let json else { failed = summary == nil; return }
+        failed = false; summary = HealthSummary(json: json); checkedAt = Date()
     }
 
     func clear() {
         generation += 1
-        summary = nil; checkedAt = nil
+        summary = nil; checkedAt = nil; failed = false
     }
 }
 
@@ -203,12 +130,125 @@ enum HealthScore {
     }
 }
 
-/// The Health tab (08).
+/// The half-ring gauge: a 180-degree arc, filled to the score, the number inside.
+private struct GaugeArc: Shape {
+    var fraction: Double
+    func path(in r: CGRect) -> Path {
+        let c = CGPoint(x: r.midX, y: r.maxY), rad = r.width / 2
+        var p = Path()
+        p.addArc(center: c, radius: rad, startAngle: .degrees(180), endAngle: .degrees(180 + 180 * min(max(fraction, 0), 1)), clockwise: false)
+        return p
+    }
+}
+
+/// The Health tab (08), also Settings > Health: score gauge, the five checks, the hash-prefix note.
 struct HealthTabView: View {
+    @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ObservedObject private var store = HealthStore.shared
+    @ObservedObject private var index = VaultIndex.shared
+    @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 44
+    @ScaledMetric(relativeTo: .largeTitle) private var gauge: CGFloat = 220
+
+    private struct Row { let key: String, title: LocalizedStringResource, sub: LocalizedStringResource, explain: LocalizedStringResource }
+    private let rows: [Row] = [
+        Row(key: "breached", title: "Breached sites", sub: "Change these first", explain: "These passwords appeared in a known breach. Change them first."),
+        Row(key: "weak", title: "Weak passwords", sub: "Short or easy to guess", explain: "These passwords are easy to guess. Change them to something stronger."),
+        Row(key: "reused", title: "Reused passwords", sub: "Same password, several sites", explain: "These items use the same password. If one site leaks it, they are all open."),
+        Row(key: "missing2fa", title: "Two-step code available", sub: "Add a one-time code", explain: "These sites offer two-factor sign-in, but it is not set up here."),
+        Row(key: "old", title: "Not changed in a year", sub: "Older than 12 months", explain: "These passwords have not changed for over a year.")]
+
+    private func tint(_ k: String) -> (fill: Color, text: Color) {
+        switch k {
+        case "breached": return (t.redTint, t.redText)
+        case "weak", "reused": return (t.accentTint, t.text)
+        case "missing2fa": return (Color.blue.opacity(0.18), Color.blue)
+        default: return (t.tile, t.textSecondary)
+        }
+    }
+
+    private func verdict(_ issues: Int, _ score: Int) -> LocalizedStringResource {
+        issues == 0 ? "All healthy" : score >= 60 ? "Strong, with a few things to fix" : "Needs attention"
+    }
+
     var body: some View {
-        Text("Health").font(.largeTitle.bold()).foregroundStyle(t.text)
-            .frame(maxWidth: .infinity, maxHeight: .infinity).background(t.bg)
-            .navigationTitle("Health")
+        ScrollView {
+            VStack(spacing: Space.md) {
+                if let sum = store.summary { content(sum) }
+                else if store.failed { ErrorLine(text: String(localized: "Could not check your passwords. Pull down to try again.")) }
+                else {
+                    PassCard {
+                        HStack(spacing: 12) { ProgressView(); Text("Checking your passwords").foregroundStyle(t.textSecondary) }
+                            .frame(maxWidth: .infinity).padding(.vertical, 40)
+                    }.accessibilityIdentifier("health-tab-loading")
+                }
+            }.padding(.horizontal, 16).padding(.bottom, 120)
+        }
+        .background(t.bg)
+        .navigationTitle("Health")
+        .refreshable { await store.refresh(app: app) }
+        .task { await store.refresh(app: app) }
+    }
+
+    @ViewBuilder private func content(_ sum: HealthSummary) -> some View {
+        let logins = index.all.filter { $0.item.type == "login" }.count
+        let score = HealthScore.score(sum, logins: logins)
+        let offline = app.localUnlocked
+        let issues = sum.total + (offline ? 0 : sum.count("breached"))
+        PassCard {
+            VStack(spacing: 10) {
+                ZStack(alignment: .bottom) {
+                    GaugeArc(fraction: 1).stroke(t.separator, style: StrokeStyle(lineWidth: 20, lineCap: .round))
+                    GaugeArc(fraction: Double(score) / 100).stroke(t.green, style: StrokeStyle(lineWidth: 20, lineCap: .round))
+                    Text(verbatim: "\(score)").font(.system(.largeTitle, design: .default).weight(.bold)).foregroundStyle(t.text).padding(.bottom, 4)
+                }
+                .padding(10).frame(width: gauge, height: gauge / 2 + 10)
+                .accessibilityElement(children: .ignore).accessibilityLabel(Text("Health score \(score) of 100"))
+                .accessibilityIdentifier("health-tab-score")
+                Text(verdict(issues, score)).font(.headline).multilineTextAlignment(.center).foregroundStyle(t.text)
+                Text("Checked on this iPhone · \(index.all.count) items").font(.subheadline.monospaced()).foregroundStyle(t.textSecondary)
+                    .multilineTextAlignment(.center)
+            }.frame(maxWidth: .infinity).padding(.vertical, 24).padding(.horizontal, 12)
+        }
+        PassCard {
+            ForEach(Array(rows.enumerated()), id: \.element.key) { i, r in
+                if i > 0 { Rectangle().fill(t.cardBorder).frame(height: 1).accessibilityHidden(true) }
+                row(r, sum, offline: offline)
+            }
+        }
+        Text("Breach checks send only the first 5 characters of a hash. Nothing readable about a password leaves this iPhone.")
+            .font(.footnote.monospaced()).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
+    }
+
+    @ViewBuilder private func row(_ r: Row, _ sum: HealthSummary, offline: Bool) -> some View {
+        let noCheck = r.key == "breached" && offline
+        let n = sum.itemCount(r.key), c = tint(r.key)
+        let label: some View = HStack(spacing: 14) {
+            Group {
+                if noCheck { Image(systemName: "icloud.slash").font(.headline) } else { Text(verbatim: n.formatted()).font(.title3.weight(.bold)) }
+            }
+            .foregroundStyle(noCheck ? t.textSecondary : c.text).frame(width: tile, height: tile).background(noCheck ? t.tile : c.fill, in: RoundedRectangle(cornerRadius: Radius.lg))
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(noCheck ? "Breach check needs sync" : String(localized: r.title)).font(.body.weight(.medium)).foregroundStyle(t.text)
+                Text(noCheck ? "Sync to check breaches" : String(localized: r.sub)).font(.subheadline.monospaced()).foregroundStyle(t.textSecondary)
+            }
+            Spacer(minLength: 0)
+            if !noCheck { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textTertiary).accessibilityHidden(true) }
+        }.padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        if noCheck {
+            label.accessibilityElement(children: .combine).accessibilityIdentifier("health-tab-breached")
+        } else {
+            NavigationLink {
+                HealthFixView(title: String(localized: r.title), explain: Self.explain(r, n), ids: sum.ids(r.key), generate: r.key == "reused")
+            } label: { label }
+                .buttonStyle(.plain).accessibilityValue(Text(verbatim: "\(n)")).accessibilityIdentifier("health-tab-\(r.key)")
+        }
+    }
+
+    private static func explain(_ r: Row, _ n: Int) -> String {
+        guard r.key == "reused", n == 2 else { return String(localized: r.explain) }
+        return String(localized: "These two items use the same password. If one site leaks it, both are open.")
     }
 }
