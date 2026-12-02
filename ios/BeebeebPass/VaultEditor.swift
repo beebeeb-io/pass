@@ -18,6 +18,10 @@ struct VaultEditor: View {
     @State private var notice: String?
     @State private var failure: String?
     @FocusState private var nameFocused: Bool
+    /// DEBUG only: `-BBDebugEditVault <name>` turns the New vault sheet into the editor of that vault, so a proof can reach
+    /// the edit screen before the Vaults tab (05) offers it. Compiled out of Release.
+    @State private var debugTarget: VaultInfo?
+    private var current: VaultInfo? { vault ?? debugTarget }
     @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 48
     @ScaledMetric(relativeTo: .body) private var swatch: CGFloat = 40
 
@@ -31,17 +35,17 @@ struct VaultEditor: View {
 
     /// Owner and manager only; a new vault and the offline vault (listed as owner) always.
     private var allowed: Bool {
-        guard let r = vault?.role, !r.isEmpty else { return true }
+        guard let r = current?.role, !r.isEmpty else { return true }
         return r == "owner" || r == "manager"
     }
 
     private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var taken: Bool {
-        app.vaults.contains { $0.id != vault?.id && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(trimmed) == .orderedSame }
+        app.vaults.contains { $0.id != current?.id && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(trimmed) == .orderedSame }
     }
     private var valid: Bool { !trimmed.isEmpty && !taken }
-    private var preview: VaultInfo { VaultInfo(id: vault?.id ?? "preview", name: trimmed, icon: icon.rawValue, color: color.rawValue) }
-    private var title: String { vault == nil ? String(localized: "New vault") : String(localized: "Edit vault") }
+    private var preview: VaultInfo { VaultInfo(id: current?.id ?? "preview", name: trimmed, icon: icon.rawValue, color: color.rawValue) }
+    private var title: String { current == nil ? String(localized: "New vault") : String(localized: "Edit vault") }
 
     var body: some View {
         NavigationStack {
@@ -67,7 +71,16 @@ struct VaultEditor: View {
             }
         }
         .interactiveDismissDisabled(saving)
-        .onAppear { if vault == nil { nameFocused = true } }
+        .onAppear {
+            #if DEBUG
+            if vault == nil, let n = UserDefaults.standard.string(forKey: "BBDebugEditVault"),
+               let v = app.vaults.first(where: { $0.name == n }) {
+                debugTarget = v; name = v.name; icon = VaultIcon.of(v); color = VaultColor.of(v); base = v.revision ?? 0
+                return
+            }
+            #endif
+            if vault == nil { nameFocused = true }
+        }
     }
 
     private var locked: some View {
@@ -172,7 +185,7 @@ struct VaultEditor: View {
         guard valid, !saving else { return }
         saving = true; failure = nil; notice = nil
         let s = app.session, n = trimmed, ic = icon.rawValue, co = color.rawValue
-        let id = vault?.id, rev = base
+        let id = current?.id, rev = base
         do {
             try await Task.detached { () -> Void in
                 if let id { _ = try s.updateVaultMetaWithColor(vaultId: id, name: n, icon: ic, color: co, baseRevision: rev) }
