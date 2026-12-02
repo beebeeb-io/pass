@@ -31,6 +31,13 @@ pub struct SkippedItem {
     pub reason: String,
 }
 
+/// A CXF collection (Proton vault, Apple group) that becomes a tag, with the items directly in it.
+#[derive(uniffi::Record, Debug)]
+pub struct CollectionCount {
+    pub name: String,
+    pub count: u64,
+}
+
 #[derive(uniffi::Record, Debug)]
 pub struct ImportPreview {
     pub total: u64,
@@ -41,6 +48,7 @@ pub struct ImportPreview {
     /// Everything created that is none of the four above (passwords, wifi, ssh, ...): the "Other" line, so the parts add up to `total`.
     pub other: u64,
     pub skipped: Vec<SkippedItem>,
+    pub collections: Vec<CollectionCount>,
 }
 
 /// `otpauth://` URI or bare base32 secret -> the code at `unix_secs`.
@@ -146,6 +154,14 @@ pub(crate) fn preview_of(import: &Import) -> ImportPreview {
             .map(|s| SkippedItem {
                 label: s.label.clone(),
                 reason: s.reason.clone(),
+            })
+            .collect(),
+        collections: p
+            .collections
+            .iter()
+            .map(|(name, n)| CollectionCount {
+                name: name.clone(),
+                count: *n as u64,
             })
             .collect(),
     }

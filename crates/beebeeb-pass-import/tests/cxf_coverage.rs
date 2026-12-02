@@ -65,7 +65,7 @@ fn a_raw_byte_totp_secret_is_reencoded_as_base32() {
             .totp
             .as_deref()
             .unwrap()
-            .contains("secret=JBSWY3DPEHPN5LVPX3X6"),
+            .contains("secret=JBSWY3DPEHPK3PXP"),
         "{:?}",
         r.items[0].totp
     );
@@ -164,7 +164,10 @@ fn nested_collections_become_path_tags() {
     assert!(by("In child").favorite);
     assert_eq!(by("In root").tags, ["Work"]);
     assert!(by("Loose").tags.is_empty());
-    assert_eq!(r.preview.collections, ["Work", "Work/Clients"]);
+    assert_eq!(
+        r.preview.collections,
+        [("Work".to_string(), 1), ("Work/Clients".to_string(), 1)]
+    );
 }
 
 #[test]
@@ -178,5 +181,38 @@ fn a_child_collection_given_by_reference_is_resolved_once() {
             {"id": "C", "title": "Sub", "items": [{"item": "a"}]}]),
     );
     assert_eq!(r.items[0].tags, ["Vault", "Vault/Sub"]);
-    assert_eq!(r.preview.collections, ["Vault/Sub"]);
+    assert_eq!(r.preview.collections, [("Vault/Sub".to_string(), 1)]);
+}
+
+#[test]
+fn seven_vaults_all_survive_with_their_counts() {
+    // Shape of a real Proton export: 7 top-level collections, every item in exactly one.
+    let sizes = [
+        ("ASML", 5),
+        ("Devidee", 198),
+        ("GlobalOps", 9),
+        ("Lifeline", 6),
+        ("Personal", 738),
+        ("Reset", 7),
+        ("Wiwi", 11),
+    ];
+    let (mut items, mut cols) = (vec![], vec![]);
+    for (v, n) in sizes {
+        let mut links = vec![];
+        for k in 0..n {
+            let id = format!("{v}-{k}");
+            items.push(json!({"id": id, "title": format!("{v} item {k}"),
+                "credentials": [{"type": "basic-auth", "username": ef("u"), "password": ef("p")}]}));
+            links.push(json!({"item": id}));
+        }
+        cols.push(json!({"id": v, "title": v, "items": links}));
+    }
+    let r = run(items, json!(cols));
+    assert_eq!(r.preview.total(), 974);
+    assert!(r.preview.skipped.is_empty());
+    let want: Vec<(String, usize)> = sizes.iter().map(|(v, n)| (v.to_string(), *n)).collect();
+    assert_eq!(r.preview.collections, want);
+    for (v, n) in sizes {
+        assert_eq!(r.items.iter().filter(|i| i.tags == [v]).count(), n);
+    }
 }

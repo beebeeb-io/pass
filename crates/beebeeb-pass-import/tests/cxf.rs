@@ -246,7 +246,8 @@ fn export_then_import_round_trips() {
     let r = import(Format::Cxf, &bytes, NOW, None).unwrap();
     assert!(r.preview.skipped.is_empty(), "{:?}", r.preview.skipped);
     assert_eq!(r.items.len(), 4, "the trashed item is not exported");
-    for want in all {
+    for mut want in all {
+        want.tags.push("Personal".into()); // the vault comes back as a collection tag
         let got = r.items.iter().find(|i| i.title == want.title).unwrap();
         assert_eq!(norm(got.clone()), norm(want), "{}", got.title);
     }

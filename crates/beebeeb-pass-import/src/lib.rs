@@ -86,8 +86,8 @@ pub struct Preview {
     /// Items per serde type name, including the four above and every newer type.
     pub type_counts: BTreeMap<String, usize>,
     pub skipped: Vec<Skipped>,
-    /// Collection paths (`Work`, `Work/Clients`) that held items; each became a tag on its items.
-    pub collections: Vec<String>,
+    /// Collection paths (`Work`, `Work/Clients`) with the items directly in each; each became a tag on its items.
+    pub collections: Vec<(String, usize)>,
 }
 
 impl Preview {
@@ -140,10 +140,11 @@ impl Builder {
     }
 
     /// Collection paths seen by a source that has them (CXF); they were applied as tags.
-    pub fn collections(&mut self, paths: Vec<String>) {
-        for p in paths {
-            if !self.preview.collections.contains(&p) {
-                self.preview.collections.push(p);
+    pub fn collections(&mut self, paths: Vec<(String, usize)>) {
+        for (p, n) in paths {
+            match self.preview.collections.iter_mut().find(|c| c.0 == p) {
+                Some(c) => c.1 += n,
+                None => self.preview.collections.push((p, n)),
             }
         }
     }

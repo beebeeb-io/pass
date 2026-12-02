@@ -459,7 +459,8 @@ fn put(out: &mut Item, name: &str, kind: FieldKind, value: String, label: &str) 
 #[derive(Default)]
 struct Collections {
     tags: HashMap<String, Vec<String>>,
-    paths: Vec<String>,
+    /// Path and the number of items directly in it.
+    paths: Vec<(String, usize)>,
 }
 
 fn collections(account: &Value) -> Collections {
@@ -518,13 +519,13 @@ fn collections(account: &Value) -> Collections {
             t
         });
         let full = path.join("/");
-        let mut held = false;
+        let mut held = 0usize;
         for l in arr(c, "items") {
             let id = any(l, &["item", "itemId"])
                 .and_then(Value::as_str)
                 .or(l.as_str());
             let Some(id) = id else { continue };
-            held = true;
+            held += 1;
             let tags = out.tags.entry(id.to_string()).or_default();
             for n in 1..=path.len() {
                 let tag = path[..n].join("/");
@@ -533,8 +534,8 @@ fn collections(account: &Value) -> Collections {
                 }
             }
         }
-        if held && !out.paths.contains(&full) {
-            out.paths.push(full);
+        if held > 0 {
+            out.paths.push((full, held));
         }
         for k in {
             let a = arr(c, "subCollections");
@@ -823,7 +824,7 @@ pub(crate) fn import(bytes: &[u8], now_ms: i64) -> Result<Import, ImportError> {
         let cols = collections(a);
         let titles: HashMap<String, String> = arr(a, "items")
             .iter()
-            .filter_map(|i| Some((text(i, "id").to_string(), text(i, "title").to_string())))
+            .map(|i| (text(i, "id").to_string(), text(i, "title").to_string()))
             .filter(|(id, t)| !id.is_empty() && !t.is_empty())
             .collect();
         for it in arr(a, "items") {

@@ -56,7 +56,7 @@ fn appendix_a_imports() {
     assert_eq!(gh.fields[0].value, "johndoe");
     assert_eq!(gh.fields[1].value, "securepassword123");
     assert_eq!(gh.urls, ["https://github.com"]);
-    assert_eq!(gh.tags, ["development", "git", "work"]);
+    assert_eq!(gh.tags, ["development", "git", "work", "Work Accounts"]);
     assert_eq!(gh.created, 1_705_142_400_000);
     assert_eq!(gh.updated, 1_705_228_800_000);
     let totp = gh.totp.as_deref().unwrap();

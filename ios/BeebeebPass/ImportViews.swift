@@ -33,7 +33,7 @@ enum ImportSource: CaseIterable, Identifiable {
         case .keeper: return "Keeper"
         case .keepass: return "KeePass"
         case .beebeeb: return "Beebeeb backup"
-        case .appleDirect: return "Apple Passwords (direct)"
+        case .appleDirect: return "Another app (direct)"
         }
     }
     /// The row title in the setup list (PI-K14 says "Proton", "Chrome").
@@ -49,7 +49,7 @@ enum ImportSource: CaseIterable, Identifiable {
         case .dashlane, .keeper: return ".csv or .json export"
         case .keepass: return ".kdbx, .xml or .csv"
         case .beebeeb: return "Encrypted export, needs its file password"
-        case .appleDirect: return "No file, passkeys included"
+        case .appleDirect: return "Credential Exchange, no file, passkeys included"
         }
     }
     var letter: String {
@@ -123,6 +123,8 @@ struct ImportPending {
     var format = ""
     var password: String? = nil
     var found: Int { Int(preview.total) + preview.skipped.count }
+    /// The exchange path names the sending app; file imports keep their source's title.
+    var title: String { source == .appleDirect ? "Import from \(fileName)" : source.title }
 }
 
 struct ImportDone {
@@ -170,9 +172,12 @@ final class ImportModel: ObservableObject {
     }
 
     /// Credential Exchange data from the system: no file, nothing stored; it previews like a file does.
-    func loadCXF(_ data: Data) async {
+    /// `exporter` is the sending app's display name from the system (ASExportedCredentialData.exporterDisplayName);
+    /// without one the screen says "another app".
+    func loadCXF(_ data: Data, exporter: String? = nil) async {
         lastSource = .appleDirect
-        await preview(ImportLocked(source: .appleDirect, format: "cxf", fileName: "Apple Passwords", data: data), password: nil)
+        let name = exporter?.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40)
+        await preview(ImportLocked(source: .appleDirect, format: "cxf", fileName: name.map(String.init).flatMap { $0.isEmpty ? nil : $0 } ?? "another app", data: data), password: nil)
     }
 
     private static func raw(_ e: Error) -> String {
@@ -237,7 +242,7 @@ final class ImportModel: ObservableObject {
         let skips = [SkippedItem(label: "a", reason: "type not supported"), SkippedItem(label: "b", reason: "type not supported"),
                      SkippedItem(label: "c", reason: "type not supported"), SkippedItem(label: "d", reason: "no password"),
                      SkippedItem(label: "e", reason: "no password"), SkippedItem(label: "f", reason: "already in your vault")]
-        let prev = ImportPreview(total: 206, logins: 171, notes: 14, cards: 12, identities: 0, other: 9, skipped: skips)
+        let prev = ImportPreview(total: 206, logins: 171, notes: 14, cards: 12, identities: 0, other: 9, skipped: skips, collections: [])
         let p = ImportPending(source: .onePassword, fileName: "1password-export.1pux", size: 2_100_000, data: Data(), preview: prev)
         switch name {
         case "import-preview": screen = .preview(p)
@@ -300,7 +305,8 @@ struct LocalImportView: View {
         #if DEBUG
         if exchange.pending == nil, let p = UserDefaults.standard.string(forKey: "BBDebugCXFFixture"), let d = FileManager.default.contents(atPath: p) { exchange.put(d) }
         #endif
-        if let d = exchange.take() { Task { await model.loadCXF(d) } }
+        let from = exchange.exporterName
+        if let d = exchange.take() { Task { await model.loadCXF(d, exporter: from) } }
     }
 
     private func pick(_ s: ImportSource) {
@@ -325,9 +331,9 @@ struct LocalImportView: View {
             model.finishPick(result)
         }
         .sheet(item: $shared) { f in ShareFileSheet(url: f.url) { try? FileManager.default.removeItem(at: f.url); shared = nil } }
-        .alert("Move from Apple Passwords", isPresented: $showDirect) {
+        .alert("Move from another app", isPresented: $showDirect) {
             Button("OK", role: .cancel) {}
-        } message: { Text("Open Passwords, choose Export Data to Another App, then pick Pass. No file is made.") }
+        } message: { Text("In Passwords, Proton Pass or another app that supports it, choose Export Data to Another App, then pick Pass. No file is made.") }
         .onChange(of: exchange.pending) { _, _ in takeExchange() }
         .modifier(SettingsImportChrome(active: inSettings, atOffer: { if case .offer = model.screen { return true } else { return false } }(),
                                        back: { filePassword = ""; model.screen = .offer }))
@@ -430,14 +436,14 @@ struct LocalImportView: View {
         let groups = Dictionary(grouping: p.preview.skipped, by: { $0.reason }).sorted { $0.value.count > $1.value.count || ($0.value.count == $1.value.count && $0.key < $1.key) }
         return VStack(alignment: .leading, spacing: Space.lg) {
             if !inSettings { LocalHeader(lit: 5, name: "Import") }
-            ScreenTitle(title: p.source.title, sub: "Read and encrypted on this iPhone. Nothing is sent anywhere.")
+            ScreenTitle(title: p.title, sub: "Read and encrypted on this iPhone. Nothing is sent anywhere.")
             VStack(alignment: .leading, spacing: 8) {
                 sectionLabel("FILE")
                 HStack(spacing: 14) {
                     Image(systemName: "doc").font(.title3.weight(.light)).foregroundStyle(t.textSecondary).frame(width: 28)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(p.fileName).font(.body).lineLimit(1)
-                        Text("From Files · \(ImportModel.sizeText(p.size))").font(.callout).foregroundStyle(t.textTertiary)
+                        Text(p.source == .appleDirect ? "Direct from \(p.fileName) · \(ImportModel.sizeText(p.size))" : "From Files · \(ImportModel.sizeText(p.size))").font(.callout).foregroundStyle(t.textTertiary)
                     }.accessibilityIdentifier("preview-file")
                     Spacer()
                 }.padding(.horizontal, 16).padding(.vertical, 12).card(t)
@@ -454,6 +460,19 @@ struct LocalImportView: View {
                         }
                         Spacer(minLength: 0)
                     }.padding(.horizontal, 16).padding(.vertical, 12).accessibilityIdentifier("preview-ready")
+                    if !p.preview.collections.isEmpty {
+                        Divider().padding(.leading, 66)
+                        HStack(alignment: .top, spacing: 14) {
+                            Image(systemName: "tag").font(.callout).foregroundStyle(t.textSecondary)
+                                .frame(width: 36, height: 36).background(t.tile, in: RoundedRectangle(cornerRadius: 9))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("\(p.preview.collections.count) \(p.preview.collections.count == 1 ? "collection" : "collections") become tags").font(.body)
+                                Text(p.preview.collections.map { "\($0.name) (\($0.count))" }.joined(separator: ", ")).font(.callout)
+                                    .foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                        }.padding(.horizontal, 16).padding(.vertical, 10).accessibilityIdentifier("preview-collections")
+                    }
                     ForEach(groups, id: \.key) { g in
                         Divider().padding(.leading, 66)
                         HStack(spacing: 14) {

@@ -6,16 +6,18 @@ import UIKit
 
 /// Credential Exchange (iOS 26): move passwords and passkeys between Pass and another app through the system, no file.
 /// Import: iOS launches Pass with the exchange activity; the CXF document goes to the Import screen as source
-/// "Apple Passwords (direct)" (format `cxf`), which previews, imports and reports it like any other source.
+/// "Another app (direct)", titled with the sending app's name (format `cxf`), which previews, imports and reports it like any other source.
 /// Export: ExportView > "Export to another app" hands the vault's CXF to `ASCredentialExportManager` after Face ID.
 @MainActor
 final class CredentialExchangeInbox: ObservableObject {
     static let shared = CredentialExchangeInbox()
     /// A CXF document waiting for the Import screen. The screen takes it (and clears it) when it opens.
     @Published private(set) var pending: Data?
+    /// Display name of the app that sent it (ASExportedCredentialData.exporterDisplayName), for the preview title.
+    private(set) var exporterName: String?
     @Published var failure: String?
 
-    func put(_ data: Data) { pending = data; failure = nil }
+    func put(_ data: Data, exporter: String? = nil) { exporterName = exporter; pending = data; failure = nil }
     func take() -> Data? { defer { pending = nil }; return pending }
 }
 
@@ -52,7 +54,7 @@ enum CredentialExchange {
         }
         do {
             let received = try await ASCredentialImportManager().importCredentials(token: token)
-            inbox.put(try encode(received))
+            inbox.put(try encode(received), exporter: received.exporterDisplayName)
         } catch {
             inbox.failure = String(localized: "That move couldn't be read. Start it again from Passwords, or import a file instead.")
         }
