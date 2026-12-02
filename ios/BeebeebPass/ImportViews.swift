@@ -631,7 +631,7 @@ struct LocalImportView: View {
                     Text("Encrypting \(p.preview.total) \(p.preview.total == 1 ? "item" : "items"). Keep Pass open.")
                 }
             }.font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).accessibilityIdentifier("import-progress")
-            Text("Everything stays on this iPhone. Nothing is sent anywhere.").font(.subheadline).foregroundStyle(t.textTertiary)
+            Text(app.localUnlocked ? "Everything stays on this iPhone. Nothing is sent anywhere." : "Items are encrypted here, then synced to your Beebeeb account.").font(.subheadline).foregroundStyle(t.textTertiary)
                 .multilineTextAlignment(.center).padding(.top, 4)
             Spacer(); Spacer()
         }.padding(.horizontal, 20)
