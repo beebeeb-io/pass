@@ -172,13 +172,9 @@ struct SearchView: View {
         UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: s]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
     }
 
-    /// PI-03d: nothing matches.
+    /// PI-03d (before-PI-03d.png): the system's no-result view and copy ("No Results for ..." / "Check the spelling ...").
     private var none: some View {
-        ContentUnavailableView {
-            Label("No match for \u{201C}\(query)\u{201D}", systemImage: "magnifyingglass")
-        } description: {
-            Text("Search looks at titles, usernames, websites and field names. It runs on this iPhone, so nothing you type is sent.")
-        }
+        ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("search-none")
     }

@@ -7,7 +7,7 @@ appId: ${MAESTRO_APP_ID}
 - tapOn: { id: tab-home, optional: true }
 - extendedWaitUntil: { visible: { id: account-menu }, timeout: 20000 }
 - tapOn: { id: account-menu }
-- tapOn: { id: menu-settings }
+- tapOn: "Settings"   # a system Menu item: by label (the system may not pass menu-settings through)
 - assertVisible: { id: settings-local-title }
 - assertVisible: "Master key"
 - assertVisible: { id: settings-recovery-phrase }

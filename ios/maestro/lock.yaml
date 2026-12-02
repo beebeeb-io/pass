@@ -3,5 +3,5 @@ appId: ${MAESTRO_APP_ID}
 # Start: a root screen (Home) with the avatar. The account menu's "Lock now".
 ---
 - tapOn: { id: account-menu }
-- tapOn: { id: menu-lock }
+- tapOn: "Lock now"   # a system Menu item: by label (the system may not pass menu-lock through)
 - extendedWaitUntil: { visible: { id: "unlock|forgot-master-key" }, timeout: 10000 }

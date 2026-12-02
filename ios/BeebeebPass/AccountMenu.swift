@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Where the account menu sends the user: a screen pushed on the current tab's stack (from Search, Search closes first).
+/// Where the account menu sends the user: a screen pushed on the current tab's stack (Search is a tab with its own stack).
 enum AccountRoute: Hashable { case settings, activity }
 
 /// Set by MainTabs: pushes an `AccountRoute` on the current tab. The default does nothing.
