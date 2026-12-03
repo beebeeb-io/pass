@@ -9,18 +9,35 @@ enum DemoVaults {
         ("Personal", "user", "vault-1"), ("Work", "briefcase", "vault-2"), ("Family", "home", "vault-3"),
         ("Travel", "plane", "vault-4"), ("Finance", "wallet", "vault-5")]
 
+    /// The three logins as an import makes them (capitalised names, no lowercase `username`/`password`), in the "Imported"
+    /// vault. Fake values; every url is the Safari fixture page.
+    static let importedVault = (name: "Imported", icon: "folder", color: "vault-6")
+    private static let importedFixtures: [(title: String, fields: [(String, String, String)])] = [
+        ("Imported Username", [("Username", "text", "imported.user"), ("Password", "hidden", "Imported-pw-1!aZ")]),
+        ("Imported Email", [("Email", "email", "imported@example.com"), ("Password", "hidden", "Imported-pw-2!bY")]),
+        ("Imported Password only", [("Password", "hidden", "Imported-pw-3!cX")]),
+    ]
+    private static func importedJSON(_ i: Int, now: Int64) -> String {
+        let f = importedFixtures[i]
+        var s = Spec(title: f.title, host: "http://localhost:8765")
+        s.extra = f.fields
+        s.noDefaults = true   // only the imported-shape fields, not the lowercase username/password
+        return json(s, now: now)
+    }
+
     private static let day: Int64 = 86_400_000
 
     private struct Spec {
         var type = "login", title = "", host = "", user = "", password = "", notes = ""
         var favorite = false, tags: [String] = [], ageDays = 40, updatedDays = 3
         var extra: [(String, String, String)] = []   // name, kind, value
+        var noDefaults = false
     }
 
     private static func json(_ s: Spec, now: Int64) -> String {
         func field(_ n: String, _ k: String, _ v: String) -> [String: Any] { ["id": newId(), "name": n, "kind": k, "value": v] }
         var fields: [[String: Any]] = []
-        if s.type == "login" {
+        if s.type == "login" && !s.noDefaults {
             fields.append(field("username", "text", s.user))
             fields.append(field("password", "hidden", s.password))
         }
@@ -60,6 +77,22 @@ enum DemoVaults {
         }
     }
 
+    /// Adds the "Imported" vault with its 3 logins once; a vault of that name already there means nothing is added.
+    static func seedImported(session s: PassSession) async -> Bool {
+        await Task.detached { () -> Bool in
+            do {
+                let rows = (try JSONSerialization.jsonObject(with: Data(try s.listVaults().utf8)) as? [[String: Any]]) ?? []
+                if rows.contains(where: { ($0["name"] as? String) == importedVault.name }) { return true }
+                let c = try s.createVaultWithColor(name: importedVault.name, icon: importedVault.icon, color: importedVault.color)
+                let now = Int64(Date().timeIntervalSince1970 * 1000)
+                for i in importedFixtures.indices {
+                    _ = try s.saveItem(vaultId: c.id, itemId: newId(), itemJson: importedJSON(i, now: now), baseRevision: 0)
+                }
+                return true
+            } catch { return false }
+        }.value
+    }
+
     static func seed(session s: PassSession, count: Int) async -> Bool {
         await Task.detached { () -> Bool in
             do {
@@ -96,6 +129,8 @@ extension AppModel {
             guard await DemoVaults.seed(session: session, count: n > 0 ? n : 60) else { NSLog("demo-vaults FAIL seeding"); return }
             await loadVaults()
         }
+        guard await DemoVaults.seedImported(session: session) else { NSLog("demo-vaults FAIL seeding imported"); return }
+        await loadVaults()
         var total = 0
         let all = vaults
         for v in all { selected = v; await loadItems(); total += items.count }
