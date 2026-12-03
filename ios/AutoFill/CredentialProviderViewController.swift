@@ -192,6 +192,8 @@ struct AFItem: Identifiable, Hashable {
     var totp: String? = nil
     /// The login has a one-time code, whether or not the secret is kept here.
     let hasCode: Bool
+    /// The row's second line: the user name, else the title (`PassItem.identityLabel`). The fill still hands over `user`.
+    var label: String { user.isEmpty ? title : user }
 
     init(id: String, title: String, user: String, password: String, urls: [String], vaultId: String = "",
          totp: String? = nil, hasCode: Bool? = nil) {
@@ -291,14 +293,22 @@ final class AutoFillModel: ObservableObject {
     #if DEBUG
     /// pass-ios-launch 06 proof (driver T06), with `BB_AUTOFILL_PREVIEW=T06`: `BB_AUTOFILL_SEED` = `T06` (the suggestion
     /// sheet), `T06-codes` (the one-time-code sheet) or `T06-store` (also writes the seed's identities to the system
-    /// store and shows the read-back counts). The 5 seeded logins come through `Decode.items` and `afItems` like a real
-    /// vault's; nothing is written to a vault. `BB_AUTOFILL_SEED_PAGE` sets the asking page.
+    /// store and shows the read-back counts), or `demo-vaults` (the demo stage's offline vault, driver T01 of
+    /// pass-ios-items-autofill). The 5 seeded logins come through `Decode.items` and `afItems` like a real vault's;
+    /// nothing is written to a vault. `BB_AUTOFILL_SEED_PAGE` sets the asking page.
     private static var debugSeed: String? { ProcessInfo.processInfo.environment["BB_AUTOFILL_SEED"] }
     private var debugPage: SitePage?
     /// `T06-store`: the store report (counts only).
     @Published var debugNote = ""
 
     private func applyDebugSeed(_ seed: String, page: SitePage) {
+        // pass-ios-items-autofill 01 (driver T01): the `-BBDebugStage demo-vaults` offline vault, opened with its throwaway
+        // password and read through `logins`/`afItems` like a real unlock (the 3 imported-shape logins included).
+        if seed == "demo-vaults" {
+            debugPage = page
+            Task { await openLocalDebug(password: "debug-pw-1234") }
+            return
+        }
         let s = PasskeyIdentities.debugT06Seed()
         all = Self.afItems(s.items, keepTotp: seed == "T06-codes"); usages = [s.usage]; debugPage = page
         if seed == "T06-codes" { mode = .codes }
@@ -381,23 +391,48 @@ final class AutoFillModel: ObservableObject {
             return
         }
         picking = true
+        let cache = readsCache, changed = refreshed.contains("\(r.vaultId)/\(r.id)")
         Task {
-            let secret = await Task.detached(priority: .userInitiated) { Self.readLogin(s, r) }.value
+            let read = await Task.detached(priority: .userInitiated) { Self.readLogin(s, r, cache: cache, changed: changed) }.value
             picking = false
-            guard let secret else {
+            switch read {
+            case .found(let user, let password):
+                finish(r) { [weak self] in self?.pick(user, password) }
+            case .noPassword:
+                // Never hand iOS an empty credential.
+                s.lock(); openSession = nil
+                phase = .error(String(localized: "This login has no password saved."))
+            case .gone:
                 s.lock(); openSession = nil
                 phase = .error(String(localized: "This login is no longer in your vault."))
-                return
             }
-            finish(r) { [weak self] in self?.pick(secret.user, secret.password) }
         }
     }
 
-    /// The picked login's user name and password, read from the open session (nothing else of the vault is kept).
-    nonisolated private static func readLogin(_ s: PassSession, _ r: AFItem) -> (user: String, password: String)? {
-        guard let json = try? s.pullItems(vaultId: r.vaultId, since: 0),
-              let row = try? Decode.items(json, vault: r.vaultId).first(where: { $0.id == r.id }) else { return nil }
-        return (row.item.username ?? "", row.item.password ?? "")
+    enum LoginRead: Sendable { case found(user: String, password: String), noPassword, gone }
+
+    /// The picked login's user name and password (`PassItem.username` / `password`, the CredentialFields rule), read from
+    /// the vault's sealed copy on this iPhone (`ItemCache`), so a pick works offline and pulls nothing. The network is
+    /// asked only when the copy misses the login, or when the changes pulled after the sheet showed touched it (`changed`):
+    /// then the changes since the copy's revision, or the whole vault without a copy. Offline, a changed login falls back
+    /// to the copy. Nothing else of the vault outlives this call.
+    nonisolated static func readLogin(_ s: PassSession, _ r: AFItem, cache: Bool, changed: Bool) -> LoginRead {
+        func read(_ item: PassItem) -> LoginRead {
+            guard let p = item.password else { return .noPassword }
+            return .found(user: item.username ?? "", password: p)
+        }
+        return autoreleasepool {
+            let copy = cache ? ItemCache.load(session: s, vaultId: r.vaultId) : nil
+            let held = copy?.items.first { $0.id == r.id }
+            if let held, !changed { return read(held.item) }
+            guard let json = try? s.pullItems(vaultId: r.vaultId, since: copy?.revision ?? 0) else {
+                return held.map { read($0.item) } ?? .gone
+            }
+            if let live = try? Decode.items(json, vault: r.vaultId).first(where: { $0.id == r.id }) { return read(live.item) }
+            // Pulled but not live: trashed or deleted since the copy (it is in the changes), or never there.
+            if let held, let d = try? ItemCache.rows(json), !d.rows.contains(where: { $0.id == r.id }) { return read(held.item) }
+            return .gone
+        }
     }
 
     /// Code mode: the code is read at the tap, so the value handed back is the one the row showed (or the next).
@@ -557,8 +592,12 @@ final class AutoFillModel: ObservableObject {
             throw PassFfiError.Failed(message: String(localized: "This login is no longer in your vault."))
         }
         var fields = r.item["fields"] as? [[String: Any]] ?? []
-        if let i = fields.firstIndex(where: { $0["name"] as? String == "password" }) { fields[i]["value"] = password }
-        else { fields.append(["id": newId(), "name": "password", "kind": "hidden", "value": password]) }
+        // The item's own password field (any client's name for it: CredentialFields), its name and id kept.
+        if let i = CredentialFields.passwordIndex(names: fields.map { $0["name"] as? String ?? "" },
+                                                  kinds: fields.map { $0["kind"] as? String ?? "" },
+                                                  type: r.item["type"] as? String ?? "login") {
+            fields[i]["value"] = password
+        } else { fields.append(["id": newId(), "name": "password", "kind": "hidden", "value": password]) }
         r.item["fields"] = fields
         r.item["updated"] = Int64(Date().timeIntervalSince1970 * 1000)
         guard let j = PasskeyModel.json(r.item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
@@ -699,7 +738,8 @@ final class AutoFillModel: ObservableObject {
     private static let timing = Logger(subsystem: "io.beebeeb.pass.timing", category: "autofill-faceid")
 
     private func load(_ l: Loaded) {
-        all = l.items; usages = l.usages; rebuildIfStale(); openSession = l.session; phase = .ready
+        all = l.items; usages = l.usages; rebuildIfStale(); openSession = l.session; readsCache = l.cached; refreshed = []
+        phase = .ready
         if let t = faceIdMatchedAt { faceIdMatchedAt = nil; 
             #if DEBUG
             Self.timing.notice("faceid_to_rows_ms=\(Int(Date().timeIntervalSince(t) * 1000)) items=\(l.items.count)")
@@ -722,7 +762,14 @@ final class AutoFillModel: ObservableObject {
     }
 
     /// `since`: per vault, the revision of the cached list the items came from (`ItemCache`); the changes after it are pulled once the sheet shows.
-    private struct Loaded: @unchecked Sendable { var items: [AFItem]; var usages: [LoginUsage]; var session: PassSession; var since: [String: UInt64] = [:] }
+    /// `cached`: the account's vaults, whose sealed copies (`ItemCache`) the pick reads; false for the offline vault.
+    private struct Loaded: @unchecked Sendable {
+        var items: [AFItem]; var usages: [LoginUsage]; var session: PassSession; var since: [String: UInt64] = [:]; var cached = false
+    }
+    /// The open session's vaults have sealed copies the pick may read (`readLogin`).
+    private var readsCache = false
+    /// "<vaultId>/<itemId>" of the logins the changes after the copy touched: the pick reads those fresh.
+    private var refreshed: Set<String> = []
 
     nonisolated private static func loadUsages(_ s: PassSession) throws -> [LoginUsage] {
         try Decode.vaults(try s.listVaults()).map { LoginUsage.load(session: s, vaultId: $0.id) }
@@ -763,19 +810,21 @@ final class AutoFillModel: ObservableObject {
             return out
         }.value
         guard !delta.isEmpty, openSession === s else { return }
+        for d in delta { for id in d.changed { refreshed.insert("\(d.vault)/\(id)") } }
         var list = all
         for d in delta { list.removeAll { $0.vaultId == d.vault && d.changed.contains($0.id) }; list += d.live }
         list.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         all = list
     }
 
-    /// The logins among the vault's items, by title (the order search shows), with the secrets `keep` names and no others.
+    /// The login-bearing items (`PassItem.isLoginBearing`) among the vault's items, by title (the order search shows),
+    /// with the secrets `keep` names and no others.
     nonisolated static func afItems(_ rows: [VaultItem], keepTotp: Bool = false, sorted: Bool = true) -> [AFItem] {
         afItems(rows, keep: AFKeep(totp: keepTotp), sorted: sorted)
     }
 
     nonisolated static func afItems(_ rows: [VaultItem], keep: AFKeep, sorted: Bool = true) -> [AFItem] {
-        let out = rows.filter { $0.item.type == "login" }.map { row -> AFItem in
+        let out = rows.filter { $0.item.isLoginBearing }.map { row -> AFItem in
             let totp = row.item.totp?.isEmpty == false ? row.item.totp : nil
             let wantPassword = keep.passwordsFor.map { pg in
                 row.item.urls.contains { Site.match(saved: $0, page: pg) != nil }
@@ -799,7 +848,7 @@ final class AutoFillModel: ObservableObject {
             do {
                 try ks.unlockWithSecret(s, slot: slot, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device, passwordFallback: false)
                 let l = try Self.logins(s, keep: keep)
-                return .success(Loaded(items: l.items, usages: try Self.loadUsages(s), session: s, since: l.since))
+                return .success(Loaded(items: l.items, usages: try Self.loadUsages(s), session: s, since: l.since, cached: true))
             } catch { s.lock(); return .failure(error) }
         }.value
         switch result {
@@ -1197,7 +1246,7 @@ struct AFLoginRow: View {
             AFTile(side: 34) { Text(String(item.title.prefix(1)).uppercased()).font(.subheadline.weight(.semibold)) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title).font(.callout.weight(.medium)).lineLimit(big ? 3 : 1).minimumScaleFactor(big ? 1 : 0.8)
-                Text(item.user).font(.caption.monospaced()).foregroundStyle(t.textSecondary)
+                Text(item.label).font(.caption.monospaced()).foregroundStyle(t.textSecondary)
                     .lineLimit(big ? 2 : 1).minimumScaleFactor(big ? 1 : 0.8)
                 if big { trailing }
             }
