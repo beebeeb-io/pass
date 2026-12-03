@@ -267,9 +267,14 @@ final class ImportModel: ObservableObject {
     func refreshPlan() {
         planTask?.cancel()
         guard case .preview(let p) = screen, let s = session, let vid = targetVaultId else { return }
-        let fmt = p.format, data = p.data, pw = p.password
+        let fmt = p.format, data = p.data, pw = p.password, keep = p.keepsVaults
         planTask = Task {
-            let plan = try? await Task.detached(priority: .userInitiated) { try s.importPlan(vaultId: vid, format: fmt, data: data, password: pw) }.value
+            // Keeping the source's vaults: the plan covers every vault the import writes, and matching looks in every
+            // vault you own (items an earlier import put elsewhere are updated, not added again).
+            let plan = try? await Task.detached(priority: .userInitiated) {
+                keep ? try s.importPlanIntoVaults(fallbackVaultId: vid, format: fmt, data: data, password: pw)
+                     : try s.importPlan(vaultId: vid, format: fmt, data: data, password: pw)
+            }.value
             guard !Task.isCancelled, case .preview(var cur) = screen, cur.data == p.data else { return }
             let first = cur.plan == nil
             cur.plan = plan
@@ -282,6 +287,7 @@ final class ImportModel: ObservableObject {
         guard case .preview(var p) = screen else { return }
         p.keepVaults = on
         screen = .preview(p)
+        refreshPlan()
     }
 
     func setUpdateMatching(_ on: Bool) {

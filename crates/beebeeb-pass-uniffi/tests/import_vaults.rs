@@ -350,3 +350,175 @@ fn the_single_vault_commit_is_unchanged() {
         assert_eq!(tagged, n, "{name} tag kept");
     }
 }
+
+/// TestFlight 2064: an earlier build imported the Proton file into one vault; the same file again with
+/// "keep vaults" and "Update matching items" on added every item a second time into new named vaults.
+#[test]
+fn a_keep_vaults_reimport_updates_an_earlier_single_vault_import_in_place() {
+    let (s, _mem, personal) = session();
+    let first = s
+        .import_commit_mode(
+            personal.clone(),
+            "proton-json".into(),
+            FIXTURE.to_vec(),
+            None,
+            false,
+        )
+        .unwrap();
+    assert_eq!(first.imported, 9);
+    let plan = s
+        .import_plan_into_vaults(
+            personal.clone(),
+            "proton-json".into(),
+            FIXTURE.to_vec(),
+            None,
+        )
+        .unwrap();
+    assert_eq!((plan.existing, plan.added), (9, 0), "{plan:?}");
+    assert_eq!(plan.updated + plan.unchanged, 9);
+
+    let again = commit(&s, &personal, true);
+    assert!(again.failed.is_empty(), "{:?}", again.failed);
+    assert_eq!(
+        again.vaults.iter().map(|v| v.imported).sum::<u64>(),
+        0,
+        "{again:?}"
+    );
+    assert_eq!(
+        again
+            .vaults
+            .iter()
+            .map(|v| v.updated + v.unchanged)
+            .sum::<u64>(),
+        9
+    );
+    assert_eq!(again.duplicates_found, 0);
+    assert!(
+        again
+            .vaults
+            .iter()
+            .all(|v| !v.created && v.vault_id == personal)
+    );
+    assert_eq!(vaults(&s).len(), 1, "no empty vault was made");
+    assert_eq!(items(&s, &personal).len(), 9);
+    // And once more: nothing changes.
+    let third = commit(&s, &personal, true);
+    assert_eq!(
+        third
+            .vaults
+            .iter()
+            .map(|v| (v.imported, v.updated))
+            .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)),
+        (0, 0)
+    );
+    assert_eq!(items(&s, &personal).len(), 9);
+}
+
+#[test]
+fn a_single_vault_reimport_finds_the_items_in_their_kept_vaults() {
+    let (s, _mem, personal) = session();
+    let first = commit(&s, &personal, true);
+    assert_eq!(first.vaults.iter().map(|v| v.imported).sum::<u64>(), 9);
+    let again = s
+        .import_commit_mode(
+            personal.clone(),
+            "proton-json".into(),
+            FIXTURE.to_vec(),
+            None,
+            true,
+        )
+        .unwrap();
+    assert!(again.failed.is_empty(), "{:?}", again.failed);
+    assert_eq!(again.imported, 0);
+    assert_eq!(again.updated + again.unchanged, 9);
+    let total: usize = first
+        .vaults
+        .iter()
+        .map(|v| items(&s, &v.vault_id).len())
+        .sum();
+    assert_eq!(total, 9);
+    assert_eq!(items(&s, &personal).len(), 4);
+}
+
+#[test]
+fn erase_deletes_every_item_of_the_scope_and_keeps_the_vaults() {
+    let (s, _mem, personal) = session();
+    let out = commit(&s, &personal, false);
+    let work = result(&out, "Work").vault_id.clone();
+    let scan = s.erase_scan(None).unwrap();
+    assert_eq!((scan.items, scan.vaults, scan.synced), (9, 3, false));
+    assert_eq!(s.erase_scan(Some(work.clone())).unwrap().items, 3);
+
+    let one = s
+        .erase_items(Some(work.clone()), Arc::new(Count::default()))
+        .unwrap();
+    assert_eq!(
+        (one.deleted, one.failed.len(), one.pending.len()),
+        (3, 0, 0)
+    );
+    assert!(items(&s, &work).is_empty());
+    assert_eq!(items(&s, &personal).len(), 4, "another vault is untouched");
+
+    let log = Arc::new(Count::default());
+    let all = s.erase_items(None, log.clone()).unwrap();
+    assert_eq!(
+        (all.deleted, all.failed.len(), all.pending.len()),
+        (6, 0, 0)
+    );
+    assert_eq!(log.0.lock().unwrap().last(), Some(&(6, 6)));
+    for v in vaults(&s) {
+        assert!(items(&s, v["id"].as_str().unwrap()).is_empty());
+    }
+    assert_eq!(vaults(&s).len(), 3, "the vaults stay");
+    assert_eq!(s.erase_scan(None).unwrap().items, 0);
+    // A re-import after the erase adds everything again.
+    let back = commit(&s, &personal, true);
+    assert_eq!(back.vaults.iter().map(|v| v.imported).sum::<u64>(), 9);
+}
+
+#[test]
+fn erase_never_touches_a_vault_shared_with_the_account() {
+    let (s, mem, personal) = session();
+    let work = s
+        .create_vault_with_color("Work".into(), "".into(), "vault-2".into())
+        .unwrap()
+        .id;
+    s.import_commit_mode(
+        work.clone(),
+        "proton-json".into(),
+        FIXTURE.to_vec(),
+        None,
+        false,
+    )
+    .unwrap();
+    s.import_commit_mode(
+        personal,
+        "proton-json".into(),
+        FIXTURE.to_vec(),
+        None,
+        false,
+    )
+    .unwrap();
+    drop(s);
+    let s = share_with_me(&mem, &work);
+    assert!(
+        s.erase_items(Some(work.clone()), Arc::new(Count::default()))
+            .is_err()
+    );
+    let all = s.erase_items(None, Arc::new(Count::default())).unwrap();
+    assert_eq!(all.deleted, 9);
+    assert_eq!(
+        items(&s, &work).len(),
+        9,
+        "the shared vault keeps its items"
+    );
+}
+
+#[derive(Default)]
+struct Count(Mutex<Vec<(u64, u64)>>);
+
+impl ImportProgress for Count {
+    fn on_progress(&self, done: u64, total: u64, _: u64) {
+        self.0.lock().unwrap().push((done, total));
+    }
+}

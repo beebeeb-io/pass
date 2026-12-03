@@ -104,3 +104,146 @@ struct ImportCleanupView: View {
         busy = false
     }
 }
+
+/// Progress of a running erase, for the "Deleting 412 of 973" row.
+struct EraseRun: Equatable { var done: UInt64 = 0; var total: UInt64 = 0; var waiting: UInt64 = 0 }
+
+final class EraseProgressSink: ImportProgress, @unchecked Sendable {
+    private let report: @Sendable (EraseRun) -> Void
+    init(_ report: @escaping @Sendable (EraseRun) -> Void) { self.report = report }
+    func onProgress(saved: UInt64, total: UInt64, waitingSecs: UInt64) { report(EraseRun(done: saved, total: total, waiting: waitingSecs)) }
+}
+
+/// Settings > Danger zone > "Erase all items…": deletes every item (also those in Trash) of one owned vault or of
+/// every owned vault, for good, so a clean import can follow. The vaults stay; vaults shared with you are never touched.
+/// Two steps: a system confirmation dialog, then a sheet where the word ERASE is typed. A synced vault's deletes reach
+/// the server and so every device; core paces them under the server's write limit (about 270 a minute).
+struct EraseItemsView: View {
+    @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
+    /// "" = every vault this account owns, else one vault id.
+    @State private var scope = ""
+    @State private var scan: EraseScan?
+    @State private var confirm = false
+    @State private var typing = false
+    @State private var typed = ""
+    @State private var run: EraseRun?
+    @State private var outcome: EraseOutcome?
+    @State private var error: String?
+
+    private var owned: [VaultInfo] { app.vaults.filter { $0.role == nil || $0.role == "owner" } }
+    private var scopeName: String {
+        scope.isEmpty ? String(localized: "all your vaults") : (owned.first { $0.id == scope }?.name ?? "")
+    }
+    private var count: UInt64 { scan?.items ?? 0 }
+    private var busy: Bool { run != nil }
+    private var whereText: String {
+        (scan?.synced ?? !app.localUnlocked)
+            ? String(localized: "They are deleted on this iPhone and on Beebeeb, so also on every device signed in to your account.")
+            : String(localized: "They are deleted on this iPhone.")
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Picker(selection: $scope) {
+                    Text("All vaults").tag("")
+                    ForEach(owned) { v in Text(verbatim: v.name).tag(v.id) }
+                } label: { Text("Erase from") }
+                    .disabled(busy).accessibilityIdentifier("erase-scope")
+            } footer: {
+                Group {
+                    if let s = scan {
+                        Text("\(s.items) items in \(s.vaults) vaults, including items in Trash. The vaults themselves stay. Vaults shared with you are not touched.")
+                    } else { Text("Counting…") }
+                }.sectionText().accessibilityIdentifier("erase-count")
+            }
+            Section {
+                Button(role: .destructive) { confirm = true } label: {
+                    Text("Erase all items…").frame(maxWidth: .infinity, alignment: .leading)
+                }.disabled(count == 0 || busy || scan == nil).accessibilityIdentifier("erase-start")
+            } footer: { Text("Deletes for good, for example before importing everything again. This cannot be undone.").sectionText() }
+            if let r = run {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ProgressView(value: Double(r.done), total: Double(max(r.total, 1)))
+                        Text("Deleting \(r.done) of \(r.total)").font(.subheadline)
+                        if r.waiting > 0 {
+                            Text("The server asked to wait \(r.waiting) seconds. Erasing continues on its own.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }.accessibilityElement(children: .combine).accessibilityIdentifier("erase-progress")
+                } footer: { Text("Keep this screen open until it finishes.").sectionText() }
+            }
+            if let o = outcome { resultSection(o) }
+            if error != nil { Section { ErrorLine(text: error) } }
+        }
+        .bbList(t)
+        .navigationTitle("Erase all items").navigationBarTitleDisplayMode(.inline)
+        .task(id: scope) { await load() }
+        .confirmationDialog("Erase \(count) items from \(scopeName)?", isPresented: $confirm, titleVisibility: .visible) {
+            Button("Continue…", role: .destructive) { typed = ""; typing = true }.accessibilityIdentifier("erase-continue")
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("\(whereText) This cannot be undone.") }
+        .sheet(isPresented: $typing) { typedConfirm }
+        .interactiveDismissDisabled(busy)
+    }
+
+    @ViewBuilder private func resultSection(_ o: EraseOutcome) -> some View {
+        Section {
+            LabeledContent("Deleted") { Text(verbatim: "\(o.deleted)") }.accessibilityIdentifier("erase-deleted")
+            if !o.failed.isEmpty { LabeledContent("Could not be deleted") { Text(verbatim: "\(o.failed.count)") }.accessibilityIdentifier("erase-failed") }
+            if !o.pending.isEmpty { LabeledContent("Not deleted yet") { Text(verbatim: "\(o.pending.count)") }.accessibilityIdentifier("erase-pending") }
+            ForEach(Array((o.failed + o.pending).prefix(50).enumerated()), id: \.offset) { _, s in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: s.label)
+                    Text(verbatim: s.reason).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        } header: { Text("Result") } footer: {
+            if !o.pending.isEmpty { Text("The server kept asking to wait. Erase again to delete the rest.").sectionText() }
+        }
+    }
+
+    /// The second step: the word ERASE, typed.
+    private var typedConfirm: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("This deletes all \(count) items in \(scopeName), including items in Trash. \(whereText) The vaults stay. This cannot be undone.")
+                }
+                Section {
+                    TextField("ERASE", text: $typed).autocorrectionDisabled().textInputAutocapitalization(.characters)
+                        .accessibilityIdentifier("erase-typed")
+                } header: { Text("Type ERASE to confirm") }
+                Section {
+                    Button(role: .destructive) { typing = false; Task { await erase() } } label: {
+                        Text("Erase \(count) items").frame(maxWidth: .infinity)
+                    }.disabled(typed.trimmingCharacters(in: .whitespaces) != "ERASE").accessibilityIdentifier("erase-confirm")
+                }
+            }
+            .navigationTitle("Erase all items?").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { typing = false } } }
+        }.presentationDetents([.medium, .large])
+    }
+
+    private func load() async {
+        scan = nil; error = nil
+        let s = app.session, v: String? = scope.isEmpty ? nil : scope
+        do { scan = try await Task.detached { try s.eraseScan(vaultId: v) }.value } catch { self.error = AppModel.message(error) }
+    }
+
+    private func erase() async {
+        guard !busy, count > 0 else { return }
+        outcome = nil; error = nil
+        run = EraseRun(total: count)
+        let s = app.session, v: String? = scope.isEmpty ? nil : scope
+        let sink = EraseProgressSink { r in Task { @MainActor in if run != nil { run = r } } }
+        do {
+            outcome = try await Task.detached(priority: .userInitiated) { try s.eraseItems(vaultId: v, progress: sink) }.value
+        } catch { self.error = AppModel.message(error) }
+        run = nil
+        await app.loadItems()
+        await load()
+    }
+}

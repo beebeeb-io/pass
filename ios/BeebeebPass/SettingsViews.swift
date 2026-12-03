@@ -108,6 +108,7 @@ struct SettingsView: View {
             Section {
                 dataRows
             } header: { head("Data") }
+            eraseSection
             #if DEBUG
             // pass-ios-launch 44 (18): DEBUG only, the two-simulator usage-sync proof. Make a login with a passkey in this
             // vault, and record a use of it (core PUTs it to /vaults/{id}/usage). Not in Release builds.
@@ -187,6 +188,17 @@ struct SettingsView: View {
             .accessibilityIdentifier("settings-export")
     }
 
+    /// Danger zone: Erase all items (both modes), its own screen with a two-step confirm.
+    private var eraseSection: some View {
+        Section {
+            NavigationLink { EraseItemsView() } label: {
+                Label { Text("Erase all items…").foregroundStyle(t.redText) } icon: {
+                    Image(systemName: "trash.slash").foregroundStyle(Color.primary)
+                }
+            }.accessibilityIdentifier("settings-erase")
+        } header: { head("Danger zone") } footer: { Text("Deletes every item in all or one of your vaults, for good. The vaults stay.").sectionText() }
+    }
+
     private var healthLink: some View {
         NavigationLink { HealthView() } label: { row("heart", "Health", weak.map {
             $0 == 0 ? String(localized: "All good", comment: "Settings, Health row: no weak passwords")
@@ -254,6 +266,7 @@ struct SettingsView: View {
                 if backupErr != nil { ErrorLine(text: backupErr) }
                 dataRows
             } header: { head("Data") }
+            eraseSection
             Section {
                 ForEach(Self.syncAreas, id: \.id) { a in
                     NavigationLink {
