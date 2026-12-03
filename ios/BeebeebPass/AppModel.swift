@@ -274,7 +274,7 @@ final class AppModel: ObservableObject {
     func lock() {
         PasskeyIdentities.invalidate()   // pa-112: a sync in flight must not write after this lock; the identities stay (Guus 2026-11-27)
         session.lock(); items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []
-        VaultIndex.shared.clear(); HealthStore.shared.clear()   // no decrypted item outlives a lock
+        VaultIndex.shared.clear(); HealthStore.shared.clear(); RecentUse.shared.clear()   // no decrypted item outlives a lock
         shownRevision = nil
         faceIdFailed = false
         if localUnlocked {
@@ -436,7 +436,7 @@ final class AppModel: ObservableObject {
         session.signOut()
         store.wipe()
         items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []; password = ""; email = ""
-        VaultIndex.shared.clear(); HealthStore.shared.clear()
+        VaultIndex.shared.clear(); HealthStore.shared.clear(); RecentUse.shared.clear()
         shownRevision = nil
         SharedGate.invites = 0
         faceIdEnabled = false; faceIdFailed = false
