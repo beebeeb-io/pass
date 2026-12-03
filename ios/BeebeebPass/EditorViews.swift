@@ -266,6 +266,11 @@ extension AppModel {
 }
 
 
+#if DEBUG
+/// The Edit tap's time, so the editor can report tap -> first frame (R1) without the UI test's own polling in it.
+@MainActor enum EditorOpenClock { static var tappedAt: Date? }
+#endif
+
 private struct CloseEditorKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
 private extension EnvironmentValues { var closeEditor: (() -> Void)? { get { self[CloseEditorKey.self] } set { self[CloseEditorKey.self] = newValue } } }
 
@@ -359,6 +364,8 @@ struct ItemEditor: View {
     @State private var loader: Task<Void, Never>?
     /// The stored item changed since the copy on screen while this edit was already dirty: a save would overwrite it.
     @State private var stale = false
+    /// DEBUG: ms from the Edit tap to the form's first frame (EditorOpenClock), read by the proof driver.
+    @State private var openMs: Int?
 
     init(draft: Draft) {
         _draft = State(initialValue: draft)
@@ -449,6 +456,9 @@ struct ItemEditor: View {
                     .accessibilityLabel(notes).accessibilityIdentifier("edit-notes")
             } header: { Text(notes) }
             customSection
+            #if DEBUG
+            if let ms = openMs { Text(verbatim: "\(ms)").font(.caption2).foregroundStyle(.clear).accessibilityIdentifier("edit-open-ms").accessibilityLabel(Text(verbatim: "\(ms)")) }
+            #endif
             if let e = app.error { Section { ErrorLine(text: e) } }
             Section {
                 LabeledContent {
@@ -492,7 +502,16 @@ struct ItemEditor: View {
         }
         .sheet(isPresented: $scanning) { ScanView { draft.totp = $0 } }
         .sheet(isPresented: $addingField) { AddFieldSheet { draft.fields.append($0); addingField = false } }
-        .onAppear { app.error = nil; startLoad() }
+        .onAppear {
+            app.error = nil
+            #if DEBUG
+            if let t0 = EditorOpenClock.tappedAt {   // R1: the app's own tap -> first frame of the form, for the driver
+                EditorOpenClock.tappedAt = nil
+                DispatchQueue.main.async { openMs = Int(Date().timeIntervalSince(t0) * 1000) }
+            }
+            #endif
+            startLoad()
+        }
         .onDisappear { loader?.cancel() }
         .task(id: password) { await refreshMeter() }
     }
@@ -791,6 +810,10 @@ struct ItemEditor: View {
         guard !draft.loaded, loader == nil, let vault = draft.vaultId else { return }
         let s = app.session, id = draft.itemId
         loader = Task {
+            // After the sheet has settled: the read holds the session while it runs, so it never competes with the
+            // presentation itself.
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            if Task.isCancelled { loader = nil; return }
             let got = await Task.detached(priority: .userInitiated) { try? AppModel.storedCopy(session: s, vaultId: vault, itemId: id) }.value
             loader = nil
             if Task.isCancelled { return }

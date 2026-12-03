@@ -644,6 +644,9 @@ struct ItemView: View {
     /// Edit opens at once from the item on screen: no pull, no parse, no spinner. The editor reads the stored copy
     /// for the save after it shows.
     private func openEditor() {
+        #if DEBUG
+        EditorOpenClock.tappedAt = Date()
+        #endif
         editing = EditorDraft.make(item: item, itemId: row.id, vaultId: row.vaultId)
     }
 
