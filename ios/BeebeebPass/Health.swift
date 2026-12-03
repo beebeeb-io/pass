@@ -153,7 +153,14 @@ struct HealthTabView: View {
 
     var body: some View {
         List {
-            if let sum = store.summary { content(sum) }
+            if index.all.isEmpty && !index.loading {
+                // No items: a system empty state, not a score of 100 over nothing (Guus on 2069).
+                Section {
+                    ContentUnavailableView("Nothing to check yet", systemImage: "checkmark.shield",
+                                           description: Text("Once you add or import passwords, Health finds the weak, reused and breached ones."))
+                        .listRowBackground(Color.clear).accessibilityIdentifier("health-empty")
+                }
+            } else if let sum = store.summary { content(sum) }
             else if store.failed {
                 Section { Text("Could not check your passwords. Pull down to try again.").foregroundStyle(.secondary) }
             } else {

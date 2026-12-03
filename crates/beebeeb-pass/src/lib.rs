@@ -43,5 +43,6 @@ pub mod transport;
 pub mod travel;
 pub mod upgrade;
 pub mod usage;
+pub mod vault_delete;
 
 pub use error::{PassError, TransportError};

@@ -7,6 +7,7 @@ struct VaultsTabView: View {
     @Environment(\.theme) private var t
     @State private var creating = false
     @State private var editing: VaultInfo?
+    @State private var deleting: VaultInfo?
         /// Vault id -> member count, for the vaults that have other members (shared with me, or mine with a second member).
     @State private var members: [String: Int] = [:]
         @ScaledMetric(relativeTo: .body) private var badge: CGFloat = 52
@@ -48,6 +49,17 @@ struct VaultsTabView: View {
             }
             Section("Vaults") {
                 ForEach(index.vaults) { v in vaultRow(v) }
+                if index.vaults.isEmpty && !index.loading {
+                    ContentUnavailableView {
+                        Label("No vaults", systemImage: "lock.rectangle.stack")
+                    } description: {
+                        Text("A vault holds your items. Create one to start.")
+                    } actions: {
+                        Button { creating = true } label: { Label("New vault", systemImage: "plus").foregroundStyle(.white) }
+                            .buttonStyle(.borderedProminent).tint(.blue).accessibilityIdentifier("vaults-empty-new")
+                    }
+                    .listRowBackground(Color.clear).accessibilityIdentifier("vaults-empty")
+                }
             }
             Section("Types") {
                 ForEach(typeCounts, id: \.key) { ty in
@@ -80,6 +92,7 @@ struct VaultsTabView: View {
         }
         .sheet(isPresented: $creating) { VaultEditor(vault: nil) }
         .sheet(item: $editing) { v in VaultEditor(vault: v) }
+        .vaultDeleteFlow($deleting)
         .task(id: index.vaults.map(\.id)) { await loadMembers() }
         .accessibilityIdentifier("vaults-tab")
     }
@@ -121,12 +134,26 @@ struct VaultsTabView: View {
                 }
             }
         }
-        .swipeActions(edge: .trailing) {
-            // An explicit tint: the app tint is the text colour, which drew a blank white circle (2064).
-            if canEdit(v) { Button("Edit vault", systemImage: "pencil") { editing = v }.tint(.blue) }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            // Explicit tints: the app tint is the text colour, which drew a blank white circle (2064).
+            // The first action sits at the trailing edge: Delete (or Leave), then Edit.
+            switch VaultDeletion.block(v, in: index.vaults) {
+            case nil: Button("Delete", systemImage: "trash", role: .destructive) { deleting = v }.tint(.red)
+            case .shared?: Button("Leave", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { deleting = v }.tint(.red)
+            case .lastVault?: EmptyView()
+            }
+            if canEdit(v) { Button("Edit", systemImage: "pencil") { editing = v }.tint(.blue) }
         }
         .contextMenu {
-            if canEdit(v) { Button("Edit vault", systemImage: "pencil") { editing = v } }
+            if canEdit(v) { Button("Edit Vault", systemImage: "pencil") { editing = v } }
+            switch VaultDeletion.block(v, in: index.vaults) {
+            case nil: Button("Delete Vault…", systemImage: "trash", role: .destructive) { deleting = v }
+            case .shared?: Button("Leave Vault…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { deleting = v }
+            case .lastVault?:
+                // Shown, but off: the menu says why there is no delete here.
+                Button("Delete Vault…", systemImage: "trash", role: .destructive) {}.disabled(true)
+                Text("Your only vault can't be deleted")
+            }
         }
         .accessibilityIdentifier("vault-row-\(v.name)")
     }

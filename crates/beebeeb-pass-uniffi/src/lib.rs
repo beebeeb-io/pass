@@ -34,6 +34,7 @@ mod tools;
 mod travel;
 mod upgrade;
 mod usage;
+mod vault_delete;
 
 pub use account::{recover_finish, recover_start, sign_up_start, PassSignUp};
 pub use attach::AttachProgress;

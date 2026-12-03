@@ -202,7 +202,11 @@ struct VaultListView: View {
             } else if loading {
                 Section { LoadingRows() }
             } else if source.isEmpty && !(allScope ? index.loading : app.busy) {
-                Section { Text("No items yet.").foregroundStyle(t.textTertiary).frame(maxWidth: .infinity).listRowBackground(Color.clear) }
+                Section {
+                    ContentUnavailableView("No items yet", systemImage: "key",
+                                           description: Text(allScope ? "Nothing of this kind in your vaults." : "Add an item to this vault with the + button."))
+                        .listRowBackground(Color.clear).accessibilityIdentifier("vault-empty")
+                }
             }
             if searching && !v.filtered.isEmpty {
                 Section {

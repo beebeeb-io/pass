@@ -73,7 +73,7 @@ struct ImportCleanupView: View {
             TextField("", text: $typed).textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never)
                 .accessibilityIdentifier("cleanup-typed")
             Button(role: .destructive) { Task { await run("all") } } label: { Text("Move all to Trash").frame(maxWidth: .infinity, minHeight: 40) }
-                .buttonStyle(.borderedProminent).disabled(!matches || busy).accessibilityIdentifier("cleanup-all-confirm")
+                .buttonStyle(.borderedProminent).tint(.red).foregroundStyle(.white).disabled(!matches || busy).accessibilityIdentifier("cleanup-all-confirm")
             Button("Cancel") { pending = nil }.frame(maxWidth: .infinity)
             Spacer()
         }.padding(20).presentationDetents([.medium])

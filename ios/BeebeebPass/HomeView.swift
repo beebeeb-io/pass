@@ -50,28 +50,38 @@ struct HomeView: View {
     @ObservedObject private var health = HealthStore.shared
     @ObservedObject private var recentUse = RecentUse.shared
     @StateObject private var shares = ShareModel()
+    @Environment(\.theme) private var t
     @State private var adding = false
+    @State private var importing = false
     @State private var healthStarted = false
     @State private var reported = 0
     @State private var query = ""
 
-    private var caption: String {
+    /// The one vault Home shows, when the account menu picked one; nil for All vaults.
+    private var scopeName: String? {
         if case .vault(let id) = index.scope, let v = index.vaults.first(where: { $0.id == id }) { return v.name }
-        return String(localized: "All vaults")
+        return nil
     }
+    private var caption: String { scopeName ?? String(localized: "All vaults") }
     private var empty: Bool { index.all.isEmpty && !index.loading && !app.busy }
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
         Group {
             if empty {
+                // A system empty state (Guus on 2069): the buttons carry an explicit tint and label colour, because the app
+                // tint is the text colour (white in dark mode) and a bare .borderedProminent drew a blank white pill.
                 ContentUnavailableView {
-                    Label("Nothing here yet", systemImage: "key")
+                    Label("No items yet", systemImage: "key")
                 } description: {
-                    Text("Add your first item, or import your passwords in the Pass app on your Mac. Everything is encrypted on this iPhone before it syncs.")
+                    Text("Add your first item, or import your passwords from another password manager. Everything is encrypted on this iPhone before it syncs.")
                 } actions: {
-                    Button { addItem() } label: { Text("Add an item") }
-                        .buttonStyle(.borderedProminent).accessibilityIdentifier("home-empty-add")
+                    Button { addItem() } label: { Label("Add item", systemImage: "plus").foregroundStyle(t.accentTextOn) }
+                        .buttonStyle(.borderedProminent).tint(t.accent).controlSize(.large)
+                        .accessibilityIdentifier("home-empty-add")
+                    Button { importing = true } label: { Label("Import passwords", systemImage: "square.and.arrow.down").foregroundStyle(.white) }
+                        .buttonStyle(.borderedProminent).tint(.blue).controlSize(.large)
+                        .accessibilityIdentifier("home-empty-import")
                 }
                 .accessibilityIdentifier("home-empty")
             } else {
@@ -79,10 +89,10 @@ struct HomeView: View {
             }
         }
         .navigationTitle("Home")
+        // One vault picked in the account menu: its name under the title, the system's own subtitle. All vaults needs none.
+        .navigationSubtitle(empty ? "" : scopeName ?? "")
+        .navigationDestination(isPresented: $importing) { ImportView(entry: .settings) }
         .toolbar {
-            ToolbarItem(placement: .largeSubtitle) {
-                Text(verbatim: caption).foregroundStyle(.secondary).accessibilityIdentifier("home-scope")
-            }
             ToolbarItem(placement: .topBarLeading) { AccountMenuButton() }
             ToolbarItem(placement: .primaryAction) {
                 Button { addItem() } label: { Label("Add item", systemImage: "plus") }
