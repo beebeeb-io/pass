@@ -17,12 +17,12 @@ use beebeeb_pass::transport::AnyTransport;
 use uuid::Uuid;
 
 use crate::driver::{HttpFetch, NativeDriver};
+use crate::import_push::{
+    push_all, ImportClock, ImportProgress, Job, NoProgress, Pacer, Pushed, RealClock,
+};
 use crate::local::{LocalStorage, StorageBackend};
 use crate::tools::{parse_import, preview_of, ImportPreview};
 use crate::{block_on, now_ms, PassFfiError};
-
-/// Items per store write in `import_commit`.
-const IMPORT_BATCH: usize = 100;
 
 pub(crate) type Client = SyncClient<
     AnyTransport<HttpTransport<NativeDriver>, LocalTransport<StorageBackend>>,
@@ -155,6 +155,11 @@ impl Inner {
 #[derive(uniffi::Object)]
 pub struct PassSession {
     inner: Mutex<Inner>,
+    /// Time for the import push queue (pacing, waits); a virtual clock in tests.
+    clock: Mutex<Arc<dyn ImportClock>>,
+    /// Writes sent to the server in the last window, kept across imports so a second import right after
+    /// the first one still stays under the server's limit.
+    pacer: Mutex<Pacer>,
 }
 
 impl PassSession {
@@ -162,12 +167,16 @@ impl PassSession {
     pub(crate) fn from_auth(auth: AuthSession<NativeDriver>, driver: NativeDriver) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(Inner::new(auth, driver)),
+            clock: Mutex::new(Arc::new(RealClock::new())),
+            pacer: Mutex::new(Pacer::new()),
         })
     }
 
     pub(crate) fn from_inner(inner: Inner) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(inner),
+            clock: Mutex::new(Arc::new(RealClock::new())),
+            pacer: Mutex::new(Pacer::new()),
         })
     }
 
@@ -180,6 +189,24 @@ impl PassSession {
 
     pub(crate) fn g(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Replaces the clock of the import push queue (tests drive a virtual one; not exported to hosts).
+    pub fn set_import_clock(&self, clock: Arc<dyn ImportClock>) {
+        *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = clock;
+    }
+
+    /// Runs the push queue on this session's client; the lock is taken per chunk, never across a wait.
+    pub(crate) fn push(
+        &self,
+        vid: &Uuid,
+        jobs: Vec<Job>,
+        progress: &Arc<dyn ImportProgress>,
+    ) -> Pushed {
+        let clock = self.clock.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let with = |f: &mut dyn FnMut(&mut Client)| f(&mut self.g().client);
+        let mut pacer = self.pacer.lock().unwrap_or_else(|e| e.into_inner());
+        push_all(&with, vid, jobs, &*clock, &mut pacer, progress)
     }
 }
 
@@ -481,12 +508,33 @@ impl PassSession {
         password: Option<String>,
         update_matching: bool,
     ) -> R<ImportOutcome> {
+        self.import_commit_progress(
+            vault_id,
+            format,
+            data,
+            password,
+            update_matching,
+            Arc::new(NoProgress),
+        )
+    }
+
+    /// `import_commit_mode` with progress: `progress` hears saved / total after every chunk, and the
+    /// seconds the server asked to wait while it does (the host shows "syncing"). Writes to a synced vault
+    /// are paced under the server's write limit and a 429 is waited out, never reported as skipped.
+    pub fn import_commit_progress(
+        &self,
+        vault_id: String,
+        format: String,
+        data: Vec<u8>,
+        password: Option<String>,
+        update_matching: bool,
+        progress: Arc<dyn ImportProgress>,
+    ) -> R<ImportOutcome> {
         use beebeeb_pass_import::Action;
         let vid = uuid(&vault_id)?;
         let stamp = now_ms();
         let import = parse_import(&format, &data, stamp, password)?;
-        let mut g = self.g();
-        let existing = live_items(&mut g.client, &vid)?;
+        let existing = live_items(&mut self.g().client, &vid)?;
         let plan = beebeeb_pass_import::plan(&existing, &import, update_matching, stamp);
         let mut jobs = Vec::new();
         for a in &plan.actions {
@@ -501,13 +549,15 @@ impl PassSession {
                 Action::Unchanged(_) => {}
             }
         }
-        let (done, failed) = write_batched(&mut g.client, &vid, jobs);
+        let pushed = self.push(&vid, jobs, &progress);
         Ok(ImportOutcome {
-            imported: done.iter().filter(|u| !**u).count() as u64,
-            updated: done.iter().filter(|u| **u).count() as u64,
+            imported: pushed.done.iter().filter(|u| !**u).count() as u64,
+            updated: pushed.done.iter().filter(|u| **u).count() as u64,
             unchanged: plan.unchanged as u64,
             duplicates_found: plan.duplicates_found as u64,
-            failed,
+            identical_in_file: plan.identical_in_file as u64,
+            failed: pushed.failed,
+            pending: pushed.pending,
             preview: preview_of(&import),
         })
     }
@@ -531,8 +581,7 @@ impl PassSession {
     pub fn import_cleanup_run(&self, vault_id: String, scope: String) -> R<CleanupOutcome> {
         let vid = uuid(&vault_id)?;
         let stamp = now_ms();
-        let mut g = self.g();
-        let items = live_items(&mut g.client, &vid)?;
+        let items = live_items(&mut self.g().client, &vid)?;
         let (marked, legacy) = beebeeb_pass_import::cleanup_candidates(&items, LEGACY_BATCH);
         let pick: std::collections::HashSet<Uuid> = match scope.as_str() {
             "marked" => marked.into_iter().collect(),
@@ -553,9 +602,15 @@ impl PassSession {
                 (id, item, true)
             })
             .collect();
-        let (done, failed) = write_batched(&mut g.client, &vid, jobs);
+        let pushed = self.push(
+            &vid,
+            jobs,
+            &(Arc::new(NoProgress) as Arc<dyn ImportProgress>),
+        );
+        let mut failed = pushed.failed;
+        failed.extend(pushed.pending);
         Ok(CleanupOutcome {
-            trashed: done.len() as u64,
+            trashed: pushed.done.len() as u64,
             failed,
         })
     }
@@ -596,9 +651,18 @@ pub struct ImportOutcome {
     pub updated: u64,
     /// Matched items whose content was already the same (not written).
     pub unchanged: u64,
-    /// Existing items that matched an imported one but were not the one updated.
+    /// Existing items that matched an imported one but were not the one updated (vault items, not file
+    /// items: not part of the sum below).
     pub duplicates_found: u64,
+    /// File items dropped because an identical one is earlier in the same file.
+    pub identical_in_file: u64,
+    /// Items the vault refused for good, `label: reason`.
     pub failed: Vec<crate::tools::SkippedItem>,
+    /// Items not written because the server kept asking to wait; importing the same file again with
+    /// "Update matching items" writes them. Never counted as skipped.
+    pub pending: Vec<crate::tools::SkippedItem>,
+    /// Every file item is one of: imported + updated + unchanged + identical_in_file + failed + pending
+    /// (= preview.total); preview.skipped holds what the parser could not take.
     pub preview: ImportPreview,
 }
 
@@ -651,52 +715,4 @@ pub(crate) fn live_items(c: &mut Client, vid: &Uuid) -> R<Vec<(Uuid, Item)>> {
         .collect();
     v.sort_by_key(|(id, i)| (i.created, *id));
     Ok(v)
-}
-
-/// Saves `(id, item, is_update)` jobs in batches of `IMPORT_BATCH`, one offline-store write per batch.
-/// Returns the `is_update` flag of every job that reached the store, and the failures.
-///
-/// The offline store rewrites its whole file on every write: one write per item is quadratic (about 1000
-/// items = 1000 rewrites of a growing file, long enough for iOS to suspend the app mid-import). A crash
-/// loses at most the batch in flight.
-pub(crate) fn write_batched(
-    client: &mut Client,
-    vid: &Uuid,
-    jobs: Vec<(Uuid, Item, bool)>,
-) -> (Vec<bool>, Vec<crate::tools::SkippedItem>) {
-    let (mut done, mut failed) = (Vec::new(), Vec::new());
-    for chunk in jobs.chunks(IMPORT_BATCH) {
-        let local = match client.transport() {
-            AnyTransport::Local(t) => t.begin_batch().is_ok(),
-            _ => false,
-        };
-        let (mut ok, mut bad) = (Vec::new(), Vec::new());
-        for (id, item, upd) in chunk {
-            let label = item.title.clone();
-            match block_on(client.save_item(vid, id, item.clone())) {
-                Ok(_) => ok.push(*upd),
-                Err(e) => bad.push(crate::tools::SkippedItem {
-                    label,
-                    reason: e.to_string(),
-                }),
-            }
-        }
-        let flushed = match (local, client.transport()) {
-            (true, AnyTransport::Local(t)) => block_on(t.commit_batch()).map_err(|e| e.to_string()),
-            _ => Ok(()),
-        };
-        if let Err(why) = flushed {
-            // The batch did not reach the disk: none of its items counts as written.
-            for (_, item, _) in chunk {
-                failed.push(crate::tools::SkippedItem {
-                    label: item.title.clone(),
-                    reason: why.clone(),
-                });
-            }
-            continue;
-        }
-        done.extend(ok);
-        failed.extend(bad);
-    }
-    (done, failed)
 }

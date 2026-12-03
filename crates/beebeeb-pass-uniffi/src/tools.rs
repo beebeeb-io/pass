@@ -61,8 +61,15 @@ pub struct ImportVaultResult {
 #[derive(uniffi::Record, Debug)]
 pub struct ImportVaultsOutcome {
     pub vaults: Vec<ImportVaultResult>,
-    /// Items that were not written, as `label: reason`.
+    /// Items the vault refused for good, as `label: reason`.
     pub failed: Vec<String>,
+    /// Items not written because the server kept asking to wait, as `label: reason`; importing the same
+    /// file again with "Update matching items" writes them. Never counted as failed.
+    pub pending: Vec<String>,
+    /// File items dropped because an identical one is earlier in the same source vault.
+    pub identical_in_file: u64,
+    /// Existing items that matched an imported one but were not the one updated.
+    pub duplicates_found: u64,
 }
 
 #[derive(uniffi::Record, Debug)]

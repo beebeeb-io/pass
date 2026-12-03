@@ -141,11 +141,44 @@ struct ImportDone {
     var updated = 0
     var unchanged = 0
     var duplicates = 0
+    /// File items dropped because an identical one is earlier in the same file.
+    var identical = 0
     /// Per vault, when the import kept the source's vaults.
     var vaults: [ImportVaultResult] = []
     let found: Int
+    /// What the file could not give (parser), shown and reported as skipped.
     let skipped: [SkippedItem]
+    /// Items the vault refused for good.
+    var failed: [SkippedItem] = []
+    /// Items not saved yet because the server kept asking to wait; importing the same file again saves them.
+    var pending: [SkippedItem] = []
     var partial: Bool
+
+    /// Every found item in one bucket: added + updated + unchanged + identical + skipped + failed + not saved yet.
+    var accounted: Int { imported + updated + unchanged + identical + skipped.count + failed.count + pending.count }
+
+    /// The report rows, grouped by kind then reason.
+    var report: [(kind: String, item: SkippedItem)] {
+        let kinds = [("skipped", skipped), ("failed", failed), ("not saved yet", pending)]
+        return kinds.flatMap { k, rows in rows.sorted { ($0.reason, $0.label) < ($1.reason, $1.label) }.map { (k, $0) } }
+    }
+}
+
+/// The running import's progress, from the Rust push queue.
+struct ImportRun: Equatable {
+    var saved: UInt64 = 0
+    var total: UInt64 = 0
+    /// Seconds the server asked to wait (syncing); 0 while writing.
+    var waiting: UInt64 = 0
+}
+
+/// Hands the push queue's progress to the model on the main actor.
+final class ImportProgressSink: ImportProgress, @unchecked Sendable {
+    private weak var model: ImportModel?
+    init(_ model: ImportModel) { self.model = model }
+    func onProgress(saved: UInt64, total: UInt64, waitingSecs: UInt64) {
+        Task { @MainActor [weak model] in model?.run = ImportRun(saved: saved, total: total, waiting: waitingSecs) }
+    }
 }
 
 enum ImportScreen {
@@ -160,6 +193,8 @@ enum ImportScreen {
 @MainActor
 final class ImportModel: ObservableObject {
     @Published var screen: ImportScreen = .offer
+    /// Progress of the import on the running screen.
+    @Published var run = ImportRun()
     /// The vault the import writes into (set by the view from the selected vault).
     @Published var targetVaultId: String? { didSet { if oldValue != targetVaultId { refreshPlan() } } }
     /// Set by the view; the plan is worked out against this session's vault.
@@ -266,34 +301,43 @@ final class ImportModel: ObservableObject {
 
     /// Writes into the chosen vault off the main thread. A thrown commit shows the failed screen with the error as body.
     func commit(_ p: ImportPending, session: PassSession, vaultId: String) async {
+        run = ImportRun(total: p.preview.total)
         screen = .running(p)
         let fmt = p.format, data = p.data, pw = p.password, upd = p.updateMatching
+        let sink = ImportProgressSink(self)
         if p.keepsVaults {
             let v: Result<ImportVaultsOutcome, Error> = await Task.detached(priority: .userInitiated) {
-                do { return .success(try session.importCommitIntoVaults(fallbackVaultId: vaultId, format: fmt, data: data, password: pw, updateMatching: upd)) } catch { return .failure(error) }
+                do {
+                    return .success(try session.importCommitIntoVaultsProgress(fallbackVaultId: vaultId, format: fmt, data: data, password: pw,
+                                                                               updateMatching: upd, progress: sink))
+                } catch { return .failure(error) }
             }.value
             switch v {
             case .failure(let e): screen = .failed(p.source, AppModel.message(e))
             case .success(let o):
-                let failed = o.failed.map { f -> SkippedItem in
-                    let parts = f.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                    return SkippedItem(label: parts.first ?? f, reason: parts.count > 1 ? parts[1] : "save failed")
+                func rows(_ l: [String], _ fallback: String) -> [SkippedItem] {
+                    l.map { f in
+                        let parts = f.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                        return SkippedItem(label: parts.first ?? f, reason: parts.count > 1 ? parts[1] : fallback)
+                    }
                 }
                 screen = .done(ImportDone(source: p.source, fileName: p.fileName, imported: o.vaults.reduce(0) { $0 + Int($1.imported) },
                                           updated: o.vaults.reduce(0) { $0 + Int($1.updated) }, unchanged: o.vaults.reduce(0) { $0 + Int($1.unchanged) },
-                                          vaults: o.vaults, found: p.found, skipped: p.preview.skipped + failed, partial: !o.failed.isEmpty))
+                                          duplicates: Int(o.duplicatesFound), identical: Int(o.identicalInFile), vaults: o.vaults,
+                                          found: p.found, skipped: p.preview.skipped, failed: rows(o.failed, "save failed"),
+                                          pending: rows(o.pending, "not saved yet"), partial: !o.failed.isEmpty || !o.pending.isEmpty))
             }
             return
         }
         let r: Result<ImportOutcome, Error> = await Task.detached(priority: .userInitiated) {
-            do { return .success(try session.importCommitMode(vaultId: vaultId, format: fmt, data: data, password: pw, updateMatching: upd)) } catch { return .failure(error) }
+            do { return .success(try session.importCommitProgress(vaultId: vaultId, format: fmt, data: data, password: pw, updateMatching: upd, progress: sink)) } catch { return .failure(error) }
         }.value
         switch r {
         case .failure(let e): screen = .failed(p.source, AppModel.message(e))
         case .success(let o):
-            let skipped = p.preview.skipped + o.failed
             screen = .done(ImportDone(source: p.source, fileName: p.fileName, imported: Int(o.imported), updated: Int(o.updated), unchanged: Int(o.unchanged),
-                                      duplicates: Int(o.duplicatesFound), found: p.found, skipped: skipped, partial: !o.failed.isEmpty))
+                                      duplicates: Int(o.duplicatesFound), identical: Int(o.identicalInFile), found: p.found, skipped: p.preview.skipped,
+                                      failed: o.failed, pending: o.pending, partial: !o.failed.isEmpty || !o.pending.isEmpty))
         }
     }
 
@@ -310,8 +354,8 @@ final class ImportModel: ObservableObject {
         case "import-progress": screen = .running(p)
         case "import-done": screen = .done(ImportDone(source: .onePassword, fileName: p.fileName, imported: 206, found: 212, skipped: skips, partial: false))
         case "import-partial":
-            let eight = skips + [SkippedItem(label: "g", reason: "save failed"), SkippedItem(label: "h", reason: "save failed")]
-            screen = .done(ImportDone(source: .onePassword, fileName: p.fileName, imported: 204, found: 212, skipped: eight, partial: true))
+            let two = [SkippedItem(label: "g", reason: "save failed"), SkippedItem(label: "h", reason: "save failed")]
+            screen = .done(ImportDone(source: .onePassword, fileName: p.fileName, imported: 204, found: 212, skipped: skips, failed: two, partial: true))
         case "import-failed":
             screen = .failed(.onePassword, "That file isn't a 1Password export. Choose the file 1Password saved when you exported, or pick another source.")
         case "import-pickrace": Task { await pickRace() }
@@ -637,9 +681,16 @@ struct LocalImportView: View {
             Spinner()
             Text("Importing from \(p.source.name)").font(.largeTitle.weight(.bold)).tracking(-0.8).multilineTextAlignment(.center)
                 .padding(.top, Space.md)
-            Text("Encrypting \(p.preview.total) \(p.preview.total == 1 ? "item" : "items"). Keep Pass open.")
-                .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).accessibilityIdentifier("import-progress")
-            Text("Everything stays on this iPhone. Nothing is sent anywhere.").font(.subheadline).foregroundStyle(t.textTertiary)
+            Group {
+                if model.run.waiting > 0 {
+                    Text("Syncing: \(model.run.saved) of \(model.run.total) saved. The server asked Pass to slow down, so the rest follows in about \(model.run.waiting) seconds. Keep Pass open.")
+                } else if model.run.saved > 0 {
+                    Text("Saving \(model.run.saved) of \(model.run.total). Keep Pass open.")
+                } else {
+                    Text("Encrypting \(p.preview.total) \(p.preview.total == 1 ? "item" : "items"). Keep Pass open.")
+                }
+            }.font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).accessibilityIdentifier("import-progress")
+            Text(app.localUnlocked ? "Everything stays on this iPhone. Nothing is sent anywhere." : "Items are encrypted here, then synced to your Beebeeb account.").font(.subheadline).foregroundStyle(t.textTertiary)
                 .multilineTextAlignment(.center).padding(.top, 4)
             Spacer(); Spacer()
         }.padding(.horizontal, 20)
@@ -647,12 +698,21 @@ struct LocalImportView: View {
 
     // PI-O62 / PI-O62b
     private func done(_ d: ImportDone) -> some View {
-        let skipped = d.skipped.count
-        let title = d.partial ? "Imported most of it"
+        let skipped = d.report.count
+        let title = !d.pending.isEmpty ? "Not all saved yet"
+            : d.partial ? "Imported most of it"
             : d.updated > 0 ? "\(d.imported) added, \(d.updated) updated"
             : "\(d.imported) \(d.imported == 1 ? "item" : "items") imported"
         let body: String
-        if d.partial { body = "\(d.imported) of \(d.found) imported. The \(skipped) skipped are listed with a reason. Nothing else was changed." }
+        if d.partial {
+            // Every found item is in exactly one part (ImportDone.accounted == found).
+            let parts = [(d.imported, "added"), (d.updated, "updated"), (d.unchanged, "already up to date"),
+                         (d.identical, "identical in the file"), (d.skipped.count, "skipped"), (d.failed.count, "failed"),
+                         (d.pending.count, "not saved yet")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+            body = "\(d.found) found: " + parts.joined(separator: ", ") + "."
+                + (d.pending.isEmpty ? "" : " The server asked Pass to slow down. Import the same file again with \"Update matching items\" to save the rest.")
+                + (skipped > 0 ? " The report lists each with a reason." : "")
+        }
         else if d.updated > 0 || d.unchanged > 0 { body = "\(d.unchanged) were already up to date." + (d.duplicates > 0 ? " \(d.duplicates) duplicates found in your vault were left as they are." : "") }
         else if skipped > 0 { body = "They're encrypted in your vault on this iPhone. The \(skipped) skipped are in the report." }
         else { body = "They're encrypted in your vault on this iPhone." }
@@ -662,7 +722,7 @@ struct LocalImportView: View {
             Text(title).font(.largeTitle.weight(.bold)).tracking(-0.8).multilineTextAlignment(.center).accessibilityIdentifier("import-done-title")
             Text(body).font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).accessibilityIdentifier("import-done-body")
             if skipped > 0 {
-                Button { shareReport(d.skipped) } label: {
+                Button { shareReport(d.report) } label: {
                     HStack(spacing: 14) {
                         Image(systemName: "arrow.down.to.line").font(.body.weight(.light)).foregroundStyle(t.textSecondary).frame(width: 28)
                         VStack(alignment: .leading, spacing: 1) {
@@ -728,10 +788,11 @@ struct LocalImportView: View {
             .frame(width: 72, height: 72).background(fill, in: RoundedRectangle(cornerRadius: 22))
     }
 
-    /// import-report.csv: label and reason per skipped item, no field values. Deleted after the share sheet closes.
-    private func shareReport(_ skipped: [SkippedItem]) {
+    /// import-report.csv: kind, label and reason per item not added, grouped by kind then reason; no field values.
+    /// Deleted after the share sheet closes.
+    private func shareReport(_ rows: [(kind: String, item: SkippedItem)]) {
         func q(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
-        let csv = "label,reason\n" + skipped.map { "\(q($0.label)),\(q($0.reason))" }.joined(separator: "\n") + "\n"
+        let csv = "kind,label,reason\n" + rows.map { "\(q($0.kind)),\(q($0.item.label)),\(q($0.item.reason))" }.joined(separator: "\n") + "\n"
         if let u = tempFile("import-report.csv", csv) { shared = SharedFile(url: u) }
     }
 }

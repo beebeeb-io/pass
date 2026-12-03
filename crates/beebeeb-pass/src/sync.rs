@@ -7,7 +7,9 @@ use uuid::Uuid;
 
 use beebeeb_core::product_keys::ProductKey;
 
-use crate::api::{CreateVault, PassTransport, PutItem, Role, UpdateVault, VaultRow, b64, unb64};
+use crate::api::{
+    BulkEntry, CreateVault, PassTransport, PutItem, Role, UpdateVault, VaultRow, b64, unb64,
+};
 use crate::cache::{CachedItem, PassCache};
 use crate::envelope::{
     self, ItemKey, VaultKey, decrypt_item_keyed, decrypt_vault_meta, encrypt_item_with_key,
@@ -579,6 +581,45 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         self.cache
             .set_vault_revision(vault_id, resp.revision.max(since))?;
         Ok(report)
+    }
+
+    /// The bulk entry that writes `item` (sealed with its item key, a new one remembered for a new id) at
+    /// the base the cache or a known tombstone gives. Nothing is sent.
+    pub fn bulk_entry(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        item: &Item,
+    ) -> Result<BulkEntry, PassError> {
+        let base_revision = match self.cache.get_item(vault_id, item_id)? {
+            Some(c) => c.revision,
+            None => self
+                .tombstones
+                .get(&(*vault_id, *item_id))
+                .copied()
+                .unwrap_or(0),
+        };
+        self.item_keys
+            .entry((*vault_id, *item_id))
+            .or_insert_with(ItemKey::generate);
+        Ok(BulkEntry {
+            id: *item_id,
+            ciphertext: b64(&self.seal(vault_id, item_id, item)?),
+            base_revision,
+        })
+    }
+
+    /// Records an item the server took (bulk `created`/`updated`/`unchanged`) at `revision`, as `save_item` does.
+    pub fn bulk_saved(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        item: Item,
+        revision: u64,
+    ) -> Result<(), PassError> {
+        self.tombstones.remove(&(*vault_id, *item_id));
+        self.cache
+            .put_item(vault_id, item_id, CachedItem { revision, item })
     }
 
     /// Create or update an item. `base_revision` comes from the cache (0 if not cached). On 409 it pulls,

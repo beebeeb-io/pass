@@ -3,14 +3,19 @@
 //! A source vault goes into a vault this account OWNS with the same name (trimmed, case-insensitive), else
 //! into a new one; a vault shared with the account is never written. Inside each vault the single-vault
 //! rules apply (`beebeeb_pass_import::plan`), so a re-run with "Update matching items" adds nothing.
+//!
+//! Every vault is planned first (under the session lock), then each vault's writes go through the import
+//! push queue (`PassSession::push`: paced, 429 waited out, bulk route), the lock released between chunks.
 
 use beebeeb_pass::api::Role;
 use beebeeb_pass::model::{Item, VaultMeta};
 use beebeeb_pass_import::{Action, Import, SOURCE_TAGS};
 use serde_json::Value;
+use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::session::{Client, Inner, PassSession, live_items, uuid, write_batched};
+use crate::import_push::{ImportProgress, Job, NoProgress};
+use crate::session::{Client, Inner, PassSession, live_items, uuid};
 use crate::tools::{ImportVaultResult, ImportVaultsOutcome, parse_import};
 use crate::{PassFfiError, block_on, now_ms};
 
@@ -57,20 +62,32 @@ fn groups(import: Import) -> Vec<(Option<String>, Vec<Item>)> {
     out
 }
 
-/// Plans and writes `items` into `vid` as `import_commit_mode` does. Returns (imported, updated, unchanged).
-fn commit_into(
+/// One vault's share of the import, planned and not yet written.
+struct Planned {
+    name: String,
+    vid: Uuid,
+    created: bool,
+    jobs: Vec<Job>,
+    unchanged: u64,
+    identical_in_file: u64,
+    duplicates_found: u64,
+}
+
+/// Plans `items` into `vid` as `import_commit_mode` does; `None` (items reported failed) when the vault
+/// cannot be read.
+fn plan_into(
     client: &mut Client,
     vid: &Uuid,
     items: Vec<Item>,
     update_matching: bool,
     stamp: i64,
     failed: &mut Vec<String>,
-) -> (u64, u64, u64) {
+) -> Option<(Vec<Job>, beebeeb_pass_import::Plan)> {
     let existing = match live_items(client, vid) {
         Ok(e) => e,
         Err(e) => {
             failed.extend(items.iter().map(|i| format!("{}: {e}", i.title)));
-            return (0, 0, 0);
+            return None;
         }
     };
     let part = Import {
@@ -78,9 +95,9 @@ fn commit_into(
         preview: Default::default(),
         item_vaults: Vec::new(),
     };
-    let plan = beebeeb_pass_import::plan(&existing, &part, update_matching, stamp);
+    let mut plan = beebeeb_pass_import::plan(&existing, &part, update_matching, stamp);
     let mut jobs = Vec::new();
-    for a in plan.actions {
+    for a in std::mem::take(&mut plan.actions) {
         match a {
             Action::Add(mut item) => {
                 item.created = stamp;
@@ -91,16 +108,21 @@ fn commit_into(
             Action::Unchanged(_) => {}
         }
     }
-    let (done, bad) = write_batched(client, vid, jobs);
-    failed.extend(
-        bad.into_iter()
-            .map(|s| format!("{}: {}", s.label, s.reason)),
-    );
-    (
-        done.iter().filter(|u| !**u).count() as u64,
-        done.iter().filter(|u| **u).count() as u64,
-        plan.unchanged as u64,
-    )
+    Some((jobs, plan))
+}
+
+/// Reports one vault's push progress as progress over the whole import.
+struct Offset {
+    inner: Arc<dyn ImportProgress>,
+    base: u64,
+    total: u64,
+}
+
+impl ImportProgress for Offset {
+    fn on_progress(&self, saved: u64, _: u64, waiting_secs: u64) {
+        self.inner
+            .on_progress(self.base + saved, self.total, waiting_secs);
+    }
 }
 
 #[uniffi::export]
@@ -119,11 +141,32 @@ impl PassSession {
         password: Option<String>,
         update_matching: bool,
     ) -> Result<ImportVaultsOutcome, PassFfiError> {
+        self.import_commit_into_vaults_progress(
+            fallback_vault_id,
+            format,
+            data,
+            password,
+            update_matching,
+            Arc::new(NoProgress),
+        )
+    }
+
+    /// `import_commit_into_vaults` with progress over the whole import (saved / total writes, and the
+    /// seconds the server asked to wait). Items the server kept refusing come back as `pending`, not failed.
+    pub fn import_commit_into_vaults_progress(
+        &self,
+        fallback_vault_id: String,
+        format: String,
+        data: Vec<u8>,
+        password: Option<String>,
+        update_matching: bool,
+        progress: Arc<dyn ImportProgress>,
+    ) -> Result<ImportVaultsOutcome, PassFfiError> {
         let fallback = uuid(&fallback_vault_id)?;
         let stamp = now_ms();
         let import = parse_import(&format, &data, stamp, password)?;
-        let mut g = self.g();
-        let g = &mut *g;
+        let mut guard = self.g();
+        let g = &mut *guard;
         let root = Inner::root_in(&g.auth, &g.local)?;
         let listed = block_on(g.client.list_vaults(root))?;
         let mut used: Vec<String> = listed.iter().map(|v| v.color.clone()).collect();
@@ -140,7 +183,11 @@ impl PassSession {
         let mut out = ImportVaultsOutcome {
             vaults: Vec::new(),
             failed: Vec::new(),
+            pending: Vec::new(),
+            identical_in_file: 0,
+            duplicates_found: 0,
         };
+        let mut planned: Vec<Planned> = Vec::new();
         for (src, items) in groups(import) {
             let (vid, name, created) = match src {
                 None => (fallback, fallback_name.clone(), false),
@@ -168,21 +215,59 @@ impl PassSession {
                     }
                 },
             };
-            let (imported, updated, unchanged) = commit_into(
+            if let Some((jobs, plan)) = plan_into(
                 &mut g.client,
                 &vid,
                 items,
                 update_matching,
                 stamp,
                 &mut out.failed,
+            ) {
+                planned.push(Planned {
+                    name,
+                    vid,
+                    created,
+                    jobs,
+                    unchanged: plan.unchanged as u64,
+                    identical_in_file: plan.identical_in_file as u64,
+                    duplicates_found: plan.duplicates_found as u64,
+                });
+            }
+        }
+        // The writes run without the session lock held across waits (`push` takes it per chunk).
+        drop(guard);
+        let total: u64 = planned.iter().map(|p| p.jobs.len() as u64).sum();
+        let mut base = 0u64;
+        for p in planned {
+            let n = p.jobs.len() as u64;
+            let step: Arc<dyn ImportProgress> = Arc::new(Offset {
+                inner: progress.clone(),
+                base,
+                total,
+            });
+            let pushed = self.push(&p.vid, p.jobs, &step);
+            base += n;
+            out.failed.extend(
+                pushed
+                    .failed
+                    .into_iter()
+                    .map(|s| format!("{}: {}", s.label, s.reason)),
             );
+            out.pending.extend(
+                pushed
+                    .pending
+                    .into_iter()
+                    .map(|s| format!("{}: {}", s.label, s.reason)),
+            );
+            out.identical_in_file += p.identical_in_file;
+            out.duplicates_found += p.duplicates_found;
             out.vaults.push(ImportVaultResult {
-                name,
-                vault_id: vid.to_string(),
-                created,
-                imported,
-                updated,
-                unchanged,
+                name: p.name,
+                vault_id: p.vid.to_string(),
+                created: p.created,
+                imported: pushed.done.iter().filter(|u| !**u).count() as u64,
+                updated: pushed.done.iter().filter(|u| **u).count() as u64,
+                unchanged: p.unchanged,
             });
         }
         Ok(out)
