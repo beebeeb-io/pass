@@ -11,12 +11,6 @@ struct VaultsTabView: View {
     @State private var members: [String: Int] = [:]
         @ScaledMetric(relativeTo: .body) private var badge: CGFloat = 52
 
-    private enum Route: Hashable {
-        case allItems
-        case vault
-        case type(String)
-    }
-
     /// The type chips, in the design's order; Servers and Passkeys only when the account has any.
     private static let types: [(key: String, title: LocalizedStringResource)] = [
         ("login", "Logins"), ("note", "Notes"), ("card", "Cards"), ("identity", "Identities"),
@@ -25,7 +19,7 @@ struct VaultsTabView: View {
     var body: some View {
         List {
             Section {
-                NavigationLink(value: Route.allItems) {
+                NavigationLink { VaultListView(scope: .allVaults(type: nil)) } label: {
                     HStack(spacing: Space.md) {
                         Image(systemName: "tray.full").font(.title3).foregroundStyle(.primary)
                             .frame(width: badge, height: badge)
@@ -39,12 +33,25 @@ struct VaultsTabView: View {
                 }
                 .accessibilityIdentifier("all-items")
             }
+            // Favorites (Guus on 2064): a filtered list here and a token in Search, no longer a Home section.
+            Section {
+                NavigationLink { VaultListView(scope: .allVaults(type: "favorite")) } label: {
+                    HStack(spacing: Space.md) {
+                        Image(systemName: "star.fill").foregroundStyle(.yellow).frame(width: 28).accessibilityHidden(true)
+                        Text("Favorites")
+                        Spacer(minLength: Space.sm)
+                        Text(verbatim: "\(index.all.filter { $0.item.favorite }.count)").foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("vaults-favorites")
+            }
             Section("Vaults") {
                 ForEach(index.vaults) { v in vaultRow(v) }
             }
             Section("Types") {
                 ForEach(typeCounts, id: \.key) { ty in
-                    NavigationLink(value: Route.type(ty.key)) {
+                    NavigationLink { VaultListView(scope: .allVaults(type: ty.key)) } label: {
                         HStack(spacing: Space.md) {
                             Image(systemName: Self.symbol(ty.key)).foregroundStyle(.secondary).frame(width: 28).accessibilityHidden(true)
                             Text(ty.title)
@@ -71,13 +78,6 @@ struct VaultsTabView: View {
             await app.loadVaults()
             await index.refresh(app: app)
         }
-        .navigationDestination(for: Route.self) { route in
-            switch route {
-            case .allItems: VaultListView(scope: .allVaults(type: nil))
-            case .vault: VaultListView(scope: .selectedVault)
-            case .type(let ty): VaultListView(scope: .allVaults(type: ty))
-            }
-        }
         .sheet(isPresented: $creating) { VaultEditor(vault: nil) }
         .sheet(item: $editing) { v in VaultEditor(vault: v) }
         .task(id: index.vaults.map(\.id)) { await loadMembers() }
@@ -99,7 +99,16 @@ struct VaultsTabView: View {
 
     private func vaultRow(_ v: VaultInfo) -> some View {
         let n = members[v.id] ?? 0
-        return NavigationLink(value: Route.vault) {
+        // Destination links (not values): 2064's value links with a tap gesture opened nothing. The vault becomes the
+        // selected one as its list appears, so the list, its search and "New item" work on it.
+        return NavigationLink {
+            VaultListView(scope: .selectedVault)
+                .task {
+                    guard app.selected?.id != v.id else { return }
+                    app.selected = v
+                    await app.loadItems()
+                }
+        } label: {
             HStack(spacing: Space.md) {
                 VaultBadge(vault: v, size: badge)
                 VStack(alignment: .leading, spacing: 2) {
@@ -112,13 +121,9 @@ struct VaultsTabView: View {
                 }
             }
         }
-        // The vault is selected before the push, as the button did.
-        .simultaneousGesture(TapGesture().onEnded {
-            app.selected = v
-            Task { await app.loadItems() }
-        })
         .swipeActions(edge: .trailing) {
-            if canEdit(v) { Button("Edit vault", systemImage: "pencil") { editing = v }.tint(.accentColor) }
+            // An explicit tint: the app tint is the text colour, which drew a blank white circle (2064).
+            if canEdit(v) { Button("Edit vault", systemImage: "pencil") { editing = v }.tint(.blue) }
         }
         .contextMenu {
             if canEdit(v) { Button("Edit vault", systemImage: "pencil") { editing = v } }

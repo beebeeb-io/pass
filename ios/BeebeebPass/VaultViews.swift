@@ -37,6 +37,7 @@ struct VaultListView: View {
         switch t ?? "" {
         case "": return index.all
         case "passkey": return index.all.filter { !$0.item.passkeys.isEmpty }
+        case "favorite": return index.all.filter { $0.item.favorite }
         case let k: return index.all.filter { $0.item.type == k }
         }
     }
@@ -51,6 +52,7 @@ struct VaultListView: View {
         case "ssh": return "SSH keys"
         case "api_credential": return "API credentials"
         case "passkey": return "Passkeys"
+        case "favorite": return "Favorites"
         default: return "All items"
         }
     }
