@@ -41,8 +41,15 @@ struct VaultListView: View {
         case let k: return index.all.filter { $0.item.type == k }
         }
     }
-    private var scopeTitle: LocalizedStringKey {
-        guard case .allVaults(let t) = scope else { return "Vault" }
+    private var scopeTitle: Text {
+        guard case .allVaults(let t) = scope else {
+            // One vault's list (from the Vaults tab): its name, not the word "Vault" (rc3).
+            if let name = app.selected?.name, !name.isEmpty { return Text(verbatim: name) }
+            return Text("Vault")
+        }
+        return Text(Self.typeTitle(t))
+    }
+    private static func typeTitle(_ t: String?) -> LocalizedStringKey {
         switch t {
         case nil, "": return "All items"
         case "login": return "Logins"
