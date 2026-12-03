@@ -13,6 +13,20 @@ struct Fake {
     log: Log,
 }
 
+/// A valid `POST .../items/bulk` reply for `req`: every entry created at revision 1.
+fn bulk_reply(req: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(req).unwrap_or_default();
+    let results: Vec<serde_json::Value> = v["items"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|e| serde_json::json!({"id": e["id"], "status": "created", "revision": 1}))
+                .collect()
+        })
+        .unwrap_or_default();
+    serde_json::json!({"revision": 1, "results": results}).to_string()
+}
+
 impl HttpFetch for Fake {
     fn request(
         &self,
@@ -21,10 +35,13 @@ impl HttpFetch for Fake {
         body: Option<String>,
         _token: Option<String>,
     ) -> Result<HttpReply, FetchError> {
+        // A bulk write answers per item, in request order: echo the ids back as created.
+        let bulk = (self.status == 200 && method == "POST" && path.ends_with("/items/bulk"))
+            .then(|| bulk_reply(body.as_deref().unwrap_or("{}")));
         self.log.lock().unwrap().push((method, path, body));
         Ok(HttpReply {
             status: self.status,
-            body: self.body.clone(),
+            body: bulk.unwrap_or_else(|| self.body.clone()),
         })
     }
     fn request_with_headers(
@@ -244,7 +261,15 @@ fn import_commit_writes_sealed_items() {
         .import_commit(vault, "chrome-csv".into(), csv.to_vec(), None)
         .unwrap();
     assert_eq!(out.preview.total, 1);
-    assert_eq!(out.imported + out.failed.len() as u64, 1);
+    assert_eq!(out.imported, 1, "failed: {:?}", out.failed.len());
+    assert!(out.pending.is_empty());
+    assert!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .any(|(m, p, _)| m == "POST" && p.ends_with("/items/bulk")),
+        "the import goes through the bulk route"
+    );
     for (_, _, body) in log.lock().unwrap().iter() {
         assert!(
             !body.as_deref().unwrap_or("").contains("hunter2"),
