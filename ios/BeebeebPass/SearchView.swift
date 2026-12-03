@@ -51,6 +51,7 @@ struct SearchView: View {
         List { content }
             .listStyle(.insetGrouped)
             .navigationTitle("Search")
+            .toolbarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { AccountMenuButton() }
                 ToolbarItem(placement: .topBarTrailing) { vaultMenu }
@@ -58,6 +59,9 @@ struct SearchView: View {
             .searchable(text: $query, tokens: $tokens, suggestedTokens: suggested, prompt: prompt) { token in
                 Label(token.title, systemImage: token.symbol)
             }
+            // The system search tab hides the navigation bar while the field is active (wave 4 sim leg: 0 bars, so no
+            // avatar and no vault menu); keep the title and the toolbar items up during search.
+            .searchPresentationToolbarBehavior(.avoidHidingContent)
             .searchFocused($focused)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()

@@ -26,6 +26,7 @@ struct AccountMenuButton: View {
     @EnvironmentObject private var app: AppModel
     @ObservedObject private var index = VaultIndex.shared
     @Environment(\.accountPush) private var push
+    @Environment(\.self) private var env
     @ScaledMetric(relativeTo: .body) private var scaled: CGFloat = 28
     @State private var newVault = false
 
@@ -67,13 +68,27 @@ struct AccountMenuButton: View {
                 Button("Lock now", systemImage: "lock") { app.lock() }.accessibilityIdentifier("menu-lock")
             }
         } label: {
-            Text(initial).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.5)
-                .foregroundStyle(t.accentTextOn)
-                .frame(width: size, height: size).background(Circle().fill(t.accent))
-                .contentShape(Circle())
+            // An image label: the iOS 26 bar gives an image item its round glass (square frame), where a custom view
+            // label gets a padded capsule (52x36 around a 28 pt disc, wave 4 sim leg).
+            if let avatar { Image(uiImage: avatar).renderingMode(.original) } else { disc }
         }
         .accessibilityIdentifier("account-menu")
         .accessibilityLabel(Text("Account menu"))
         .sheet(isPresented: $newVault) { VaultEditor(vault: nil) }
+    }
+
+    /// The account initial on an accent disc, `size` square. The colours are resolved here (light or dark), since
+    /// ImageRenderer draws outside this view's environment.
+    private var disc: some View {
+        Text(initial).font(.system(size: size * 0.5, weight: .bold)).lineLimit(1).minimumScaleFactor(0.5)
+            .foregroundStyle(Color(t.accentTextOn.resolve(in: env)))
+            .frame(width: size, height: size).background(Circle().fill(Color(t.accent.resolve(in: env))))
+    }
+
+    /// The disc rendered once per body as an original-colour bitmap, so the bar treats the item as an image.
+    private var avatar: UIImage? {
+        let r = ImageRenderer(content: disc.environment(\.colorScheme, env.colorScheme))
+        r.scale = env.displayScale
+        return r.uiImage?.withRenderingMode(.alwaysOriginal)
     }
 }
