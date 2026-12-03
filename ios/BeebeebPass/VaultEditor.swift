@@ -17,6 +17,7 @@ struct VaultEditor: View {
     @State private var saving = false
     @State private var notice: String?
     @State private var failure: String?
+    @State private var deleting: VaultInfo?
     @FocusState private var nameFocused: Bool
     private var current: VaultInfo? { vault }
     @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 48
@@ -106,6 +107,7 @@ struct VaultEditor: View {
                 }
                 .padding(.vertical, 6)
             }
+            if let v = current { deleteSection(v) }
             if notice != nil || failure != nil {
                 Section {
                     if let notice { Label(notice, systemImage: "arrow.triangle.2.circlepath").accessibilityIdentifier("vault-conflict") }
@@ -114,6 +116,23 @@ struct VaultEditor: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
+        .vaultDeleteFlow($deleting) { dismiss() }
+    }
+
+    /// The vault's last row: Delete vault (Leave vault for one shared with you); off, with the reason, for the only vault.
+    @ViewBuilder private func deleteSection(_ v: VaultInfo) -> some View {
+        let block = VaultDeletion.block(v, in: app.vaults)
+        Section {
+            Button(role: .destructive) { deleting = v } label: {
+                Label(block == .shared ? "Leave Vault" : "Delete Vault",
+                      systemImage: block == .shared ? "rectangle.portrait.and.arrow.right" : "trash")
+            }
+            .tint(.red).disabled(block == .lastVault || saving)
+            .accessibilityIdentifier(block == .shared ? "vault-leave" : "vault-delete")
+        } footer: {
+            if let block, block == .lastVault { Text(VaultDeletion.explain(block)).accessibilityIdentifier("vault-delete-footer") }
+            else if block == nil { Text("Deletes the vault and every item in it.") }
+        }
     }
 
     private func iconButton(_ i: VaultIcon) -> some View {
