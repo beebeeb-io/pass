@@ -164,8 +164,6 @@ final class ImportModel: ObservableObject {
     @Published var targetVaultId: String? { didSet { if oldValue != targetVaultId { refreshPlan() } } }
     /// Set by the view; the plan is worked out against this session's vault.
     var session: PassSession?
-    /// Set by the view; reloaded after an import that made vaults.
-    weak var app: AppModel?
     private var planTask: Task<Void, Never>?
     /// Presents the picker. SwiftUI clears it when the picker dismisses, before the completion runs,
     /// so the source the completion needs is kept apart in `pickedSource`.
@@ -277,7 +275,6 @@ final class ImportModel: ObservableObject {
             switch v {
             case .failure(let e): screen = .failed(p.source, AppModel.message(e))
             case .success(let o):
-                await app?.loadVaults(); if let app { await VaultIndex.shared.refresh(app: app) }
                 let failed = o.failed.map { f -> SkippedItem in
                     let parts = f.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
                     return SkippedItem(label: parts.first ?? f, reason: parts.count > 1 ? parts[1] : "save failed")
@@ -403,7 +400,6 @@ struct LocalImportView: View {
                                        back: { filePassword = ""; model.screen = .offer }))
         .onAppear {
             model.session = app.session
-            model.app = app
             model.targetVaultId = app.selected?.id
             takeExchange()
             #if DEBUG
@@ -537,7 +533,7 @@ struct LocalImportView: View {
                                     .foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 0)
-                        }.padding(.horizontal, 16).padding(.vertical, 10).accessibilityIdentifier("preview-vaults")
+                        }.padding(.horizontal, 16).padding(.vertical, 10).accessibilityElement(children: .combine).accessibilityIdentifier("preview-vaults")
                     } else if !p.preview.collections.isEmpty {
                         Divider().padding(.leading, 66)
                         HStack(alignment: .top, spacing: 14) {
@@ -702,7 +698,7 @@ struct LocalImportView: View {
             }.padding(14).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityIdentifier("delete-note") }
             Spacer()
             if inSettings {
-                PrimaryButton(title: String(localized: "Done"), busy: false, id: "import-done") { Task { await app.loadVaults(); dismiss() } }
+                PrimaryButton(title: String(localized: "Done"), busy: false, id: "import-done") { Task { await app.loadVaults(); await VaultIndex.shared.refresh(app: app); dismiss() } }
             } else {
                 PrimaryButton(title: String(localized: "Open my vault"), busy: app.busy, id: "open-vault") { Task { await app.localOpenVault() } }
             }
@@ -773,6 +769,7 @@ private struct SettingsImportChrome: ViewModifier {
         if active {
             content
                 .navigationTitle("Import").navigationBarTitleDisplayMode(.inline)
+                .toolbar(.hidden, for: .tabBar)   // the bottom button sits where the floating bar is
                 .navigationBarBackButtonHidden(!atOffer)
                 .toolbar {
                     if !atOffer {
