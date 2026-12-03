@@ -1,25 +1,68 @@
 import SwiftUI
 
-/// Home (P1W-01 content, native look: pass-ios-design-1pw 13): the scope's favorites, its newest items and the health
-/// score as one inset-grouped system list under the large-title bar, over `VaultIndex`.
+/// Which items were used lately, for Home's "Recently used": the uses core keeps (`lastUsed` per vault, written by AutoFill
+/// and synced with the vault) and the items opened or copied in this app since the unlock (memory only, gone on lock).
+@MainActor
+final class RecentUse: ObservableObject {
+    static let shared = RecentUse()
+    /// Item id -> last use in milliseconds.
+    @Published private(set) var used: [String: Int64] = [:]
+    private var loadedFor: Set<String> = []
+
+    func touch(_ id: String, at: Date = .now) {
+        used[id] = max(used[id] ?? 0, Int64(at.timeIntervalSince1970 * 1000))
+    }
+
+    /// The newest core use per item of every listed vault, once per vault per unlock.
+    func load(app: AppModel, vaults: [String]) async {
+        guard !app.localUnlocked else { return }
+        let ids = vaults.filter { !loadedFor.contains($0) }
+        guard !ids.isEmpty else { return }
+        loadedFor.formUnion(ids)
+        let s = app.session
+        let found = await Task.detached { () -> [String: Int64] in
+            var out: [String: Int64] = [:]
+            for id in ids {
+                for (item, keys) in (try? s.lastUsed(vaultId: id)) ?? [:] {
+                    if let ms = keys.values.max() { out[item] = max(out[item] ?? 0, ms) }
+                }
+            }
+            return out
+        }.value
+        for (k, v) in found { used[k] = max(used[k] ?? 0, v) }
+    }
+
+    func clear() { used = [:]; loadedFor = [] }
+
+    /// The used items of `items`, newest first; when none was used, the most recently changed ones.
+    static func recent(_ items: [VaultItem], used: [String: Int64], limit: Int) -> [VaultItem] {
+        let hits = items.filter { used[$0.id] != nil }.sorted { used[$0.id]! > used[$1.id]! }
+        if !hits.isEmpty { return Array(hits.prefix(limit)) }
+        return Array(items.sorted { max($0.item.updated, $0.item.created) > max($1.item.updated, $1.item.created) }.prefix(limit))
+    }
+}
+
+/// Home (Guus on TestFlight 2064): "Recently used" at the top, then every item of the scope, searchable in place with the
+/// system pull-down field. Favorites carry a star in the list; there is no Favorites or Health section here.
 struct HomeView: View {
     @EnvironmentObject private var app: AppModel
     @ObservedObject private var index = VaultIndex.shared
     @ObservedObject private var health = HealthStore.shared
-    @Environment(\.selectTab) private var selectTab
+    @ObservedObject private var recentUse = RecentUse.shared
     @StateObject private var shares = ShareModel()
     @State private var adding = false
     @State private var healthStarted = false
     @State private var reported = 0
+    @State private var query = ""
 
     private var caption: String {
         if case .vault(let id) = index.scope, let v = index.vaults.first(where: { $0.id == id }) { return v.name }
         return String(localized: "All vaults")
     }
     private var empty: Bool { index.all.isEmpty && !index.loading && !app.busy }
+    private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
-        let favorites = index.favorites, recent = index.recentlyAdded(limit: 3)
         Group {
             if empty {
                 ContentUnavailableView {
@@ -32,21 +75,7 @@ struct HomeView: View {
                 }
                 .accessibilityIdentifier("home-empty")
             } else {
-                List {
-                    if !favorites.isEmpty {
-                        Section {
-                            ForEach(favorites) { row in favoriteRow(row) }
-                        } header: { Label("Favorites", systemImage: "star.fill") }
-                    }
-                    if !recent.isEmpty {
-                        Section {
-                            ForEach(recent) { row in recentRow(row) }
-                        } header: { Label("Recently added", systemImage: "clock") }
-                    }
-                    if !index.all.isEmpty { Section { healthRow } }
-                }
-                .listStyle(.insetGrouped)
-                .accessibilityIdentifier("home")
+                list
             }
         }
         .navigationTitle("Home")
@@ -61,8 +90,13 @@ struct HomeView: View {
             }
         }
         .sheet(isPresented: $adding) { NewItemFlow().presentationDetents([.medium, .large]) }
+        .task(id: index.vaults.map(\.id)) {
+            guard VaultIndex.canRefresh(stage: app.stage) else { return }
+            await recentUse.load(app: app, vaults: index.vaults.map(\.id))
+        }
+        .onChange(of: app.stage) { _, st in if st != .unlocked { recentUse.clear() } }
         .task {
-            // One report per unlock when none is held; not on every appearance.
+            // The Health tab's report starts here once per unlock when none is held; not on every appearance.
             guard !healthStarted, health.summary == nil, VaultIndex.canRefresh(stage: app.stage) else { return }
             healthStarted = true
             reported = index.all.count
@@ -76,6 +110,43 @@ struct HomeView: View {
         }
     }
 
+    private var list: some View {
+        let items = index.inScope
+        return List {
+            if searching {
+                let hits = index.search(query, types: [], hasCode: false)
+                if !hits.isEmpty {
+                    Section {
+                        ForEach(hits) { itemRow($0) }
+                    } header: {
+                        Text("^[\(hits.count) result](inflect: true)").accessibilityIdentifier("home-search-count")
+                    }
+                }
+            } else {
+                let recent = RecentUse.recent(items, used: recentUse.used, limit: 5)
+                if !recent.isEmpty {
+                    Section("Recently used") { ForEach(recent) { itemRow($0, recent: true) } }
+                }
+                Section {
+                    ForEach(items) { itemRow($0) }
+                } header: {
+                    Text("All items · \(items.count)").accessibilityIdentifier("home-all-header")
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .searchable(text: $query, prompt: Text("Search \(caption)"))
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .overlay {
+            if searching && index.search(query, types: [], hasCode: false).isEmpty {
+                ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .accessibilityIdentifier("home")
+    }
+
     /// With one vault in scope that vault becomes the selected one first, so the new item lands there.
     private func addItem() {
         if case .vault(let id) = index.scope, app.selected?.id != id, let v = index.vaults.first(where: { $0.id == id }) {
@@ -87,55 +158,51 @@ struct HomeView: View {
 
     // MARK: rows
 
-    private func favoriteRow(_ row: VaultItem) -> some View {
+    private func itemRow(_ row: VaultItem, recent: Bool = false) -> some View {
         let secret = Self.copyValue(row)
-        return NavigationLink { FocusedItemView(row: row).environmentObject(shares) } label: {
+        return NavigationLink {
+            FocusedItemView(row: row).environmentObject(shares)
+                .onAppear { RecentUse.shared.touch(row.id) }
+        } label: {
             HStack(spacing: Space.md) {
-                rowLabel(row, trailing: nil)
-                if let secret {
-                    Button { Self.copy(secret.value) } label: { Image(systemName: "doc.on.doc").foregroundStyle(.secondary) }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel(secret.password ? Text("Copy password for \(row.item.title)") : Text("Copy username for \(row.item.title)"))
-                        .accessibilityIdentifier("home-copy-\(row.item.title)")
+                ItemMonogram(row: row)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: row.item.title)
+                    Text(verbatim: row.subtitle).font(.subheadline).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if row.item.favorite {
+                    Image(systemName: "star.fill").font(.footnote).foregroundStyle(.yellow)
+                        .accessibilityLabel(Text("Favorite"))
                 }
             }
         }
-        .accessibilityIdentifier("home-fav-\(row.item.title)")
+        .accessibilityIdentifier(recent ? "home-recent-\(row.item.title)" : "home-row-\(row.item.title)")
         .swipeActions(edge: .leading) {
             if let secret {
-                Button { Self.copy(secret.value) } label: { Label(secret.password ? "Copy password" : "Copy username", systemImage: "doc.on.doc") }
-                    .tint(.accentColor)
+                Button(secret.password ? "Copy password" : "Copy username", systemImage: "doc.on.doc") { copy(row, secret.value) }
+                    .tint(.blue)
             }
         }
-        .contextMenu { menu(row) }
-    }
-
-    private func recentRow(_ row: VaultItem) -> some View {
-        NavigationLink { FocusedItemView(row: row).environmentObject(shares) } label: {
-            rowLabel(row, trailing: Self.when(row.item.created))
+        .swipeActions(edge: .trailing) {
+            favoriteButton(row).tint(.yellow)
         }
-        .accessibilityIdentifier("home-recent-\(row.item.title)")
-        .contextMenu { menu(row) }
+        .contextMenu {
+            if let u = row.item.username, !u.isEmpty { Button("Copy username", systemImage: "person") { copy(row, u) } }
+            if let p = row.item.password, !p.isEmpty { Button("Copy password", systemImage: "key") { copy(row, p) } }
+            favoriteButton(row)
+        }
     }
 
-    @ViewBuilder private func menu(_ row: VaultItem) -> some View {
-        if let u = row.item.username, !u.isEmpty { Button("Copy username", systemImage: "person") { Self.copy(u) } }
-        if let p = row.item.password, !p.isEmpty { Button("Copy password", systemImage: "key") { Self.copy(p) } }
+    private func favoriteButton(_ row: VaultItem) -> some View {
         Button(row.item.favorite ? "Remove from favorites" : "Add to favorites", systemImage: row.item.favorite ? "star.slash" : "star") {
             Task { _ = await app.setFavorite(row, on: !row.item.favorite) }
         }
     }
 
-    private func rowLabel(_ row: VaultItem, trailing: String?) -> some View {
-        HStack(spacing: Space.md) {
-            ItemMonogram(row: row)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: row.item.title)
-                Text(verbatim: row.subtitle).font(.subheadline).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if let trailing { Text(verbatim: trailing).font(.subheadline).foregroundStyle(.secondary) }
-        }
+    private func copy(_ row: VaultItem, _ s: String) {
+        Self.copy(s)
+        RecentUse.shared.touch(row.id)
     }
 
     /// The password of a login, else the username; nil when the item has neither.
@@ -156,42 +223,5 @@ struct HomeView: View {
         if calendar.isDate(d, inSameDayAs: now) { return String(localized: "Today") }
         if calendar.isDate(d, inSameDayAs: calendar.date(byAdding: .day, value: -1, to: now) ?? now) { return String(localized: "Yesterday") }
         return d.formatted(.dateTime.day().month(.abbreviated))
-    }
-
-    // MARK: health
-
-    @ViewBuilder private var healthRow: some View {
-        let s = health.summary
-        let logins = index.all.filter { $0.item.type == "login" }.count
-        let score = s.map { HealthScore.score($0, logins: logins) }
-        Button { selectTab(.health) } label: {
-            HStack(spacing: Space.md) {
-                Gauge(value: Double(score ?? 0), in: 0...100) {
-                    Text("Health score")
-                } currentValueLabel: {
-                    Text(verbatim: score.map(String.init) ?? "–")
-                }
-                .gaugeStyle(.accessoryCircularCapacity).tint(.green).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Health score")
-                    if let s { Text(verbatim: Self.issues(s)).font(.subheadline).foregroundStyle(.secondary) }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Health score"))
-        .accessibilityValue(Text(verbatim: [score.map { "\($0)" }, s.map(Self.issues)].compactMap { $0 }.joined(separator: ", ")))
-        .accessibilityIdentifier("home-health")
-    }
-
-    /// The non-zero parts of "n weak, n reused, n breached"; "No issues" when all are 0.
-    static func issues(_ s: HealthSummary) -> String {
-        let parts = [(s.count("weak"), "weak"), (s.count("reused"), "reused"), (s.count("breached"), "breached")].filter { $0.0 > 0 }
-        if parts.isEmpty { return String(localized: "No issues") }
-        return parts.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
     }
 }

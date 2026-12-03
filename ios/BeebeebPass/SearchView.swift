@@ -3,13 +3,13 @@ import os
 
 /// A type filter of Search, offered as a suggested token of the search field (P1W-04b's Logins, Notes, Cards, Has 2FA).
 enum SearchToken: String, Identifiable, CaseIterable, Hashable {
-    case login, note, card, twoFactor
+    case favorite, login, note, card, twoFactor
     var id: String { rawValue }
     var title: LocalizedStringKey {
-        switch self { case .login: "Logins"; case .note: "Notes"; case .card: "Cards"; case .twoFactor: "Has 2FA" }
+        switch self { case .favorite: "Favorites"; case .login: "Logins"; case .note: "Notes"; case .card: "Cards"; case .twoFactor: "Has 2FA" }
     }
     var symbol: String {
-        switch self { case .login: "key"; case .note: "note.text"; case .card: "creditcard"; case .twoFactor: "lock.badge.clock" }
+        switch self { case .favorite: "star.fill"; case .login: "key"; case .note: "note.text"; case .card: "creditcard"; case .twoFactor: "lock.badge.clock" }
     }
 }
 
@@ -39,7 +39,7 @@ struct SearchView: View {
         if let v = scopeVault { return Text("Search \(v.name)") }
         return Text("Search all vaults")
     }
-    private var types: Set<String> { Set(tokens.filter { $0 != .twoFactor }.map(\.rawValue)) }
+    private var types: Set<String> { Set(tokens.filter { $0 != .twoFactor && $0 != .favorite }.map(\.rawValue)) }
     private var hasCode: Bool { tokens.contains(.twoFactor) }
     private var typed: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty || !tokens.isEmpty }
     /// The tokens not in the field yet.
@@ -87,7 +87,7 @@ struct SearchView: View {
 
     private func recompute(timed: Bool) {
         let start = DispatchTime.now().uptimeNanoseconds
-        results = typed ? index.search(query, types: types, hasCode: hasCode) : []
+        results = typed ? index.search(query, types: types, hasCode: hasCode).filter { !tokens.contains(.favorite) || $0.item.favorite } : []
         if timed {
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
             #if DEBUG
@@ -141,12 +141,18 @@ struct SearchView: View {
         let sub = [lead, index.vault(of: row)?.name].compactMap { $0 }.joined(separator: " · ")
         let password = row.item.password.flatMap { $0.isEmpty ? nil : $0 }
         let username = row.item.username.flatMap { $0.isEmpty ? nil : $0 }
-        return NavigationLink { FocusedItemView(row: row).environmentObject(shares) } label: {
+        return NavigationLink {
+            FocusedItemView(row: row).environmentObject(shares).onAppear { RecentUse.shared.touch(row.id) }
+        } label: {
             HStack(spacing: 12) {
                 ItemMonogram(row: row)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: row.item.title).font(.body)
                     Text(verbatim: sub).font(.subheadline).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if row.item.favorite {
+                    Image(systemName: "star.fill").font(.footnote).foregroundStyle(.yellow).accessibilityLabel(Text("Favorite"))
                 }
             }
         }

@@ -90,9 +90,12 @@ struct MainTabs: View {
                 .accessibilityIdentifier("tab-vaults")
             Tab("Health", systemImage: "shield", value: MainTab.health) { stack(.health) { HealthTabView() } }
                 .accessibilityIdentifier("tab-health")
-            Tab(value: MainTab.search, role: .search) { stack(.search) { SearchView() } }
-                .accessibilityIdentifier("search-button")
+            // No modifier on this Tab: on an iOS 26 device (TestFlight 2064) the search tab sat inside the pill, the iOS 27
+            // simulator detached it. The bare `Tab(role: .search)` is Apple's form; the system labels it "Search" itself.
+            Tab("Search", systemImage: "magnifyingglass", value: MainTab.search, role: .search) { stack(.search) { SearchView() } }
         }
+        // Selecting the round search button activates the search field of the search tab (iOS 26).
+        .tabViewSearchActivation(.searchTabSelection)
         .environment(\.selectTab, SelectTabAction { tab = $0 })
         .environment(\.accountPush, AccountPushAction { push($0) })
         #if DEBUG
