@@ -124,6 +124,31 @@ pub struct BulkResponse {
     pub results: Vec<BulkResult>,
 }
 
+/// `POST /v1/pass/vaults/{id}/items/bulk-delete` body: 1 to [`BULK_DELETE_MAX_IDS`] item ids of one vault.
+/// No `base_revision`: the call is an explicit erase.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkDeleteRequest {
+    pub ids: Vec<Uuid>,
+}
+
+pub const BULK_DELETE_MAX_IDS: usize = 200;
+
+/// One result of a bulk delete, in request order. `status`: `deleted` (with the tombstone's `revision`) or
+/// `not_found` (no live item with this id in the vault: already gone; nothing changed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkDeleteResult {
+    pub id: Uuid,
+    pub status: String,
+    #[serde(default)]
+    pub revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BulkDeleteResponse {
+    pub revision: u64,
+    pub results: Vec<BulkDeleteResult>,
+}
+
 /// `GET /v1/pass/vaults/{id}/usage`: the sealed last-use blob (null until first put) and its version.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageBlob {
@@ -214,6 +239,16 @@ pub trait PassTransport {
         _vault_id: &Uuid,
         _body: &BulkRequest,
     ) -> Result<BulkResponse, TransportError> {
+        Err(unsupported())
+    }
+
+    /// Deletes up to [`BULK_DELETE_MAX_IDS`] items of one vault in one call (one transaction, one
+    /// rate-limit token). Defaults to unsupported (501); an older server answers 404 or 405.
+    async fn delete_items_bulk(
+        &self,
+        _vault_id: &Uuid,
+        _body: &BulkDeleteRequest,
+    ) -> Result<BulkDeleteResponse, TransportError> {
         Err(unsupported())
     }
 

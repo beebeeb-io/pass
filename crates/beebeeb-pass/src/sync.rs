@@ -8,7 +8,8 @@ use uuid::Uuid;
 use beebeeb_core::product_keys::ProductKey;
 
 use crate::api::{
-    BulkEntry, CreateVault, PassTransport, PutItem, Role, UpdateVault, VaultRow, b64, unb64,
+    BulkDeleteRequest, BulkDeleteResponse, BulkEntry, CreateVault, PassTransport, PutItem, Role,
+    UpdateVault, VaultRow, b64, unb64,
 };
 use crate::cache::{CachedItem, PassCache};
 use crate::envelope::{
@@ -778,6 +779,29 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         Err(PassError::Transport(TransportError::Conflict {
             current_revision: base_rev,
         }))
+    }
+
+    /// Hard-deletes up to [`crate::api::BULK_DELETE_MAX_IDS`] items of one vault in one call, whatever their revision
+    /// (an explicit erase). Each `deleted` id leaves the cache and is remembered as a tombstone; a
+    /// `not_found` id was already gone on the server and is left to the next pull. The transport's error
+    /// comes back as is (a server without the route answers 404 or 405).
+    pub async fn delete_items_bulk(
+        &mut self,
+        vault_id: &Uuid,
+        ids: &[Uuid],
+    ) -> Result<BulkDeleteResponse, PassError> {
+        let resp = self
+            .transport
+            .delete_items_bulk(vault_id, &BulkDeleteRequest { ids: ids.to_vec() })
+            .await?;
+        for r in &resp.results {
+            if let ("deleted", Some(rev)) = (r.status.as_str(), r.revision) {
+                self.item_keys.remove(&(*vault_id, r.id));
+                self.cache.remove_item(vault_id, &r.id)?;
+                self.tombstones.insert((*vault_id, r.id), rev);
+            }
+        }
+        Ok(resp)
     }
 }
 
