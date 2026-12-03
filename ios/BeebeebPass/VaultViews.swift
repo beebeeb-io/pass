@@ -485,8 +485,22 @@ struct ItemView: View {
         }
     }
 
+    /// The positions of the login's user and password fields by the shared rule (CredentialFields: any stored name,
+    /// `Username`, `Email`, `Password` too). A card's or identity's fields are its own rows, never credentials.
+    private var credentialIndices: (user: Int?, password: Int?) {
+        guard item.type != "card" && item.type != "identity" else { return (nil, nil) }
+        let names = item.fields.map(\.name), kinds = item.fields.map(\.kind)
+        return (CredentialFields.userIndex(names: names, kinds: kinds),
+                CredentialFields.passwordIndex(names: names, kinds: kinds, type: item.type))
+    }
+    private var credentialUser: String? { credentialIndices.user.map { item.fields[$0].value }.flatMap { $0.isEmpty ? nil : $0 } }
+    private var credentialPassword: String? { credentialIndices.password.map { item.fields[$0].value }.flatMap { $0.isEmpty ? nil : $0 } }
+
+    /// Every other field: exactly the two credential fields are left out (they have their own rows with the eye).
     private var shownFields: [ItemField] {
-        item.fields.filter { !["username", "password"].contains($0.name) && !$0.value.isEmpty }
+        let c = credentialIndices
+        let skip = Set([c.user, c.password].compactMap { $0 })
+        return item.fields.enumerated().filter { !skip.contains($0.offset) && !$0.element.value.isEmpty }.map(\.element)
     }
 
     /// Item type "account" (the Beebeeb account entry) has its own screen.
@@ -517,8 +531,8 @@ struct ItemView: View {
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
             if item.type == "card" { cardPreview }
-            if let u = item.username, !item.passkeys.contains(where: { $0.userName == u }) { fieldRow(String(localized: "Username"), u, id: "field-username", copy: u, icon: u.contains("@") ? "envelope" : "person") }
-            if let p = item.password {
+            if let u = credentialUser, !item.passkeys.contains(where: { $0.userName == u }) { fieldRow(String(localized: "Username"), u, id: "field-username", copy: u, icon: u.contains("@") ? "envelope" : "person") }
+            if let p = credentialPassword {
                 fieldRow(String(localized: "Password"), reveal ? p : String(repeating: "•", count: min(max(p.count, 8), 16)),
                          mono: true, id: "field-password", copy: p, hidden: !reveal) {
                     IconButton(systemName: reveal ? "eye.slash" : "eye", label: reveal ? Text("Hide password") : Text("Show password"), id: "reveal") { reveal.toggle() }
@@ -594,7 +608,7 @@ struct ItemView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    Button("Edit", systemImage: "pencil") { Task { editing = await app.draft(for: row) } }.accessibilityIdentifier("edit")
+                    Button("Edit", systemImage: "pencil") { openEditor() }.accessibilityIdentifier("edit")
                     Button(item.favorite ? "Remove from favorites" : "Add to favorites", systemImage: item.favorite ? "star.slash" : "star") {
                         Task { _ = await app.setFavorite(row, on: !item.favorite) }
                     }.accessibilityIdentifier("favorite-toggle")
@@ -602,11 +616,12 @@ struct ItemView: View {
                 } label: { Image(systemName: "ellipsis") }.foregroundStyle(t.text).accessibilityIdentifier("item-menu").accessibilityLabel("More")
             }
             ToolbarItem(placement: .primaryAction) {
-                Button("Edit") { Task { editing = await app.draft(for: row) } }.foregroundStyle(t.text).accessibilityIdentifier("edit-header")
+                Button("Edit") { openEditor() }.foregroundStyle(t.text).accessibilityIdentifier("edit-header")
             }
         }
         .sheet(isPresented: $sharing) { ShareSheet(row: row).environmentObject(app).environmentObject(shares) }
-        .fullScreenCover(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) }.background(t.surface.ignoresSafeArea()) }
+        // NUI-Sheets: the editor is a large sheet with its own NavigationStack (Cancel, Save); a dirty one asks before it goes.
+        .sheet(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) }.environmentObject(app).presentationDetents([.large]) }
         .sheet(isPresented: $confirmDelete) {
             DeleteSheet(title: String(localized: "Delete \(item.title)?", comment: "Title of the delete sheet; the item's title"),
                         message: String(localized: "This removes it from every device, and from the people you shared it with. It can't be undone."),
@@ -624,6 +639,12 @@ struct ItemView: View {
                 deletingPasskey = nil
             } cancel: { deletingPasskey = nil }
         }
+    }
+
+    /// Edit opens at once from the item on screen: no pull, no parse, no spinner. The editor reads the stored copy
+    /// for the save after it shows.
+    private func openEditor() {
+        editing = EditorDraft.make(item: item, itemId: row.id, vaultId: row.vaultId)
     }
 
     private func spaced(_ c: String) -> String {

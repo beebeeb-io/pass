@@ -48,7 +48,12 @@ struct DraftField: Identifiable, Equatable {
     var name: String
     var kind: String
     var value: String
+    /// True while the field fills one of the current type's own rows (`slot`); false: a custom field.
     var standard: Bool
+    /// The template key (the template name, lowercased) this field fills in the current type; nil for a custom field.
+    var slot: String? = nil
+    /// Added empty by a type's template, not stored: dropped again while it was never filled.
+    var fromTemplate = false
     var hidden: Bool { kind == "hidden" || kind == "pin" || kind == "otp" }
 }
 
@@ -65,48 +70,123 @@ struct Draft {
     var revision: UInt64 = 0
     var itemId = newId()
     var isNew = true
+    /// The vault the item is saved into (the row's own vault); nil: the selected vault.
+    var vaultId: String? = nil
+    /// The type the item has in storage (a new item: the type it was started as).
+    var storedType = ""
+    /// The stored item holds passkeys: its type stays.
+    var hasPasskeys = false
+    /// False while `raw` and `revision` are still being read (the editor opened from the row on screen).
+    var loaded = true
 }
 
-extension AppModel {
-    /// The stored item with its revision, for editing.
-    func draft(for row: VaultItem) async -> Draft? {
-        let s = session, vault = row.vaultId, id = row.id
-        guard let json = await runDetached({ try s.pullItems(vaultId: vault, since: 0) }),
-              let top = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-              let entries = top["items"] as? [[String: Any]],
-              let e = entries.first(where: { ($0["id"] as? String) == id }),
-              let raw = e["item"] as? [String: Any] else { return nil }
+/// Why the type picker of an edit is shown but cannot be changed.
+enum TypeLock: Equatable {
+    case account     // the Beebeeb account entry
+    case passkeys    // an item that holds passkeys stays a login
+    case otherType   // a type outside NewKind
+}
+
+/// The editor's rules on the raw draft, pure so the unit tests run them (epic Interfaces "Editor order", "Type change").
+enum EditorDraft {
+    /// A stored item (the crate's JSON) as the editor shows it.
+    static func make(raw: [String: Any], itemId: String, revision: UInt64, vaultId: String?) -> Draft {
         var d = Draft(type: raw["type"] as? String ?? "login")
-        d.raw = raw; d.isNew = false; d.itemId = id
-        d.revision = (e["revision"] as? NSNumber)?.uint64Value ?? 0
+        d.raw = raw; d.isNew = false; d.itemId = itemId; d.revision = revision; d.vaultId = vaultId
+        d.storedType = d.type
         d.title = raw["title"] as? String ?? ""
         d.url = (raw["urls"] as? [String])?.first ?? ""
         d.totp = raw["totp"] as? String ?? ""
         d.notes = raw["notes"] as? String ?? ""
-        let std = Set((NewKind(rawValue: d.type)?.template ?? []).map { $0.0.lowercased() })
+        d.hasPasskeys = !((raw["passkeys"] as? [Any]) ?? []).isEmpty
         d.fields = (raw["fields"] as? [[String: Any]] ?? []).map {
-            let n = $0["name"] as? String ?? ""
-            return DraftField(id: $0["id"] as? String ?? newId(), name: n, kind: $0["kind"] as? String ?? "text",
-                              value: $0["value"] as? String ?? "", standard: std.contains(n.lowercased()))
+            DraftField(id: $0["id"] as? String ?? newId(), name: $0["name"] as? String ?? "", kind: $0["kind"] as? String ?? "text",
+                       value: $0["value"] as? String ?? "", standard: false)
         }
+        layout(&d)
         return d
     }
 
-    static func newDraft(_ k: NewKind) -> Draft {
-        var d = Draft(type: k.rawValue)
-        d.fields = k.template.map { DraftField(name: $0.0, kind: $0.1, value: "", standard: true) }
+    /// The item already on screen, so the editor shows at once. `raw` and `revision` are read after it shows
+    /// (`loaded` false); a save waits for them.
+    static func make(item it: PassItem, itemId: String, vaultId: String) -> Draft {
+        var d = Draft(type: it.type)
+        d.isNew = false; d.itemId = itemId; d.vaultId = vaultId; d.storedType = it.type; d.loaded = false
+        d.title = it.title
+        d.url = it.urls.first ?? ""
+        d.totp = it.totp ?? ""
+        d.notes = it.notes
+        d.hasPasskeys = !it.passkeys.isEmpty
+        d.fields = it.fields.map { DraftField(id: $0.id, name: $0.name, kind: $0.kind, value: $0.value, standard: false) }
+        layout(&d)
         return d
     }
 
-    /// Seals and saves through the session, then reloads the list. True on success.
-    func save(_ d: Draft) async -> Bool {
-        guard let v = selected else { return false }
+    /// nil when the type may change.
+    static func lock(_ d: Draft) -> TypeLock? {
+        if d.isNew { return nil }
+        if d.storedType == "account" || d.storedType == "bb_account" { return .account }
+        if d.hasPasskeys { return .passkeys }
+        if NewKind(rawValue: d.storedType) == nil { return .otherType }
+        return nil
+    }
+
+    /// Interfaces "Type change": sets the type and keeps every stored field (id, name, kind, value). The new template
+    /// reuses a field of the same name (case-insensitive; a login's user and password through CredentialFields); the
+    /// fields it does not use show under Custom fields. Template fields that were never filled go. urls, totp, notes and
+    /// every other key of `raw` are not touched, so switching back before Save restores the screen.
+    static func switchType(_ d: Draft, to k: NewKind) -> Draft {
+        guard d.type != k.rawValue else { return d }
+        var n = d
+        n.type = k.rawValue
+        layout(&n)
+        return n
+    }
+
+    /// Assigns the current type's rows (`slot`) to the fields, adding an empty one where none fits.
+    static func layout(_ d: inout Draft) {
+        d.fields.removeAll { $0.fromTemplate && $0.value.isEmpty }
+        for i in d.fields.indices { d.fields[i].slot = nil; d.fields[i].standard = false }
+        guard let k = NewKind(rawValue: d.type) else { return }
+        // A stored card's hidden Number never becomes a login password: the "first hidden field" fallback is for logins.
+        let passwordRule = d.storedType.isEmpty ? d.type : d.storedType
+        for (name, kind) in k.template {
+            let key = name.lowercased()
+            let free = d.fields.indices.filter { d.fields[$0].slot == nil }
+            let names = free.map { d.fields[$0].name }, kinds = free.map { d.fields[$0].kind }
+            let hit: Int?
+            if k == .login && key == "username" {
+                hit = CredentialFields.userIndex(names: names, kinds: kinds).map { free[$0] }
+            } else if k == .login && key == "password" {
+                hit = CredentialFields.passwordIndex(names: names, kinds: kinds, type: passwordRule).map { free[$0] }
+            } else {
+                hit = free.first { d.fields[$0].name.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(name) == .orderedSame }
+            }
+            if let i = hit {
+                d.fields[i].slot = key; d.fields[i].standard = true
+            } else {
+                d.fields.append(DraftField(name: name, kind: kind, value: "", standard: true, slot: key, fromTemplate: true))
+            }
+        }
+    }
+
+    /// The fields a save writes: an edit leaves out the template rows that were added empty and never filled.
+    static func kept(_ d: Draft) -> [DraftField] {
+        d.isNew ? d.fields : d.fields.filter { !($0.fromTemplate && $0.value.isEmpty) }
+    }
+
+    /// What a save would change, to tell an edit from no edit.
+    static func content(_ d: Draft) -> [String] {
+        [d.type, d.title, d.url, d.totp, d.notes] + kept(d).map { [$0.id, $0.name, $0.kind, $0.value].joined(separator: "\u{1F}") }
+    }
+
+    /// The JSON a save seals: `raw` with the editor's keys written over it; every other key stays as stored.
+    static func stored(_ d: Draft, now: Int64) -> [String: Any] {
         var raw = d.raw
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
         raw["v"] = raw["v"] ?? 2
         raw["type"] = d.type
         raw["title"] = d.title.trimmingCharacters(in: .whitespaces)
-        raw["fields"] = d.fields.map { ["id": $0.id, "name": $0.name.trimmingCharacters(in: .whitespaces), "kind": $0.kind, "value": $0.value] }
+        raw["fields"] = kept(d).map { ["id": $0.id, "name": $0.name.trimmingCharacters(in: .whitespaces), "kind": $0.kind, "value": $0.value] }
         let url = d.url.trimmingCharacters(in: .whitespaces)
         var urls = (raw["urls"] as? [String]) ?? []
         if url.isEmpty { if !urls.isEmpty { urls.removeFirst() } } else if urls.isEmpty { urls = [url] } else { urls[0] = url }
@@ -119,8 +199,49 @@ extension AppModel {
         raw["pinned"] = raw["pinned"] ?? false
         raw["created"] = raw["created"] ?? now
         raw["updated"] = now
+        return raw
+    }
+}
+
+extension AppModel {
+    /// One stored item as the crate's JSON with its revision (what a save needs to keep every key and not overwrite blindly).
+    struct StoredCopy: @unchecked Sendable {
+        let raw: [String: Any]
+        let revision: UInt64
+    }
+
+    /// Reads the stored item and its revision. Blocking: call it off the main actor. The item cache keeps no revision
+    /// per item, so this is the vault's pull; the editor runs it after it is on screen, never on the tap.
+    nonisolated static func storedCopy(session s: PassSession, vaultId: String, itemId: String) throws -> StoredCopy? {
+        let json = try s.pullItems(vaultId: vaultId, since: 0)
+        guard let top = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let entries = top["items"] as? [[String: Any]],
+              let e = entries.first(where: { ($0["id"] as? String) == itemId }),
+              (e["deleted"] as? Bool) != true,
+              let raw = e["item"] as? [String: Any] else { return nil }
+        return StoredCopy(raw: raw, revision: (e["revision"] as? NSNumber)?.uint64Value ?? 0)
+    }
+
+    /// The stored item with its revision (favorite, passkey delete, item delete).
+    func draft(for row: VaultItem) async -> Draft? {
+        let s = session, vault = row.vaultId, id = row.id
+        guard let got = await runDetached({ try Self.storedCopy(session: s, vaultId: vault, itemId: id) }), let c = got else { return nil }
+        return EditorDraft.make(raw: c.raw, itemId: id, revision: c.revision, vaultId: vault)
+    }
+
+    static func newDraft(_ k: NewKind) -> Draft {
+        var d = Draft(type: k.rawValue)
+        d.storedType = k.rawValue
+        EditorDraft.layout(&d)
+        return d
+    }
+
+    /// Seals and saves through the session into the draft's vault, then reloads the list. True on success.
+    func save(_ d: Draft) async -> Bool {
+        guard let vault = d.vaultId ?? selected?.id else { return false }
+        let raw = EditorDraft.stored(d, now: Int64(Date().timeIntervalSince1970 * 1000))
         guard let data = try? JSONSerialization.data(withJSONObject: raw), let json = String(data: data, encoding: .utf8) else { return false }
-        let s = session, vault = v.id, id = d.itemId, rev = d.revision
+        let s = session, id = d.itemId, rev = d.revision
         guard await runDetached({ try s.saveItem(vaultId: vault, itemId: id, itemJson: json, baseRevision: rev) }) != nil else { return false }
         await loadItems()
         return true
@@ -205,21 +326,26 @@ struct NewItemFlow: View {
     }
 }
 
+/// The editor of a new item: the same Form; its type picker switches the draft and keeps what was typed.
 private struct NewEditor: View {
-    @State var initial: NewKind
+    let initial: NewKind
     var body: some View {
-        ItemEditor(draft: AppModel.newDraft(initial), onPickKind: { initial = $0 }).id(initial)
-            .navigationBarBackButtonHidden(true)
+        ItemEditor(draft: AppModel.newDraft(initial)).navigationBarBackButtonHidden(true)
     }
 }
 
-/// PI-07 / 07b / 07c / 07f / 07l: the editor for a new or an existing item.
+/// PI-07 / 07f / 07k / 07l / 07m: the editor for a new or an existing item, one system Form (inset grouped) in the
+/// epic's "Editor order": type, title, the type's own fields, website, one-time code, notes, custom fields, vault.
+/// An edit opens from the item on screen; the stored copy for the save is read after the form shows.
 struct ItemEditor: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.closeEditor) private var closeEditor
     @Environment(\.theme) private var t
-    @State var draft: Draft
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var draft: Draft
+    /// The draft as it opened: Cancel asks first when anything differs from it.
+    @State private var original: Draft
     @State private var reveal: Set<String> = []
     @State private var showGenerator = false
     @State private var scanning = false
@@ -227,48 +353,16 @@ struct ItemEditor: View {
     @State private var showFields = false
     @State private var submitted = false
     @State private var saving = false
-    @State private var original: Draft?
+    @State private var confirmDiscard = false
     @State private var meter: (score: Int, bits: Int)?
-    @FocusState private var focus: String?
-    /// The masked field is UIKit-backed, so it reports its own focus (the amber ring).
-    @State private var maskedFocus: String?
-    /// New items switch type live; an edit shows the item's type and keeps it (a type change would drop the stored
-    /// fields, so the other segments are NEEDS DATA there).
-    var onPickKind: ((NewKind) -> Void)? = nil
+    /// Reads the stored copy (raw JSON + revision) after the form is on screen.
+    @State private var loader: Task<Void, Never>?
+    /// The stored item changed since the copy on screen while this edit was already dirty: a save would overwrite it.
+    @State private var stale = false
 
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    private var segments: some View {
-        ForEach(NewKind.allCases) { k in
-            let on = draft.type == k.rawValue
-            let big = typeSize.isAccessibilitySize
-            Button { onPickKind?(k) } label: {
-                Text(k == .note ? String(localized: "Note", comment: "Short name of the secure note type, in the editor's type switch") : k.label)
-                    .font(.subheadline.weight(on ? .semibold : .regular))
-                    .lineLimit(1).minimumScaleFactor(big ? 1 : 0.7)
-                    .padding(.horizontal, big ? 14 : 0)
-                    .frame(maxWidth: big ? nil : .infinity).padding(.vertical, 8)
-                    .foregroundStyle(t.text)   // the frames' ink for every segment; weight and the card mark the chosen one
-                    .background(on ? t.card : .clear, in: RoundedRectangle(cornerRadius: 8))
-                    .contentShape(Rectangle())   // the whole segment takes the tap, not only its word
-            }.buttonStyle(.plain).allowsHitTesting(onPickKind != nil)
-                .accessibilityAddTraits(on ? .isSelected : [])
-                .accessibilityHidden(onPickKind == nil && !on)   // an edit keeps its type: the other types do nothing there
-                .accessibilityIdentifier("seg-\(k.rawValue)")
-        }
-    }
-
-    /// Five equal segments as the frames show; at the accessibility text sizes they keep their full names and scroll.
-    private var typeSegment: some View {
-        Group {
-            if typeSize.isAccessibilitySize {
-                ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 0) { segments } }
-            } else {
-                HStack(spacing: 0) { segments }
-            }
-        }
-        .padding(2).background(t.field, in: RoundedRectangle(cornerRadius: 10))
-        .padding(.horizontal, 16).padding(.vertical, 8)
+    init(draft: Draft) {
+        _draft = State(initialValue: draft)
+        _original = State(initialValue: draft)
     }
 
     private var titleError: String? { submitted && draft.title.trimmingCharacters(in: .whitespaces).isEmpty ? String(localized: "Give this item a name.") : nil }
@@ -316,51 +410,65 @@ struct ItemEditor: View {
     }
     private var isLogin: Bool { draft.type == "login" }
     private var isNote: Bool { draft.type == "note" }
-    private var custom: [DraftField] { draft.fields.filter { !$0.standard } }
-    private var password: String { draft.fields.first { $0.standard && $0.name.lowercased() == "password" }?.value ?? "" }
+    private var custom: [DraftField] { draft.fields.filter { $0.slot == nil } }
+    private var slotKeys: [String] { (NewKind(rawValue: draft.type)?.template ?? []).map { $0.0.lowercased() } }
+    private var password: String { draft.fields.first { $0.slot == "password" }?.value ?? "" }
+    private var vaultName: String {
+        let id = draft.vaultId ?? app.selected?.id
+        return app.vaults.first { $0.id == id }?.name ?? app.selected?.name ?? String(localized: "Personal", comment: "Name of the default vault")
+    }
+    /// Anything typed (new item) or changed (edit).
+    private var dirty: Bool {
+        if draft.isNew {
+            return !draft.title.trimmingCharacters(in: .whitespaces).isEmpty || !draft.url.isEmpty || !draft.totp.isEmpty
+                || !draft.notes.isEmpty || draft.fields.contains { !$0.value.isEmpty }
+        }
+        return EditorDraft.content(original) != EditorDraft.content(draft)
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-        typeSegment
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                let title = String(localized: "Title", comment: "Label of an item's title field")
-                group(title, footer: titleError, error: true) {
-                    input("edit-title", label: title, placeholder: String(localized: "For example, Northwind CRM"), text: $draft.title, error: titleError != nil)
-                }
-                standardFields
-                if isLogin {
-                    let website = String(localized: "Website"), code = String(localized: "One-time code")
-                    group(website, footer: urlError ?? (draft.url.isEmpty ? String(localized: "Pass offers this login only on this site.") : nil), error: urlError != nil, footerId: "footer-Website") {
-                        input("edit-url", label: website, icon: "globe", placeholder: "https://", text: $draft.url, error: urlError != nil, url: true)
-                    }
-                    group(code, footer: totpError, error: true) {
-                        input("edit-totp", label: code, icon: "qrcode.viewfinder", placeholder: String(localized: "Paste a setup key, or scan a QR code"), text: $draft.totp,
-                              mono: !draft.totp.isEmpty, error: totpError != nil) {
-                            pill("Scan", icon: "qrcode.viewfinder", id: "scan") { scanning = true }
-                        }
-                    }
-                }
-                let notes = isNote ? String(localized: "Note", comment: "Label of a secure note's text") : String(localized: "Notes")
-                group(notes) {
-                    multiline("edit-notes", label: notes, placeholder: isNote ? String(localized: "Write something private") : String(localized: "Optional", comment: "Placeholder of a field that may stay empty"),
-                              text: $draft.notes, lines: isNote ? 8...30 : 2...8)
-                }
-                customSection
-                if let e = app.error { ErrorLine(text: e).padding(.bottom, 12) }
-                vaultRow
-                Text("Encrypted on this iPhone before it syncs.").font(.footnote).foregroundStyle(t.textSecondary)
-                    .frame(maxWidth: .infinity).padding(.top, 14).padding(.bottom, 24)
+        Form {
+            typeSection
+            let title = String(localized: "Title", comment: "Label of an item's title field")
+            Section {
+                TextField(String(localized: "For example, Northwind CRM"), text: $draft.title)
+                    .accessibilityLabel(title).accessibilityIdentifier("edit-title")
+            } header: { Text(title) } footer: { errorFooter(titleError) }
+            ForEach(slotKeys, id: \.self) { key in
+                if let f = draft.fields.first(where: { $0.slot == key }) { slotSection(f, key: key) }
             }
-            .padding(.horizontal, 16)
+            if isLogin {
+                websiteSection
+                codeSection
+            }
+            let notes = isNote ? String(localized: "Note", comment: "Label of a secure note's text") : String(localized: "Notes")
+            Section {
+                TextField(isNote ? String(localized: "Write something private") : String(localized: "Optional", comment: "Placeholder of a field that may stay empty"),
+                          text: $draft.notes, axis: .vertical)
+                    .lineLimit(isNote ? 8...30 : 2...8)
+                    .accessibilityLabel(notes).accessibilityIdentifier("edit-notes")
+            } header: { Text(notes) }
+            customSection
+            if let e = app.error { Section { ErrorLine(text: e) } }
+            Section {
+                LabeledContent {
+                    Text(vaultName).accessibilityIdentifier("edit-vault")
+                } label: {
+                    Label("Vault", systemImage: "lock")
+                }
+            } footer: {
+                Text("Encrypted on this iPhone before it syncs.").frame(maxWidth: .infinity).accessibilityIdentifier("edit-encrypted")
+            }
         }
+        .formStyle(.grouped)
+        .listSectionSpacing(.compact)
         .scrollDismissesKeyboard(.interactively)
-        }
-        .background(t.bg.ignoresSafeArea(.all, edges: .all))
         .navigationTitle(editorTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { close() }.foregroundStyle(t.text).accessibilityIdentifier("cancel") }
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { if dirty { confirmDiscard = true } else { close() } }.foregroundStyle(t.text).accessibilityIdentifier("cancel")
+            }
             ToolbarItem(placement: .confirmationAction) {
                 Button { Task { await save() } } label: {
                     if saving { ProgressView() } else { Text("Save").foregroundStyle(t.accentTextOn) }
@@ -369,120 +477,79 @@ struct ItemEditor: View {
                 .disabled(saving).accessibilityLabel("Save").accessibilityIdentifier("save")
             }
         }
+        .interactiveDismissDisabled(dirty)   // a dirty sheet is never swiped away: Cancel asks first
+        .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+            Button("Discard changes", role: .destructive) { close() }.accessibilityIdentifier("discard-changes")
+            Button("Keep editing", role: .cancel) {}.accessibilityIdentifier("keep-editing")
+        }
         .navigationDestination(isPresented: $showFields) { CustomFieldsView(fields: $draft.fields) }
         .sheet(isPresented: $showGenerator) {
             GeneratorSheet { pw in
-                if let i = draft.fields.firstIndex(where: { $0.name.lowercased() == "password" }) {
+                if let i = draft.fields.firstIndex(where: { $0.slot == "password" }) {
                     draft.fields[i].value = pw; reveal.insert(draft.fields[i].id)
                 }
             }.presentationDetents([.fraction(0.75), .large])
         }
         .sheet(isPresented: $scanning) { ScanView { draft.totp = $0 } }
         .sheet(isPresented: $addingField) { AddFieldSheet { draft.fields.append($0); addingField = false } }
-        .onAppear { app.error = nil; if original == nil { original = draft }; refreshMeter() }
-        .onChange(of: password) { refreshMeter() }
+        .onAppear { app.error = nil; startLoad() }
+        .onDisappear { loader?.cancel() }
+        .task(id: password) { await refreshMeter() }
     }
 
     private func close() { if let c = closeEditor { c() } else { dismiss() } }
 
-    private func refreshMeter() {
-        guard !password.isEmpty, let json = try? strength(password: password),
-              let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { meter = nil; return }
-        meter = (min(4, max(0, (o["score"] as? NSNumber)?.intValue ?? 0)), Int(((o["bits"] as? NSNumber)?.doubleValue ?? 0).rounded()))
+    @ViewBuilder private func errorFooter(_ text: String?) -> some View {
+        if let text { Text(text).foregroundStyle(t.redText).accessibilityIdentifier("validation") }
     }
 
-    // MARK: layout pieces
+    // MARK: type
 
-    /// `title` and `footer` are already localised (or the user's own field name). The title is for the eye: the field
-    /// under it carries the same words as its accessibility label.
-    private func group<C: View>(_ title: String, footer: String? = nil, error: Bool = false, footerId: String = "footer", @ViewBuilder content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, 4).accessibilityHidden(true)
-            content()
-            if let footer {
-                Text(footer).font(.footnote).foregroundStyle(error ? t.redText : t.textSecondary).padding(.leading, 4)
-                    .accessibilityIdentifier(error ? "validation" : footerId)
-            }
-        }.padding(.bottom, 14)
+    private func shortLabel(_ type: String) -> String {
+        type == "note" ? String(localized: "Note", comment: "Short name of the secure note type, in the editor's type switch") : PassItem.label(for: type)
+    }
+    private var typeOptions: [String] {
+        NewKind.allCases.map(\.rawValue) + (NewKind(rawValue: draft.type) == nil ? [draft.type] : [])
+    }
+    private var typeBinding: Binding<String> {
+        Binding(get: { draft.type }, set: { v in if let k = NewKind(rawValue: v) { draft = EditorDraft.switchType(draft, to: k) } })
+    }
+    private func lockText(_ l: TypeLock) -> String {
+        switch l {
+        case .account: return String(localized: "The Beebeeb account entry keeps its type.")
+        case .passkeys: return String(localized: "An item with a passkey stays a login.")
+        case .otherType: return String(localized: "This item's type can't be changed on iPhone.")
+        }
     }
 
-    private func frameFill(_ id: String, error: Bool) -> some View {
-        RoundedRectangle(cornerRadius: Radius.xl).fill(error ? t.red.opacity(0.08) : t.field)
-            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(error ? t.red.opacity(0.6) : focused(id) ? t.accent : t.cardBorder,
-                                                                      lineWidth: error || focused(id) ? 1.5 : 0.5))
-    }
-
-    private func focused(_ id: String) -> Bool { focus == id || maskedFocus == id }
-
-    private func input(_ id: String, label: String, icon: String? = nil, placeholder: String, text: Binding<String>, secure: Bool = false,
-                       mono: Bool = false, error: Bool = false, url: Bool = false, keyboard: UIKeyboardType = .default) -> some View {
-        input(id, label: label, icon: icon, placeholder: placeholder, text: text, secure: secure, mono: mono, error: error, url: url, keyboard: keyboard) { EmptyView() }
-    }
-
-    /// `label` is what VoiceOver calls the field (the words of the line above it); `placeholder` is the hint inside.
-    private func input<T: View>(_ id: String, label: String, icon: String? = nil, placeholder: String, text: Binding<String>, secure: Bool = false,
-                                mono: Bool = false, error: Bool = false, url: Bool = false, keyboard: UIKeyboardType = .default,
-                                @ViewBuilder trailing: () -> T) -> some View {
-        let big = typeSize.isAccessibilitySize
-        // At the accessibility text sizes the field keeps the row and its buttons (eye, Generate, Scan) go under it.
-        let field = HStack(spacing: 10) {
-            if let icon { Image(systemName: icon).foregroundStyle(t.textTertiary).frame(minWidth: 18).accessibilityHidden(true) }
-            if secure {
-                // Dots are drawn over a clear plain text field: a secure field next to a user name field is what makes
-                // iOS offer "Save Password?" (task 59). MaskedField closes what the clear text would leave open.
-                MaskedField(id: id, label: label, placeholder: placeholder, text: text, mono: mono,
-                            keyboard: keyboard == .default ? .asciiCapable : keyboard, tint: t.accent, dots: t.text) {
-                    maskedFocus = $0 ? id : (maskedFocus == id ? nil : maskedFocus)
+    /// 1. Type: a system Picker (segments; a menu row at the accessibility text sizes).
+    @ViewBuilder private var typeSection: some View {
+        let lock = EditorDraft.lock(draft)
+        Section {
+            Group {
+                if typeSize.isAccessibilitySize {
+                    Picker("Type", selection: typeBinding) {
+                        ForEach(typeOptions, id: \.self) { Text(PassItem.label(for: $0)).tag($0) }
+                    }.pickerStyle(.menu)
+                } else {
+                    Picker("Type", selection: typeBinding) {
+                        ForEach(typeOptions, id: \.self) { Text(shortLabel($0)).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden()
                 }
-            } else {
-                // One line as the frames show; at the accessibility text sizes the text wraps instead of being cut, and
-                // Return still ends the field (a typed line break is dropped).
-                TextField(placeholder, text: big ? oneLine(text) : text, axis: big ? .vertical : .horizontal)
-                    .lineLimit(big ? 4 : 1)
-                    .focused($focus, equals: id)
-                    .font(mono ? .bbMono : .body)
-                    .textInputAutocapitalization(url || mono || icon != nil ? .never : .sentences)
-                    .autocorrectionDisabled(url || mono || icon != nil)
-                    .textContentType(nil)
-                    .keyboardType(url ? .URL : keyboard)
-                    .accessibilityLabel(label)
-                    .accessibilityIdentifier(id)
             }
-            if !big { trailing() }
+            .disabled(lock != nil)
+            .accessibilityIdentifier("edit-type")
+        } footer: {
+            if let lock { Text(lockText(lock)).accessibilityIdentifier("type-locked") }
+            else if !draft.isNew && draft.type != draft.storedType {
+                Text("Fields this type doesn't use stay under Custom fields, so nothing is lost.").accessibilityIdentifier("type-moved")
+            }
         }
-        return VStack(alignment: .leading, spacing: 6) {
-            field
-            if big { HStack(spacing: 10) { trailing() } }
-        }
-        .padding(.horizontal, 14).padding(.vertical, big ? 10 : 0).frame(minHeight: 46)
-        .background(frameFill(id, error: error))
     }
 
-    /// For a wrapping field: a typed line break ends editing and is not stored.
-    private func oneLine(_ text: Binding<String>) -> Binding<String> {
-        Binding(get: { text.wrappedValue },
-                set: { v in
-                    if v.contains(where: \.isNewline) { text.wrappedValue = v.filter { !$0.isNewline }; focus = nil } else { text.wrappedValue = v }
-                })
-    }
+    // MARK: the type's own fields
 
-    private func multiline(_ id: String, label: String, placeholder: String, text: Binding<String>, lines: ClosedRange<Int>) -> some View {
-        TextField(placeholder, text: text, axis: .vertical).lineLimit(lines).focused($focus, equals: id)
-            .padding(.horizontal, 14).padding(.vertical, 12).frame(minHeight: 46, alignment: .topLeading)
-            .background(frameFill(id, error: false)).accessibilityLabel(label).accessibilityIdentifier(id)
-    }
-
-    private func pill(_ title: LocalizedStringKey, icon: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: icon).font(.footnote.weight(.medium)).foregroundStyle(t.text)
-                .padding(.horizontal, 10).padding(.vertical, 6).background(t.badge, in: Capsule())
-                .frame(minHeight: 44).contentShape(Rectangle())   // the frame's small pill, 44 pt to tap
-        }.buttonStyle(.plain).accessibilityIdentifier(id)
-    }
-
-    // MARK: standard fields
-
-    /// A template field's stored name (lowercased), as the editor labels it. Any other name is shown as stored.
+    /// A template field's key (its template name, lowercased), as the editor labels it. Any other name is shown as stored.
     private static func title(_ key: String, _ name: String) -> String {
         switch key {
         case "username": return String(localized: "Username")
@@ -511,6 +578,26 @@ struct ItemEditor: View {
         default: return nil
         }
     }
+    private static func icon(_ key: String, _ kind: String) -> String? {
+        switch key {
+        case "username", "cardholder", "full name": return "person"
+        case "password": return "lock"
+        case "number": return "creditcard"
+        case "expiry": return "calendar"
+        case "email": return "envelope"
+        case "phone": return "phone"
+        default: return nil
+        }
+    }
+    private static func keyboard(_ kind: String) -> UIKeyboardType {
+        switch kind {
+        case "email": return .emailAddress
+        case "phone": return .phonePad
+        case "pin", "month": return .numberPad
+        case "url": return .URL
+        default: return .default
+        }
+    }
 
     private func fieldBinding(_ id: String) -> Binding<String> {
         Binding(get: { draft.fields.first { $0.id == id }?.value ?? "" },
@@ -526,46 +613,63 @@ struct ItemEditor: View {
         return d.count > 2 ? d.prefix(2) + "/" + d.dropFirst(2) : d
     }
 
-    @ViewBuilder private var standardFields: some View {
-        let std = draft.fields.filter { $0.standard }
-        let cvc = std.first { $0.name.lowercased() == "cvc" }
-        ForEach(std) { f in
-            let key = f.name.lowercased()
-            if draft.type == "card" && key == "cvc" {
-                EmptyView()
-            } else if draft.type == "card" && key == "expiry", let cvc {
-                AdaptiveStack(alignment: .top, spacing: typeSize.isAccessibilitySize ? 0 : 12) {
-                    group(Self.title(key, f.name)) { stdInput(f) }
-                    group(Self.title("cvc", cvc.name)) { stdInput(cvc) }
+    /// One row of the type's own fields under its label. The row binds to the stored field (any stored name, `Email`
+    /// for a login's user too) and a save keeps that name. The login password's strength line is its footer.
+    private func slotSection(_ f: DraftField, key: String) -> some View {
+        Section {
+            AdaptiveStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    if let icon = Self.icon(key, f.kind) { Image(systemName: icon).foregroundStyle(t.textTertiary).accessibilityHidden(true) }
+                    valueField(f, id: "edit-\(key)", label: Self.title(key, f.name),
+                               placeholder: Self.hint(key) ?? (f.hidden || f.kind == "month" ? "" : Self.title(key, f.name)))
                 }
-            } else {
-                group(Self.title(key, f.name)) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        stdInput(f)
-                        if key == "password", let m = meter { strengthLine(m) }
+                HStack(spacing: 12) {
+                    if f.hidden && (key == "password" || key == "number") && !f.value.isEmpty {
+                        let shown = reveal.contains(f.id)
+                        IconButton(systemName: shown ? "eye.slash" : "eye",
+                                   label: key == "password" ? (shown ? Text("Hide password") : Text("Show password")) : (shown ? Text("Hide card number") : Text("Show card number")),
+                                   id: "edit-reveal-\(key)") { toggleReveal(f.id) }
+                            .foregroundStyle(t.textSecondary)
+                    }
+                    if isLogin && key == "password" {
+                        Button { showGenerator = true } label: {
+                            Label("Generate", systemImage: "arrow.triangle.2.circlepath").font(.footnote.weight(.medium))
+                        }
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(t.textSecondary).foregroundStyle(t.text)
+                        .accessibilityIdentifier("generate")
                     }
                 }
             }
+        } header: {
+            Text(Self.title(key, f.name))
+        } footer: {
+            if key == "password" && isLogin, !password.isEmpty, let m = meter { strengthLine(m) }
         }
     }
 
-    private func stdInput(_ f: DraftField) -> some View {
-        let key = f.name.lowercased()
+    /// The value of a field: masked (dots over a plain field, never a secure field, so iOS offers no "Save Password?",
+    /// native-ui wave 7 decision 4) until its eye is on, else a system text field.
+    @ViewBuilder private func valueField(_ f: DraftField, id: String, label: String, placeholder: String) -> some View {
         let masked = f.hidden && !reveal.contains(f.id)
-        return input("edit-\(key)", label: Self.title(key, f.name), icon: Self.icon(key, f.kind),
-                     placeholder: Self.hint(key) ?? (f.hidden || f.kind == "month" ? "" : Self.title(key, f.name)),
-                     text: fieldBinding(f.id), secure: masked, mono: (f.hidden && !masked) || f.kind == "month",
-                     keyboard: f.kind == "email" ? .emailAddress : f.kind == "phone" ? .phonePad : (f.kind == "pin" || f.kind == "month" ? .numberPad : .default)) {
-            if f.hidden && (key == "password" || key == "number") && !f.value.isEmpty {
-                let shown = reveal.contains(f.id)
-                IconButton(systemName: shown ? "eye.slash" : "eye",
-                           label: key == "password" ? (shown ? Text("Hide password") : Text("Show password")) : (shown ? Text("Hide card number") : Text("Show card number")),
-                           id: "edit-reveal-\(key)") { if shown { reveal.remove(f.id) } else { reveal.insert(f.id) } }
-                    .foregroundStyle(t.textSecondary)
-            }
-            if isLogin && key == "password" { pill("Generate", icon: "arrow.triangle.2.circlepath", id: "generate") { showGenerator = true } }
+        let mono = f.hidden || f.kind == "month"
+        let kb = Self.keyboard(f.kind)
+        if masked {
+            MaskedField(id: id, label: label, placeholder: placeholder, text: fieldBinding(f.id), mono: mono,
+                        keyboard: kb == .default ? .asciiCapable : kb, tint: t.accent, dots: t.text)
+        } else {
+            let prose = (f.kind == "text" && f.slot == nil) || f.kind == "multiline"
+            TextField(placeholder, text: fieldBinding(f.id), axis: f.kind == "multiline" ? .vertical : .horizontal)
+                .font(mono ? .bbMono : .body)
+                .textInputAutocapitalization(prose ? .sentences : .never)
+                .autocorrectionDisabled(!prose)
+                .textContentType(nil)
+                .keyboardType(kb)
+                .accessibilityLabel(label)
+                .accessibilityIdentifier(id)
         }
     }
+
+    private func toggleReveal(_ id: String) { if reveal.contains(id) { reveal.remove(id) } else { reveal.insert(id) } }
 
     private func strengthLine(_ m: (score: Int, bits: Int)) -> some View {
         let names = [String(localized: "Very weak", comment: "Password strength"), String(localized: "Weak", comment: "Password strength"),
@@ -577,88 +681,154 @@ struct ItemEditor: View {
                 ForEach(0..<4, id: \.self) { i in
                     Capsule().fill(i < max(m.score, 1) ? tint : t.tile).frame(height: 4)
                 }
-            }
+            }.accessibilityHidden(true)
             Text("\(names[m.score]) · \(m.bits) bits", comment: "Password strength, then its entropy in bits").font(.footnote).foregroundStyle(t.textSecondary)
                 .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
-                .padding(.leading, 4).accessibilityIdentifier("edit-strength")
-        }.padding(.horizontal, 4)
-    }
-
-    private static func icon(_ key: String, _ kind: String) -> String? {
-        switch key {
-        case "username", "cardholder", "full name": return "person"
-        case "password": return "lock"
-        case "number": return "creditcard"
-        case "expiry": return "calendar"
-        case "email": return "envelope"
-        case "phone": return "phone"
-        default: return nil
+                .accessibilityIdentifier("edit-strength")
         }
     }
 
-    // MARK: custom fields, vault
+    /// zxcvbn off the main thread; while typing it runs 250 ms after the last key.
+    private func refreshMeter() async {
+        let pw = password
+        guard !pw.isEmpty else { meter = nil; return }
+        if meter != nil {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            if Task.isCancelled { return }
+        }
+        let m = await Task.detached(priority: .utility) { Self.measure(pw) }.value
+        if !Task.isCancelled { meter = m }
+    }
 
-    @ViewBuilder private var customSection: some View {
-        AdaptiveStack {
-            Text("Custom fields").font(.title3.weight(.bold)).foregroundStyle(t.text).accessibilityAddTraits(.isHeader)
-            Spacer()
-            if !custom.isEmpty {
-                Button { showFields = true } label: { Text("Edit fields").frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle()) }
-                    .font(.footnote).foregroundStyle(t.textSecondary).padding(.vertical, typeSize.isAccessibilitySize ? 0 : -12)   // 44 pt to tap, the frame's row height
-                    .accessibilityIdentifier("edit-fields")
+    nonisolated private static func measure(_ pw: String) -> (score: Int, bits: Int)? {
+        guard let json = try? strength(password: pw),
+              let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return nil }
+        return (min(4, max(0, (o["score"] as? NSNumber)?.intValue ?? 0)), Int(((o["bits"] as? NSNumber)?.doubleValue ?? 0).rounded()))
+    }
+
+    // MARK: website, one-time code
+
+    private var websiteSection: some View {
+        let website = String(localized: "Website")
+        return Section {
+            HStack(spacing: 10) {
+                Image(systemName: "globe").foregroundStyle(t.textTertiary).accessibilityHidden(true)
+                TextField(text: $draft.url, prompt: Text(verbatim: "https://")) { Text(website) }
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(nil)
+                    .accessibilityLabel(website).accessibilityIdentifier("edit-url")
             }
-        }.padding(.top, 6).padding(.bottom, 10)
-        if !custom.isEmpty {
-            Button { showFields = true } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "circle.grid.2x2").foregroundStyle(t.textTertiary).frame(minWidth: 32, minHeight: 32)
-                        .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityHidden(true)
-                    AdaptiveStack(spacing: 8) {
-                        Text(custom.map(\.name).formatted(.list(type: .and, width: .narrow))).font(.body).fitLines().foregroundStyle(t.text)
-                        Spacer(minLength: 0)
-                        Text("^[\(custom.count) field](inflect: true)", comment: "Number of custom fields of an item").font(.body).foregroundStyle(t.textSecondary)
-                            .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
-                    }
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textTertiary).accessibilityHidden(true)
+        } header: { Text(website) } footer: {
+            if let e = urlError { Text(e).foregroundStyle(t.redText).accessibilityIdentifier("validation") }
+            else if draft.url.isEmpty { Text("Pass offers this login only on this site.").accessibilityIdentifier("footer-Website") }
+        }
+    }
+
+    private var codeSection: some View {
+        let code = String(localized: "One-time code")
+        return Section {
+            AdaptiveStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(systemName: "qrcode.viewfinder").foregroundStyle(t.textTertiary).accessibilityHidden(true)
+                    TextField(String(localized: "Paste a setup key, or scan a QR code"), text: $draft.totp)
+                        .font(draft.totp.isEmpty ? .body : .bbMono)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(nil)
+                        .accessibilityLabel(code).accessibilityIdentifier("edit-totp")
                 }
-                .padding(.horizontal, 12).padding(.vertical, typeSize.isAccessibilitySize ? 10 : 0)
-                .frame(minHeight: 52).background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-            }.buttonStyle(.plain).accessibilityIdentifier("reorder-fields").padding(.bottom, 10)
-        }
-        AdaptiveStack(spacing: 10) {
-            pill("Add field", icon: "plus", id: "add-field") { addingField = true }
-                .padding(.vertical, typeSize.isAccessibilitySize ? 0 : -8)   // keeps the frame's row height
-            Text("Text, hidden, URL, email, phone, date, code", comment: "The kinds of custom field that can be added").font(.footnote).foregroundStyle(t.textSecondary).fitLines(2)
-        }.padding(.bottom, 14)
+                Button { scanning = true } label: {
+                    Label("Scan", systemImage: "qrcode.viewfinder").font(.footnote.weight(.medium))
+                }
+                .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(t.textSecondary).foregroundStyle(t.text)
+                .accessibilityIdentifier("scan")
+            }
+        } header: { Text(code) } footer: { errorFooter(totpError) }
     }
 
-    private var vaultRow: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "lock").foregroundStyle(t.textSecondary).accessibilityHidden(true)
-            AdaptiveStack(spacing: typeSize.isAccessibilitySize ? 2 : 12) {
-                Text("Vault").font(.body).foregroundStyle(t.text)
-                if !typeSize.isAccessibilitySize { Spacer() }
-                Text(app.selected?.name ?? String(localized: "Personal", comment: "Name of the default vault")).font(.body).foregroundStyle(t.textSecondary).accessibilityIdentifier("edit-vault")
+    // MARK: custom fields
+
+    /// 7. Custom fields: one system row each (swipe to delete), Add field, and Edit fields for rename and reorder.
+    private var customSection: some View {
+        Section {
+            ForEach(custom) { f in customRow(f) }
+                .onDelete { offsets in
+                    let ids = Set(offsets.map { custom[$0].id })
+                    draft.fields.removeAll { ids.contains($0.id) }
+                }
+            Button { addingField = true } label: { Label("Add field", systemImage: "plus") }
+                .accessibilityIdentifier("add-field")
+        } header: {
+            HStack {
+                Text("Custom fields")
+                Spacer()
+                if !custom.isEmpty {
+                    Button("Edit fields") { showFields = true }.font(.footnote).textCase(nil).accessibilityIdentifier("edit-fields")
+                }
             }
-            if typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textTertiary).accessibilityHidden(true)
+        } footer: {
+            Text("Text, hidden, URL, email, phone, date, code", comment: "The kinds of custom field that can be added")
         }
-        .padding(.horizontal, 14).padding(.vertical, typeSize.isAccessibilitySize ? 10 : 0).frame(minHeight: 48).background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+    }
+
+    private func customRow(_ f: DraftField) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(f.name).font(.footnote).foregroundStyle(t.textSecondary).accessibilityHidden(true)
+            HStack(spacing: 10) {
+                valueField(f, id: "edit-custom-\(f.name)", label: f.name, placeholder: String(localized: "Value", comment: "Label of a custom field's value"))
+                if f.hidden && !f.value.isEmpty {
+                    let shown = reveal.contains(f.id)
+                    IconButton(systemName: shown ? "eye.slash" : "eye",
+                               label: shown ? Text("Hide \(f.name)", comment: "VoiceOver: mask a field again; the field's name") : Text("Show \(f.name)", comment: "VoiceOver: reveal a hidden field; the field's name"),
+                               id: "edit-reveal-custom-\(f.name)") { toggleReveal(f.id) }
+                        .foregroundStyle(t.textSecondary)
+                }
+            }
+        }.accessibilityIdentifier("custom-row-\(f.name)")
+    }
+
+    // MARK: load and save
+
+    /// Reads the stored copy off the main thread, once the form is on screen (no spinner, the tap does no I/O).
+    private func startLoad() {
+        guard !draft.loaded, loader == nil, let vault = draft.vaultId else { return }
+        let s = app.session, id = draft.itemId
+        loader = Task {
+            let got = await Task.detached(priority: .userInitiated) { try? AppModel.storedCopy(session: s, vaultId: vault, itemId: id) }.value
+            loader = nil
+            if Task.isCancelled { return }
+            apply(got)
+        }
+    }
+
+    /// The stored copy arrived. Same as what opened: keep the edit, take its raw JSON and revision. Changed elsewhere and
+    /// nothing edited yet: show the stored copy. Changed elsewhere after an edit started: the save refuses (`stale`).
+    private func apply(_ got: AppModel.StoredCopy?) {
+        guard let got else { return }
+        let fresh = EditorDraft.make(raw: got.raw, itemId: draft.itemId, revision: got.revision, vaultId: draft.vaultId)
+        if EditorDraft.content(fresh) == EditorDraft.content(original) {
+            draft.raw = fresh.raw; draft.revision = fresh.revision; draft.hasPasskeys = fresh.hasPasskeys; draft.loaded = true
+            original.raw = fresh.raw; original.revision = fresh.revision; original.hasPasskeys = fresh.hasPasskeys; original.loaded = true
+        } else if !dirty {
+            draft = fresh; original = fresh
+        } else {
+            stale = true
+        }
     }
 
     private func save() async {
         submitted = true
-        if let o = original, !o.isNew, unchanged(o) { close(); return }
+        if !draft.isNew, EditorDraft.content(original) == EditorDraft.content(draft) { close(); return }
         guard titleError == nil, totpError == nil, urlError == nil else { return }
         saving = true
-        let ok = await app.save(draft)
-        saving = false
-        if ok { close() }
-    }
-
-    /// A save with no edit must not bump 'Changed'.
-    private func unchanged(_ o: Draft) -> Bool {
-        o.title == draft.title && o.url == draft.url && o.totp == draft.totp && o.notes == draft.notes && o.fields == draft.fields
+        defer { saving = false }
+        if !draft.loaded && !stale {
+            if loader == nil { startLoad() }
+            await loader?.value
+        }
+        guard draft.loaded else {
+            app.error = stale ? String(localized: "This item changed on another device. Cancel, then open it again to edit it.")
+                              : String(localized: "Couldn't read this item to save it. Check your connection and try again.")
+            return
+        }
+        if await app.save(draft) { close() }
     }
 }
 
