@@ -137,9 +137,11 @@ struct VaultsTabView: View {
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             // Explicit tints: the app tint is the text colour, which drew a blank white circle (2064).
             // The first action sits at the trailing edge: Delete (or Leave), then Edit.
+            // No `role: .destructive`: that role removes the row at once, before the dialog; the list then no longer
+            // matches the data and UICollectionView aborts on the next reload (invalid number of items, rc4 leg D).
             switch VaultDeletion.block(v, in: index.vaults) {
-            case nil: Button("Delete", systemImage: "trash", role: .destructive) { deleting = v }.tint(.red)
-            case .shared?: Button("Leave", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { deleting = v }.tint(.red)
+            case nil: Button("Delete", systemImage: "trash") { deleting = v }.tint(.red)
+            case .shared?: Button("Leave", systemImage: "rectangle.portrait.and.arrow.right") { deleting = v }.tint(.red)
             case .lastVault?: EmptyView()
             }
             if canEdit(v) { Button("Edit", systemImage: "pencil") { editing = v }.tint(.blue) }

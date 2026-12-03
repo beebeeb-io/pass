@@ -51,6 +51,11 @@ extension AppModel {
         case "usage-roundtrip": Task { await debugUsageRoundtrip() }   // task 57 real check (VaultViews.swift)
         case "demo-vaults": Task { await debugDemoVaults() }   // pass-ios-design-1pw 02 (DemoVaults.swift)
         case "unlock-local": Task { _ = await localUnlockPassword("debug-pw-1234") }   // po-i13 real check: opens the seeded vault
+        case "fresh-local":   // a fresh offline vault with no items (empty states); made if missing
+            Task {
+                if !localExists(storage: GroupStorage.shared) { GroupStorage.seedDebugVault() }
+                _ = await localUnlockPassword("debug-pw-1234")
+            }
         case _ where n.hasPrefix("drive-") || n.hasPrefix("continue-") || n.hasPrefix("linked-"):
             applyDriveDebugStage(n)
         case _ where n.hasPrefix("lock-"): stage = .localLocked
