@@ -1,5 +1,5 @@
 import XCTest
-@testable import BeebeebPass
+@testable import Beebeeb_Pass
 
 final class CredentialFieldsTests: XCTestCase {
     private func item(_ type: String, _ fields: [(String, String, String)], urls: [String] = []) -> PassItem {
