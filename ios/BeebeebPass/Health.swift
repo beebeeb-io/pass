@@ -126,7 +126,7 @@ struct HealthTabView: View {
     @ObservedObject private var store = HealthStore.shared
     @ObservedObject private var index = VaultIndex.shared
     @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 36
-    @ScaledMetric(relativeTo: .largeTitle) private var gauge: CGFloat = 76
+    @ScaledMetric(relativeTo: .largeTitle) private var gauge: CGFloat = 64
     /// The tab shows the avatar; Settings > Health keeps its back button.
     var showsAccount = true
 
@@ -178,9 +178,13 @@ struct HealthTabView: View {
         Section {
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.md)) : AnyLayout(HStackLayout(spacing: Space.md))
             layout {
-                Gauge(value: Double(score), in: 0...100) { Text("Health") } currentValueLabel: { Text(verbatim: "\(score)") }
-                    .gaugeStyle(.accessoryCircularCapacity).tint(t.green)
-                    .scaleEffect(gauge / 44).frame(width: gauge, height: gauge)
+                ZStack {
+                    Circle().stroke(t.green.opacity(0.2), lineWidth: 8)
+                    Circle().trim(from: 0, to: Double(score) / 100).stroke(t.green, style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Text(verbatim: "\(score)").font(.title2.weight(.semibold)).minimumScaleFactor(0.5).lineLimit(1)
+                }
+                .padding(4).frame(width: min(gauge, 96), height: min(gauge, 96))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verdict(issues, score)).font(.headline)
                     Text("Checked on this iPhone · \(index.all.count) items").font(.subheadline).foregroundStyle(.secondary)
