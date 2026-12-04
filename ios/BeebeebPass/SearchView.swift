@@ -153,6 +153,7 @@ struct SearchView: View {
                     Text(verbatim: sub).font(.subheadline).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                PasskeyBadge(row.item.hasPasskey)
                 if row.item.favorite {
                     Image(systemName: "star.fill").font(.footnote).foregroundStyle(.yellow).accessibilityLabel(Text("Favorite"))
                 }

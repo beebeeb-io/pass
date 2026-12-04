@@ -419,6 +419,7 @@ struct ItemRow: View {
                     .accessibilityLabel(spokenSubtitle)
             }
             Spacer(minLength: 0)
+            PasskeyBadge(row.item.hasPasskey)
             SharedAvatars(emails: avatars)
         }
     }
@@ -540,6 +541,14 @@ struct ItemView: View {
                     }
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
+            if !item.passkeys.isEmpty {
+                Section {
+                    Text("Passkey", comment: "Heading of the section with the item's passkeys").font(.headline)
+                        .accessibilityAddTraits(.isHeader).accessibilityIdentifier("passkey-section")
+                        .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 0, trailing: 4))
+                }
+                ForEach(item.passkeys, id: \.id) { passkeyBlock($0) }
+            }
             if item.type == "card" { cardPreview }
             if let u = credentialUser, !item.passkeys.contains(where: { $0.userName == u }) { fieldRow(String(localized: "Username"), u, id: "field-username", copy: u, icon: u.contains("@") ? "envelope" : "person") }
             if let p = credentialPassword {
@@ -579,7 +588,6 @@ struct ItemView: View {
                     if let url = URL(string: w.contains("://") ? w : "https://\(w)") { openLink(url) }
                 }
             }
-            ForEach(item.passkeys, id: \.id) { passkeyBlock($0) }
             if !item.notes.isEmpty {
                 if item.type == "note" {
                     Section {

@@ -207,3 +207,18 @@ extension View {
     /// A sheet on the opaque theme surface instead of Liquid Glass.
     func bbSheet(_ t: Theme) -> some View { self.presentationBackground(t.bg) }
 }
+
+/// A small key badge on a list row of an item that has a passkey (`PassItem.hasPasskey`); nothing for any other item. A static
+/// view of one Bool: no observation, so the lists render as before.
+struct PasskeyBadge: View {
+    @Environment(\.theme) private var t
+    private let on: Bool
+    init(_ on: Bool) { self.on = on }
+    var body: some View {
+        if on {
+            Image(systemName: "person.badge.key").font(.footnote).foregroundStyle(t.accentDeep)
+                .accessibilityLabel(Text("Has a passkey", comment: "VoiceOver: badge on a list row of an item with a passkey"))
+                .accessibilityIdentifier("passkey-badge")
+        }
+    }
+}

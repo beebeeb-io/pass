@@ -32,6 +32,14 @@ enum DemoVaults {
         var favorite = false, tags: [String] = [], ageDays = 40, updatedDays = 3
         var extra: [(String, String, String)] = []   // name, kind, value
         var noDefaults = false
+        var passkeys: [[String: Any]] = []
+    }
+
+    /// pass-ios-items-autofill 11: a stored passkey as core `Passkey` (model.rs) saves it. Public fields as the proof shows
+    /// them; the key is a throwaway placeholder (not a real PKCS#8 key, signs nothing).
+    private static func demoPasskey(_ n: Int, rp: String, user: String, now: Int64) -> [String: Any] {
+        ["id": "demo-pk-\(n)", "rp_id": rp, "user_name": user, "user_handle": "ZGVtby11c2Vy", "credential_id": "ZGVtby1jcmVkLTAwMDEyMzQ1\(n)A",
+         "key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "alg": -7, "created": now - day * 12]
     }
 
     private static func json(_ s: Spec, now: Int64) -> String {
@@ -45,7 +53,7 @@ enum DemoVaults {
         let o: [String: Any] = [
             "v": 2, "type": s.type, "title": s.title, "fields": fields, "sections": [],
             "urls": s.host.isEmpty ? [] : [s.host], "notes": s.notes, "tags": s.tags, "favorite": s.favorite, "pinned": false,
-            "passkeys": [], "attachments": [],
+            "passkeys": s.passkeys, "attachments": [],
             "created": now - day * Int64(s.ageDays), "updated": now - day * Int64(s.updatedDays),
         ]
         return String(data: (try? JSONSerialization.data(withJSONObject: o)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
@@ -70,6 +78,14 @@ enum DemoVaults {
         case 16: return Spec(type: "identity", title: "Anna Example", tags: ["personal"], extra: [("full name", "text", "Anna Example"), ("email", "text", "anna@example.com"), ("phone", "text", "+31 6 12345678")])
         case 17: return Spec(type: "note", title: "Wi-Fi at home", notes: "Router in the hall cupboard.", tags: ["home"])
         case 18: return Spec(type: "card", title: "Example Visa", extra: [("cardholder", "text", "A Example"), ("number", "hidden", "4111111111111111"), ("expiry", "text", "12/29"), ("cvc", "hidden", "123")])
+        case 20: // a login that holds a passkey (the title and the item count stay as the cycle made them)
+            var s = Spec(title: "Example site 20", host: "northwind.studio", user: "anna@northwind.studio", password: fill)
+            s.passkeys = [demoPasskey(1, rp: "northwind.studio", user: "anna@northwind.studio", now: Int64(Date().timeIntervalSince1970 * 1000))]
+            return s
+        case 23: // an item of type "passkey"
+            var s = Spec(type: "passkey", title: "Studio passkey", host: "studio.example.com")
+            s.passkeys = [demoPasskey(2, rp: "studio.example.com", user: "anna", now: Int64(Date().timeIntervalSince1970 * 1000))]
+            return s
         default:
             if i % 11 == 0 { return Spec(type: "card", title: "Example card \(i)", extra: [("cardholder", "text", "A Example"), ("number", "hidden", "4000056655665556"), ("expiry", "text", "09/30"), ("cvc", "hidden", "456")]) }
             if i % 7 == 0 { return Spec(type: "note", title: "Note \(i)", notes: "Example note \(i).") }
