@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import os
 
 // PI-07 .. PI-07i, PI-20: add and edit a login, note, card or identity, with custom fields and a TOTP secret.
 // Logic stays in the crates: saving goes through the uniffi session (seal + PUT), the code check through totpState.
@@ -266,9 +267,94 @@ extension AppModel {
 }
 
 
+/// Edit tap -> first frame of the editor (R1), in the app's own clock: an os_signpost interval "edit-open" (Instruments)
+/// and Logger lines (subsystem io.beebeeb.pass, category editor-open) with ms since the tap. Release keeps the signpost
+/// and the lines (no item data in them); DEBUG also shows the number to the proof driver and watches the main thread.
+@MainActor enum EditorOpenClock {
+    static let log = Logger(subsystem: "io.beebeeb.pass", category: "editor-open")
+    static let poster = OSSignposter(subsystem: "io.beebeeb.pass", category: "editor-open")
+    static var tappedAt: CFAbsoluteTime?
+    private static var interval: OSSignpostIntervalState?
+    private static var link: FrameLink?
+    /// The last open's tap -> first frame, ms.
+    static var lastMs: Int?
+
+    static func tap() {
+        tappedAt = CFAbsoluteTimeGetCurrent()
+        interval = poster.beginInterval("edit-open")
+        log.notice("edit-open tap")
+        #if DEBUG
+        MainStallWatch.start(seconds: 3)
+        #endif
+    }
+    static func ms() -> Int? { tappedAt.map { Int((CFAbsoluteTimeGetCurrent() - $0) * 1000) } }
+    static func mark(_ what: String) {
+        guard let m = ms() else { return }
+        log.notice("edit-open \(what, privacy: .public) +\(m) ms")
+    }
+    /// Called from the editor's onAppear: the next display-link callback is the first frame with the editor in it.
+    static func awaitFirstFrame(_ done: @escaping (Int) -> Void) {
+        guard tappedAt != nil else { return }
+        mark("onAppear")
+        link = FrameLink {
+            guard let m = ms() else { return }
+            tappedAt = nil; link = nil; lastMs = m
+            if let i = interval { poster.endInterval("edit-open", i) }; interval = nil
+            log.notice("edit-open first-frame +\(m) ms")
+            done(m)
+        }
+    }
+
+    private final class FrameLink: NSObject {
+        private var dl: CADisplayLink?
+        private let fire: () -> Void
+        init(_ fire: @escaping () -> Void) {
+            self.fire = fire
+            super.init()
+            dl = CADisplayLink(target: self, selector: #selector(tick))
+            dl?.add(to: .main, forMode: .common)
+        }
+        @objc private func tick() { dl?.invalidate(); dl = nil; fire() }
+    }
+}
+
+/// The first editor of an app run costs about twice a later one (Swift resolves the protocol conformances and type
+/// metadata of the Form's whole view tree once, and UIKit builds its first list cells, text fields and segmented
+/// control): ~430 ms against ~230 ms at 1000 items on the simulator. ItemView lays an invisible editor out once per
+/// run, after it has settled, so the first Edit tap costs what every later one does.
+@MainActor enum EditorWarmUp {
+    static var done = false
+}
+
 #if DEBUG
-/// The Edit tap's time, so the editor can report tap -> first frame (R1) without the UI test's own polling in it.
-@MainActor enum EditorOpenClock { static var tappedAt: Date? }
+/// DEBUG: logs every main-thread stall over 32 ms for a few seconds after the Edit tap (what the tap blocks on).
+enum MainStallWatch {
+    private static let stallLog = Logger(subsystem: "io.beebeeb.pass", category: "editor-open")
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var until: CFAbsoluteTime = 0
+    nonisolated(unsafe) private static var running = false
+    nonisolated(unsafe) private static var t0: CFAbsoluteTime = 0
+    static func start(seconds: Double) {
+        lock.lock(); t0 = CFAbsoluteTimeGetCurrent(); until = t0 + seconds; let go = !running; running = true; lock.unlock()
+        guard go else { return }
+        Thread.detachNewThread {
+            while true {
+                lock.lock(); let end = until; lock.unlock()
+                if CFAbsoluteTimeGetCurrent() > end { lock.lock(); running = false; lock.unlock(); return }
+                let sent = CFAbsoluteTimeGetCurrent()
+                let sem = DispatchSemaphore(value: 0)
+                DispatchQueue.main.async { sem.signal() }
+                sem.wait()
+                let waited = Int((CFAbsoluteTimeGetCurrent() - sent) * 1000)
+                if waited > 32 {
+                    lock.lock(); let at = (CFAbsoluteTimeGetCurrent() - t0) * 1000; lock.unlock()
+                    stallLog.notice("edit-open main-stall \(waited) ms, ended +\(Int(at)) ms")
+                }
+                Thread.sleep(forTimeInterval: 0.008)
+            }
+        }
+    }
+}
 #endif
 
 private struct CloseEditorKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
@@ -367,7 +453,12 @@ struct ItemEditor: View {
     /// DEBUG: ms from the Edit tap to the form's first frame (EditorOpenClock), read by the proof driver.
     @State private var openMs: Int?
 
-    init(draft: Draft) {
+    /// An invisible copy that only builds the form once (see `EditorWarmUp`): no load, no clock, no error reset.
+    private let warmUp: Bool
+
+    init(draft: Draft, warmUp: Bool = false) {
+        self.warmUp = warmUp
+        if !warmUp { EditorOpenClock.mark("editor-init") }
         _draft = State(initialValue: draft)
         _original = State(initialValue: draft)
     }
@@ -456,9 +547,6 @@ struct ItemEditor: View {
                     .accessibilityLabel(notes).accessibilityIdentifier("edit-notes")
             } header: { Text(notes) }
             customSection
-            #if DEBUG
-            if let ms = openMs { Text(verbatim: "\(ms)").font(.caption2).foregroundStyle(.clear).accessibilityIdentifier("edit-open-ms").accessibilityLabel(Text(verbatim: "\(ms)")) }
-            #endif
             if let e = app.error { Section { ErrorLine(text: e) } }
             Section {
                 LabeledContent {
@@ -471,6 +559,12 @@ struct ItemEditor: View {
             }
         }
         .formStyle(.grouped)
+        #if DEBUG
+        .overlay(alignment: .topLeading) {   // always in the hierarchy (a Form row off screen is not), for the proof driver
+            if let ms = openMs { Text(verbatim: "\(ms)").font(.caption2).foregroundStyle(.clear).allowsHitTesting(false)
+                .accessibilityIdentifier("edit-open-ms").accessibilityLabel(Text(verbatim: "\(ms)")) }
+        }
+        #endif
         .listSectionSpacing(.compact)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(editorTitle)
@@ -503,13 +597,11 @@ struct ItemEditor: View {
         .sheet(isPresented: $scanning) { ScanView { draft.totp = $0 } }
         .sheet(isPresented: $addingField) { AddFieldSheet { draft.fields.append($0); addingField = false } }
         .onAppear {
-            app.error = nil
-            #if DEBUG
-            if let t0 = EditorOpenClock.tappedAt {   // R1: the app's own tap -> first frame of the form, for the driver
-                EditorOpenClock.tappedAt = nil
-                DispatchQueue.main.async { openMs = Int(Date().timeIntervalSince(t0) * 1000) }
-            }
-            #endif
+            if warmUp { return }
+            // Only when set: any write to an @Published re-renders every view that observes AppModel (the 1000-row
+            // lists behind the sheet too), in the middle of the sheet's presentation.
+            if app.error != nil { app.error = nil }
+            EditorOpenClock.awaitFirstFrame { openMs = $0 }   // R1: the app's own tap -> first frame (log; DEBUG: the driver)
             startLoad()
         }
         .onDisappear { loader?.cancel() }
@@ -800,7 +892,9 @@ struct ItemEditor: View {
                         .foregroundStyle(t.textSecondary)
                 }
             }
-        }.accessibilityIdentifier("custom-row-\(f.name)")
+        }
+        // .contain: an id on a plain stack is given to every element inside it, which hid `edit-custom-<name>`.
+        .accessibilityElement(children: .contain).accessibilityIdentifier("custom-row-\(f.name)")
     }
 
     // MARK: load and save

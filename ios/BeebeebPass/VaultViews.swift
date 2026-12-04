@@ -460,6 +460,7 @@ struct ItemView: View {
     @State private var reveal = false
     @State private var revealed: Set<String> = []
     @State private var editing: Draft?
+    @State private var warming = false
     @State private var confirmDelete = false
     @State private var sharing = false
     @State var deletingPasskey: PassPasskey?
@@ -597,6 +598,19 @@ struct ItemView: View {
         .listStyle(.insetGrouped).scrollContentBackground(.hidden)
         .background(t.bg).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar).listSectionSpacing(2).environment(\.defaultMinListRowHeight, 40)   // system back button: keeps the edge-swipe pop
         .onReceive(tick) { now = $0 }
+        .background { if warming { editorWarmUp } }
+        .task {   // once per run, after the item has settled; never while an edit is open
+            guard !EditorWarmUp.done else { return }
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled, !EditorWarmUp.done, editing == nil else { return }
+            EditorWarmUp.done = true
+            warming = true
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            warming = false
+        }
+        #if DEBUG
+        .task(id: row.id) { await editBench() }
+        #endif
         .task(id: row.id) {
             let s = app.session, v = row.vaultId, id = row.id
             lastUsedAt = await Task.detached { LoginUsage.load(session: s, vaultId: v).lastUsed(itemId: id) }.value
@@ -644,11 +658,34 @@ struct ItemView: View {
     /// Edit opens at once from the item on screen: no pull, no parse, no spinner. The editor reads the stored copy
     /// for the save after it shows.
     private func openEditor() {
-        #if DEBUG
-        EditorOpenClock.tappedAt = Date()
-        #endif
+        EditorOpenClock.tap()
         editing = EditorDraft.make(item: item, itemId: row.id, vaultId: row.vaultId)
+        EditorOpenClock.mark("draft-made")
     }
+
+    /// EditorWarmUp: the editor of this item, laid out full size, invisible, untouchable and out of the accessibility tree.
+    private var editorWarmUp: some View {
+        NavigationStack { ItemEditor(draft: EditorDraft.make(item: item, itemId: row.id, vaultId: row.vaultId), warmUp: true) }
+            .environmentObject(app)
+            .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    #if DEBUG
+    /// `-BBEditBench <wait s>`: opens and closes the editor 4 times without a UI test attached (the driver navigates
+    /// here, ends, and the opens run after it is gone), so the editor-open log lines carry no XCUITest work.
+    private func editBench() async {
+        let wait = UserDefaults.standard.integer(forKey: "BBEditBench")
+        guard wait > 0 else { return }
+        try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000)
+        for _ in 0..<4 {
+            if Task.isCancelled { return }
+            openEditor()
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            editing = nil
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+        }
+    }
+    #endif
 
     private func spaced(_ c: String) -> String {
         c.count == 6 ? "\(c.prefix(3)) \(c.suffix(3))" : c
