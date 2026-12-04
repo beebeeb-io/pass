@@ -170,6 +170,21 @@ pub fn local_report_from_cache<C: PassCache>(
     Ok(classify(&items, now_ms))
 }
 
+/// The opened items of the given vaults, read from the cache (sync the vaults first). Cheap and offline: a host that
+/// shares its session behind a lock takes it for this call only, then runs [`health_report_for_items`] without it.
+pub fn collect_items<C: PassCache>(
+    cache: &C,
+    vault_ids: &[Uuid],
+) -> Result<Vec<(Uuid, Uuid, Item)>, PassError> {
+    let mut items = Vec::new();
+    for vid in vault_ids {
+        for (iid, cached) in cache.list_items(vid)? {
+            items.push((*vid, iid, cached.item));
+        }
+    }
+    Ok(items)
+}
+
 /// Reads the synced cache (sync the vaults first); only the 5-hex SHA-1 prefix of each distinct
 /// password goes to the server, the suffix is compared here.
 pub async fn health_report<D: HttpDriver, T: PassTransport, C: PassCache>(
@@ -178,13 +193,18 @@ pub async fn health_report<D: HttpDriver, T: PassTransport, C: PassCache>(
     vault_ids: &[Uuid],
     now_ms: i64,
 ) -> Result<HealthReport, PassError> {
-    let mut items = Vec::new();
-    for vid in vault_ids {
-        for (iid, cached) in client.cache().list_items(vid)? {
-            items.push((*vid, iid, cached.item));
-        }
-    }
-    let mut report = classify(&items, now_ms);
+    let items = collect_items(client.cache(), vault_ids)?;
+    Ok(health_report_for_items(auth.driver(), &items, now_ms).await)
+}
+
+/// Classification plus the breach lookups over already-collected items. Needs only the HTTP driver, so a host can call
+/// it with no session lock held (the lookups are network and paced).
+pub async fn health_report_for_items<D: HttpDriver>(
+    driver: &D,
+    items: &[(Uuid, Uuid, Item)],
+    now_ms: i64,
+) -> HealthReport {
+    let mut report = classify(items, now_ms);
     // One lookup per distinct 5-hex prefix, never per item: the server allows 600 a hour per user, and each answer
     // is padded to 64 KiB. A failed lookup ends the breach check (no loop of retries); the other lists stay.
     let mut prefixes: BTreeMap<String, Vec<(String, Vec<usize>)>> = BTreeMap::new();
@@ -221,7 +241,7 @@ pub async fn health_report<D: HttpDriver, T: PassTransport, C: PassCache>(
                     pace();
                 }
                 fresh += 1;
-                match fetch_range(auth, prefix).await {
+                match fetch_range(driver, prefix).await {
                     Ok(f) => {
                         breach_cache()
                             .lock()
@@ -254,7 +274,7 @@ pub async fn health_report<D: HttpDriver, T: PassTransport, C: PassCache>(
             item_id: items[i].1,
         });
     }
-    Ok(report)
+    report
 }
 
 /// New lookups one report may make (the server's limit is 600 an hour; the rest is cached and finished next time).
@@ -300,12 +320,8 @@ fn sha1_split(password: &str) -> (String, String) {
 }
 
 /// The non-zero rows of one prefix's range; `404 no_data` reads as an empty range.
-async fn fetch_range<D: HttpDriver>(
-    auth: &AuthSession<D>,
-    prefix: &str,
-) -> Result<Range, PassError> {
-    let (status, body) = auth
-        .driver()
+async fn fetch_range<D: HttpDriver>(driver: &D, prefix: &str) -> Result<Range, PassError> {
+    let (status, body) = driver
         .request("GET", &format!("/v1/pass/breach/{prefix}"), None)
         .await?;
     // 404 `no_data`: the corpus is loaded and has no row for this prefix. A 503 is NOT an empty range: the node has

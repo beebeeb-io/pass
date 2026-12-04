@@ -2,8 +2,8 @@
 
 use beebeeb_pass::health as core;
 
-use crate::session::{PassSession, json, uuid};
-use crate::{PassFfiError, block_on, now_ms};
+use crate::session::{json, uuid, PassSession};
+use crate::{block_on, now_ms, PassFfiError};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -31,17 +31,24 @@ impl PassSession {
                 now_ms(),
             )?);
         }
-        let mut g = self.ga()?;
-        let g = &mut *g;
-        for id in &ids {
-            block_on(g.client.pull(id))?;
-        }
-        json(&block_on(core::health_report(
-            &g.auth,
-            &mut g.client,
-            &ids,
+        // Hold the session lock only to sync and read the cache; the classification and the (network, paced)
+        // breach lookups run after it is released, so other calls (item open, load items) are never blocked.
+        let (driver, items) = {
+            let mut g = self.ga()?;
+            let g = &mut *g;
+            for id in &ids {
+                block_on(g.client.pull(id))?;
+            }
+            (
+                g.auth.driver().clone(),
+                core::collect_items(g.client.cache(), &ids)?,
+            )
+        };
+        json(&block_on(core::health_report_for_items(
+            &driver,
+            &items,
             now_ms(),
-        ))?)
+        )))
     }
 
     /// How many times the password appears in known breaches (0 = none).
