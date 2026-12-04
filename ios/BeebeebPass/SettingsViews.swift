@@ -346,7 +346,7 @@ struct SettingsView: View {
                         .foregroundStyle(t.textSecondary)
                 }
                 Section {
-                    Toggle("Keep a copy on this iPhone as an offline vault", isOn: $keepCopy).accessibilityIdentifier("keep-copy")
+                    Toggle("Keep a copy on this iPhone as an offline vault", isOn: $keepCopy).tint(t.accent).accessibilityIdentifier("keep-copy")
                 } footer: { Text("Vaults shared with you are not copied").sectionText() }
                 Section {
                     Button(role: .destructive) {
@@ -527,7 +527,7 @@ struct TravelView: View {
                         Image(systemName: "airplane").font(.subheadline).foregroundStyle(Color.primary).frame(width: tile, height: tile)
                             .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityIdentifier("row-icon-Travel mode")
                     }
-                }.disabled(!loaded).accessibilityIdentifier("travel-toggle")
+                }.tint(t.accent).disabled(!loaded).accessibilityIdentifier("travel-toggle")
             }
             if on {
                 Section {
@@ -602,7 +602,7 @@ private struct SafeRow: View {
                     (isSafe ? Text("Stays on this device") : Text("Removed while travelling")).font(.subheadline).foregroundStyle(t.textSecondary)
                 }
             } icon: { Image(systemName: "lock").foregroundStyle(Color.primary) }
-        }.accessibilityIdentifier("safe-\(vault.name)")
+        }.tint(t.accent).accessibilityIdentifier("safe-\(vault.name)")
     }
 }
 

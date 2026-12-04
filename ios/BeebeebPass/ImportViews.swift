@@ -357,6 +357,7 @@ final class ImportModel: ObservableObject {
         let p = ImportPending(source: .onePassword, fileName: "1password-export.1pux", size: 2_100_000, data: Data(), preview: prev)
         switch name {
         case "import-preview": screen = .preview(p)
+        case "import-preview-on": var q = p; q.updateMatching = true; screen = .preview(q)
         case "import-progress": screen = .running(p)
         case "import-done": screen = .done(ImportDone(source: .onePassword, fileName: p.fileName, imported: 206, found: 212, skipped: skips, partial: false))
         case "import-partial":
@@ -632,7 +633,7 @@ struct LocalImportView: View {
                 Text(p.keepVaults ? "Each vault is made here, or filled if you have one with that name." : "Everything goes into one vault. The vault names become tags.")
                     .font(.callout).foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
             }
-        }.padding(.horizontal, 16).padding(.vertical, 12).card(t).accessibilityIdentifier("import-keep-vaults")
+        }.tint(t.accent).padding(.horizontal, 16).padding(.vertical, 12).card(t).accessibilityIdentifier("import-keep-vaults")
     }
 
     /// "Update matching items" (default on when the vault has items) or "Add everything as new", with the counts.
@@ -655,7 +656,7 @@ struct LocalImportView: View {
                     Text(sub).font(.callout).foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("import-mode-counts")
                 }
-            }.padding(.horizontal, 16).padding(.vertical, 12).card(t).accessibilityIdentifier("import-update-matching")
+            }.tint(t.accent).padding(.horizontal, 16).padding(.vertical, 12).card(t).accessibilityIdentifier("import-update-matching")
         }
     }
 

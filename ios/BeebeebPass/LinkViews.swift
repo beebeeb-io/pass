@@ -757,7 +757,7 @@ struct RecoverPasswordView: View {
                 Text("Set a new password").font(.largeTitle.bold())
                 Text("Your master key was verified. Choose a strong password for your account.").font(.body).foregroundStyle(t.textSecondary)
                 BBField(label: "New password", icon: "lock", text: $pw, secure: true, reveal: reveal, id: "new-password") {
-                    Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
+                    Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }.accessibilityLabel(reveal ? "Hide" : "Show")
                         .accessibilityLabel(reveal ? String(localized: "Hide password") : String(localized: "Show password"))
                 }.textContentType(.newPassword)
                 BBField(label: "Confirm password", icon: "lock", text: $confirm, secure: true, reveal: reveal, id: "confirm-password", onSubmit: go) { EmptyView() }
