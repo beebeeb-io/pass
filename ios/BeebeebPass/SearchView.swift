@@ -3,13 +3,13 @@ import os
 
 /// A type filter of Search, offered as a suggested token of the search field (P1W-04b's Logins, Notes, Cards, Has 2FA).
 enum SearchToken: String, Identifiable, CaseIterable, Hashable {
-    case favorite, login, note, card, twoFactor
+    case favorite, login, note, card, passkey, twoFactor
     var id: String { rawValue }
     var title: LocalizedStringKey {
-        switch self { case .favorite: "Favorites"; case .login: "Logins"; case .note: "Notes"; case .card: "Cards"; case .twoFactor: "Has 2FA" }
+        switch self { case .favorite: "Favorites"; case .login: "Logins"; case .note: "Notes"; case .card: "Cards"; case .passkey: "Passkeys"; case .twoFactor: "Has 2FA" }
     }
     var symbol: String {
-        switch self { case .favorite: "star.fill"; case .login: "key"; case .note: "note.text"; case .card: "creditcard"; case .twoFactor: "lock.badge.clock" }
+        switch self { case .favorite: "star.fill"; case .login: "key"; case .note: "note.text"; case .card: "creditcard"; case .passkey: "person.badge.key"; case .twoFactor: "lock.badge.clock" }
     }
 }
 

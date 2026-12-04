@@ -36,7 +36,7 @@ struct VaultListView: View {
         guard case .allVaults(let t) = scope else { return app.items }
         switch t ?? "" {
         case "": return index.all
-        case "passkey": return index.all.filter { !$0.item.passkeys.isEmpty }
+        case "passkey": return index.all.filter { $0.item.hasPasskey }
         case "favorite": return index.all.filter { $0.item.favorite }
         case let k: return index.all.filter { $0.item.type == k }
         }
@@ -69,12 +69,12 @@ struct VaultListView: View {
     private var view: VaultListCache.Snapshot { cache.snapshot(items: source, query: query, chip: chip, typeFilter: typeFilter) }
     /// PI-03b: after unlock the pull is running and nothing has arrived yet.
     private var loading: Bool { allScope ? index.loading && index.all.isEmpty : app.busy && app.items.isEmpty }
-    private static let chips = ["All", "Logins", "Notes", "Servers", "Cards"]
-    private static let chipKeys = ["All": "", "Logins": "login", "Notes": "note", "Servers": "server", "Cards": "card"]
+    private static let chips = ["All", "Logins", "Notes", "Servers", "Cards", "Passkeys"]
+    private static let chipKeys = ["All": "", "Logins": "login", "Notes": "note", "Servers": "server", "Cards": "card", "Passkeys": "passkey"]
     private func ofType(_ i: VaultItem) -> Bool {
         switch typeFilter {
         case "": return true
-        case "passkey": return !i.item.passkeys.isEmpty
+        case "passkey": return i.item.hasPasskey
         default: return i.item.type == typeFilter
         }
     }
@@ -112,13 +112,14 @@ struct VaultListView: View {
     private var plainTop: Bool { typeFilter.isEmpty && query.isEmpty }
     private var searching: Bool { !query.isEmpty }
     /// PI-03d / PI-03i: while searching the scope chips read "All vaults", "Logins", "Notes", "Servers".
-    private var chipList: [String] { searching ? Array(Self.chips.dropLast()) : Self.chips }
+    private var chipList: [String] { searching ? Array(Self.chips.dropLast(2)) : Self.chips }
     private func chipTitle(_ c: String) -> LocalizedStringKey {
         switch c {
         case "All": return searching ? "All vaults" : "All"
         case "Logins": return "Logins"
         case "Notes": return "Notes"
         case "Servers": return "Servers"
+        case "Passkeys": return "Passkeys"
         default: return "Cards"
         }
     }
@@ -478,7 +479,7 @@ struct ItemView: View {
     var item: PassItem { app.items.first { $0.id == row.id }?.item ?? row.item }
     /// Note, card and passkey items show their type icon in the header tile, like the design; logins show the letter.
     private var headerSymbol: String? {
-        if !item.passkeys.isEmpty { return "person.badge.key" }
+        if item.hasPasskey { return "person.badge.key" }
         switch item.type {
         case "note": return "doc.text"
         case "card": return "creditcard"
@@ -524,7 +525,7 @@ struct ItemView: View {
                         Text(item.title).font(.largeTitle.weight(.bold)).fitLines(2)
                             .accessibilityAddTraits(.isHeader)
                         AdaptiveStack(spacing: 6) {
-                            pill(item.passkeys.isEmpty ? item.typeLabel : String(localized: "Passkey", comment: "Item type"))
+                            pill(!item.hasPasskey ? item.typeLabel : String(localized: "Passkey", comment: "Item type"))
                             vaultPill
                             if item.favorite { pill(String(localized: "Favorite", comment: "Chip on an item that is a favorite"), icon: "star.fill").accessibilityIdentifier("favorite-chip") }
                         }
@@ -971,7 +972,7 @@ final class VaultListCache {
     private static func typeOK(_ i: VaultItem, _ f: String) -> Bool {
         switch f {
         case "": return true
-        case "passkey": return !i.item.passkeys.isEmpty
+        case "passkey": return i.item.hasPasskey
         default: return i.item.type == f
         }
     }
@@ -981,6 +982,7 @@ final class VaultListCache {
         case "Notes": return i.item.type == "note"
         case "Servers": return i.item.type == "server" || i.item.type == "ssh" || i.item.type == "api_credential"
         case "Cards": return i.item.type == "card"
+        case "Passkeys": return i.item.hasPasskey
         default: return true
         }
     }

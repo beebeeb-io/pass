@@ -139,7 +139,11 @@ final class VaultIndex: ObservableObject {
 
     func typeCounts(_ scope: VaultScope) -> [String: Int] {
         var out: [String: Int] = [:]
-        for r in items(in: scope) { out[r.item.type, default: 0] += 1 }
+        for r in items(in: scope) {
+            out[r.item.type, default: 0] += 1
+        }
+        // "passkey" is the filter key, not only a type: items with passkeys count too, once (the chip and the token agree).
+        out["passkey"] = items(in: scope).filter { $0.item.hasPasskey }.count
         return out
     }
 
@@ -160,7 +164,7 @@ final class VaultIndex: ObservableObject {
     func search(_ query: String, types: Set<String>, hasCode: Bool) -> [VaultItem] {
         let words = Self.fold(query).split(whereSeparator: \.isWhitespace)
         return inScope.filter { r in
-            if !types.isEmpty, !types.contains(r.item.type) { return false }
+            if !types.isEmpty, !types.contains(r.item.type), !(types.contains("passkey") && r.item.hasPasskey) { return false }
             if hasCode, (r.item.totp ?? "").isEmpty { return false }
             guard !words.isEmpty else { return true }
             let text = texts[r.id] ?? Self.searchText(r.item)
