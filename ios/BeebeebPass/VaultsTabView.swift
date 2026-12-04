@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Vaults (P1W-02, pass-ios-design-1pw 05): All items, every vault with its badge and count, and the Types rows, a system List, over `VaultIndex`.
 struct VaultsTabView: View {
-    @EnvironmentObject private var app: AppModel
+    @Environment(\.appHandle) private var handle
+    private var app: AppModel { handle.model! }
     @ObservedObject private var index = VaultIndex.shared
     @Environment(\.theme) private var t
     @State private var creating = false

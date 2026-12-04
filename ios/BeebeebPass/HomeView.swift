@@ -45,7 +45,11 @@ final class RecentUse: ObservableObject {
 /// Home (Guus on TestFlight 2064): "Recently used" at the top, then every item of the scope, searchable in place with the
 /// system pull-down field. Favorites carry a star in the list; there is no Favorites or Health section here.
 struct HomeView: View {
-    @EnvironmentObject private var app: AppModel
+    @Environment(\.appHandle) private var handle
+    private var app: AppModel { handle.model! }
+    /// Mirrors of the three AppModel fields Home reads, so Home re-runs for these only, not for every AppModel publish.
+    @State private var appItems: [VaultItem] = []
+    @State private var appBusy = false
     @ObservedObject private var index = VaultIndex.shared
     @ObservedObject private var health = HealthStore.shared
     @ObservedObject private var recentUse = RecentUse.shared
@@ -63,7 +67,7 @@ struct HomeView: View {
         return nil
     }
     private var caption: String { scopeName ?? String(localized: "All vaults") }
-    private var empty: Bool { index.all.isEmpty && !index.loading && !app.busy }
+    private var empty: Bool { index.all.isEmpty && !index.loading && !appBusy }
     /// Every item of the scope. Guus on 2093: the list read "All items · 0" while the vault list held 973. The index fills in the
     /// background (it can lag behind the selected vault's own list, or hold a scope that matches nothing), so Home falls back to
     /// the whole index, then to the selected vault's list, rather than showing nothing.
@@ -71,11 +75,11 @@ struct HomeView: View {
         let s = index.inScope
         if !s.isEmpty { return s }
         if !index.all.isEmpty { return index.all }
-        return app.items
+        return appItems
     }
     private var homeHits: [VaultItem] {
         if !index.all.isEmpty && !index.inScope.isEmpty { return index.search(query, types: [], hasCode: false) }
-        let hits = index.all.isEmpty ? app.items : index.all
+        let hits = index.all.isEmpty ? appItems : index.all
         let q = VaultIndex.fold(query.trimmingCharacters(in: .whitespaces))
         return hits.filter { VaultIndex.searchText($0.item).localizedCaseInsensitiveContains(q) }
     }
@@ -119,10 +123,13 @@ struct HomeView: View {
             guard VaultIndex.canRefresh(stage: app.stage) else { return }
             await recentUse.load(app: app, vaults: index.vaults.map(\.id))
         }
-        .onChange(of: app.stage) { _, st in if st != .unlocked { recentUse.clear() } }
+        .onAppear { appItems = app.items; appBusy = app.busy }
+        .onReceive(app.$items) { appItems = $0 }
+        .onReceive(app.$busy.removeDuplicates()) { appBusy = $0 }
+        .onReceive(app.$stage.removeDuplicates()) { st in if st != .unlocked { recentUse.clear() } }
         .task {
             // The index is empty although the vault list is not: ask for it again (one pass; a running one folds this in).
-            if index.all.isEmpty, !app.items.isEmpty, VaultIndex.canRefresh(stage: app.stage) { await index.refresh(app: app) }
+            if index.all.isEmpty, !appItems.isEmpty, VaultIndex.canRefresh(stage: app.stage) { await index.refresh(app: app) }
         }
         .task {
             // The Health tab's report starts here once per unlock when none is held; not on every appearance.

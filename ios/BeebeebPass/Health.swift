@@ -94,10 +94,29 @@ final class HealthStore: ObservableObject {
     @Published var failed = false
     /// Bumped by `clear()`: a report that began before it is not published.
     private var generation = 0
+    private var running = false
+    private var rerun = false
+    private var reportedCount = -1
+
+    /// The Health tab opens often; the report syncs every vault and holds the core session for 120-300 ms, so it runs only
+    /// when none is held, the item count changed, or the report is older than 10 minutes. Pull to refresh forces one.
+    func refreshIfNeeded(app: AppModel, count: Int) async {
+        if summary != nil, reportedCount == count, let at = checkedAt, Date().timeIntervalSince(at) < 600 { return }
+        await refresh(app: app)
+        reportedCount = count
+    }
 
     /// Runs `healthReport` over every listed vault off the main actor. Never on a locked session.
     func refresh(app: AppModel) async {
         guard VaultIndex.canRefresh(stage: app.stage) else { return }
+        // One report at a time; a request that arrives meanwhile (the item count changed) runs once more after it.
+        if running { rerun = true; return }
+        running = true
+        repeat { rerun = false; await run(app: app) } while rerun
+        running = false
+    }
+
+    private func run(app: AppModel) async {
         let s = app.session, ids = app.vaults.map(\.id), gen = generation
         let json = await Perf.time("health.report") { try? await Task.detached(priority: .utility, operation: { try s.healthReport(vaultIds: ids) }).value }
         guard gen == generation, app.session === s, VaultIndex.canRefresh(stage: app.stage) else { return }
@@ -107,6 +126,7 @@ final class HealthStore: ObservableObject {
 
     func clear() {
         generation += 1
+        reportedCount = -1
         summary = nil; checkedAt = nil; failed = false
     }
 }
@@ -122,7 +142,8 @@ enum HealthScore {
 /// The Health tab (08), also Settings > Health: score gauge, the five checks, the hash-prefix note. One inset-grouped
 /// system List under a large-title bar (P1W-15); the account avatar leads the bar on the tab.
 struct HealthTabView: View {
-    @EnvironmentObject var app: AppModel
+    @Environment(\.appHandle) private var handle
+    private var app: AppModel { handle.model! }
     @Environment(\.theme) private var t
     @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject private var store = HealthStore.shared
@@ -133,7 +154,9 @@ struct HealthTabView: View {
     var showsAccount = true
 
     private struct Row { let key: String, symbol: String, title: LocalizedStringResource, sub: LocalizedStringResource, explain: LocalizedStringResource }
-    private let rows: [Row] = [
+    /// Static: a stored array of LocalizedStringResource is not comparable, so as a property it made SwiftUI re-run this body
+    /// every time MainTabs rebuilt it (once per tab switch, measured).
+    private static let rows: [Row] = [
         Row(key: "breached", symbol: "exclamationmark.shield", title: "Breached sites", sub: "Change these first", explain: "These passwords appeared in a known breach. Change them first."),
         Row(key: "weak", symbol: "exclamationmark.circle", title: "Weak passwords", sub: "Short or easy to guess", explain: "These passwords are easy to guess. Change them to something stronger."),
         Row(key: "reused", symbol: "heart", title: "Reused passwords", sub: "Same password, several sites", explain: "These items use the same password. If one site leaks it, they are all open."),
@@ -177,7 +200,7 @@ struct HealthTabView: View {
         .navigationBarTitleDisplayMode(showsAccount ? .large : .inline)
         .toolbar { if showsAccount { ToolbarItem(placement: .topBarLeading) { AccountMenuButton() } } }
         .refreshable { await store.refresh(app: app) }
-        .task { await store.refresh(app: app) }
+        .task { await store.refreshIfNeeded(app: app, count: index.all.count) }
     }
 
     @ViewBuilder private func content(_ sum: HealthSummary) -> some View {
@@ -204,7 +227,7 @@ struct HealthTabView: View {
             .accessibilityIdentifier("health-tab-score")
         }
         Section {
-            ForEach(rows, id: \.key) { r in row(r, sum, offline: offline) }
+            ForEach(Self.rows, id: \.key) { r in row(r, sum, offline: offline) }
         } header: { Text("To fix") } footer: {
             Text("Breach checks send only the first 5 characters of a hash. Nothing readable about a password leaves this iPhone.")
         }

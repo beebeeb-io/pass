@@ -17,7 +17,8 @@ enum SearchToken: String, Identifiable, CaseIterable, Hashable {
 /// vault menu in the toolbar, an inset-grouped list (Recently added before typing, then the results). The matching is
 /// `VaultIndex.search` over the texts prepared once per refresh, so a key costs one pass over folded strings.
 struct SearchView: View {
-    @EnvironmentObject private var app: AppModel
+    @Environment(\.appHandle) private var handle
+    private var app: AppModel { handle.model! }
     @ObservedObject private var index = VaultIndex.shared
     @StateObject private var shares = ShareModel()
     @FocusState private var focused: Bool

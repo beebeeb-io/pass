@@ -25,6 +25,18 @@ enum MainTab: Int, CaseIterable {
     }
 }
 
+/// The AppModel by reference, WITHOUT observing it. A tab that only calls the model from actions (or reads its plain,
+/// unpublished fields) takes this instead of `@EnvironmentObject`, so the hidden tabs stop re-running their bodies on every
+/// AppModel publish (measured, pass-ios-items-autofill 09: Health 10 body runs in one flow, each a layout pass of the tab).
+struct AppHandle: @unchecked Sendable { let model: AppModel? }
+private struct AppHandleKey: EnvironmentKey { static let defaultValue = AppHandle(model: nil) }
+extension EnvironmentValues {
+    var appHandle: AppHandle {
+        get { self[AppHandleKey.self] }
+        set { self[AppHandleKey.self] = newValue }
+    }
+}
+
 /// Switches the main tab from inside a tab (Home's score row opens Health). MainTabs sets it; the default does nothing.
 struct SelectTabAction {
     let action: @MainActor (MainTab) -> Void
@@ -97,6 +109,7 @@ struct MainTabs: View {
         // Selecting the round search button activates the search field of the search tab (iOS 26).
         .tabViewSearchActivation(.searchTabSelection)
         .environment(\.selectTab, SelectTabAction { tab = $0 })
+        .environment(\.appHandle, AppHandle(model: app))
         .environment(\.accountPush, AccountPushAction { push($0) })
         #if DEBUG
         .onAppear { if UserDefaults.standard.integer(forKey: "BBDebugTab") == 3 { paths[.home, default: NavigationPath()].append(AccountRoute.settings) } }
