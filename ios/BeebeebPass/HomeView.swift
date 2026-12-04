@@ -73,12 +73,13 @@ struct HomeView: View {
     /// the whole index, then to the selected vault's list, rather than showing nothing.
     private var homeItems: [VaultItem] {
         let s = index.inScope
-        if !s.isEmpty { return s }
+        // A vault picked in the filter shows its items even when it has none (an empty vault read as "everything" before).
+        if !s.isEmpty || (scopeName != nil && !index.all.isEmpty) { return s }
         if !index.all.isEmpty { return index.all }
         return appItems
     }
     private var homeHits: [VaultItem] {
-        if !index.all.isEmpty && !index.inScope.isEmpty { return index.search(query, types: [], hasCode: false) }
+        if !index.all.isEmpty { return index.search(query, types: [], hasCode: false) }
         let hits = index.all.isEmpty ? appItems : index.all
         let q = VaultIndex.fold(query.trimmingCharacters(in: .whitespaces))
         return hits.filter { VaultIndex.searchText($0.item).localizedCaseInsensitiveContains(q) }
@@ -104,7 +105,7 @@ struct HomeView: View {
                 }
                 .accessibilityIdentifier("home-empty")
             } else {
-                list
+                list.safeAreaInset(edge: .top, spacing: 0) { filterChip }
             }
         }
         .navigationTitle("Home")
@@ -112,7 +113,7 @@ struct HomeView: View {
         .navigationSubtitle(empty ? "" : scopeName ?? "")
         .navigationDestination(isPresented: $importing) { ImportView(entry: .settings) }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { AccountMenuButton() }
+            ToolbarItem(placement: .topBarLeading) { AccountMenuButton(showsVaultFilter: true) }
             ToolbarItem(placement: .primaryAction) {
                 Button { addItem() } label: { Label("Add item", systemImage: "plus") }
                     .accessibilityIdentifier("add-item-home")
@@ -143,6 +144,25 @@ struct HomeView: View {
             guard healthStarted, n != reported else { return }
             reported = n
             Task { await health.refresh(app: app) }
+        }
+    }
+
+    /// One vault picked: its name and a one-tap way back to every vault.
+    @ViewBuilder private var filterChip: some View {
+        if let name = scopeName {
+            Button { index.scope = .all } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "line.3.horizontal.decrease.circle.fill").accessibilityHidden(true)
+                    Text("Only \(name)").lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text("Show all").foregroundStyle(.secondary)
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                .font(.subheadline.weight(.medium)).padding(.horizontal, Space.md).padding(.vertical, 8)
+                .background(.thinMaterial, in: Capsule()).padding(.horizontal, Space.md).padding(.vertical, 4)
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("home-filter-chip")
+            .accessibilityLabel(Text("Showing only \(name). Show all vaults"))
         }
     }
 
@@ -208,6 +228,7 @@ private struct HomeList: View, Equatable {
     let loading: Bool
     let app: AppModel          // not observed: only called from actions
     let shares: ShareModel
+    @State private var movingRow: VaultItem?
 
     static func == (a: HomeList, b: HomeList) -> Bool {
         a.query == b.query && a.searching == b.searching && a.loading == b.loading && a.items == b.items && a.recent == b.recent && a.hits == b.hits
@@ -238,6 +259,7 @@ private struct HomeList: View, Equatable {
             }
         }
         .listStyle(.insetGrouped)
+        .sheet(item: $movingRow) { MoveToVaultSheet(row: $0).environmentObject(app) }
     }
 
     private var loadingRow: some View {
@@ -280,6 +302,9 @@ private struct HomeList: View, Equatable {
             if let u = row.item.username, !u.isEmpty { Button("Copy username", systemImage: "person") { copy(row, u) } }
             if let p = row.item.password, !p.isEmpty { Button("Copy password", systemImage: "key") { copy(row, p) } }
             favoriteButton(row)
+            if VaultIndex.shared.vaults.filter(\.canWrite).count > 1 {
+                Button("Move to vault...", systemImage: "folder") { movingRow = row }.accessibilityIdentifier("move-row")
+            }
         }
     }
 

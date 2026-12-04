@@ -442,6 +442,19 @@ impl PassSession {
         ))?)
     }
 
+    /// Moves an item to another vault: the item is written into the target first (re-sealed under the target
+    /// vault key), then deleted from the source, so a failure in between keeps the item in both. Attachment
+    /// files stay under the source path (the caller must not move items that hold attachments). Returns the
+    /// item's revision in the target vault.
+    pub fn move_item(&self, from_vault_id: String, to_vault_id: String, item_id: String) -> R<u64> {
+        let mut g = self.g();
+        Ok(block_on(g.client.move_item(
+            &uuid(&from_vault_id)?,
+            &uuid(&to_vault_id)?,
+            &uuid(&item_id)?,
+        ))?)
+    }
+
     /// Cached incremental pull.
     pub fn sync_vault(&self, vault_id: String) -> R<SyncResult> {
         let mut g = self.g();

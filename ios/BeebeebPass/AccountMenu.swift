@@ -18,8 +18,8 @@ extension EnvironmentValues {
     }
 }
 
-/// The avatar that opens the account and vault menu (P1W-04's content in a system `Menu`): the account row (ticked), an
-/// inline "Show" picker on `VaultIndex.scope` (All vaults and each vault), New vault..., Activity, Settings, Lock now.
+/// The avatar that opens the account and vault menu (P1W-04's content in a system `Menu`): the account row (ticked), a
+/// "Show" filter on `VaultIndex.scope` (Home and Search, more than one vault), New vault..., Activity, Settings, Lock now.
 /// Every tab root puts it in `ToolbarItem(placement: .topBarLeading)`; the label stays at toolbar size (at most 32 pt).
 struct AccountMenuButton: View {
     @Environment(\.theme) private var t
@@ -29,6 +29,16 @@ struct AccountMenuButton: View {
     @Environment(\.self) private var env
     @ScaledMetric(relativeTo: .body) private var scaled: CGFloat = 28
     @State private var newVault = false
+    /// Home and Search pass true; Vaults and Health have no use for the filter.
+    var showsVaultFilter = false
+
+    @ViewBuilder private func scopeButton(_ scope: VaultScope, name: String, shared: Bool, id: String) -> some View {
+        Button { index.scope = scope } label: {
+            // In a menu, a second Text is the item's subtitle ("shared" beside a shared vault).
+            if index.scope == scope { Label { Text(verbatim: name); if shared { Text("shared") } } icon: { Image(systemName: "checkmark") } }
+            else { Text(verbatim: name); if shared { Text("shared") } }
+        }.accessibilityIdentifier(id)
+    }
 
     /// Scaled with the text size, capped so the iOS 26 bar never clips it (wave 1 look-back).
     private var size: CGFloat { min(scaled, 32) }
@@ -46,19 +56,16 @@ struct AccountMenuButton: View {
                 Toggle(isOn: .constant(true)) { Text(verbatim: accountName) }
                     .accessibilityIdentifier("menu-account")
             }
-            Picker("Show", selection: $index.scope) {
-                Text("All vaults").tag(VaultScope.all).accessibilityIdentifier("menu-scope-all")
-                ForEach(index.vaults) { v in
-                    // In a menu, a second Text is the item's subtitle (P1W-04: "shared" beside a shared vault).
-                    VStack {
-                        Text(verbatim: v.name)
-                        if app.sharedVaultIds.contains(v.id) { Text("shared") }
+            // The vault filter shows only where it applies (Home, Search) and with more than one vault. Plain buttons with a
+            // tick rather than a Picker: a Picker whose rows are VStacks did not reliably write the selection back.
+            if showsVaultFilter && index.vaults.count > 1 {
+                Section("Show") {
+                    scopeButton(.all, name: String(localized: "All vaults"), shared: false, id: "menu-scope-all")
+                    ForEach(index.vaults) { v in
+                        scopeButton(.vault(v.id), name: v.name, shared: app.sharedVaultIds.contains(v.id), id: "menu-scope-\(v.name)")
                     }
-                    .tag(VaultScope.vault(v.id))
-                    .accessibilityIdentifier("menu-scope-\(v.name)")
                 }
             }
-            .pickerStyle(.inline)
             Section {
                 Button("New vault...", systemImage: "plus") { newVault = true }.accessibilityIdentifier("menu-new-vault")
                 Button("Activity", systemImage: "waveform.path.ecg") { push(.activity) }.accessibilityIdentifier("menu-activity")

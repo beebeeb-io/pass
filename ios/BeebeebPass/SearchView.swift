@@ -55,7 +55,7 @@ struct SearchView: View {
             .navigationTitle("Search")
             .toolbarTitleDisplayMode(.large)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { AccountMenuButton() }
+                ToolbarItem(placement: .topBarLeading) { AccountMenuButton(showsVaultFilter: true) }
                 ToolbarItem(placement: .topBarTrailing) { vaultMenu }
             }
             .searchable(text: $query, tokens: $tokens, suggestedTokens: suggested, prompt: prompt) { token in
