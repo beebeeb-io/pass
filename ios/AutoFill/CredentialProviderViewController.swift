@@ -20,8 +20,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     /// The AutoFill sheet (locked first, PI-09). With a record identifier it fills that login the moment the vault opens;
     /// when the login is gone it shows the suggestion list.
+    /// `session`: a vault the passkey sheet already opened ("Use a password instead", PI-09i): the list reads it, no
+    /// second Face ID.
     private func presentList(page: SitePage, recordIdentifier: String?, codes: Bool = false, save: AFSaveRequest? = nil,
-                             saved: (() -> Void)? = nil) {
+                             saved: (() -> Void)? = nil, session: PassSession? = nil, cached: Bool = false) {
         let m = AutoFillModel(host: page.host,
                               pick: { [weak self] user, password in
                                   self?.extensionContext.completeRequest(
@@ -47,17 +49,25 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
         model = m
         embed(Themed { AutoFillSheet().environmentObject(m) })
+        if let session { Task { await m.adopt(session, cached: cached) }; return }
         // Face ID first when it is set up; the sheet shows the locked frame while it runs (PI-09).
         Task { await m.start() }
     }
 
+    /// The sheet on screen; replaced when the passkey sheet hands over to the password list.
+    private var hosted: UIViewController?
+
     private func embed<V: View>(_ root: V) {
+        if let old = hosted {
+            old.willMove(toParent: nil); old.view.removeFromSuperview(); old.removeFromParent()
+        }
         let hosting = UIHostingController(rootView: root)
         addChild(hosting)
         hosting.view.frame = view.bounds
         hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(hosting.view)
         hosting.didMove(toParent: self)
+        hosted = hosting
     }
 
     // MARK: one-time codes (iOS 18+): the AutoFill sheet in code mode, locked first (PI-S07b), then the codes (PI-S07)
@@ -109,18 +119,29 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     // MARK: passkeys (iOS 17+, Passkeys.swift)
 
     override func prepareInterface(forPasskeyRegistration registrationRequest: ASCredentialRequest) {
-        guard let req = registrationRequest as? ASPasskeyCredentialRequest else {
+        // Pass makes ES256 keys only: a request whose algorithms leave it out fails before any unlock.
+        guard let req = registrationRequest as? ASPasskeyCredentialRequest, PasskeyModel.supportsES256(req) else {
             extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.failed.rawValue))
             return
         }
         presentPasskey(.register(req))
     }
 
-    /// The user picked "Passwords" in the sign-in sheet and a passkey request is active.
+    /// A page that asks for a passkey or a password opened the sheet: the passkeys for the rp first (PI-09i), then
+    /// "Use a password instead" (or no passkey for the site) shows the password logins as `prepareCredentialList(for:)`
+    /// does, on the same unlock.
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier],
                                         requestParameters: ASPasskeyCredentialRequestParameters) {
-        presentPasskey(.assert(rp: requestParameters.relyingPartyIdentifier, clientDataHash: requestParameters.clientDataHash,
-                               allowed: requestParameters.allowedCredentials, credentialID: nil))
+        let rp = requestParameters.relyingPartyIdentifier
+        let page = serviceIdentifiers.compactMap { Site.page(of: $0.identifier) }.first ?? SitePage(host: rp, path: "")
+        presentPasskey(.assert(rp: rp, clientDataHash: requestParameters.clientDataHash,
+                               allowed: requestParameters.allowedCredentials, credentialID: nil)) { [weak self] m in
+            let cached = !m.isLocal
+            m.passwordFallback = { [weak self] session in
+                self?.passkeyModel = nil
+                self?.presentList(page: page, recordIdentifier: nil, session: session, cached: cached)
+            }
+        }
     }
 
     /// The system already picked one credential (QuickType): a password, a one-time code (the code is made after the
@@ -143,8 +164,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.failed.rawValue))
             return
         }
+        let record = id.recordIdentifier
         presentPasskey(.assert(rp: id.relyingPartyIdentifier, clientDataHash: req.clientDataHash,
-                               allowed: [id.credentialID], credentialID: id.credentialID))
+                               allowed: [id.credentialID], credentialID: id.credentialID)) { $0.wantedRecord = record }
     }
 
     override func provideCredentialWithoutUserInteraction(for credentialRequest: ASCredentialRequest) {
@@ -152,7 +174,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                                                           code: ASExtensionError.userInteractionRequired.rawValue))
     }
 
-    private func presentPasskey(_ op: PasskeyOp) {
+    private func presentPasskey(_ op: PasskeyOp, configure: ((PasskeyModel) -> Void)? = nil) {
         let m = PasskeyModel(
             op: op,
             completeRegistration: { [weak self] c in self?.extensionContext.completeRegistrationRequest(using: c) },
@@ -160,13 +182,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             done: { [weak self] r in
                 if case .failure(let e) = r { self?.extensionContext.cancelRequest(withError: e) }
             })
+        configure?(m)
         passkeyModel = m
-        let hosting = UIHostingController(rootView: Themed { PasskeySheet().environmentObject(m) })
-        addChild(hosting)
-        hosting.view.frame = view.bounds
-        hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.addSubview(hosting.view)
-        hosting.didMove(toParent: self)
+        embed(Themed { PasskeySheet().environmentObject(m) })
         Task { await m.start() }
     }
 
@@ -730,6 +748,26 @@ final class AutoFillModel: ObservableObject {
         case .success(let l): load(l)
         case .failure:
             localFaceIdGone = true; phase = .handOver   // the secret no longer opens the vault: the app unlocks it
+        }
+    }
+
+    /// "Use a password instead" from the passkey sheet (PI-09i): the vault that sheet opened is read here as an unlock
+    /// would (`cached`: an account's sealed copies, then the changes after them), and this sheet owns it from now on.
+    func adopt(_ s: PassSession?, cached: Bool) async {
+        guard let s else { await start(); return }
+        let keep = keep
+        phase = .loading
+        let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
+            do {
+                let l = try Self.logins(s, keep: keep, cached: cached)
+                return .success(Loaded(items: l.items, usages: try Self.loadUsages(s), session: s, since: l.since, cached: cached))
+            } catch { s.lock(); return .failure(error) }
+        }.value
+        switch result {
+        case .success(let l):
+            load(l)
+            if cached { Task { await applyChanges(l.since, session: l.session, keep: keep) } }
+        case .failure(let e): phase = .error(AppModelMessage.text(e))
         }
     }
 
