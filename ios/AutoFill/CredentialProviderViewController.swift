@@ -802,13 +802,22 @@ final class AutoFillModel: ObservableObject {
     /// record (trashed, deleted or in a vault that was left since the identities were written) leaves the list, and the
     /// identities are rewritten from the vault that was just read, so QuickType stops offering it.
     private func fillWanted() {
-        guard let w = wantedRecord else { return }
+        guard let w = wantedRecord else { fillSoleBestMatch(); return }
         wantedRecord = nil
         if let r = all.first(where: { "\($0.vaultId)/\($0.id)" == w }), mode != .codes || codeState(r, now: .now) != nil {
             if mode == .codes { chooseCode(r) } else { choose(r) }
         } else if let s = openSession {
             Task { await PasskeyIdentities.sync(session: s) }
         }
+    }
+
+    /// One Face ID in total: the unlock was the only confirmation, so a list with exactly one Best Match for this site
+    /// (nothing else used here, no passkey row, not "Use a password instead") fills it without a tap. Any other list stays.
+    private func fillSoleBestMatch() {
+        guard mode == .passwords, !hidePasskeyRow, !host.isEmpty, passkeysHere.isEmpty else { return }
+        let rk = ranked
+        guard rk.best.count == 1, rk.recent.isEmpty, let r = byId[rk.best[0].id] else { return }
+        choose(r)
     }
 
     /// `since`: per vault, the revision of the cached list the items came from (`ItemCache`); the changes after it are pulled once the sheet shows.
