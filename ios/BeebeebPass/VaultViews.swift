@@ -9,6 +9,7 @@ struct VaultListView: View {
     @Environment(\.theme) private var t
     @State private var query = ""
     @State private var sharingRow: VaultItem?
+    @State private var movingRow: VaultItem?
     @State private var deleting: VaultItem?
     @State private var adding = false
     @StateObject private var shares = ShareModel()
@@ -287,6 +288,7 @@ struct VaultListView: View {
             if let row = app.items.first ?? app.selected.flatMap({ VaultItem.anchor(vault: $0.id) }) { ShareSheet(row: row, startWhole: true).environmentObject(app).environmentObject(shares) }
         }
         .sheet(item: $sharingRow) { ShareSheet(row: $0).environmentObject(app).environmentObject(shares) }
+        .sheet(item: $movingRow) { MoveToVaultSheet(row: $0).environmentObject(app) }
         .confirmationDialog("Delete this item?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible) {
             Button("Delete", role: .destructive) { if let r = deleting { Task { _ = await app.delete(r) } }; deleting = nil }
@@ -314,6 +316,7 @@ struct VaultListView: View {
                                 Task { _ = await app.setFavorite(row, on: !row.item.favorite) }
                             }.accessibilityIdentifier("favorite-row-toggle")
                             Button("Share", systemImage: "square.and.arrow.up") { sharingRow = row }
+                            if index.vaults.filter(\.canWrite).count > 1 { Button("Move to vault...", systemImage: "folder") { movingRow = row } }
                             Button("Delete", systemImage: "trash", role: .destructive) { deleting = row }
                         }
                     }
@@ -459,6 +462,90 @@ extension AppModel {
         await VaultIndex.shared.refresh(app: self)
         return true
     }
+
+    /// Moves an item to another vault (core `move_item`: written into the target first, then deleted from the source, so a
+    /// failure in between keeps it in both). Items with attachments stay put: their files live under the source path.
+    /// Returns nil on success, else a message for the user.
+    func moveItem(_ row: VaultItem, to target: VaultInfo) async -> String? {
+        await focus(vaultOf: row)
+        guard let d = await draft(for: row) else { return error ?? String(localized: "Could not read the item.") }
+        if let a = d.raw["attachments"] as? [Any], !a.isEmpty {
+            return String(localized: "This item has attachments. Remove them first, then move the item.", comment: "Move to vault: why an item with files cannot move")
+        }
+        let s = session, from = row.vaultId, id = row.id
+        let ok = await runDetached({ try s.moveItem(fromVaultId: from, toVaultId: target.id, itemId: id) }) != nil
+        let message = ok ? nil : (error ?? String(localized: "Could not move the item."))
+        await loadItems()
+        await VaultIndex.shared.refresh(app: self)
+        if ok { return nil }
+        return String(localized: "\(message ?? "") The item is still in its vault; check \(target.name) for a copy.", comment: "Move to vault failed; the reason and the target vault name")
+    }
+}
+
+extension VaultInfo {
+    /// Owner, manager and editor write; a viewer does not. A vault with no role (the offline vault) writes.
+    var canWrite: Bool { role.map { ["owner", "manager", "editor"].contains($0) } ?? true }
+}
+
+/// "Move to vault...": the writable vaults other than the item's own, then a confirmation.
+struct MoveToVaultSheet: View {
+    @EnvironmentObject private var app: AppModel
+    @ObservedObject private var index = VaultIndex.shared
+    @Environment(\.theme) private var t
+    @Environment(\.dismiss) private var dismiss
+    let row: VaultItem
+    var onMoved: () -> Void = {}
+    @State private var target: VaultInfo?
+    @State private var working = false
+    @State private var failure: String?
+
+    private var targets: [VaultInfo] {
+        let list = index.vaults.isEmpty ? app.vaults : index.vaults
+        return list.filter { $0.id != row.vaultId && $0.canWrite }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(targets) { v in
+                        Button { target = v } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: VaultIcon.of(v).symbol).foregroundStyle(VaultColor.of(v).fg(t)).accessibilityHidden(true)
+                                Text(verbatim: v.name).foregroundStyle(t.text)
+                                Spacer()
+                            }
+                        }.accessibilityIdentifier("move-target-\(v.name)")
+                    }
+                } header: { Text("Move \(row.item.title) to") }
+                footer: {
+                    if targets.isEmpty { Text("There is no other vault you can add items to.") }
+                    else { Text("Fields, tags, passkeys and favorite stay with the item. It is removed from its current vault.") }
+                }
+                if let failure { Section { Text(verbatim: failure).foregroundStyle(t.redText).accessibilityIdentifier("move-error") } }
+            }
+            .navigationTitle("Move to vault")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("move-cancel") } }
+            .disabled(working)
+            .confirmationDialog(target.map { String(localized: "Move to \($0.name)?") } ?? "", isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }), titleVisibility: .visible) {
+                if let v = target {
+                    Button("Move") { run(v) }.accessibilityIdentifier("move-confirm")
+                }
+                Button("Cancel", role: .cancel) { target = nil }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func run(_ v: VaultInfo) {
+        working = true; failure = nil
+        Task {
+            let m = await app.moveItem(row, to: v)
+            working = false
+            if let m { failure = m } else { onMoved(); dismiss() }
+        }
+    }
 }
 
 /// PI-04 / PI-04b: a login, masked and revealed.
@@ -473,6 +560,7 @@ struct ItemView: View {
     @State private var warming = false
     @State private var confirmDelete = false
     @State private var sharing = false
+    @State private var moving = false
     @State var deletingPasskey: PassPasskey?
     @EnvironmentObject var shares: ShareModel
     @ObservedObject private var index = VaultIndex.shared
@@ -643,6 +731,9 @@ struct ItemView: View {
                     Button(item.favorite ? "Remove from favorites" : "Add to favorites", systemImage: item.favorite ? "star.slash" : "star") {
                         Task { _ = await app.setFavorite(row, on: !item.favorite) }
                     }.accessibilityIdentifier("favorite-toggle")
+                    if item.type != "account", index.vaults.filter(\.canWrite).count > 1 {
+                        Button("Move to vault...", systemImage: "folder") { moving = true }.accessibilityIdentifier("move-to-vault")
+                    }
                     Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }.accessibilityIdentifier("delete")
                 } label: { Image(systemName: "ellipsis") }.foregroundStyle(t.text).accessibilityIdentifier("item-menu").accessibilityLabel("More")
             }
@@ -651,6 +742,7 @@ struct ItemView: View {
             }
         }
         .sheet(isPresented: $sharing) { ShareSheet(row: row).environmentObject(app).environmentObject(shares) }
+        .sheet(isPresented: $moving) { MoveToVaultSheet(row: row) { dismiss() }.environmentObject(app) }
         // NUI-Sheets: the editor is a large sheet with its own NavigationStack (Cancel, Save); a dirty one asks before it goes.
         .sheet(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) }.environmentObject(app).presentationDetents([.large]) }
         .sheet(isPresented: $confirmDelete) {

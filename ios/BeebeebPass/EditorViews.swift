@@ -258,7 +258,7 @@ extension AppModel {
         return true
     }
 
-    private func runDetached<T>(_ work: @escaping @Sendable () throws -> T) async -> T? {
+    func runDetached<T>(_ work: @escaping @Sendable () throws -> T) async -> T? {
         busy = true; error = nil
         defer { busy = false }
         do { return try await Task.detached(priority: .userInitiated, operation: work).value }
