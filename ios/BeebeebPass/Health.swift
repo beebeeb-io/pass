@@ -20,6 +20,8 @@ struct HealthSummary {
     }
     /// Items behind `k`: reused counts every item of every group, so a row's count equals the rows in its list.
     func itemCount(_ k: String) -> Int { obj[k] is [Any] ? ids(k).count : count(k) }
+    /// The breach lookup did not run or stopped early (no corpus on the server, rate limit, offline): every other list is complete.
+    var breachUnavailable: Bool { obj["breach_unavailable"] as? Bool ?? false }
     var total: Int { ["weak", "reused", "http", "missing2fa", "old"].reduce(0) { $0 + count($1) } }
 }
 
@@ -210,20 +212,21 @@ struct HealthTabView: View {
 
     @ViewBuilder private func row(_ r: Row, _ sum: HealthSummary, offline: Bool) -> some View {
         let noCheck = r.key == "breached" && offline
+        let unavailable = r.key == "breached" && !offline && sum.breachUnavailable
         let n = sum.itemCount(r.key), c = tint(r.key)
         let label: some View = HStack(spacing: 12) {
-            Image(systemName: noCheck ? "icloud.slash" : r.symbol).font(.body.weight(.semibold))
-                .foregroundStyle(noCheck ? t.textSecondary : c.text).frame(width: tile, height: tile)
-                .background(noCheck ? t.tile : c.fill, in: RoundedRectangle(cornerRadius: tile * 0.28, style: .continuous))
+            Image(systemName: noCheck || unavailable ? "icloud.slash" : r.symbol).font(.body.weight(.semibold))
+                .foregroundStyle(noCheck || unavailable ? t.textSecondary : c.text).frame(width: tile, height: tile)
+                .background(noCheck || unavailable ? t.tile : c.fill, in: RoundedRectangle(cornerRadius: tile * 0.28, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(noCheck ? "Breach check needs sync" : String(localized: r.title)).font(.body)
-                Text(noCheck ? "Sync to check breaches" : String(localized: r.sub)).font(.subheadline).foregroundStyle(.secondary)
+                Text(noCheck ? "Breach check needs sync" : unavailable ? "Breach check not available yet" : String(localized: r.title)).font(.body)
+                Text(noCheck ? "Sync to check breaches" : unavailable ? "Pull down to retry later" : String(localized: r.sub)).font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            if !noCheck { Text(verbatim: n.formatted()).foregroundStyle(.secondary) }
+            if !noCheck && !(unavailable && n == 0) { Text(verbatim: n.formatted()).foregroundStyle(.secondary) }
         }
-        if noCheck {
+        if noCheck || (unavailable && n == 0) {
             label.accessibilityElement(children: .combine).accessibilityIdentifier("health-tab-breached")
         } else {
             NavigationLink {

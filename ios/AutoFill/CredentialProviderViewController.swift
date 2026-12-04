@@ -1151,7 +1151,7 @@ struct AutoFillSheet: View {
                         .frame(maxWidth: .infinity).padding(.vertical, 12)
                     }
                 } else {
-                    rankedSection("Best match", rk.best, byId, showUsed: false)
+                    rankedSection("Best match", rk.best, byId, showUsed: false, showMatch: true)
                     rankedSection("Recently used here", rk.recent, byId, showUsed: true)
                     rankedSection("Other logins for \(rk.site)", rk.other, byId, showUsed: false)
                 }
@@ -1171,19 +1171,40 @@ struct AutoFillSheet: View {
     }
 
     @ViewBuilder private func rankedSection(_ title: LocalizedStringKey, _ rows: [RankedRow], _ byId: [String: AFItem],
-                                            showUsed: Bool) -> some View {
+                                            showUsed: Bool, showMatch: Bool = false) -> some View {
         let items = rows.compactMap { r in byId[r.id].map { ($0, r) } }
         if !items.isEmpty {
             Section {
                 ForEach(items, id: \.0.id) { item, r in
-                    row(item, used: showUsed ? r.lastUsed.map { LoginRank.usedLabel($0, now: .now) } : nil, chip: r.chipHost)
+                    row(item, used: showUsed ? r.lastUsed.map { LoginRank.usedLabel($0, now: .now) } : nil, chip: r.chipHost,
+                        match: showMatch ? matchLine(item) : nil)
                 }
             } header: { AFHeader(title) }
         }
     }
 
-    private func row(_ r: AFItem, used: String? = nil, chip: String? = nil) -> some View {
-        Button { m.choose(r) } label: { AFLoginRow(item: r, used: used, chip: chip) }
+    /// Best match: the saved website that matched the page (host and path, no scheme) and when the login was last used,
+    /// on any website, from the uses core keeps for the vault ("Never used" when none).
+    private func matchLine(_ r: AFItem) -> String {
+        let page = m.page
+        var best: (tier: MatchTier, depth: Int, url: String)?
+        for u in r.urls {
+            guard let t = Site.tier(saved: u, page: page) else { continue }
+            if let b = best, (b.tier, -b.depth) <= (t.tier, -t.depth) { continue }
+            best = (t.tier, t.depth, u)
+        }
+        var shown = (best?.url ?? r.urls.first ?? page.host).trimmingCharacters(in: .whitespaces)
+        if let i = shown.range(of: "://") { shown = String(shown[i.upperBound...]) }
+        if shown.hasPrefix("www.") { shown.removeFirst(4) }
+        while shown.hasSuffix("/") { shown.removeLast() }
+        let usage = m.usages.first { $0.vaultId == r.vaultId }
+        let last = usage?.lastUsed(itemId: r.id)
+        let used = last.map { LoginRank.usedLabel($0, now: .now) } ?? String(localized: "Never used")
+        return "\(shown) \u{00B7} \(used)"
+    }
+
+    private func row(_ r: AFItem, used: String? = nil, chip: String? = nil, match: String? = nil) -> some View {
+        Button { m.choose(r) } label: { AFLoginRow(item: r, used: used, chip: chip, match: match) }
         .buttonStyle(.plain).accessibilityIdentifier("af-row-\(r.title)")
         .listRowBackground(t.card)   // PI-S08: a half-height sheet greys the system row fill
     }
@@ -1277,6 +1298,8 @@ struct AFLoginRow: View {
     let item: AFItem
     var used: String? = nil
     var chip: String? = nil
+    /// Best match only: "app.example.com/login · Used 2 days ago".
+    var match: String? = nil
 
     var body: some View {
         let big = size.isAccessibilitySize
@@ -1286,6 +1309,10 @@ struct AFLoginRow: View {
                 Text(item.title).font(.callout.weight(.medium)).lineLimit(big ? 3 : 1).minimumScaleFactor(big ? 1 : 0.8)
                 Text(item.label).font(.caption.monospaced()).foregroundStyle(t.textSecondary)
                     .lineLimit(big ? 2 : 1).minimumScaleFactor(big ? 1 : 0.8)
+                if let match {
+                    Text(match).font(.caption).foregroundStyle(t.textSecondary).lineLimit(big ? 3 : 1).minimumScaleFactor(big ? 1 : 0.8)
+                        .accessibilityIdentifier("af-match-\(item.title)")
+                }
                 if big { trailing }
             }
             .layoutPriority(1)
