@@ -3,7 +3,7 @@ import AuthenticationServices
 import SwiftUI
 
 /// DEBUG-only (`BB_AUTOFILL_PREVIEW=<frame id>`): the extension's own AutoFillSheet / PasskeySheet in the state of one
-/// board frame (PI-09, 09b, 09e, 09f, 09i, 09l, S06, S06b, S07, S07b, S08, S08b, S09, S09b, O06, O10, O10b), fixture items, no account,
+/// board frame (PK-TOP, PK-NONE, PK-AVAIL, PI-09, 09b, 09e, 09f, 09i, 09l, S06, S06b, S07, S07b, S08, S08b, S09, S09b, O06, O10, O10b), fixture items, no account,
 /// no network, as a sheet over a plain page. Sets only `phase`, `all`, `usages` (in memory, nothing written), `path`,
 /// `isLocal`, `query`, `searching`, `mode`, `saveRequest`, `saveStep`, `saveCandidates`, `saveTarget`, `candidates`,
 /// `target` on the models. `PI-S09-save` is the one id that writes: it runs PI-S09's Update against the offline debug
@@ -41,10 +41,10 @@ struct AutoFillPreview: View {
 
     private static func usesConfig(_ f: String) -> Bool { ["PI-S06", "PI-S06b"].contains(f) }
 
-    private static func usesPasskey(_ f: String) -> Bool { ["PI-09i", "PI-O10", "PI-O10b"].contains(f) }
+    private static func usesPasskey(_ f: String) -> Bool { ["PI-09i", "PI-O10", "PI-O10b", "PK-TOP"].contains(f) }
 
     private static func op(_ f: String) -> PasskeyOp {
-        if f == "PI-09i" {
+        if f == "PI-09i" || f == "PK-TOP" {
             return .assert(rp: host, clientDataHash: Data(), allowed: [], credentialID: nil)
         }
         let id = ASPasskeyCredentialIdentity(relyingPartyIdentifier: host, userName: "anna@northwind.studio",
@@ -114,6 +114,19 @@ struct AutoFillPreview: View {
         case "PI-09i":
             p.candidates = [PasskeyCandidate(id: "c1", title: "Northwind CRM", user: "anna@northwind.studio", record: "{}")]
             p.phase = .pick
+        case "PK-TOP":
+            // A passkey request: the passkey for the site first, then its password logins (public fields only).
+            p.candidates = [PasskeyCandidate(id: "c1", title: "Northwind CRM", user: "anna@northwind.studio", record: "{}",
+                                             rp: host, used: String(localized: "Used 2 days ago"))]
+            p.passwords = Array(items.prefix(2))
+            p.passwordFallback = { _, _ in }
+            p.phase = .pick
+        case "PK-NONE": a.all = items; a.hidePasskeyRow = true; a.phase = .ready   // no passkey for the site: passwords only
+        case "PK-AVAIL":
+            // A password-only request for a site whose vault holds a passkey: one "Passkey available" row first.
+            var withKey = items
+            withKey[0].passkeys = [AFPasskey(rpId: host, userName: "anna@northwind.studio")]
+            a.all = withKey; a.phase = .ready
         case "PI-O10": p.phase = .locked
         case "PI-O10b": p.target = "Northwind CRM"; p.phase = .confirmRegister
         default: break

@@ -37,6 +37,8 @@ struct PasskeyCandidate: Identifiable, Hashable {
     let title: String
     let user: String
     let record: String      // the stored Passkey record, JSON
+    var rp = ""
+    var used: String? = nil // "Used 2 days ago" / "Never used"
     var vault = ""          // the login's vault and id: where the use is recorded after a sign-in (PI-18 Last used)
     var itemId = ""
 }
@@ -62,11 +64,14 @@ final class PasskeyModel: ObservableObject {
     /// The sheet opened from a page that asks for a passkey or a password (`prepareCredentialList(for:requestParameters:)`):
     /// "Use a password instead" hands the open session to the password list (PI-09i). No passkey for the site goes
     /// there at once. nil for a QuickType pick and a registration.
-    var passwordFallback: ((PassSession?) -> Void)?
+    var passwordFallback: ((PassSession?, String?) -> Void)?
     /// PI-09i draws "Use a password instead" under the button.
+    /// The password logins saved for the rp (public fields only, no password): the list under the passkey section.
+    @Published var passwords: [AFItem] = []
     var offersPasswords: Bool {
         #if DEBUG
         if ProcessInfo.processInfo.environment["BB_AUTOFILL_PREVIEW"] == "PI-09i" { return true }
+        if ProcessInfo.processInfo.environment["BB_AUTOFILL_PREVIEW"] == "PK-TOP" { return true }
         #endif
         return passwordFallback != nil
     }
@@ -119,10 +124,11 @@ final class PasskeyModel: ObservableObject {
     }
 
     /// "Use a password instead" (PI-09i): the open session goes to the password list, so it does not ask for Face ID again.
-    func usePassword() {
+    /// `record` ("<vaultId>/<itemId>"): that login is filled at once on the same unlock; nil opens the list.
+    func usePassword(record: String? = nil) {
         guard let fallback = passwordFallback else { return }
         let s = live; live = nil
-        fallback(s)
+        fallback(s, record)
     }
 
     /// The asking site may use this rp id (the crate's rule); the origin is the rp's own https origin, as in create/get.
@@ -229,16 +235,32 @@ final class PasskeyModel: ObservableObject {
                 phase = .confirmRegister
             case .assert(let rp, _, let allowed, let credentialID):
                 let want = wantedRecord
-                let out: [PasskeyCandidate] = try await Task.detached {
+                let wantPasswords = passwordFallback != nil && credentialID == nil && want == nil
+                let (out, logins): ([PasskeyCandidate], [AFItem]) = try await Task.detached {
                     let rows = try Self.rows(s)
-                    let named = Self.candidates(rows, rp: rp, allowed: allowed, credentialID: credentialID, record: want)
+                    var named = Self.candidates(rows, rp: rp, allowed: allowed, credentialID: credentialID, record: want)
                     // The record's item moved (another vault, a re-import): the credential id still names the passkey.
                     if named.isEmpty, want != nil, credentialID != nil {
-                        return Self.candidates(rows, rp: rp, allowed: allowed, credentialID: credentialID, record: nil)
+                        named = Self.candidates(rows, rp: rp, allowed: allowed, credentialID: credentialID, record: nil)
                     }
-                    return named
+                    // "Used …": the last sign-in with this login on the relying party's host (written by `recordUse`).
+                    let host = Site.host(of: rp) ?? rp
+                    var usages: [String: LoginUsage] = [:]
+                    for i in named.indices {
+                        named[i].rp = rp
+                        let v = named[i].vault
+                        if usages[v] == nil { usages[v] = LoginUsage.load(session: s, vaultId: v) }
+                        named[i].used = usages[v]?.lastUsed(itemId: named[i].itemId, host: host)
+                            .map { LoginRank.usedLabel($0, now: .now) } ?? String(localized: "Never used")
+                    }
+                    // The password logins saved for the rp, listed under the passkey section (no secret is read).
+                    let logins: [AFItem] = !wantPasswords || named.isEmpty ? [] : rows.filter {
+                        $0.type == "login" && AutoFillModel.matches($0.urls, host: host)
+                    }.map { AFItem(id: $0.id, title: $0.title, user: $0.userName, password: "", urls: $0.urls, vaultId: $0.vault) }
+                        .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+                    return (named, Array(logins.prefix(10)))
                 }.value
-                candidates = out
+                candidates = out; passwords = logins
                 if out.isEmpty {
                     if credentialID != nil || want != nil {
                         // The QuickType identity names a passkey that is gone: rewrite the identities from the vault just
@@ -592,23 +614,28 @@ struct PasskeySheet: View {
         }
     }
 
-    // PI-09i
+    // PI-09i: the passkeys for the site first, under "Passkey"; "Use passkey" is the primary action.
     private var pick: some View {
         VStack(alignment: .leading, spacing: 0) {
             titleBlock("pk-sign-title")
             List {
                 Section {
-                    ForEach(m.candidates) { c in
-                        Button { chosen = c.id } label: { rowLabel(title: c.title, sub: c.user) }
+                    ForEach(Array(m.candidates.enumerated()), id: \.element.id) { n, c in
+                        Button { chosen = c.id } label: { passkeyRow(c, selected: c.id == (chosen.isEmpty ? m.candidates.first?.id : chosen)) }
                             .buttonStyle(.plain).accessibilityIdentifier("pk-row-\(c.title)")
                             .accessibilityAddTraits(c.id == (chosen.isEmpty ? m.candidates.first?.id : chosen) ? .isSelected : [])
+                            .listRowBackground(t.card)
+                            .accessibilityElement(children: .contain).accessibilityIdentifier("af-passkey-row-\(n)")
                     }
-                }
+                } header: { AFHeader("Passkey").accessibilityIdentifier("af-passkey-section") }
                 Section {
                     VStack(spacing: 8) {
-                        PrimaryButton(title: String(localized: "Continue with Face ID"), systemImage: "faceid", id: "pk-continue") {
-                            if let c = m.candidates.first(where: { $0.id == chosen }) ?? m.candidates.first { Task { await m.sign(c) } }
+                        VStack(spacing: 0) {
+                            PrimaryButton(title: String(localized: "Use passkey"), systemImage: "person.badge.key", id: "pk-continue") {
+                                if let c = m.candidates.first(where: { $0.id == chosen }) ?? m.candidates.first { Task { await m.sign(c) } }
+                            }
                         }
+                        .accessibilityElement(children: .contain).accessibilityIdentifier("af-use-passkey")
                         if m.offersPasswords {
                             // PI-09i: the site also takes a password; the list opens on the same unlock.
                             Button("Use a password instead") { m.usePassword() }
@@ -621,9 +648,36 @@ struct PasskeySheet: View {
                 } footer: {
                     Text("The passkey signs in on this iPhone. Its private key never leaves your encrypted vault.")
                 }
+                if !m.passwords.isEmpty {
+                    Section {
+                        ForEach(m.passwords) { r in
+                            Button { m.usePassword(record: "\(r.vaultId)/\(r.id)") } label: { AFLoginRow(item: r) }
+                                .buttonStyle(.plain).accessibilityIdentifier("af-row-\(r.title)")
+                                .listRowBackground(t.card)
+                        }
+                    } header: { AFHeader("Passwords") }
+                }
             }
             .listStyle(.insetGrouped)
         }
+    }
+
+    /// Title, user name, relying party and "Used …", like Best match.
+    private func passkeyRow(_ c: PasskeyCandidate, selected: Bool) -> some View {
+        HStack(spacing: 12) {
+            AFTile(side: 34) { Image(systemName: "person.badge.key").font(.subheadline) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(c.title).font(.body.weight(.medium)).lineLimit(1)
+                Text(c.user).font(.footnote.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
+                Text([c.rp, c.used].compactMap { $0 }.joined(separator: " \u{00B7} ")).font(.caption).foregroundStyle(t.textSecondary).lineLimit(1)
+                    .accessibilityIdentifier("pk-match-\(c.title)")
+            }
+            Spacer()
+            if m.candidates.count > 1 {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(selected ? Color.primary : t.textQuaternary).accessibilityHidden(true)
+            }
+        }
+        .contentShape(Rectangle())
     }
 
     private func rowLabel(title: String, sub: String, trailing: String = "chevron.right", letter: Bool = false) -> some View {
