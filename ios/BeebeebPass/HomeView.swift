@@ -64,6 +64,21 @@ struct HomeView: View {
     }
     private var caption: String { scopeName ?? String(localized: "All vaults") }
     private var empty: Bool { index.all.isEmpty && !index.loading && !app.busy }
+    /// Every item of the scope. Guus on 2093: the list read "All items · 0" while the vault list held 973. The index fills in the
+    /// background (it can lag behind the selected vault's own list, or hold a scope that matches nothing), so Home falls back to
+    /// the whole index, then to the selected vault's list, rather than showing nothing.
+    private var homeItems: [VaultItem] {
+        let s = index.inScope
+        if !s.isEmpty { return s }
+        if !index.all.isEmpty { return index.all }
+        return app.items
+    }
+    private var homeHits: [VaultItem] {
+        if !index.all.isEmpty && !index.inScope.isEmpty { return index.search(query, types: [], hasCode: false) }
+        let hits = index.all.isEmpty ? app.items : index.all
+        let q = VaultIndex.fold(query.trimmingCharacters(in: .whitespaces))
+        return hits.filter { VaultIndex.searchText($0.item).localizedCaseInsensitiveContains(q) }
+    }
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
@@ -106,6 +121,10 @@ struct HomeView: View {
         }
         .onChange(of: app.stage) { _, st in if st != .unlocked { recentUse.clear() } }
         .task {
+            // The index is empty although the vault list is not: ask for it again (one pass; a running one folds this in).
+            if index.all.isEmpty, !app.items.isEmpty, VaultIndex.canRefresh(stage: app.stage) { await index.refresh(app: app) }
+        }
+        .task {
             // The Health tab's report starts here once per unlock when none is held; not on every appearance.
             guard !healthStarted, health.summary == nil, VaultIndex.canRefresh(stage: app.stage) else { return }
             healthStarted = true
@@ -121,10 +140,13 @@ struct HomeView: View {
     }
 
     private var list: some View {
-        let items = index.inScope
+        let items = homeItems
         return List {
             if searching {
-                let hits = index.search(query, types: [], hasCode: false)
+                let hits = homeHits
+                if items.isEmpty && index.loading {
+                    Section { HStack(spacing: 12) { ProgressView(); Text("Loading your items").foregroundStyle(.secondary) }.frame(maxWidth: .infinity) }
+                }
                 if !hits.isEmpty {
                     Section {
                         ForEach(hits) { itemRow($0) }
@@ -138,6 +160,9 @@ struct HomeView: View {
                     Section("Recently used") { ForEach(recent) { itemRow($0, recent: true) } }
                 }
                 Section {
+                    if items.isEmpty && index.loading {
+                        HStack(spacing: 12) { ProgressView(); Text("Loading your items").foregroundStyle(.secondary) }.frame(maxWidth: .infinity)
+                    }
                     ForEach(items) { itemRow($0) }
                 } header: {
                     Text("All items · \(items.count)").accessibilityIdentifier("home-all-header")
@@ -149,7 +174,7 @@ struct HomeView: View {
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .overlay {
-            if searching && index.search(query, types: [], hasCode: false).isEmpty {
+            if searching && homeHits.isEmpty && !index.loading {
                 ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
             }
         }

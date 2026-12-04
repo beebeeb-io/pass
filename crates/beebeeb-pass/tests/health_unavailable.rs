@@ -47,42 +47,6 @@ impl PassTransport for NoNet {
     }
 }
 
-fn sha1_hex(s: &str) -> String {
-    Sha1::digest(s.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect()
-}
-
-#[derive(Clone)]
-struct Fake {
-    paths: Rc<RefCell<Vec<String>>>,
-    /// Full SHA-1 hex of the passwords the corpus "knows".
-    known: Rc<Vec<String>>,
-}
-impl HttpDriver for Fake {
-    async fn request(
-        &self,
-        m: &str,
-        p: &str,
-        b: Option<String>,
-    ) -> Result<(u16, String), TransportError> {
-        assert_eq!(m, "GET");
-        assert!(b.is_none());
-        self.paths.borrow_mut().push(p.to_string());
-        let prefix = p.strip_prefix("/v1/pass/breach/").expect("breach path");
-        assert_eq!(prefix.len(), 5, "only the 5-char prefix may be sent");
-        let mut body = String::from("0000000000000000000000000000000000A:0\r\n"); // padding row
-        for h in self.known.iter().filter(|h| h.starts_with(prefix)) {
-            body += &format!("{}:7\r\n", &h[5..]);
-        }
-        Ok((200, body))
-    }
-}
-
-const NOW: i64 = 1_800_000_000_000;
-const YEAR: i64 = 365 * 24 * 3600 * 1000;
-
 fn login(title: &str, pw: &str, updated: i64) -> Item {
     let mut i = Item::new(ItemType::Login, title, updated);
     i.fields.push(Field::new("Password", FieldKind::Hidden, pw));
