@@ -72,6 +72,40 @@ extension AppModel {
         if ok != nil { error = nil; stage = .localSetup(.autofill) }
     }
 
+    /// Settings > Security "Unlock with Face ID" in an offline vault. On: the master password is the unlock proof
+    /// (checked against the vault file), then the same secret and "face-id" credential as the setup step.
+    /// Returns false (with `error` set) on a wrong password or when Face ID could not be stored.
+    func localSetFaceID(on: Bool, password: String) async -> Bool {
+        guard !busy else { return false }
+        if !on {
+            store.localFaceIdDisable()
+            try? session.localRemoveSecret(credential: localFaceCredential)
+            error = nil
+            return true
+        }
+        let f = fetch
+        let proof: Bool? = await run { (try? PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: password)) != nil }
+        guard proof == true else { if error == nil { error = String(localized: "Wrong password.") }; return false }
+        return await localStoreFaceSecret()
+    }
+
+    private func localStoreFaceSecret() async -> Bool {
+        let s = session, st = store
+        let ok: Bool? = await run {
+            var secret = try st.localFaceIdEnable()
+            defer { KeyStore.wipe(&secret) }
+            do { try s.localAddSecret(credential: localFaceCredential, secret: secret) }
+            catch { st.localFaceIdDisable(); throw error }
+            return true
+        }
+        return ok != nil
+    }
+
+    #if DEBUG
+    /// DEBUG only (stage "unlock-local-faceid"): the simulator turns Face ID on without a password prompt.
+    func debugLocalEnableFaceId() async { _ = await localStoreFaceSecret() }
+    #endif
+
     func localSkipFaceID() { error = nil; stage = .localSetup(.autofill) }
     func localFinishAutoFill() { error = nil; stage = .localSetup(.importFiles) }
     func localBackToFaceID() { error = nil; stage = .localSetup(.faceId) }
