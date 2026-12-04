@@ -260,7 +260,7 @@ private struct SignInStep: View {
                 BBField(label: "Email", icon: "envelope", text: $email, id: "email") { EmptyView() }
                     .keyboardType(.emailAddress).textContentType(.username)
                 BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "password", onSubmit: submit) {
-                    Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
+                    Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }.accessibilityLabel(reveal ? "Hide" : "Show")
                 }.textContentType(.password)
                 ErrorLine(text: m.error)
             }

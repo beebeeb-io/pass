@@ -143,7 +143,7 @@ struct CreatePasswordStep: View {
                 StepProgress(step: 4, total: 5, name: String(localized: "Password")).padding(.top, Space.md)
                 SUTitle("Set a password", "It signs you in to your Beebeeb account. Your master key stays the ultimate backup.")
                 BBField(label: String(localized: "Password"), icon: "lock", text: $password, secure: true, reveal: reveal, id: "signup-password") {
-                    Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
+                    Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }.accessibilityLabel(reveal ? "Hide" : "Show")
                         .accessibilityLabel(reveal ? Text("Hide password") : Text("Show password"))
                 }.textContentType(.newPassword)
                 if !password.isEmpty && password.count < m.minPassword {
