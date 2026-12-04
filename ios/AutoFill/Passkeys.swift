@@ -56,6 +56,20 @@ final class PasskeyModel: ObservableObject {
     @Published var linkedGone = false
     /// DEBUG stage (read by UI tests and the evidence script): "unlocked", "created flags=BE1BS0", "signed ...".
     @Published var stage = ""
+    /// QuickType pick: the identity's record, "<vaultId>/<itemId>/<passkeyId>" (PasskeyIdentities.build). The passkey is
+    /// looked up there first, in an item of any type; a record that is gone ends with credentialIdentityNotFound.
+    var wantedRecord: String?
+    /// The sheet opened from a page that asks for a passkey or a password (`prepareCredentialList(for:requestParameters:)`):
+    /// "Use a password instead" hands the open session to the password list (PI-09i). No passkey for the site goes
+    /// there at once. nil for a QuickType pick and a registration.
+    var passwordFallback: ((PassSession?) -> Void)?
+    /// PI-09i draws "Use a password instead" under the button.
+    var offersPasswords: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["BB_AUTOFILL_PREVIEW"] == "PI-09i" { return true }
+        #endif
+        return passwordFallback != nil
+    }
 
     let op: PasskeyOp
     let isLocal: Bool
@@ -96,6 +110,24 @@ final class PasskeyModel: ObservableObject {
     func cancel() {
         live?.lock(); live = nil
         done(.failure(NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.userCanceled.rawValue)))
+    }
+
+    /// Ends the request with one of the SDK's extension errors (ASExtensionErrors.h), after a lock.
+    private func fail(_ code: ASExtensionError.Code) {
+        live?.lock(); live = nil
+        done(.failure(NSError(domain: ASExtensionErrorDomain, code: code.rawValue)))
+    }
+
+    /// "Use a password instead" (PI-09i): the open session goes to the password list, so it does not ask for Face ID again.
+    func usePassword() {
+        guard let fallback = passwordFallback else { return }
+        let s = live; live = nil
+        fallback(s)
+    }
+
+    /// The asking site may use this rp id (the crate's rule); the origin is the rp's own https origin, as in create/get.
+    nonisolated static func rpAllowed(_ rp: String) -> Bool {
+        !rp.isEmpty && passkeyRpIdAllowed(rpId: rp, origin: "https://" + rp)
     }
 
     // MARK: unlock
@@ -177,32 +209,95 @@ final class PasskeyModel: ObservableObject {
         do {
             switch op {
             case .register(let req):
-                let rows = try await Task.detached { try Self.rows(s) }.value
-                let host = rp
-                let match = rows.first { $0.type == "login" && AutoFillModel.matches($0.urls, host: host) }
-                target = match?.title ?? String(localized: "New login for \(host)")
-                matched = match != nil; saveAsNew = match == nil
-                phase = .confirmRegister
-                _ = req
-            case .assert(let rp, _, let allowed, let credentialID):
-                let rows = try await Task.detached { try Self.rows(s) }.value
-                var out: [PasskeyCandidate] = []
-                for r in rows {
-                    for p in r.passkeys where (p["rp_id"] as? String) == rp {
-                        guard let cid = p["credential_id"] as? String, let data = Data(b64u: cid) else { continue }
-                        if !allowed.isEmpty && !allowed.contains(data) { continue }
-                        if let want = credentialID, want != data { continue }
-                        guard let json = Self.json(p) else { continue }
-                        out.append(PasskeyCandidate(id: cid, title: r.title, user: (p["user_name"] as? String) ?? "", record: json,
-                                                vault: r.vault, itemId: r.id))
-                    }
+                // The site's exclude list (iOS 18+): a passkey Pass already holds for it ends the request, nothing is saved.
+                let excluded = Set((req.excludedCredentials ?? []).map(\.credentialID))
+                let user = registerUser, host = rp
+                let (hit, target) = try await Task.detached { () -> (Bool, Row?) in
+                    let rows = try Self.rows(s)
+                    return (Self.holdsExcluded(rows, excluded: excluded), Self.registerTarget(rows, rp: host, user: user))
+                }.value
+                if hit {
+                    #if DEBUG
+                    Self.record("excluded rp=\(host)")
+                    #endif
+                    stage = "excluded"
+                    fail(.matchedExcludedCredential)
+                    return
                 }
+                self.target = target?.title ?? String(localized: "New login for \(host)")
+                matched = target != nil; saveAsNew = target == nil
+                phase = .confirmRegister
+            case .assert(let rp, _, let allowed, let credentialID):
+                let want = wantedRecord
+                let out: [PasskeyCandidate] = try await Task.detached {
+                    let rows = try Self.rows(s)
+                    let named = Self.candidates(rows, rp: rp, allowed: allowed, credentialID: credentialID, record: want)
+                    // The record's item moved (another vault, a re-import): the credential id still names the passkey.
+                    if named.isEmpty, want != nil, credentialID != nil {
+                        return Self.candidates(rows, rp: rp, allowed: allowed, credentialID: credentialID, record: nil)
+                    }
+                    return named
+                }.value
                 candidates = out
-                if out.isEmpty { phase = .error(String(localized: "No passkey saved for \(rp) in Pass.")); return }
-                if credentialID != nil, let only = out.first { await sign(only); return }
+                if out.isEmpty {
+                    if credentialID != nil || want != nil {
+                        // The QuickType identity names a passkey that is gone: rewrite the identities from the vault just
+                        // read, then the system's own error (as the password path drops a gone record).
+                        await PasskeyIdentities.sync(session: s)
+                        fail(.credentialIdentityNotFound)
+                        return
+                    }
+                    if passwordFallback != nil { usePassword(); return }
+                    phase = .error(String(localized: "No passkey saved for \(rp) in Pass.")); return
+                }
+                if credentialID != nil || want != nil, let only = out.first { await sign(only); return }
                 phase = .pick
             }
         } catch { phase = .error(AppModelMessage.text(error)) }
+    }
+
+    /// The passkeys that may sign for `rp`: those of EVERY item (any type: login, passkey from CXF/Proton, other) whose
+    /// record has exactly that rp id, the rp allowed by the crate's rule. A QuickType pick (`record`
+    /// "<vaultId>/<itemId>/<passkeyId>", or only `credentialID`) narrows it to that one passkey.
+    nonisolated static func candidates(_ rows: [Row], rp: String, allowed: [Data], credentialID: Data?, record: String?) -> [PasskeyCandidate] {
+        guard rpAllowed(rp) else { return [] }
+        let parts = record?.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let wanted = parts.flatMap { $0.count == 3 ? (vault: $0[0], item: $0[1], passkey: $0[2]) : nil }
+        var out: [PasskeyCandidate] = []
+        for r in rows {
+            if let wanted, wanted.vault != r.vault || wanted.item != r.id { continue }
+            for p in r.passkeys where (p["rp_id"] as? String) == rp {
+                guard let cid = p["credential_id"] as? String, let data = Data(b64u: cid) else { continue }
+                if let wanted, (p["id"] as? String) != wanted.passkey { continue }
+                if !allowed.isEmpty && !allowed.contains(data) { continue }
+                if let want = credentialID, want != data { continue }
+                guard let json = json(p) else { continue }
+                out.append(PasskeyCandidate(id: cid, title: r.title, user: (p["user_name"] as? String) ?? "", record: json,
+                                            vault: r.vault, itemId: r.id))
+            }
+        }
+        return out
+    }
+
+    /// A stored passkey (any item, any rp) whose credential id is in the request's exclude list.
+    nonisolated static func holdsExcluded(_ rows: [Row], excluded: Set<Data>) -> Bool {
+        guard !excluded.isEmpty else { return false }
+        return rows.contains { r in
+            r.passkeys.contains { p in (p["credential_id"] as? String).flatMap { Data(b64u: $0) }.map(excluded.contains) ?? false }
+        }
+    }
+
+    /// Where a new passkey goes: an item of any type that already holds a passkey for this rp and user name; else an
+    /// item of any type saved for the rp (its websites) with that user name; else today's rule, a login saved for the
+    /// rp, as long as it has no other user name. nil: a new login.
+    nonisolated static func registerTarget(_ rows: [Row], rp: String, user: String) -> Row? {
+        func same(_ a: String, _ b: String) -> Bool { a.caseInsensitiveCompare(b) == .orderedSame }
+        if let r = rows.first(where: { r in
+            r.passkeys.contains { ($0["rp_id"] as? String) == rp && same(($0["user_name"] as? String) ?? "", user) }
+        }) { return r }
+        let forRp = rows.filter { AutoFillModel.matches($0.urls, host: rp) }
+        if !user.isEmpty, let r = forRp.first(where: { same($0.userName, user) }) { return r }
+        return forRp.first { $0.type == "login" && ($0.userName.isEmpty || same($0.userName, user)) }
     }
 
     /// One raw vault row: the item JSON stays a dictionary so saving it back keeps every key the app model drops.
@@ -211,6 +306,13 @@ final class PasskeyModel: ObservableObject {
         var title: String { item["title"] as? String ?? "" }
         var urls: [String] { item["urls"] as? [String] ?? [] }
         var passkeys: [[String: Any]] { item["passkeys"] as? [[String: Any]] ?? [] }
+        /// The item's user name field (the CredentialFields rule), "" when it has none.
+        var userName: String {
+            let fields = item["fields"] as? [[String: Any]] ?? []
+            guard let i = CredentialFields.userIndex(names: fields.map { $0["name"] as? String ?? "" },
+                                                     kinds: fields.map { $0["kind"] as? String ?? "" }) else { return "" }
+            return fields[i]["value"] as? String ?? ""
+        }
     }
 
     nonisolated static func rows(_ s: PassSession) throws -> [Row] {
@@ -234,8 +336,17 @@ final class PasskeyModel: ObservableObject {
 
     // MARK: register
 
+    /// ES256 (-7) is the only key Pass makes: a request that lists algorithms without it is refused before the unlock.
+    /// An empty list is WebAuthn's default (ES256 and RS256), so it is accepted, as the crate's `create` does.
+    nonisolated static func supportsES256(_ req: ASPasskeyCredentialRequest) -> Bool {
+        req.supportedAlgorithms.isEmpty || req.supportedAlgorithms.contains(.ES256)
+    }
+
     func createPasskey() async {
         guard case .register(let req) = op, let s = live else { return }
+        // The site's user verification preference: Pass verifies (Face ID or the passcode) before every unlock, so UV is
+        // set; a "required" request without that verification is never answered.
+        if req.userVerificationPreference == .required && !userVerified { fail(.failed); return }
         phase = .loading
         let verified = userVerified, backed = backedUp, forceNew = saveAsNew
         let result: Result<ASPasskeyRegistrationCredential, Error> = await Task.detached(priority: .userInitiated) {
@@ -278,10 +389,11 @@ final class PasskeyModel: ObservableObject {
         }
     }
 
-    /// Into an existing login for the rp, or a new login in the first vault the account owns (never a shared one).
+    /// Into the existing item for the rp and user name (`registerTarget`, any type), or a new login in the first vault the
+    /// account owns (never a shared one).
     nonisolated private static func saveRecord(_ record: [String: Any], rp: String, user: String, session s: PassSession, now: Int64, forceNew: Bool) throws {
         let rows = try rows(s)
-        if !forceNew, var r = rows.first(where: { $0.type == "login" && AutoFillModel.matches($0.urls, host: rp) }) {
+        if !forceNew, var r = registerTarget(rows, rp: rp, user: user) {
             var list = r.passkeys; list.append(record)
             r.item["passkeys"] = list; r.item["updated"] = now
             guard let j = json(r.item) else { throw PassFfiError.Failed(message: "passkey_malformed") }
@@ -496,6 +608,13 @@ struct PasskeySheet: View {
                     VStack(spacing: 8) {
                         PrimaryButton(title: String(localized: "Continue with Face ID"), systemImage: "faceid", id: "pk-continue") {
                             if let c = m.candidates.first(where: { $0.id == chosen }) ?? m.candidates.first { Task { await m.sign(c) } }
+                        }
+                        if m.offersPasswords {
+                            // PI-09i: the site also takes a password; the list opens on the same unlock.
+                            Button("Use a password instead") { m.usePassword() }
+                                .font(.headline).foregroundStyle(.primary).padding(.vertical, 8)
+                                .frame(maxWidth: .infinity).contentShape(Rectangle())
+                                .buttonStyle(.plain).accessibilityIdentifier("pk-use-password")
                         }
                     }
                     .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
