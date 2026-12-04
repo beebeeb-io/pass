@@ -162,9 +162,8 @@ struct VaultsTabView: View {
 
     private var typeCounts: [(key: String, title: LocalizedStringResource, count: Int)] {
         let by = index.typeCounts(.all)
-        let passkeys = index.all.filter { !$0.item.passkeys.isEmpty }.count
         return Self.types.compactMap { ty in
-            let c = ty.key == "passkey" ? passkeys : (by[ty.key] ?? 0)
+            let c = by[ty.key] ?? 0
             if (ty.key == "passkey" || ty.key == "server") && c == 0 { return nil }
             return (ty.key, ty.title, c)
         }

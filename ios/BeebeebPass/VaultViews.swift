@@ -133,7 +133,7 @@ struct VaultListView: View {
                     HStack(spacing: Space.sm) {
                         ForEach(chipList, id: \.self) { c in
                             Button { if searching { chip = c } else { storedTypeFilter = Self.chipKeys[c] ?? "" } } label: {
-                                Text(chipTitle(c)).font(.footnote.weight(.semibold))
+                                Text(chipTitle(c)).font(.footnote.weight(.semibold)).lineLimit(1).fixedSize()
                                     .foregroundStyle(chipOn(c) ? t.surface : t.textSecondary)
                                     .padding(.horizontal, Space.md).padding(.vertical, 6)
                                     .background(chipOn(c) ? t.text : t.tile, in: Capsule())
@@ -143,6 +143,7 @@ struct VaultListView: View {
                                 .accessibilityIdentifier("chip-\(c)")
                         }
                     }
+                    .padding(.horizontal, Space.lg)   // inside the scroll, so the last chip scrolls fully into view
                 }
                 .padding(.bottom, Space.sm)   // PI-03: 8 pt between the chips and the Health card
                 .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
