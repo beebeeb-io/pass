@@ -49,7 +49,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
         model = m
         embed(Themed { AutoFillSheet().environmentObject(m) })
-        if let session { Task { await m.adopt(session, cached: cached) }; return }
+        if let session { m.hidePasskeyRow = true; Task { await m.adopt(session, cached: cached) }; return }
         // Face ID first when it is set up; the sheet shows the locked frame while it runs (PI-09).
         Task { await m.start() }
     }
@@ -137,9 +137,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         presentPasskey(.assert(rp: rp, clientDataHash: requestParameters.clientDataHash,
                                allowed: requestParameters.allowedCredentials, credentialID: nil)) { [weak self] m in
             let cached = !m.isLocal
-            m.passwordFallback = { [weak self] session in
+            m.passwordFallback = { [weak self] session, record in
                 self?.passkeyModel = nil
-                self?.presentList(page: page, recordIdentifier: nil, session: session, cached: cached)
+                self?.presentList(page: page, recordIdentifier: record, session: session, cached: cached)
             }
         }
     }
@@ -212,14 +212,19 @@ struct AFItem: Identifiable, Hashable {
     let hasCode: Bool
     /// The row's second line: the user name, else the title (`PassItem.identityLabel`). The fill still hands over `user`.
     var label: String { user.isEmpty ? title : user }
+    /// The passkeys the login holds (public fields only), for the "Passkey available" row of the password list.
+    var passkeys: [AFPasskey] = []
 
     init(id: String, title: String, user: String, password: String, urls: [String], vaultId: String = "",
-         totp: String? = nil, hasCode: Bool? = nil) {
+         totp: String? = nil, hasCode: Bool? = nil, passkeys: [AFPasskey] = []) {
+        self.passkeys = passkeys
         self.id = id; self.title = title; self.user = user; self.password = password; self.urls = urls
         self.vaultId = vaultId; self.totp = totp
         self.hasCode = hasCode ?? (totp?.isEmpty == false)
     }
 }
+
+struct AFPasskey: Hashable { let rpId: String; let userName: String }
 
 /// What `AutoFillModel.logins` keeps of the secrets (see `AFItem`).
 struct AFKeep: Sendable {
@@ -361,6 +366,13 @@ final class AutoFillModel: ObservableObject {
     /// The suggestions in the ranking rule's order and sections (SiteMatch.swift). Made once per page and login list
     /// in `rebuild()`, never in the sheet's `body`.
     var ranked: RankedSections { rebuildIfStale(); return rankedCache }
+    /// The list was opened from "Use a password instead": the passkey sheet just showed the passkeys, no row for them.
+    var hidePasskeyRow = false
+    /// A password-only request for a site that has a passkey in the vault: one small "Passkey available" row first.
+    var passkeysHere: [(item: AFItem, passkey: AFPasskey)] {
+        guard mode == .passwords, !hidePasskeyRow, !host.isEmpty else { return [] }
+        return all.flatMap { i in i.passkeys.filter { Self.matches([$0.rpId], host: host) }.map { (i, $0) } }
+    }
     var byId: [String: AFItem] { rebuildIfStale(); return byIdCache }
     /// Code mode: the logins with a code that match the page, in the ranking rule's order.
     var codeLogins: [AFItem] { rebuildIfStale(); return codeLoginsCache }
@@ -869,7 +881,8 @@ final class AutoFillModel: ObservableObject {
             } ?? false
             return AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
                           password: wantPassword ? (row.item.password ?? "") : "", urls: row.item.urls, vaultId: row.vaultId,
-                          totp: keep.totp ? totp : nil, hasCode: totp != nil)
+                          totp: keep.totp ? totp : nil, hasCode: totp != nil,
+                          passkeys: row.item.passkeys.map { AFPasskey(rpId: $0.rpId, userName: $0.userName) })
         }
         return sorted ? out.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending } : out
     }
@@ -1136,7 +1149,27 @@ struct AutoFillSheet: View {
                 #endif
                 let rk = m.ranked
                 let byId = m.byId
-                if rk.best.isEmpty && rk.recent.isEmpty && rk.other.isEmpty {
+                let pks = m.passkeysHere
+                if !pks.isEmpty {
+                    Section {
+                        ForEach(Array(pks.enumerated()), id: \.offset) { _, p in
+                            HStack(spacing: 12) {
+                                AFTile(side: 34) { Image(systemName: "person.badge.key").font(.subheadline) }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Passkey available").font(.callout.weight(.medium))
+                                    Text(p.passkey.userName.isEmpty ? p.item.title : "\(p.item.title) \u{00B7} \(p.passkey.userName)")
+                                        .font(.caption.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
+                                    Text(p.passkey.rpId).font(.caption.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
+                                    Text("Choose passkey sign-in on the site.").font(.caption).foregroundStyle(t.textSecondary)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .accessibilityElement(children: .combine).accessibilityIdentifier("af-passkey-available")
+                        }
+                        .listRowBackground(t.card)
+                    } header: { AFHeader("Passkey") }
+                }
+                if rk.best.isEmpty && rk.recent.isEmpty && rk.other.isEmpty && pks.isEmpty {
                     Section {
                         VStack(spacing: 8) {
                             AFTile(side: 52, radius: Radius.xl) { Image(systemName: "magnifyingglass").font(.title3) }
