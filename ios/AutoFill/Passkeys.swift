@@ -278,6 +278,8 @@ final class PasskeyModel: ObservableObject {
                     phase = .error(String(localized: "No passkey saved for \(rp) in Pass.")); return
                 }
                 if credentialID != nil || want != nil, let only = out.first { await sign(only); return }
+                // One Face ID in total: the unlock was the confirmation, a single passkey and no password row to offer signs at once.
+                if out.count == 1, logins.isEmpty, let only = out.first { await sign(only); return }
                 phase = .pick
             }
         } catch { phase = .error(AppModelMessage.text(error)) }
