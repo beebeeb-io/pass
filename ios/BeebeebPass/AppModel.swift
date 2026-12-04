@@ -59,6 +59,8 @@ final class AppModel: ObservableObject {
     #endif
 
     var session: PassSession
+    /// The off-main `session.lock()` of the latest `lock()`. Unlock and sign-out wait for it, so a late lock can never hit a fresh unlock.
+    var pendingLock: Task<Void, Never>?
     @Published var signUpStep: SignUpStep = .email
     @Published var recoveryPhrase: [String] = []
     @Published var challenge: [Int] = []
@@ -142,7 +144,8 @@ final class AppModel: ObservableObject {
         busy = true; error = nil
         defer { busy = false }
         let s = session
-        let unlock = Task.detached(priority: .userInitiated, operation: work)
+        let pending = pendingLock   // an earlier lock of this session may still wait on the session mutex: it must land before this unlock, never after
+        let unlock = Task.detached(priority: .userInitiated) { await pending?.value; try work() }
         let ahead = Task.detached(priority: .userInitiated) { () -> Preload? in
             guard (try? await unlock.value) != nil, let list = try? Decode.vaults(try s.listVaults()) else { return nil }
             guard let first = list.first, let c = ItemCache.load(session: s, vaultId: first.id) else { return Preload(vaults: list, shown: nil) }
@@ -273,7 +276,10 @@ final class AppModel: ObservableObject {
 
     func lock() {
         PasskeyIdentities.invalidate()   // pa-112: a sync in flight must not write after this lock; the identities stay (Guus 2026-11-27)
-        session.lock(); items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []
+        // The UI locks at once; the core lock may queue behind a network pull that holds the session mutex, so it runs off main.
+        let locking = session, before = pendingLock
+        pendingLock = Task.detached(priority: .userInitiated) { await before?.value; locking.lock() }
+        items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []
         VaultIndex.shared.clear(); HealthStore.shared.clear(); RecentUse.shared.clear()   // no decrypted item outlives a lock
         shownRevision = nil
         faceIdFailed = false
@@ -430,6 +436,7 @@ final class AppModel: ObservableObject {
         linkTask?.cancel(); wantsLink = false; link = nil
         let f = fetch
         _ = await run({ f.revoke(); return true })
+        await pendingLock?.value
         await PasskeyIdentities.clear()   // po-i16
         ItemCache.clear()
         LoginUsage.removeAll()
