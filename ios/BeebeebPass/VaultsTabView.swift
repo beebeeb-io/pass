@@ -18,6 +18,7 @@ struct VaultsTabView: View {
         ("passkey", "Passkeys"), ("server", "Servers")]
 
     var body: some View {
+        let _ = Perf.body("Vaults", index.all.count)
         List {
             Section {
                 NavigationLink { VaultListView(scope: .allVaults(type: nil)) } label: {

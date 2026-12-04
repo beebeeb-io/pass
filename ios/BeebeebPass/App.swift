@@ -18,7 +18,7 @@ struct BeebeebPassApp: App {
     @StateObject private var autofill = AutoFillStatus.shared
     @StateObject private var prebuilt = PrebuiltTabs()
     @Environment(\.scenePhase) private var phase
-    init() { SecretFile.sweepLeftovers() }
+    init() { SecretFile.sweepLeftovers(); Perf.startWatchdog() }
     var body: some Scene {
         WindowGroup {
             #if DEBUG

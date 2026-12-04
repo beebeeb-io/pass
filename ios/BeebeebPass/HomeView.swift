@@ -122,39 +122,23 @@ struct HomeView: View {
 
     private var list: some View {
         let items = index.inScope
-        return List {
-            if searching {
-                let hits = index.search(query, types: [], hasCode: false)
-                if !hits.isEmpty {
-                    Section {
-                        ForEach(hits) { itemRow($0) }
-                    } header: {
-                        Text("^[\(hits.count) result](inflect: true)").accessibilityIdentifier("home-search-count")
-                    }
-                }
-            } else {
-                let recent = RecentUse.recent(items, used: recentUse.used, limit: 5)
-                if !recent.isEmpty {
-                    Section("Recently used") { ForEach(recent) { itemRow($0, recent: true) } }
-                }
-                Section {
-                    ForEach(items) { itemRow($0) }
-                } header: {
-                    Text("All items · \(items.count)").accessibilityIdentifier("home-all-header")
+        Perf.body("Home", items.count)
+        let hits = searching ? index.search(query, types: [], hasCode: false) : []
+        let recent = searching ? [] : RecentUse.recent(items, used: recentUse.used, limit: 5)
+        // The rows are a separate Equatable view that does not observe the AppModel: Home's body re-ran 8 to 20 times around an
+        // unlock or an item open (every AppModel publish), and each run diffed all 1000 rows (measured, pass-ios-items-autofill 07).
+        return HomeList(items: items, recent: recent, hits: hits, query: query, searching: searching, app: app, shares: shares)
+            .equatable()
+            .searchable(text: $query, prompt: Text("Search \(caption)"))
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .overlay {
+                if searching && hits.isEmpty {
+                    ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
                 }
             }
-        }
-        .listStyle(.insetGrouped)
-        .searchable(text: $query, prompt: Text("Search \(caption)"))
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .overlay {
-            if searching && index.search(query, types: [], hasCode: false).isEmpty {
-                ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
-            }
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .accessibilityIdentifier("home")
+            .scrollDismissesKeyboard(.interactively)
+            .accessibilityIdentifier("home")
     }
 
     /// With one vault in scope that vault becomes the selected one first, so the new item lands there.
@@ -166,10 +150,70 @@ struct HomeView: View {
         adding = true
     }
 
+    /// The password of a login, else the username; nil when the item has neither.
+    static func copyValue(_ row: VaultItem) -> (value: String, password: Bool)? {
+        if row.item.type == "login", let p = row.item.password, !p.isEmpty { return (p, true) }
+        if let u = row.item.username, !u.isEmpty { return (u, false) }
+        return nil
+    }
+
+    /// 60 s, this device only, as the vault list's copy.
+    static func copyText(_ s: String) {
+        UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: s]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
+    }
+
+    /// "Today", "Yesterday" or a short date. `created` is in milliseconds.
+    static func when(_ created: Int64, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let d = Date(timeIntervalSince1970: Double(created) / 1000)
+        if calendar.isDate(d, inSameDayAs: now) { return String(localized: "Today") }
+        if calendar.isDate(d, inSameDayAs: calendar.date(byAdding: .day, value: -1, to: now) ?? now) { return String(localized: "Yesterday") }
+        return d.formatted(.dateTime.day().month(.abbreviated))
+    }
+}
+
+/// Home's list: inputs by value, so it re-renders only when they change.
+private struct HomeList: View, Equatable {
+    let items: [VaultItem]
+    let recent: [VaultItem]
+    let hits: [VaultItem]
+    let query: String
+    let searching: Bool
+    let app: AppModel          // not observed: only called from actions
+    let shares: ShareModel
+
+    static func == (a: HomeList, b: HomeList) -> Bool {
+        a.query == b.query && a.searching == b.searching && a.items == b.items && a.recent == b.recent && a.hits == b.hits
+    }
+
+    var body: some View {
+        let _ = Perf.body("HomeList", items.count)
+        List {
+            if searching {
+                if !hits.isEmpty {
+                    Section {
+                        ForEach(hits) { itemRow($0) }
+                    } header: {
+                        Text("^[\(hits.count) result](inflect: true)").accessibilityIdentifier("home-search-count")
+                    }
+                }
+            } else {
+                if !recent.isEmpty {
+                    Section("Recently used") { ForEach(recent) { itemRow($0, recent: true) } }
+                }
+                Section {
+                    ForEach(items) { itemRow($0) }
+                } header: {
+                    Text("All items · \(items.count)").accessibilityIdentifier("home-all-header")
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+    }
+
     // MARK: rows
 
     private func itemRow(_ row: VaultItem, recent: Bool = false) -> some View {
-        let secret = Self.copyValue(row)
+        let secret = HomeView.copyValue(row)
         return NavigationLink {
             FocusedItemView(row: row).environmentObject(shares)
                 .onAppear { RecentUse.shared.touch(row.id) }
@@ -211,27 +255,8 @@ struct HomeView: View {
     }
 
     private func copy(_ row: VaultItem, _ s: String) {
-        Self.copy(s)
+        HomeView.copyText(s)
         RecentUse.shared.touch(row.id)
     }
 
-    /// The password of a login, else the username; nil when the item has neither.
-    static func copyValue(_ row: VaultItem) -> (value: String, password: Bool)? {
-        if row.item.type == "login", let p = row.item.password, !p.isEmpty { return (p, true) }
-        if let u = row.item.username, !u.isEmpty { return (u, false) }
-        return nil
-    }
-
-    /// 60 s, this device only, as the vault list's copy.
-    private static func copy(_ s: String) {
-        UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: s]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
-    }
-
-    /// "Today", "Yesterday" or a short date. `created` is in milliseconds.
-    static func when(_ created: Int64, now: Date = Date(), calendar: Calendar = .current) -> String {
-        let d = Date(timeIntervalSince1970: Double(created) / 1000)
-        if calendar.isDate(d, inSameDayAs: now) { return String(localized: "Today") }
-        if calendar.isDate(d, inSameDayAs: calendar.date(byAdding: .day, value: -1, to: now) ?? now) { return String(localized: "Yesterday") }
-        return d.formatted(.dateTime.day().month(.abbreviated))
-    }
 }

@@ -48,6 +48,7 @@ struct SearchView: View {
     }
 
     var body: some View {
+        let _ = Perf.body("Search", results.count)
         List { content }
             .listStyle(.insetGrouped)
             .navigationTitle("Search")

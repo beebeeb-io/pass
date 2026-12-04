@@ -312,6 +312,10 @@ final class AppModel: ObservableObject {
     /// `afterLocalCreate`: the offline create loads its new vault while the stage is still a setup step (canLoadVaults stays unlocked-only).
     /// `ahead`: what the unlock is already reading (`unlockSession`); without it, or when it failed, the list is read here.
     func loadVaults(afterLocalCreate: Bool = false, ahead: Task<Preload?, Never>? = nil) async {
+        await Perf.time("loadVaults") { await loadVaultsInner(afterLocalCreate: afterLocalCreate, ahead: ahead) }
+    }
+
+    private func loadVaultsInner(afterLocalCreate: Bool, ahead: Task<Preload?, Never>?) async {
         let s = session, tick = shareTick   // before anything of this load: a share refresh that ends after this point counts
         // A foreground reload can land on a session that just auto-locked: do nothing, so Face ID's prompt is not blocked.
         guard afterLocalCreate || Self.canLoadVaults(stage: stage) else { return }
@@ -356,7 +360,7 @@ final class AppModel: ObservableObject {
     /// A reload only runs on an unlocked session; on a locked one it would set busy and a raw "locked" error.
     nonisolated static func canLoadVaults(stage: Stage) -> Bool { stage == .unlocked }
 
-    func loadItems() async { await loadItems(listed: nil, preloaded: nil) }
+    func loadItems() async { await Perf.time("loadItems") { await loadItems(listed: nil, preloaded: nil) } }
 
     /// Shows the selected vault's list. With nothing of that vault on screen, the list comes first from the sealed
     /// cache (`ItemCache`); then only the rows since its revision are pulled. Opening, decoding and sorting run off the

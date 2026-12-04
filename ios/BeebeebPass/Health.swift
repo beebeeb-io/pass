@@ -97,7 +97,7 @@ final class HealthStore: ObservableObject {
     func refresh(app: AppModel) async {
         guard VaultIndex.canRefresh(stage: app.stage) else { return }
         let s = app.session, ids = app.vaults.map(\.id), gen = generation
-        let json = try? await Task.detached(priority: .utility, operation: { try s.healthReport(vaultIds: ids) }).value
+        let json = await Perf.time("health.report") { try? await Task.detached(priority: .utility, operation: { try s.healthReport(vaultIds: ids) }).value }
         guard gen == generation, app.session === s, VaultIndex.canRefresh(stage: app.stage) else { return }
         guard let json else { failed = summary == nil; return }
         failed = false; summary = HealthSummary(json: json); checkedAt = Date()
@@ -152,6 +152,7 @@ struct HealthTabView: View {
     }
 
     var body: some View {
+        let _ = Perf.body("Health", index.all.count)
         List {
             if index.all.isEmpty && !index.loading {
                 // No items: a system empty state, not a score of 100 over nothing (Guus on 2069).
