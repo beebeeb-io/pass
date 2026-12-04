@@ -59,6 +59,10 @@ struct SettingsView: View {
     @EnvironmentObject var autofill: AutoFillStatus
     @State private var neverCount = Prefs.neverOffer.count
     @State private var phraseGate = false
+    @State private var faceSheet = false
+    @State private var faceOn = false
+    @State private var faceOffConfirm = false
+    @State private var syncedOffConfirm = false
     @State private var syncSheet = false
     @State private var backupFile: SettingsSharedFile?
     @State private var backupErr: String?
@@ -95,14 +99,21 @@ struct SettingsView: View {
             Section {
                 autoLockRow
                 Toggle(isOn: Binding(get: { app.faceIdEnabled }, set: { on in
-                    if on { Task { await app.enableFaceID() } } else { app.disableFaceID() }
-                })) { iconLabel("faceid", "Face ID") }
-                    .tint(t.accent).disabled(!app.biometryAvailable && !app.faceIdEnabled).accessibilityIdentifier("faceid-toggle")
+                    if on { Task { await app.enableFaceID() } } else { syncedOffConfirm = true }
+                })) { iconLabel("faceid", "Unlock with Face ID") }
+                    .tint(t.accent).disabled(!app.biometryAvailable && !app.faceIdEnabled).accessibilityIdentifier("faceid-switch")
+                    .confirmationDialog("Turn off Face ID?", isPresented: $syncedOffConfirm, titleVisibility: .visible) {
+                        Button("Turn off", role: .destructive) { app.disableFaceID() }.accessibilityIdentifier("faceoff-confirm")
+                        Button("Cancel", role: .cancel) {}
+                    } message: { Text("AutoFill and passkeys will no longer open this vault until you turn it on again.") }
+                if !app.biometryAvailable && !app.faceIdEnabled {
+                    Text("Face ID is not set up on this iPhone.").font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-unavailable-reason")
+                }
                 Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
                 healthLink
                 NavigationLink { TravelView() } label: { row("airplane", "Travel mode", travel.map { $0 ? String(localized: "On") : String(localized: "Off") }) }
                     .accessibilityIdentifier("settings-travel")
-            } header: { head("Security") }
+            } header: { head("Security") } footer: { Text("Face ID also lets AutoFill and passkeys unlock this vault.").sectionText() }
             autofillSection
             // PI-15f Data: Import and Export, each its own screen (pass-ios-launch 02).
             Section {
@@ -249,15 +260,26 @@ struct SettingsView: View {
             }
             Section {
                 autoLockRow
-                // PI-S05: the frame draws a switch; it shows the stored state (turn it on in the setup, off by removing the vault).
-                Toggle(isOn: .constant(app.localFaceIdOn())) { iconLabel("faceid", "Face ID") }
-                    .tint(t.accent).allowsHitTesting(false).accessibilityIdentifier("faceid-state")
+                // PI-S05: on asks for the password first (sheet), off asks to confirm, then removes the secret.
+                Toggle(isOn: Binding(get: { faceOn }, set: { on in
+                    if on { faceSheet = true } else { faceOffConfirm = true }
+                })) { iconLabel("faceid", "Unlock with Face ID") }
+                    .tint(t.accent).disabled(!app.biometryAvailable && !faceOn).accessibilityIdentifier("faceid-switch")
+                    .onAppear { faceOn = app.localFaceIdOn() }
+                    .confirmationDialog("Turn off Face ID?", isPresented: $faceOffConfirm, titleVisibility: .visible) {
+                        Button("Turn off", role: .destructive) { Task { _ = await app.localSetFaceID(on: false, password: ""); faceOn = app.localFaceIdOn() } }
+                            .accessibilityIdentifier("faceoff-confirm")
+                        Button("Cancel", role: .cancel) { faceOn = app.localFaceIdOn() }
+                    } message: { Text("AutoFill and passkeys will no longer open this vault until you turn it on again.") }
+                if !app.biometryAvailable && !faceOn {
+                    Text("Face ID is not set up on this iPhone.").font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-unavailable-reason")
+                }
                 Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
                 Button { phraseGate = true } label: { row("key", "Master key", String(localized: "Show", comment: "Settings, Master key row: opens the 12 words"), chevron: true) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-recovery-phrase")
                 healthLink
-            } header: { head("Security").accessibilityIdentifier("settings-local-title") }
+            } header: { head("Security").accessibilityIdentifier("settings-local-title") } footer: { Text("Face ID also lets AutoFill and passkeys unlock this vault.").sectionText() }
             autofillSection
             Section {
                 Button { exportBackup() } label: { row("square.and.arrow.up", "Export a backup", nil, chevron: true) }
@@ -292,6 +314,7 @@ struct SettingsView: View {
         .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().bbList(t).presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.62), .large]).bbSheet(t) }
         .onAppear { neverCount = Prefs.neverOffer.count }
         .sheet(isPresented: $phraseGate) { LocalPhraseSheet() }
+        .sheet(isPresented: $faceSheet, onDismiss: { faceOn = app.localFaceIdOn() }) { LocalFaceIdSheet() }
         #if DEBUG
         .task { await app.debugSeedItems(); if UserDefaults.standard.string(forKey: "BBDebugRemove") != nil || UserDefaults.standard.bool(forKey: "BBDebugRemoveOpen") { debugRemoveOpen = true } }
         .navigationDestination(isPresented: $debugRemoveOpen) { RemoveVaultView() }
@@ -766,5 +789,38 @@ struct LocalPhraseSheet: View {
         let ok = await Task.detached { (try? PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: pw)) != nil }.value
         password = ""
         if ok { reveal() } else { err = String(localized: "Wrong password.") }
+    }
+}
+
+/// Settings > Security, offline vault: the master password proves it is you before Face ID is turned on.
+struct LocalFaceIdSheet: View {
+    @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+    @State private var err: String?
+    @State private var working = false
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Enter your master password to turn on Face ID. AutoFill and passkeys then open this vault with a glance.")
+                    .font(.subheadline).foregroundStyle(t.textSecondary)
+                SecureField("Password", text: $password).textContentType(.password).padding(.horizontal, 12).padding(.vertical, 12)
+                    .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityIdentifier("faceon-password")
+                ErrorLine(text: err)
+                PrimaryButton(title: String(localized: "Turn on Face ID"), systemImage: "faceid", busy: working, id: "faceon-confirm") { Task { await go() } }
+                    .padding(.top, 8)
+                Spacer(minLength: 0)
+            }.padding(24)
+            .navigationTitle("Face ID").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("faceon-cancel") } }
+        }.presentationDetents([.medium, .large]).bbSheet(t)
+    }
+    private func go() async {
+        guard !password.isEmpty else { err = String(localized: "Enter your password."); return }
+        working = true; defer { working = false }
+        let ok = await app.localSetFaceID(on: true, password: password)
+        password = ""
+        if ok { dismiss() } else { err = app.error ?? String(localized: "Face ID could not be turned on."); app.error = nil }
     }
 }
