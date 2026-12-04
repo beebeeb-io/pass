@@ -101,6 +101,7 @@ struct MainTabs: View {
         #if DEBUG
         .onAppear { if UserDefaults.standard.integer(forKey: "BBDebugTab") == 3 { paths[.home, default: NavigationPath()].append(AccountRoute.settings) } }
         #endif
+        .onChange(of: tab) { _, t in Perf.mark("tab.\(t)") }
         .onChange(of: app.vaultTabRequests) { _, _ in tab = .home }
         .modifier(AutoLockWatcher())
         // Credential Exchange: another app's export waits in the inbox until the vault is unlocked (this view only exists then).

@@ -18,7 +18,9 @@ struct VaultListView: View {
     @State private var chip = "All"
     @State private var vaultsOpen = false
     /// Where the "<vault> · n items" line sits in the window, and whether this list is the page on screen.
-    @State private var subtitleFrame = CGRect.zero
+    /// A reference box, not @State: the subtitle's window frame changes on every scroll frame (the large title collapses), and a
+    /// state write re-rendered the whole list at 60 Hz (measured: VaultList body 360x in 8 s of scrolling, pass-ios-items-autofill 07).
+    @State private var subtitleFrame = FrameBox()
     @State private var onScreen = false
     /// The list's width. The bar centres the line's item, so the item is as wide as the page minus the large title's
     /// 16 pt margins and the line sits at its leading edge, under the title.
@@ -125,7 +127,8 @@ struct VaultListView: View {
     }
 
     var body: some View {
-        let v = view
+        let v = Perf.time("VaultList.view") { view }
+        Perf.body("VaultList", source.count)
         return List {
             if !allScope {
             Section {
@@ -235,7 +238,7 @@ struct VaultListView: View {
         .listStyle(.insetGrouped)
         .tint(t.textSecondary)   // PI-03: the A-Z index is grey; the bar's buttons sit outside the list and keep the app tint
         .environment(\.defaultMinListRowHeight, 1).environment(\.defaultMinListHeaderHeight, 1)   // the chips row is as tall as its chips plus its own 8 pt
-        .background(WindowTap(frame: subtitleFrame, active: onScreen && !searching && !allScope) { vaultsOpen = true })
+        .background(WindowTap(box: subtitleFrame, active: onScreen && !searching && !allScope) { vaultsOpen = true })
         .onAppear { onScreen = true }.onDisappear { onScreen = false }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .listSectionIndexVisibility(searching ? .hidden : .visible)
@@ -254,10 +257,10 @@ struct VaultListView: View {
                 Button { vaultsOpen = true } label: {
                     Label(subtitle, systemImage: "chevron.down").labelStyle(TrailingIconLabel())
                         .font(.body).foregroundStyle(t.text).contentShape(Rectangle())
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { subtitleFrame = $0 }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { subtitleFrame.frame = $0 }
                 }
                 .buttonStyle(.plain).accessibilityHint("Opens vaults and types").accessibilityIdentifier("vault-subtitle")
-                .onDisappear { subtitleFrame = .zero }
+                .onDisappear { subtitleFrame.frame = .zero }
                 .frame(width: pageWidth > 32 ? pageWidth - 32 : nil, alignment: .leading)
                 }
             }
@@ -321,18 +324,20 @@ struct VaultListView: View {
     }
 }
 
-/// Calls `action` for a tap inside `frame` (window coordinates) while `active` and nothing is presented over the page.
+final class FrameBox { var frame = CGRect.zero }
+
+/// Calls `action` for a tap inside `box.frame` (window coordinates) while `active` and nothing is presented over the page.
 /// The recogniser sits on the window and cancels no touches, so every other control keeps its taps.
 private struct WindowTap: UIViewRepresentable {
-    var frame: CGRect
+    var box: FrameBox
     var active: Bool
     var action: () -> Void
     func makeUIView(context: Context) -> Probe { Probe() }
-    func updateUIView(_ v: Probe, context: Context) { v.frameInWindow = frame; v.active = active; v.action = action }
+    func updateUIView(_ v: Probe, context: Context) { v.box = box; v.active = active; v.action = action }
     static func dismantleUIView(_ v: Probe, coordinator: ()) { v.detach() }
 
     final class Probe: UIView, UIGestureRecognizerDelegate {
-        var frameInWindow = CGRect.zero
+        var box = FrameBox()
         var active = false
         var action: () -> Void = {}
         private lazy var tap: UITapGestureRecognizer = {
@@ -348,7 +353,7 @@ private struct WindowTap: UIViewRepresentable {
         func detach() { tap.view?.removeGestureRecognizer(tap) }
         @objc private func fired(_ g: UITapGestureRecognizer) {
             guard active, let w = window, w.rootViewController?.presentedViewController == nil,
-                  frameInWindow.insetBy(dx: -Space.sm, dy: -Space.sm).contains(g.location(in: w)) else { return }
+                  box.frame.insetBy(dx: -Space.sm, dy: -Space.sm).contains(g.location(in: w)) else { return }
             action()
         }
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
@@ -436,7 +441,9 @@ struct FocusedItemView: View {
         Group {
             if ready { ItemView(row: row) } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
-        .task { await app.focus(vaultOf: row); ready = true }
+        // The item shows at once from `row`; making its vault the selected one and reloading that vault never blocks it (measured: 250 ms of
+        // spinner on 1000 items offline, a network pull more when synced).
+        .task { Perf.mark("item.open"); app.focusNow(vaultOf: row); ready = true; Perf.mark("item.ready") }
     }
 }
 

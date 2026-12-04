@@ -47,6 +47,8 @@ final class VaultIndex: ObservableObject {
         let held: [String: Held]
         let all: [VaultItem]
         let texts: [String: String]
+        /// Set off the main actor: the list and the vaults are what is on screen already, so publishing them would only re-diff every list.
+        var sameAll = false, sameVaults = false
     }
 
     init() { scope = Self.loadScope() }
@@ -61,13 +63,13 @@ final class VaultIndex: ObservableObject {
         defer { running = false }
         repeat {
             again = false
-            await refreshOnce(app: app)
+            await Perf.time("index.refreshOnce") { await refreshOnce(app: app) }
         } while again
     }
 
     private func refreshOnce(app: AppModel) async {
         guard Self.canRefresh(stage: app.stage) else { return }
-        let s = app.session, list = app.vaults, cached = !app.localUnlocked, gen = generation, have = held
+        let s = app.session, list = app.vaults, cached = !app.localUnlocked, gen = generation, have = held, shownAll = all, shownVaults = vaults
         guard !list.isEmpty else { publish(Built(vaults: [], held: [:], all: [], texts: [:])); return }
         loading = true
         let built: Built? = await Task.detached(priority: .utility) { () -> Built? in
@@ -92,7 +94,9 @@ final class VaultIndex: ObservableObject {
                     if let h = have[v.id] { next[v.id] = h }
                 }
             }
-            return VaultIndex.build(vaults: list, held: next)
+            var b = VaultIndex.build(vaults: list, held: next)
+            b.sameAll = b.all == shownAll; b.sameVaults = b.vaults == shownVaults
+            return b
         }.value
         loading = false
         guard let built, gen == generation, app.session === s, Self.canRefresh(stage: app.stage) else { return }
@@ -127,7 +131,8 @@ final class VaultIndex: ObservableObject {
     /// Puts a built index on screen.
     func publish(_ b: Built) {
         held = b.held; texts = b.texts
-        vaults = b.vaults; all = b.all
+        if !b.sameVaults { vaults = b.vaults }
+        if !b.sameAll { all = b.all }
     }
 
     // MARK: reads
@@ -204,6 +209,14 @@ final class VaultIndex: ObservableObject {
 extension AppModel {
     /// Makes the row's vault the selected one (and loads it) when it is not. ItemView, the editor and sharing read
     /// `selected`, so an item opened from Home, Search, Health or All items goes through this first.
+    /// `focus` without waiting: the vault is selected now and its list loads in the background.
+    func focusNow(vaultOf row: VaultItem) {
+        guard selected?.id != row.vaultId else { return }
+        guard let v = vaults.first(where: { $0.id == row.vaultId }) ?? VaultIndex.shared.vault(of: row) else { return }
+        selected = v
+        Task { await loadItems() }
+    }
+
     func focus(vaultOf row: VaultItem) async {
         guard selected?.id != row.vaultId else { return }
         guard let v = vaults.first(where: { $0.id == row.vaultId }) ?? VaultIndex.shared.vault(of: row) else { return }
