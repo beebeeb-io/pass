@@ -259,6 +259,7 @@ private struct HomeList: View, Equatable {
                     Text(verbatim: row.subtitle).font(.subheadline).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                PasskeyBadge(row.item.hasPasskey)
                 if row.item.favorite {
                     Image(systemName: "star.fill").font(.footnote).foregroundStyle(.yellow)
                         .accessibilityLabel(Text("Favorite"))

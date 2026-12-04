@@ -7,6 +7,9 @@ final class AutoFillStatus: ObservableObject {
     static let shared = AutoFillStatus()
     @Published private(set) var isOn = false
     private var lastTurnOn: Date?
+    /// Set by AppModel: runs when `turnOn()` found AutoFill off before and on after, so the identities are written now,
+    /// not only at the next return to the foreground (the system prompt does not always change the scene phase).
+    var onTurnedOn: (() async -> Void)?
 
     func refresh() async {
         #if DEBUG
@@ -24,6 +27,7 @@ final class AutoFillStatus: ObservableObject {
 
     /// At most one system prompt per 10 s; inside that window it opens Settings instead.
     func turnOn() async {
+        let wasOn = isOn
         if let t = lastTurnOn, Date().timeIntervalSince(t) < 10 {
             await openSettings()
         } else {
@@ -31,6 +35,7 @@ final class AutoFillStatus: ObservableObject {
             _ = await ASSettingsHelper.requestToTurnOnCredentialProviderExtension()
         }
         await refresh()
+        if !wasOn && isOn { await onTurnedOn?() }
     }
 
     func openSettings() async {

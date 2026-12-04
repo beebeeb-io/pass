@@ -9,13 +9,17 @@ enum PasskeyIdentities {
     /// One identity per saved passkey of the given vault items.
     static func build(_ items: [VaultItem]) -> [ASPasskeyCredentialIdentity] {
         var out: [ASPasskeyCredentialIdentity] = []
+        var skipped = 0
         for row in items {
             for p in row.item.passkeys {
-                guard let cid = decode(p.credentialId), let handle = decode(p.userHandle) else { continue }
+                guard let cid = decode(p.credentialId), let handle = decode(p.userHandle) else { skipped += 1; continue }
                 out.append(ASPasskeyCredentialIdentity(relyingPartyIdentifier: p.rpId, userName: p.userName, credentialID: cid,
                                                        userHandle: handle, recordIdentifier: "\(row.vaultId)/\(row.id)/\(p.id)"))
             }
         }
+        #if DEBUG
+        if skipped > 0 { debugLog("passkeys skipped=\(skipped) (credential id or user handle not decodable)") }   // a count, never a value
+        #endif
         return out
     }
 

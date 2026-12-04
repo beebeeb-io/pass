@@ -95,6 +95,7 @@ final class AppModel: ObservableObject {
         if store.hasAccount { email = store.email ?? ""; stage = .locked; faceIdEnabled = store.faceIdEnabled }
         else if localExists(storage: GroupStorage.shared) { stage = .localLocked }
         if !store.hasAccount { ItemCache.clear() }   // no account on this iPhone: no item cache either, whichever path removed the account
+        AutoFillStatus.shared.onTurnedOn = { [weak self] in await self?.writeIdentitiesOnForeground() }   // AutoFill switched on while Pass is open
         #if DEBUG
         applyDebugStage()
         PasskeyDebug.runSelfCheckIfRequested()   // po-i16
