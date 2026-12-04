@@ -201,7 +201,12 @@ final class PasskeyModel: ObservableObject {
         switch result {
         case .failure(let e):
             if linked { markLinkedGone() }
-            else if isLocal || KeyStore.isWrongFormat(e) { phase = .handOver }
+            else if isLocal || KeyStore.isWrongFormat(e) {
+                #if DEBUG
+                KeyStore.whyBox.text = "open failed: \(AppModelMessage.text(e))"
+                #endif
+                phase = .handOver
+            }
             else { phase = .error(AppModelMessage.text(e)) }
         case .success(let s):
             live = s; userVerified = true; stage = "unlocked"
@@ -579,6 +584,9 @@ struct PasskeySheet: View {
     private var handOver: some View {
         AFMessage(symbol: "lock", title: String(localized: "Open Beebeeb Pass to unlock"),
                   text: KeyStore.biometryAvailable ? String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here, if you turned it on in Pass.") : String(localized: "Open Beebeeb Pass to unlock."), titleId: "pk-hand-over")
+        #if DEBUG
+        .overlay(alignment: .bottom) { Text(verbatim: "why: " + KeyStore.whyBox.text).font(.caption2).accessibilityIdentifier("pk-why") }
+        #endif
     }
 
     // Registration after unlock (PI-O10b): the target login as the one row.

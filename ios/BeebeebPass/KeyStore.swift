@@ -32,28 +32,46 @@ struct KeyStore {
     /// authenticated context. A changed biometric set or a missing item reads as `unavailable`.
     func localFaceIdSecretResult(reason: String) async -> LocalFaceIdResult {
         let q0 = base(Self.localBioAccount)
+        #if DEBUG
+        let sw = Self.whyBox
+        #endif
         return await Task.detached { () -> LocalFaceIdResult in
             let ctx = LAContext()
             do {
                 try await ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
             } catch let e as LAError {
+                #if DEBUG
+                sw.text = "evaluate LAError \(e.code.rawValue)"
+                #endif
                 switch Self.faceIdOutcome(e.code) {
                 case .cancelled: return .cancelled
                 case .failed: return .failed
                 default: return .unavailable
                 }
-            } catch { return .unavailable }
+            } catch {
+                #if DEBUG
+                sw.text = "evaluate other error"
+                #endif
+                return .unavailable
+            }
             var q = q0
             q[kSecReturnData as String] = true
             q[kSecMatchLimit as String] = kSecMatchLimitOne
             q[kSecUseAuthenticationContext as String] = ctx
             var out: AnyObject?
-            guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return .unavailable }
+            let st = SecItemCopyMatching(q as CFDictionary, &out)
+            #if DEBUG
+            sw.text = "keychain status \(st)"
+            #endif
+            guard st == errSecSuccess, let d = out as? Data else { return .unavailable }
             return .secret(d)
         }.value
     }
 
     #if DEBUG
+    /// DEBUG only: why the last local Face ID read or open failed (shown on the hand-over screen, driver evidence).
+    final class WhyBox: @unchecked Sendable { var text = "" }
+    static let whyBox = WhyBox()
     /// DEBUG self-check: each LAError code maps to the right outcome. Returns "5/5" style text.
     static func faceIdSelfCheck() -> String {
         let cases: [(LAError.Code, FaceIdOutcome)] = [

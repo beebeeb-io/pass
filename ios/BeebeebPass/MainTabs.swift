@@ -64,6 +64,15 @@ struct MainTabs: View {
     @ObservedObject private var exchange = CredentialExchangeInbox.shared
     @State private var showExchangeImport = false
     @State private var paths: [MainTab: NavigationPath] = [:]
+    /// The account screen open on each tab (Settings, Activity): an item destination on that tab's own root, not a value
+    /// in a NavigationPath. The path form lost its `AccountRoute` destination after Home items and Search had been
+    /// browsed (a blank page with a warning triangle, pii-09 sim leg); an item binding resolves in place.
+    @State private var accountOpen: [MainTab: AccountRoute] = [:]
+    #if DEBUG
+    private let legacyPush = UserDefaults.standard.bool(forKey: "BBAccountPushLegacy")   // proof leg: the old path form
+    #else
+    private let legacyPush = false
+    #endif
 
     #if DEBUG
     private static func debugTab() -> MainTab {
@@ -77,21 +86,33 @@ struct MainTabs: View {
     }
 
     /// One tab: its own stack and the account screens (Settings, Activity) it can push.
+    @ViewBuilder
     private func stack<Root: View>(_ t: MainTab, @ViewBuilder root: () -> Root) -> some View {
-        NavigationStack(path: path(t)) {
-            root()
-                .navigationDestination(for: AccountRoute.self) { route in
-                    switch route {
-                    case .settings: SettingsView()
-                    case .activity: ActivityView()
-                    }
-                }
+        if legacyPush {
+            NavigationStack(path: path(t)) {
+                root()
+                    .navigationDestination(for: AccountRoute.self) { accountScreen($0) }
+            }
+        } else {
+            NavigationStack {
+                root()
+                    .navigationDestination(item: Binding(get: { accountOpen[t] }, set: { accountOpen[t] = $0 })) { accountScreen($0) }
+            }
+        }
+    }
+
+    /// The account screens carry the same environment objects as every tab screen (a pushed destination inherits them).
+    @ViewBuilder
+    private func accountScreen(_ route: AccountRoute) -> some View {
+        switch route {
+        case .settings: SettingsView()
+        case .activity: ActivityView()
         }
     }
 
     /// Pushes on the current tab's stack (Search included: it is a tab with its own stack).
     private func push(_ route: AccountRoute) {
-        paths[tab, default: NavigationPath()].append(route)
+        if legacyPush { paths[tab, default: NavigationPath()].append(route) } else { accountOpen[tab] = route }
     }
 
     var body: some View {
@@ -112,7 +133,7 @@ struct MainTabs: View {
         .environment(\.appHandle, AppHandle(model: app))
         .environment(\.accountPush, AccountPushAction { push($0) })
         #if DEBUG
-        .onAppear { if UserDefaults.standard.integer(forKey: "BBDebugTab") == 3 { paths[.home, default: NavigationPath()].append(AccountRoute.settings) } }
+        .onAppear { if UserDefaults.standard.integer(forKey: "BBDebugTab") == 3 { push(.settings) } }
         #endif
         .onChange(of: tab) { _, t in Perf.mark("tab.\(t)") }
         .onChange(of: app.vaultTabRequests) { _, _ in tab = .home }
