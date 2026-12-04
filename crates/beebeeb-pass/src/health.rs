@@ -1,6 +1,8 @@
 //! Password health: weak (zxcvbn), reused, http, missing 2FA, old and breached (k-anonymity via our own
 //! `GET /v1/pass/breach/{prefix}`; the password never leaves the device).
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
@@ -31,6 +33,10 @@ pub struct HealthReport {
     pub missing_2fa: Vec<Flag>,
     pub old: Vec<Flag>,
     pub breached: Vec<Flag>,
+    /// True when the breach lookup could not run or finished only in part (rate limit, offline, server error):
+    /// `breached` then holds what was found, and every other list is complete.
+    #[serde(default)]
+    pub breach_unavailable: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -179,30 +185,145 @@ pub async fn health_report<D: HttpDriver, T: PassTransport, C: PassCache>(
         }
     }
     let mut report = classify(&items, now_ms);
-    let mut verdict: HashMap<&str, bool> = HashMap::new();
-    for (vault_id, item_id, item) in &items {
+    // One lookup per distinct 5-hex prefix, never per item: the server allows 600 a hour per user, and each answer
+    // is padded to 64 KiB. A failed lookup ends the breach check (no loop of retries); the other lists stay.
+    let mut prefixes: BTreeMap<String, Vec<(String, Vec<usize>)>> = BTreeMap::new();
+    for (i, (_, _, item)) in items.iter().enumerate() {
         if item.trashed.is_some() {
             continue;
         }
         let Some(pw) = password_of(item) else {
             continue;
         };
-        let hit = match verdict.get(pw) {
-            Some(h) => *h,
-            None => {
-                let h = breach_check(auth, pw).await? > 0;
-                verdict.insert(pw, h);
-                h
-            }
-        };
-        if hit {
-            report.breached.push(Flag {
-                vault_id: *vault_id,
-                item_id: *item_id,
-            });
+        let (prefix, suffix) = sha1_split(pw);
+        let group = prefixes.entry(prefix).or_default();
+        match group.iter_mut().find(|(s, _)| *s == suffix) {
+            Some((_, idx)) => idx.push(i),
+            None => group.push((suffix, vec![i])),
         }
     }
+    let mut hits: Vec<usize> = Vec::new();
+    let mut fresh = 0usize;
+    for (prefix, group) in &prefixes {
+        let cached = breach_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(prefix)
+            .cloned();
+        let found = match cached {
+            Some(f) => f,
+            None => {
+                if fresh >= MAX_LOOKUPS || now_ms < COOLDOWN_UNTIL.load(Ordering::Relaxed) {
+                    report.breach_unavailable = true;
+                    break;
+                }
+                if fresh > 0 {
+                    pace();
+                }
+                fresh += 1;
+                match fetch_range(auth, prefix).await {
+                    Ok(f) => {
+                        breach_cache()
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(prefix.clone(), f.clone());
+                        f
+                    }
+                    Err(e) => {
+                        COOLDOWN_UNTIL
+                            .store(now_ms.saturating_add(cooldown_ms(&e)), Ordering::Relaxed);
+                        report.breach_unavailable = true;
+                        break;
+                    }
+                }
+            }
+        };
+        for (suffix, idx) in group {
+            if found
+                .iter()
+                .any(|(s, c)| s.eq_ignore_ascii_case(suffix) && *c > 0)
+            {
+                hits.extend(idx);
+            }
+        }
+    }
+    hits.sort_unstable();
+    for i in hits {
+        report.breached.push(Flag {
+            vault_id: items[i].0,
+            item_id: items[i].1,
+        });
+    }
     Ok(report)
+}
+
+/// New lookups one report may make (the server's limit is 600 an hour; the rest is cached and finished next time).
+const MAX_LOOKUPS: usize = 250;
+/// No lookups before this time (ms) after a failed one.
+static COOLDOWN_UNTIL: AtomicI64 = AtomicI64::new(0);
+
+type Range = Vec<(String, u32)>;
+
+fn breach_cache() -> &'static Mutex<HashMap<String, Range>> {
+    static C: OnceLock<Mutex<HashMap<String, Range>>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// How long to leave the endpoint alone after a failed lookup: the server's `retry_after` (seconds) on a 429,
+/// else 30 minutes for a 429, 10 minutes for anything else (503 `unavailable`: no corpus on that node).
+fn cooldown_ms(e: &PassError) -> i64 {
+    match e {
+        PassError::Transport(TransportError::Http { status: 429, body }) => {
+            let secs = serde_json::from_str::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("retry_after").and_then(|r| r.as_i64()))
+                .unwrap_or(30 * 60);
+            secs.clamp(60, 3600) * 1000
+        }
+        _ => 10 * 60 * 1000,
+    }
+}
+
+/// A short gap between lookups, so 250 of them do not arrive as one burst.
+fn pace() {
+    #[cfg(not(target_arch = "wasm32"))]
+    std::thread::sleep(std::time::Duration::from_millis(40));
+}
+
+fn sha1_split(password: &str) -> (String, String) {
+    let hex: String = Sha1::digest(password.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect();
+    let (p, s) = hex.split_at(5);
+    (p.to_string(), s.to_string())
+}
+
+/// The non-zero rows of one prefix's range; `404 no_data` reads as an empty range.
+async fn fetch_range<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    prefix: &str,
+) -> Result<Range, PassError> {
+    let (status, body) = auth
+        .driver()
+        .request("GET", &format!("/v1/pass/breach/{prefix}"), None)
+        .await?;
+    // 404 `no_data`: the corpus is loaded and has no row for this prefix. A 503 is NOT an empty range: the node has
+    // no corpus, so "not breached" would be a false answer; it is an error and ends the check.
+    if status == 404 && body.contains("no_data") {
+        return Ok(Vec::new());
+    }
+    if !(200..300).contains(&status) {
+        return Err(PassError::Transport(TransportError::Http { status, body }));
+    }
+    Ok(body
+        .lines()
+        .filter_map(|line| {
+            let (s, count) = line.trim().split_once(':').unwrap_or((line.trim(), "1"));
+            let c = count.trim().parse::<u32>().unwrap_or(1);
+            (c > 0).then(|| (s.to_string(), c))
+        })
+        .collect())
 }
 
 /// Number of times `password` appears in the breach corpus (0 = not found). Sends only the first five
@@ -220,8 +341,8 @@ pub async fn breach_check<D: HttpDriver>(
         .driver()
         .request("GET", &format!("/v1/pass/breach/{prefix}"), None)
         .await?;
-    // Fail-open: 404 `no_data` (no row for this prefix) and 503 (this node has no corpus loaded) both read as "not breached".
-    if (status == 404 && body.contains("no_data")) || status == 503 {
+    // 404 `no_data` (no row for this prefix) reads as "not breached"; a 503 (no corpus on this node) is an error.
+    if status == 404 && body.contains("no_data") {
         return Ok(0);
     }
     if !(200..300).contains(&status) {
