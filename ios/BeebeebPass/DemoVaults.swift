@@ -33,6 +33,7 @@ enum DemoVaults {
         var extra: [(String, String, String)] = []   // name, kind, value
         var noDefaults = false
         var passkeys: [[String: Any]] = []
+        var attachments: [[String: Any]] = []
     }
 
     /// pass-ios-items-autofill 11: a stored passkey as core `Passkey` (model.rs) saves it. Public fields as the proof shows
@@ -53,7 +54,7 @@ enum DemoVaults {
         let o: [String: Any] = [
             "v": 2, "type": s.type, "title": s.title, "fields": fields, "sections": [],
             "urls": s.host.isEmpty ? [] : [s.host], "notes": s.notes, "tags": s.tags, "favorite": s.favorite, "pinned": false,
-            "passkeys": s.passkeys, "attachments": [],
+            "passkeys": s.passkeys, "attachments": s.attachments,
             "created": now - day * Int64(s.ageDays), "updated": now - day * Int64(s.updatedDays),
         ]
         return String(data: (try? JSONSerialization.data(withJSONObject: o)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
@@ -109,6 +110,30 @@ enum DemoVaults {
         }.value
     }
 
+    /// pii-16: an empty vault "Empty" (the filter must show nothing for it) and "Attached doc" in Personal (an item with a file
+    /// entry, which Move to vault refuses). Once each; the attachment is a stub entry, no file behind it.
+    static func seedExtras(session s: PassSession) async -> Bool {
+        await Task.detached { () -> Bool in
+            do {
+                var rows = (try JSONSerialization.jsonObject(with: Data(try s.listVaults().utf8)) as? [[String: Any]]) ?? []
+                let now = Int64(Date().timeIntervalSince1970 * 1000)
+                var fresh = false
+                if !rows.contains(where: { ($0["name"] as? String) == "Empty" }) {
+                    fresh = true
+                    _ = try s.createVaultWithColor(name: "Empty", icon: "folder", color: "vault-6")
+                    rows = (try JSONSerialization.jsonObject(with: Data(try s.listVaults().utf8)) as? [[String: Any]]) ?? []
+                }
+                guard let pid = rows.first(where: { ($0["name"] as? String) == "Personal" })?["id"] as? String else { return false }
+                var sp = Spec(title: "Attached doc", host: "attached.example.com", user: "anna", password: "Attached-pw-1!aB")
+                sp.attachments = [["id": newId(), "name": "scan.pdf", "mime": "application/pdf", "size": 1234, "chunks": 1, "key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]]
+                if fresh {
+                    _ = try s.saveItem(vaultId: pid, itemId: newId(), itemJson: json(sp, now: now), baseRevision: 0)
+                }
+                return true
+            } catch { return false }
+        }.value
+    }
+
     static func seed(session s: PassSession, count: Int) async -> Bool {
         await Task.detached { () -> Bool in
             do {
@@ -146,6 +171,8 @@ extension AppModel {
             await loadVaults()
         }
         guard await DemoVaults.seedImported(session: session) else { NSLog("demo-vaults FAIL seeding imported"); return }
+        await loadVaults()
+        guard await DemoVaults.seedExtras(session: session) else { NSLog("demo-vaults FAIL seeding extras"); return }
         await loadVaults()
         var total = 0
         let all = vaults
