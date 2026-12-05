@@ -14,8 +14,31 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private var model: AutoFillModel?
     private var passkeyModel: PasskeyModel?
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
-        let page = serviceIdentifiers.compactMap { Site.page(of: $0.identifier) }.first ?? SitePage(host: "", path: "")
-        presentList(page: page, recordIdentifier: nil)
+        presentList(page: Self.page(serviceIdentifiers) ?? SitePage(host: "", path: ""), recordIdentifier: nil)
+    }
+
+    /// F1: the identifier's kind decides what it may be. `.URL` is an origin, `.domain` a domain (https, default port);
+    /// any other kind (iOS 26.2's `.app`, an App ID no domain vouches for, or a kind added later) is untrusted.
+    nonisolated static func kind(_ id: ASCredentialServiceIdentifier) -> SiteIdentifierKind {
+        switch id.type {
+        case .URL: return .url
+        case .domain: return .domain
+        default: return .untrusted
+        }
+    }
+
+    /// The asking page: the first identifier of a trusted kind that parses. nil when there is none: the sheet then has no
+    /// site (no Best match, no fill without a tap, nothing saved as a website), only the searchable list.
+    nonisolated static func page(_ ids: [ASCredentialServiceIdentifier]) -> SitePage? {
+        ids.lazy.compactMap { Site.page(of: $0.identifier, kind: kind($0)) }.first
+    }
+
+    /// F6: the sheet went away (swiped down, the host app ended the request, or a request completed): nothing unlocked
+    /// stays behind. A finished pick or save already handed its session on, so this only locks what is still held.
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        model?.dropUnlocked()
+        passkeyModel?.dropUnlocked()
     }
 
     /// The AutoFill sheet (locked first, PI-09). With a record identifier it fills that login the moment the vault opens;
@@ -24,7 +47,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     /// second Face ID.
     private func presentList(page: SitePage, recordIdentifier: String?, codes: Bool = false, save: AFSaveRequest? = nil,
                              saved: (() -> Void)? = nil, session: PassSession? = nil, cached: Bool = false) {
-        let m = AutoFillModel(host: page.host,
+        let m = AutoFillModel(host: page.host, scheme: page.scheme, port: page.port,
                               pick: { [weak self] user, password in
                                   self?.extensionContext.completeRequest(
                                       withSelectedCredential: ASPasswordCredential(user: user, password: password))
@@ -73,8 +96,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     // MARK: one-time codes (iOS 18+): the AutoFill sheet in code mode, locked first (PI-S07b), then the codes (PI-S07)
 
     override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
-        let page = serviceIdentifiers.compactMap { Site.page(of: $0.identifier) }.first ?? SitePage(host: "", path: "")
-        presentList(page: page, recordIdentifier: nil, codes: true)
+        presentList(page: Self.page(serviceIdentifiers) ?? SitePage(host: "", path: ""), recordIdentifier: nil, codes: true)
     }
 
     // MARK: save request (iOS 26.2): a new login is saved after unlock, a changed password asks first (PI-S09, S09b, 09l)
@@ -93,7 +115,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             extensionContext.completeSavePasswordRequest(completionHandler: nil)
             return
         }
-        let page = Site.page(of: savePasswordRequest.serviceIdentifier.identifier) ?? SitePage(host: "", path: "")
+        // An untrusted identifier (an App ID) is never stored as the login's website: the login is saved without one.
+        let page = Self.page([savePasswordRequest.serviceIdentifier]) ?? SitePage(host: "", path: "")
         let title = savePasswordRequest.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let req = AFSaveRequest(user: savePasswordRequest.credential.user, password: savePasswordRequest.credential.password,
                                 title: title?.isEmpty == false ? title : nil)
@@ -133,7 +156,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier],
                                         requestParameters: ASPasskeyCredentialRequestParameters) {
         let rp = requestParameters.relyingPartyIdentifier
-        let page = serviceIdentifiers.compactMap { Site.page(of: $0.identifier) }.first ?? SitePage(host: rp, path: "")
+        // The rp is checked by iOS (the Safari origin or the app's associated domain): it stands in for an untrusted identifier.
+        let page = Self.page(serviceIdentifiers) ?? SitePage(host: Site.host(of: rp) ?? rp, path: "")
         presentPasskey(.assert(rp: rp, clientDataHash: requestParameters.clientDataHash,
                                allowed: requestParameters.allowedCredentials, credentialID: nil)) { [weak self] m in
             let cached = !m.isLocal
@@ -149,13 +173,13 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     override func prepareInterfaceToProvideCredential(for credentialRequest: ASCredentialRequest) {
         if let req = credentialRequest as? ASOneTimeCodeCredentialRequest,
            let id = req.credentialIdentity as? ASOneTimeCodeCredentialIdentity {
-            presentList(page: Site.page(of: id.serviceIdentifier.identifier) ?? SitePage(host: "", path: ""),
+            presentList(page: Self.page([id.serviceIdentifier]) ?? SitePage(host: "", path: ""),
                         recordIdentifier: id.recordIdentifier, codes: true)
             return
         }
         if let req = credentialRequest as? ASPasswordCredentialRequest,
            let id = req.credentialIdentity as? ASPasswordCredentialIdentity {
-            presentList(page: Site.page(of: id.serviceIdentifier.identifier) ?? SitePage(host: "", path: ""),
+            presentList(page: Self.page([id.serviceIdentifier]) ?? SitePage(host: "", path: ""),
                         recordIdentifier: id.recordIdentifier)
             return
         }
@@ -246,7 +270,8 @@ final class AutoFillModel: ObservableObject {
     /// `handOver`: the extension cannot open the vault itself (no Face ID secret, or a seal in the old format); only the app
     /// runs the password KDF and reseals. The extension never asks for the password.
     enum Phase: Equatable { case locked, handOver, loading, ready, error(String) }
-    @Published var phase: Phase = .locked
+    /// F6: an error ends what was unlocked; "Try again" unlocks and reads afresh.
+    @Published var phase: Phase = .locked { didSet { if case .error = phase { dropUnlocked() } } }
     @Published var all: [AFItem] = [] { didSet { stale = true } }
     /// The vaults' usage records (one per vault), loaded with the logins.
     @Published var usages: [LoginUsage] = [] { didSet { stale = true } }
@@ -282,6 +307,9 @@ final class AutoFillModel: ObservableObject {
     var wantedRecord: String?
     var isLocal: Bool
     let host: String
+    /// The asking page's scheme and effective port (F2: Best match and the fill without a tap need the same origin).
+    let scheme: String
+    let port: Int?
     /// The asking page's path ("" for an app or a bare domain); the sheet's host line is host + path.
     var path = ""
     let pick: (String, String) -> Void
@@ -295,15 +323,16 @@ final class AutoFillModel: ObservableObject {
     /// The picked row's password is being read from the session.
     private var picking = false
 
-    init(host: String, pick: @escaping (String, String) -> Void, cancel: @escaping () -> Void) {
-        var h = host
+    init(host: String, scheme: String = "https", port: Int? = 443,
+         pick: @escaping (String, String) -> Void, cancel: @escaping () -> Void) {
+        var h = host, sc = scheme, pt = port
         #if DEBUG
         let seedPage = Self.debugSeed.map { _ in
             Site.page(of: ProcessInfo.processInfo.environment["BB_AUTOFILL_SEED_PAGE"] ?? "https://github.com/orgs/acme/x") ?? SitePage(host: "github.com", path: "")
         }
-        if let seedPage { h = seedPage.host }
+        if let seedPage { h = seedPage.host; sc = seedPage.scheme; pt = seedPage.port }
         #endif
-        self.host = h; self.pick = pick; self.cancel = cancel
+        self.host = h; self.scheme = sc; self.port = pt; self.pick = pick; self.cancel = cancel
         let base = (Bundle.main.object(forInfoDictionaryKey: "BBApiBase") as? String) ?? "https://api.beebeeb.io/api"
         fetch = URLSessionFetch(base: base)
         session = PassSession.signedOut(fetch: fetch)
@@ -354,7 +383,7 @@ final class AutoFillModel: ObservableObject {
         #if DEBUG
         if let debugPage { return debugPage }
         #endif
-        return SitePage(host: host, path: path)
+        return SitePage(host: host, path: path, scheme: scheme, port: port)
     }
     private var unlockReason: String {
         switch mode {
@@ -634,7 +663,8 @@ final class AutoFillModel: ObservableObject {
         _ = try s.saveItemMerged(vaultId: r.vault, itemId: r.id, itemJson: j)
     }
 
-    /// Title: the request's own, else the registrable domain. Website: the page (host and path).
+    /// Title: the request's own, else the registrable domain. Website: the page (host and path; scheme and port too when
+    /// they are not https on 443, so a plain-http LAN login stays exact for its page). No page (an untrusted identifier): none.
     nonisolated private static func writeNew(_ s: PassSession, req: AFSaveRequest, page: SitePage) throws {
         guard let vault = try Decode.ownedVault(try s.listVaults()) else {
             throw PassFfiError.Failed(message: String(localized: "No vault of your own to save the login in."))
@@ -645,7 +675,7 @@ final class AutoFillModel: ObservableObject {
             "v": 2, "type": "login", "title": req.title ?? (site.isEmpty ? String(localized: "Login") : site),
             "fields": [["id": newId(), "name": "username", "kind": "text", "value": req.user],
                        ["id": newId(), "name": "password", "kind": "hidden", "value": req.password]],
-            "sections": [], "urls": page.host.isEmpty ? [] : [page.label], "notes": "", "tags": [], "favorite": false,
+            "sections": [], "urls": page.host.isEmpty ? [] : [page.savedWebsite], "notes": "", "tags": [], "favorite": false,
             "pinned": false, "passkeys": [], "attachments": [], "created": now, "updated": now,
         ]
         guard let j = PasskeyModel.json(item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
@@ -659,8 +689,17 @@ final class AutoFillModel: ObservableObject {
 
     /// Cancel: lock, then end the request.
     func close() {
-        openSession?.lock(); openSession = nil
+        dropUnlocked()
         cancel()
+    }
+
+    /// F6: locks the open session and lets go of every login read from it (an error, a dismissed sheet, Cancel).
+    /// Idempotent; a pick that already handed its session to `finish` is not touched.
+    func dropUnlocked() {
+        openSession?.lock(); openSession = nil
+        if !all.isEmpty { all = [] }
+        if !usages.isEmpty { usages = [] }
+        saveCandidates = []; saveTarget = nil
     }
 
     // MARK: unlock
@@ -814,10 +853,18 @@ final class AutoFillModel: ObservableObject {
     /// One Face ID in total: the unlock was the only confirmation, so a list with exactly one Best Match for this site
     /// (nothing else used here, no passkey row, not "Use a password instead") fills it without a tap. Any other list stays.
     private func fillSoleBestMatch() {
-        guard mode == .passwords, !hidePasskeyRow, !host.isEmpty, passkeysHere.isEmpty else { return }
-        let rk = ranked
-        guard rk.best.count == 1, rk.recent.isEmpty, let r = byId[rk.best[0].id] else { return }
+        guard let r = Self.soleBestMatch(mode: mode, hidePasskeyRow: hidePasskeyRow, host: host,
+                                         passkeysHere: !passkeysHere.isEmpty, ranked: ranked, byId: byId) else { return }
         choose(r)
+    }
+
+    /// The gate of the fill without a tap: passwords mode, not "Use a password instead", a trusted page (an untrusted
+    /// identifier has no host), no passkey for it, exactly one Best match (same origin: F2) and nothing else used here.
+    nonisolated static func soleBestMatch(mode: Mode, hidePasskeyRow: Bool, host: String, passkeysHere: Bool,
+                                          ranked rk: RankedSections, byId: [String: AFItem]) -> AFItem? {
+        guard mode == .passwords, !hidePasskeyRow, !host.isEmpty, !passkeysHere else { return nil }
+        guard rk.best.count == 1, rk.recent.isEmpty else { return nil }
+        return byId[rk.best[0].id]
     }
 
     /// `since`: per vault, the revision of the cached list the items came from (`ItemCache`); the changes after it are pulled once the sheet shows.

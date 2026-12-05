@@ -46,14 +46,24 @@ struct PasskeyCandidate: Identifiable, Hashable {
 @MainActor
 final class PasskeyModel: ObservableObject {
     enum Phase: Equatable { case locked, handOver, loading, confirmRegister, pick, error(String) }
-    @Published var phase: Phase = .locked
+    /// F6: an error locks the vault and drops the candidates (their records hold the private keys).
+    @Published var phase: Phase = .locked { didSet { if case .error = phase { dropUnlocked() } } }
     @Published var faceIdFailed = false
     @Published var candidates: [PasskeyCandidate] = []
     @Published var target = ""          // where a new passkey will be saved (a login title, or "New login")
-    /// A login for this site exists (the target row is shown); false when only "A new login" is possible.
+    /// A login for this site exists in a vault the account owns (the target row is shown).
     @Published var matched = true
-    /// "A new login" is the chosen target (PI-O10b).
-    @Published var saveAsNew = false
+    /// F4: a login for this site in a vault someone else owns and shared with this account (editor or manager). Shown as
+    /// its own row with the vault's name, never chosen unless tapped: the private key would sit in their vault.
+    @Published var sharedTarget: (title: String, vault: String)?
+    /// Where the new passkey goes (PI-O10b): the owned login, the shared login (picked by hand only) or a new login.
+    enum RegisterInto: Equatable { case owned, shared, new }
+    @Published var into: RegisterInto = .new
+    /// "A new login" is the chosen target.
+    var saveAsNew: Bool { into == .new }
+    /// The rows `into` names, as "<vaultId>/<itemId>".
+    private var ownedRef: String?
+    private var sharedRef: String?
     /// The linked copy is gone: the "open Pass" message, nothing to retry here.
     @Published var linkedGone = false
     /// DEBUG stage (read by UI tests and the evidence script): "unlocked", "created flags=BE1BS0", "signed ...".
@@ -113,13 +123,21 @@ final class PasskeyModel: ObservableObject {
     }
 
     func cancel() {
-        live?.lock(); live = nil
+        dropUnlocked()
         done(.failure(NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.userCanceled.rawValue)))
+    }
+
+    /// F6: locks the open vault and lets go of what was read from it (Cancel, an error, a dismissed sheet). Idempotent;
+    /// "Use a password instead" has already handed `live` to the password list.
+    func dropUnlocked() {
+        live?.lock(); live = nil
+        if !candidates.isEmpty { candidates = [] }
+        if !passwords.isEmpty { passwords = [] }
     }
 
     /// Ends the request with one of the SDK's extension errors (ASExtensionErrors.h), after a lock.
     private func fail(_ code: ASExtensionError.Code) {
-        live?.lock(); live = nil
+        dropUnlocked()
         done(.failure(NSError(domain: ASExtensionErrorDomain, code: code.rawValue)))
     }
 
@@ -223,9 +241,10 @@ final class PasskeyModel: ObservableObject {
                 // The site's exclude list (iOS 18+): a passkey Pass already holds for it ends the request, nothing is saved.
                 let excluded = Set((req.excludedCredentials ?? []).map(\.credentialID))
                 let user = registerUser, host = rp
-                let (hit, target) = try await Task.detached { () -> (Bool, Row?) in
+                let (hit, target, shared) = try await Task.detached { () -> (Bool, Row?, Row?) in
                     let rows = try Self.rows(s)
-                    return (Self.holdsExcluded(rows, excluded: excluded), Self.registerTarget(rows, rp: host, user: user))
+                    return (Self.holdsExcluded(rows, excluded: excluded), Self.registerTarget(rows, rp: host, user: user),
+                            Self.sharedRegisterTarget(rows, rp: host, user: user))
                 }.value
                 if hit {
                     #if DEBUG
@@ -236,7 +255,10 @@ final class PasskeyModel: ObservableObject {
                     return
                 }
                 self.target = target?.title ?? String(localized: "New login for \(host)")
-                matched = target != nil; saveAsNew = target == nil
+                matched = target != nil; ownedRef = target.map { "\($0.vault)/\($0.id)" }
+                sharedTarget = shared.map { ($0.title, $0.vaultName) }; sharedRef = shared.map { "\($0.vault)/\($0.id)" }
+                // The default is always a vault this account owns: its login for the site, else a new login.
+                into = target != nil ? .owned : .new
                 phase = .confirmRegister
             case .assert(let rp, _, let allowed, let credentialID):
                 let want = wantedRecord
@@ -316,10 +338,21 @@ final class PasskeyModel: ObservableObject {
         }
     }
 
-    /// Where a new passkey goes: an item of any type that already holds a passkey for this rp and user name; else an
-    /// item of any type saved for the rp (its websites) with that user name; else today's rule, a login saved for the
-    /// rp, as long as it has no other user name. nil: a new login.
+    /// Where a new passkey goes by default, among the items in vaults the account OWNS (F4, the Model.swift rule: a
+    /// passkey saved by the extension never lands in another person's vault unless picked by hand): an item of any type
+    /// that already holds a passkey for this rp and user name; else an item of any type saved for the rp (its websites)
+    /// with that user name; else a login saved for the rp, as long as it has no other user name. nil: a new login.
     nonisolated static func registerTarget(_ rows: [Row], rp: String, user: String) -> Row? {
+        pickTarget(rows.filter(\.owned), rp: rp, user: user)
+    }
+
+    /// The same rule over the vaults shared with this account that it may write to (editor, manager): offered as a
+    /// second row the user must tap, never the default.
+    nonisolated static func sharedRegisterTarget(_ rows: [Row], rp: String, user: String) -> Row? {
+        pickTarget(rows.filter { !$0.owned && $0.vaultRole != "viewer" }, rp: rp, user: user)
+    }
+
+    nonisolated private static func pickTarget(_ rows: [Row], rp: String, user: String) -> Row? {
         func same(_ a: String, _ b: String) -> Bool { a.caseInsensitiveCompare(b) == .orderedSame }
         if let r = rows.first(where: { r in
             r.passkeys.contains { ($0["rp_id"] as? String) == rp && same(($0["user_name"] as? String) ?? "", user) }
@@ -331,6 +364,10 @@ final class PasskeyModel: ObservableObject {
 
     /// One raw vault row: the item JSON stays a dictionary so saving it back keeps every key the app model drops.
     struct Row { let vault: String; let id: String; let revision: UInt64; var item: [String: Any]
+        /// The account's role in the row's vault (listVaults; offline vaults list as owner) and the vault's name.
+        var vaultRole: String = "owner"
+        var vaultName: String = ""
+        var owned: Bool { vaultRole == "owner" }
         var type: String { item["type"] as? String ?? "" }
         var title: String { item["title"] as? String ?? "" }
         var urls: [String] { item["urls"] as? [String] ?? [] }
@@ -352,7 +389,8 @@ final class PasskeyModel: ObservableObject {
                   let items = o["items"] as? [[String: Any]] else { continue }
             for e in items where (e["deleted"] as? Bool) != true {
                 guard let it = e["item"] as? [String: Any], it["trashed"] == nil, let id = e["id"] as? String else { continue }
-                out.append(Row(vault: v.id, id: id, revision: (e["revision"] as? NSNumber)?.uint64Value ?? 0, item: it))
+                out.append(Row(vault: v.id, id: id, revision: (e["revision"] as? NSNumber)?.uint64Value ?? 0, item: it,
+                               vaultRole: v.role ?? "viewer", vaultName: v.name))
             }
         }
         return out
@@ -377,7 +415,8 @@ final class PasskeyModel: ObservableObject {
         // set; a "required" request without that verification is never answered.
         if req.userVerificationPreference == .required && !userVerified { fail(.failed); return }
         phase = .loading
-        let verified = userVerified, backed = backedUp, forceNew = saveAsNew
+        let verified = userVerified, backed = backedUp
+        let into: String? = switch self.into { case .owned: ownedRef; case .shared: sharedRef; case .new: nil }
         let result: Result<ASPasskeyRegistrationCredential, Error> = await Task.detached(priority: .userInitiated) {
             do {
                 guard let id = req.credentialIdentity as? ASPasskeyCredentialIdentity else { throw PassFfiError.Failed(message: "passkey_malformed") }
@@ -399,7 +438,7 @@ final class PasskeyModel: ObservableObject {
                       let authData = (resp["authenticatorData"] as? String).flatMap({ Data(b64u: $0) }) else {
                     throw PassFfiError.Failed(message: "passkey_malformed")
                 }
-                try Self.saveRecord(record, rp: id.relyingPartyIdentifier, user: id.userName, session: s, now: now, forceNew: forceNew)
+                try Self.saveRecord(record, rp: id.relyingPartyIdentifier, user: id.userName, session: s, now: now, into: into)
                 let c = ASPasskeyRegistrationCredential(relyingParty: id.relyingPartyIdentifier, clientDataHash: req.clientDataHash,
                                                         credentialID: rawId, attestationObject: att)
                 #if DEBUG
@@ -412,17 +451,18 @@ final class PasskeyModel: ObservableObject {
         case .success(let c):
             stage = "created"
             if let s = live { await PasskeyIdentities.sync(session: s) }   // po-i16: QuickType offers the new passkey
-            live?.lock(); live = nil
+            dropUnlocked()
             completeRegistration(c)
         case .failure(let e): phase = .error(AppModelMessage.text(e))
         }
     }
 
-    /// Into the existing item for the rp and user name (`registerTarget`, any type), or a new login in the first vault the
-    /// account owns (never a shared one).
-    nonisolated private static func saveRecord(_ record: [String: Any], rp: String, user: String, session s: PassSession, now: Int64, forceNew: Bool) throws {
+    /// Into the item the sheet chose (`into`, "<vaultId>/<itemId>": the owned target by default, a shared one only when
+    /// tapped), or a new login in the first vault the account owns (never a shared one). A chosen item that is gone by
+    /// now becomes a new login in the owned vault, never a guess at another item.
+    nonisolated private static func saveRecord(_ record: [String: Any], rp: String, user: String, session s: PassSession, now: Int64, into: String?) throws {
         let rows = try rows(s)
-        if !forceNew, var r = registerTarget(rows, rp: rp, user: user) {
+        if let into, var r = rows.first(where: { "\($0.vault)/\($0.id)" == into }) {
             var list = r.passkeys; list.append(record)
             r.item["passkeys"] = list; r.item["updated"] = now
             guard let j = json(r.item) else { throw PassFfiError.Failed(message: "passkey_malformed") }
@@ -472,7 +512,7 @@ final class PasskeyModel: ObservableObject {
         case .success(let a):
             stage = "signed"
             recordUse(c, session: live)
-            live?.lock(); live = nil; completeAssertion(a)
+            dropUnlocked(); completeAssertion(a)
         case .failure(let e): phase = .error(AppModelMessage.text(e))
         }
     }
@@ -598,20 +638,28 @@ struct PasskeySheet: View {
             List {
                 Section {
                     if m.matched {
-                        Button { m.saveAsNew = false } label: {
-                            rowLabel(title: m.target, sub: m.registerUser, trailing: m.saveAsNew ? "" : "checkmark", letter: true)
+                        Button { m.into = .owned } label: {
+                            rowLabel(title: m.target, sub: m.registerUser, trailing: m.into == .owned ? "checkmark" : "", letter: true)
                         }.buttonStyle(.plain).accessibilityIdentifier("pk-target")
-                            .accessibilityAddTraits(m.saveAsNew ? [] : .isSelected)
+                            .accessibilityAddTraits(m.into == .owned ? .isSelected : [])
                     }
-                    Button { m.saveAsNew = true } label: {
+                    if let shared = m.sharedTarget {
+                        // F4: a login in a vault someone else shared; their vault would hold the private key.
+                        Button { m.into = .shared } label: {
+                            rowLabel(title: shared.title, sub: String(localized: "In \(shared.vault), shared with you"),
+                                     trailing: m.into == .shared ? "checkmark" : "", letter: true)
+                        }.buttonStyle(.plain).accessibilityIdentifier("pk-target-shared")
+                            .accessibilityAddTraits(m.into == .shared ? .isSelected : [])
+                    }
+                    Button { m.into = .new } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "plus").font(.body).frame(width: 34).accessibilityHidden(true)
                             Text("A new login").font(.body)
                             Spacer()
-                            if m.saveAsNew || !m.matched { Image(systemName: "checkmark").font(.footnote.weight(.semibold)).accessibilityHidden(true) }
+                            if m.saveAsNew { Image(systemName: "checkmark").font(.footnote.weight(.semibold)).accessibilityHidden(true) }
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("pk-new-login")
-                        .accessibilityAddTraits(m.saveAsNew || !m.matched ? .isSelected : [])
+                        .accessibilityAddTraits(m.saveAsNew ? .isSelected : [])
                 } header: { AFHeader("Save into") }
                 Section {
                     PrimaryButton(title: String(localized: "Save passkey"), id: "pk-create") { Task { await m.createPasskey() } }
