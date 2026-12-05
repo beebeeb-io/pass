@@ -4,6 +4,7 @@ import { DEFAULT_GEN, Locked } from './types.ts'
 import type { Field, FillData, GenOptions, Item, ItemRow, LoginMatch, SaveDecision, TotpState } from './types.ts'
 import { fillableUrl, hostOf, urlMatches } from '../detect.ts'
 import { endSession } from './lock.ts'
+import { ensureLive } from './live.ts'
 import { asArchived, asFavorite, asPinned, asRestored, asTrashed, mapConflict, normalizeTotp, prepareItem, TRASH_KEEP_MS, withUrl } from '../edit.ts'
 
 /** One promise queue: a second call never enters while one runs; an error does not stall the queue. */
@@ -35,11 +36,35 @@ export function serialise<T>(core: PassCore, fn: () => Promise<T>): Promise<T> {
   })
 }
 
+const rowsOf = (r: { items: any[] }): ItemRow[] =>
+  r.items.filter((i) => !i.deleted && i.item).map((i) => ({ id: i.id, revision: i.revision, item: i.item as Item }))
+
+// The list per vault, in memory for one unlock (dropped on every lock): after the first full pull a refresh moves only the changed rows.
+const lists = new WeakMap<PassCore, Map<string, Map<string, ItemRow>>>()
+function listsOf(core: PassCore): Map<string, Map<string, ItemRow>> {
+  let m = lists.get(core)
+  if (!m) { m = new Map(); lists.set(core, m); core.onLock(() => lists.delete(core)) }
+  return m
+}
+
+/** Not core.s(): a list refresh (also one a socket event started) is not user activity, so it must not push the auto-lock out. */
 export async function items(core: PassCore, vaultId: string): Promise<ItemRow[]> {
-  const r = await core.s().pullItems(vaultId, 0)
-  return (r.items as any[])
-    .filter((i) => !i.deleted && i.item)
-    .map((i) => ({ id: i.id, revision: i.revision, item: i.item as Item }))
+  const s = core.session ?? core.s() // no session: s() throws Locked
+  if (core.session && !s.isUnlocked()) throw new Locked()
+  ensureLive(core)
+  const cache = s.pullChanged ? listsOf(core) : undefined
+  const have = cache?.get(vaultId)
+  if (!cache || !have) {
+    const rows = rowsOf(await s.pullItems(vaultId, 0))
+    if (cache && core.session === s) cache.set(vaultId, new Map(rows.map((r) => [r.id, r])))
+    return rows
+  }
+  const r = await serialise(core, () => s.pullChanged!(vaultId)) // writes the session cache: never beside an upload
+  for (const i of r.items) {
+    if (i.deleted || !i.item) have.delete(i.id)
+    else have.set(i.id, { id: i.id, revision: i.revision, item: i.item as Item })
+  }
+  return [...have.values()]
 }
 
 export async function totp(core: PassCore, secret: string): Promise<TotpState> {

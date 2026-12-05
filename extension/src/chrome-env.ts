@@ -1,6 +1,7 @@
 // The extension's host adapter: chrome.storage KV, alarms and the wasm loader. The only file besides web/src/wasm.ts that
 // imports the wasm pkg. ui/ never sees chrome.* or the pkg.
-import type { DesktopPairLike, Env, FetchDriver, ImportFormatInfo, ImportPreview, KV, SessionLike, Tools, TotpState } from '../../ui/src/pass.ts'
+import type { LiveEnv } from '../../ui/src/pass/live.ts'
+import type { DesktopPairLike, Env, LiveEventInfo, FetchDriver, ImportFormatInfo, ImportPreview, KV, SessionLike, Tools, TotpState } from '../../ui/src/pass.ts'
 
 export const LOCK_ALARM = 'bb-pass-autolock'
 export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
@@ -50,9 +51,10 @@ export function chromeKV(area: chrome.storage.StorageArea): KV {
   }
 }
 
+let lastToken: string | undefined // the token the session's driver last sent; read by the live socket (service worker), never stored
 async function wasmSession(driver: FetchDriver): Promise<SessionLike> {
   const mod = await wasmTools()
-  return mod.PassSession.signedOut(driver) as unknown as SessionLike
+  return mod.PassSession.signedOut(((m: string, p: string, b?: string, t?: string) => { if (t) lastToken = t; return driver(m, p, b, t) }) as FetchDriver) as unknown as SessionLike
 }
 
 let wasmReady: Promise<typeof import('../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm.js')> | undefined
@@ -76,11 +78,15 @@ export const chromeTools: Tools = {
   strength: async (pw) => (await wasmTools()).strength(pw) as { score: number; bits: number },
 }
 
-export function chromeEnv(): Env {
+export function chromeEnv(): Env & LiveEnv {
   return {
     local: chromeKV(chrome.storage.local),
     fetch: (u, i) => fetch(u, i),
     makeSession: wasmSession,
+    live: {
+      wasm: async () => { const w = await wasmTools(); return { parseLiveEvent: (t: string) => w.parseLiveEvent(t) as LiveEventInfo | null, liveBackoffMs: (n: number) => w.liveBackoffMs(n), liveUrl: (b: string) => w.liveUrl(b) } },
+      token: () => lastToken,
+    },
     tools: chromeTools,
     scheduleLock: (m) => {
       void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 0.5) })

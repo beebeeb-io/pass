@@ -8,6 +8,7 @@ import { createDesktopPair } from './desktop-pair.ts'
 import type { Port } from './desktop-pair.ts'
 import { listenPasskeys } from './passkeys-bg.ts'
 import { listenExternal } from './external.ts'
+import { listenLive } from './live-bg.ts'
 
 const env = chromeEnv()
 const pass = new Pass(env)
@@ -63,6 +64,7 @@ chrome.runtime.onMessage.addListener((m, sender, send) => broker.onMessage(m, se
 chrome.tabs.onActivated.addListener((i) => void broker.activated(i.tabId))
 chrome.tabs.onRemoved.addListener((id) => void broker.tabClosed(id))
 listenPasskeys(pass)
+listenLive((m) => chrome.runtime.sendMessage(m))
 // The inline menu's Unlock button: open the popup (falls back to the vault tab where openPopup is not allowed).
 chrome.runtime.onMessage.addListener((m, sender) => {
   if (sender.id !== chrome.runtime.id || !sender.tab || !m || m.t !== 'openPopup') return false

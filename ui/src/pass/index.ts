@@ -26,6 +26,7 @@ import type { DesktopPairLike, FillData, GenOptions, LoginMatch, PassApi, SaveDe
 export * from './types.ts'
 export { errMessage } from './core.ts'
 export { credFields, loginCreds, decideSave } from './items.ts'
+export { onVaultChanged } from './live.ts'
 
 /** Lives in the service worker (extension) or the page (web). The session is the wasm object in memory:
  *  lock, sign-out or worker stop drops it. Nothing secret is written to storage unsealed. */
