@@ -17,6 +17,12 @@
   <key>LSRequiresIPhoneOS</key><true/>
   <key>BBApiBase</key><string>$(API_BASE)</string>
   <key>BBAppGroup</key><string>$(BB_APP_GROUP)</string>
+  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>io.beebeeb.pass.otpauth</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>CFBundleURLSchemes</key><array><string>otpauth</string></array>
+  </dict></array>
   <key>NSUserActivityTypes</key>
   <array><string>ASCredentialExchangeActivity</string></array>
   <key>UILaunchScreen</key><dict/>
