@@ -189,7 +189,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     fn open_usage(&self, vault_id: &Uuid, b64s: &str) -> Result<UsageMap, PassError> {
         let item =
             decrypt_item_keyed(self.key(vault_id)?, vault_id, &USAGE_BLOB_ID, &unb64(b64s)?)?.0;
-        serde_json::from_str(&item.notes).map_err(|e| PassError::Format(format!("usage: {e}")))
+        serde_json::from_str(&item.notes).map_err(|e| crate::error::json_err(&e))
     }
 
     /// Merges the transport's blob into the in-memory map (newest per key wins). A transport without one, or

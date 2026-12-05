@@ -51,10 +51,10 @@ pub(crate) fn uuid(s: &str) -> R<Uuid> {
     Uuid::parse_str(s).map_err(PassFfiError::msg)
 }
 pub(crate) fn json<T: serde::Serialize>(v: &T) -> R<String> {
-    serde_json::to_string(v).map_err(PassFfiError::msg)
+    serde_json::to_string(v).map_err(|_| PassFfiError::msg("json encode failed"))
 }
 fn item_from(json: &str) -> R<Item> {
-    serde_json::from_str(json).map_err(PassFfiError::msg)
+    serde_json::from_str(json).map_err(|_| PassFfiError::msg("bad item json"))
 }
 
 #[derive(uniffi::Enum, Debug, PartialEq, Eq)]

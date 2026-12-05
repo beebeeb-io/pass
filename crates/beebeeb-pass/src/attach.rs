@@ -408,7 +408,7 @@ pub async fn copy_frames<S: PassTransport, D: PassTransport>(
 pub async fn usage<D: HttpDriver>(auth: &AuthSession<D>) -> Result<(u64, u64), PassError> {
     let text = send_json(auth, "GET", "/v1/pass/usage", None).await?;
     let v: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| PassError::Format(e.to_string()))?;
+        serde_json::from_str(&text).map_err(|e| crate::error::json_err(&e))?;
     let pick = |ks: &[&str]| ks.iter().find_map(|k| v.get(*k).and_then(|x| x.as_u64()));
     match (
         pick(&["used_bytes", "used"]),

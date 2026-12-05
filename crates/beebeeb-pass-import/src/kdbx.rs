@@ -65,6 +65,8 @@ pub(crate) fn import(
     let pw = password
         .filter(|p| !p.is_empty())
         .ok_or_else(|| ImportError::Format("kdbx", "password required".into()))?;
+    // The file picks its own key-derivation cost: refuse an absurd one before the keepass crate runs it.
+    crate::limits::check_kdbx(data)?;
     let db = Database::parse(data, DatabaseKey::new().with_password(pw)).map_err(|e| match e {
         DatabaseOpenError::Key(DatabaseKeyError::IncorrectKey) => {
             ImportError::Format("kdbx", "wrong password".into())

@@ -18,6 +18,7 @@ mod keepass_csv;
 mod keepass_xml;
 mod keeper_csv;
 mod keeper_json;
+mod limits;
 mod lastpass;
 mod nordpass;
 mod onepassword;
@@ -391,7 +392,7 @@ fn dispatch(
     now_ms: i64,
     password: Option<&str>,
 ) -> Result<Import, ImportError> {
-    match format {
+    let imported = match format {
         Format::OnePux => import_1pux(bytes, now_ms),
         Format::OnePasswordCsv => import_1password_csv(bytes, now_ms),
         Format::BitwardenJson => bitwarden::import(bytes, now_ms, password),
@@ -412,7 +413,9 @@ fn dispatch(
         Format::ProtonCsv => proton_csv::import(bytes, now_ms, password),
         Format::Beebeeb => beebeeb::import(bytes, now_ms, password),
         Format::Cxf => cxf::import(bytes, now_ms),
-    }
+    }?;
+    limits::check_entries(imported.items.len())?;
+    Ok(imported)
 }
 
 /// Best guess of the format from the file name and its first bytes (a few KiB is enough). `None` when

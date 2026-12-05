@@ -146,7 +146,7 @@ pub fn encrypt_item_with_key(
     item_id: &uuid::Uuid,
     item: &Item,
 ) -> Result<Vec<u8>, PassError> {
-    let json = serde_json::to_vec(item).map_err(|e| PassError::Format(e.to_string()))?;
+    let json = serde_json::to_vec(item).map_err(|e| crate::error::json_err(&e))?;
     let wrapped = raw_seal(
         key.as_bytes(),
         item_key.as_bytes(),
@@ -210,13 +210,13 @@ pub fn decrypt_item_keyed(
             )
             .map_err(|_| PassError::Decrypt)?;
             let item =
-                serde_json::from_slice(&json).map_err(|e| PassError::Format(e.to_string()))?;
+                serde_json::from_slice(&json).map_err(|e| crate::error::json_err(&e))?;
             Ok((item, Some(ik)))
         }
         _ => {
             let json = open(key.as_bytes(), envelope, &item_aad(vault_id, item_id))?;
             let item =
-                serde_json::from_slice(&json).map_err(|e| PassError::Format(e.to_string()))?;
+                serde_json::from_slice(&json).map_err(|e| crate::error::json_err(&e))?;
             Ok((item, None))
         }
     }
@@ -229,7 +229,7 @@ pub fn encrypt_item_v1(
     item_id: &uuid::Uuid,
     item: &Item,
 ) -> Result<Vec<u8>, PassError> {
-    let json = serde_json::to_vec(item).map_err(|e| PassError::Format(e.to_string()))?;
+    let json = serde_json::to_vec(item).map_err(|e| crate::error::json_err(&e))?;
     seal_random(key.as_bytes(), &json, &item_aad(vault_id, item_id))
 }
 
@@ -238,7 +238,7 @@ pub fn encrypt_vault_meta(
     vault_id: &uuid::Uuid,
     meta: &VaultMeta,
 ) -> Result<Vec<u8>, PassError> {
-    let json = serde_json::to_vec(meta).map_err(|e| PassError::Format(e.to_string()))?;
+    let json = serde_json::to_vec(meta).map_err(|e| crate::error::json_err(&e))?;
     seal_random(key.as_bytes(), &json, &vault_meta_aad(vault_id))
 }
 
@@ -248,7 +248,7 @@ pub fn decrypt_vault_meta(
     envelope: &[u8],
 ) -> Result<VaultMeta, PassError> {
     let json = open(key.as_bytes(), envelope, &vault_meta_aad(vault_id))?;
-    serde_json::from_slice(&json).map_err(|e| PassError::Format(e.to_string()))
+    serde_json::from_slice(&json).map_err(|e| crate::error::json_err(&e))
 }
 
 /// Wrap a vault key for the personal vault: sealed under `pass_root` with the vault-key AAD.
