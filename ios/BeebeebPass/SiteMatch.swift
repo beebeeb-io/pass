@@ -3,11 +3,36 @@ import Foundation
 // Shared site matching and login usage (task 57). Compiled into the app and the AutoFill extension.
 // Foundation has no public-suffix API (checked in the iOS 26 SDK), so the multi-label suffixes are embedded below.
 
-/// A page or app asking for a login: host plus path (empty for a domain identifier).
+/// A page or app asking for a login: host plus path (empty for a domain identifier), and the origin's scheme and
+/// effective port (the scheme's default port filled in; nil only for a scheme without a known default).
 struct SitePage: Equatable {
     var host: String
     var path: String
+    var scheme: String = "https"
+    var port: Int? = 443
     var label: String { host + path }
+
+    /// "scheme://host[:port]", the port only when it is not the scheme's default.
+    var origin: String {
+        let h = host.contains(":") ? "[" + host + "]" : host
+        let p = port.map { $0 == Site.defaultPort(scheme) ? "" : ":\($0)" } ?? ""
+        return scheme + "://" + h + p
+    }
+
+    /// How a new login saved for this page stores its website: host + path for https on 443 (a saved website with no
+    /// scheme reads as https), else the full origin, so a plain-http or other-port login stays exact for its page.
+    var savedWebsite: String {
+        scheme == "https" && port == 443 ? label : origin + path
+    }
+}
+
+/// What the system says an `ASCredentialServiceIdentifier` is (F1). The SDK (iOS 27.2) has `.domain`, `.URL` and,
+/// since iOS 26.2, `.app` (an App ID, verified against no domain). Only the first two may name a site.
+enum SiteIdentifierKind: Equatable {
+    case url
+    case domain
+    /// `.app` or a kind this build does not know: never a site, never a Best Match, never filled without a tap.
+    case untrusted
 }
 
 enum SiteMatch: Equatable {
@@ -22,21 +47,45 @@ enum Site {
     }
 
     /// URL identifiers keep their path (no query, fragment or trailing slash); a bare domain has an empty path.
+    /// Scheme and port come from the string (none: https on 443).
     nonisolated static func page(of identifier: String) -> SitePage? {
         guard let p = parts(of: identifier) else { return nil }
-        return SitePage(host: p.host, path: p.path)
+        return SitePage(host: p.host, path: p.path, scheme: p.scheme, port: p.port)
     }
 
-    nonisolated private static func parts(of s: String) -> (host: String, path: String)? {
+    /// The asking page for a service identifier of a known kind. `.url` is read as an origin (scheme, host, port, path);
+    /// `.domain` is a domain: https on the default port, no path; `.untrusted` is no page at all (the sheet then shows
+    /// only the searchable list and nothing is saved as a website).
+    nonisolated static func page(of identifier: String, kind: SiteIdentifierKind) -> SitePage? {
+        switch kind {
+        case .url: return page(of: identifier)
+        case .domain:
+            guard let p = parts(of: identifier) else { return nil }
+            return SitePage(host: p.host, path: "", scheme: "https", port: 443)
+        case .untrusted: return nil
+        }
+    }
+
+    nonisolated static func defaultPort(_ scheme: String) -> Int? {
+        switch scheme { case "https", "wss": return 443; case "http", "ws": return 80; default: return nil }
+    }
+
+    nonisolated private static func parts(of s: String) -> (scheme: String, host: String, port: Int?, path: String)? {
         // Scheme and host are case-insensitive; the path is not ("/Orgs/X" and "/orgs/x" can be two pages).
         let raw = s.trimmingCharacters(in: .whitespaces)
         guard !raw.isEmpty else { return nil }
         let withScheme = raw.contains("://") ? raw : "https://" + raw
         guard let c = URLComponents(string: withScheme), var h = c.host?.lowercased(), !h.isEmpty else { return nil }
         if h.hasPrefix("www.") { h.removeFirst(4) }
+        let scheme = (c.scheme ?? "https").lowercased()
         var path = c.path
         while path.hasSuffix("/") { path.removeLast() }
-        return (h, path)
+        return (scheme, h, c.port ?? defaultPort(scheme), path)
+    }
+
+    /// Same scheme and same effective port: the saved website and the page are one origin (with equal hosts).
+    nonisolated private static func sameOrigin(_ s: (scheme: String, host: String, port: Int?, path: String), _ page: SitePage) -> Bool {
+        s.scheme == page.scheme && s.port == page.port
     }
 
     nonisolated private static func isIP(_ h: String) -> Bool {
@@ -86,11 +135,13 @@ enum Site {
 
     nonisolated private static func segments(_ path: String) -> Int { path.split(separator: "/").count }
 
-    /// `.page`: same host and the saved path a prefix of the page's path on a segment boundary (any saved path when
-    /// the page has none). `.site`: same registrable domain otherwise. nil: no match.
+    /// `.page`: same origin (scheme, host, effective port) and the saved path a prefix of the page's path on a segment
+    /// boundary (any saved path when the page has none). `.site`: same registrable domain otherwise (a same-host login
+    /// for another scheme or port included). nil: no match.
     nonisolated static func match(saved url: String, page: SitePage) -> SiteMatch? {
         guard !page.host.isEmpty, let s = parts(of: url), !isPublicSuffix(s.host) else { return nil }
         if s.host == page.host {
+            if !sameOrigin(s, page) { return .site }
             if page.path.isEmpty || s.path.isEmpty || page.path == s.path || page.path.hasPrefix(s.path + "/") {
                 return .page(specificity: segments(s.path))
             }
@@ -105,6 +156,8 @@ enum Site {
     nonisolated static func tier(saved url: String, page: SitePage) -> (tier: MatchTier, depth: Int)? {
         guard !page.host.isEmpty, let s = parts(of: url), !isPublicSuffix(s.host) else { return nil }
         if s.host == page.host {
+            // Another scheme or port on the same host (https saved, http asked; :8443): listed, never a Best Match.
+            if !sameOrigin(s, page) { return (.hostOtherOrigin, 0) }
             if !s.path.isEmpty, page.path == s.path || page.path.hasPrefix(s.path + "/") { return (.page, segments(s.path)) }
             return (.host, 0)
         }
@@ -273,6 +326,8 @@ struct LoginUsage {
 //   1. a login saved for this exact page: same host and the saved path a prefix of the page's path on a segment
 //      boundary; the longest prefix wins
 //   2. a login saved for this exact host (any other path, or none)
+//   (groups 1 and 2 need the same origin: scheme, host and effective port; a saved website with no scheme is https)
+//   2b. a login saved for this host with another scheme or port (https saved, http asked; :8443): never Best match
 //   3. a login saved for a subdomain of this host (or for a parent host that is not the bare registrable domain)
 //   4. a login saved for the registrable domain (or another host under it)
 //   5. a login with no matching website that was picked here before (through search)
@@ -291,7 +346,7 @@ struct LoginUsage {
 
 /// The rule's groups, best first.
 enum MatchTier: Int, Comparable {
-    case page, host, subdomain, domain, usedHere
+    case page, host, hostOtherOrigin, subdomain, domain, usedHere
     static func < (a: MatchTier, b: MatchTier) -> Bool { a.rawValue < b.rawValue }
 }
 
@@ -337,6 +392,10 @@ enum LoginRank {
     static func sections(_ logins: [RankInput], page: SitePage, usage: [LoginUsage]) -> RankedSections {
         let all = ordered(logins, page: page, usage: usage)
         func row(_ r: RankedLogin) -> RankedRow {
+            // A same-host login for another scheme or port shows that origin ("http://host", "host:8443") as its chip.
+            if r.tier == .hostOtherOrigin, let o = r.url.flatMap({ Site.page(of: $0) }) {
+                return RankedRow(id: r.id, lastUsed: r.usedHere, chipHost: o.origin)
+            }
             let h = r.url.flatMap { Site.host(of: $0) }
             return RankedRow(id: r.id, lastUsed: r.usedHere, chipHost: h == page.host ? nil : h)
         }
