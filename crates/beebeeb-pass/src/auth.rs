@@ -10,10 +10,10 @@
 use beebeeb_core::auth_flow::sign_in::{PendingSecondFactor, SignIn, SignInStep};
 use beebeeb_core::auth_flow::{AuthFlowError, HttpRequest, HttpResponse, Method};
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
+use beebeeb_core::product_keys::{derive_product_key, Product, ProductKey};
 use core_flows::flows::{LockFlow, LockLevel, LockState as CoreLockState, StartFacts};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::error::PassError;
@@ -312,6 +312,8 @@ impl<D: HttpDriver> AuthSession<D> {
 
     /// Locks and forgets the session token locally. Server-side session revocation is the host's call.
     pub fn sign_out(&mut self) {
+        // The next account starts with no trace of this one's breach prefixes.
+        crate::health::clear_breach_cache();
         self.lock();
         self.second_factor = None;
         self.signed_in = false;

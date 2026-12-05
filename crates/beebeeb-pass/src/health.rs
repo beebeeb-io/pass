@@ -198,7 +198,7 @@ pub async fn health_report<D: HttpDriver, T: PassTransport, C: PassCache>(
 }
 
 /// Classification plus the breach lookups over already-collected items. Needs only the HTTP driver, so a host can call
-/// it with no session lock held (the lookups are network and paced).
+/// it with no session lock held (the lookups are network).
 pub async fn health_report_for_items<D: HttpDriver>(
     driver: &D,
     items: &[(Uuid, Uuid, Item)],
@@ -217,32 +217,30 @@ pub fn lock_epoch() -> u64 {
     LOCK_EPOCH.load(Ordering::SeqCst)
 }
 
-/// Forgets every cached breach answer and marks the session as locked for running reports. Called on lock and
-/// sign-out (the cache holds the 5-hex SHA-1 prefixes of the user's passwords).
-pub fn clear_breach_cache() {
+/// Stops every running report (they return `None` and drop their items). Called on lock. The breach cache stays:
+/// it holds only public range answers keyed by 5-hex SHA-1 prefixes that already went to the server (k-anonymity,
+/// about 20 bits of a hash each, never a suffix of ours), in memory only, so a report after unlock does not repeat up
+/// to 250 lookups. It is forgotten on sign-out ([`clear_breach_cache`]) and when the app process ends.
+pub fn end_running_reports() {
     LOCK_EPOCH.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Stops every running report and forgets every cached breach answer. Called on sign-out, so the next account
+/// starts with no trace of this one's prefixes.
+pub fn clear_breach_cache() {
+    end_running_reports();
     breach_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
 }
 
-/// As [`health_report_for_items`], but stops between steps and returns `None` once the session locked or signed
-/// out (the epoch moved past `epoch`): no result for a locked session. The caller then drops `items`.
-pub async fn health_report_for_items_until<D: HttpDriver>(
-    driver: &D,
-    items: &[(Uuid, Uuid, Item)],
-    now_ms: i64,
-    epoch: u64,
-) -> Option<HealthReport> {
-    let locked = || lock_epoch() != epoch;
-    if locked() {
-        return None;
-    }
-    let mut report = classify(items, now_ms);
-    // One lookup per distinct 5-hex prefix, never per item: the server allows 600 a hour per user, and each answer
-    // is padded to 64 KiB. A failed lookup ends the breach check (no loop of retries); the other lists stay.
-    let mut prefixes: BTreeMap<String, Vec<(String, Vec<usize>)>> = BTreeMap::new();
+/// Distinct 5-hex prefixes of the items' passwords, each with its distinct suffixes and the items behind them. One
+/// lookup per prefix, never per item: the server allows 600 a hour per user, and each answer is padded to 64 KiB.
+type Plan = BTreeMap<String, Vec<(String, Vec<usize>)>>;
+
+fn breach_plan(items: &[(Uuid, Uuid, Item)]) -> Plan {
+    let mut prefixes = Plan::new();
     for (i, (_, _, item)) in items.iter().enumerate() {
         if item.trashed.is_some() {
             continue;
@@ -257,38 +255,79 @@ pub async fn health_report_for_items_until<D: HttpDriver>(
             None => group.push((suffix, vec![i])),
         }
     }
+    prefixes
+}
+
+fn cached_range(prefix: &str) -> Option<Range> {
+    breach_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(prefix)
+        .cloned()
+}
+
+fn cache_range(prefix: &str, range: &Range) {
+    breach_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(prefix.to_string(), range.clone());
+}
+
+fn add_hits(group: &[(String, Vec<usize>)], found: &Range, hits: &mut Vec<usize>) {
+    for (suffix, idx) in group {
+        if found
+            .iter()
+            .any(|(s, c)| s.eq_ignore_ascii_case(suffix) && *c > 0)
+        {
+            hits.extend(idx);
+        }
+    }
+}
+
+fn push_hits(report: &mut HealthReport, items: &[(Uuid, Uuid, Item)], mut hits: Vec<usize>) {
+    hits.sort_unstable();
+    hits.dedup();
+    for i in hits {
+        report.breached.push(Flag {
+            vault_id: items[i].0,
+            item_id: items[i].1,
+        });
+    }
+}
+
+/// As [`health_report_for_items`], but stops between steps and returns `None` once the session locked or signed
+/// out (the epoch moved past `epoch`): no result for a locked session. The caller then drops `items`.
+/// One lookup at a time (wasm has no threads); native hosts use [`health_report_for_items_parallel`].
+pub async fn health_report_for_items_until<D: HttpDriver>(
+    driver: &D,
+    items: &[(Uuid, Uuid, Item)],
+    now_ms: i64,
+    epoch: u64,
+) -> Option<HealthReport> {
+    let locked = || lock_epoch() != epoch;
+    if locked() {
+        return None;
+    }
+    let mut report = classify(items, now_ms);
+    // A failed lookup ends the breach check (no loop of retries); the other lists stay.
+    let prefixes = breach_plan(items);
     let mut hits: Vec<usize> = Vec::new();
     let mut fresh = 0usize;
     for (prefix, group) in &prefixes {
         if locked() {
             return None;
         }
-        let cached = breach_cache()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(prefix)
-            .cloned();
-        let found = match cached {
+        let found = match cached_range(prefix) {
             Some(f) => f,
             None => {
                 if fresh >= MAX_LOOKUPS || now_ms < COOLDOWN_UNTIL.load(Ordering::Relaxed) {
                     report.breach_unavailable = true;
                     break;
                 }
-                if fresh > 0 {
-                    pace();
-                }
                 fresh += 1;
                 match fetch_range(driver, prefix).await {
                     Ok(f) => {
-                        if locked() {
-                            // Do not refill the cache a lock just cleared.
-                            return None;
-                        }
-                        breach_cache()
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(prefix.clone(), f.clone());
+                        cache_range(prefix, &f);
                         f
                     }
                     Err(e) => {
@@ -300,26 +339,114 @@ pub async fn health_report_for_items_until<D: HttpDriver>(
                 }
             }
         };
-        for (suffix, idx) in group {
-            if found
-                .iter()
-                .any(|(s, c)| s.eq_ignore_ascii_case(suffix) && *c > 0)
-            {
-                hits.extend(idx);
-            }
-        }
+        add_hits(group, &found, &mut hits);
     }
     if locked() {
         return None;
     }
-    hits.sort_unstable();
-    for i in hits {
-        report.breached.push(Flag {
-            vault_id: items[i].0,
-            item_id: items[i].1,
-        });
-    }
+    push_hits(&mut report, items, hits);
     Some(report)
+}
+
+/// Breach lookups the native report keeps in flight at once. With about 85 ms a lookup, 250 new prefixes take about
+/// 3.5 s instead of the 31 s one at a time with a 40 ms gap took (TF 2128). Six also bounds the burst the server sees.
+#[cfg(not(target_arch = "wasm32"))]
+pub const LOOKUPS_IN_FLIGHT: usize = 6;
+
+/// As [`health_report_for_items_until`], with up to `in_flight` lookups running at once on scoped threads (the
+/// native drivers answer synchronously). Cached prefixes need no lookup. A failed lookup (429, 503, offline) starts
+/// the cooldown and stops new lookups; those already in flight finish, and the report says `breach_unavailable`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn health_report_for_items_parallel<D: HttpDriver + Clone + Send>(
+    driver: &D,
+    items: &[(Uuid, Uuid, Item)],
+    now_ms: i64,
+    epoch: u64,
+    in_flight: usize,
+) -> Option<HealthReport> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    let locked = || lock_epoch() != epoch;
+    if locked() {
+        return None;
+    }
+    let mut report = classify(items, now_ms);
+    let prefixes = breach_plan(items);
+    let mut found: HashMap<&str, Range> = HashMap::new();
+    let mut todo: Vec<&str> = Vec::new();
+    for prefix in prefixes.keys() {
+        match cached_range(prefix) {
+            Some(r) => {
+                found.insert(prefix, r);
+            }
+            None => todo.push(prefix),
+        }
+    }
+    if todo.len() > MAX_LOOKUPS {
+        todo.truncate(MAX_LOOKUPS);
+        report.breach_unavailable = true;
+    }
+    if !todo.is_empty() && now_ms < COOLDOWN_UNTIL.load(Ordering::Relaxed) {
+        todo.clear();
+        report.breach_unavailable = true;
+    }
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let got: Mutex<Vec<(&str, Range)>> = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..in_flight.max(1).min(todo.len()) {
+            let d = driver.clone();
+            let (next, failed, got, todo, locked) = (&next, &failed, &got, &todo, &locked);
+            s.spawn(move || loop {
+                if failed.load(Ordering::SeqCst) || locked() {
+                    break;
+                }
+                let Some(prefix) = todo.get(next.fetch_add(1, Ordering::SeqCst)) else {
+                    break;
+                };
+                match block_on(fetch_range(&d, prefix)) {
+                    Ok(r) => {
+                        cache_range(prefix, &r);
+                        got.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push((prefix, r));
+                    }
+                    Err(e) => {
+                        COOLDOWN_UNTIL
+                            .store(now_ms.saturating_add(cooldown_ms(&e)), Ordering::Relaxed);
+                        failed.store(true, Ordering::SeqCst);
+                    }
+                }
+            });
+        }
+    });
+    if locked() {
+        return None;
+    }
+    if failed.load(Ordering::SeqCst) {
+        report.breach_unavailable = true;
+    }
+    found.extend(got.into_inner().unwrap_or_else(|e| e.into_inner()));
+    let mut hits = Vec::new();
+    for (prefix, group) in &prefixes {
+        if let Some(r) = found.get(prefix.as_str()) {
+            add_hits(group, r, &mut hits);
+        }
+    }
+    push_hits(&mut report, items, hits);
+    Some(report)
+}
+
+/// Polls a future that completes without waiting (the native drivers answer synchronously).
+#[cfg(not(target_arch = "wasm32"))]
+fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::yield_now();
+    }
 }
 
 /// New lookups one report may make (the server's limit is 600 an hour; the rest is cached and finished next time).
@@ -347,12 +474,6 @@ fn cooldown_ms(e: &PassError) -> i64 {
         }
         _ => 10 * 60 * 1000,
     }
-}
-
-/// A short gap between lookups, so 250 of them do not arrive as one burst.
-fn pace() {
-    #[cfg(not(target_arch = "wasm32"))]
-    std::thread::sleep(std::time::Duration::from_millis(40));
 }
 
 fn sha1_split(password: &str) -> (String, String) {
