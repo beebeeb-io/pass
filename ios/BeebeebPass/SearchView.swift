@@ -67,7 +67,7 @@ struct SearchView: View {
             .searchFocused($focused)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
-            .overlay { if typed && results.isEmpty { none } }
+            .overlay { if typed && results.isEmpty && index.loaded { none } }
             .scrollDismissesKeyboard(.interactively)
             .environmentObject(shares)
             // One tap on the search tab: the field is up with the keyboard (when the system has not raised it itself).

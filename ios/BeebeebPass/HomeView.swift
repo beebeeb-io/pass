@@ -67,7 +67,9 @@ struct HomeView: View {
         return nil
     }
     private var caption: String { scopeName ?? String(localized: "All vaults") }
-    private var empty: Bool { index.all.isEmpty && !index.loading && !appBusy }
+    private var empty: Bool { index.loaded && index.all.isEmpty && appItems.isEmpty && !index.loading && !appBusy }
+    /// Nothing to show yet and the index has not finished its first read: a skeleton, never the empty state.
+    private var skeleton: Bool { !index.loaded && index.all.isEmpty && appItems.isEmpty }
     /// Every item of the scope. Guus on 2093: the list read "All items · 0" while the vault list held 973. The index fills in the
     /// background (it can lag behind the selected vault's own list, or hold a scope that matches nothing), so Home falls back to
     /// the whole index, then to the selected vault's list, rather than showing nothing.
@@ -104,6 +106,8 @@ struct HomeView: View {
                         .accessibilityIdentifier("home-empty-import")
                 }
                 .accessibilityIdentifier("home-empty")
+            } else if skeleton {
+                SkeletonList()
             } else {
                 list.safeAreaInset(edge: .top, spacing: 0) { filterChip }
             }

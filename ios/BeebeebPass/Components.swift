@@ -222,3 +222,49 @@ struct PasskeyBadge: View {
         }
     }
 }
+
+// MARK: skeleton (pass-ios-items-autofill 20)
+
+/// One placeholder row: the real item row's layout and height (monogram, title, subtitle), shimmering unless Reduce Motion is on.
+struct SkeletonRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 40
+    @State private var dim = false
+    var body: some View {
+        HStack(spacing: Space.md) {
+            RoundedRectangle(cornerRadius: side * 11 / 40, style: .continuous).frame(width: side, height: side)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: "Placeholder title")
+                Text(verbatim: "placeholder subtitle").font(.subheadline)
+            }
+            .redacted(reason: .placeholder)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .foregroundStyle(.quaternary)
+        .opacity(dim ? 0.45 : 1)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dim = true }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// A few skeleton rows for an embedded section.
+struct SkeletonRows: View {
+    let count: Int
+    var body: some View { ForEach(0..<count, id: \.self) { _ in SkeletonRow() } }
+}
+
+/// The Home list before the vault index has loaded.
+struct SkeletonList: View {
+    var body: some View {
+        List { Section { SkeletonRows(count: 12) } }
+            .listStyle(.insetGrouped)
+            .scrollDisabled(true)
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("Loading your items"))
+            .accessibilityIdentifier("home-skeleton")
+    }
+}

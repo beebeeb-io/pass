@@ -51,7 +51,8 @@ struct VaultsTabView: View {
             }
             Section("Vaults") {
                 ForEach(index.vaults) { v in vaultRow(v) }
-                if index.vaults.isEmpty && !index.loading {
+                if index.vaults.isEmpty && !index.loaded { SkeletonRows(count: 2) }
+                if index.vaults.isEmpty && index.loaded && !index.loading {
                     ContentUnavailableView {
                         Label("No vaults", systemImage: "lock.rectangle.stack")
                     } description: {

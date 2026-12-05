@@ -25,6 +25,9 @@ final class VaultIndex: ObservableObject {
     /// The account-menu vault filter. In memory only: every cold start begins at "All vaults".
     @Published var scope: VaultScope = .all
     @Published private(set) var loading = false
+    /// True once a refresh pass has finished since the last clear (pass-ios-items-autofill 20). "No items" may show only then:
+    /// before it, an empty `all` means "not read yet", and Home, Search and Vaults show a skeleton instead.
+    @Published private(set) var loaded = false
 
     /// Per vault: the list and the revision it was pulled at, so the next refresh pulls only the rows since.
     private var held: [String: Held] = [:]
@@ -69,7 +72,7 @@ final class VaultIndex: ObservableObject {
     private func refreshOnce(app: AppModel) async {
         guard Self.canRefresh(stage: app.stage) else { return }
         let s = app.session, list = app.vaults, cached = !app.localUnlocked, gen = generation, have = held, shownAll = all, shownVaults = vaults
-        guard !list.isEmpty else { publish(Built(vaults: [], held: [:], all: [], texts: [:])); return }
+        guard !list.isEmpty else { publish(Built(vaults: [], held: [:], all: [], texts: [:])); loaded = true; return }
         loading = true
         let built: Built? = await Task.detached(priority: .utility) { () -> Built? in
             var next: [String: Held] = [:]
@@ -98,6 +101,7 @@ final class VaultIndex: ObservableObject {
             return b
         }.value
         loading = false
+        if gen == generation { loaded = true }
         guard let built, gen == generation, app.session === s, Self.canRefresh(stage: app.stage) else { return }
         publish(built)
     }
@@ -105,7 +109,7 @@ final class VaultIndex: ObservableObject {
     /// Drops every decrypted item and search text. Called by lock and sign-out.
     func clear() {
         generation += 1
-        all = []; vaults = []; held = [:]; texts = [:]; loading = false
+        all = []; vaults = []; held = [:]; texts = [:]; loading = false; loaded = false
     }
 
     /// Refresh only on an unlocked app (or the offline create, whose first load runs before the stage turns unlocked).
