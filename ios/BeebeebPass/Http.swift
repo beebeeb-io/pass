@@ -57,6 +57,9 @@ final class URLSessionFetch: HttpFetch {
         return HttpBytesReply(status: status, body: data)
     }
 
+    /// The token of the latest request, for the live socket. Never log or persist it.
+    var currentToken: String? { lock.lock(); defer { lock.unlock() }; return lastToken }
+
     /// Best-effort server-side revoke (POST /v1/auth/logout) with the last token the session used. The
     /// uniffi session has no remote sign-out, so the host does it; blocking, call off the main thread.
     func revoke() {
