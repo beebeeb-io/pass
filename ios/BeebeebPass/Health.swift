@@ -23,6 +23,9 @@ struct HealthSummary {
     /// The breach lookup did not run or stopped early (no corpus on the server, rate limit, offline): every other list is complete.
     var breachUnavailable: Bool { obj["breach_unavailable"] as? Bool ?? false }
     var total: Int { ["weak", "reused", "http", "missing2fa", "old"].reduce(0) { $0 + count($1) } }
+    /// A local-only summary whose breach lookups failed: shown as "not available yet".
+    func breachFailed() -> HealthSummary { var o = obj; o["breach_unavailable"] = true; return HealthSummary(obj: o) }
+    init(obj: [String: Any]) { self.obj = obj }
 }
 
 /// Settings > Health: the same content as the Health tab (one copy of the logic).
@@ -92,6 +95,8 @@ final class HealthStore: ObservableObject {
     @Published var summary: HealthSummary?
     @Published var checkedAt: Date?
     @Published var failed = false
+    /// The summary holds the local lists only; the breach lookups are still running.
+    @Published var breachPending = false
     /// Bumped by `clear()`: a report that began before it is not published.
     private var generation = 0
     private var running = false
@@ -118,16 +123,23 @@ final class HealthStore: ObservableObject {
 
     private func run(app: AppModel) async {
         let s = app.session, ids = app.vaults.map(\.id), gen = generation
+        // Health slow: the local lists (weak, reused, old, ...) come from the cache at once; the breach lookups follow.
+        if summary == nil, !app.localUnlocked,
+           let local = try? await Task.detached(priority: .userInitiated, operation: { try s.healthReportLocal(vaultIds: ids) }).value,
+           gen == generation, app.session === s, VaultIndex.canRefresh(stage: app.stage), summary == nil {
+            summary = HealthSummary(json: local); breachPending = true
+        }
         let json = await Perf.time("health.report") { try? await Task.detached(priority: .utility, operation: { try s.healthReport(vaultIds: ids) }).value }
         guard gen == generation, app.session === s, VaultIndex.canRefresh(stage: app.stage) else { return }
-        guard let json else { failed = summary == nil; return }
+        breachPending = false
+        guard let json else { failed = summary == nil; if summary != nil { summary = summary.map { $0.breachFailed() } }; return }
         failed = false; summary = HealthSummary(json: json); checkedAt = Date()
     }
 
     func clear() {
         generation += 1
         reportedCount = -1
-        summary = nil; checkedAt = nil; failed = false
+        summary = nil; checkedAt = nil; failed = false; breachPending = false
     }
 }
 
@@ -236,6 +248,7 @@ struct HealthTabView: View {
     @ViewBuilder private func row(_ r: Row, _ sum: HealthSummary, offline: Bool) -> some View {
         let noCheck = r.key == "breached" && offline
         let unavailable = r.key == "breached" && !offline && sum.breachUnavailable
+        let pending = r.key == "breached" && !offline && store.breachPending
         let n = sum.itemCount(r.key), c = tint(r.key)
         let label: some View = HStack(spacing: 12) {
             Image(systemName: noCheck || unavailable ? "icloud.slash" : r.symbol).font(.body.weight(.semibold))
@@ -244,12 +257,13 @@ struct HealthTabView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(noCheck ? "Breach check needs sync" : unavailable ? "Breach check not available yet" : String(localized: r.title)).font(.body)
-                Text(noCheck ? "Sync to check breaches" : unavailable ? "Pull down to retry later" : String(localized: r.sub)).font(.subheadline).foregroundStyle(.secondary)
+                Text(noCheck ? "Sync to check breaches" : pending ? "Checking known breaches" : unavailable ? "Pull down to retry later" : String(localized: r.sub)).font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            if !noCheck && !(unavailable && n == 0) { Text(verbatim: n.formatted()).foregroundStyle(.secondary) }
+            if pending { ProgressView().accessibilityIdentifier("health-breach-pending") }
+            else if !noCheck && !(unavailable && n == 0) { Text(verbatim: n.formatted()).foregroundStyle(.secondary) }
         }
-        if noCheck || (unavailable && n == 0) {
+        if noCheck || pending || (unavailable && n == 0) {
             label.accessibilityElement(children: .combine).accessibilityIdentifier("health-tab-breached")
         } else {
             NavigationLink {
