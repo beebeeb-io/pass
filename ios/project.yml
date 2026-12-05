@@ -35,10 +35,15 @@ settings:
     BB_API_BASE_prod: "https://api.beebeeb.io/api"
     BB_API_BASE_test: "http://localhost:3001/api"
     BB_API_BASE: $(BB_API_BASE_$(PASS_VARIANT))
+    # APNs: development for Debug and the test variant, production for the prod Release (entitlement aps-environment, Info.plist BBApsEnv).
+    BB_APS_ENV_prod: production
+    BB_APS_ENV_test: development
+    BB_APS_ENV: $(BB_APS_ENV_$(PASS_VARIANT))
   configs:
     Debug:
       BB_LOCAL_NETWORKING: "YES"
       BB_API_BASE: "http://localhost:3001/api"
+      BB_APS_ENV: development
 targets:
   BeebeebPass:
     type: application

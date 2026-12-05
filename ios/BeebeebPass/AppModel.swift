@@ -244,6 +244,7 @@ final class AppModel: ObservableObject {
         stage = .unlocked
         loadPeers()
         live.start()
+        PushSync.shared.accountUnlocked(self)
         await loadVaults()
     }
 
@@ -270,6 +271,7 @@ final class AppModel: ObservableObject {
         #endif
         loadPeers()
         live.start()
+        PushSync.shared.accountUnlocked(self)
         await loadVaults(ahead: ahead)
         #if DEBUG
         Self.timing.notice("faceid_to_loaded_ms=\(Int(Date().timeIntervalSince(matchedAt) * 1000))")
@@ -323,6 +325,7 @@ final class AppModel: ObservableObject {
         stage = .unlocked
         loadPeers()
         live.start()
+        PushSync.shared.accountUnlocked(self)
         await loadVaults(ahead: ahead)
     }
 
@@ -459,6 +462,7 @@ final class AppModel: ObservableObject {
         linkTask?.cancel(); wantsLink = false; link = nil
         live.stop()
         let f = fetch
+        await PushSync.shared.signingOut(fetch: f)   // before the revoke: the delete needs the bearer
         _ = await run({ f.revoke(); return true })
         await pendingLock?.value
         await PasskeyIdentities.clear()   // po-i16
