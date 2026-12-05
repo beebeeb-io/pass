@@ -58,6 +58,8 @@ export interface SessionLike {
   unlockSealed(sealed: Uint8Array, password: string): void
   listVaults(): Promise<any>
   pullItems(vaultId: string, since: number): Promise<any>
+  /** Cached incremental pull; rows shaped like pullItems. Do not run beside an upload (borrow guard). */
+  pullChanged?(vaultId: string): Promise<{ revision: number; items: Array<{ id: string; revision: number; deleted: boolean; item?: any }> }>
   saveItem(vaultId: string, itemId: string, item: unknown, baseRevision: number): Promise<number>
   deleteItem(vaultId: string, itemId: string, baseRevision: number): Promise<number>
   importCommit?(vaultId: string, format: string, data: Uint8Array): Promise<any>
@@ -162,6 +164,13 @@ export interface SessionLike {
   lastSynced?(): number
 }
 /** The wasm calls this as (method, path, body, token); we add the base URL and the bearer token. */
+/** wasm `parseLiveEvent`: a Pass socket frame, or null for anything else. */
+export type LiveEventInfo = { vaultId: string; kind: 'vault'; revision: number } | { vaultId: string; kind: 'usage'; version: number }
+export type ParseLiveEvent = (text: string) => LiveEventInfo | null
+/** wasm `liveBackoffMs`: reconnect delay in ms (1 s doubling to 30 s, +-20 % jitter). */
+export type LiveBackoffMs = (attempt: number) => number
+/** wasm `liveUrl`: socket URL for an API base; the caller adds the token. */
+export type LiveUrl = (apiBase: string) => string
 export type FetchDriver = (method: string, path: string, body?: string, token?: string) => Promise<{ status: number; body: string }>
 export type SessionFactory = (driver: FetchDriver) => Promise<SessionLike>
 
