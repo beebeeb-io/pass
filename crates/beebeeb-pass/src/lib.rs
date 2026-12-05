@@ -20,6 +20,7 @@ pub mod health;
 pub mod history;
 pub mod http;
 pub mod link;
+pub mod live;
 pub mod local;
 pub mod lock;
 pub mod merge;

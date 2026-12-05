@@ -20,6 +20,7 @@ pub mod health;
 pub mod history;
 pub mod items;
 pub mod link;
+pub mod live;
 pub mod lock;
 pub mod pair;
 pub mod passkey;
