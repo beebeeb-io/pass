@@ -48,33 +48,46 @@ final class LiveSync {
         return c.url
     }
 
+    private var delay = 1.0
+    private var opened = false
+
     private func run() async {
-        var delay = 1.0
+        delay = 1.0
         while !Task.isCancelled {
             guard let token = app.appFetch.currentToken, let u = url(token: token) else {
                 try? await Task.sleep(nanoseconds: 1_000_000_000); continue
             }
-            let s = URLSession(configuration: .ephemeral)
+            // The server sends no frame of its own on connect, so "open" (and the connect refresh, which picks up the
+            // changes missed while disconnected) comes from the handshake, not from the first event.
+            let watch = OpenWatch()
+            let s = URLSession(configuration: .ephemeral, delegate: watch, delegateQueue: nil)
             let t = s.webSocketTask(with: u)
-            session = s; task = t
+            watch.onOpen = { [weak self] in Task { @MainActor in self?.didOpen(t) } }
+            session = s; task = t; opened = false
             t.resume()
-            var opened = false
             do {
                 while !Task.isCancelled {
                     let msg = try await t.receive()
-                    if !opened { opened = true; delay = 1; Self.log.notice("live: open"); scheduleRefresh(reason: "connect") }
+                    didOpen(t)
                     if case .string(let text) = msg { handle(text) }
                     else if case .data(let data) = msg, let text = String(data: data, encoding: .utf8) { handle(text) }
                 }
             } catch {
                 if Task.isCancelled { return }
-                Self.log.notice("live: closed, retry in \(Int(delay))s")
+                Self.log.notice("live: closed, retry in \(Int(self.delay))s")
             }
             close()
             if Task.isCancelled { return }
             try? await Task.sleep(nanoseconds: UInt64((delay + Double.random(in: 0...(delay / 2))) * 1_000_000_000))
             delay = min(delay * 2, 30)
         }
+    }
+
+    private func didOpen(_ t: URLSessionWebSocketTask) {
+        guard task === t, !opened else { return }
+        opened = true; delay = 1
+        Self.log.notice("live: open")
+        scheduleRefresh(reason: "connect")
     }
 
     // MARK: frames
@@ -125,5 +138,13 @@ final class LiveSync {
             Self.log.notice("live: refresh \(reason, privacy: .public)")
             await self.app.loadVaults()
         }
+    }
+}
+
+/// Reports the WebSocket handshake (URLSession calls its delegate on its own queue).
+private final class OpenWatch: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+    var onOpen: (() -> Void)?
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+        onOpen?()
     }
 }
