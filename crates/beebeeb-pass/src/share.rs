@@ -1113,7 +1113,7 @@ pub async fn open_shared_item<D: HttpDriver>(
         &item_aad_v2(&vault_id, &item_id),
     )
     .map_err(|_| PassError::Decrypt)?;
-    Ok((item_id, serde_json::from_slice(&json).map_err(pass_err)?))
+    Ok((item_id, serde_json::from_slice(&json).map_err(|e| crate::error::json_err(&e))?))
 }
 
 #[cfg(test)]

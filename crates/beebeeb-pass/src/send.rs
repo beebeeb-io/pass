@@ -123,7 +123,7 @@ pub async fn send_create<D: HttpDriver, T: PassTransport, C: PassCache>(
         .item;
     // A Send carries the item only: attachments stay behind, so do the item key and history.
     snapshot.attachments.clear();
-    let json = serde_json::to_vec(&snapshot).map_err(|e| PassError::Format(e.to_string()))?;
+    let json = serde_json::to_vec(&snapshot).map_err(|e| crate::error::json_err(&e))?;
 
     let id = Uuid::new_v4().to_string();
     let mut key = [0u8; 32];
@@ -139,7 +139,7 @@ pub async fn send_create<D: HttpDriver, T: PassTransport, C: PassCache>(
         max_views,
         password,
     };
-    let body = serde_json::to_string(&body).map_err(|e| PassError::Format(e.to_string()))?;
+    let body = serde_json::to_string(&body).map_err(|e| crate::error::json_err(&e))?;
     let (status, text) = auth
         .driver()
         .request("POST", "/v1/pass/send", Some(body))
@@ -213,5 +213,5 @@ pub async fn send_open<D: HttpDriver>(
     let sealed = unb64(&opened.ciphertext)?;
     let json = open_raw_with_aad(&FileKey::from_bytes(key), &sealed, &aad(id))
         .map_err(|_| PassError::Decrypt)?;
-    serde_json::from_slice(&json).map_err(|e| PassError::Format(e.to_string()))
+    serde_json::from_slice(&json).map_err(|e| crate::error::json_err(&e))
 }

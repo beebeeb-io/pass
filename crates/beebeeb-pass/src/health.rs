@@ -1,7 +1,7 @@
 //! Password health: weak (zxcvbn), reused, http, missing 2FA, old and breached (k-anonymity via our own
 //! `GET /v1/pass/breach/{prefix}`; the password never leaves the device).
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -204,6 +204,41 @@ pub async fn health_report_for_items<D: HttpDriver>(
     items: &[(Uuid, Uuid, Item)],
     now_ms: i64,
 ) -> HealthReport {
+    health_report_for_items_until(driver, items, now_ms, lock_epoch())
+        .await
+        .unwrap_or_default()
+}
+
+/// Bumped on every lock and sign-out (and by [`clear_breach_cache`]). A host reads it while it still holds the
+/// session lock, next to the items it collects, and hands it to [`health_report_for_items_until`].
+static LOCK_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+pub fn lock_epoch() -> u64 {
+    LOCK_EPOCH.load(Ordering::SeqCst)
+}
+
+/// Forgets every cached breach answer and marks the session as locked for running reports. Called on lock and
+/// sign-out (the cache holds the 5-hex SHA-1 prefixes of the user's passwords).
+pub fn clear_breach_cache() {
+    LOCK_EPOCH.fetch_add(1, Ordering::SeqCst);
+    breach_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
+/// As [`health_report_for_items`], but stops between steps and returns `None` once the session locked or signed
+/// out (the epoch moved past `epoch`): no result for a locked session. The caller then drops `items`.
+pub async fn health_report_for_items_until<D: HttpDriver>(
+    driver: &D,
+    items: &[(Uuid, Uuid, Item)],
+    now_ms: i64,
+    epoch: u64,
+) -> Option<HealthReport> {
+    let locked = || lock_epoch() != epoch;
+    if locked() {
+        return None;
+    }
     let mut report = classify(items, now_ms);
     // One lookup per distinct 5-hex prefix, never per item: the server allows 600 a hour per user, and each answer
     // is padded to 64 KiB. A failed lookup ends the breach check (no loop of retries); the other lists stay.
@@ -225,6 +260,9 @@ pub async fn health_report_for_items<D: HttpDriver>(
     let mut hits: Vec<usize> = Vec::new();
     let mut fresh = 0usize;
     for (prefix, group) in &prefixes {
+        if locked() {
+            return None;
+        }
         let cached = breach_cache()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -243,6 +281,10 @@ pub async fn health_report_for_items<D: HttpDriver>(
                 fresh += 1;
                 match fetch_range(driver, prefix).await {
                     Ok(f) => {
+                        if locked() {
+                            // Do not refill the cache a lock just cleared.
+                            return None;
+                        }
                         breach_cache()
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -267,6 +309,9 @@ pub async fn health_report_for_items<D: HttpDriver>(
             }
         }
     }
+    if locked() {
+        return None;
+    }
     hits.sort_unstable();
     for i in hits {
         report.breached.push(Flag {
@@ -274,7 +319,7 @@ pub async fn health_report_for_items<D: HttpDriver>(
             item_id: items[i].1,
         });
     }
-    report
+    Some(report)
 }
 
 /// New lookups one report may make (the server's limit is 600 an hour; the rest is cached and finished next time).

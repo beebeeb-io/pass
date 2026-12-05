@@ -17,7 +17,7 @@ pub async fn products<D: HttpDriver>(auth: &AuthSession<D>) -> Result<Vec<String
     if !(200..300).contains(&status) {
         return Err(TransportError::Http { status, body: text }.into());
     }
-    let me: Value = serde_json::from_str(&text).map_err(|e| PassError::Format(e.to_string()))?;
+    let me: Value = serde_json::from_str(&text).map_err(|e| crate::error::json_err(&e))?;
     Ok(parse_products(&me))
 }
 

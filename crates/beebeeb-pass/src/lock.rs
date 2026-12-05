@@ -53,6 +53,8 @@ pub fn lock_state<D: HttpDriver>(auth: &AuthSession<D>) -> LockState {
 
 /// Drops every key and the token from memory; keeps the sealed values in KV.
 pub fn lock<D: HttpDriver>(auth: &mut AuthSession<D>) {
+    // The breach cache holds prefixes of the user's passwords, and a running health report holds decrypted items.
+    crate::health::clear_breach_cache();
     auth.apply_ended();
     auth.lock();
 }

@@ -33,7 +33,7 @@ impl PassSession {
         }
         // Hold the session lock only to sync and read the cache; the classification and the (network, paced)
         // breach lookups run after it is released, so other calls (item open, load items) are never blocked.
-        let (driver, items) = {
+        let (driver, items, epoch) = {
             let mut g = self.ga()?;
             let g = &mut *g;
             for id in &ids {
@@ -42,13 +42,21 @@ impl PassSession {
             (
                 g.auth.driver().clone(),
                 core::collect_items(g.client.cache(), &ids)?,
+                core::lock_epoch(),
             )
         };
-        json(&block_on(core::health_report_for_items(
+        // A lock or sign-out while the lookups run stops the report: no result, and `items` is dropped here.
+        let report = block_on(core::health_report_for_items_until(
             &driver,
             &items,
             now_ms(),
-        )))
+            epoch,
+        ));
+        drop(items);
+        match report {
+            Some(r) => json(&r),
+            None => Err(beebeeb_pass::PassError::Locked.into()),
+        }
     }
 
     /// How many times the password appears in known breaches (0 = none).
