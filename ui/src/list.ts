@@ -1,6 +1,6 @@
 // Pure list helpers for the screens (no DOM, no chrome.*).
-import { urlMatches } from './detect.ts'
-import type { Item, ItemRow, ItemType } from './pass.ts'
+import { hostOf, urlMatches } from './detect.ts'
+import type { Item, ItemRow, ItemType, UsedMap } from './pass.ts'
 
 export function filterItems(rows: ItemRow[], type: ItemType | 'all', q: string): ItemRow[] {
   const n = q.trim().toLowerCase()
@@ -52,12 +52,18 @@ export function subtitle(item: Item): string {
 export function siteRows(rows: ItemRow[], pageUrl: string): ItemRow[] {
   return rows.filter((r) => r.item.type === 'login' && r.item.urls.some((u) => urlMatches(u, pageUrl)))
 }
-/** Most recently opened first; ids that no longer exist are dropped. */
-export function recentRows(rows: ItemRow[], ids: string[], max = 3): ItemRow[] {
-  const byId = new Map(rows.map((r) => [r.id, r]))
-  return ids.map((i) => byId.get(i)).filter((r): r is ItemRow => !!r).slice(0, max)
+/** Newest use of an item over all its keys (ms), 0 when never. */
+export const newestUse = (keys: Record<string, number> | undefined): number => Math.max(0, ...Object.values(keys ?? {}))
+/** Most recently used first (synced uses: item id → key → ms); items never used or gone are dropped. */
+export function recentRows(rows: ItemRow[], used: UsedMap, max = 3): ItemRow[] {
+  return rows.map((r) => ({ r, at: newestUse(used[r.id]) })).filter((x) => x.at > 0).sort((a, b) => b.at - a.at).slice(0, max).map((x) => x.r)
 }
-export const pushRecent = (ids: string[], id: string, max = 8) => [id, ...ids.filter((i) => i !== id)].slice(0, max)
+/** The key a use is stored under (as iOS SiteMatch builds it: lowercase host, no www.): the page host for a fill, else the
+ *  item's first URL host, else `app`. */
+export function usageKey(item: Pick<Item, 'urls'>, pageUrl?: string): string {
+  const host = (u: string) => hostOf(u).replace(/^www\./, '')
+  return (pageUrl && host(pageUrl)) || host(item.urls?.[0] ?? '') || 'app'
+}
 
 export const TYPE_LABEL: Record<ItemType, string> = { login: 'Login', note: 'Note', card: 'Card', identity: 'Identity',
   password: 'Password', custom: 'Custom', wifi: 'Wi-Fi', ssh: 'SSH key', passport: 'Passport',

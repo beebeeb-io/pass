@@ -1,5 +1,5 @@
 // The item list column: letter groups with an index rail, type chips, ListFilter, pinned on top, row menu, trash view.
-import { applyFilter, daysLeft, expiryState, expiryEnd, listSections, purgeable, railLetters, subtitle, TRASH_DAYS, CHIP_TYPES, TYPE_PLURAL } from '../list.ts'
+import { applyFilter, daysLeft, expiryState, expiryEnd, listSections, purgeable, railLetters, subtitle, usageKey, TRASH_DAYS, CHIP_TYPES, TYPE_PLURAL } from '../list.ts'
 import type { Item, ItemRow, ItemType, Vault } from '../pass.ts'
 import { t } from '../i18n.ts'
 import { safeHref } from './item.ts'
@@ -55,8 +55,9 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     try { for (const r of list) await ctx.pass.deleteItem(vid, r.id, r.revision); toast(done) } catch (e) { toast(ctx.fail(e)) }
     await reload()
   }
-  const copyField = (label: string, val: string | undefined, none: string) => () =>
-    val ? copyText(ctx.pass, val, t(label)) : toast(t(none))
+  const copied = (r: ItemRow) => void ctx.pass.recordUse(vid, r.id, usageKey(r.item), Date.now())
+  const copyField = (r: ItemRow, label: string, val: string | undefined, none: string) => () =>
+    val ? (copied(r), copyText(ctx.pass, val, t(label))) : toast(t(none))
 
   function groups(r: ItemRow): MenuItem[][] {
     const i = r.item
@@ -70,10 +71,10 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     const site = i.urls[0] ? safeHref(i.urls[0]) : undefined
     return [
       [{ label: t('itemlist.open'), hint: '\u21b5', run: () => ctx.select(r.id) },
-        ...(usernameOf(i) ? [{ label: t('itemlist.copyUser'), hint: mod + 'U', run: copyField('itemlist.labelUser', usernameOf(i), 'itemlist.noUser') }] : []),
-        ...(passwordOf(i) ? [{ label: t('itemlist.copyPass'), hint: shift + mod + 'C', run: copyField('itemlist.labelPass', passwordOf(i), 'itemlist.noPass') }] : []),
+        ...(usernameOf(i) ? [{ label: t('itemlist.copyUser'), hint: mod + 'U', run: copyField(r, 'itemlist.labelUser', usernameOf(i), 'itemlist.noUser') }] : []),
+        ...(passwordOf(i) ? [{ label: t('itemlist.copyPass'), hint: shift + mod + 'C', run: copyField(r, 'itemlist.labelPass', passwordOf(i), 'itemlist.noPass') }] : []),
         ...(i.totp ? [{ label: t('itemlist.copyCode'), hint: alt + mod + 'C', run: async () => {
-          try { await copyText(ctx.pass, (await ctx.pass.totp(i.totp!)).code, t('itemlist.labelCode')) } catch (e) { toast(ctx.fail(e)) } } }] : []),
+          try { const c = (await ctx.pass.totp(i.totp!)).code; copied(r); await copyText(ctx.pass, c, t('itemlist.labelCode')) } catch (e) { toast(ctx.fail(e)) } } }] : []),
         ...(site ? [{ label: t('itemlist.openSite'), hint: shift + mod + 'O', run: () => { window.open(site, '_blank', 'noopener,noreferrer') } }] : [])],
       [{ label: t('itemlist.share'), hint: shift + mod + 'S', run: () => ctx.go({ k: 'share', vaultId: vid, itemId: r.id }) },
         { label: t('itemlist.edit'), hint: mod + 'E', run: () => ctx.go({ k: 'edit', row: r, type: i.type }) }],

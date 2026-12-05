@@ -45,6 +45,8 @@ export function remotePass(wa: Webauthn = browserWebauthn): PassApi {
     vaults: () => call('vaults'),
     items: (v) => call('items', v),
     totp: (s) => call('totp', s),
+    recordUse: (v, i, k, at) => call('recordUse', v, i, k, at).catch(() => undefined),
+    lastUsed: (v) => call('lastUsed', v).catch(() => ({})),
     saveItem: (v, i, it, r) => call('saveItem', v, i, it, r),
     createItem: (v, it) => call('createItem', v, it),
     deleteItem: (v, i, r) => call('deleteItem', v, i, r),

@@ -7,12 +7,14 @@ const STORE = 'kv'
 export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'autofill', 'extOffer'] as const
 const KEYS = new Set<string>(['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'peers', 'ended', 'offer_snooze', 'send_items', 'inviteEmails', 'emergencyEmails', ...SETTINGS])
 
-/** Only the epic's keys (plus `recent:*`) may touch IndexedDB, so a bare token or key cannot be stored by mistake. */
+/** Only the epic's keys may touch IndexedDB, so a bare token or key cannot be stored by mistake. */
 export function allowed(k: string): boolean {
-  return KEYS.has(k) || (k.startsWith('recent:') && k.length > 7)
+  return KEYS.has(k)
 }
-function check(ks: string[]): void {
-  for (const k of ks) if (!allowed(k)) throw new Error(`store: key not allowed: ${k}`)
+/** Old plaintext `recent:<vault>` id lists: never written now, but sign-out still removes them (keep for one release). */
+const legacy = (k: string) => k.startsWith('recent:') && k.length > 7
+function check(ks: string[], removing = false): void {
+  for (const k of ks) if (!allowed(k) && !(removing && legacy(k))) throw new Error(`store: key not allowed: ${k}`)
 }
 
 function open(): Promise<IDBDatabase> {
@@ -55,7 +57,7 @@ export function idbKV(): KV {
       await run('readwrite', (s) => { for (const [k, v] of Object.entries(items)) s.put(v, k) })
     },
     async remove(keys) {
-      check(keys)
+      check(keys, true)
       await run('readwrite', (s) => { for (const k of keys) s.delete(k) })
     },
     async keys() {

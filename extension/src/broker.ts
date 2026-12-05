@@ -6,6 +6,7 @@ import type { Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
 import { createQueue } from '../../ui/src/pass/items.ts'
 import { normAutofill as normSettingsAutofill } from '../../ui/src/pass/settings.ts'
 import { fillableUrl, hostOf, isNeverOffer, urlMatches } from '../../ui/src/detect.ts'
+import { usageKey } from '../../ui/src/list.ts'
 import { DESKTOP_OPS, PICK_OPS, POPUP_OPS } from './messages.ts'
 import { INLINE_KINDS, KIND_MSGS, cardValues, digitsOf, hasTotp, live, luhn } from './detect.ts'
 import type { Autofill, CardOffer, FillKind, KindItem, KindMsg, KindReply } from './detect.ts'
@@ -115,6 +116,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     // Re-check the site match here: a compromised page cannot ask for another site's login.
     const hit = (await liveMatches(pass, url)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
     if (!hit) throw new Error('no matching login for this site')
+    void pass.recordUse(hit.vaultId, hit.row.id, usageKey(hit.row.item, url), Date.now())
     return { ok: true, data: loginCreds(hit.row.item) }
   }
   if ((m.t === 'submitted' || m.t === 'pending') && !af.savePrompt) return { ok: true }
@@ -258,6 +260,7 @@ async function handlePick(pass: Pass, host: Host, m: PopupMsg): Promise<PopupRep
   const c = loginCreds(hit.row.item)
   const r = await host.sendToTab(t.tab, { t: 'fillpick', origin: new URL(t.url).origin, username: c.username, password: c.password })
   if (!r?.ok) return { ok: false, error: r?.error ?? 'Open the sign-in form on that tab first.' }
+  void pass.recordUse(vaultId, itemId, usageKey(hit.row.item, t.url), Date.now())
   await host.store.set({ [fkey(t.tab)]: { at: Date.now(), url: new URL(t.url).origin, vaultId, id: itemId } satisfies FilledFrom })
   return { ok: true, value: null }
 }
