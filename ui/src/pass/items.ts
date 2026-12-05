@@ -51,7 +51,7 @@ function listsOf(core: PassCore): Map<string, Map<string, ItemRow>> {
 export async function items(core: PassCore, vaultId: string): Promise<ItemRow[]> {
   const s = core.session ?? core.s() // no session: s() throws Locked
   if (core.session && !s.isUnlocked()) throw new Locked()
-  ensureLive(core)
+  ensureLive(core, () => [...(lists.get(core)?.keys() ?? [])])
   const cache = s.pullChanged ? listsOf(core) : undefined
   const have = cache?.get(vaultId)
   if (!cache || !have) {

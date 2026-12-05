@@ -1,5 +1,5 @@
 // Live sync socket. Opens `liveUrl(apiBase)?token=` while the session is unlocked, tells subscribers "vault changed" (a vault id, no
-// plaintext), reconnects with backoff, refreshes every vault after each (re)connect and closes on lock, sign-out and session end.
+// plaintext), reconnects with backoff, refreshes every loaded vault after each (re)connect and closes on lock, sign-out and session end.
 // The token is read from the host at connect time and never kept. Started by items() the first time a session lists a vault.
 import type { PassCore } from './core.ts'
 import { API_URL } from './types.ts'
@@ -31,12 +31,17 @@ export function emitVaultChanged(vaultId: string): void {
   for (const cb of [...subs]) try { cb(vaultId) } catch { /* one subscriber never stops the others */ }
 }
 
+/** The API base the clients hold ends in `/api` (API_URL); `liveUrl` wants the server root (it adds `/api/v1/pass/ws`). */
+export const apiRoot = (base: string): string => base.replace(/\/+$/, '').replace(/\/api$/, '')
+
 const running = new WeakMap<PassCore, () => void>()
 const hooked = new WeakSet<PassCore>()
 const STABLE_MS = 10_000
 
 /** Idempotent per core. A no-op where the host brings no `live` or there is no WebSocket. */
-export function ensureLive(core: PassCore): void {
+/** `known` lists the vaults this unlock has loaded; the (re)connect refresh emits those. It must not call the session: a
+ *  `listVaults` there holds the wasm session borrow across its request, and a load the app starts meanwhile fails ("recursive use"). */
+export function ensureLive(core: PassCore, known: () => string[] = () => []): void {
   const host = (core.env as LiveEnv).live
   if (!host || running.has(core) || !core.session?.isUnlocked()) return
   const open = host.webSocket ?? (typeof WebSocket === 'function' ? (u: string) => new WebSocket(u) as unknown as WsLike : undefined)
@@ -70,15 +75,13 @@ export function ensureLive(core: PassCore): void {
     if (!token) return void retry(w)
     let openedAt: number | undefined
     let sock: WsLike
-    try { sock = open(`${w.liveUrl(host.apiBase ?? API_URL)}?token=${encodeURIComponent(token)}`) } catch { return void retry(w) }
+    try { sock = open(`${w.liveUrl(apiRoot(host.apiBase ?? API_URL))}?token=${encodeURIComponent(token)}`) } catch { return void retry(w) }
     ws = sock
     let done = false
     const lost = () => { if (done || stopped) return; done = true; ws = undefined; try { sock.close() } catch { /* gone */ } void retry(w, openedAt) }
     sock.onopen = () => {
       openedAt = Date.now()
-      void (async () => { // one refresh per vault after each (re)connect; session.listVaults, not core.s(): no auto-lock touch
-        try { for (const v of (await core.session!.listVaults()) as { id: string }[]) emitVaultChanged(v.id) } catch { /* next event refreshes */ }
-      })()
+      for (const id of known()) emitVaultChanged(id) // one refresh per loaded vault after each (re)connect; a vault not loaded yet gets a full pull
     }
     sock.onmessage = (e) => {
       const ev: LiveEventInfo | null = typeof e.data === 'string' ? w.parseLiveEvent(e.data) : null

@@ -5,7 +5,7 @@ const conf = await Bun.file(join(import.meta.dir, 'nginx.conf')).text()
 const headers: Record<string, string> = {}
 for (const m of conf.matchAll(/^\s*add_header\s+(\S+)\s+"([^"]*)"\s+always;/gm)) headers[m[1]!] = m[2]!
 const api = process.env.BB_API_URL ?? 'https://api.beebeeb.io/api'
-headers['Content-Security-Policy'] = headers['Content-Security-Policy']!.replace(/connect-src [^;]*/, `connect-src 'self' ${new URL(api).origin}`)
+headers['Content-Security-Policy'] = headers['Content-Security-Policy']!.replace(/connect-src [^;]*/, `connect-src 'self' ${new URL(api).origin} ${new URL(api).origin.replace(/^http/, 'ws')}`)
 delete headers['Strict-Transport-Security'] // plain http on localhost
 const dist = join(import.meta.dir, process.env.PASS_WEB_DIST ?? 'dist')
 const port = Number(process.env.PASS_WEB_PORT ?? 5175)

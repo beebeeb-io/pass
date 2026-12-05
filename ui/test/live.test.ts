@@ -17,7 +17,7 @@ test('socket: url+token, refresh on connect, event emits, lock closes, items mov
   const env: Env & { live: any } = { local: kv(), fetch: (async () => new Response('{}')) as any, makeSession: async () => sess,
     scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {},
     live: { token: () => 'tok', apiBase: 'http://x/api',
-      wasm: async () => ({ parseLiveEvent: (t: string) => (t.startsWith('v:') ? { vaultId: t.slice(2), kind: 'vault', revision: 3 } : null), liveBackoffMs: () => 5, liveUrl: (b: string) => b.replace('http', 'ws') + '/v1/pass/ws' }),
+      wasm: async () => ({ parseLiveEvent: (t: string) => (t.startsWith('v:') ? { vaultId: t.slice(2), kind: 'vault', revision: 3 } : null), liveBackoffMs: () => 5, liveUrl: (b: string) => b.replace('http', 'ws') + '/api/v1/pass/ws' }),
       webSocket: (url: string) => { const s: any = { url, onopen: null, onmessage: null, onclose: null, onerror: null, close() { s.closed = true } }; socks.push(s); return s } } }
   const pass = new Pass(env)
   ;(pass as any).core.session = sess
