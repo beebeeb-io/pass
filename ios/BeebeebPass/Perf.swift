@@ -20,6 +20,27 @@ enum Perf {
         return c
     }
 
+    /// Render-loop guard (pass-ios-items-autofill 23): a view whose body runs more than `limit` times within one second is in
+    /// a feedback loop (a write during body or a subscription that republishes on resubscribe). Debug builds stop there,
+    /// so the loop shows as a crash with its stack instead of a spinner that never ends.
+    nonisolated(unsafe) private static var loopWindows: [String: (start: UInt64, count: Int)] = [:]
+    nonisolated(unsafe) static var loopTripped: (String) -> Void = { name in
+        log.fault("t07 render loop \(name, privacy: .public)")
+        assertionFailure("render loop: \(name) body ran more than \(loopLimit) times in one second")
+    }
+    static let loopLimit = 300
+    @discardableResult static func loopCheck(_ name: String, now: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Bool {
+        lock.lock()
+        var w = loopWindows[name] ?? (now, 0)
+        if now &- w.start > 1_000_000_000 { w = (now, 0) }
+        w.count += 1
+        loopWindows[name] = w
+        lock.unlock()
+        guard w.count == loopLimit + 1 else { return false }
+        loopTripped(name)
+        return true
+    }
+
     static func time<T>(_ name: String, _ work: () throws -> T) rethrows -> T {
         let t0 = DispatchTime.now().uptimeNanoseconds
         defer { log.notice("t07 span \(name, privacy: .public) ms=\(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000, format: .fixed(precision: 1), privacy: .public) main=\(Thread.isMainThread, privacy: .public)") }
@@ -56,6 +77,7 @@ enum Perf {
 enum Perf {
     static func mark(_ s: String) {}
     @discardableResult static func body(_ name: String, _ n: Int = 0) -> Int { 0 }
+    @discardableResult static func loopCheck(_ name: String) -> Bool { false }
     static func time<T>(_ name: String, _ work: () throws -> T) rethrows -> T { try work() }
     static func time<T>(_ name: String, _ work: () async throws -> T) async rethrows -> T { try await work() }
     static func startWatchdog() {}
