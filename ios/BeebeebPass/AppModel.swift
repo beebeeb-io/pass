@@ -219,7 +219,8 @@ final class AppModel: ObservableObject {
             return true
         }
         faceIdEnabled = ok != nil && store.faceIdEnabled
-        if ok != nil { endFaceIdOffer() }
+        // Only the first-run offer moves on to the AutoFill offer; turned on from Settings the person stays there.
+        if ok != nil, stage == .faceIdOffer { endFaceIdOffer() }
     }
 
     /// Account Face ID offer done (on, skipped or unavailable): the AutoFill offer is next.

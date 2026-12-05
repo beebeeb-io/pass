@@ -83,6 +83,17 @@ final class AutoFillSecurityTests: XCTestCase {
         XCTAssertEqual(Site.match(saved: "https://bank.example/login", page: try page("http://bank.example/login")), .site)
     }
 
+    func testOtherOriginShowsChipAndIsNotBestMatch() throws {
+        let pg = try page("https://bank.example/login")
+        func sections(_ saved: String) -> RankedSections {
+            LoginRank.sections([RankInput(id: "a", vaultId: "v", title: "A", urls: [saved])], page: pg, usage: [])
+        }
+        let http = sections("http://bank.example/login"), port = sections("https://bank.example:8443/login")
+        XCTAssertTrue(http.best.isEmpty); XCTAssertEqual(http.other.first?.chipHost, "http://bank.example")
+        XCTAssertTrue(port.best.isEmpty); XCTAssertEqual(port.other.first?.chipHost, "https://bank.example:8443")
+        XCTAssertEqual(sections("https://bank.example/login").best.first?.id, "a")
+    }
+
     // MARK: F1, identifier kinds
 
     func testIdentifierKinds() throws {
