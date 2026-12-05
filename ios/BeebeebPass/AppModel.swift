@@ -80,6 +80,19 @@ final class AppModel: ObservableObject {
     var seam = ContinueSeam.live
     var openedWithCard = false
     var appFetch: URLSessionFetch { fetch }
+    /// Live sync socket (LiveSync.swift): open while unlocked on an account in the foreground.
+    lazy var live = LiveSync(app: self)
+
+    /// True when a vault change at `revision` is news: unknown vault, or above what the item cache holds.
+    func liveIsNewer(vault: String, revision: UInt64?) async -> Bool {
+        guard stage == .unlocked, !localUnlocked else { return false }
+        guard vaults.contains(where: { $0.id == vault }) else { return true }
+        guard let revision else { return true }
+        if let r = shownRevision, r.vault == vault { return revision > r.revision }
+        let s = session
+        let have = await Task.detached { ItemCache.load(session: s, vaultId: vault)?.revision }.value
+        return revision > (have ?? 0)
+    }
 
     nonisolated static var apiBase: String {
         // Release reads only the Info.plist value the build setting wrote; the environment is a Debug convenience.
@@ -230,6 +243,7 @@ final class AppModel: ObservableObject {
         error = nil
         stage = .unlocked
         loadPeers()
+        live.start()
         await loadVaults()
     }
 
@@ -255,6 +269,7 @@ final class AppModel: ObservableObject {
         Self.timing.notice("faceid_to_unlocked_ms=\(Int(Date().timeIntervalSince(matchedAt) * 1000))")
         #endif
         loadPeers()
+        live.start()
         await loadVaults(ahead: ahead)
         #if DEBUG
         Self.timing.notice("faceid_to_loaded_ms=\(Int(Date().timeIntervalSince(matchedAt) * 1000))")
@@ -284,6 +299,7 @@ final class AppModel: ObservableObject {
         items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []
         VaultIndex.shared.clear(); HealthStore.shared.clear(); RecentUse.shared.clear()   // no decrypted item outlives a lock
         shownRevision = nil
+        live.stop()
         faceIdFailed = false
         if localUnlocked {
             // Offline vault: drop the session so no key stays in memory; PI-O04 opens a fresh one.
@@ -306,6 +322,7 @@ final class AppModel: ObservableObject {
         faceIdFailed = false
         stage = .unlocked
         loadPeers()
+        live.start()
         await loadVaults(ahead: ahead)
     }
 
@@ -440,6 +457,7 @@ final class AppModel: ObservableObject {
     func signOut() async {
         if localUnlocked { lock(); return }   // an offline vault has no account to sign out of
         linkTask?.cancel(); wantsLink = false; link = nil
+        live.stop()
         let f = fetch
         _ = await run({ f.revoke(); return true })
         await pendingLock?.value

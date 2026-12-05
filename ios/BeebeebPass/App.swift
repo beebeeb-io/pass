@@ -69,6 +69,7 @@ struct BeebeebPassApp: App {
             .modifier(AddCodeHost(model: model))
             .onChange(of: phase) { _, p in
                 PrivacyCover.set(p != .active)
+                model.live.setForeground(p == .active)
                 if p == .active { Task { await autofill.refresh(); await model.writeIdentitiesOnForeground() } }
                 if p == .active, model.stage == .signedOut { Task { await model.detectDrive() } }
             }

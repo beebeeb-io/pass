@@ -34,6 +34,9 @@ final class RecentUse: ObservableObject {
 
     func clear() { used = [:]; loadedFor = [] }
 
+    /// Live sync: the next `load` reads this vault's uses again.
+    func forget(_ vault: String) { loadedFor.remove(vault) }
+
     /// The used items of `items`, newest first; when none was used, the most recently changed ones.
     static func recent(_ items: [VaultItem], used: [String: Int64], limit: Int) -> [VaultItem] {
         let hits = items.filter { used[$0.id] != nil }.sorted { used[$0.id]! > used[$1.id]! }
