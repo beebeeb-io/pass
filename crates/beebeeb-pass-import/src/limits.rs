@@ -58,10 +58,7 @@ pub fn check_entries(n: usize) -> Result<(), ImportError> {
 }
 
 /// Reads at most `MAX_INFLATED_BYTES`; one more byte than that is an error (a decompression bomb).
-pub fn read_capped(
-    r: impl Read,
-    limit: u64,
-) -> Result<Vec<u8>, std::io::Result<()>> {
+pub fn read_capped(r: impl Read, limit: u64) -> Result<Vec<u8>, std::io::Result<()>> {
     let mut out = Vec::new();
     match r.take(limit.saturating_add(1)).read_to_end(&mut out) {
         Ok(_) if out.len() as u64 > limit => Err(Ok(())),
@@ -184,7 +181,9 @@ mod tests {
             dict.extend(e);
         }
         dict.push(0);
-        let mut f = vec![0x03, 0x9A, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5, 0x00, 0x00, 0x04, 0x00];
+        let mut f = vec![
+            0x03, 0x9A, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5, 0x00, 0x00, 0x04, 0x00,
+        ];
         f.push(11);
         f.extend((dict.len() as u32).to_le_bytes());
         f.extend(dict);
@@ -211,7 +210,9 @@ mod tests {
 
     #[test]
     fn kdbx3_rounds_and_garbage() {
-        let mut f = vec![0x03, 0x9A, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5, 0x01, 0x00, 0x03, 0x00];
+        let mut f = vec![
+            0x03, 0x9A, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5, 0x01, 0x00, 0x03, 0x00,
+        ];
         f.push(6);
         f.extend(8u16.to_le_bytes());
         f.extend(u64::MAX.to_le_bytes());

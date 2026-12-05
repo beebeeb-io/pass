@@ -107,7 +107,7 @@ fn unseal(
     wrong: &str,
 ) -> Result<MasterKey, PassError> {
     let sealed = PasskeySealedMasterKey::from_bytes(&blob.0)
-        .map_err(|e| crate::error::json_err(&e))?;
+        .map_err(|e| PassError::Format(e.to_string()))?;
     open_master_key(
         &sealed,
         secret,

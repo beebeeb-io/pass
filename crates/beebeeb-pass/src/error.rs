@@ -53,3 +53,18 @@ pub(crate) fn json_err(e: &serde_json::Error) -> PassError {
         e.column()
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_err_never_echoes_the_input() {
+        let e = serde_json::from_str::<Vec<u32>>(r#"["hunter2-secret"]"#).unwrap_err();
+        assert!(e.to_string().contains("hunter2"), "serde does quote the value");
+        let PassError::Format(m) = json_err(&e) else {
+            panic!()
+        };
+        assert!(!m.contains("hunter2"), "{m}");
+    }
+}
