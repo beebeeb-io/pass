@@ -7,14 +7,14 @@ beforeEach(() => wipe())
 test('round trip incl. bytes, keys', async () => {
   const kv = idbKV()
   const bytes = new Uint8Array([1, 2, 3, 255])
-  await kv.set!({ email: 'a@b.c', sealed: bytes, 'recent:x': 1 })
+  await kv.set!({ email: 'a@b.c', sealed: bytes, theme: 'dark' })
   const got = await kv.get!(['email', 'sealed', 'pin'])
   expect(got.email).toBe('a@b.c')
   expect(new Uint8Array(got.sealed)).toEqual(bytes)
   expect('pin' in got).toBe(false)
-  expect((await kv.keys!()).sort()).toEqual(['email', 'recent:x', 'sealed'])
+  expect((await kv.keys!()).sort()).toEqual(['email', 'sealed', 'theme'])
   await kv.remove!(['email'])
-  expect((await kv.keys!()).sort()).toEqual(['recent:x', 'sealed'])
+  expect((await kv.keys!()).sort()).toEqual(['sealed', 'theme'])
 })
 
 test('wipe deletes everything', async () => {
@@ -26,7 +26,7 @@ test('wipe deletes everything', async () => {
 
 test('wipeKeys keeps settings only', async () => {
   const kv = idbKV()
-  await kv.set!({ email: 'a', session: new Uint8Array(2), theme: 'dark', autoLockMin: 5, 'recent:1': 1 })
+  await kv.set!({ email: 'a', session: new Uint8Array(2), theme: 'dark', autoLockMin: 5 })
   await wipeKeys()
   expect((await kv.keys!()).sort()).toEqual(['autoLockMin', 'theme'])
 })
@@ -36,6 +36,8 @@ test('refuses unknown keys', async () => {
   await expect(kv.set!({ token: 'x' })).rejects.toThrow()
   await expect(kv.get!(['master_key'])).rejects.toThrow()
   await expect(kv.remove!(['recent:'])).rejects.toThrow()
+  await expect(kv.set!({ 'recent:v1': ['a'] })).rejects.toThrow() // no new writes
+  await kv.remove!(['recent:v1']) // an old one can still be swept
   expect(await kv.keys!()).toEqual([])
 })
 

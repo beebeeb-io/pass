@@ -1,9 +1,9 @@
-import { groupCode, TYPE_LABEL } from '../list.ts'
+import { groupCode, TYPE_LABEL, usageKey } from '../list.ts'
 import { t } from '../i18n.ts'
 import type { Field, Item, ItemRow, PassApi, PasskeyRecord } from '../pass.ts'
 import { attachmentsList } from './attachments.ts'
 import type { Marked } from '../edit.ts'
-import { copyText } from './clipboard.ts'
+import { copyText as copyTextRaw } from './clipboard.ts'
 import type { Ctx } from './ctx.ts'
 import { h, icon, iconBtn, tile, toast } from './dom.ts'
 import { fmtDate, fmtDay as fmtDayMs } from './format.ts'
@@ -79,6 +79,7 @@ async function proof(pass: PassApi, secret: string): Promise<boolean> {
 export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
   const { pass } = ctx
   const it = r.item
+  const copyText = (p: PassApi, text: string, label: string) => { void p.recordUse(ctx.vault.id, r.id, usageKey(it), Date.now()); return copyTextRaw(p, text, label) }
   const key = `${r.id}:${r.revision}`
   if (shown !== key) { revealed.clear(); provenFor = ''; shown = key }
   const rid = (id: string) => `${key}:${id}`
@@ -141,7 +142,7 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
   const canWrite = ctx.vault.role !== 'viewer'
   const trashed = !!it.trashed
 
-  const code = it.totp ? h('div', { class: 'field' }, h('div', { class: 'k' }, t('item.code')), h('div', { class: 'box' }, totpLive(ctx, it.totp))) : undefined
+  const code = it.totp ? h('div', { class: 'field' }, h('div', { class: 'k' }, t('item.code')), h('div', { class: 'box' }, totpLive(ctx, it.totp, () => void ctx.pass.recordUse(ctx.vault.id, r.id, usageKey(it), Date.now())))) : undefined
   const cardNumber = (f: Field) => it.type === 'card' && f.name.trim().toLowerCase() === 'number' && f.kind !== 'hidden'
   const fieldOrCard = (f: Field) => {
     if (!cardNumber(f)) return field(f)
@@ -277,7 +278,7 @@ function actions(ctx: Ctx, r: ItemRow): { slot: HTMLElement; move: () => void; t
   return { slot, move, trash: () => void trash() }
 }
 
-function totpLive(ctx: Ctx, secret: string): HTMLElement {
+function totpLive(ctx: Ctx, secret: string, onCopy?: () => void): HTMLElement {
   const { pass } = ctx
   const box = h('span', { class: 'live' })
   const C = 2 * Math.PI * 10
@@ -291,7 +292,7 @@ function totpLive(ctx: Ctx, secret: string): HTMLElement {
       const ring = svg('svg', { class: 'ring' + (low ? ' low' : ''), viewBox: '0 0 22 22', 'aria-hidden': 'true' })
       ring.append(svg('circle', { class: 'track', cx: '11', cy: '11', r: '10' }), arc)
       box.replaceChildren(h('span', { class: 'v mono code' }, groupCode(st.code)),
-        iconBtn('copy', t('item.copyCode'), () => void copyText(pass, st.code, t('item.code'))),
+        iconBtn('copy', t('item.copyCode'), () => { onCopy?.(); void copyTextRaw(pass, st.code, t('item.code')) }),
         h('span', { class: 'ringwrap', role: 'timer', 'aria-label': `${st.remaining}s` }, ring as unknown as Node, h('span', { class: 'ring-n' + (low ? ' low' : '') }, String(st.remaining))))
     } catch { box.replaceChildren(h('span', { class: 'bad' }, t('item.codeInvalid'))); clearInterval(timer) }
   }

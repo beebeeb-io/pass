@@ -10,6 +10,7 @@ import * as devices from './devices.ts'
 import * as vaults from './vaults.ts'
 import * as items from './items.ts'
 import * as history from './history.ts'
+import * as usage from './usage.ts'
 import * as attach from './attach.ts'
 import * as share from './share.ts'
 import * as send from './send.ts'
@@ -133,6 +134,8 @@ export class Pass implements PassApi {
   deleteVault(...a: Parameters<PassApi['deleteVault']>): ReturnType<PassApi['deleteVault']> { return vaults.deleteVault(this.core, ...a) }
   moveItem(...a: Parameters<PassApi['moveItem']>): ReturnType<PassApi['moveItem']> { return vaults.moveItem(this.core, ...a) }
   purgeTrash(...a: Parameters<PassApi['purgeTrash']>): ReturnType<PassApi['purgeTrash']> { return items.purgeTrash(this.core, ...a) }
+  recordUse(...a: Parameters<PassApi['recordUse']>): ReturnType<PassApi['recordUse']> { return usage.recordUse(this.core, ...a) }
+  lastUsed(...a: Parameters<PassApi['lastUsed']>): ReturnType<PassApi['lastUsed']> { return usage.lastUsed(this.core, ...a) }
   itemHistory(...a: Parameters<PassApi['itemHistory']>): ReturnType<PassApi['itemHistory']> { return history.itemHistory(this.core, ...a) }
   attachUpload(...a: Parameters<PassApi['attachUpload']>): ReturnType<PassApi['attachUpload']> { return attach.attachUpload(this.core, ...a) }
   attachDownload(...a: Parameters<PassApi['attachDownload']>): ReturnType<PassApi['attachDownload']> { return attach.attachDownload(this.core, ...a) }

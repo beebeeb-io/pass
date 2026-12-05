@@ -31,6 +31,7 @@ pub mod send;
 pub mod share;
 pub mod snapshot;
 pub mod travel;
+pub mod usage;
 pub mod vaults;
 
 pub use session::PassSession;

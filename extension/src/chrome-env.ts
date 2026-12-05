@@ -6,16 +6,18 @@ import type { DesktopPairLike, Env, LiveEventInfo, FetchDriver, ImportFormatInfo
 export const LOCK_ALARM = 'bb-pass-autolock'
 export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
 
-/** Same keys as web/src/store.ts: only these (plus `recent:*`) may reach chrome.storage.local, so a bare token or key
+/** Same keys as web/src/store.ts: only these may reach chrome.storage.local, so a bare token or key
  *  cannot be stored by mistake. `pin`, `passkey`, `sealed` and `snapshot` hold sealed records; `desktop_pair` holds the raw
  *  pairing key (see security-model). */
 export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'autofill', 'extLinkedShown'] as const
 const KEYS = new Set<string>(['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'desktop_pair', 'peers', 'ended', 'offer_snooze', 'send_items', 'inviteEmails', 'emergencyEmails', ...SETTINGS])
 export function allowed(k: string): boolean {
-  return KEYS.has(k) || (k.startsWith('recent:') && k.length > 7)
+  return KEYS.has(k)
 }
-function check(ks: string[]): void {
-  for (const k of ks) if (!allowed(k)) throw new Error(`store: key not allowed: ${k}`)
+/** Old plaintext `recent:<vault>` id lists: never written now, but sign-out still removes them (keep for one release). */
+const legacy = (k: string) => k.startsWith('recent:') && k.length > 7
+function check(ks: string[], removing = false): void {
+  for (const k of ks) if (!allowed(k) && !(removing && legacy(k))) throw new Error(`store: key not allowed: ${k}`)
 }
 
 // chrome.storage is JSON: bytes (the encrypted snapshot) travel as { __b64 }.
@@ -44,7 +46,7 @@ export function chromeKV(area: chrome.storage.StorageArea): KV {
       await area.set(Object.fromEntries(Object.entries(items).map(([k, v]) => [k, enc(v)])))
     },
     remove: async (keys) => {
-      check(keys)
+      check(keys, true)
       await area.remove(keys)
     },
     keys: async () => Object.keys(await area.get(null)).filter(allowed),

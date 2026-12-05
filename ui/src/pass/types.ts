@@ -115,6 +115,9 @@ export interface SessionLike {
   // history
   itemHistory?(vaultId: string, itemId: string): Promise<ItemRevision[]>
   restoreRevision?(vaultId: string, itemId: string, revision: number): Promise<number>
+  // synced last use
+  recordUse?(vaultId: string, itemId: string, key: string, atMs: number): Promise<void>
+  lastUsed?(vaultId: string): Promise<UsedMap>
   // attachments
   attachUpload?(vaultId: string, itemId: string, name: string, mime: string, bytes: Uint8Array, onProgress?: (done: number, total: number) => void): Promise<Attachment>
   attachDownload?(vaultId: string, itemId: string, attachmentId: string): Promise<Uint8Array>
@@ -302,6 +305,9 @@ export type SaveDecision = { kind: 'none' } | { kind: 'new' } | { kind: 'update'
 
 /** What the popup calls. `Pass` implements it in the service worker; the popup uses a message proxy.
  *  Over the message bridge, bytes travel as base64 (`Uint8Array | string` on input; the proxy decodes bytes it returns). */
+/** Item id → key → last-used ms (core `last_used`). */
+export type UsedMap = Record<string, Record<string, number>>
+
 export interface PassApi {
   /** Extension pages only (not on the Pass class): the tab "Fill into this tab" would use, or null. */
   pickTarget?(): Promise<{ host: string; url: string } | null>
@@ -409,6 +415,10 @@ export interface PassApi {
   // history
   itemHistory(vaultId: string, itemId: string): Promise<ItemRevision[]>
   restoreRevision(vaultId: string, itemId: string, revision: number): Promise<number>
+  /** Record a use in the synced sealed blob. Never rejects: a failed record is logged and dropped. */
+  recordUse(vaultId: string, itemId: string, key: string, atMs: number): Promise<void>
+  /** Item id → key → last-used ms, across devices. `{}` when unavailable. */
+  lastUsed(vaultId: string): Promise<UsedMap>
   // attachments
   attachUpload(vaultId: string, itemId: string, name: string, mime: string, data: Uint8Array | string): Promise<Attachment>
   attachDownload(vaultId: string, itemId: string, attachmentId: string): Promise<Uint8Array>
