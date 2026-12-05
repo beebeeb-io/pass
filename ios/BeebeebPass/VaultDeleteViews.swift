@@ -89,6 +89,8 @@ struct VaultDeleteFlow: ViewModifier {
     @State private var working = false
     @State private var failure: String?
     @State private var failedLeave = false
+    @State private var gate: IdentityRequest?
+    @State private var typedGate: IdentityRequest?
 
     private func count(_ v: VaultInfo) -> Int { VaultIndex.shared.count(vault: v.id) }
 
@@ -99,7 +101,7 @@ struct VaultDeleteFlow: ViewModifier {
                                 titleVisibility: .visible, presenting: asking) { v in
                 if VaultDeletion.owned(v) {
                     if count(v) == 0 {
-                        Button("Delete Vault", role: .destructive) { Task { await run(v) } }.accessibilityIdentifier("vault-delete-confirm")
+                        Button("Delete Vault", role: .destructive) { gate = deleteGate(v) { await run(v) } }.accessibilityIdentifier("vault-delete-confirm")
                     } else {
                         Button("Continue…", role: .destructive) { typed = ""; typing = v }.accessibilityIdentifier("vault-delete-continue")
                     }
@@ -109,6 +111,7 @@ struct VaultDeleteFlow: ViewModifier {
                 Button("Cancel", role: .cancel) {}
             } message: { v in Text(dialogMessage(v)) }
             .sheet(item: $typing) { v in typedConfirm(v) }
+            .identityGate($gate)
             .alert(failedLeave ? "Could not leave the vault" : "Could not delete the vault", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(failure ?? "") }
@@ -150,7 +153,7 @@ struct VaultDeleteFlow: ViewModifier {
                         .accessibilityIdentifier("vault-delete-typed")
                 } header: { Text("Type \u{201C}\(v.name)\u{201D} or DELETE to confirm") }
                 Section {
-                    Button(role: .destructive) { typing = nil; Task { await run(v) } } label: {
+                    Button(role: .destructive) { typedGate = deleteGate(v) { typing = nil; await run(v) } } label: {
                         Text("Delete Vault and \(count(v)) Items").frame(maxWidth: .infinity)
                     }
                     .disabled(!matches).accessibilityIdentifier("vault-delete-typed-confirm")
@@ -158,8 +161,15 @@ struct VaultDeleteFlow: ViewModifier {
             }
             .navigationTitle("Delete vault?").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { typing = nil } } }
+            .identityGate($typedGate)
         }
         .presentationDetents([.medium, .large])
+    }
+
+    /// Deleting an owned vault needs biometrics (no passcode) or the password first; leaving one does not.
+    private func deleteGate(_ v: VaultInfo, _ then: @escaping @MainActor () async -> Void) -> IdentityRequest {
+        .destructive("reauth-vault-delete", title: String(localized: "Delete vault?"),
+                     reason: String(localized: "Delete \u{201C}\(v.name)\u{201D}")) { _ in await then() }
     }
 
     private func run(_ v: VaultInfo) async {

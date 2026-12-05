@@ -234,13 +234,14 @@ struct QRPathView: View {
 
 // MARK: approve a sign-in (PI-A12..A17)
 
-/// Settings > Account > "Approve a sign-in": find the request (QR or pairing code), review it, approve after Face ID.
+/// Settings > Account > "Approve a sign-in": find the request (QR or pairing code), review it, approve after the account password.
 struct ApproveFlowView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @StateObject private var m: ApproveModel
     @State private var pairing = ""
     @State private var code = ""
+    @State private var gate: IdentityRequest?
     @FocusState private var focused: Bool
     init(app: AppModel) { _m = StateObject(wrappedValue: ApproveModel(app: app)) }
 
@@ -364,13 +365,19 @@ struct ApproveFlowView: View {
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
-                PrimaryButton(title: "Approve", busy: m.working, id: "approve-go") { Task { await m.approve(r, code: code) } }
+                PrimaryButton(title: "Approve", busy: m.working, id: "approve-go") {
+                    let c = code
+                    gate = IdentityRequest(sheetId: "reauth-approve", title: String(localized: "Approve a sign-in"),
+                                           message: String(localized: "Enter your account password to send your keys to \(r.name)."),
+                                           button: String(localized: "Approve")) { _ in await m.approve(r, code: c) }
+                }
                     .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
                 Button { Task { await m.deny(r) } } label: { Text("Deny").font(.headline).frame(maxWidth: .infinity) }
                     .buttonStyle(OutlineButtonStyle()).tint(t.text).disabled(m.working).accessibilityIdentifier("approve-deny")
             }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
         }
         .navigationTitle("Approve a sign-in").navigationBarTitleDisplayMode(.inline)
+        .identityGate($gate)
         .navigationBarBackButtonHidden()
         .toolbar { ToolbarItem(placement: .cancellationAction) {
             Button { code = ""; m.error = nil; m.step = .find } label: { Label("Cancel", systemImage: "chevron.left") }

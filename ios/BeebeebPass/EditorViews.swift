@@ -606,6 +606,7 @@ struct ItemEditor: View {
         }
         .onDisappear { loader?.cancel() }
         .task(id: password) { await refreshMeter() }
+        .remaskOnBackground { reveal = [] }
     }
 
     private func close() { if let c = closeEditor { c() } else { dismiss() } }

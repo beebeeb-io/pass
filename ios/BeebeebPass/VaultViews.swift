@@ -604,7 +604,7 @@ struct ItemView: View {
 
     /// Item type "account" (the Beebeeb account entry) has its own screen.
     var body: some View {
-        if item.type == "account" { AccountEntryView(itemId: row.id) } else { itemBody }
+        if item.type == "account" { AccountEntryView(itemId: row.id) } else { itemBody.remaskOnBackground { reveal = false; revealed = [] } }
     }
 
     private var itemBody: some View {
