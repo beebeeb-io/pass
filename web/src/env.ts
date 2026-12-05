@@ -6,8 +6,10 @@ import { browserWebauthn } from '../../ui/src/pass/webauthn.ts'
 import { autoLock, tabSync } from './lock.ts'
 import { idbKV } from './store.ts'
 import { wasm } from './wasm.ts'
+import type { LiveEnv } from '../../ui/src/pass/live.ts'
+import type { LiveEventInfo } from '../../ui/src/pass.ts'
 
-export type WebEnv = Env & {
+export type WebEnv = Env & LiveEnv & {
   account: AccountWasm
   revokeWithSecret(deviceId: string, secretB64: string): Promise<void>
   broadcast(msg: { t: 'signed-out' }): void
@@ -41,6 +43,7 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
   const fetchOmit: Env['fetch'] = (u, i) => fetch(u, { ...i, credentials: 'omit' })
   // (method, path, body, token, contentType?, headers?). A contentType means a binary call: the body is a
   // Uint8Array and the answer comes back as `bytes`. `headers` are extra request headers (X-Confirm-Token).
+  let lastToken: string | undefined // the token the session's driver last sent; read by the live socket, never stored
   const driver = async (
     method: string,
     path: string,
@@ -49,6 +52,7 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
     contentType?: string,
     headers?: Record<string, string>,
   ): Promise<{ status: number; body: string; bytes?: Uint8Array }> => {
+    if (token) lastToken = token
     const r = await fetchOmit(API_URL + path, {
       method,
       headers: {
@@ -65,6 +69,10 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
   }
   return {
     clientName: 'pass-web',
+    live: {
+      wasm: async () => { const w = await wasm(); return { parseLiveEvent: (t) => w.parseLiveEvent(t) as LiveEventInfo | null, liveBackoffMs: (n) => w.liveBackoffMs(n), liveUrl: (b) => w.liveUrl(b) } },
+      token: () => lastToken,
+    },
     local: idbKV(),
     // The pass origin never sends or receives the api cookie.
     fetch: fetchOmit,

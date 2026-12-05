@@ -553,4 +553,7 @@ async function render() {
   else await vaultScreen()
 }
 
+// Another device changed a vault: re-render, only while the plain list is shown (never over a form or a sign-in).
+chrome.runtime.onMessage?.addListener((m, sender) => { if (sender.id === chrome.runtime.id && m?.t === 'bb-vault-changed' && !onEsc && app.querySelector('.search')) void render().catch(() => undefined); return false })
+
 render().catch(async (e) => { if (await notEnabledInstead().catch(() => false)) return; if (isAuthDead(e)) return sessionEndedScreen(); show(lockup(), errorView(String(e))) })

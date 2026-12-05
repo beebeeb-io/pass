@@ -1,6 +1,7 @@
 // The item list column: letter groups with an index rail, type chips, ListFilter, pinned on top, row menu, trash view.
 import { applyFilter, daysLeft, expiryState, expiryEnd, listSections, purgeable, railLetters, subtitle, TRASH_DAYS, CHIP_TYPES, TYPE_PLURAL } from '../list.ts'
 import type { Item, ItemRow, ItemType, Vault } from '../pass.ts'
+import { onVaultChanged } from '../pass.ts'
 import { t } from '../i18n.ts'
 import { safeHref } from './item.ts'
 import { copyText } from './clipboard.ts'
@@ -28,6 +29,15 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const root = h('div', { class: 'listcol il' }) // shell owns the Items landmark
   const body = h('div', { class: 'il-body' })
   const sync = () => { ctx.filter = f; ctx.setFilter?.(f) }
+  // Another device changed the shown vault: one reload per 300 ms burst; gone with the list column (root off the page).
+  let burst: ReturnType<typeof setTimeout> | undefined
+  let seen = false
+  const unsub = onVaultChanged((id) => {
+    if (root.isConnected) seen = true
+    else { if (seen) unsub(); return }
+    if (id !== (f.vaultId ?? ctx.vault.id) || burst) return
+    burst = setTimeout(() => { burst = undefined; if (root.isConnected) void reload().catch(() => undefined) }, 300)
+  })
 
   async function reload() {
     const target = f.vaultId ?? ctx.vault.id
