@@ -209,6 +209,10 @@ pub struct State {
     pub ext_probe: fn() -> Option<crate::browsers::Browser>,
     /// A job is running on a worker thread.
     pub busy: bool,
+    /// The live socket while an account vault is unlocked (never for the local vault, never in tests).
+    pub live: Option<crate::live::Live>,
+    /// Vault changes the socket announced while a job was running; pulled when it ends.
+    pub live_deferred: crate::live::Batch,
     pub inbox: Arc<Mutex<Vec<Done>>>,
     pub waker: Option<Waker>,
     /// The same waker, for the browser service's threads (set once in `setup`).
@@ -402,6 +406,8 @@ impl State {
             backup: backup::BackupUi::default(),
             #[cfg(debug_assertions)]
             demo_hello: false,
+            live: None,
+            live_deferred: Vec::new(),
         }
     }
 
@@ -482,7 +488,45 @@ impl State {
                 Done::Quiet(f) => f(self),
             }
         }
+        if changed && !self.busy && !self.live_deferred.is_empty() {
+            let batch = std::mem::take(&mut self.live_deferred);
+            self.refresh_vaults(batch);
+        }
         changed
+    }
+
+    /// Keep one socket open while an account vault is unlocked; the local vault never opens one.
+    pub(crate) fn live_start(&mut self) {
+        if self.is_local() || self.live.is_some() || cfg!(test) {
+            return;
+        }
+        let (session, inbox, wake) = (self.session.clone(), self.inbox.clone(), self.wake.clone());
+        let hooks = crate::live::Hooks {
+            token: Box::new(move || {
+                session
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .token()
+            }),
+            deliver: Box::new(move |batch| {
+                inbox
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(Done::Quiet(Box::new(move |s: &mut State| {
+                        s.refresh_vaults(batch)
+                    })));
+                if let Some(w) = wake.get() {
+                    w();
+                }
+            }),
+        };
+        self.live = crate::live::Live::start(&self.api, hooks);
+    }
+
+    /// Close the socket and wait for its thread (lock, sign-out).
+    pub(crate) fn live_stop(&mut self) {
+        self.live = None;
+        self.live_deferred.clear();
     }
 
     fn opened(&mut self, o: Opened) {
@@ -511,6 +555,7 @@ impl State {
             self.offer_extension();
         }
         self.touch();
+        self.live_start();
         self.browsers_open();
         self.land_pending_upgrade();
         if std::mem::take(&mut self.quick_pending) {

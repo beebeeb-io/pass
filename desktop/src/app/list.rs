@@ -20,6 +20,57 @@ impl State {
         });
     }
 
+    /// The socket says these vaults changed on another device: pull the ones past the cached revision and show
+    /// the result, keeping the selection and any open draft. Waits for a running job; a quiet no-op otherwise.
+    pub fn refresh_vaults(&mut self, batch: crate::live::Batch) {
+        if self.open.is_none() || self.is_local() || batch.is_empty() {
+            return;
+        }
+        if self.busy {
+            self.live_deferred.extend(batch);
+            return;
+        }
+        let (session, dir) = (self.session.clone(), self.dir.clone());
+        let select = self.selected_id();
+        self.spawn(move || {
+            let mut sess = session
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut pulled = false;
+            for (vault_id, revision) in batch {
+                let ev = beebeeb_pass::live::LiveEvent {
+                    vault_id,
+                    kind: beebeeb_pass::live::LiveKind::Vault { revision },
+                };
+                let cached = sess.with_parts(|_, c| {
+                    use beebeeb_pass::cache::PassCache;
+                    c.cache().vault_revision(&vault_id).unwrap_or(0)
+                });
+                if beebeeb_pass::live::needs_pull(cached, &ev) {
+                    pulled |= sess
+                        .with_parts(|_, c| crate::net::block_on(c.pull(&vault_id)))
+                        .is_ok();
+                }
+            }
+            if !pulled {
+                return Done::Apply(Box::new(|_: &mut State| {}));
+            }
+            // A failed pull leaves the screen as it is: the offline banner stays driven by the app's own pulls.
+            match sess.current(true) {
+                Ok((vault, snap)) => {
+                    let _ = snap.save(&dir);
+                    Done::Changed {
+                        result: Ok(vault),
+                        note: None,
+                        select,
+                        saved: false,
+                    }
+                }
+                Err(_) => Done::Apply(Box::new(|_: &mut State| {})),
+            }
+        });
+    }
+
     pub(super) fn selected_id(&self) -> Option<Uuid> {
         self.open
             .as_ref()?
@@ -408,7 +459,12 @@ mod tests {
     fn account(second: bool) -> (State, Uuid, Uuid) {
         let dir = std::env::temp_dir().join(format!("bbpass-po19-{}", Uuid::new_v4()));
         let server = Server::default();
-        let mut s = State::with(dir, Net::new(server.clone()), "http://test/api".into(), false);
+        let mut s = State::with(
+            dir,
+            Net::new(server.clone()),
+            "http://test/api".into(),
+            false,
+        );
         let (phrase, _) = generate_recovery_phrase().unwrap();
         server.seed_phrase(&phrase);
         s.session.lock().unwrap().adopt_session("tok-1");

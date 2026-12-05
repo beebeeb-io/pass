@@ -264,6 +264,7 @@ impl State {
 
     /// Forget this account on this device: the keybag and the offline copy go, the session ends.
     pub fn sign_out(&mut self) {
+        self.live_stop();
         self.acct.reset();
         Self::set_code_backup(false);
         let pin_device = forget_pin_file(&self.dir);

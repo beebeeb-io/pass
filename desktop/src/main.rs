@@ -13,6 +13,7 @@ mod flow;
 mod hello;
 mod importer;
 mod keybag;
+mod live;
 mod local;
 mod net;
 mod pins;
