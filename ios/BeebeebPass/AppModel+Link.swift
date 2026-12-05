@@ -274,22 +274,13 @@ final class ApproveModel: ObservableObject {
         pending = (j.map(LinkRequest.parseList) ?? []).filter { !$0.expired }
     }
 
-    /// Face ID (or the passcode) first, then the typed code is answered and the key goes over, encrypted for that device.
+    /// The view asks the account password first (identity gate, core stepUp; never Face ID or the iPhone passcode:
+    /// this hands the account key to another device). Then the typed code is answered and the key goes over,
+    /// encrypted for that device.
     func approve(_ r: LinkRequest, code: String) async {
         guard !working else { return }
         working = true; error = nil
         defer { working = false }
-        let ctx = LAContext()
-        do {
-            try await ctx.evaluatePolicy(.deviceOwnerAuthentication,
-                                         localizedReason: String(localized: "Approve Pass on \(r.name)"))
-        } catch let e as LAError {
-            // Cancelled: stay on the request, nothing was sent. No device passcode: say so, the approval needs one.
-            if e.code == .passcodeNotSet {
-                error = String(localized: "Set a passcode on this iPhone to approve sign-ins. Pass asks for it before it sends the key.")
-            }
-            return
-        } catch { return }
         let s = app.session, id = r.linkId, c = code.trimmingCharacters(in: .whitespaces)
         let outcome: String? = await Task.detached { () -> String? in
             for _ in 0..<40 {   // the new device answers within a poll (2 s); wait up to 40 s

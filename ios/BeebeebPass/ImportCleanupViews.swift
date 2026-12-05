@@ -130,6 +130,7 @@ struct EraseItemsView: View {
     @State private var run: EraseRun?
     @State private var outcome: EraseOutcome?
     @State private var error: String?
+    @State private var gate: IdentityRequest?
 
     private var owned: [VaultInfo] { app.vaults.filter { $0.role == nil || $0.role == "owner" } }
     private var scopeName: String {
@@ -217,13 +218,17 @@ struct EraseItemsView: View {
                         .accessibilityIdentifier("erase-typed")
                 } header: { Text("Type ERASE to confirm") }
                 Section {
-                    Button(role: .destructive) { typing = false; Task { await erase() } } label: {
+                    Button(role: .destructive) {
+                        gate = .destructive("reauth-erase", title: String(localized: "Erase all items"),
+                                            reason: String(localized: "Erase all items")) { _ in typing = false; await erase() }
+                    } label: {
                         Text("Erase \(count) items").frame(maxWidth: .infinity)
                     }.disabled(typed.trimmingCharacters(in: .whitespaces) != "ERASE").accessibilityIdentifier("erase-confirm")
                 }
             }
             .navigationTitle("Erase all items?").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { typing = false } } }
+            .identityGate($gate)
         }.presentationDetents([.medium, .large])
     }
 

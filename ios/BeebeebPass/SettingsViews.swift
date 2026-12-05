@@ -63,6 +63,7 @@ struct SettingsView: View {
     @State private var faceOn = false
     @State private var faceOffConfirm = false
     @State private var syncedOffConfirm = false
+    @State private var faceGate: IdentityRequest?
     @State private var syncSheet = false
     @State private var backupFile: SettingsSharedFile?
     @State private var backupErr: String?
@@ -99,7 +100,12 @@ struct SettingsView: View {
             Section {
                 autoLockRow
                 Toggle(isOn: Binding(get: { app.faceIdEnabled }, set: { on in
-                    if on { Task { await app.enableFaceID() } } else { syncedOffConfirm = true }
+                    // The account password first (as the offline vault's switch asks its own): a passcode holder could
+                    // otherwise enrol a face and bind a fresh Face ID secret to it.
+                    if on { faceGate = IdentityRequest(sheetId: "reauth-faceid", title: String(localized: "Face ID"),
+                                                       message: String(localized: "Enter your account password to turn on Face ID. AutoFill and passkeys then open this vault with a glance."),
+                                                       button: String(localized: "Turn on Face ID")) { _ in await app.enableFaceID() } }
+                    else { syncedOffConfirm = true }
                 })) { iconLabel("faceid", "Unlock with Face ID") }
                     .tint(t.accent).disabled(!app.biometryAvailable && !app.faceIdEnabled).accessibilityIdentifier("faceid-switch")
                     .confirmationDialog("Turn off Face ID?", isPresented: $syncedOffConfirm, titleVisibility: .visible) {
@@ -162,6 +168,7 @@ struct SettingsView: View {
             } header: { head("Account") } footer: { Text("Go offline copies your own vaults to this iPhone, then stops syncing here.").sectionText() }
         }
         .bbList(t)
+        .identityGate($faceGate)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
         .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().bbList(t).presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.62), .large]).bbSheet(t) }
@@ -319,7 +326,9 @@ struct SettingsView: View {
         .task { await app.debugSeedItems(); if UserDefaults.standard.string(forKey: "BBDebugRemove") != nil || UserDefaults.standard.bool(forKey: "BBDebugRemoveOpen") { debugRemoveOpen = true } }
         .navigationDestination(isPresented: $debugRemoveOpen) { RemoveVaultView() }
         #endif
-        .sheet(item: $backupFile) { f in SettingsShareFile(url: f.url) { try? FileManager.default.removeItem(at: f.url); backupFile = nil } }
+        .sheet(item: $backupFile, onDismiss: {   // also when the sheet is swiped away (F8)
+            try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("beebeeb-pass.bbpass-backup"))
+        }) { f in SettingsShareFile(url: f.url) { try? FileManager.default.removeItem(at: f.url); backupFile = nil } }
         .task {
             let s = app.session, ids = app.vaults.map(\.id)
             await autofill.refresh()
@@ -769,6 +778,7 @@ struct LocalPhraseSheet: View {
             .navigationTitle("Recovery phrase").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { words = nil; dismiss() }.accessibilityIdentifier("phrase-cancel") } }
         }.presentationDetents([.large]).bbSheet(t)
+        .remaskOnBackground { words = nil }
     }
     private func reveal() {
         do { words = try app.session.localPhraseWords(); err = nil }

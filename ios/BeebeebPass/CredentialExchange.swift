@@ -7,7 +7,7 @@ import UIKit
 /// Credential Exchange (iOS 26): move passwords and passkeys between Pass and another app through the system, no file.
 /// Import: iOS launches Pass with the exchange activity; the CXF document goes to the Import screen as source
 /// "Another app (direct)", titled with the sending app's name (format `cxf`), which previews, imports and reports it like any other source.
-/// Export: ExportView > "Export to another app" hands the vault's CXF to `ASCredentialExportManager` after Face ID.
+/// Export: ExportView > "Export to another app" hands the vault's CXF to `ASCredentialExportManager` after the password.
 @MainActor
 final class CredentialExchangeInbox: ObservableObject {
     static let shared = CredentialExchangeInbox()
@@ -89,21 +89,15 @@ enum CredentialExchange {
 
     // MARK: export
 
-    /// Face ID (or the passcode) first: the export carries passkey private keys.
-    static func confirm() async -> Bool {
-        let c = LAContext()
-        return (try? await c.evaluatePolicy(.deviceOwnerAuthentication,
-                                            localizedReason: String(localized: "Confirm it's you to move your passwords to another app."))) ?? false
-    }
-
     private static var anchor: ASPresentationAnchor {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         return scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first.map { UIWindow(windowScene: $0) } ?? UIWindow()
     }
 
     /// Exports the vaults to the app the user picks in the system sheet. The CXF buffer is zeroed after use.
+    /// The caller asks the account (or offline vault) password first (ExportView's identity gate, as the CSV export):
+    /// the export carries every password and passkey private key, so Face ID or the iPhone passcode is not enough.
     static func export(session: PassSession, vaultIds: [String]) async throws {
-        guard await confirm() else { throw Failure.cancelled }
         let s = session
         var bytes = [UInt8](try await Task.detached(priority: .userInitiated) { try s.exportCxf(vaultIds: vaultIds) }.value)
         defer { ExportFiles.wipe(&bytes) }

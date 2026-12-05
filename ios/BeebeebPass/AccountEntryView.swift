@@ -87,5 +87,6 @@ struct AccountEntryView: View {
         .bbList(t)
         .navigationTitle(Text("Beebeeb account")).navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("beebeeb-account-screen")
+        .remaskOnBackground { reveal = false }
     }
 }
