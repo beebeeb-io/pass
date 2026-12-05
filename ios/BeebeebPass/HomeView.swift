@@ -32,7 +32,12 @@ final class RecentUse: ObservableObject {
         for (k, v) in found { used[k] = max(used[k] ?? 0, v) }
     }
 
-    func clear() { used = [:]; loadedFor = [] }
+    /// Lock and sign-out (AppModel) call this. It publishes only when something was held: a write of an empty value still
+    /// fires objectWillChange, and Home observes this object (pass-ios-items-autofill 23).
+    func clear() {
+        if !used.isEmpty { used = [:] }
+        loadedFor = []
+    }
 
     /// The used items of `items`, newest first; when none was used, the most recently changed ones.
     static func recent(_ items: [VaultItem], used: [String: Int64], limit: Int) -> [VaultItem] {
@@ -89,6 +94,7 @@ struct HomeView: View {
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
+        let _ = Perf.loopCheck("HomeView")
         Group {
             if empty {
                 // A system empty state (Guus on 2069): the buttons carry an explicit tint and label colour, because the app
@@ -131,7 +137,10 @@ struct HomeView: View {
         .onAppear { appItems = app.items; appBusy = app.busy }
         .onReceive(app.$items) { appItems = $0 }
         .onReceive(app.$busy.removeDuplicates()) { appBusy = $0 }
-        .onReceive(app.$stage.removeDuplicates()) { st in if st != .unlocked { recentUse.clear() } }
+        // No `.onReceive(app.$stage)` here (pass-ios-items-autofill 23): SwiftUI resubscribes onReceive on every body run and a
+        // @Published publisher replays its current value, so while the tabs are built under the lock (stage .locked) a
+        // `recentUse.clear()` there re-ran this body, which resubscribed, which cleared again: the main thread at 100 % and the
+        // unlock spinner forever. AppModel clears RecentUse on lock and sign-out.
         .task {
             // The index is empty although the vault list is not: ask for it again (one pass; a running one folds this in).
             if index.all.isEmpty, !appItems.isEmpty, VaultIndex.canRefresh(stage: app.stage) { await index.refresh(app: app) }
