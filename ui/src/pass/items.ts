@@ -39,9 +39,12 @@ export function serialise<T>(core: PassCore, fn: () => Promise<T>): Promise<T> {
 const rowsOf = (r: { items: any[] }): ItemRow[] =>
   r.items.filter((i) => !i.deleted && i.item).map((i) => ({ id: i.id, revision: i.revision, item: i.item as Item }))
 
-// The list per vault, in memory for one unlock (dropped on every lock): after the first full pull a refresh moves only the changed rows.
-const lists = new WeakMap<PassCore, Map<string, Map<string, ItemRow>>>()
-function listsOf(core: PassCore): Map<string, Map<string, ItemRow>> {
+// The list per vault, in memory for one unlock (dropped on every lock): after the first full pull a refresh asks only for what
+// changed since the revision this list last saw. Stateless pullItems(since), not the session cache's pullChanged: other callers'
+// full pulls (sidebar counts, the item view) move that cache's revision on, and a delta from it then misses this list's changes.
+type VaultList = { revision: number; rows: Map<string, ItemRow> }
+const lists = new WeakMap<PassCore, Map<string, VaultList>>()
+function listsOf(core: PassCore): Map<string, VaultList> {
   let m = lists.get(core)
   if (!m) { m = new Map(); lists.set(core, m); core.onLock(() => lists.delete(core)) }
   return m
@@ -51,20 +54,21 @@ function listsOf(core: PassCore): Map<string, Map<string, ItemRow>> {
 export async function items(core: PassCore, vaultId: string): Promise<ItemRow[]> {
   const s = core.session ?? core.s() // no session: s() throws Locked
   if (core.session && !s.isUnlocked()) throw new Locked()
-  ensureLive(core, () => [...(lists.get(core)?.keys() ?? [])])
-  const cache = s.pullChanged ? listsOf(core) : undefined
+  const cache = typeof core.onLock === 'function' ? listsOf(core) : undefined // a bare core (tests) keeps no list
+  ensureLive(core, () => [...(cache?.keys() ?? [])])
   const have = cache?.get(vaultId)
-  if (!cache || !have) {
-    const rows = rowsOf(await s.pullItems(vaultId, 0))
-    if (cache && core.session === s) cache.set(vaultId, new Map(rows.map((r) => [r.id, r])))
+  const r = await s.pullItems(vaultId, have?.revision ?? 0)
+  if (!have) {
+    const rows = rowsOf(r)
+    if (cache && core.session === s) cache.set(vaultId, { revision: r.revision ?? 0, rows: new Map(rows.map((x) => [x.id, x])) })
     return rows
   }
-  const r = await serialise(core, () => s.pullChanged!(vaultId)) // writes the session cache: never beside an upload
   for (const i of r.items) {
-    if (i.deleted || !i.item) have.delete(i.id)
-    else have.set(i.id, { id: i.id, revision: i.revision, item: i.item as Item })
+    if (i.deleted || !i.item) have.rows.delete(i.id)
+    else have.rows.set(i.id, { id: i.id, revision: i.revision, item: i.item as Item })
   }
-  return [...have.values()]
+  have.revision = Math.max(have.revision, r.revision ?? 0)
+  return [...have.rows.values()]
 }
 
 export async function totp(core: PassCore, secret: string): Promise<TotpState> {

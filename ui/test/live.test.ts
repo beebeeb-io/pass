@@ -11,8 +11,12 @@ test('socket: url+token, refresh on connect, event emits, lock closes, items mov
   let pulls = 0, full = 0
   const sess = { isUnlocked: () => true, isSignedIn: () => true, signOut() {}, free() {}, lock() {},
     listVaults: async () => [{ id: 'v' }],
-    pullItems: async () => { full++; return { revision: 1, items: [{ id: 'a', revision: 1, deleted: false, item: it('A') }, { id: 'b', revision: 1, deleted: false, item: it('B') }] } },
-    pullChanged: async () => { pulls++; return { revision: 2, items: [{ id: 'a', revision: 2, deleted: false, item: it('A2') }, { id: 'b', revision: 2, deleted: true }, { id: 'c', revision: 2, deleted: false, item: it('C') }] } },
+    pullItems: async (_v: string, since: number) => {
+      if (since === 0) { full++; return { revision: 1, items: [{ id: 'a', revision: 1, deleted: false, item: it('A') }, { id: 'b', revision: 1, deleted: false, item: it('B') }] } }
+      pulls++; expect(since).toBe(1) // the list's own revision, whatever the session cache says
+      return { revision: 2, items: [{ id: 'a', revision: 2, deleted: false, item: it('A2') }, { id: 'b', revision: 2, deleted: true }, { id: 'c', revision: 2, deleted: false, item: it('C') }] }
+    },
+    pullChanged: async () => { throw new Error('the list must not use the session cache delta') },
   } as unknown as SessionLike
   const env: Env & { live: any } = { local: kv(), fetch: (async () => new Response('{}')) as any, makeSession: async () => sess,
     scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {},
