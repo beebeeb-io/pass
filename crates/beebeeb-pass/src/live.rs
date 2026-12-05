@@ -72,8 +72,10 @@ fn jittered(attempt: u32, factor: f64) -> u64 {
 }
 
 /// The socket URL for an API base (`http` -> `ws`, `https` -> `wss`). The caller appends the token.
+/// Takes the server origin or the API root the clients hold (`.../api`): both give `.../api/v1/pass/ws`.
 pub fn ws_url(api_base: &str) -> String {
     let base = api_base.trim_end_matches('/');
+    let base = base.strip_suffix("/api").unwrap_or(base);
     let rest = if let Some(r) = base.strip_prefix("https://") {
         format!("wss://{r}")
     } else if let Some(r) = base.strip_prefix("http://") {
@@ -151,6 +153,15 @@ mod tests {
         assert_eq!(
             ws_url("http://localhost:3001/"),
             "ws://localhost:3001/api/v1/pass/ws"
+        );
+        // The desktop and web clients pass their API root.
+        assert_eq!(
+            ws_url("http://localhost:3001/api"),
+            "ws://localhost:3001/api/v1/pass/ws"
+        );
+        assert_eq!(
+            ws_url("https://api.beebeeb.io/api/"),
+            "wss://api.beebeeb.io/api/v1/pass/ws"
         );
     }
 }
