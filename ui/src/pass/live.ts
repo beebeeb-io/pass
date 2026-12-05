@@ -27,6 +27,15 @@ export function onVaultChanged(cb: (vaultId: string) => void): () => void {
   subs.add(cb)
   return () => void subs.delete(cb)
 }
+const usageSubs = new Set<(vaultId: string) => void>()
+/** Runs for every "usage changed" socket event (an item was copied or filled elsewhere). Returns the unsubscribe. */
+export function onUsageChanged(cb: (vaultId: string) => void): () => void {
+  usageSubs.add(cb)
+  return () => void usageSubs.delete(cb)
+}
+export function emitUsageChanged(vaultId: string): void {
+  for (const cb of [...usageSubs]) try { cb(vaultId) } catch { /* one subscriber never stops the others */ }
+}
 export function emitVaultChanged(vaultId: string): void {
   for (const cb of [...subs]) try { cb(vaultId) } catch { /* one subscriber never stops the others */ }
 }
@@ -86,6 +95,7 @@ export function ensureLive(core: PassCore, known: () => string[] = () => []): vo
     sock.onmessage = (e) => {
       const ev: LiveEventInfo | null = typeof e.data === 'string' ? w.parseLiveEvent(e.data) : null
       if (ev?.kind === 'vault') emitVaultChanged(ev.vaultId)
+      else if (ev?.kind === 'usage') emitUsageChanged(ev.vaultId)
     }
     sock.onclose = lost
     sock.onerror = lost

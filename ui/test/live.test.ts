@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { Pass } from '../src/pass.ts'
-import { onVaultChanged } from '../src/pass/live.ts'
+import { onVaultChanged, onUsageChanged } from '../src/pass/live.ts'
 import type { Env, KV, SessionLike } from '../src/pass.ts'
 import type { WsLike } from '../src/pass/live.ts'
 
@@ -21,12 +21,14 @@ test('socket: url+token, refresh on connect, event emits, lock closes, items mov
   const env: Env & { live: any } = { local: kv(), fetch: (async () => new Response('{}')) as any, makeSession: async () => sess,
     scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {},
     live: { token: () => 'tok', apiBase: 'http://x/api',
-      wasm: async () => ({ parseLiveEvent: (t: string) => (t.startsWith('v:') ? { vaultId: t.slice(2), kind: 'vault', revision: 3 } : null), liveBackoffMs: () => 5, liveUrl: (b: string) => b.replace('http', 'ws') + '/api/v1/pass/ws' }),
+      wasm: async () => ({ parseLiveEvent: (t: string) => (t.startsWith('v:') ? { vaultId: t.slice(2), kind: 'vault', revision: 3 } : t.startsWith('u:') ? { vaultId: t.slice(2), kind: 'usage', version: 4 } : null), liveBackoffMs: () => 5, liveUrl: (b: string) => b.replace('http', 'ws') + '/api/v1/pass/ws' }),
       webSocket: (url: string) => { const s: any = { url, onopen: null, onmessage: null, onclose: null, onerror: null, close() { s.closed = true } }; socks.push(s); return s } } }
   const pass = new Pass(env)
   ;(pass as any).core.session = sess
   const got: string[] = []
   onVaultChanged((v) => got.push(v))
+  const used: string[] = []
+  onUsageChanged((v) => used.push(v))
   const first = await pass.items('v')
   expect(first.map((r) => r.id)).toEqual(['a', 'b']); expect(full).toBe(1)
   await Bun.sleep(5)
@@ -35,6 +37,8 @@ test('socket: url+token, refresh on connect, event emits, lock closes, items mov
   expect(got).toEqual(['v'])
   socks[0]!.onmessage!({ data: 'junk' }); socks[0]!.onmessage!({ data: 'v:v' })
   expect(got).toEqual(['v', 'v'])
+  socks[0]!.onmessage!({ data: 'u:v' })
+  expect(used).toEqual(['v']); expect(got).toEqual(['v', 'v']) // a usage event reaches only usage subscribers
   const next = await pass.items('v')
   expect(next.map((r) => [r.id, r.item.title])).toEqual([['a', 'A2'], ['c', 'C']]); expect(pulls).toBe(1); expect(full).toBe(1)
   socks[0]!.onclose!(); await Bun.sleep(30)
