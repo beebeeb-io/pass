@@ -80,6 +80,7 @@ pub(super) fn quick(s: &State, t: &Theme) -> El {
                     s.touch();
                     if let Some(v) = s.quick_value(i, what) {
                         copy_secret(tx, v);
+                        crate::usage::record(s, i);
                     }
                     if what != QuickCopy::User {
                         s.close_quick(tx);
@@ -157,6 +158,9 @@ pub(super) fn quick(s: &State, t: &Theme) -> El {
                             .and_then(|&i| s.copy_value(i, true));
                         if let Some(v) = first {
                             copy_secret(tx, v);
+                            if let Some(&i) = s.quick_matches().first() {
+                                crate::usage::record(s, i);
+                            }
                             s.close_quick(tx);
                         }
                     })

@@ -21,6 +21,7 @@ mod session;
 mod store;
 mod tokens;
 mod ui;
+mod usage;
 
 fn main() {
     // The title bar, taskbar and Alt+Tab show the Beebeeb "b" tile (PW frames), not the generic app icon.

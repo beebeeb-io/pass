@@ -93,6 +93,9 @@ pub(super) fn detail(s: &State, t: &Theme) -> El {
                             .on_press_tx(move |s: &mut State, tx| {
                                 s.touch();
                                 copy_secret(tx, code.clone());
+                                if let Some(i) = s.selected {
+                                    crate::usage::record(s, i);
+                                }
                             }),
                         ),
                 ),
@@ -372,6 +375,9 @@ fn field_view(key: &str, f: &beebeeb_pass::model::Field, s: &State, t: &Theme) -
         .on_press_tx(move |s: &mut State, tx| {
             s.touch();
             copy_secret(tx, value.clone());
+            if let Some(i) = s.selected {
+                crate::usage::record(s, i);
+            }
         }),
     );
     col()
