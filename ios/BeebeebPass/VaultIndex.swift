@@ -22,9 +22,8 @@ final class VaultIndex: ObservableObject {
 
     @Published private(set) var all: [VaultItem] = []
     @Published private(set) var vaults: [VaultInfo] = []
-    @Published var scope: VaultScope = .all {
-        didSet { Self.saveScope(scope) }
-    }
+    /// The account-menu vault filter. In memory only: every cold start begins at "All vaults".
+    @Published var scope: VaultScope = .all
     @Published private(set) var loading = false
 
     /// Per vault: the list and the revision it was pulled at, so the next refresh pulls only the rows since.
@@ -51,7 +50,7 @@ final class VaultIndex: ObservableObject {
         var sameAll = false, sameVaults = false
     }
 
-    init() { scope = Self.loadScope() }
+    init() { UserDefaults.standard.removeObject(forKey: Self.legacyScopeKey) }
 
     // MARK: refresh and clear
 
@@ -194,16 +193,8 @@ final class VaultIndex: ObservableObject {
         s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
     }
 
-    // MARK: scope storage
-
-    private static let scopeKey = "vault-scope"
-    private static func loadScope() -> VaultScope {
-        guard let d = UserDefaults.standard.data(forKey: scopeKey), let s = try? JSONDecoder().decode(VaultScope.self, from: d) else { return .all }
-        return s
-    }
-    private static func saveScope(_ s: VaultScope) {
-        if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: scopeKey) }
-    }
+    /// The scope used to be stored across launches; the old value is dropped.
+    private static let legacyScopeKey = "vault-scope"
 }
 
 extension AppModel {
