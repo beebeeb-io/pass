@@ -2,3 +2,4 @@ target/
 board/evidence/**/*.log
 
 board/
+store-dist/
