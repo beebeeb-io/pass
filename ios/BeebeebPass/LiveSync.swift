@@ -1,5 +1,6 @@
 import Foundation
 import os
+import UIKit
 
 /// Live sync (pass-live-sync 03): while the app is in the foreground and unlocked on an account, a socket to
 /// `/api/v1/pass/ws` tells it when another device changed a vault; the change is pulled through the normal
@@ -7,7 +8,8 @@ import os
 @MainActor
 final class LiveSync {
     private static let log = Logger(subsystem: "io.beebeeb.pass", category: "live")
-    private unowned let app: AppModel
+    /// Weak: the socket loop outlives a dropped model (tests) and then just ends.
+    private weak var app: AppModel?
     private var task: URLSessionWebSocketTask?
     private var session: URLSession?
     private var loop: Task<Void, Never>?
@@ -16,16 +18,41 @@ final class LiveSync {
     private var wanted = false
     private var foreground = true
 
-    init(app: AppModel) { self.app = app }
+    private var lifecycle: [NSObjectProtocol] = []
+
+    init(app: AppModel) {
+        self.app = app
+        // Only a real background trip closes the socket. scenePhase also flips to .inactive for the Face ID sheet,
+        // Notification Centre or the app switcher; that must not close, reopen and reload (pass-live-sync 18).
+        let nc = NotificationCenter.default
+        lifecycle = [
+            nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setBackground(true) }
+            },
+            nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setBackground(false) }
+            },
+        ]
+    }
+
+    /// True while the socket is wanted (an account is unlocked).
+    var isWanted: Bool { wanted }
 
     /// Account unlocked: connect (when the app is in the foreground).
     func start() { wanted = true; reconcile() }
     /// Lock, sign-out: close and forget.
     func stop() { wanted = false; reconcile() }
-    func setForeground(_ on: Bool) { foreground = on; reconcile() }
+    /// scenePhase (App.swift): `.active` confirms the foreground; anything else is ignored, since `.inactive` is not a
+    /// background trip. Going to the background is reported by `didEnterBackground` (above).
+    func setForeground(_ on: Bool) { if on { setBackground(false) } }
+
+    private func setBackground(_ bg: Bool) {
+        guard foreground == bg else { return }
+        foreground = !bg; reconcile()
+    }
 
     private func reconcile() {
-        if wanted && foreground && !app.localUnlocked && app.stage == .unlocked {
+        if wanted && foreground, let app, !app.localUnlocked, app.stage == .unlocked {
             guard loop == nil else { return }
             loop = Task { [weak self] in await self?.run() }
         } else if let l = loop {
@@ -54,6 +81,7 @@ final class LiveSync {
     private func run() async {
         delay = 1.0
         while !Task.isCancelled {
+            guard let app else { return }
             guard let token = app.appFetch.currentToken, let u = url(token: token) else {
                 try? await Task.sleep(nanoseconds: 1_000_000_000); continue
             }
@@ -113,14 +141,14 @@ final class LiveSync {
         switch f.type {
         case "pass.vault_changed":
             Task { [weak self] in
-                guard let self, await self.app.liveIsNewer(vault: f.vault, revision: f.revision) else { return }
+                guard let self, let app = self.app, await app.liveIsNewer(vault: f.vault, revision: f.revision) else { return }
                 self.scheduleRefresh(reason: "vault \(f.vault) rev \(f.revision.map(String.init) ?? "-")")
             }
         case "pass.usage_changed":
             Task { [weak self] in
-                guard let self else { return }
+                guard let app = self?.app else { return }
                 RecentUse.shared.forget(f.vault)
-                await RecentUse.shared.load(app: self.app, vaults: [f.vault])
+                await RecentUse.shared.load(app: app, vaults: [f.vault])
             }
         default: break
         }
@@ -136,7 +164,7 @@ final class LiveSync {
             self.refreshTask = nil
             self.lastRefresh = Date()
             Self.log.notice("live: refresh \(reason, privacy: .public)")
-            await self.app.loadVaults()
+            await self.app?.loadVaults()
         }
     }
 }

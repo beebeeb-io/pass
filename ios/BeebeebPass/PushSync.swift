@@ -20,10 +20,10 @@ final class PushSync {
         set { UserDefaults.standard.set(newValue, forKey: Self.tokenKey) }
     }
 
-    /// "development" or "production": the aps-environment of this build (BB_APS_ENV, Info.plist BBApsEnv).
-    nonisolated static var environment: String {
-        (Bundle.main.object(forInfoDictionaryKey: "BBApsEnv") as? String) == "production" ? "production" : "development"
-    }
+    /// "sandbox" or "production", the server's names for the APNs host of this build. The aps-environment entitlement
+    /// (BB_APS_ENV, Info.plist BBApsEnv) says "development" for the sandbox; the server accepts only sandbox|production.
+    nonisolated static var environment: String { apnsEnv(Bundle.main.object(forInfoDictionaryKey: "BBApsEnv") as? String) }
+    nonisolated static func apnsEnv(_ aps: String?) -> String { aps == "production" ? "production" : "sandbox" }
 
     nonisolated private static func body(_ token: String, withEnv: Bool) -> String {
         var o: [String: String] = ["token": token, "app_id": Bundle.main.bundleIdentifier ?? ""]
@@ -81,10 +81,16 @@ final class PushSync {
 
     // MARK: silent push
 
-    /// `.newData` only when a vault revision moved; `.noData` when locked, nothing new or out of time (24 s).
+    /// `.newData` only when a vault revision moved; `.noData` when locked, past the auto-lock deadline, nothing new or out of time (24 s).
     func handleSilentPush() async -> UIBackgroundFetchResult {
         guard let model = app, model.stage == .unlocked, !model.localUnlocked else {
             Self.log.notice("push: silent, locked: nothing")
+            return .noData
+        }
+        // Past the auto-lock deadline the in-memory key is not used: lock now (as the return to the foreground would) and skip.
+        if model.autoLockDue {
+            model.lock()
+            Self.log.notice("push: silent, auto-lock passed: locked, nothing")
             return .noData
         }
         let s = model.session

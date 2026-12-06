@@ -172,7 +172,9 @@ extension AppModel {
     func handOffToLocal() async {
         linkTask?.cancel(); wantsLink = false; link = nil
         if !localUnlocked {
+            live.stop()
             let f = fetch
+            await PushSync.shared.signingOut(fetch: f)   // before the revoke: the delete needs the bearer
             _ = await run({ f.revoke(); return true })
         }
         await PasskeyIdentities.clear()
