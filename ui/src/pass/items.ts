@@ -57,7 +57,7 @@ export async function items(core: PassCore, vaultId: string): Promise<ItemRow[]>
   const cache = typeof core.onLock === 'function' ? listsOf(core) : undefined // a bare core (tests) keeps no list
   ensureLive(core, () => [...(cache?.keys() ?? [])])
   const have = cache?.get(vaultId)
-  const r = await s.pullItems(vaultId, have?.revision ?? 0)
+  const r = await serialise(core, () => s.pullItems(vaultId, have?.revision ?? 0)) // behind the queue: recordUse holds &mut on the wasm object
   if (!have) {
     const rows = rowsOf(r)
     if (cache && core.session === s) cache.set(vaultId, { revision: r.revision ?? 0, rows: new Map(rows.map((x) => [x.id, x])) })
@@ -146,7 +146,7 @@ export async function purgeTrash(core: PassCore, vaultId: string, olderThanMs: n
 export async function matches(core: PassCore, pageUrl: string): Promise<LoginMatch[]> {
   if (!fillableUrl(pageUrl)) return []
   const out: LoginMatch[] = []
-  for (const v of (await core.s().listVaults()) as { id: string }[]) {
+  for (const v of (await serialise(core, () => core.s().listVaults())) as { id: string }[]) {
     for (const row of await items(core, v.id)) {
       if (row.item.type === 'login' && row.item.urls.some((u) => urlMatches(u, pageUrl))) out.push({ vaultId: v.id, row })
     }
@@ -156,7 +156,7 @@ export async function matches(core: PassCore, pageUrl: string): Promise<LoginMat
 
 export async function allLogins(core: PassCore): Promise<LoginMatch[]> {
   const out: LoginMatch[] = []
-  for (const v of (await core.s().listVaults()) as { id: string }[]) for (const row of await items(core, v.id)) if (row.item.type === 'login') out.push({ vaultId: v.id, row })
+  for (const v of (await serialise(core, () => core.s().listVaults())) as { id: string }[]) for (const row of await items(core, v.id)) if (row.item.type === 'login') out.push({ vaultId: v.id, row })
   return out.sort((a, b) => a.row.item.title.localeCompare(b.row.item.title))
 }
 export async function findLogin(core: PassCore, vaultId: string, itemId: string): Promise<LoginMatch | undefined> {
@@ -184,7 +184,7 @@ export async function saveDecision(core: PassCore, pageUrl: string, username: st
 }
 
 export async function saveLogin(core: PassCore, pageUrl: string, username: string, password: string): Promise<void> {
-  const vault = ((await core.s().listVaults()) as { id: string }[])[0]
+  const vault = ((await serialise(core, () => core.s().listVaults())) as { id: string }[])[0]
   if (!vault) throw new Error('no vault to save into')
   const host = hostOf(pageUrl)
   const now = Date.now()
