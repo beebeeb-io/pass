@@ -103,25 +103,23 @@ fn new_export_refuses_wrong_password_and_tampering() {
     assert_eq!(r.items.len(), 4);
     assert_eq!(r.items[0].fields[1].value, "pw-fixture");
 
-    let msg = |r: Result<Import, ImportError>| match r {
-        Err(ImportError::Format(_, m)) => m,
-        Err(e) => panic!("unexpected error {e:?}"),
-        Ok(_) => panic!("imported"),
-    };
-    assert_eq!(
-        msg(import(Format::Beebeeb, &file, NOW, Some("wrong"))),
-        "wrong password or damaged file"
-    );
+    assert!(matches!(
+        import(Format::Beebeeb, &file, NOW, Some("wrong")),
+        Err(ImportError::WrongPassword)
+    ));
     let mut bad = file.clone();
     let mid = bad.len() / 2;
     bad[mid] ^= 0x80;
-    assert_eq!(
-        msg(import(Format::Beebeeb, &bad, NOW, Some(PW))),
-        "wrong password or damaged file"
-    );
+    assert!(matches!(
+        import(Format::Beebeeb, &bad, NOW, Some(PW)),
+        Err(ImportError::WrongPassword)
+    ));
     let mut newer = file.clone();
     newer[8] = 3;
-    assert!(msg(import(Format::Beebeeb, &newer, NOW, Some(PW))).contains("newer"));
+    assert!(matches!(
+        import(Format::Beebeeb, &newer, NOW, Some(PW)),
+        Err(ImportError::Format(_, m)) if m.contains("newer")
+    ));
 }
 
 #[test]
