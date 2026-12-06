@@ -15,6 +15,7 @@ struct VaultListView: View {
     @StateObject private var shares = ShareModel()
     @State private var sharedOpen = false
     @Environment(\.scenePhase) private var phase
+    @State private var wasBackgrounded = false   // reload on .active only after a real .background; the live socket covers inactive flips
     @State private var sharingVault = false
     @State private var chip = "All"
     @State private var vaultsOpen = false
@@ -275,7 +276,10 @@ struct VaultListView: View {
             }
         }
         .refreshable { await app.loadVaults(); await shares.refresh(app: app) }
-        .onChange(of: phase) { _, p in if p == .active, app.stage == .unlocked { Task { await app.loadVaults(); await shares.refresh(app: app) } } }
+        .onChange(of: phase) { _, p in
+            if p == .background { wasBackgrounded = true }
+            if p == .active, wasBackgrounded { wasBackgrounded = false; if app.stage == .unlocked { Task { await app.loadVaults(); await shares.refresh(app: app) } } }
+        }
         // Waits for `stage == .unlocked`: MainTabs may be built behind the lock screen while the unlock runs (App.swift), and
         // a share refresh before AppModel.loadPeers() has put the peer pins back would pin wrongly. The id carries the stage, so the task starts when it turns.
         .task(id: ReadyKey(unlocked: app.stage == .unlocked, vault: app.selected?.id)) {
