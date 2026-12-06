@@ -13,7 +13,7 @@ use crate::auth::AuthSession;
 use crate::error::PassError;
 use crate::http::HttpDriver;
 
-fn su_err(e: SignupError) -> PassError {
+pub(crate) fn su_err(e: SignupError) -> PassError {
     PassError::Auth(e.code().to_string())
 }
 
@@ -22,7 +22,10 @@ fn code_err(code: &str) -> PassError {
 }
 
 /// Core's request paths are `/api/v1/...`; the driver's base URL already ends at the API root.
-async fn send<D: HttpDriver>(driver: &D, req: &HttpRequest) -> Result<HttpResponse, PassError> {
+pub(crate) async fn send<D: HttpDriver>(
+    driver: &D,
+    req: &HttpRequest,
+) -> Result<HttpResponse, PassError> {
     let method = match req.method {
         Method::Get => "GET",
         Method::Post => "POST",
@@ -37,14 +40,14 @@ async fn send<D: HttpDriver>(driver: &D, req: &HttpRequest) -> Result<HttpRespon
 }
 
 /// The server's sign-up numbers (`GET /v1/onboarding`): minimum length, breach endpoint, code length.
-async fn load_policy<D: HttpDriver>(driver: &D) -> Result<SignupPolicy, PassError> {
+pub(crate) async fn load_policy<D: HttpDriver>(driver: &D) -> Result<SignupPolicy, PassError> {
     let resp = send(driver, &SignupPolicy::request()).await?;
     SignupPolicy::from_response(&resp).map_err(su_err)
 }
 
 /// Asks the breach range endpoint (k-anonymity, the way core's flow builds the request) and records
 /// the answer; a transport failure counts as "no answer" and core's policy decides (`fail_open`).
-async fn check_breach<D: HttpDriver>(
+pub(crate) async fn check_breach<D: HttpDriver>(
     driver: &D,
     req: Option<HttpRequest>,
 ) -> Option<(Option<u16>, String)> {
@@ -174,6 +177,16 @@ impl<D: HttpDriver> SignUp<D> {
         let ok = self.flow.confirm_phrase(&answers).is_ok();
         self.phrase_confirmed = ok;
         ok
+    }
+
+    /// The "I saved it" tick, in place of `confirm_words`. Needs the phrase shown first (`phrase`).
+    pub fn acknowledge_saved(&mut self) -> Result<(), PassError> {
+        if !self.terms || !self.flow.email_verified() {
+            return Err(code_err("wrong_state"));
+        }
+        self.flow.acknowledge_phrase_saved().map_err(su_err)?;
+        self.phrase_confirmed = true; // the tick stands in for the re-type: the password step opens
+        Ok(())
     }
 
     /// Finishes: creates the account and signs in (unlocked); returns the session.

@@ -6,7 +6,9 @@ import SwiftUI
 struct TurnOnSyncSheet: View {
     @EnvironmentObject var app: AppModel
     var resuming = false
-    var body: some View { UpgradeFlow(app: app, resuming: resuming) }
+    /// "Create an account" from the local setup: opens on the create-account email step instead of the intro.
+    var createFirst = false
+    var body: some View { UpgradeFlow(app: app, resuming: resuming, createFirst: createFirst) }
 }
 
 extension View {
@@ -31,15 +33,35 @@ private struct UpgradeFlow: View {
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
 
-    init(app: AppModel, resuming: Bool) { _m = StateObject(wrappedValue: UpgradeModel(app: app, resuming: resuming)) }
+    init(app: AppModel, resuming: Bool, createFirst: Bool = false) {
+        let model = UpgradeModel(app: app, resuming: resuming)
+        if createFirst { model.startCreate() }
+        _m = StateObject(wrappedValue: model)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 0) { stepView }
+                .padding(.horizontal, 20).padding(.bottom, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(t.surface.ignoresSafeArea())
+                .navigationBarTitleDisplayMode(.inline)
+        }
+        // The step id sits on a background anchor so children keep their own ids (an id on the root hid every child's).
+        .background(Color.clear.accessibilityElement().accessibilityIdentifier("upgrade-\(String(describing: m.step))"))
+        .interactiveDismissDisabled(!m.canCancel)
+    }
+
+    @ViewBuilder private var stepView: some View {
             switch m.step {
             case .intro: IntroStep(m: m, close: close)
             case .signIn: SignInStep(m: m, close: close)
             case .secondFactor: SecondStep(m: m, close: close)
             case .prove: ProveStep(m: m, close: close)
+            case .createEmail: CreateEmailStep(m: m)
+            case .createVerify: CreateVerifyStep(m: m)
+            case .createTerms: CreateTermsStep(m: m)
+            case .createPassword: CreatePasswordStep(m: m)
             case .preview: PreviewStep(m: m, close: close)
             case .choose: ChooseStep(m: m, close: close)
             case .duplicates: DuplicatesStep(m: m, close: close)
@@ -47,13 +69,6 @@ private struct UpgradeFlow: View {
             case .done: DoneStep(m: m, dismiss: { dismiss() })
             case .failed: FailedStep(m: m, close: close)
             }
-        }
-        .padding(.horizontal, 20).padding(.bottom, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(t.surface.ignoresSafeArea())
-        // The step id sits on a background anchor so children keep their own ids (an id on the root hid every child's).
-        .background(Color.clear.accessibilityElement().accessibilityIdentifier("upgrade-\(String(describing: m.step))"))
-        .interactiveDismissDisabled(!m.canCancel)
     }
 
     private func close() { m.cancel(); app.upgradeResume = false; dismiss() }
@@ -61,25 +76,38 @@ private struct UpgradeFlow: View {
 
 // MARK: shared bits
 
-private struct Back: View {
+/// System toolbar items. `Back` steps back inside the flow; `Cancel` leaves it.
+private struct BackItem: ToolbarContent {
     let title: String
     let action: () -> Void
-    @Environment(\.theme) private var t
-    var body: some View {
-        Button(action: action) { Label(title, systemImage: "chevron.left").font(.system(size: 17)) }
-            .foregroundStyle(t.text).padding(.top, Space.lg).accessibilityIdentifier("upgrade-back")
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button(action: action) { Label(title, systemImage: "chevron.left").labelStyle(.titleAndIcon) }
+                .accessibilityIdentifier("upgrade-back")
+        }
+    }
+}
+
+private struct CancelItem: ToolbarContent {
+    let action: () -> Void
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel", action: action).accessibilityIdentifier("upgrade-back")
+        }
     }
 }
 
 private struct Title: View {
-    let text: String, sub: String?
+    let text: String, sub: String?, centered: Bool, spacing: CGFloat, subPrimary: Bool
     @Environment(\.theme) private var t
-    init(_ text: String, _ sub: String? = nil) { self.text = text; self.sub = sub }
+    init(_ text: String, _ sub: String? = nil, centered: Bool = false, spacing: CGFloat = Space.md, subPrimary: Bool = false) { self.text = text; self.sub = sub; self.centered = centered; self.spacing = spacing; self.subPrimary = subPrimary }
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            Text(text).font(.system(size: 34, weight: .bold)).tracking(-0.8).accessibilityIdentifier("upgrade-title")
-            if let sub { Text(sub).font(.system(size: 17)).foregroundStyle(t.textSecondary) }
+        VStack(alignment: centered ? .center : .leading, spacing: spacing) {
+            Text(text).font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("upgrade-title").accessibilityAddTraits(.isHeader)
+            if let sub { Text(sub).font(.body).foregroundStyle(subPrimary ? t.text : t.textSecondary).fixedSize(horizontal: false, vertical: true) }
         }
+        .multilineTextAlignment(centered ? .center : .leading).frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
     }
 }
 
@@ -88,20 +116,7 @@ private struct Foot<C: View>: View {
     var body: some View { VStack(spacing: Space.md, content: content).padding(.top, Space.md) }
 }
 
-private struct SecondaryButton: View {
-    let title: String, id: String
-    let action: () -> Void
-    @Environment(\.theme) private var t
-    var body: some View {
-        Button(action: action) {
-            Text(title).font(.system(size: 17, weight: .medium)).frame(maxWidth: .infinity).frame(height: 44)
-                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-        }.foregroundStyle(t.text).accessibilityIdentifier(id)
-    }
-}
-
-/// A selectable row; none is preselected.
+/// A selectable row in an inset-grouped list; none is preselected.
 private struct ChoiceRow: View {
     let title: String, detail: String, selected: Bool, id: String
     let action: () -> Void
@@ -109,19 +124,28 @@ private struct ChoiceRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: Space.md) {
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(selected ? t.accentDeep : t.textTertiary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 17, weight: .medium))
-                    Text(detail).font(.system(size: 13)).foregroundStyle(t.textSecondary)
+                    Text(title).font(.body.weight(.medium))
+                    Text(detail).font(.footnote).foregroundStyle(t.textSecondary)
                 }
                 Spacer()
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected ? t.accentDeep : t.textTertiary).imageScale(.large)
             }
-            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(selected ? t.accent : t.cardBorder, lineWidth: selected ? 2 : 0.5))
-        }.foregroundStyle(t.text).buttonStyle(.plain).accessibilityIdentifier(id)
-            .accessibilityValue(selected ? "selected" : "not selected")
+            .contentShape(Rectangle())
+        }
+        .foregroundStyle(t.text).buttonStyle(.plain).accessibilityIdentifier(id)
+        .accessibilityValue(selected ? "selected" : "not selected")
+        .listRowBackground(t.card)
+    }
+}
+
+private struct ChoiceList<C: View>: View {
+    @ViewBuilder var content: () -> C
+    var body: some View {
+        // The flow pads its content by 20; the grouped list brings its own inset.
+        List { Section(content: content) }
+            .listStyle(.insetGrouped).scrollContentBackground(.hidden).padding(.horizontal, -20)
     }
 }
 
@@ -131,14 +155,87 @@ private struct IntroStep: View {
     @ObservedObject var m: UpgradeModel
     let close: () -> Void
     @Environment(\.theme) private var t
+    @Environment(\.openURL) private var openURL
+
+    private static let benefits: [(icon: String, title: String, detail: String)] = [
+        ("lock", "Still encrypted on this iPhone", "Beebeeb can't read it."),
+        ("key", "Your items go up as they are", "Logins, notes, passkeys and codes."),
+        ("person.2", "Sharing and Send come with it", "Part of every Beebeeb plan."),
+    ]
+
+    private func web(_ s: String) { if let u = URL(string: s) { openURL(u) } }
+
     var body: some View {
-        Back(title: "Not now", action: close)
-        Spacer().frame(height: Space.lg)
-        Title(m.resuming ? "Finish turning on sync" : "Sync needs a Beebeeb account.",
-              m.resuming ? "A copy of this vault to your account was started and not finished. Sign in to carry on where it stopped."
-                         : "Sign in and this vault is encrypted and copied to your account and your other devices. We still can't read it.")
+        VStack(alignment: .leading, spacing: 0) {
+            if m.resuming { resumeBody } else { introBody }
+        }
+        .toolbar { if !m.resuming { CancelItem(action: close) } }   // PI-O17 draws no bar button: "Not now" leaves
+        .navigationBarBackButtonHidden(true)
+    }
+
+    /// PI-O17's body: the frame's copy with the account and the count from the resume note the upload left; a run
+    /// from before the note keeps the short line.
+    private var resumeCopy: String {
+        guard let n = UpgradeModel.resumeNote() else { return "Pass stopped while uploading. Your vault is still on this iPhone." }
+        let up = n.total == 1 ? "item is" : "items are"
+        return "Pass stopped while uploading to \(n.email). \(n.done) of \(n.total) \(up) up. Your vault is still on this iPhone."
+    }
+
+    /// PI-O17.
+    @ViewBuilder private var resumeBody: some View {
+        Spacer().frame(height: 88)   // the frame sets the lockup in the top third, not the middle
+        // The frame's lockup at the lock screen's size (LocalSetupViews `lock`); `Wordmark` keeps its text at headline.
+        HStack(spacing: 10) {
+            Image("PassLogo").resizable().interpolation(.high).frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
+            VStack(alignment: .center, spacing: 0) {
+                (Text("beebeeb").foregroundStyle(t.text) + Text(".io").foregroundStyle(t.accent)).font(.title.weight(.bold))
+                Text("PASS").font(.system(.caption2, design: .monospaced).weight(.medium)).tracking(2).foregroundStyle(t.text.opacity(0.75))
+            }
+        }
+        .frame(maxWidth: .infinity).padding(.bottom, 4).accessibilityElement(children: .combine).accessibilityIdentifier("upgrade-wordmark")
+        Title("Finish turning on sync", resumeCopy, centered: true, spacing: 4)
         Spacer()
-        PrimaryButton(title: m.resuming ? "Resume" : "Sign in", id: "upgrade-start") { m.start() }
+        PrimaryButton(title: "Finish turning on sync", id: "upgrade-start") { m.start() }
+        Button("Not now", action: close).font(.body.weight(.semibold)).foregroundStyle(t.text.opacity(0.75))
+            .frame(maxWidth: .infinity, minHeight: 44).padding(.top, Space.sm).accessibilityIdentifier("upgrade-not-now")
+    }
+
+    /// PI-O11. NEEDS DATA PI-O11: "Show my master key" (no reveal flow in this sheet).
+    @ViewBuilder private var introBody: some View {
+        Title("Turn on sync", "Use this vault on all your devices. Sync needs a Beebeeb account.")
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(Self.benefits.enumerated()), id: \.offset) { i, b in
+                HStack(spacing: Space.md) {
+                    Image(systemName: b.icon).font(.body).foregroundStyle(t.textSecondary)
+                        .rotationEffect(.degrees(b.icon == "key" ? -135 : 0)).frame(width: 28)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(b.title).font(.body)
+                        Text(b.detail).font(.subheadline).foregroundStyle(t.textSecondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, Space.md).padding(.horizontal, Space.lg)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("upgrade-benefit-\(i + 1)")
+                if i < Self.benefits.count - 1 { Divider().padding(.leading, 56) }
+            }
+        }
+        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+        .padding(.top, Space.lg)
+        Text("Before you start, have your master key at hand.").font(.body).foregroundStyle(t.textSecondary)
+            .padding(.top, Space.lg).accessibilityIdentifier("upgrade-masterkey-note")
+        Spacer()
+        Foot {
+            PrimaryButton(title: "Sign in", id: "upgrade-start") { m.start() }
+            GlassButton(title: "Create a Beebeeb account", id: "upgrade-create") { m.startCreate() }
+                .tint(t.text)
+            HStack(spacing: 4) {
+                Button("Get Beebeeb") { web("https://beebeeb.io") }.underline().accessibilityIdentifier("upgrade-plans")
+                Text("· plans on beebeeb.io")
+            }.font(.body).foregroundStyle(t.textSecondary)
+        }
     }
 }
 
@@ -156,20 +253,22 @@ private struct SignInStep: View {
     }
 
     var body: some View {
-        Back(title: "Back") { m.error = nil; m.step = .intro }
-        Spacer().frame(height: Space.lg)
-        Title("Sign in to Pass", "One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
-        Spacer().frame(height: Space.lg)
-        VStack(alignment: .leading, spacing: Space.lg) {
-            BBField(label: "Email", icon: "envelope", text: $email, id: "email") { EmptyView() }
-                .keyboardType(.emailAddress).textContentType(.username)
-            BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "password", onSubmit: submit) {
-                Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
-            }.textContentType(.password)
-            ErrorLine(text: m.error)
+        VStack(alignment: .leading, spacing: 0) {
+            Title("Sign in to Pass", "One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
+            Spacer().frame(height: Space.lg)
+            VStack(alignment: .leading, spacing: Space.lg) {
+                BBField(label: "Email", icon: "envelope", text: $email, id: "email") { EmptyView() }
+                    .keyboardType(.emailAddress).textContentType(.username)
+                BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "password", onSubmit: submit) {
+                    Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
+                }.textContentType(.password)
+                ErrorLine(text: m.error)
+            }
+            Spacer()
+            PrimaryButton(title: "Sign in", busy: m.busy, id: "sign-in", action: submit).disabled(email.isEmpty || password.isEmpty)
         }
-        Spacer()
-        PrimaryButton(title: "Sign in", busy: m.busy, id: "sign-in", action: submit).disabled(email.isEmpty || password.isEmpty)
+        .toolbar { BackItem(title: "Back") { m.error = nil; m.step = .intro } }
+        .navigationBarBackButtonHidden(true)
     }
 }
 
@@ -182,50 +281,53 @@ private struct SecondStep: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        Back(title: "Sign in") { m.error = nil; m.step = .signIn }
-        Spacer().frame(height: Space.lg)
-        Title(backup ? "Use a backup code" : "Two-factor authentication",
-              backup ? "Enter one of the backup codes you saved when you turned on two-factor."
-                     : "Your account is protected with two-factor. Enter the 6-digit code from your authenticator app.")
-        Spacer().frame(height: Space.lg)
-        if backup {
-            BBField(label: "Backup code", icon: "key", text: $code, id: "code", onSubmit: { Task { await m.verifySecondFactor(code) } }) { EmptyView() }
-        } else {
-            ZStack {
-                HStack(spacing: 10) {
-                    ForEach(0..<6, id: \.self) { i in
-                        let chars = Array(code)
-                        ZStack {
-                            RoundedRectangle(cornerRadius: Radius.xl).fill(t.field)
-                            RoundedRectangle(cornerRadius: Radius.xl)
-                                .stroke(m.error != nil ? t.red : (i == chars.count && focused ? t.accent : t.cardBorder),
-                                        lineWidth: m.error != nil || (i == chars.count && focused) ? 2 : 0.5)
-                            if i < chars.count { Text(String(chars[i])).font(.system(size: 24, weight: .medium, design: .monospaced)) }
-                        }.frame(height: 52)
+        VStack(alignment: .leading, spacing: 0) {
+            Title(backup ? "Use a backup code" : "Two-factor authentication",
+                  backup ? "Enter one of the backup codes you saved when you turned on two-factor."
+                         : "Your account is protected with two-factor. Enter the 6-digit code from your authenticator app.")
+            Spacer().frame(height: Space.lg)
+            if backup {
+                BBField(label: "Backup code", icon: "key", text: $code, id: "code", onSubmit: { Task { await m.verifySecondFactor(code) } }) { EmptyView() }
+            } else {
+                ZStack {
+                    HStack(spacing: 10) {
+                        ForEach(0..<6, id: \.self) { i in
+                            let chars = Array(code)
+                            ZStack {
+                                RoundedRectangle(cornerRadius: Radius.xl).fill(t.field)
+                                RoundedRectangle(cornerRadius: Radius.xl)
+                                    .stroke(m.error != nil ? t.red : (i == chars.count && focused ? t.accent : t.cardBorder),
+                                            lineWidth: m.error != nil || (i == chars.count && focused) ? 2 : 0.5)
+                                if i < chars.count { Text(String(chars[i])).font(.system(.title2, design: .monospaced).weight(.medium)) }
+                            }.frame(height: 52)
+                        }
                     }
-                }
-                TextField("", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode)
-                    .focused($focused).opacity(0.02).accessibilityIdentifier("code")
-            }.contentShape(Rectangle()).onTapGesture { focused = true }
-        }
-        Button(backup ? "Use the 6-digit code" : "Use a backup code") { code = ""; backup.toggle(); m.error = nil }
-            .underline().font(.system(size: 15)).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity).padding(.top, Space.lg)
-            .accessibilityIdentifier("toggle-backup")
-        ErrorLine(text: m.error).padding(.top, Space.md)
-        Spacer()
-        PrimaryButton(title: "Verify", busy: m.busy, id: "verify") { Task { await m.verifySecondFactor(code) } }
-            .disabled(backup ? code.isEmpty : code.count < 6)
-            .onChange(of: code) { _, v in
-                guard !backup else { return }
-                let d = String(v.filter(\.isNumber).prefix(6))
-                if d != v { code = d }
-                if d.count == 6, !m.busy { Task { await m.verifySecondFactor(d) } }
+                    TextField("", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode)
+                        .focused($focused).opacity(0.02).accessibilityIdentifier("code")
+                }.contentShape(Rectangle()).onTapGesture { focused = true }
             }
-            .onAppear { focused = true }
+            Button(backup ? "Use the 6-digit code" : "Use a backup code") { code = ""; backup.toggle(); m.error = nil }
+                .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity).padding(.top, Space.lg)
+                .accessibilityIdentifier("toggle-backup")
+            ErrorLine(text: m.error).padding(.top, Space.md)
+            Spacer()
+            PrimaryButton(title: "Verify", busy: m.busy, id: "verify") { Task { await m.verifySecondFactor(code) } }
+                .disabled(backup ? code.isEmpty : code.count < 6)
+                .onChange(of: code) { _, v in
+                    guard !backup else { return }
+                    let d = String(v.filter(\.isNumber).prefix(6))
+                    if d != v { code = d }
+                    if d.count == 6, !m.busy { Task { await m.verifySecondFactor(d) } }
+                }
+                .onAppear { focused = true }
+        }
+        .toolbar { BackItem(title: "Sign in") { m.error = nil; m.step = .signIn } }
+        .navigationBarBackButtonHidden(true)
     }
 }
 
-/// Not drawn (nearest PI-A23/A24): this vault's phrase, or the account's typed.
+/// PI-O12. NEEDS DATA PI-O12: typed words on "This vault" (the app proves with the vault's own key and never asks for the
+/// vault's words again).
 private struct ProveStep: View {
     @ObservedObject var m: UpgradeModel
     let close: () -> Void
@@ -246,51 +348,62 @@ private struct ProveStep: View {
     }
 
     private func box(_ i: Int) -> some View {
-        HStack(spacing: 8) {
-            Text("\(i + 1)").font(.system(size: 11, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 16, alignment: .trailing)
+        HStack(spacing: 6) {
+            Text("\(i + 1)").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textTertiary).frame(width: 16, alignment: .leading)
             TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) }))
-                .font(.bbMono).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(i == 11 ? .go : .next)
-                .focused($focus, equals: i).onSubmit { if i < 11 { focus = i + 1 } }
+                .font(.system(.footnote, design: .monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(i == 11 ? .go : .next)
+                .focused($focus, equals: i).onSubmit { focus = i < 11 ? i + 1 : nil }
                 .accessibilityIdentifier(i == 0 ? "phrase" : "word-\(i + 1)")
         }
-        .padding(.horizontal, 10).frame(height: 44)
-        .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
-        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(m.wrongPhrase ? t.red : (focus == i ? t.accent : t.cardBorder),
+        .padding(.horizontal, 10).frame(minHeight: 34)
+        .background(focus == i ? t.card : t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(m.wrongPhrase ? t.red : (focus == i ? t.accentDeep : t.cardBorder),
                                                                   lineWidth: m.wrongPhrase || focus == i ? 2 : 0.5))
     }
 
     var body: some View {
-        Back(title: "Back") { m.error = nil; m.wrongPhrase = false; if typing { typing = false } else { m.step = .signIn } }
-        Spacer().frame(height: Space.lg)
-        Title("Prove it is your account", typing
-              ? "Type the 12-word recovery phrase of your Beebeeb account. Beebeeb never sees it."
-              : "Is this vault's recovery phrase the same as your account's? If you created the account with \"I already have a recovery phrase\", it is.")
-        Spacer().frame(height: Space.lg)
-        if typing {
-            VStack(spacing: 8) {
-                ForEach(0..<4, id: \.self) { r in HStack(spacing: 8) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } } }
+        VStack(alignment: .leading, spacing: 0) {
+            // The text and the word boxes scroll above the keyboard; the button stays in view and nothing is cut.
+            ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+            StepProgress(step: 1, total: 3, name: "Master key").padding(.bottom, Space.md)
+            Title("Enter a master key", "This vault's 12 words, or your account's. Nothing is uploaded until one matches.", spacing: Space.sm, subPrimary: true)
+            Picker("Master key", selection: Binding(get: { typing }, set: { typing = $0; m.wrongPhrase = false; m.error = nil })) {
+                Text("This vault").tag(false)
+                Text("My account").tag(true)
             }
-        }
-        if m.wrongPhrase {
-            Label("That phrase doesn't belong to this account. Check each word and try again.", systemImage: "exclamationmark.circle")
-                .font(.system(size: 14)).foregroundStyle(t.redText).padding(.top, Space.md).accessibilityIdentifier("upgrade-wrong-phrase")
-        }
-        ErrorLine(text: m.error).padding(.top, Space.md)
-        Spacer()
-        Foot {
+            .pickerStyle(.segmented).padding(.top, Space.sm).accessibilityIdentifier("upgrade-prove-type")
             if typing {
-                PrimaryButton(title: "Continue", busy: m.busy, id: "upgrade-prove-typed") { Task { await m.prove(phrase: phrase) } }.disabled(!complete)
-            } else {
-                PrimaryButton(title: "Use this vault's recovery phrase", busy: m.busy, id: "upgrade-prove-own") { Task { await m.prove(phrase: nil) } }
-                SecondaryButton(title: "Type the account's phrase", id: "upgrade-prove-type") { m.wrongPhrase = false; m.error = nil; typing = true }
+                // Tight on purpose: all 12 boxes stay above the iOS 26 keyboard at the default text size.
+                VStack(spacing: 6) {
+                    ForEach(0..<4, id: \.self) { r in HStack(spacing: 6) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } } }
+                }.padding(.top, Space.sm)
             }
+            if m.wrongPhrase {
+                Label("That phrase doesn't belong to this account. Check each word and try again.", systemImage: "exclamationmark.circle")
+                    .font(.subheadline).foregroundStyle(t.redText).padding(.top, Space.md).accessibilityIdentifier("upgrade-wrong-phrase")
+            }
+            ErrorLine(text: m.error).padding(.top, Space.md)
+            }
+            .padding(.horizontal, 2).padding(.bottom, 2)   // room for the 2 pt focus ring inside the scroll clip
+            }
+            .scrollBounceBehavior(.basedOnSize).padding(.horizontal, -2)
+            Group {
+                if typing {
+                    PrimaryButton(title: "Check master key", systemImage: "key", imageRotation: -135, busy: m.busy, id: "upgrade-prove-typed") { Task { await m.prove(phrase: phrase) } }.disabled(!complete)
+                } else {
+                    PrimaryButton(title: "Check master key", systemImage: "key", imageRotation: -135, busy: m.busy, id: "upgrade-prove-own") { Task { await m.prove(phrase: nil) } }
+                }
+            }.padding(.top, Space.sm)
         }
+        .toolbar { BackItem(title: "Back") { m.error = nil; m.wrongPhrase = false; m.step = .signIn } }
+        .navigationBarBackButtonHidden(true)
     }
 }
 
 private func countLine(_ n: Int, _ one: String, _ many: String) -> String { "\(n) \(n == 1 ? one : many)" }
 
-/// Not drawn (nearest PI-A58): what will be copied, counted by the core.
+/// PI-O13. NEEDS DATA PI-O13: the Logins / Notes split (the plan counts items, not their types), so one "Items" row.
 private struct PreviewStep: View {
     @ObservedObject var m: UpgradeModel
     let close: () -> Void
@@ -299,67 +412,133 @@ private struct PreviewStep: View {
     private func sum(_ f: (PlanVaultFfi) -> UInt64) -> Int { Int(m.plan?.vaults.reduce(0) { $0 + f($1) } ?? 0) }
 
     var body: some View {
-        let vaults = m.plan?.vaults ?? []
-        let dropped = sum { $0.historyDropped }
-        Back(title: "Back") { m.step = .prove }
-        Spacer().frame(height: Space.lg)
-        Title("Ready to copy", "This is what moves to your account. Nothing is deleted from this iPhone until every item is checked.")
-        Spacer().frame(height: Space.lg)
         VStack(alignment: .leading, spacing: 0) {
-            Text("WHAT GETS COPIED").font(.system(size: 12)).tracking(0.6).foregroundStyle(t.textTertiary).padding(.leading, 16).padding(.bottom, 6)
+            let vaults = m.plan?.vaults ?? []
+            let dropped = sum { $0.historyDropped }
+            let bytes = Int64(m.plan?.vaults.reduce(0) { $0 + $1.attachmentBytes } ?? 0)
+            StepProgress(step: 2, total: 3, name: "Check").padding(.top, Space.md).padding(.bottom, Space.lg)
+            Title("Ready to turn on sync", "This is what goes to \(m.email).")
+            Spacer().frame(height: Space.md)
+            Text("FROM THIS IPHONE").font(.caption).tracking(0.6).foregroundStyle(t.textTertiary).padding(.leading, 16).padding(.bottom, 6)
             VStack(spacing: 0) {
-                row("Vaults", "\(vaults.count)", id: "upgrade-count-vaults")
-                Divider()
-                row("Items", "\(sum { $0.items })", id: "upgrade-count-items")
-                Divider()
-                row("One-time codes", "\(sum { $0.totp })", id: "upgrade-count-totp")
-                Divider()
-                row("Passkeys", "\(sum { $0.passkeys })", id: "upgrade-count-passkeys")
-                Divider()
-                row("Attachments", "\(sum { $0.attachments })", id: "upgrade-count-attachments")
+                if vaults.count > 1 { row("square.stack", "Vaults", "\(vaults.count)", id: "upgrade-count-vaults"); Divider().padding(.leading, 56) }
+                row("key", "Items", "\(sum { $0.items })", id: "upgrade-count-items", turn: true)
+                Divider().padding(.leading, 56)
+                row("person.badge.key", "Passkeys", "\(sum { $0.passkeys })", id: "upgrade-count-passkeys")
+                Divider().padding(.leading, 56)
+                row("clock", "One-time codes", "\(sum { $0.totp })", id: "upgrade-count-totp")
+                Divider().padding(.leading, 56)
+                row("doc", "Attachments", sum { $0.attachments } > 0
+                    ? "\(sum { $0.attachments}) · " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+                    : "0", id: "upgrade-count-attachments")
             }
             .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-            Text(dropped > 0 ? "Past versions of \(countLine(dropped, "item", "items")) stay on this iPhone; the account keeps the current version."
-                             : "Past versions stay on this iPhone; the account keeps the current version of each item.")
-                .font(.system(size: 13)).foregroundStyle(t.textTertiary).padding(.horizontal, 16).padding(.top, 8)
-                .accessibilityIdentifier("upgrade-history-note")
+            if dropped > 0 {
+                HStack(alignment: .top, spacing: Space.md) {
+                    Image(systemName: "clock").foregroundStyle(t.textSecondary).frame(width: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Older versions aren't uploaded").font(.body.weight(.semibold))
+                        Text("The current version of every item goes up. Its \(dropped) older \(dropped == 1 ? "version doesn't" : "versions don't").")
+                            .font(.subheadline).foregroundStyle(t.textSecondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(Space.lg).background(t.cardBorder.opacity(0.5), in: RoundedRectangle(cornerRadius: Radius.xl))
+                .padding(.top, Space.lg).accessibilityElement(children: .combine).accessibilityIdentifier("upgrade-history-note")
+            }
+            ErrorLine(text: m.error).padding(.top, Space.md)
+            Spacer()
+            Foot {
+                PrimaryButton(title: "Continue", id: "upgrade-preview-continue") { m.afterPreview() }
+                Button("Cancel", action: close).font(.body.weight(.semibold)).foregroundStyle(t.textSecondary)
+                    .frame(maxWidth: .infinity, minHeight: 44).accessibilityIdentifier("upgrade-cancel")
+            }
         }
-        ErrorLine(text: m.error).padding(.top, Space.md)
-        Spacer()
-        PrimaryButton(title: "Continue", id: "upgrade-preview-continue") { m.afterPreview() }
+        .toolbar { BackItem(title: "Back") { m.step = m.creating ? .createPassword : .prove } }
+        .navigationBarBackButtonHidden(true)
     }
 
-    private func row(_ label: String, _ value: String, id: String) -> some View {
-        HStack { Text(label).font(.system(size: 17)); Spacer(); Text(value).font(.system(size: 17, design: .monospaced)).foregroundStyle(t.textSecondary).accessibilityIdentifier(id) }
-            .padding(.horizontal, 16).frame(height: 48)
+    private func row(_ icon: String, _ label: String, _ value: String, id: String, turn: Bool = false) -> some View {
+        HStack(spacing: Space.md) {
+            Image(systemName: icon).font(.body).foregroundStyle(t.textSecondary).rotationEffect(.degrees(turn ? -135 : 0)).frame(width: 28)
+            Text(label).font(.body)
+            Spacer()
+            Text(value).font(.system(.subheadline, design: .monospaced)).foregroundStyle(t.textSecondary).accessibilityIdentifier(id)
+        }
+        .padding(.horizontal, 16).frame(minHeight: 48)
     }
 }
 
-/// Not drawn: Keep as a separate vault, or Merge into <vault>. Neither is preselected.
+/// PI-O14. Two cards; Merge opens the account's vaults to pick one. Neither is preselected.
 private struct ChooseStep: View {
     @ObservedObject var m: UpgradeModel
     let close: () -> Void
     @Environment(\.theme) private var t
+    @State private var mergeOpen = false
+
+    private var merging: Bool { if case .merge = m.choice { return true } else { return false } }
+
+    private func card(_ icon: String, _ title: String, _ detail: String, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                HStack(spacing: Space.md) {
+                    Image(systemName: icon).font(.body)
+                    Text(title).font(.headline)
+                    Spacer()
+                    Image(systemName: selected ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(selected ? t.accentDeep : t.textTertiary).imageScale(.large)
+                }
+                Text(detail).font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.leading)
+            }
+            .padding(Space.lg).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }
+        .foregroundStyle(t.text).buttonStyle(.plain)
+        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(selected ? t.accentDeep : t.cardBorder, lineWidth: selected ? 2 : 0.5))
+        .accessibilityIdentifier(id).accessibilityValue(selected ? "selected" : "not selected")
+    }
 
     var body: some View {
-        Back(title: "Back") { m.choice = nil; m.step = .preview }
-        Spacer().frame(height: Space.lg)
-        Title("This account already has vaults", "Choose where this vault goes. You can't change it once the copy starts.")
-        Spacer().frame(height: Space.lg)
-        ScrollView {
+        VStack(alignment: .leading, spacing: 0) {
+            StepProgress(step: 3, total: 3, name: "Where").padding(.top, Space.md).padding(.bottom, Space.lg)
+            Title("Your account has vaults", "Choose where this vault goes.")
+            Spacer().frame(height: Space.lg)
             VStack(spacing: Space.md) {
-                ChoiceRow(title: "Keep as a separate vault", detail: "Added next to your account's vaults, nothing mixed.",
-                          selected: m.choice == .separate, id: "upgrade-choice-separate") { m.choice = .separate }
-                ForEach(m.plan?.accountVaults ?? [], id: \.id) { v in
-                    ChoiceRow(title: "Merge into \(v.name)", detail: "Items join this vault; matching items are handled next.",
-                              selected: m.choice == .merge(v.id), id: "upgrade-choice-merge-\(v.name)") { m.choice = .merge(v.id) }
+                card("lock", "Keep separate", "Adds it as its own vault, 'Personal (iPhone)', next to the account's vaults.",
+                     selected: m.choice == .separate, id: "upgrade-choice-separate") { mergeOpen = false; m.choice = .separate }
+                card("building.2", "Merge into a vault", "Moves every item into a vault you pick. Duplicates are checked next.",
+                     selected: merging, id: "upgrade-choice-merge") { mergeOpen = true; if m.choice == .separate { m.choice = nil } }
+                if mergeOpen || merging {
+                    VStack(spacing: 0) {
+                        ForEach(m.plan?.accountVaults ?? [], id: \.id) { v in
+                            ChoiceRowPlain(title: v.name, selected: m.choice == .merge(v.id), id: "upgrade-choice-merge-\(v.name)") { m.choice = .merge(v.id) }
+                        }
+                    }
+                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                 }
             }
+            ErrorLine(text: m.error).padding(.top, Space.md)
+            Spacer(minLength: 0)
+            PrimaryButton(title: "Continue", busy: m.busy, id: "upgrade-choice-continue") { Task { await m.afterChoice() } }.disabled(m.choice == nil)
         }
-        ErrorLine(text: m.error).padding(.top, Space.md)
-        Spacer(minLength: 0)
-        PrimaryButton(title: "Continue", busy: m.busy, id: "upgrade-choice-continue") { Task { await m.afterChoice() } }.disabled(m.choice == nil)
+        .toolbar { BackItem(title: "Back") { m.choice = nil; m.step = .preview } }
+        .navigationBarBackButtonHidden(true)
+    }
+}
+
+private struct ChoiceRowPlain: View {
+    let title: String, selected: Bool, id: String
+    let action: () -> Void
+    @Environment(\.theme) private var t
+    var body: some View {
+        Button(action: action) {
+            HStack { Text(title).font(.body); Spacer()
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(selected ? t.accentDeep : t.textTertiary) }
+                .padding(.horizontal, Space.lg).frame(minHeight: 48).contentShape(Rectangle())
+        }
+        .foregroundStyle(t.text).buttonStyle(.plain).accessibilityIdentifier(id).accessibilityValue(selected ? "selected" : "not selected")
     }
 }
 
@@ -370,48 +549,79 @@ private struct DuplicatesStep: View {
     @Environment(\.theme) private var t
 
     var body: some View {
-        let dups = m.plan?.duplicates ?? []
-        Back(title: "Back") { m.rule = nil; m.step = .choose }
-        Spacer().frame(height: Space.lg)
-        Title(countLine(dups.count, "item is", "items are") + " in both places", "Matching titles: " + dups.prefix(3).map(\.title).joined(separator: ", ") + (dups.count > 3 ? " and more." : "."))
-        Spacer().frame(height: Space.lg)
-        VStack(spacing: Space.md) {
-            ChoiceRow(title: "Keep both", detail: "Both copies end up in the vault.", selected: m.rule == .keepBoth, id: "upgrade-rule-both") { m.rule = .keepBoth }
-            ChoiceRow(title: "Keep the newer one", detail: "The most recently changed copy wins; the older is not copied.", selected: m.rule == .keepNewer, id: "upgrade-rule-newer") { m.rule = .keepNewer }
+        VStack(alignment: .leading, spacing: 0) {
+            let dups = m.plan?.duplicates ?? []
+            StepProgress(step: 3, total: 3, name: "Where").padding(.top, Space.md).padding(.bottom, Space.lg)
+            Title(countLine(dups.count, "item is", "items are") + " in both places", "Matching titles: " + dups.prefix(3).map(\.title).joined(separator: ", ") + (dups.count > 3 ? " and more." : "."))
+            Spacer().frame(height: Space.sm)
+            ChoiceList {
+                ChoiceRow(title: "Keep both", detail: "Both copies end up in the vault.", selected: m.rule == .keepBoth, id: "upgrade-rule-both") { m.rule = .keepBoth }
+                ChoiceRow(title: "Keep the newer one", detail: "The most recently changed copy wins; the older is not copied.", selected: m.rule == .keepNewer, id: "upgrade-rule-newer") { m.rule = .keepNewer }
+            }
+            ErrorLine(text: m.error).padding(.top, Space.md)
+            Spacer()
+            PrimaryButton(title: "Copy to account", busy: m.busy, id: "upgrade-dup-continue") { Task { await m.run() } }.disabled(m.rule == nil)
         }
-        ErrorLine(text: m.error).padding(.top, Space.md)
-        Spacer()
-        PrimaryButton(title: "Copy to account", busy: m.busy, id: "upgrade-dup-continue") { Task { await m.run() } }.disabled(m.rule == nil)
+        .toolbar { BackItem(title: "Back") { m.rule = nil; m.step = .choose } }
+        .navigationBarBackButtonHidden(true)
     }
 }
 
-/// Not drawn (nearest PI-A43).
+/// PI-O16.
 private struct ProgressStep: View {
     @ObservedObject var m: UpgradeModel
     @Environment(\.theme) private var t
     var body: some View {
-        Spacer().frame(height: 64)
-        Title("Copying your vault", "Keep the app open. Each item is checked after it is copied.")
-        Spacer().frame(height: Space.xl)
-        if m.total > 0 { ProgressView(value: Double(m.done), total: Double(m.total)).tint(t.accent).accessibilityIdentifier("upgrade-progress") }
-        else { ProgressView().tint(t.accent) }
-        Text(m.total > 0 ? "\(m.done) of \(m.total)" : "Starting").font(.system(size: 13, design: .monospaced)).foregroundStyle(t.textTertiary).padding(.top, Space.sm)
-        Spacer()
+        VStack(spacing: 0) {
+            Spacer()
+            ZStack {
+                Circle().stroke(t.cardBorder, lineWidth: 6)
+                if m.total > 0 {
+                    Circle().trim(from: 0, to: min(1, max(0.04, Double(m.done) / Double(m.total)))).stroke(t.text, style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                } else { ProgressView().tint(t.text) }
+            }
+            .frame(width: 64, height: 64).padding(.bottom, Space.xl)
+            .accessibilityElement().accessibilityIdentifier("upgrade-progress")
+            Title("Turning on sync", m.total > 0 ? "Uploading \(m.itemsDone) of \(m.itemsTotal) items. Keep Pass open." : "Getting ready. Keep Pass open.", centered: true)
+            Text("Your vault stays on this iPhone until the upload is checked.").font(.footnote).foregroundStyle(t.textTertiary)
+                .multilineTextAlignment(.center).padding(.top, Space.md)
+            Spacer(); Spacer()
+        }
+        .frame(maxWidth: .infinity)
+        .navigationBarBackButtonHidden(true)
     }
 }
 
-/// Not drawn (nearest PI-A44).
+/// PI-O16b.
 private struct DoneStep: View {
     @ObservedObject var m: UpgradeModel
     let dismiss: () -> Void
     @Environment(\.theme) private var t
+    private var vaultName: String { (m.plan?.vaults.count ?? 0) == 1 ? (m.plan?.vaults.first?.name ?? "Personal") : "your account" }
     var body: some View {
-        Spacer().frame(height: 64)
-        Image(systemName: "checkmark.circle.fill").font(.system(size: 44)).foregroundStyle(t.green)
-        Spacer().frame(height: Space.lg)
-        Title("Sync is on", "Your vault is in your account and checked: \(m.report?.itemsOk ?? 0) of \(m.report?.itemsTotal ?? 0) items. The copy on this iPhone is gone; your account keeps the vault.")
-        Spacer()
-        PrimaryButton(title: "Open Pass", id: "upgrade-open") { Task { await m.openVault(); dismiss() } }
+        let n = m.itemsUploaded
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer().frame(height: 64)
+            Image(systemName: "checkmark").font(.largeTitle.weight(.semibold)).foregroundStyle(t.green)
+                .frame(width: 72, height: 72).background(t.green.opacity(0.18), in: RoundedRectangle(cornerRadius: 22))
+                .frame(maxWidth: .infinity).padding(.bottom, Space.xl)
+            Title("Sync is on", "\(n) \(n == 1 ? "item is" : "items are") in \(vaultName) on \(m.email). Sign in on your other devices to see \(n == 1 ? "it" : "them").", centered: true)
+            HStack(alignment: .top, spacing: Space.md) {
+                Image(systemName: "lock").foregroundStyle(t.accentDeep).frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Your account's master key").font(.body.weight(.semibold))
+                    Text(m.creating ? "This vault's 12 words are now your account's 12 words." : "From now on, your account's 12 words open this vault.")
+                        .font(.subheadline).foregroundStyle(t.textSecondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(Space.lg).background(t.accent.opacity(0.2), in: RoundedRectangle(cornerRadius: Radius.xl))
+            .padding(.top, Space.lg).accessibilityElement(children: .combine).accessibilityIdentifier("upgrade-masterkey-callout")
+            Spacer()
+            PrimaryButton(title: "Open Pass", id: "upgrade-open") { Task { await m.openVault(); dismiss() } }
+        }
+        .navigationBarBackButtonHidden(true)
     }
 }
 
@@ -420,15 +630,18 @@ private struct FailedStep: View {
     let close: () -> Void
     @Environment(\.theme) private var t
     var body: some View {
-        Spacer().frame(height: 64)
-        Image(systemName: "exclamationmark.triangle").font(.system(size: 36)).foregroundStyle(t.redText)
-        Spacer().frame(height: Space.lg)
-        Title("That didn't finish", "Nothing on this iPhone was removed. Try again: the copy carries on where it stopped.")
-        ErrorLine(text: m.error).padding(.top, Space.md)
-        Spacer()
-        Foot {
-            PrimaryButton(title: "Try again", busy: m.busy, id: "upgrade-retry") { Task { await m.retry() } }
-            SecondaryButton(title: "Not now", id: "upgrade-failed-close", action: close)
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer(minLength: 64)
+            Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(t.redText)
+            Spacer().frame(height: Space.lg)
+            Title("That didn't finish", "Nothing on this iPhone was removed. Try again: the copy carries on where it stopped.")
+            ErrorLine(text: m.error).padding(.top, Space.md)
+            Spacer()
+            Foot {
+                PrimaryButton(title: "Try again", busy: m.busy, id: "upgrade-retry") { Task { await m.retry() } }
+                GlassButton(title: "Not now", id: "upgrade-failed-close", action: close)
+            }
         }
+        .navigationBarBackButtonHidden(true)
     }
 }

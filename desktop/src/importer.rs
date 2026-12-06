@@ -3,8 +3,16 @@
 pub use beebeeb_pass_import::{Format, Import};
 use beebeeb_pass_import::{ImportError, guess};
 
-/// Every source the crate reads, in the crate's order.
-pub const FORMATS: [Format; 19] = Format::ALL;
+/// Every source the crate reads, in the crate's order, minus cxf (the desktop has no cxf entry yet).
+pub const FORMATS: [Format; 19] = {
+    let mut out = [Format::Beebeeb; 19];
+    let mut i = 0;
+    while i < 19 {
+        out[i] = Format::ALL[i];
+        i += 1;
+    }
+    out
+};
 
 /// Parse `data` as `format`. The error is a sentence for the person; nothing from the file is echoed.
 pub fn parse(
@@ -22,7 +30,11 @@ pub fn parse(
         ImportError::Format(..) if format.needs_password() => {
             "That isn't a valid file, or the password is wrong."
         }
-        ImportError::Format(..) => "That file isn't a valid export in the chosen format.",
+        ImportError::PasswordRequired => "This file is protected. Enter its password.",
+        ImportError::WrongPassword => "That isn't a valid file, or the password is wrong.",
+        ImportError::Format(..) | ImportError::UnknownFormat => {
+            "That file isn't a valid export in the chosen format."
+        }
     })
 }
 

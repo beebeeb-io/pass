@@ -81,6 +81,12 @@ struct StoredVault {
     items: BTreeMap<Uuid, StoredItem>,
     #[serde(default)]
     history: BTreeMap<Uuid, Vec<HistoryRow>>,
+    /// Sealed last-use blob (base64), outside the item revisions and history; empty = none.
+    #[serde(default)]
+    usage: String,
+    /// Bumps on every `usage_put`; a put with another expected version conflicts.
+    #[serde(default)]
+    usage_version: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -112,7 +118,7 @@ struct Acquire<'a>(&'a Gate);
 impl<'a> Future for Acquire<'a> {
     type Output = GateGuard<'a>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut g = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
         if g.0 {
             g.1.push(cx.waker().clone());
             Poll::Pending
@@ -131,7 +137,7 @@ impl Gate {
 
 impl Drop for GateGuard<'_> {
     fn drop(&mut self) {
-        let mut g = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.0.0.lock().unwrap_or_else(|e| e.into_inner());
         g.0 = false;
         for w in g.1.drain(..) {
             w.wake();
@@ -261,7 +267,10 @@ impl<B: LocalBackend> LocalTransport<B> {
             let (bytes, g) = {
                 let st = self.st()?;
                 if st.broken {
-                    return Err(http(500, "local store: unreadable after a failed write, reopen"));
+                    return Err(http(
+                        500,
+                        "local store: unreadable after a failed write, reopen",
+                    ));
                 }
                 let f = StoreFile {
                     v: STORE_V,
@@ -317,7 +326,10 @@ impl<B: LocalBackend> LocalTransport<B> {
         let (out, deferred) = {
             let mut st = self.st()?;
             if st.broken {
-                return Err(http(500, "local store: unreadable after a failed write, reopen"));
+                return Err(http(
+                    500,
+                    "local store: unreadable after a failed write, reopen",
+                ));
             }
             let out = f(&mut st.vaults)?;
             st.seq += 1;
@@ -435,6 +447,8 @@ fn clone_vault(v: &StoredVault) -> StoredVault {
             })
             .collect(),
         history: v.history.clone(),
+        usage: v.usage.clone(),
+        usage_version: v.usage_version,
     }
 }
 
@@ -492,9 +506,40 @@ impl<B: LocalBackend> PassTransport for LocalTransport<B> {
                     revision: 1,
                     items: BTreeMap::new(),
                     history: BTreeMap::new(),
+                    usage: String::new(),
+                    usage_version: 0,
                 },
             );
             Ok(1)
+        })
+        .await
+    }
+
+    async fn usage_get(&self, vault_id: &Uuid) -> Result<UsageBlob, TransportError> {
+        let st = self.st()?;
+        let v = st.vaults.get(vault_id).ok_or_else(not_found)?;
+        Ok(UsageBlob {
+            blob: (!v.usage.is_empty()).then(|| v.usage.clone()),
+            version: v.usage_version,
+        })
+    }
+
+    async fn usage_put(
+        &self,
+        vault_id: &Uuid,
+        sealed_b64: &str,
+        expected_version: u64,
+    ) -> Result<u64, TransportError> {
+        self.write(|m| {
+            let v = vault_mut(m, vault_id)?;
+            if v.usage_version != expected_version {
+                return Err(TransportError::Conflict {
+                    current_revision: v.usage_version,
+                });
+            }
+            v.usage = sealed_b64.to_string();
+            v.usage_version += 1;
+            Ok(v.usage_version)
         })
         .await
     }

@@ -9,10 +9,10 @@
 
 use std::collections::BTreeMap;
 
-use beebeeb_pass::export::{document, ArchiveWriter};
+use beebeeb_pass::export::{ArchiveWriter, document};
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType};
 use beebeeb_pass::passkey_provider;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 

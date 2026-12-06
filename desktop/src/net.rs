@@ -7,8 +7,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use beebeeb_pass::error::TransportError;
-use beebeeb_pass::http::native::UreqDriver;
 use beebeeb_pass::http::HttpDriver;
+use beebeeb_pass::http::native::UreqDriver;
 
 /// The production API root (core's request paths are `/api/v1/...`; the driver strips the `/api`).
 pub const DEFAULT_API: &str = "https://api.beebeeb.io";
@@ -351,7 +351,7 @@ pub mod fake {
                 }
                 ("POST", ["v1", "auth", "key-proof", "finish"]) => {
                     use beebeeb_core::key_proof::{
-                        answer_challenge, KeyProofBinding, KeyProofChallenge,
+                        KeyProofBinding, KeyProofChallenge, answer_challenge,
                     };
                     let Some(m) = g.proof_master else {
                         return Ok((401, "{}".into()));
@@ -400,7 +400,17 @@ pub mod fake {
                 }
                 (
                     "POST",
-                    ["v1", "pass", "vaults", v, "items", i, "attachments", aid, "complete"],
+                    [
+                        "v1",
+                        "pass",
+                        "vaults",
+                        v,
+                        "items",
+                        i,
+                        "attachments",
+                        aid,
+                        "complete",
+                    ],
                 ) => {
                     let k = (v.parse().unwrap(), i.parse().unwrap(), aid.to_string());
                     let Some(a) = g.atts.get_mut(&k) else {
@@ -534,7 +544,18 @@ pub mod fake {
             match (method, parts.as_slice()) {
                 (
                     "PUT",
-                    ["v1", "pass", "vaults", v, "items", i, "attachments", aid, "chunks", n],
+                    [
+                        "v1",
+                        "pass",
+                        "vaults",
+                        v,
+                        "items",
+                        i,
+                        "attachments",
+                        aid,
+                        "chunks",
+                        n,
+                    ],
                 ) => {
                     let k = (v.parse().unwrap(), i.parse().unwrap(), aid.to_string());
                     let n: u32 = n.parse().unwrap();
@@ -550,7 +571,18 @@ pub mod fake {
                 }
                 (
                     "GET",
-                    ["v1", "pass", "vaults", v, "items", i, "attachments", aid, "chunks", n],
+                    [
+                        "v1",
+                        "pass",
+                        "vaults",
+                        v,
+                        "items",
+                        i,
+                        "attachments",
+                        aid,
+                        "chunks",
+                        n,
+                    ],
                 ) => {
                     let k = (v.parse().unwrap(), i.parse().unwrap(), aid.to_string());
                     let n: u32 = n.parse().unwrap();

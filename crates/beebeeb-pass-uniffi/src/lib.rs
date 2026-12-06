@@ -13,32 +13,39 @@ mod account;
 mod attach;
 mod autofill;
 mod devices;
+mod drive_signin;
 mod driver;
 mod emergency;
 mod export;
 mod health;
 mod history;
-mod local;
+mod import_push;
 mod link;
+mod local;
 mod lock;
 mod passkey_provider;
+mod prove;
 mod send;
 mod session;
 mod share;
 mod tools;
 mod travel;
 mod upgrade;
+mod usage;
 
-pub use account::{PassSignUp, recover_finish, recover_start, sign_up_start};
+pub use account::{recover_finish, recover_start, sign_up_start, PassSignUp};
 pub use attach::AttachProgress;
 pub use devices::revoke_with_secret;
 pub use driver::{FetchError, HttpBytesReply, HttpFetch, HttpReply};
 pub use health::strength;
-pub use local::{LocalCreate, LocalStorage, PasswordCheckFfi, local_exists, local_password_check};
-pub use lock::{AttemptState, pin_valid};
+pub use import_push::{ImportClock, ImportProgress};
+pub use local::{local_exists, local_password_check, LocalCreate, LocalStorage, PasswordCheckFfi};
+pub use lock::{pin_valid, AttemptState};
+pub use prove::AccountEntry;
 pub use send::send_open;
 pub use session::{
-    ImportOutcome, PassSession, SavedItem, SignInResult, SyncResult, VaultCreated, new_id,
+    new_id, CleanupOutcome, CleanupScan, ImportOutcome, ImportPlanCounts, PassSession, SavedItem,
+    SignInResult, SyncResult, VaultCreated,
 };
 pub use tools::*;
 pub use upgrade::{
@@ -55,9 +62,19 @@ pub enum PassFfiError {
     Conflict { current_revision: u64 },
     #[error("{message}")]
     Failed { message: String },
+    /// The words are not the master key of that account (code `master_key_mismatch`).
+    #[error("master_key_mismatch")]
+    MasterKeyMismatch,
 }
 
 impl PassFfiError {
+    /// Stub error of the core-track exports until their task fills them in.
+    pub(crate) fn not_implemented(what: &str) -> Self {
+        Self::Failed {
+            message: format!("not implemented: {what}"),
+        }
+    }
+
     pub(crate) fn msg<E: std::fmt::Display>(e: E) -> Self {
         Self::Failed {
             message: e.to_string(),

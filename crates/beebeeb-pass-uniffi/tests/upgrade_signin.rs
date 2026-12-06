@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use beebeeb_core::opaque_protocol as op;
 use beebeeb_pass_uniffi::*;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const EMAIL: &str = "anna@example.eu";
 const ACCOUNT_PW: &str = "a long fresh password 4711";
@@ -237,9 +237,10 @@ fn wrong_password_leaves_the_local_vault_open_and_unchanged() {
     let (s, st) = local(false);
     let vaults = s.list_vaults().unwrap();
     let before = snapshot(&st);
-    assert!(s
-        .upgrade_sign_in(EMAIL.into(), "not the password at all".into())
-        .is_err());
+    assert!(
+        s.upgrade_sign_in(EMAIL.into(), "not the password at all".into())
+            .is_err()
+    );
     assert!(!s.is_signed_in() && s.is_unlocked());
     assert_eq!(s.list_vaults().unwrap(), vaults);
     assert_eq!(snapshot(&st), before);

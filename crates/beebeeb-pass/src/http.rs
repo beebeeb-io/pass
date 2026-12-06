@@ -9,8 +9,8 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use crate::api::{
-    ConflictBody, CreateVault, ItemsResponse, PassTransport, PutItem, RevisionResponse,
-    UpdateVault, VaultList,
+    BulkRequest, BulkResponse, ConflictBody, CreateVault, ItemsResponse, PassTransport, PutItem,
+    PutUsage, RevisionResponse, UpdateVault, UsageBlob, VaultList,
 };
 use crate::error::TransportError;
 
@@ -155,6 +155,18 @@ impl<D: HttpDriver> PassTransport for HttpTransport<D> {
             .await?;
         Ok(r.revision)
     }
+    async fn put_items_bulk(
+        &self,
+        vault_id: &Uuid,
+        body: &BulkRequest,
+    ) -> Result<BulkResponse, TransportError> {
+        self.call(
+            "POST",
+            &format!("/v1/pass/vaults/{vault_id}/items/bulk"),
+            Some(body),
+        )
+        .await
+    }
     async fn delete_item(
         &self,
         vault_id: &Uuid,
@@ -171,6 +183,42 @@ impl<D: HttpDriver> PassTransport for HttpTransport<D> {
             )
             .await?;
         Ok(r.revision)
+    }
+    async fn usage_get(&self, vault_id: &Uuid) -> Result<UsageBlob, TransportError> {
+        self.call::<(), _>("GET", &format!("/v1/pass/vaults/{vault_id}/usage"), None)
+            .await
+    }
+    async fn usage_put(
+        &self,
+        vault_id: &Uuid,
+        sealed_b64: &str,
+        expected_version: u64,
+    ) -> Result<u64, TransportError> {
+        let body = serde_json::to_string(&PutUsage {
+            blob: sealed_b64.to_string(),
+            expected_version,
+        })
+        .map_err(|e| TransportError::Network(e.to_string()))?;
+        let (status, text) = self
+            .0
+            .request(
+                "PUT",
+                &format!("/v1/pass/vaults/{vault_id}/usage"),
+                Some(body),
+            )
+            .await?;
+        if status == 409
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
+            && let Some(m) = v.get("current_version").and_then(|n| n.as_u64())
+        {
+            return Err(TransportError::Conflict {
+                current_revision: m,
+            });
+        }
+        let r: serde_json::Value = parse(status, &text)?;
+        r.get("version")
+            .and_then(|n| n.as_u64())
+            .ok_or_else(|| TransportError::Network("bad response: no version".into()))
     }
     async fn item_history(
         &self,

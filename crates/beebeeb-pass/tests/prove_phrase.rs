@@ -118,6 +118,18 @@ impl HttpDriver for Fake {
                     (400, r#"{"error":"invalid_recovery_phrase"}"#.into())
                 }
             }
+            (_, "/v1/auth/recover-with-phrase-start") => {
+                let b: serde_json::Value = serde_json::from_str(&body.unwrap()).unwrap();
+                assert_eq!(b["email"], "a@b.nl");
+                let got = base64::engine::general_purpose::STANDARD
+                    .decode(b["recovery_check"].as_str().unwrap())
+                    .unwrap();
+                if got == self.stored_check {
+                    (200, r#"{"recovery_token":"t"}"#.into())
+                } else {
+                    (400, r#"{"error":"invalid_recovery_phrase"}"#.into())
+                }
+            }
             _ => (404, "{}".into()),
         })
     }
@@ -130,9 +142,13 @@ fn session(f: &Fake) -> AuthSession<Fake> {
 }
 
 fn assert_refused_and_empty(f: &Fake, a: &AuthSession<Fake>, r: Result<(), PassError>) {
+    assert_refused_with(f, a, r, "wrong_words");
+}
+
+fn assert_refused_with(f: &Fake, a: &AuthSession<Fake>, r: Result<(), PassError>, code: &str) {
     assert!(
-        matches!(r, Err(PassError::Auth(c)) if c == "wrong_words"),
-        "not refused as wrong_words"
+        matches!(&r, Err(PassError::Auth(c)) if c == code),
+        "not refused as {code}: {r:?}"
     );
     assert!(!a.is_unlocked(), "a key was installed");
     assert!(a.master_key().is_none());
@@ -155,7 +171,8 @@ fn fake_phrase_refused_for_an_account_without_key_binding() {
     let f = Fake::new(Mode::NoBinding, &real);
     let mut a = session(&f);
     let r = block_on(a.unlock_with_phrase_proved(FAKE));
-    assert_refused_and_empty(&f, &a, r);
+    // No binding and no way to tell: a distinct code, never wrong_words.
+    assert_refused_with(&f, &a, r, "key_binding_missing");
 }
 
 #[test]
@@ -229,4 +246,22 @@ fn unproved_unlock_installs_a_fake_key_which_is_why_first_sign_in_must_not_use_i
     let mut a = session(&f);
     a.unlock_with_recovery_phrase(FAKE).unwrap();
     assert!(a.is_unlocked());
+}
+
+/// c3: the proof without a session (restore paths): fake words are refused, right words pass, and
+/// nothing but the check is sent.
+#[test]
+fn prove_phrase_for_email_refuses_fake_words_and_accepts_the_real_ones() {
+    use beebeeb_pass::auth::prove_phrase_for_email;
+    let (phrase, real) = generate_recovery_phrase().unwrap();
+    let f = Fake::new(Mode::NoBinding, &real);
+    let r = block_on(prove_phrase_for_email(&f, " A@B.nl ", FAKE));
+    assert!(matches!(r, Err(PassError::Auth(c)) if c == "wrong_words"));
+    block_on(prove_phrase_for_email(&f, "a@b.nl", &phrase)).unwrap();
+    assert!(
+        f.calls
+            .borrow()
+            .iter()
+            .all(|(m, p)| m == "POST" && p == "/v1/auth/recover-with-phrase-start")
+    );
 }

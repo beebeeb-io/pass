@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use beebeeb_core::encrypt::{open_raw_with_aad, seal_raw_with_aad};
-use beebeeb_core::kdf::{derive_file_subkey, derive_master_key, FileKey, MasterKey};
-use beebeeb_core::passkey_seal::{open_master_key, seal_master_key, PasskeySealedMasterKey};
-use beebeeb_core::product_keys::{derive_product_key, Product, ProductKey};
+use beebeeb_core::kdf::{FileKey, MasterKey, derive_file_subkey, derive_master_key};
+use beebeeb_core::passkey_seal::{PasskeySealedMasterKey, open_master_key, seal_master_key};
+use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
 use beebeeb_core::recovery::generate_recovery_phrase;
 use rand::RngCore;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -175,6 +175,7 @@ pub struct LocalCreate {
     master: Option<MasterKey>,
     positions: Vec<usize>,
     confirmed: bool,
+    acknowledged: bool,
 }
 
 impl LocalCreate {
@@ -191,6 +192,7 @@ impl LocalCreate {
             master: Some(master),
             positions: picked,
             confirmed: false,
+            acknowledged: false,
         })
     }
 
@@ -229,14 +231,28 @@ impl LocalCreate {
         self.confirmed
     }
 
-    /// Seals the root under `password`. Refused until the words are confirmed; the words are gone after.
+    /// The "I saved it" tick, in place of re-typing words: the person has written the 12 words down.
+    pub fn acknowledge_saved(&mut self) -> Result<(), PassError> {
+        if self.master.is_none() {
+            return Err(PassError::Auth("wrong_state".into()));
+        }
+        self.acknowledged = true;
+        Ok(())
+    }
+
+    /// True once `finish` is allowed: the words were acknowledged or confirmed.
+    pub fn can_finish(&self) -> bool {
+        self.acknowledged || self.confirmed
+    }
+
+    /// Seals the root under `password`. Refused until the words are acknowledged or confirmed; the words are gone after.
     /// A refused call (words not confirmed, weak password) leaves `self` intact for a retry.
     pub fn finish(
         &mut self,
         password: &str,
         now_ms: i64,
     ) -> Result<(LocalRoot, LocalRootFile), PassError> {
-        if !self.confirmed {
+        if !self.can_finish() {
             return Err(PassError::Auth("phrase_not_confirmed".into()));
         }
         check_password(password)?;

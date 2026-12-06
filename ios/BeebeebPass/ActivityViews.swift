@@ -32,16 +32,79 @@ final class ActivityModel: ObservableObject {
     }
 
     nonisolated static func describe(_ new: PassItem, _ old: PassItem?) -> String {
-        guard let old else { return "Added \(new.typeLabel.lowercased())" }
+        guard let old else {
+            return String(localized: "Added \(new.typeLabel.lowercased())", comment: "Activity: an item was made; the value is its type, such as login")
+        }
+        // Field names are the item's own data; the four fixed parts are words of the app.
         var changed: [String] = []
-        if new.title != old.title { changed.append("title") }
+        if new.title != old.title { changed.append(String(localized: "title", comment: "Activity: the part of an item that changed")) }
         let names = Set(new.fields.map(\.name)).union(old.fields.map(\.name))
         for n in names.sorted() where new.field(n) != old.field(n) { changed.append(n) }
-        if new.urls != old.urls { changed.append("website") }
-        if new.notes != old.notes { changed.append("notes") }
-        if new.totp != old.totp { changed.append("one-time code") }
-        return changed.isEmpty ? "Edited" : "Changed " + changed.joined(separator: ", ")
+        if new.urls != old.urls { changed.append(String(localized: "website", comment: "Activity: the part of an item that changed")) }
+        if new.notes != old.notes { changed.append(String(localized: "notes", comment: "Activity: the part of an item that changed")) }
+        if new.totp != old.totp { changed.append(String(localized: "one-time code", comment: "Activity: the part of an item that changed")) }
+        if changed.isEmpty { return String(localized: "Edited", comment: "Activity: an item changed, no part named") }
+        return String(localized: "Changed \(changed.formatted(.list(type: .and, width: .narrow)))",
+                      comment: "Activity: the value is the list of parts that changed, such as title, notes")
     }
+}
+
+/// PI-14: one request an agent made and how it ended. Public fields only: the item's title, the field's name, the
+/// tool and device that asked, the time and the outcome. Never a value.
+struct AgentRequest: Identifiable {
+    enum Outcome: String {
+        case released = "Released", timedOut = "Timed out", denied = "Denied", notDelivered = "Not delivered"
+        /// The badge text. The raw value stays the English key.
+        var label: LocalizedStringResource {
+            switch self {
+            case .released: "Released"
+            case .timedOut: "Timed out"
+            case .denied: "Denied"
+            case .notDelivered: "Not delivered"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .released: "checkmark"
+            case .timedOut: "clock"
+            case .denied: "xmark"
+            case .notDelivered: "info.circle"
+            }
+        }
+        /// The chip that lists it besides All: Failed holds both ways a request can end without an answer.
+        var chip: String {
+            switch self {
+            case .released: "Released"
+            case .denied: "Denied"
+            case .timedOut, .notDelivered: "Failed"
+            }
+        }
+    }
+    let id: Int
+    let title, field, requester: String
+    let at: Date
+    let outcome: Outcome
+
+    #if DEBUG
+    /// DEBUG stage for PI-14: SIMCTL_CHILD_BB_DEBUG_ACTIVITY=agents lists the frame's rows (the board's own demo
+    /// log) with the frame's day as "today". No agent-request source exists yet, so nothing else feeds these rows.
+    static var debugFixture: (now: Date, rows: [AgentRequest])? {
+        guard ProcessInfo.processInfo.environment["BB_DEBUG_ACTIVITY"] == "agents" else { return nil }
+        func at(_ day: Int, _ month: Int, _ h: Int, _ m: Int, _ s: Int) -> Date {
+            Calendar.current.date(from: DateComponents(year: 2026, month: month, day: day, hour: h, minute: m, second: s)) ?? Date()
+        }
+        let mac = "bb on Studio-Mac", mbp = "bb on Mara-MBP"
+        return (at(2, 11, 9, 41, 59), [
+            AgentRequest(id: 1, title: "Deploy keys", field: "API_TOKEN", requester: mac, at: at(2, 11, 9, 41, 38), outcome: .released),
+            AgentRequest(id: 2, title: "Deploy keys", field: "REGISTRY_TOKEN", requester: mac, at: at(2, 11, 9, 12, 7), outcome: .timedOut),
+            AgentRequest(id: 3, title: "Staging admin", field: "password", requester: mbp, at: at(1, 11, 17, 56, 31), outcome: .denied),
+            AgentRequest(id: 4, title: "build-01", field: "password", requester: mac, at: at(1, 11, 14, 3, 19), outcome: .released),
+            AgentRequest(id: 5, title: "Deploy keys", field: "API_TOKEN", requester: mbp, at: at(1, 11, 10, 22, 44), outcome: .notDelivered),
+            AgentRequest(id: 6, title: "Payroll", field: "password", requester: mac, at: at(30, 10, 16, 40, 5), outcome: .released),
+            AgentRequest(id: 7, title: "Domain registrar", field: "password", requester: mac, at: at(30, 10, 11, 15, 50), outcome: .denied),
+        ])
+    }
+    #endif
 }
 
 /// PI-14: Activity list; PI-14b when empty. Grouped by day.
@@ -50,14 +113,62 @@ struct ActivityView: View {
     @Environment(\.theme) private var t
     @StateObject private var model = ActivityModel()
     @State private var chip = "All"
-    private static let chips = ["All", "Created", "Edited"]
+    @ScaledMetric(relativeTo: .title2) private var emptyTile: CGFloat = 52
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// The chip's key (filter value and identifier) and the word drawn on it.
+    private static let chips: [(key: String, title: LocalizedStringResource)] = [
+        ("All", "All"), ("Released", "Released"), ("Denied", "Denied"), ("Failed", "Failed")]
+
+    /// Day header dates. English keeps the frames' order ("2 Nov", "Fri 30 Oct"); other languages use their own.
+    private static func dayFormatter(_ fixed: String, template: String) -> DateFormatter {
+        let f = DateFormatter()
+        if Locale.current.language.languageCode == .english { f.dateFormat = fixed } else { f.setLocalizedDateFormatFromTemplate(template) }
+        return f
+    }
+
+    /// Agent requests and the moment that counts as now for their day labels. nil = no source (NEEDS DATA): every
+    /// build but a DEBUG one started with BB_DEBUG_ACTIVITY=agents, which lists PI-14's rows.
+    private let agents: (now: Date, rows: [AgentRequest])? = {
+        #if DEBUG
+        return AgentRequest.debugFixture
+        #else
+        return nil
+        #endif
+    }()
 
     private var shown: [ActivityEntry] {
-        model.entries.filter { chip == "All" || $0.kind == chip.lowercased() }
+        // Agent requests have no source on this build (NEEDS DATA): only All lists the change feed.
+        agents == nil && chip == "All" ? model.entries : []
+    }
+    private var shownAgents: [AgentRequest] {
+        (agents?.rows ?? []).filter { chip == "All" || $0.outcome.chip == chip }.sorted { $0.at > $1.at }
+    }
+    /// PI-14's day groups: "TODAY, 2 NOV", "YESTERDAY, 1 NOV", then "FRI 30 OCT".
+    private var agentDays: [(String, [AgentRequest])] {
+        guard let now = agents?.now else { return [] }
+        let cal = Calendar.current
+        let short = Self.dayFormatter("d MMM", template: "dMMM")
+        let long = Self.dayFormatter("EEE d MMM", template: "EEEdMMM")
+        let today = cal.startOfDay(for: now)
+        var order: [Date] = []
+        var buckets: [Date: [AgentRequest]] = [:]
+        for r in shownAgents {
+            let d = cal.startOfDay(for: r.at)
+            if buckets[d] == nil { order.append(d) }
+            buckets[d, default: []].append(r)
+        }
+        return order.map { d in
+            let back = cal.dateComponents([.day], from: d, to: today).day
+            let label = back == 0 ? String(localized: "Today, \(short.string(from: d))", comment: "Activity day header; the value is a date such as 2 Nov")
+                : back == 1 ? String(localized: "Yesterday, \(short.string(from: d))", comment: "Activity day header; the value is a date such as 1 Nov")
+                : long.string(from: d)
+            return (label, buckets[d] ?? [])
+        }
     }
     private var days: [(String, [ActivityEntry])] {
         let cal = Calendar.current
-        let f = DateFormatter(); f.dateFormat = "EEE, d MMM"
+        let f = Self.dayFormatter("EEE, d MMM", template: "EEEdMMM")
+        let short = Self.dayFormatter("d MMM", template: "dMMM")
         var order: [Date] = []
         var buckets: [Date: [ActivityEntry]] = [:]
         for e in shown {
@@ -66,9 +177,10 @@ struct ActivityView: View {
             buckets[d, default: []].append(e)
         }
         return order.map { d in
-            let label = cal.isDateInToday(d) ? "Today, \(d.formatted(.dateTime.day().month(.abbreviated)))"
-                : cal.isDateInYesterday(d) ? "Yesterday, \(d.formatted(.dateTime.day().month(.abbreviated)))" : f.string(from: d)
-            return (label.uppercased(), buckets[d] ?? [])
+            let label = cal.isDateInToday(d) ? String(localized: "Today, \(short.string(from: d))", comment: "Activity day header; the value is a date such as 2 Nov")
+                : cal.isDateInYesterday(d) ? String(localized: "Yesterday, \(short.string(from: d))", comment: "Activity day header; the value is a date such as 1 Nov")
+                : f.string(from: d)
+            return (label, buckets[d] ?? [])
         }
     }
 
@@ -76,77 +188,154 @@ struct ActivityView: View {
         if app.localUnlocked { localBody } else { accountBody }
     }
 
-    /// PI-O07: a local vault has no feed; the title, the Offline pill and the needs-sync card.
+    /// PI-O07: a local vault has no feed; the Offline pill and the needs-sync card under the large title.
     private var localBody: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            Text("Activity").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, 6)
-                .accessibilityIdentifier("activity-local-title")
-            HStack(spacing: 8) {
+        // The pill beside its line as PI-O07 draws it; one under the other at the accessibility sizes.
+        let line = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.sm)) : AnyLayout(HStackLayout(spacing: Space.sm))
+        return VStack(spacing: 0) {
+            line {
                 OfflinePill()
-                Text("On this iPhone only").font(.system(size: 17)).foregroundStyle(t.textSecondary)
+                Text("On this iPhone only").font(.body).foregroundStyle(t.textSecondary)
                     .accessibilityIdentifier("local-only-label")
-            }
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Space.lg).padding(.top, Space.sm)
             NeedsSyncCard(area: "Activity", title: "Activity needs sync", icon: "waveform.path.ecg",
-                          message: "Activity across your devices and agent approvals need a Beebeeb account. Your vault stays encrypted; we still can't read it.")
+                          message: "Activity across your devices and agent approvals need a Beebeeb account. Your vault stays encrypted; we still can't read it.", largeTitle: true)
         }
-        .padding(.horizontal, 16).background(t.surface).toolbar(.hidden, for: .navigationBar)
+        .background(t.surface)
+        .navigationTitle("Activity").navigationBarTitleDisplayMode(.large).toolbarVisibility(.visible, for: .navigationBar)
     }
 
     private var accountBody: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.md) {
-                Text("Activity").font(.system(size: 34, weight: .bold)).tracking(-0.8).padding(.top, 6)
-                Text("Every change made to items in this vault.").font(.system(size: 17)).foregroundStyle(t.textSecondary)
+      GeometryReader { geo in
+        List {
+            // In the section header, not in rows: an inset-grouped row clips to its rounded corners, which cut the
+            // subtitle's first letter at the list margin (PI-14, PI-14b).
+            Section {
+            } header: {
+              VStack(alignment: .leading, spacing: Space.md) {
+                Text("Every request an agent made, and what you answered.").font(.body).foregroundStyle(t.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("activity-subtitle")
-                HStack(spacing: 8) {
-                    ForEach(Self.chips, id: \.self) { c in
-                        Button { chip = c } label: {
-                            Text(c).font(.system(size: 13, weight: .semibold)).padding(.horizontal, 12).frame(height: 28)
-                                .background(chip == c ? t.text : t.tile, in: Capsule())
-                                .foregroundStyle(chip == c ? t.surface : t.text)
-                        }.buttonStyle(.plain).accessibilityIdentifier("activity-chip-\(c)")
-                    }
-                }
-                if shown.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "waveform.path.ecg").font(.system(size: 28)).foregroundStyle(t.textTertiary)
-                        Text(model.loading ? "Loading." : "Nothing here yet").font(.system(size: 17, weight: .medium))
-                        Text("Changes to your items show up here.").font(.system(size: 15)).foregroundStyle(t.textSecondary)
-                    }.frame(maxWidth: .infinity).padding(.top, 60).accessibilityIdentifier("activity-empty")
-                }
-                ForEach(days, id: \.0) { label, rows in
-                    Text(label).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textTertiary).padding(.top, 8)
-                    VStack(spacing: 0) {
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { i, e in
-                            row(e).accessibilityIdentifier("activity-row-\(e.title)")
-                            if i < rows.count - 1 { Divider().overlay(t.separator).padding(.leading, 60) }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Space.sm) {
+                        ForEach(Self.chips, id: \.key) { c in
+                            Button { chip = c.key } label: {
+                                Text(c.title).font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(chip == c.key ? t.surface : t.textSecondary)
+                                    .padding(.horizontal, 14).padding(.vertical, 7)
+                                    .background(chip == c.key ? t.text : t.badge, in: Capsule())
+                                    // The chip is drawn 34 pt high; its tap area is 44 pt.
+                                    .frame(minHeight: 44).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                                .accessibilityAddTraits(chip == c.key ? .isSelected : [])
+                                .accessibilityIdentifier("activity-chip-\(c.key)")
                         }
                     }
-                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
                 }
-            }.padding(.horizontal, 16).padding(.bottom, 100)
+                // Takes back what the taller tap area adds, so the chips sit where PI-14 draws them.
+                .padding(.vertical, -5)
+              }
+              .textCase(nil).listRowInsets(EdgeInsets())
+            }
+            .listSectionSeparator(.hidden)
+            if shown.isEmpty && shownAgents.isEmpty {
+                Section {
+                    Group {
+                        if model.loading {
+                            ProgressView().frame(maxWidth: .infinity)
+                        } else {
+                            // PI-14b: the pulse on a rounded grey tile, in the middle of the space under the chips.
+                            ContentUnavailableView {
+                                VStack(spacing: Space.lg) {
+                                    Image(systemName: "waveform.path.ecg").font(.title2).foregroundStyle(t.text)
+                                        .frame(width: emptyTile, height: emptyTile)
+                                        .background(t.badge, in: RoundedRectangle(cornerRadius: Radius.xl))
+                                        .accessibilityHidden(true)
+                                    Text("No requests yet").font(.title2.weight(.bold))
+                                }
+                            } description: {
+                                Text("When a CLI or an agent asks for a value, the request and your answer are listed here. The value itself never is.")
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity,
+                           minHeight: max(280, geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom - 395))
+                    .accessibilityIdentifier("activity-empty")
+                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                }
+            }
+            ForEach(days, id: \.0) { label, rows in
+                Section {
+                    ForEach(rows) { e in
+                        row(e).accessibilityElement(children: .combine).accessibilityIdentifier("activity-row-\(e.title)")
+                            .listRowBackground(t.card)
+                    }
+                } header: { Text(verbatim: label).textCase(.uppercase).sectionText() }
+            }
+            ForEach(agentDays, id: \.0) { label, rows in
+                Section {
+                    ForEach(rows) { r in
+                        agentRow(r).accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("activity-row-\(r.title)")
+                            .listRowBackground(t.card)
+                    }
+                } header: { Text(verbatim: label).textCase(.uppercase).sectionText() }
+            }
         }
-        .background(t.surface)
-        .task { await model.load(app: app) }
+        // PI-14: the grouped page colour behind the cards, so the day groups read as cards in light mode too.
+        .listStyle(.insetGrouped).scrollContentBackground(.hidden).background(t.bg)
+      }
+        .navigationTitle("Activity").navigationBarTitleDisplayMode(.large).toolbarVisibility(.visible, for: .navigationBar)
+        // Reloads when the vault or its item list changes (a vault switch in Settings), not only on first show.
+        .task(id: ["\(String(describing: app.selected?.id))"] + app.items.map { "\($0.id)" }) { await model.load(app: app) }
         .refreshable { await model.load(app: app) }
     }
 
     private func row(_ e: ActivityEntry) -> some View {
         let created = e.kind == "created"
-        return HStack(spacing: 12) {
-            Image(systemName: created ? "plus" : "pencil").font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(created ? t.green : t.textSecondary).frame(width: 34, height: 34)
-                .background(created ? t.green.opacity(0.15) : t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(e.title).font(.system(size: 17, weight: .medium)).lineLimit(1)
-                Text("\(e.detail) · \(time(e.at))").font(.system(size: 15)).foregroundStyle(t.textSecondary).lineLimit(1)
+        let big = typeSize.isAccessibilitySize
+        let badge = (created ? Text("Added", comment: "Activity badge: the item was made") : Text("Edited", comment: "Activity badge: the item was changed"))
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background(created ? t.greenTint : t.badge, in: Capsule())
+            .foregroundStyle(created ? t.greenText : t.textSecondary)
+        return HStack(spacing: Space.md) {
+            IconTile(systemName: created ? "plus" : "pencil")
+            VStack(alignment: .leading, spacing: big ? 6 : 2) {
+                Text(verbatim: e.title).font(.body.weight(.medium)).lineLimit(big ? nil : 1)
+                Text(verbatim: "\(e.detail) · \(time(e.at))").font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(big ? nil : 1)
+                // At the accessibility sizes the badge moves under the text, so both lines wrap in full.
+                if big { badge }
             }
-            Spacer()
-            Text(created ? "Added" : "Edited").font(.system(size: 12, weight: .semibold)).padding(.horizontal, 10).padding(.vertical, 4)
-                .background(created ? t.green.opacity(0.15) : t.badge, in: Capsule())
-                .foregroundStyle(created ? t.green : t.textSecondary)
-        }.padding(.horizontal, 14).padding(.vertical, 10)
+            Spacer(minLength: Space.sm)
+            if !big { badge }
+        }
+    }
+    /// PI-14: status tile, the item's title with the field's name in mono, "<tool> on <device> · time", and the
+    /// outcome badge. Released is green, Not delivered red, Timed out and Denied neutral.
+    private func agentRow(_ r: AgentRequest) -> some View {
+        let tone: Color? = r.outcome == .released ? t.greenText : r.outcome == .notDelivered ? t.red : nil
+        let big = typeSize.isAccessibilitySize
+        let badge = Text(r.outcome.label).font(.caption.weight(.semibold)).lineLimit(1).fixedSize()
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background((r.outcome == .released ? t.greenTint : r.outcome == .notDelivered ? t.redTint : t.badge), in: Capsule())
+            .foregroundStyle(r.outcome == .notDelivered ? t.redText : tone ?? t.text)
+        return HStack(spacing: Space.md) {
+            IconTile(systemName: r.outcome.symbol, tint: tone ?? t.text, fill: tone?.opacity(0.15))
+            VStack(alignment: .leading, spacing: big ? 6 : 2) {
+                Text("\(Text(verbatim: r.title).font(.body.weight(.medium))) \(Text(verbatim: r.field).font(.caption.monospaced()).foregroundStyle(t.textSecondary))")
+                    .lineLimit(big ? nil : 1)
+                Text(verbatim: "\(r.requester) · \(time(Int64(r.at.timeIntervalSince1970 * 1000)))").font(.subheadline)
+                    .foregroundStyle(t.textSecondary).lineLimit(big ? nil : 1)
+                // At the accessibility sizes the badge moves under the text, so both lines wrap in full.
+                if big { badge }
+            }
+            // The badge keeps its width; the two lines take the rest, so the time is cut only beside a wide badge.
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !big { badge }
+        }
     }
     private func time(_ ms: Int64) -> String {
         let f = DateFormatter(); f.dateFormat = "HH:mm:ss"

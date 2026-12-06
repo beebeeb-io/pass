@@ -2,9 +2,9 @@
 
 use std::sync::{Arc, Mutex};
 
+use beebeeb_pass::PassError;
 use beebeeb_pass::api::*;
 use beebeeb_pass::store::{LocalBackend, LocalTransport, MemoryBackend, STORE_FILE};
-use beebeeb_pass::PassError;
 use uuid::Uuid;
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::product_keys::{derive_product_key, Product, ProductKey};
+use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
 use beebeeb_pass::api::*;
 use beebeeb_pass::attach::{self, CHUNK_SIZE};
 use beebeeb_pass::cache::{MemoryCache, PassCache};
@@ -17,6 +17,9 @@ use beebeeb_pass::sync::SyncClient;
 use beebeeb_pass::upgrade::{self, DuplicateRule, Journal, Target};
 use beebeeb_pass::{PassError, TransportError};
 use uuid::Uuid;
+
+/// Items the seed saves: one of each item type.
+const TYPED: usize = ItemType::ALL.len();
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
@@ -370,7 +373,7 @@ fn big() -> Vec<u8> {
 struct Seed {
     shared: Shared,
     vault: Uuid,
-    /// (type, id) of the 13 typed items.
+    /// (type, id) of the typed items.
     items: Vec<(ItemType, Uuid)>,
     /// (item with the 3-chunk file, item with the small file)
     att_items: (Uuid, Uuid),
@@ -583,7 +586,7 @@ fn separate_same_root_is_byte_equal() {
         let pv = &plan.vaults[0];
         assert_eq!(
             (pv.items, pv.passkeys, pv.totp, pv.attachments),
-            (13, 1, 1, 2)
+            (TYPED, 1, 1, 2)
         );
         assert_eq!(pv.attachment_bytes, big().len() as u64 + 10);
         assert!(plan.account_vaults.is_empty() && plan.duplicates.is_empty());
@@ -617,7 +620,7 @@ fn separate_same_root_is_byte_equal() {
         assert_separate_complete(&seed, &fake, &lroot, &lroot).await;
         let (rep, j) = check(&seed, &fake, &lroot, &lroot, &saved).await;
         assert!(rep.mismatches.is_empty());
-        assert_eq!((rep.items_ok, rep.items_total), (13, 13));
+        assert_eq!((rep.items_ok, rep.items_total), (TYPED, TYPED));
         assert_eq!((rep.attachments_ok, rep.attachments_total), (2, 2));
         assert!(j.verified);
     });
@@ -754,7 +757,7 @@ fn merge_keep_both_adds_every_local_item() {
         let (seed, fake, into, acc, lroot, aroot, saved) =
             merge_fixture(DuplicateRule::KeepBoth).await;
         // 3 account + 13 typed + 2 duplicates, all kept
-        assert_eq!(fake.live(&into), 3 + 13 + 2);
+        assert_eq!(fake.live(&into), 3 + TYPED + 2);
         let mut r = rc(&fake);
         r.list_vaults(&aroot).await.unwrap();
         r.pull(&into).await.unwrap();
@@ -793,7 +796,7 @@ fn merge_keep_both_adds_every_local_item() {
             "{:?}",
             rep.mismatches
         );
-        assert_eq!(rep.items_total, 15);
+        assert_eq!(rep.items_total, TYPED + 2);
     });
 }
 
@@ -804,7 +807,7 @@ fn merge_keep_newer_local_wins_or_account_wins() {
             merge_fixture(DuplicateRule::KeepNewer).await;
         // L1 (200) is newer than A1 (100): it replaces A1. L2 (100) is older than A2 (500): skipped.
         // 3 account + 13 typed; no extra items for the duplicates.
-        assert_eq!(fake.live(&into), 3 + 13);
+        assert_eq!(fake.live(&into), 3 + TYPED);
         let mut r = rc(&fake);
         r.list_vaults(&aroot).await.unwrap();
         r.pull(&into).await.unwrap();
@@ -829,7 +832,8 @@ fn merge_keep_newer_local_wins_or_account_wins() {
             rep.mismatches
         );
         assert_eq!(
-            rep.items_total, 14,
+            rep.items_total,
+            TYPED + 1,
             "the skipped local duplicate is not counted"
         );
     });
@@ -841,8 +845,11 @@ fn merge_keep_newer_vault_holds_account_items_plus_local_minus_duplicates() {
         let (seed, fake, into, acc, lroot, aroot, saved) =
             merge_fixture(DuplicateRule::KeepNewer).await;
         let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
-        // 3 account items (1 replaced by L1, 1 kept, 1 untouched) + 13 typed local items; 2 local attachments
-        assert_eq!((rep.vault_items, rep.expected_items), (16, 16));
+        // 3 account items (1 replaced by L1, 1 kept, 1 untouched) + TYPED local items; 2 local attachments
+        assert_eq!(
+            (rep.vault_items, rep.expected_items),
+            (3 + TYPED, 3 + TYPED)
+        );
         assert_eq!((rep.vault_attachments, rep.expected_attachments), (2, 2));
         assert!(rep.mismatches.is_empty() && j.verified);
         // none of the account's items is lost
@@ -858,7 +865,10 @@ fn merge_keep_newer_vault_holds_account_items_plus_local_minus_duplicates() {
         k.pull(&into).await.unwrap();
         k.delete_item(&into, &acc[2]).await.unwrap();
         let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
-        assert_eq!((rep.vault_items, rep.expected_items), (15, 16));
+        assert_eq!(
+            (rep.vault_items, rep.expected_items),
+            (TYPED + 2, TYPED + 3)
+        );
         assert!(!rep.mismatches.is_empty() && !j.verified);
     });
 }
@@ -892,7 +902,7 @@ fn merge_id_collision_gets_a_new_id_and_new_attachment_ids() {
         let j: Journal = serde_json::from_str(&saved.borrow()).unwrap();
         let new_id: Uuid = j.ids[&format!("{}:{}", seed.vault, note)].parse().unwrap();
         assert_ne!(new_id, note);
-        assert_eq!(fake.live(&into), 1 + 13);
+        assert_eq!(fake.live(&into), 1 + TYPED);
         let mut r = rc(&fake);
         r.list_vaults(&aroot).await.unwrap();
         r.pull(&into).await.unwrap();
@@ -958,7 +968,7 @@ fn network_error_after_five_steps_resumes_from_the_journal() {
         let partial: Journal = serde_json::from_str(&saved.borrow()).unwrap();
         assert!(!partial.done.is_empty() && !partial.verified);
         let mid = fake.live(&seed.vault);
-        assert!(mid < 13);
+        assert!(mid < TYPED);
         // restart with fresh clients and the saved journal
         go(
             &seed,
@@ -971,7 +981,7 @@ fn network_error_after_five_steps_resumes_from_the_journal() {
         )
         .await
         .unwrap();
-        assert_eq!(fake.live(&seed.vault), 13, "no duplicate items");
+        assert_eq!(fake.live(&seed.vault), TYPED, "no duplicate items");
         assert_eq!(fake.att_count(), 2, "no duplicate attachments");
         assert_eq!(fake.0.borrow().creates, 1);
         assert_separate_complete(&seed, &fake, &lroot, &aroot).await;
@@ -1064,7 +1074,7 @@ fn lost_put_response_counts_as_done() {
         )
         .await
         .unwrap();
-        assert_eq!(fake.live(&seed.vault), 13);
+        assert_eq!(fake.live(&seed.vault), TYPED);
         let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
         assert!(rep.mismatches.is_empty() && j.verified);
     });
@@ -1080,17 +1090,19 @@ fn lost_put_in_merge_is_resumed_as_done() {
         let saved = st();
         let t = Target::Merge { into };
         fake.0.borrow_mut().lose_put = true;
-        assert!(go(
-            &seed,
-            &fake,
-            &lroot,
-            &aroot,
-            &t,
-            DuplicateRule::KeepBoth,
-            &saved
-        )
-        .await
-        .is_err());
+        assert!(
+            go(
+                &seed,
+                &fake,
+                &lroot,
+                &aroot,
+                &t,
+                DuplicateRule::KeepBoth,
+                &saved
+            )
+            .await
+            .is_err()
+        );
         go(
             &seed,
             &fake,
@@ -1102,7 +1114,7 @@ fn lost_put_in_merge_is_resumed_as_done() {
         )
         .await
         .unwrap();
-        assert_eq!(fake.live(&into), 13);
+        assert_eq!(fake.live(&into), TYPED);
         assert_eq!(fake.att_count(), 2);
         let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
         assert!(
@@ -1135,7 +1147,7 @@ fn verify_mismatch_leaves_verified_false() {
         fake.corrupt(&seed.vault, &victim);
         let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
         assert_eq!(rep.mismatches, vec![victim]);
-        assert_eq!(rep.items_ok, 12);
+        assert_eq!(rep.items_ok, TYPED - 1);
         assert!(!j.verified);
     });
 }
@@ -1223,7 +1235,7 @@ fn separate_over_a_kept_account_copy_puts_at_the_current_revision() {
             .unwrap();
         let (rep, j) = check(&seed, &fake, &lroot, &lroot, &saved).await;
         assert!(rep.mismatches.is_empty() && j.verified, "{rep:?}");
-        assert_eq!(fake.live(&seed.vault), 13);
+        assert_eq!(fake.live(&seed.vault), TYPED);
         assert_separate_complete(&seed, &fake, &lroot, &lroot).await;
     });
 }
@@ -1328,7 +1340,7 @@ fn a_journal_from_another_account_starts_over() {
         separate_run(&seed, &second, &lroot, &a2, &saved)
             .await
             .unwrap();
-        assert_eq!(second.live(&seed.vault), 13);
+        assert_eq!(second.live(&seed.vault), TYPED);
         let (rep, j) = check(&seed, &second, &lroot, &a2, &saved).await;
         assert!(rep.mismatches.is_empty() && j.verified, "{rep:?}");
     });

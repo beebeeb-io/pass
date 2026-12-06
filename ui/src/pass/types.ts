@@ -175,7 +175,7 @@ export interface KV {
 export interface Env {
   /** `pass-web` | `pass-extension`, sent as X-Beebeeb-Client. */
   clientName?: string
-  /** Seals the master key behind the master key words under the password (core, wasm). */
+  /** Seals the master key behind the recovery phrase under the password (core, wasm). */
   sealMasterKey?(phrase: string, password: string): Promise<Uint8Array>
   local: KV // persistent: email, the never-offer list and the password-sealed master key. Never a token or a bare key.
   fetch: (url: string, init?: RequestInit) => Promise<Response>
@@ -305,9 +305,9 @@ export interface PassApi {
   /** `second_factor` → call verifySecondFactor next. */
   signIn(email: string, password: string): Promise<'signed_in' | 'second_factor'>
   verifySecondFactor(code: string): Promise<void>
-  /** True when this device holds no sealed key yet: the next unlock needs the master key (12 words). */
+  /** True when this device holds no sealed key yet: the next unlock needs the recovery phrase. */
   needsPhrase(): Promise<boolean>
-  /** First unlock on this device: the master key opens the vaults; the password seals the key for later unlocks. */
+  /** First unlock on this device: the recovery phrase opens the vaults; the password seals the key for later unlocks. */
   unlockWithPhrase(phrase: string, password: string): Promise<void>
   unlock(password: string): Promise<'signed_in' | 'second_factor'>
   touch(): void | Promise<void>

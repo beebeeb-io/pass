@@ -7,17 +7,22 @@ use uuid::Uuid;
 
 use beebeeb_core::product_keys::ProductKey;
 
-use crate::api::{b64, unb64, CreateVault, PassTransport, PutItem, Role, UpdateVault, VaultRow};
+use crate::api::{
+    BulkEntry, CreateVault, PassTransport, PutItem, Role, UpdateVault, VaultRow, b64, unb64,
+};
 use crate::cache::{CachedItem, PassCache};
 use crate::envelope::{
-    self, decrypt_item_keyed, decrypt_vault_meta, encrypt_item_with_key, encrypt_vault_meta,
-    ItemKey, VaultKey,
+    self, ItemKey, VaultKey, decrypt_item_keyed, decrypt_vault_meta, encrypt_item_with_key,
+    encrypt_vault_meta,
 };
 use crate::error::{PassError, TransportError};
-use crate::merge::{merge_items, MergePolicy};
-use crate::model::{Item, VaultMeta};
+use crate::merge::{MergePolicy, merge_items};
+use crate::model::{Item, ItemType, VaultMeta};
+use crate::usage::{USAGE_BLOB_ID, UsageMap};
 
 use serde::Serialize;
+
+const USAGE_PUT_TRIES: usize = 4;
 
 const MAX_ATTEMPTS: usize = 4;
 /// Server limit per vault.
@@ -72,6 +77,8 @@ pub struct SyncClient<T: PassTransport, C: PassCache> {
     rows: Vec<VaultRow>,
     /// Unix ms of the last successful sync, set by the host (no clock here: wasm has none); 0 = never.
     last_synced: u64,
+    /// Last-use maps as last merged, per vault (see `usage`). Kept so an offline use is not lost.
+    usage: HashMap<Uuid, UsageMap>,
 }
 
 impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
@@ -85,6 +92,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             tombstones: HashMap::new(),
             rows: Vec::new(),
             last_synced: 0,
+            usage: HashMap::new(),
         }
     }
 
@@ -102,6 +110,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         self.item_keys.retain(|(v, _), _| v != vault_id);
         self.tombstones.retain(|(v, _), _| v != vault_id);
         self.rows.retain(|r| &r.id != vault_id);
+        self.usage.remove(vault_id);
         for (id, _) in self.cache.list_items(vault_id)? {
             self.cache.remove_item(vault_id, &id)?;
         }
@@ -174,6 +183,99 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         self.keys
             .get(vault_id)
             .ok_or(PassError::UnknownVault(*vault_id))
+    }
+
+    fn open_usage(&self, vault_id: &Uuid, b64s: &str) -> Result<UsageMap, PassError> {
+        let item =
+            decrypt_item_keyed(self.key(vault_id)?, vault_id, &USAGE_BLOB_ID, &unb64(b64s)?)?.0;
+        serde_json::from_str(&item.notes).map_err(|e| PassError::Format(format!("usage: {e}")))
+    }
+
+    /// Merges the transport's blob into the in-memory map (newest per key wins). A transport without one, or
+    /// offline, leaves the memory map as is.
+    /// Returns the version to put against (0 when there is no blob or no transport support).
+    async fn merge_usage(&mut self, vault_id: &Uuid) -> Result<u64, PassError> {
+        self.key(vault_id)?;
+        match self.transport.usage_get(vault_id).await {
+            Ok(r) => {
+                if let Some(s) = r.blob {
+                    // An unreadable blob (corrupt, other key) is not a permanent failure: skip it, the
+                    // next put (against `r.version`) replaces it with the in-memory map.
+                    if let Ok(remote) = self.open_usage(vault_id, &s) {
+                        self.usage.entry(*vault_id).or_default().merge(&remote);
+                    }
+                }
+                Ok(r.version)
+            }
+            Err(TransportError::Network(_)) => Ok(0),
+            Err(TransportError::Http {
+                status: 404 | 501, ..
+            }) => Ok(0),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Records that `key` was used for the item at `at_ms`: merges what the transport holds, adds the use,
+    /// prunes (20 keys per item, 400 days) and writes the sealed map back. Not an item write: no revision, no
+    /// history. A failed network write keeps the use in memory and is not an error.
+    pub async fn record_use(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &str,
+        key: &str,
+        at_ms: i64,
+    ) -> Result<(), PassError> {
+        let mut version = self.merge_usage(vault_id).await?;
+        let map = self.usage.entry(*vault_id).or_default();
+        if !map.record(item_id, key, at_ms) {
+            return Ok(());
+        }
+        map.prune(map.newest());
+        // A put against a stale version conflicts: re-read, merge (newest wins), seal again, retry.
+        for _ in 0..USAGE_PUT_TRIES {
+            let map = self.usage.entry(*vault_id).or_default();
+            let mut blob = Item::new(ItemType::Custom, "usage", 0);
+            blob.notes =
+                serde_json::to_string(&*map).map_err(|e| PassError::Format(e.to_string()))?;
+            let sealed = encrypt_item_with_key(
+                self.key(vault_id)?,
+                &ItemKey::generate(),
+                vault_id,
+                &USAGE_BLOB_ID,
+                &blob,
+            )?;
+            match self
+                .transport
+                .usage_put(vault_id, &b64(&sealed), version)
+                .await
+            {
+                Ok(_) => return Ok(()),
+                Err(TransportError::Conflict { .. }) => {
+                    version = self.merge_usage(vault_id).await?;
+                    let map = self.usage.entry(*vault_id).or_default();
+                    map.prune(map.newest());
+                }
+                Err(TransportError::Network(_)) => return Ok(()),
+                Err(TransportError::Http {
+                    status: 404 | 501, ..
+                }) => return Ok(()),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        // Still losing the race: the use stays in memory and goes out with the next one.
+        Ok(())
+    }
+
+    /// Item id, then key, then last-used ms, merged with what the transport holds.
+    pub async fn last_used(
+        &mut self,
+        vault_id: &Uuid,
+    ) -> Result<
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, i64>>,
+        PassError,
+    > {
+        self.merge_usage(vault_id).await?;
+        Ok(self.usage.get(vault_id).cloned().unwrap_or_default().0)
     }
 
     /// Create a vault: the caller passes the key already wrapped (`wrap_vault_key`). Returns its revision.
@@ -479,6 +581,45 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         self.cache
             .set_vault_revision(vault_id, resp.revision.max(since))?;
         Ok(report)
+    }
+
+    /// The bulk entry that writes `item` (sealed with its item key, a new one remembered for a new id) at
+    /// the base the cache or a known tombstone gives. Nothing is sent.
+    pub fn bulk_entry(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        item: &Item,
+    ) -> Result<BulkEntry, PassError> {
+        let base_revision = match self.cache.get_item(vault_id, item_id)? {
+            Some(c) => c.revision,
+            None => self
+                .tombstones
+                .get(&(*vault_id, *item_id))
+                .copied()
+                .unwrap_or(0),
+        };
+        self.item_keys
+            .entry((*vault_id, *item_id))
+            .or_insert_with(ItemKey::generate);
+        Ok(BulkEntry {
+            id: *item_id,
+            ciphertext: b64(&self.seal(vault_id, item_id, item)?),
+            base_revision,
+        })
+    }
+
+    /// Records an item the server took (bulk `created`/`updated`/`unchanged`) at `revision`, as `save_item` does.
+    pub fn bulk_saved(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        item: Item,
+        revision: u64,
+    ) -> Result<(), PassError> {
+        self.tombstones.remove(&(*vault_id, *item_id));
+        self.cache
+            .put_item(vault_id, item_id, CachedItem { revision, item })
     }
 
     /// Create or update an item. `base_revision` comes from the cache (0 if not cached). On 409 it pulls,

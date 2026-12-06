@@ -6,13 +6,13 @@
 //! `request_json` is the extension's `CreateRequest` / `GetRequest` (binary fields base64url); the result is its
 //! `CredentialJSON`. Flags are UP|BE (+BS when the vault is synced, +AT on create), and UV only when the caller says the user was verified;
 //! signCount 0, attestation "none".
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use beebeeb_core::webauthn_cred::{CredentialKey, COSE_ALG_ES256};
-use rand::rngs::OsRng;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use beebeeb_core::webauthn_cred::{COSE_ALG_ES256, CredentialKey};
 use rand::RngCore;
+use rand::rngs::OsRng;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::error::PassError;

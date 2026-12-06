@@ -1,10 +1,12 @@
-appId: io.beebeeb.pass.ios
+# The variant's bundle id: scripts/ios-lib.sh exports MAESTRO_APP_ID from PASS_VARIANT (default prod on the simulator).
+appId: ${MAESTRO_APP_ID}
 # I4 / PI-O70: in a local vault the Sharing rows show "Needs sync" and open the needs-sync card, never a raw error.
+# The system back control pops with a left-edge swipe (its label "Settings" also matches the tab and the title).
 # Start: the local vault just created (or unlocked) and open on the Vault tab.
 ---
-- tapOn: { id: tab-vault, optional: true }
-- extendedWaitUntil: { visible: { id: settings }, timeout: 20000 }
-- tapOn: { id: settings }
+- tapOn: { text: "Vault", optional: true }   # tab label; ids do not reach maestro on iOS 26
+- extendedWaitUntil: { visible: { id: add-item }, timeout: 20000 }
+- tapOn: { text: "Settings" }
 - assertVisible: { id: settings-local-title }
 - assertVisible: "Master key"
 - assertVisible: { id: settings-recovery-phrase }
@@ -20,24 +22,24 @@ appId: io.beebeeb.pass.ios
 - assertVisible: "Turn on sync"
 - assertNotVisible: { text: ".*needs_account.*" }
 - assertNotVisible: { id: error }
-- tapOn: { id: back }
-- scrollUntilVisible: { element: { id: "locked-Send" }, centerElement: true }
+- swipe: { start: "1%, 50%", end: "75%, 50%" }
+- scrollUntilVisible: { element: { id: "settings-send" }, centerElement: true }
 - assertVisible: "Send links"
-- tapOn: { id: "locked-Send" }
+- tapOn: { id: "settings-send" }
 - assertVisible: { id: needs-sync-card }
 - assertVisible: "Send links need sync"
 - assertVisible: "Send links are made and kept in a Beebeeb account. Your vault stays encrypted; we still can't read it."
 - assertVisible: "Turn on sync"
 - assertNotVisible: { text: ".*needs_account.*" }
 - assertNotVisible: { id: error }
-- tapOn: { id: back }
-- scrollUntilVisible: { element: { id: "locked-Emergency" }, centerElement: true }
+- swipe: { start: "1%, 50%", end: "75%, 50%" }
+- scrollUntilVisible: { element: { id: "settings-emergency" }, centerElement: true }
 - assertVisible: "Emergency access"
-- tapOn: { id: "locked-Emergency" }
+- tapOn: { id: "settings-emergency" }
 - assertVisible: { id: needs-sync-card }
 - assertVisible: "Emergency access needs sync"
 - assertVisible: "Emergency contacts are kept in a Beebeeb account. Your vault stays encrypted; we still can't read it."
 - assertVisible: "Turn on sync"
 - assertNotVisible: { text: ".*needs_account.*" }
 - assertNotVisible: { id: error }
-- tapOn: { id: back }
+- swipe: { start: "1%, 50%", end: "75%, 50%" }

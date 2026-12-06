@@ -7,15 +7,16 @@ use std::sync::{Arc, MutexGuard};
 
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_pass::auth::SignInOutcome;
-use beebeeb_pass::local::{LocalRoot, ROOT_FILE};
+use beebeeb_pass::local::{LocalRoot, LocalRootFile, ROOT_FILE};
+use beebeeb_pass::model::AccountEntry;
 use beebeeb_pass::store::{LocalBackend, LocalTransport};
 use beebeeb_pass::upgrade::{self as up, DuplicateRule, Journal, Target};
-use beebeeb_pass::{backup, downgrade, link, PassError};
+use beebeeb_pass::{PassError, backup, downgrade, link};
 use uuid::Uuid;
 
 use crate::local::{LocalStorage, StorageBackend};
-use crate::session::{new_client, new_local_client, uuid, Inner, PassSession, SignInResult};
-use crate::{block_on, now_ms, PassFfiError};
+use crate::session::{Inner, PassSession, SignInResult, new_client, new_local_client, uuid};
+use crate::{PassFfiError, block_on, now_ms};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -205,6 +206,79 @@ fn save_journal(b: &StorageBackend, j: &Journal) -> Result<(), PassError> {
 }
 
 impl PassSession {
+    fn create_account_inner(
+        &self,
+        email: String,
+        password: String,
+        email_code: String,
+        api_base: String,
+        keep_password: bool,
+    ) -> R<()> {
+        let (mut g, b) = self.gl()?;
+        let g = &mut *g;
+        let local = g.local.as_ref().ok_or(PassError::Locked)?;
+        let file =
+            block_on(LocalRootFile::load(&b))?.ok_or_else(|| PassFfiError::msg("no_root"))?;
+        let phrase = local.phrase(&file)?;
+        let vaults = block_on(g.client.list_vaults(local.pass_root())).map_err(code)?;
+        let vault = vaults
+            .first()
+            .ok_or_else(|| PassFfiError::msg("no_vault"))?
+            .id;
+        let made = block_on(up::create_account(
+            &g.driver,
+            &email,
+            &password,
+            &email_code,
+            &phrase,
+            local.master(),
+        ))
+        .map_err(code)?;
+        g.auth.adopt_session(&made.session_token);
+        g.auth.unlock(local.master()).map_err(code)?;
+        // The relay refuses a session that has not proven the account key (device-link lookups, approvals).
+        block_on(link::prove_key(g.auth.driver(), local.master())).map_err(code)?;
+        let now = now_ms();
+        let entry = AccountEntry {
+            email: email.trim().to_lowercase(),
+            api_base,
+            user_id: made.user_id,
+            created_ms: now,
+            password: keep_password.then(|| password.clone()),
+        };
+        // Before the upload, so the entry travels with the vault.
+        block_on(g.client.save_item(&vault, &Uuid::new_v4(), entry.to_item())).map_err(code)?;
+        let local_root = g.local.as_ref().ok_or(PassError::Locked)?.pass_root();
+        let account_root = g.auth.pass_root().map_err(|_| not_proven())?;
+        let mut remote = new_client(&g.driver);
+        let mut journal = up::Journal::default();
+        block_on(up::run(
+            &mut g.client,
+            local_root,
+            &mut remote,
+            account_root,
+            &Target::Separate,
+            DuplicateRule::KeepBoth,
+            &mut journal,
+            &mut |_| Ok(()),
+            &mut |_| {},
+        ))
+        .map_err(code)?;
+        let report = block_on(up::verify(
+            &mut g.client,
+            &mut remote,
+            account_root,
+            &mut journal,
+        ))
+        .map_err(code)?;
+        // Saved so `upgrade_finalize` (the verified-journal gate) can retire the local vault after this call.
+        save_journal(&b, &journal)?;
+        if !verified(&report) {
+            return Err(verify_failed());
+        }
+        Ok(())
+    }
+
     /// The storage of a session in local mode, without holding the session lock.
     fn local_backend(&self) -> R<StorageBackend> {
         let st = self.g().storage.clone();
@@ -361,6 +435,31 @@ impl PassSession {
         g.local = None;
         g.storage = None;
         Ok(())
+    }
+
+    /// c2: creates the account on the local master key (the vault's own words are adopted, so there is no prove
+    /// step), writes the account entry into the first local vault, then uploads the local vaults and verifies.
+    /// The session stays local and is also signed in and unlocked for the account. `api_base` is only recorded in
+    /// the entry (this crate does not know the host's base URL). The password is not stored.
+    pub fn create_account(
+        &self,
+        email: String,
+        password: String,
+        email_code: String,
+        api_base: String,
+    ) -> R<()> {
+        self.create_account_inner(email, password, email_code, api_base, false)
+    }
+
+    /// Same as `create_account`, for a password Pass generated: the entry keeps it (sealed with the vault key).
+    pub fn create_account_generated(
+        &self,
+        email: String,
+        password: String,
+        email_code: String,
+        api_base: String,
+    ) -> R<()> {
+        self.create_account_inner(email, password, email_code, api_base, true)
     }
 
     /// Deletes an upgrade journal that is not verified, so the upgrade can start over (another account or choice).
@@ -529,6 +628,15 @@ mod tests {
                         json(serde_json::json!({}))
                     }
                 }
+                (
+                    "POST",
+                    [
+                        "v1",
+                        "devices",
+                        "link",
+                        "lookup-by-session" | "lookup-by-code",
+                    ],
+                ) => json(serde_json::json!({"id": "link-1", "device_name": "New phone"})),
                 ("GET", ["v1", "pass", "vaults"]) => json(serde_json::json!({
                     "vaults": self.vaults.lock().unwrap().values().cloned().collect::<Vec<_>>()
                 })),
@@ -715,11 +823,70 @@ mod tests {
     }
 
     #[test]
+    fn approver_lookups_prove_the_key_first_when_the_session_holds_the_master() {
+        let server = Arc::new(Server::default());
+        let (s, _) = local_session(server.clone());
+        {
+            let mut g = s.g();
+            g.auth.adopt_session("tok");
+            g.auth.unlock(&MasterKey::from_bytes([7; 32])).unwrap();
+        }
+        let sid = "AAAAAAAAAAAAAAAAAAAAAA==".to_string();
+        let info = s.clone().link_lookup_by_session(sid).unwrap();
+        assert!(info.contains("link-1"));
+        s.clone().link_lookup_by_code("ABCDE-FGHJK".into()).unwrap();
+        let log = server.log.lock().unwrap();
+        let at = |needle: &str| log.iter().position(|(_, p)| p.ends_with(needle)).unwrap();
+        assert!(at("/key-proof/start") < at("/key-proof/finish"));
+        assert!(at("/key-proof/finish") < at("/lookup-by-session"));
+        assert_eq!(
+            log.iter()
+                .filter(|(_, p)| p.ends_with("/key-proof/finish"))
+                .count(),
+            2
+        );
+        drop(log);
+        // A proof the relay refuses stops the lookup.
+        let refuse = Arc::new(Server {
+            refuse_finish: true,
+            ..Default::default()
+        });
+        let (s, _) = local_session(refuse.clone());
+        {
+            let mut g = s.g();
+            g.auth.adopt_session("tok");
+            g.auth.unlock(&MasterKey::from_bytes([7; 32])).unwrap();
+        }
+        assert!(s.link_lookup_by_code("ABCDE-FGHJK".into()).is_err());
+        assert!(
+            !refuse
+                .log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, p)| p.contains("lookup-by"))
+        );
+    }
+
+    #[test]
     fn account_mode_refuses_local_only_calls() {
         let s = PassSession::signed_out(Arc::new(Host(Arc::default())));
         assert_eq!(s.upgrade_prove(None).unwrap_err().to_string(), "not_local");
         assert!(!s.upgrade_pending());
         assert_eq!(s.backup_write().unwrap_err().to_string(), "not_local");
+    }
+
+    #[test]
+    fn save_journal_round_trips_through_the_backend() {
+        let (_, st) = local_session(Arc::default());
+        let b = crate::local::StorageBackend(st);
+        assert!(load_journal(&b).unwrap().is_none());
+        let j = Journal {
+            verified: true,
+            ..Default::default()
+        };
+        save_journal(&b, &j).unwrap();
+        assert!(load_journal(&b).unwrap().unwrap().verified);
     }
 
     #[test]
@@ -734,10 +901,12 @@ mod tests {
             target_in(&UpgradeTargetFfi::Separate).unwrap(),
             Target::Separate
         );
-        assert!(target_in(&UpgradeTargetFfi::Merge {
-            into_vault_id: "nope".into()
-        })
-        .is_err());
+        assert!(
+            target_in(&UpgradeTargetFfi::Merge {
+                into_vault_id: "nope".into()
+            })
+            .is_err()
+        );
         assert_eq!(rule_in(DuplicateRuleFfi::KeepBoth), DuplicateRule::KeepBoth);
         assert_eq!(
             rule_in(DuplicateRuleFfi::KeepNewer),

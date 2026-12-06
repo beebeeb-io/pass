@@ -1,5 +1,6 @@
-appId: io.beebeeb.pass.ios
+# The variant's bundle id: scripts/ios-lib.sh exports MAESTRO_APP_ID from PASS_VARIANT (default prod on the simulator).
+appId: ${MAESTRO_APP_ID}
 ---
-- tapOn: { id: settings }
+- tapOn: { text: "Settings" }   # iOS 26 tab bar buttons expose no id to maestro: tap by label
 - tapOn: { id: lock }
 - extendedWaitUntil: { visible: { id: unlock }, timeout: 10000 }

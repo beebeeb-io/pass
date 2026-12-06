@@ -1,0 +1,10 @@
+Welcome to Beebeeb Pass 1.0.
+
+- Works offline from the first launch, with no account needed
+- AutoFill that ranks the page login first, then the host, then the domain, and remembers what you used recently across your devices
+- Passkeys and one-time codes right in the AutoFill sheet
+- Import from 1Password, Bitwarden, Proton Pass, Chrome and Apple Passwords
+- Export your vault whenever you want
+- Send links and emergency access
+- Password health checks
+- Zero knowledge: your vault is encrypted on your device

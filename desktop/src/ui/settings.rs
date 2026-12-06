@@ -6,8 +6,8 @@ use super::*;
 
 use crate::app::account::Section;
 use crate::app::settings::{
-    backup_note, clip_words, lock_words, remove_words, show_remove_row, vault_rows, ThemePref,
-    VaultRow,
+    ThemePref, VaultRow, backup_note, clip_words, lock_words, remove_words, show_remove_row,
+    vault_rows,
 };
 
 pub(super) fn section_label(key: &str, words: &str, t: &Theme) -> El {
@@ -502,8 +502,10 @@ fn data(s: &State, t: &Theme) -> El {
         .child(section_label("tools-label", "Vault tools", t))
         .child(group(
             {
-                let mut rows = vec![go("data-health", "Health", Ic::Health)
-                    .on_press(|s: &mut State| s.data_go(Screen::Health))];
+                let mut rows = vec![
+                    go("data-health", "Health", Ic::Health)
+                        .on_press(|s: &mut State| s.data_go(Screen::Health)),
+                ];
                 // Travel mode needs an account: a local vault (PW-O70) shows Health only.
                 if !s.is_local() {
                     rows.push(

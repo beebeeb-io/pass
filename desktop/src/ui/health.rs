@@ -5,7 +5,7 @@ use super::travel::{callout, card, page, section, toggle};
 #[allow(unused_imports)]
 use super::*;
 use crate::flow::emergency::date_words;
-use crate::flow::health::{flagged, score, verdict, Kind};
+use crate::flow::health::{Kind, flagged, score, verdict};
 
 pub(super) fn view(s: &State, t: &Theme) -> El {
     match s.health.detail {

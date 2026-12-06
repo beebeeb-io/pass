@@ -44,7 +44,10 @@ impl PassSession {
 
     /// Registers this device; returns the 32-byte revoke secret (store it in the keychain).
     pub fn register_device(&self, device_id: String) -> R<Vec<u8>> {
-        Ok(block_on(core::register_device(&self.ga()?.auth, &device_id))?)
+        Ok(block_on(core::register_device(
+            &self.ga()?.auth,
+            &device_id,
+        ))?)
     }
 }
 

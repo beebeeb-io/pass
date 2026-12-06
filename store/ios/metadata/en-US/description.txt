@@ -1,0 +1,37 @@
+Beebeeb Pass is a password manager that works the moment you open it. No account, no sign-up, no waiting: create a vault on your iPhone and start saving logins. Pass works offline for everyone. Sync comes with a Beebeeb plan, if you want your vault on more than one device.
+
+WHY BEEBEEB PASS
+
+Offline first, no account needed
+Your vault lives on your iPhone and is encrypted there. It works on a plane, in a basement and without any server.
+
+The smartest AutoFill
+Beebeeb Pass ranks suggestions the way you would pick them. A login saved for the exact page comes first, then the exact host, then subdomains, then the wider domain. "Recently used here" is remembered and synced across your devices, so the login you picked last time is on top this time. Fill from the keyboard suggestion bar or from the AutoFill sheet, with Face ID.
+
+Passkeys and one-time codes
+Create and use passkeys. Store the codes for two-step sign-in and fill them from the keyboard with one tap.
+
+Bring everything with you
+Import from 1Password, Bitwarden, Proton Pass, Chrome and Apple Passwords export files. Export your vault again whenever you like. Your data is never locked in.
+
+Password health
+See weak, reused and old passwords at a glance, and generate strong new ones.
+
+Share and plan ahead
+Send an item with a Send link. Set up emergency access so someone you trust can reach your vault if you cannot.
+
+ZERO KNOWLEDGE
+
+Your master key is 12 words. Your password only unlocks it on this device. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it. That is the point: we cannot read your vault, reset your master key or hand your data to anyone, because we never have it in readable form.
+
+No ads. No trackers. No analytics. No third-party SDKs.
+
+MADE IN EUROPE
+
+Beebeeb is built by Initlabs B.V. in the Netherlands, under European privacy law, on European servers. No US cloud sits in the data path.
+
+ONE ACCOUNT FOR BEEBEEB
+
+If you choose to sync, you sign in with your Beebeeb account, the same account you use for Beebeeb Drive.
+
+Beebeeb Pass: your passwords, yours alone.

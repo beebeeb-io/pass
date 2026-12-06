@@ -52,6 +52,52 @@ impl PassSession {
         Ok(sealed)
     }
 
+    /// New browser that never signed in: `{linkId, qrSvgPath, size, code, pairingCode}`, no session needed.
+    #[wasm_bindgen(js_name = linkStartAnon)]
+    pub async fn link_start_anon(&self, device_name: &str) -> Result<JsValue, JsError> {
+        let s = link::link_start_anon(&self.driver, device_name)
+            .await
+            .map_err(pe)?;
+        to_js(&serde_json::json!({
+            "linkId": s.link_id, "qrSvgPath": s.qr_svg_path, "size": s.size, "code": s.code,
+            "pairing_code": s.pairing_code, "pairingCode": s.pairing_code,
+        }))
+    }
+
+    /// The short code both screens show once the approver answered; `undefined` before.
+    #[wasm_bindgen(js_name = linkShortCode)]
+    pub fn link_short_code(&self, link_id: &str) -> Option<String> {
+        link::link_short_code(link_id)
+    }
+
+    /// After `"approved"` on an anonymous link: adopts the minted session and seals the key for this
+    /// device only under `deviceSecret`.
+    #[wasm_bindgen(js_name = linkFinishDevice)]
+    pub async fn link_finish_device(
+        &mut self,
+        link_id: &str,
+        device_secret: &[u8],
+    ) -> Result<Vec<u8>, JsError> {
+        link::link_finish_device(&mut self.auth, link_id, device_secret)
+            .await
+            .map_err(pe)
+    }
+
+    /// Approver of an anonymous link: `{deviceName, shortCode}` to compare, or `null` while the new
+    /// device has not answered. Then `linkApproveTyped` approves.
+    #[wasm_bindgen(js_name = linkAnonReview)]
+    pub async fn link_anon_review(&self, link_id: &str, code: &str) -> Result<JsValue, JsError> {
+        match link::link_anon_review_session(&self.auth, link_id, code)
+            .await
+            .map_err(pe)?
+        {
+            Some(r) => to_js(
+                &serde_json::json!({ "deviceName": r.device_name, "shortCode": r.short_code }),
+            ),
+            None => Ok(JsValue::NULL),
+        }
+    }
+
     /// Approver: `[{linkId, deviceName, createdAt}]`.
     #[wasm_bindgen(js_name = linkPending)]
     pub async fn link_pending(&self) -> Result<JsValue, JsError> {

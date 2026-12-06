@@ -18,10 +18,17 @@ pub enum ItemType {
     ApiCredential,
     Document,
     Passkey,
+    /// The account entry of a local vault. On the wire it is a `login` carrying the `bb_account` marker
+    /// key (see `Item`'s serde), so builds that predate it still read the vault.
+    Account,
+    /// A type this build does not know (a newer client wrote it). Never written as itself: the original
+    /// wire name is kept in `Item::extra` and restored on write, so a pull never fails and nothing is lost.
+    #[serde(other)]
+    Unknown,
 }
 
 impl ItemType {
-    pub const ALL: [ItemType; 13] = [
+    pub const ALL: [ItemType; 14] = [
         ItemType::Login,
         ItemType::Note,
         ItemType::Card,
@@ -35,6 +42,7 @@ impl ItemType {
         ItemType::ApiCredential,
         ItemType::Document,
         ItemType::Passkey,
+        ItemType::Account,
     ];
 
     /// Human label, for clients without their own strings.
@@ -53,6 +61,8 @@ impl ItemType {
             ItemType::ApiCredential => "API credential",
             ItemType::Document => "Document",
             ItemType::Passkey => "Passkey",
+            ItemType::Account => "Account",
+            ItemType::Unknown => "Unknown",
         }
     }
 
@@ -149,11 +159,42 @@ fn two() -> u8 {
 /// Item model v2. Timestamps are unix milliseconds. Keys this client does not know are kept in `extra`
 /// and written back. A v1 item (no `v`, none of the new keys) reads as v2 with defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "ItemWire", into = "ItemWire")]
 pub struct Item {
+    pub v: u8,
+    pub item_type: ItemType,
+    pub title: String,
+    pub fields: Vec<Field>,
+    pub sections: Vec<Section>,
+    pub urls: Vec<String>,
+    pub totp: Option<String>,
+    pub notes: String,
+    pub tags: Vec<String>,
+    pub favorite: bool,
+    pub pinned: bool,
+    pub archived: Option<i64>,
+    pub trashed: Option<i64>,
+    /// `YYYY-MM` or `YYYY-MM-DD`.
+    pub expires: Option<String>,
+    pub passkeys: Vec<Passkey>,
+    pub attachments: Vec<Attachment>,
+    pub created: i64,
+    pub updated: i64,
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Marker key (in `extra`) of the account entry; its wire type is `login`.
+const ACCOUNT_MARK: &str = "bb_account";
+/// Where an unknown wire type's name is kept so it is written back unchanged.
+const UNKNOWN_MARK: &str = "bb_unknown_type";
+
+/// The stored JSON shape of [`Item`]: the type is a plain string here so an unknown one never fails the parse.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ItemWire {
     #[serde(default = "two")]
     pub v: u8,
     #[serde(rename = "type")]
-    pub item_type: ItemType,
+    pub item_type: String,
     pub title: String,
     #[serde(default)]
     pub fields: Vec<Field>,
@@ -186,6 +227,93 @@ pub struct Item {
     pub updated: i64,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl From<ItemWire> for Item {
+    fn from(mut w: ItemWire) -> Self {
+        let mut extra = std::mem::take(&mut w.extra);
+        let item_type = match serde_json::from_value::<ItemType>(serde_json::Value::String(
+            w.item_type.clone(),
+        )) {
+            Ok(ItemType::Login)
+                if extra.get(ACCOUNT_MARK) == Some(&serde_json::Value::Bool(true)) =>
+            {
+                extra.remove(ACCOUNT_MARK);
+                ItemType::Account
+            }
+            // "unknown" itself, or a name this build lacks: keep the name.
+            Ok(ItemType::Unknown) | Err(_) => {
+                if let Some(serde_json::Value::String(orig)) = extra.remove(UNKNOWN_MARK) {
+                    if orig != w.item_type {
+                        extra.insert(UNKNOWN_MARK.into(), serde_json::Value::String(orig));
+                    }
+                } else if w.item_type != "unknown" {
+                    extra.insert(UNKNOWN_MARK.into(), w.item_type.clone().into());
+                }
+                ItemType::Unknown
+            }
+            Ok(t) => t,
+        };
+        Item {
+            v: w.v,
+            item_type,
+            title: w.title,
+            fields: w.fields,
+            sections: w.sections,
+            urls: w.urls,
+            totp: w.totp,
+            notes: w.notes,
+            tags: w.tags,
+            favorite: w.favorite,
+            pinned: w.pinned,
+            archived: w.archived,
+            trashed: w.trashed,
+            expires: w.expires,
+            passkeys: w.passkeys,
+            attachments: w.attachments,
+            created: w.created,
+            updated: w.updated,
+            extra,
+        }
+    }
+}
+
+impl From<Item> for ItemWire {
+    fn from(i: Item) -> Self {
+        let mut extra = i.extra;
+        let item_type = match i.item_type {
+            ItemType::Account => {
+                extra.insert(ACCOUNT_MARK.into(), serde_json::Value::Bool(true));
+                "login".to_string()
+            }
+            ItemType::Unknown => match extra.remove(UNKNOWN_MARK) {
+                Some(serde_json::Value::String(orig)) => orig,
+                _ => "unknown".to_string(),
+            },
+            t => t.name(),
+        };
+        ItemWire {
+            v: i.v,
+            item_type,
+            title: i.title,
+            fields: i.fields,
+            sections: i.sections,
+            urls: i.urls,
+            totp: i.totp,
+            notes: i.notes,
+            tags: i.tags,
+            favorite: i.favorite,
+            pinned: i.pinned,
+            archived: i.archived,
+            trashed: i.trashed,
+            expires: i.expires,
+            passkeys: i.passkeys,
+            attachments: i.attachments,
+            created: i.created,
+            updated: i.updated,
+            extra,
+        }
+    }
 }
 
 impl Item {
@@ -284,7 +412,67 @@ pub fn template(t: ItemType) -> Vec<FieldSpec> {
         }
         ItemType::Password => vec![fs("Password", Hidden)],
         ItemType::Document => vec![fs("Notes", Multiline)],
-        ItemType::Note | ItemType::Custom | ItemType::Passkey => vec![],
+        ItemType::Note
+        | ItemType::Custom
+        | ItemType::Passkey
+        | ItemType::Account
+        | ItemType::Unknown => vec![],
+    }
+}
+
+/// The account entry of a local vault (an `ItemType::Account` item, wire "account"): who the account is, so a
+/// local vault can sync later. Decision: one entry per account, kept in the vault that was open when the account
+/// was made (newest `created_ms` wins if a merge ever leaves two). It never holds the master key, the words or
+/// a session token; `password` is set only when Pass generated the account password.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountEntry {
+    pub email: String,
+    pub api_base: String,
+    pub user_id: String,
+    pub created_ms: i64,
+    pub password: Option<String>,
+}
+
+const F_EMAIL: &str = "Email";
+const F_API: &str = "API base";
+const F_USER: &str = "User ID";
+const F_CREATED: &str = "Created";
+const F_PASSWORD: &str = "Password";
+
+impl AccountEntry {
+    pub fn to_item(&self) -> Item {
+        let mut it = Item::new(ItemType::Account, self.email.clone(), self.created_ms);
+        it.fields = vec![
+            Field::new(F_EMAIL, FieldKind::Email, self.email.clone()),
+            Field::new(F_API, FieldKind::Url, self.api_base.clone()),
+            Field::new(F_USER, FieldKind::Text, self.user_id.clone()),
+            Field::new(F_CREATED, FieldKind::Text, self.created_ms.to_string()),
+        ];
+        if let Some(p) = &self.password {
+            it.fields
+                .push(Field::new(F_PASSWORD, FieldKind::Hidden, p.clone()));
+        }
+        it
+    }
+
+    /// `None` for any other item type or an entry missing a field.
+    pub fn from_item(item: &Item) -> Option<Self> {
+        if item.item_type != ItemType::Account {
+            return None;
+        }
+        let get = |n: &str| {
+            item.fields
+                .iter()
+                .find(|f| f.name == n)
+                .map(|f| f.value.clone())
+        };
+        Some(Self {
+            email: get(F_EMAIL)?,
+            api_base: get(F_API)?,
+            user_id: get(F_USER)?,
+            created_ms: get(F_CREATED)?.parse().ok()?,
+            password: get(F_PASSWORD),
+        })
     }
 }
 

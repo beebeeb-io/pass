@@ -41,6 +41,7 @@ use crate::health;
 use crate::http::HttpDriver;
 use crate::model::Item;
 use crate::sync::SyncClient;
+use beebeeb_core::product_keys::ProductKey;
 
 /// Name of the JSON entry in the encrypted file.
 pub const JSON_ENTRY: &str = "beebeeb-pass.json";
@@ -58,15 +59,15 @@ struct ExVault {
 
 /// Pulls the chosen vaults (in the order given; an unknown id is [`PassError::UnknownVault`]) and returns
 /// their items, sorted by creation time then id for a stable file.
-async fn collect<D: HttpDriver, T: PassTransport, C: PassCache>(
-    auth: &AuthSession<D>,
+async fn collect<T: PassTransport, C: PassCache>(
+    root: &ProductKey,
     client: &mut SyncClient<T, C>,
     vault_ids: &[Uuid],
 ) -> Result<Vec<ExVault>, PassError> {
     if vault_ids.is_empty() {
         return Err(PassError::Format("no vault chosen".into()));
     }
-    let infos = client.list_vaults(auth.pass_root()?).await?;
+    let infos = client.list_vaults(root).await?;
     let mut out = Vec::with_capacity(vault_ids.len());
     for id in vault_ids {
         let info = infos
@@ -184,16 +185,43 @@ pub async fn export_encrypted<D: HttpDriver, T: PassTransport, C: PassCache>(
     file_password: &str,
 ) -> Result<Vec<u8>, PassError> {
     check_file_password(file_password)?;
-    let vaults = collect(auth, client, vault_ids).await?;
-    let doc: Vec<VaultDoc<'_>> = vaults
-        .iter()
-        .map(|v| (v.id, v.name.as_str(), v.icon.as_str(), v.items.as_slice()))
-        .collect();
-    let mut out = ArchiveWriter::new(file_password, &document(&doc)?)?;
+    let vaults = collect(auth.pass_root()?, client, vault_ids).await?;
+    let mut out = archive(&vaults, file_password)?;
     for v in &vaults {
         for (item_id, item) in &v.items {
             for (n, att) in item.attachments.iter().enumerate() {
                 let bytes = attach::attach_download(auth, client, &v.id, item_id, &att.id).await?;
+                out.attachment(item_id, n, &bytes)?;
+            }
+        }
+    }
+    out.finish()
+}
+
+fn archive(vaults: &[ExVault], file_password: &str) -> Result<ArchiveWriter, PassError> {
+    let doc: Vec<VaultDoc<'_>> = vaults
+        .iter()
+        .map(|v| (v.id, v.name.as_str(), v.icon.as_str(), v.items.as_slice()))
+        .collect();
+    ArchiveWriter::new(file_password, &document(&doc)?)
+}
+
+/// [`export_encrypted`] for a local (offline) vault set: `root` is the local root, there is no account and
+/// no network. Attachment blobs are read through the client's (local) transport and included: a backup
+/// that dropped them would lose data.
+pub async fn export_encrypted_local<T: PassTransport, C: PassCache>(
+    root: &ProductKey,
+    client: &mut SyncClient<T, C>,
+    vault_ids: &[Uuid],
+    file_password: &str,
+) -> Result<Vec<u8>, PassError> {
+    check_file_password(file_password)?;
+    let vaults = collect(root, client, vault_ids).await?;
+    let mut out = archive(&vaults, file_password)?;
+    for v in &vaults {
+        for (item_id, item) in &v.items {
+            for (n, att) in item.attachments.iter().enumerate() {
+                let bytes = attach::download(client, &v.id, item_id, &att.id).await?;
                 out.attachment(item_id, n, &bytes)?;
             }
         }
@@ -238,11 +266,29 @@ pub async fn export_csv<D: HttpDriver, T: PassTransport, C: PassCache>(
     if confirm_token.trim().is_empty() {
         return Err(PassError::Auth("step_up_required".into()));
     }
-    let vaults = collect(auth, client, vault_ids).await?;
+    let vaults = collect(auth.pass_root()?, client, vault_ids).await?;
+    csv_of(&vaults)
+}
+
+/// [`export_csv`] for a local (offline) vault set; the same empty-token speed bump applies.
+pub async fn export_csv_local<T: PassTransport, C: PassCache>(
+    root: &ProductKey,
+    client: &mut SyncClient<T, C>,
+    vault_ids: &[Uuid],
+    confirm_token: &str,
+) -> Result<Vec<u8>, PassError> {
+    if confirm_token.trim().is_empty() {
+        return Err(PassError::Auth("step_up_required".into()));
+    }
+    let vaults = collect(root, client, vault_ids).await?;
+    csv_of(&vaults)
+}
+
+fn csv_of(vaults: &[ExVault]) -> Result<Vec<u8>, PassError> {
     let mut w = csv::WriterBuilder::new().from_writer(Vec::new());
     let fail = |e: csv::Error| PassError::Format(e.to_string());
     w.write_record(CSV_HEADER).map_err(fail)?;
-    for v in &vaults {
+    for v in vaults {
         for (_, item) in v.items.iter().filter(|(_, i)| i.trashed.is_none()) {
             let row = [
                 item.title.clone(),
@@ -260,4 +306,281 @@ pub async fn export_csv<D: HttpDriver, T: PassTransport, C: PassCache>(
         }
     }
     w.into_inner().map_err(|e| PassError::Format(e.to_string()))
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// FIDO Credential Exchange (CXF) export
+// ---------------------------------------------------------------------------------------------------------
+
+/// Credential Exchange Format header version this writer produces.
+pub const CXF_VERSION: (u32, u32) = (1, 0);
+
+fn b64u(bytes: &[u8]) -> String {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// `{"fieldType": kind, "value": v}`, the CXF EditableField.
+fn cxf_ef(kind: &str, v: &str) -> serde_json::Value {
+    serde_json::json!({"fieldType": kind, "value": v})
+}
+
+fn cxf_kind(k: crate::model::FieldKind) -> &'static str {
+    use crate::model::FieldKind::*;
+    match k {
+        Hidden | Pin | SshPrivate | Otp => "concealed-string",
+        Email => "email",
+        Date => "date",
+        Month => "year-month",
+        Text | Url | Phone | Multiline | SshPublic => "string",
+    }
+}
+
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = (b[i] == b'%')
+            .then(|| s.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        if let Some(v) = hex {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(if b[i] == b'+' { b' ' } else { b[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The CXF `totp` credential for an item's `totp` (an `otpauth://` URI or a bare base32 secret).
+fn cxf_totp(totp: &str, username: &str) -> Option<serde_json::Value> {
+    let totp = totp.trim();
+    if totp.is_empty() {
+        return None;
+    }
+    let (mut secret, mut issuer, mut alg, mut digits, mut period) = (
+        totp.to_string(),
+        String::new(),
+        "sha1".to_string(),
+        6u64,
+        30u64,
+    );
+    if totp.to_ascii_lowercase().starts_with("otpauth://") {
+        secret.clear();
+        let query = totp.split_once('?').map(|(_, q)| q).unwrap_or("");
+        for kv in query.split('&') {
+            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+            let v = pct_decode(v);
+            match k.to_ascii_lowercase().as_str() {
+                "secret" => secret = v,
+                "issuer" => issuer = v,
+                "algorithm" => alg = v.to_ascii_lowercase(),
+                "digits" => digits = v.parse().unwrap_or(6),
+                "period" => period = v.parse().unwrap_or(30),
+                _ => {}
+            }
+        }
+    }
+    let secret: String = secret.chars().filter(|c| !c.is_whitespace()).collect();
+    if secret.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({
+        "type": "totp", "secret": secret, "period": period, "digits": digits,
+        "username": username, "algorithm": alg, "issuer": issuer,
+    }))
+}
+
+/// One Pass item as a CXF item (see [`cxf_document`]).
+fn cxf_item(id: &Uuid, item: &Item) -> serde_json::Value {
+    use crate::model::ItemType as T;
+    use std::collections::HashSet;
+    let mut creds: Vec<serde_json::Value> = Vec::new();
+    let mut used: HashSet<&str> = HashSet::new();
+    let mut take = |names: &[&'static str]| -> String {
+        for n in names {
+            if let Some(f) = item
+                .fields
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case(n) && !f.value.is_empty())
+            {
+                used.insert(*n);
+                return f.value.clone();
+            }
+        }
+        String::new()
+    };
+    let put = |c: &mut Vec<serde_json::Value>, kind: &str, parts: Vec<(&str, &str, String)>| {
+        let mut o = serde_json::Map::new();
+        o.insert("type".into(), kind.into());
+        for (k, ft, v) in parts {
+            if !v.is_empty() {
+                o.insert(k.into(), cxf_ef(ft, &v));
+            }
+        }
+        if o.len() > 1 {
+            c.push(o.into());
+        }
+    };
+    let mut username = String::new();
+    match item.item_type {
+        T::Card => {
+            let parts = vec![
+                ("number", "string", take(&["Number"])),
+                ("fullName", "string", take(&["Cardholder"])),
+                ("verificationNumber", "concealed-string", take(&["CVC"])),
+                ("pin", "concealed-string", take(&["PIN"])),
+                ("expiryDate", "year-month", take(&["Expiry"])),
+            ];
+            put(&mut creds, "credit-card", parts);
+        }
+        T::Wifi => {
+            let parts = vec![
+                ("ssid", "string", take(&["SSID"])),
+                ("passphrase", "concealed-string", take(&["Password"])),
+                (
+                    "networkSecurityType",
+                    "wifi-network-security-type",
+                    take(&["Security"]),
+                ),
+            ];
+            put(&mut creds, "wifi", parts);
+        }
+        T::ApiCredential => {
+            let parts = vec![
+                ("username", "string", take(&["Key ID"])),
+                ("key", "concealed-string", take(&["Secret"])),
+                ("url", "string", take(&["Endpoint"])),
+            ];
+            put(&mut creds, "api-key", parts);
+        }
+        T::Login | T::Password => {
+            username = take(&["Username", "User", "Email"]);
+            let parts = vec![
+                ("username", "string", username.clone()),
+                ("password", "concealed-string", take(&["Password"])),
+            ];
+            put(&mut creds, "basic-auth", parts);
+        }
+        _ => {}
+    }
+    if let Some(t) = item.totp.as_deref().and_then(|t| cxf_totp(t, &username)) {
+        creds.push(t);
+    }
+    for p in &item.passkeys {
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
+        let Ok(der) = STANDARD.decode(&p.key) else {
+            continue;
+        };
+        creds.push(serde_json::json!({
+            "type": "passkey", "credentialId": p.credential_id, "rpId": p.rp_id, "username": p.user_name,
+            "userDisplayName": p.user_name, "userHandle": p.user_handle, "key": b64u(&der),
+        }));
+    }
+    if !item.notes.is_empty() {
+        creds.push(serde_json::json!({"type": "note", "content": cxf_ef("string", &item.notes)}));
+    }
+    // Everything not consumed above (and section fields) travels as custom fields; empty values are dropped.
+    let mut custom: Vec<serde_json::Value> = Vec::new();
+    for f in &item.fields {
+        if f.value.is_empty() || used.iter().any(|n| f.name.eq_ignore_ascii_case(n)) {
+            continue;
+        }
+        let mut v = cxf_ef(cxf_kind(f.kind), &f.value);
+        v["label"] = f.name.clone().into();
+        custom.push(v);
+    }
+    for s in &item.sections {
+        for f in s.fields.iter().filter(|f| !f.value.is_empty()) {
+            let mut v = cxf_ef(cxf_kind(f.kind), &f.value);
+            v["label"] = format!("{}: {}", s.name, f.name).into();
+            custom.push(v);
+        }
+    }
+    if !custom.is_empty() {
+        creds.push(serde_json::json!({"type": "custom-fields", "fields": custom}));
+    }
+    serde_json::json!({
+        "id": b64u(id.as_bytes()),
+        "creationAt": item.created / 1000,
+        "modifiedAt": item.updated / 1000,
+        "title": item.title,
+        "favorite": item.favorite,
+        "scope": {"urls": item.urls, "androidApps": []},
+        "tags": item.tags,
+        "credentials": creds,
+    })
+}
+
+/// The Credential Exchange Format (FIDO Alliance, Proposed Standard) document for the vaults: one account
+/// holding every item that is not in the trash, one collection per vault. Passkeys carry their private key
+/// (PKCS#8, base64url), so the bytes are plaintext secrets: the caller must not store them. Attachments are
+/// not part of it. Timestamps are unix seconds; `now_ms` stamps the header.
+pub fn cxf_document(vaults: &[VaultDoc<'_>], now_ms: i64) -> Result<Vec<u8>, PassError> {
+    let mut items = Vec::new();
+    let mut collections = Vec::new();
+    for (vid, name, _icon, list) in vaults {
+        let mut linked = Vec::new();
+        for (id, item) in list.iter().filter(|(_, i)| i.trashed.is_none()) {
+            linked.push(serde_json::json!({"item": b64u(id.as_bytes())}));
+            items.push(cxf_item(id, item));
+        }
+        collections.push(serde_json::json!({
+            "id": b64u(vid.as_bytes()), "title": name, "subtitle": "", "items": linked, "subCollections": [],
+        }));
+    }
+    let json = serde_json::json!({
+        "version": {"major": CXF_VERSION.0, "minor": CXF_VERSION.1},
+        "exporterRpId": "pass.beebeeb.io",
+        "exporterDisplayName": "Beebeeb Pass",
+        "timestamp": now_ms / 1000,
+        "accounts": [{
+            "id": b64u(Uuid::nil().as_bytes()),
+            "username": "", "email": "", "fullName": "",
+            "collections": collections,
+            "items": items,
+        }],
+    });
+    serde_json::to_vec(&json).map_err(|e| PassError::Format(e.to_string()))
+}
+
+/// Credential Exchange (CXF) JSON for `vault_ids`; see [`cxf_document`]. Plaintext: the caller (iOS, behind
+/// the system's own confirmation) hands it straight to the system and keeps no copy.
+pub async fn export_cxf<D: HttpDriver, T: PassTransport, C: PassCache>(
+    auth: &AuthSession<D>,
+    client: &mut SyncClient<T, C>,
+    vault_ids: &[Uuid],
+    now_ms: i64,
+) -> Result<Vec<u8>, PassError> {
+    cxf_from(auth.pass_root()?, client, vault_ids, now_ms).await
+}
+
+/// [`export_cxf`] for a local (offline) vault set: `root` is the local root, no account.
+pub async fn export_cxf_local<T: PassTransport, C: PassCache>(
+    root: &ProductKey,
+    client: &mut SyncClient<T, C>,
+    vault_ids: &[Uuid],
+    now_ms: i64,
+) -> Result<Vec<u8>, PassError> {
+    cxf_from(root, client, vault_ids, now_ms).await
+}
+
+async fn cxf_from<T: PassTransport, C: PassCache>(
+    root: &ProductKey,
+    client: &mut SyncClient<T, C>,
+    vault_ids: &[Uuid],
+    now_ms: i64,
+) -> Result<Vec<u8>, PassError> {
+    let vaults = collect(root, client, vault_ids).await?;
+    let doc: Vec<VaultDoc<'_>> = vaults
+        .iter()
+        .map(|v| (v.id, v.name.as_str(), v.icon.as_str(), v.items.as_slice()))
+        .collect();
+    cxf_document(&doc, now_ms)
 }

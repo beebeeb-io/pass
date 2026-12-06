@@ -70,7 +70,7 @@ async function setup() {
   let unlocked = true
   const sess = {
     createVault: async () => ({ id: 'v', revision: 1 }), updateVaultMeta: async () => 1, signOutRemote: async () => {}, signIn: async () => 'signed_in', verifySecondFactor: async () => {},
-    unlockWithRecoveryPhrase: () => { unlocked = true }, unlockSealed: () => { unlocked = true }, lock: () => { unlocked = false }, signOut: () => {}, isSignedIn: () => true, isUnlocked: () => unlocked,
+    unlockWithRecoveryPhrase: async () => { unlocked = true }, unlockSealed: () => { unlocked = true }, lock: () => { unlocked = false }, signOut: () => {}, isSignedIn: () => true, isUnlocked: () => unlocked,
     listVaults: async () => [{ id: 'v', role: 'owner', revision: 1, name: 'P', icon: '' }], pullItems: async () => ({ revision: 1, items: rows }),
     saveItem: async (v: string, id: string, item: any, rev: number) => { saved.push({ v, id, item, rev }); return rev + 1 }, deleteItem: async () => 1, free() {},
   } as SessionLike

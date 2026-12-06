@@ -113,10 +113,7 @@ fn kdbx_fixture_fails_with_another_password() {
         Some("not-the-password"),
     )
     .unwrap_err();
-    assert!(
-        matches!(e, ImportError::Format("kdbx", ref m) if m == "wrong password"),
-        "{e}"
-    );
+    assert!(matches!(e, ImportError::WrongPassword), "{e}");
     assert!(import(Format::Kdbx, &fx("keepass.kdbx"), NOW, None).is_err());
     assert!(import(Format::Kdbx, &fx("keepass.kdbx"), NOW, Some("")).is_err());
     assert!(import(Format::Kdbx, b"garbage", NOW, Some(MASTER)).is_err());

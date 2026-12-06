@@ -55,8 +55,26 @@ impl<R: PassTransport, L: PassTransport> PassTransport for AnyTransport<R, L> {
     async fn delete_item(&self, v: &Uuid, i: &Uuid, base: u64) -> Result<u64, TransportError> {
         dispatch!(self, delete_item(v, i, base))
     }
+    async fn put_items_bulk(
+        &self,
+        v: &Uuid,
+        body: &BulkRequest,
+    ) -> Result<BulkResponse, TransportError> {
+        dispatch!(self, put_items_bulk(v, body))
+    }
     async fn item_history(&self, v: &Uuid, i: &Uuid) -> Result<HistoryResponse, TransportError> {
         dispatch!(self, item_history(v, i))
+    }
+    async fn usage_get(&self, v: &Uuid) -> Result<UsageBlob, TransportError> {
+        dispatch!(self, usage_get(v))
+    }
+    async fn usage_put(
+        &self,
+        v: &Uuid,
+        sealed_b64: &str,
+        expected_version: u64,
+    ) -> Result<u64, TransportError> {
+        dispatch!(self, usage_put(v, sealed_b64, expected_version))
     }
     async fn delete_vault(&self, v: &Uuid, base: u64) -> Result<(), TransportError> {
         dispatch!(self, delete_vault(v, base))

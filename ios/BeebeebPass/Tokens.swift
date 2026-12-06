@@ -3,6 +3,11 @@ import SwiftUI
 // Design tokens ported from desktop/src/tokens.rs (the Pass board). Same oklch values, light and dark.
 
 extension Color {
+    /// An opaque light/dark colour. Fills that carry text are opaque, so the text sits on a token and not on a blur.
+    static func solid(light: UInt32, dark: UInt32) -> Color {
+        func ui(_ v: UInt32) -> UIColor { UIColor(red: CGFloat((v >> 16) & 255) / 255, green: CGFloat((v >> 8) & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1) }
+        return Color(UIColor { $0.userInterfaceStyle == .dark ? ui(dark) : ui(light) })
+    }
     /// oklch(l, c, h°) to sRGB, alpha optional.
     static func oklch(_ l: Double, _ c: Double, _ h: Double, _ a: Double = 1) -> Color {
         let hr = h * .pi / 180
@@ -34,7 +39,9 @@ struct Theme {
     let bg, surface, card, cardBorder, field: Color
     let text, textSecondary, textTertiary, textQuaternary: Color
     let separator, separatorStrong, tile, badge, selection: Color
-    let accent, accentDeep, accentTextOn, red, redText, green: Color
+    let accent, accentDeep, accentTextOn, red, redText, green, greenText: Color
+    /// Opaque tints of amber, green and red on a card: pills and tiles that carry text sit on these, not on a translucent fill.
+    let accentTint, greenTint, redTint: Color
 
     /// Accent for a disabled primary button (PI-K50), the error banner tint and the wrong-word outline (PI-K51).
     var accentDim: Color { dark ? Color(hex: 0x846204) : Color(hex: 0xf6d677) }
@@ -42,38 +49,43 @@ struct Theme {
     var errorOutline: Color { dark ? Color(hex: 0xf54748) : Color(hex: 0xea3c3f) }
 
     static func make(dark: Bool) -> Theme {
+        // Surfaces and text are system semantic colours; only amber, red and green are brand.
         let amber = Color.oklch(0.82, 0.17, 84)
-        let redFill = Color.oklch(0.55, 0.2, 25)
-        if dark {
-            let paper = Color.oklch(0.16, 0.010, 70), paper2 = Color.oklch(0.20, 0.012, 72)
-            let paper3 = Color.oklch(0.24, 0.014, 74)
-            let inkL = (0.92, 0.006, 85.0)
-            func ink(_ a: Double) -> Color { .oklch(inkL.0, inkL.1, inkL.2, a) }
-            return Theme(dark: true, bg: paper2, surface: paper, card: paper2,
-                         cardBorder: .oklch(0.30, 0.012, 72), field: paper3,
-                         text: ink(1), textSecondary: .oklch(0.78, 0.008, 82),
-                         textTertiary: .oklch(0.62, 0.008, 80), textQuaternary: .oklch(0.48, 0.008, 78),
-                         separator: ink(0.12), separatorStrong: .oklch(0.36, 0.014, 74),
-                         tile: ink(0.07), badge: ink(0.12), selection: ink(0.09),
-                         accent: amber, accentDeep: .oklch(0.76, 0.15, 72), accentTextOn: .oklch(0.22, 0.01, 70),
-                         red: .oklch(0.65, 0.21, 25), redText: .oklch(0.70, 0.19, 25), green: .oklch(0.72, 0.16, 155))
-        }
-        let paper = Color.oklch(0.985, 0.004, 85), paper2 = Color.oklch(0.968, 0.006, 85)
-        func ink(_ a: Double) -> Color { .oklch(0.18, 0.010, 70, a) }
-        _ = redFill
-        return Theme(dark: false, bg: paper2, surface: paper2, card: .oklch(0.99475, 0.0014, 85),
-                     cardBorder: .oklch(0.90, 0.008, 82), field: .oklch(0.9596, 0.0066, 84.1),
-                     text: ink(1), textSecondary: .oklch(0.38, 0.010, 72),
-                     textTertiary: .oklch(0.52, 0.010, 78), textQuaternary: .oklch(0.68, 0.008, 80),
-                     separator: ink(0.09), separatorStrong: .oklch(0.85, 0.010, 80),
-                     tile: ink(0.07), badge: ink(0.12), selection: ink(0.09),
-                     accent: amber, accentDeep: .oklch(0.52, 0.14, 72), accentTextOn: .oklch(0.22, 0.01, 70),
-                     red: .oklch(0.55, 0.2, 25), redText: .oklch(0.48, 0.19, 25), green: .oklch(0.55, 0.15, 155))
+        let on = Color.oklch(0.22, 0.01, 70)
+        return Theme(dark: dark, bg: Color(.systemGroupedBackground), surface: Color(.systemBackground),
+                     card: Color(.secondarySystemGroupedBackground), cardBorder: Color(.separator),
+                     field: .solid(light: 0xE1E1E6, dark: 0x2C2C2E),
+                     text: Color(.label),
+                     // The board's ink scale (desktop/src/tokens.rs). Text tokens reach 4.5:1 on bg, surface and card, light and dark
+                     // (ratios in board/evidence/pass-ios-launch/24/results.md). Dark tertiary is lifted from the board's 0.62 to 0.68
+                     // so it also holds on the elevated sheet card (#2C2C2E).
+                     textSecondary: dark ? .oklch(0.78, 0.008, 82) : .oklch(0.38, 0.010, 72),
+                     textTertiary: dark ? .oklch(0.68, 0.008, 80) : .oklch(0.52, 0.010, 78),
+                     textQuaternary: dark ? .oklch(0.62, 0.008, 78) : .oklch(0.54, 0.008, 80),
+                     separator: Color(.separator), separatorStrong: Color(.opaqueSeparator),
+                     tile: .solid(light: 0xEDEDF0, dark: 0x252527), badge: .solid(light: 0xE6E6EA, dark: 0x343436),
+                     selection: .solid(light: 0xE9E9EC, dark: 0x3A3A3C),
+                     accent: amber, accentDeep: dark ? .oklch(0.76, 0.15, 72) : .oklch(0.52, 0.14, 72),
+                     accentTextOn: on,
+                     // Light red is the board's --color-red (fills: Continue on PI-A58, Delete passkey on PI-18). Red text reads redText.
+                     red: dark ? .oklch(0.58, 0.21, 25) : .oklch(0.58, 0.21, 25),
+                     redText: dark ? .oklch(0.70, 0.19, 25) : .oklch(0.48, 0.19, 25),
+                     green: dark ? .oklch(0.72, 0.16, 155) : .oklch(0.55, 0.15, 155),
+                     greenText: dark ? .oklch(0.72, 0.16, 155) : .oklch(0.48, 0.13, 155),
+                     accentTint: .solid(light: 0xFCEBB8, dark: 0x594814), greenTint: .solid(light: 0xD6ECE3, dark: 0x20372B),
+                     redTint: .solid(light: 0xF9DDDA, dark: 0x4A2422))
     }
 }
 
 private struct ThemeKey: EnvironmentKey { static let defaultValue = Theme.make(dark: false) }
 extension EnvironmentValues { var theme: Theme { get { self[ThemeKey.self] } set { self[ThemeKey.self] = newValue } } }
+
+/// List section header and footer text: system grey is 3.29:1 on the grouped background, so it reads textSecondary.
+private struct SectionTextStyle: ViewModifier {
+    @Environment(\.theme) private var t
+    func body(content: Content) -> some View { content.foregroundStyle(t.textSecondary) }
+}
+extension View { func sectionText() -> some View { modifier(SectionTextStyle()) } }
 
 /// Injects the theme for the current colour scheme.
 struct Themed<Content: View>: View {
@@ -81,7 +93,7 @@ struct Themed<Content: View>: View {
     @ViewBuilder var content: () -> Content
     var body: some View {
         let t = Theme.make(dark: scheme == .dark)
-        content().environment(\.theme, t).background(t.surface.ignoresSafeArea()).foregroundStyle(t.text)
+        content().environment(\.theme, t).tint(t.text)   // text buttons are ink; amber stays on fills and icons (explicit .tint(t.accent))
     }
 }
 
@@ -89,5 +101,5 @@ enum Space { static let xs: CGFloat = 4, sm: CGFloat = 8, md: CGFloat = 12, lg: 
 enum Radius { static let sm: CGFloat = 4, md: CGFloat = 6, control: CGFloat = 7, lg: CGFloat = 10, xl: CGFloat = 14 }
 
 extension Font {
-    static let bbMono = Font.system(size: 15, design: .monospaced)
+    static let bbMono = Font.body.monospaced()
 }

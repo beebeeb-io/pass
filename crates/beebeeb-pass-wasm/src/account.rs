@@ -117,6 +117,12 @@ impl PassSignUp {
         }
     }
 
+    /// The "I saved it" tick, in place of confirmWords (call phrase first).
+    #[wasm_bindgen(js_name = acknowledgeSaved)]
+    pub fn acknowledge_saved(&mut self) -> Result<(), JsError> {
+        self.su()?.acknowledge_saved().map_err(pe)
+    }
+
     /// Creates the account; resolves the signed-in, unlocked session. The sign-up is spent after this.
     pub async fn finish(&mut self, device_name: &str) -> Result<PassSession, JsError> {
         let su = self.inner.take().ok_or_else(|| err("wrong_state"))?;

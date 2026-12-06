@@ -9,6 +9,7 @@ mod beebeeb;
 mod bitwarden;
 mod bitwarden_csv;
 mod chrome;
+mod cxf;
 mod dashlane_csv;
 mod dashlane_json;
 mod firefox;
@@ -20,6 +21,7 @@ mod keeper_json;
 mod lastpass;
 mod nordpass;
 mod onepassword;
+mod plan;
 mod proton_csv;
 mod proton_json;
 mod safari;
@@ -31,7 +33,17 @@ use beebeeb_pass::model::{Field, FieldKind, Item};
 
 pub use bitwarden::import_bitwarden_json;
 pub use chrome::import_chrome_csv;
+pub use plan::{
+    cleanup_candidates, fingerprint, is_imported, plan, source_id, Action, Plan,
+};
 pub use onepassword::{import_1password_csv, import_1pux, import_1pux_data};
+
+/// `extra` key: the source app's own id for the item (`cxf:<exporter>:<id>`), for matching a re-import.
+pub const SOURCE_ID: &str = "import_source_id";
+/// `extra` key: the format id of the import that wrote the item. Its presence marks the item as imported.
+pub const IMPORTED_FROM: &str = "imported_from";
+/// `extra` key: the tags the import applied, so an update replaces those and keeps the ones the user added.
+pub const SOURCE_TAGS: &str = "import_tags";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
@@ -39,6 +51,34 @@ pub enum ImportError {
     Format(&'static str, String),
     #[error("encrypted exports are not supported; export unencrypted")]
     Encrypted,
+    /// The source is password-protected and none was given.
+    #[error("password_required")]
+    PasswordRequired,
+    /// A password was given and it does not open the source.
+    #[error("wrong_password")]
+    WrongPassword,
+    /// The bytes are not the chosen source's export (or the format id is unknown).
+    #[error("unknown_format")]
+    UnknownFormat,
+}
+
+impl ImportError {
+    /// The parsers report the two password cases as plain `Format` messages; lift them to the typed arms.
+    fn typed(self) -> Self {
+        match &self {
+            ImportError::Format(_, m)
+                if m == "password required" || m == "the file password is required" =>
+            {
+                ImportError::PasswordRequired
+            }
+            ImportError::Format(_, m)
+                if m == "wrong password" || m == "wrong password or damaged file" =>
+            {
+                ImportError::WrongPassword
+            }
+            _ => self,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +97,8 @@ pub struct Preview {
     /// Items per serde type name, including the four above and every newer type.
     pub type_counts: BTreeMap<String, usize>,
     pub skipped: Vec<Skipped>,
+    /// Collection paths (`Work`, `Work/Clients`) with the items directly in each; each became a tag on its items.
+    pub collections: Vec<(String, usize)>,
 }
 
 impl Preview {
@@ -106,6 +148,16 @@ impl Builder {
             label: label.into(),
             reason: reason.into(),
         });
+    }
+
+    /// Collection paths seen by a source that has them (CXF); they were applied as tags.
+    pub fn collections(&mut self, paths: Vec<(String, usize)>) {
+        for (p, n) in paths {
+            match self.preview.collections.iter_mut().find(|c| c.0 == p) {
+                Some(c) => c.1 += n,
+                None => self.preview.collections.push((p, n)),
+            }
+        }
     }
 
     pub fn finish(self) -> Import {
@@ -160,10 +212,12 @@ pub enum Format {
     ProtonJson,
     ProtonCsv,
     Beebeeb,
+    /// FIDO Credential Exchange (CXF) json.
+    Cxf,
 }
 
 impl Format {
-    pub const ALL: [Format; 19] = [
+    pub const ALL: [Format; 20] = [
         Format::OnePux,
         Format::OnePasswordCsv,
         Format::BitwardenJson,
@@ -183,6 +237,7 @@ impl Format {
         Format::ProtonJson,
         Format::ProtonCsv,
         Format::Beebeeb,
+        Format::Cxf,
     ];
 
     pub fn id(self) -> &'static str {
@@ -206,6 +261,7 @@ impl Format {
             Format::ProtonJson => "proton-json",
             Format::ProtonCsv => "proton-csv",
             Format::Beebeeb => "beebeeb",
+            Format::Cxf => "cxf",
         }
     }
 
@@ -230,6 +286,7 @@ impl Format {
             Format::ProtonJson => "Proton Pass (json)",
             Format::ProtonCsv => "Proton Pass (csv)",
             Format::Beebeeb => "Beebeeb Pass (encrypted export)",
+            Format::Cxf => "Credential Exchange (cxf)",
         }
     }
 
@@ -240,7 +297,8 @@ impl Format {
             Format::BitwardenJson
             | Format::DashlaneJson
             | Format::KeeperJson
-            | Format::ProtonJson => &["json"],
+            | Format::ProtonJson
+            | Format::Cxf => &["json"],
             Format::KeepassXml => &["xml"],
             Format::Kdbx => &["kdbx"],
             Format::Beebeeb => &["bbpass", "zip"],
@@ -249,6 +307,11 @@ impl Format {
     }
 
     pub fn from_id(id: &str) -> Option<Format> {
+        // Aliases the apps use: Apple Passwords exports the Safari csv layout.
+        let id = match id {
+            "apple-passwords-csv" => "safari-csv",
+            other => other,
+        };
         Format::ALL.into_iter().find(|f| f.id() == id)
     }
 
@@ -258,8 +321,31 @@ impl Format {
     }
 }
 
-/// Parse `bytes` as `format`. `password` is only read by formats that need one.
+/// Parse `bytes` as `format`. `password` is only read by formats that need one. A missing password is
+/// [`ImportError::PasswordRequired`], a wrong one [`ImportError::WrongPassword`].
 pub fn import(
+    format: Format,
+    bytes: &[u8],
+    now_ms: i64,
+    password: Option<&str>,
+) -> Result<Import, ImportError> {
+    let mut r = dispatch(format, bytes, now_ms, password).map_err(ImportError::typed)?;
+    for it in &mut r.items {
+        it.extra.insert(
+            IMPORTED_FROM.to_string(),
+            serde_json::Value::String(format.id().to_string()),
+        );
+        it.extra.insert(
+            SOURCE_TAGS.to_string(),
+            serde_json::Value::Array(
+                it.tags.iter().cloned().map(serde_json::Value::String).collect(),
+            ),
+        );
+    }
+    Ok(r)
+}
+
+fn dispatch(
     format: Format,
     bytes: &[u8],
     now_ms: i64,
@@ -268,7 +354,7 @@ pub fn import(
     match format {
         Format::OnePux => import_1pux(bytes, now_ms),
         Format::OnePasswordCsv => import_1password_csv(bytes, now_ms),
-        Format::BitwardenJson => import_bitwarden_json(bytes, now_ms),
+        Format::BitwardenJson => bitwarden::import(bytes, now_ms, password),
         Format::BitwardenCsv => bitwarden_csv::import(bytes, now_ms, password),
         Format::ChromeCsv => import_chrome_csv(bytes, now_ms),
         Format::FirefoxCsv => firefox::import(bytes, now_ms, password),
@@ -285,6 +371,7 @@ pub fn import(
         Format::ProtonJson => proton_json::import(bytes, now_ms, password),
         Format::ProtonCsv => proton_csv::import(bytes, now_ms, password),
         Format::Beebeeb => beebeeb::import(bytes, now_ms, password),
+        Format::Cxf => cxf::import(bytes, now_ms),
     }
 }
 

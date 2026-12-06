@@ -11,8 +11,8 @@ struct OfflinePill: View {
     @Environment(\.theme) private var t
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: "icloud.slash").font(.system(size: 12, weight: .medium))
-            Text("Offline").font(.system(size: 13, weight: .semibold))
+            Image(systemName: "icloud.slash").font(.caption.weight(.medium))
+            Text("Offline").font(.footnote.weight(.semibold))
         }
         .foregroundStyle(t.textSecondary)
         .padding(.horizontal, 10).padding(.vertical, 4)
@@ -21,29 +21,8 @@ struct OfflinePill: View {
     }
 }
 
-struct DimWhenDisabled: ViewModifier {
-    @Environment(\.isEnabled) private var enabled
-    func body(content: Content) -> some View { content.opacity(enabled ? 1 : 0.45) }
-}
-
-/// Same box as `PrimaryButton`, outlined: Welcome's "Sign in" and the secondary choices.
-private struct OutlineButton: View {
-    @Environment(\.theme) private var t
-    let title: String
-    var id: String
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            Text(title).font(.system(size: 17, weight: .semibold))
-                .frame(maxWidth: .infinity).frame(height: 50)
-                .foregroundStyle(t.text)
-                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-        }.accessibilityIdentifier(id)
-    }
-}
-
-private struct TextAction: View {
+/// Quiet text action under the primary button: system borderless button.
+struct TextAction: View {
     @Environment(\.theme) private var t
     let title: String
     var id: String
@@ -51,81 +30,100 @@ private struct TextAction: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
-                if let icon { Image(systemName: icon).font(.system(size: 16)) }
-                Text(title).font(.system(size: 17, weight: .semibold))
-            }.foregroundStyle(t.textSecondary).frame(maxWidth: .infinity).frame(height: 44)
-        }.accessibilityIdentifier(id)
+            if let icon { Label(title, systemImage: icon) } else { Text(title) }
+        }
+        .buttonStyle(.borderless).controlSize(.large).font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 44)
+        .accessibilityIdentifier(id)
     }
 }
 
-/// Primary button with an optional leading symbol (Face ID glyph, key).
+/// Primary button with a leading symbol (Face ID glyph, key): `PrimaryButton` plus a Label.
 private struct IconPrimaryButton: View {
     @Environment(\.theme) private var t
     let title: String
     var icon: String
     var busy = false
+    var enabled = true
     var id: String
     let action: () -> Void
+    /// The drawn key is text-sized (PI-O05): about the label's cap height, growing with the text size.
+    @ScaledMetric(relativeTo: .headline) private var keySide: CGFloat = 14
     var body: some View {
-        Button(action: action) {
+        // Not enabled: the same amber, faded (PI-O05), still not tappable.
+        Button { if enabled { action() } } label: {
             ZStack {
-                if busy { ProgressView().tint(t.accentTextOn) } else {
-                    HStack(spacing: 8) {
-                        Image(systemName: icon).font(.system(size: 17, weight: .regular))
-                        Text(title).font(.system(size: 17, weight: .semibold))
-                    }
+                if busy { ProgressView() } else {
+                    Group {
+                        if icon == "key" {
+                            HStack(spacing: 7) {
+                                PlainKey().stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                                    .frame(width: keySide, height: keySide).accessibilityHidden(true)
+                                Text(title)
+                            }
+                        } else { Label(title, systemImage: icon) }
+                    }.font(.headline)
                 }
-            }
-            .frame(maxWidth: .infinity).frame(height: 50)
-            .foregroundStyle(t.accentTextOn)
-            .background(t.accent, in: RoundedRectangle(cornerRadius: Radius.xl))
-        }.modifier(DimWhenDisabled()).disabled(busy).accessibilityIdentifier(id)
+            }.frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glassProminent).controlSize(.large).tint(t.accent).foregroundStyle(t.accentTextOn)
+        .opacity(enabled ? 1 : 0.5)
+        .disabled(busy).accessibilityIdentifier(id)    }
+}
+
+/// The step line of the local setup flow ("1 of 5  Master key") as content under the system navigation bar.
+struct LocalHeader: View {
+    var lit: Int? = nil
+    var name = ""
+    var body: some View {
+        if let lit { StepProgress(step: lit, total: 5, name: name).accessibilityIdentifier("step-bar") }
     }
 }
 
-/// Back chevron with the previous step's name; with `lit` it carries the four-segment step bar (PI-K10..K14, O60).
-private struct LocalHeader: View {
-    @Environment(\.theme) private var t
-    var back: String? = nil
-    var backId = "local-back"
-    var lit: Int? = nil
-    var name = ""
-    var action: () -> Void = {}
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            if let back {
-                Button(action: action) { Label(back, systemImage: "chevron.left").font(.system(size: 17)) }
-                    .foregroundStyle(t.text).accessibilityIdentifier(backId)
-            } else { Color.clear.frame(height: 22) }
-            if let lit {
-                HStack(spacing: 8) {
-                    HStack(spacing: 8) {
-                        ForEach(1...4, id: \.self) { i in
-                            Capsule().fill(i <= lit ? t.text : t.cardBorder).frame(height: 2)
-                                .accessibilityIdentifier(i <= lit ? "step-seg-on" : "step-seg-off")
-                        }
+/// System navigation bar with a toolbar back button (id `backId`), plus a left-edge swipe that does the same,
+/// because these steps are switched by state, not pushed.
+struct LocalNav: ViewModifier {
+    let back: String
+    let backId: String
+    let action: () -> Void
+    func body(content: Content) -> some View {
+        NavigationStack {
+            content
+                .overlay(alignment: .leading) {
+                    Color.clear.frame(width: 18).contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 24).onEnded { if $0.translation.width > 60 { action() } })
+                }
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(back, systemImage: "chevron.left", action: action).accessibilityIdentifier(backId)
                     }
-                    Text("\(lit) of 4").font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textTertiary).fixedSize()
-                    Text(name).font(.system(size: 13, design: .monospaced)).foregroundStyle(t.textSecondary).fixedSize()
-                }.accessibilityIdentifier("step-bar")
-            }
+                }
         }
     }
 }
 
-private struct ScreenTitle: View {
+extension View {
+    func localNav(back: String, id: String, action: @escaping () -> Void) -> some View {
+        modifier(LocalNav(back: back, backId: id, action: action))
+    }
+}
+
+struct ScreenTitle: View {
     @Environment(\.theme) private var t
     let title: String
     var sub: String? = nil
     var center = false
+    /// PI-K10 sets its intro in the primary text colour.
+    var subPrimary = false
     var body: some View {
         VStack(alignment: center ? .center : .leading, spacing: Space.md) {
-            Text(title).font(.system(size: 34, weight: .bold)).tracking(-0.8)
+            Text(title).font(.largeTitle.weight(.bold)).tracking(-0.8)
                 .multilineTextAlignment(center ? .center : .leading)
+                .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
             if let sub {
-                Text(sub).font(.system(size: 17)).foregroundStyle(t.textSecondary)
+                Text(sub).font(.body).foregroundStyle(subPrimary ? t.text : t.textSecondary)
                     .multilineTextAlignment(center ? .center : .leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }.frame(maxWidth: .infinity, alignment: center ? .center : .leading)
     }
@@ -138,13 +136,14 @@ private struct ToneAlert: View {
     let title: String
     let text: String
     var id: String
+    var small = false
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: danger ? "exclamationmark.circle" : "info.circle").font(.system(size: 18))
+            Image(systemName: danger ? "exclamationmark.circle" : "info.circle").font(.body)
                 .foregroundStyle(danger ? t.red : t.textSecondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 16, weight: .semibold))
-                Text(text).font(.system(size: 16)).foregroundStyle(t.textSecondary)
+                Text(title).font((small ? Font.footnote : .callout).weight(.semibold))
+                Text(text).font(small ? .footnote : .callout).foregroundStyle(t.textSecondary)
             }
             Spacer(minLength: 0)
         }
@@ -155,7 +154,7 @@ private struct ToneAlert: View {
 }
 
 /// Password field with lock icon, eye toggle and an optional outer focus binding.
-struct PwField: View {
+private struct PwField: View {
     @Environment(\.theme) private var t
     let label: String
     var placeholder = ""
@@ -163,12 +162,13 @@ struct PwField: View {
     var id: String
     var focus: FocusState<Bool>.Binding? = nil
     @Binding var reveal: Bool
+    var eye = true
     var onSubmit: () -> Void = {}
     @FocusState private var ownFocus: Bool
     var body: some View {
         let f = focus ?? $ownFocus
         VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(.system(size: 13, weight: .medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
+            Text(label).font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
             HStack(spacing: 10) {
                 Image(systemName: "lock").foregroundStyle(t.textTertiary).frame(width: 18)
                 Group {
@@ -176,12 +176,14 @@ struct PwField: View {
                 }
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .focused(f).accessibilityIdentifier(id).submitLabel(.next).onSubmit(onSubmit)
-                Button { reveal.toggle() } label: {
-                    Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary)
-                }.accessibilityIdentifier("\(id)-reveal")
+                if eye {
+                    Button { reveal.toggle() } label: {
+                        Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary)
+                    }.accessibilityIdentifier("\(id)-reveal")
+                }
             }
-            .font(.system(size: 17))
-            .padding(.horizontal, 14).frame(height: 46)
+            .font(.body)
+            .padding(.horizontal, 14).frame(minHeight: 46)
             .background(f.wrappedValue ? t.card : t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(f.wrappedValue ? t.accentDeep : t.cardBorder, lineWidth: f.wrappedValue ? 1.5 : 0.5))
         }
@@ -189,7 +191,7 @@ struct PwField: View {
 }
 
 /// Strength bar (4 segments) and its label, from `local_password_check`.
-struct StrengthBar: View {
+private struct StrengthBar: View {
     @Environment(\.theme) private var t
     let password: String
     let minLength: Int
@@ -204,8 +206,31 @@ struct StrengthBar: View {
             }
             Text(password.isEmpty ? "" : short ? "Needs at least \(minLength) characters, \(minLength - password.count) more."
                  : ["", "Weak.", "Okay.", "Good.", "Strong."][min(4, max(1, score))])
-                .font(.system(size: 14)).foregroundStyle(t.textSecondary).fixedSize()
+                .font(.footnote).foregroundStyle(t.textSecondary).fixedSize()
         }.accessibilityIdentifier("strength")
+    }
+}
+
+/// PI-K10's Copy and Save as file: a neutral outlined button, primary text colour, compact.
+private struct OutlineButton: View {
+    @Environment(\.theme) private var t
+    let title: String
+    var systemImage: String
+    var id: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: systemImage).font(.subheadline.weight(.medium))
+                Text(title).font(.headline)
+            }
+            .foregroundStyle(t.text)
+            .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 36)
+            .background(t.surface, in: RoundedRectangle(cornerRadius: Radius.lg))
+            .overlay(RoundedRectangle(cornerRadius: Radius.lg).stroke(t.cardBorder, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.lg))
+        }
+        .buttonStyle(.plain).accessibilityIdentifier(id)
     }
 }
 
@@ -215,18 +240,18 @@ private struct WordCell: View {
     let word: String
     var body: some View {
         HStack(spacing: 8) {
-            Text("\(n)").font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 18, alignment: .trailing)
-            Text(word).font(.system(size: 16, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
+            Text("\(n)").font(.system(.caption, design: .monospaced)).foregroundStyle(t.textTertiary).fixedSize().frame(minWidth: 18, alignment: .trailing)
+            Text(word).font(.system(.footnote, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 10).frame(height: 38)
+        .padding(.horizontal, 10).frame(minHeight: 38)
         .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
         .accessibilityElement(children: .ignore).accessibilityLabel(word).accessibilityIdentifier("word-cell-\(n)")
     }
 }
 
-private struct ShareFileSheet: UIViewControllerRepresentable {
+struct ShareFileSheet: UIViewControllerRepresentable {
     let url: URL
     let done: () -> Void
     func makeUIViewController(context: Context) -> UIActivityViewController {
@@ -237,11 +262,11 @@ private struct ShareFileSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ c: UIActivityViewController, context: Context) {}
 }
 
-private struct SharedFile: Identifiable { let id = UUID(); let url: URL }
+struct SharedFile: Identifiable { let id = UUID(); let url: URL }
 
 /// Files that hold secrets and are handed to the share sheet; swept from the temp folder at every launch.
 enum SecretFile {
-    static let leftoverNames = ["beebeeb-master-key.txt", "import-report.csv", "beebeeb-pass.bbpass-backup"]
+    static let leftoverNames = ["beebeeb-master-key.txt", "import-report.csv", "beebeeb-pass.bbpass-backup", "beebeeb-pass-backup.bbpass"]
 
     /// Writes `text` into `dir` (default: the temp folder) with complete file protection; returns its URL.
     static func write(_ name: String, _ text: String, in dir: URL = FileManager.default.temporaryDirectory) -> URL? {
@@ -255,7 +280,7 @@ enum SecretFile {
     }
 }
 
-private func tempFile(_ name: String, _ text: String) -> URL? { SecretFile.write(name, text) }
+func tempFile(_ name: String, _ text: String) -> URL? { SecretFile.write(name, text) }
 
 // MARK: Welcome (PI-O01)
 
@@ -265,10 +290,10 @@ struct WelcomeView: View {
 
     private func row(_ icon: String, _ title: String, _ sub: String) -> some View {
         HStack(spacing: 14) {
-            Image(systemName: icon).font(.system(size: 20, weight: .light)).foregroundStyle(t.textSecondary).frame(width: 28)
+            Image(systemName: icon).font(.title3.weight(.light)).foregroundStyle(t.textSecondary).frame(width: 28)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 17))
-                Text(sub).font(.system(size: 16)).foregroundStyle(t.textTertiary)
+                Text(title).font(.body)
+                Text(sub).font(.callout).foregroundStyle(t.textTertiary)
             }
             Spacer(minLength: 0)
         }.padding(.horizontal, 16).padding(.vertical, 12)
@@ -278,9 +303,9 @@ struct WelcomeView: View {
         VStack(alignment: .leading, spacing: 0) {
             Wordmark().padding(.top, Space.xl)
             Spacer().frame(height: 72)
-            Text("Welcome to Beebeeb Pass").font(.system(size: 40, weight: .bold)).tracking(-1)
+            Text("Welcome to Beebeeb Pass").font(.largeTitle.weight(.bold)).tracking(-1)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Passwords, notes and keys, in one vault.").font(.system(size: 17)).foregroundStyle(t.textSecondary)
+            Text("Passwords, notes and keys, in one vault.").font(.body).foregroundStyle(t.textSecondary)
                 .padding(.top, Space.md)
             VStack(spacing: 0) {
                 row("lock", "Encrypted on this iPhone", "Beebeeb can't read it.")
@@ -295,8 +320,8 @@ struct WelcomeView: View {
             Spacer()
             VStack(spacing: 12) {
                 PrimaryButton(title: "Use offline", busy: false, id: "use-offline") { app.startLocalSetup() }
-                OutlineButton(title: "Sign in", id: "welcome-sign-in") { app.showSignIn = true }
-                Text("Sync needs a Beebeeb account.").font(.system(size: 14)).foregroundStyle(t.textTertiary)
+                GlassButton(title: "Sign in", id: "welcome-sign-in") { app.showSignIn = true }
+                Text("Sync needs a Beebeeb account.").font(.footnote).foregroundStyle(t.textTertiary)
                     .frame(maxWidth: .infinity).padding(.top, 4)
                 ErrorLine(text: app.error)
             }
@@ -313,21 +338,23 @@ struct LocalSetupView: View {
     var body: some View {
         switch step {
         case .master: LocalMasterKeyView()
-        case .confirm: LocalConfirmView()
         case .password: LocalPasswordView()
         case .faceId: FaceIdOfferView(local: true)
-        case .importFiles: LocalImportView()
+        case .autofill: AutoFillOfferView(local: true)
+        case .importFiles: ImportView(entry: .setup)
         }
     }
 }
 
-/// PI-K10: the 12 words, once. No Later, no skip.
+/// PI-K10: the 12 words and the saved tick. No Later, no skip, no re-typing.
 struct LocalMasterKeyView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
+    @Environment(\.dynamicTypeSize) private var sizeCategory
     @State private var saved = false
     @State private var copied = false
-    @State private var shared: SharedFile?
+    @State private var exporting = false
+    @State private var kit = KitDocument(text: "")
 
     private var text: String { app.localWords.joined(separator: " ") }
 
@@ -341,93 +368,67 @@ struct LocalMasterKeyView: View {
     private func save() {
         let body = "Beebeeb master key\n\n" + app.localWords.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
             + "\n\nAnyone with these words can open your vault. Keep this file somewhere safe, outside Beebeeb.\n"
-        if let u = tempFile("beebeeb-master-key.txt", body) { shared = SharedFile(url: u) }
+        // Handed to the system file exporter: the person picks where it goes. Never written by the app, never logged.
+        kit = KitDocument(text: body); exporting = true
+    }
+
+    private var copyButton: some View {
+        OutlineButton(title: copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "square.on.square", id: "master-copy", action: copy)
+    }
+    private var saveButton: some View {
+        OutlineButton(title: "Save as file", systemImage: "arrow.down.to.line", id: "master-save", action: save)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.lg) {
-            LocalHeader(back: "Welcome", backId: "master-back", lit: 1, name: "Master key") { app.cancelLocalSetup() }
-            ScreenTitle(title: "Your master key",
-                        sub: "Your master key: 12 words. Your password only unlocks it on this device. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it.")
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                ForEach(Array(app.localWords.enumerated()), id: \.offset) { WordCell(n: $0.offset + 1, word: $0.element) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.lg) {
+                LocalHeader(lit: 1, name: "Master key")
+                ScreenTitle(title: "Your master key",
+                            sub: "Your master key: 12 words. Your password only unlocks it on this device. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it.",
+                            subPrimary: true)
+                // Three columns as in PI-K10; two at the accessibility text sizes so a word still fits its cell.
+                let cols = sizeCategory.isAccessibilitySize ? 2 : 3
+                Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                    ForEach(Array(stride(from: 0, to: app.localWords.count, by: cols)), id: \.self) { r in
+                        GridRow {
+                            ForEach(r..<min(r + cols, app.localWords.count), id: \.self) { i in WordCell(n: i + 1, word: app.localWords[i]) }
+                        }
+                    }
+                }
+                // Compact and side by side as in PI-K10; stacked full width when the text size no longer fits.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        copyButton.fixedSize(); saveButton.fixedSize()
+                        Spacer(minLength: 0)
+                    }
+                    VStack(spacing: 10) { copyButton; saveButton }
+                }
+                Text("Write them on paper. Don't screenshot them or send them.").font(.footnote).foregroundStyle(t.textSecondary)
+                Toggle(isOn: $saved) { Text("I have saved my master key somewhere safe, outside Beebeeb.").font(.footnote).multilineTextAlignment(.leading) }
+                    .toggleStyle(CheckToggle(small: true)).accessibilityIdentifier("master-saved")
+                ErrorLine(text: app.error)
             }
-            HStack(spacing: 10) {
-                smallButton(copied ? "Copied" : "Copy", icon: copied ? "checkmark" : "doc.on.doc", id: "master-copy", action: copy)
-                smallButton("Save as file", icon: "square.and.arrow.down", id: "master-save", action: save)
-            }
-            Text("Write them on paper. Don't screenshot them or send them.").font(.system(size: 15)).foregroundStyle(t.textTertiary)
-            Toggle(isOn: $saved) { Text("I have saved my master key somewhere safe, outside Beebeeb.").font(.system(size: 15)).multilineTextAlignment(.leading) }
-                .toggleStyle(CheckToggle()).accessibilityIdentifier("master-saved")
-            ErrorLine(text: app.error)
-            Spacer(minLength: 0)
-            PrimaryButton(title: "I saved it, verify", busy: false, id: "master-verify") { app.localSetupBack(to: .confirm) }
-                .modifier(DimWhenDisabled()).disabled(!saved)
+            .padding(.horizontal, 20).padding(.bottom, 12)
         }
-        .padding(.horizontal, 20).padding(.bottom, 12)
-        .sheet(item: $shared) { f in ShareFileSheet(url: f.url) { try? FileManager.default.removeItem(at: f.url); shared = nil } }
-    }
-
-    private func smallButton(_ title: String, icon: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) { Image(systemName: icon); Text(title).font(.system(size: 17, weight: .semibold)) }
-                .padding(.horizontal, 16).frame(height: 44)
-                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-        }.foregroundStyle(t.text).accessibilityIdentifier(id)
+        .safeAreaInset(edge: .bottom) {
+            PrimaryButton(title: "Continue", busy: false, id: "master-continue") { app.localMasterSaved() }
+                .disabled(!saved)
+                .padding(.horizontal, 20).padding(.bottom, 12)
+        }
+        .localNav(back: "Welcome", id: "master-back") { app.cancelLocalSetup() }
+        .fileExporter(isPresented: $exporting, document: kit, contentType: .plainText, defaultFilename: "beebeeb-master-key") { _ in
+            kit = KitDocument(text: "")
+        }
     }
 }
 
-/// PI-K11 / PI-K11b: three words the crate asks for.
-struct LocalConfirmView: View {
-    @EnvironmentObject var app: AppModel
-    @Environment(\.theme) private var t
-    @State private var answers = ["", "", ""]
-    @FocusState private var focus: Int?
-
-    private var positions: [Int] { Array(app.localChallenge.prefix(3)) }
-    private var complete: Bool { answers.prefix(positions.count).allSatisfy { !$0.trimmingCharacters(in: .whitespaces).isEmpty } && !positions.isEmpty }
-
-    private func go() { guard complete else { return }; app.localConfirm(Array(answers.prefix(positions.count))) }
-
-    var body: some View {
-        let list = positions.count == 3 ? "\(positions[0]), \(positions[1]) and \(positions[2])" : positions.map(String.init).joined(separator: ", ")
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.lg) {
-                LocalHeader(back: "Master key", backId: "confirm-back", lit: 1, name: "Master key") { app.localSetupBack(to: .master) }
-                ScreenTitle(title: "Confirm your master key", sub: "Type words \(list) of your master key.")
-                ForEach(Array(positions.enumerated()), id: \.offset) { i, p in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Word \(p)").font(.system(size: 15, weight: .medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)
-                            .accessibilityIdentifier("confirm-label-\(i + 1)")
-                        TextField("", text: $answers[i])
-                            .font(.system(size: 18, design: .monospaced))
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .focused($focus, equals: i).submitLabel(i == positions.count - 1 ? .go : .next)
-                            .onSubmit { if i < positions.count - 1 { focus = i + 1 } else { go() } }
-                            .accessibilityIdentifier("confirm-word-\(i + 1)")
-                            .padding(.horizontal, 14).frame(height: 46)
-                            .background(focus == i ? t.card : t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
-                            .overlay(RoundedRectangle(cornerRadius: Radius.xl)
-                                .stroke(app.wrongWords ? t.red : (focus == i ? t.accentDeep : t.cardBorder), lineWidth: app.wrongWords || focus == i ? 1.5 : 0.5))
-                    }
-                }
-                if app.wrongWords {
-                    Text("These words don't match your master key. Check them against what you saved.")
-                        .font(.system(size: 15)).foregroundStyle(t.redText).accessibilityIdentifier("wrong-words")
-                }
-                ErrorLine(text: app.error)
-                HStack {
-                    Spacer()
-                    Button("Show the words again") { app.localSetupBack(to: .master) }
-                        .underline().font(.system(size: 16)).foregroundStyle(t.text).accessibilityIdentifier("show-words-again")
-                }
-                PrimaryButton(title: "Confirm", busy: false, id: "confirm-words", action: go).modifier(DimWhenDisabled()).disabled(!complete)
-            }.padding(.horizontal, 20).padding(.bottom, 12)
-        }.scrollDismissesKeyboard(.interactively)
-        .onChange(of: answers) { _, _ in if app.wrongWords { app.wrongWords = false } }
-        .onAppear { answers = ["", "", ""]; focus = 0 }
-    }
+/// The master-key copy as a plain text document for `.fileExporter`.
+struct KitDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.plainText] }
+    var text: String
+    init(text: String) { self.text = text }
+    init(configuration: ReadConfiguration) throws { text = String(decoding: configuration.file.regularFileContents ?? Data(), as: UTF8.self) }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: Data(text.utf8)) }
 }
 
 /// PI-K12 / PI-K12b: the password for this device. Continue writes the vault.
@@ -449,415 +450,30 @@ struct LocalPasswordView: View {
         let minLen = Int(c.minLength)
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                LocalHeader(back: "Master key", backId: "password-back", lit: 2, name: "Password") { app.localSetupBack(to: .master) }
+                LocalHeader(lit: 2, name: "Password")
                 ScreenTitle(title: "Choose a password for this device", sub: "Your password only unlocks your master key on this device.")
                 PwField(label: "Password", text: $pw, id: "local-password", focus: $focused, reveal: $reveal)
                 StrengthBar(password: pw, minLength: minLen, score: Int(c.score))
                 PwField(label: "Confirm password", placeholder: "Type it again", text: $again, id: "local-password-again", reveal: $reveal, onSubmit: go)
                 if !again.isEmpty && pw != again {
-                    Text("The two passwords don't match.").font(.system(size: 14)).foregroundStyle(t.redText)
+                    Text("The two passwords don't match.").font(.footnote).foregroundStyle(t.redText)
                 }
                 Text(pw.count < minLen ? "Mix upper and lowercase, and add a number or symbol."
                      : "Beebeeb can't reset it: there's no account behind this vault. If you forget it, only your master key opens it.")
-                    .font(.system(size: 15)).foregroundStyle(t.textTertiary).accessibilityIdentifier("password-hint")
+                    .font(.subheadline).foregroundStyle(t.textTertiary).accessibilityIdentifier("password-hint")
                 ErrorLine(text: app.error)
-                PrimaryButton(title: "Continue", busy: app.busy, id: "password-continue", action: go).modifier(DimWhenDisabled()).disabled(!valid)
+                PrimaryButton(title: "Continue", busy: app.busy, id: "password-continue", action: go).disabled(!valid).padding(.top, Space.md)
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }.scrollDismissesKeyboard(.interactively)
+        .localNav(back: "Master key", id: "password-back") { app.localSetupBack(to: .master) }
         .onAppear { focused = true }
     }
 }
 
-// MARK: import (PI-K14, PI-O60..O62c)
-
-enum ImportSource: CaseIterable, Identifiable {
-    case onePassword, bitwarden, chrome, onePasswordCsv
-    var id: Self { self }
-    var name: String {
-        switch self {
-        case .onePassword, .onePasswordCsv: return "1Password"
-        case .bitwarden: return "Bitwarden"
-        case .chrome: return "Chrome"
-        }
-    }
-    var rowTitle: String { self == .onePasswordCsv ? "1Password CSV" : name }
-    var sub: String {
-        switch self {
-        case .onePassword: return ".1pux export"
-        case .bitwarden: return ".json export"
-        case .chrome: return "Passwords .csv"
-        case .onePasswordCsv: return ".csv export"
-        }
-    }
-    var letter: String { self == .chrome ? "C" : self == .bitwarden ? "B" : "1" }
-    var format: String {
-        switch self {
-        case .onePassword: return "1pux"
-        case .bitwarden: return "bitwarden-json"
-        case .chrome: return "chrome-csv"
-        case .onePasswordCsv: return "1password-csv"
-        }
-    }
-    var title: String { "Import from \(name)" }
-}
-
-struct ImportPending {
-    let source: ImportSource
-    let fileName: String
-    let size: Int
-    let data: Data
-    let preview: ImportPreview
-    var found: Int { Int(preview.total) + preview.skipped.count }
-}
-
-struct ImportDone {
-    let source: ImportSource
-    let fileName: String
-    let imported: Int
-    let found: Int
-    let skipped: [SkippedItem]
-    var partial: Bool
-}
-
-enum ImportScreen {
-    case offer
-    case preview(ImportPending)
-    case running(ImportPending)
-    case done(ImportDone)
-    case failed(ImportSource, String)
-}
-
-@MainActor
-final class ImportModel: ObservableObject {
-    @Published var screen: ImportScreen = .offer
-    /// Presents the picker. SwiftUI clears it when the picker dismisses, before the completion runs,
-    /// so the source the completion needs is kept apart in `pickedSource`.
-    @Published var picking: ImportSource? { didSet { if let p = picking { pickedSource = p } } }
-    private(set) var pickedSource: ImportSource?
-    private var lastSource: ImportSource = .onePassword
-
-    static func sizeText(_ n: Int) -> String {
-        n >= 1_000_000 ? String(format: "%.1f MB", Double(n) / 1_000_000) : n >= 1000 ? "\(n / 1000) KB" : "\(n) B"
-    }
-
-    /// A picked or debug-supplied file: the preview runs off the main thread, nothing is stored.
-    func load(_ url: URL, source: ImportSource) async {
-        lastSource = source
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let name = url.lastPathComponent
-        let data: Data
-        do { data = try Data(contentsOf: url) } catch { screen = .failed(source, "That file couldn't be read. Choose another file, or pick another source."); return }
-        let fmt = source.format
-        let r: Result<ImportPreview, Error> = await Task.detached {
-            do { return .success(try importPreview(format: fmt, data: data)) } catch { return .failure(error) }
-        }.value
-        switch r {
-        case .failure:
-            screen = .failed(source, "That file isn't a \(source.name) export. Choose the file \(source.name) saved when you exported, or pick another source.")
-        case .success(let p):
-            if p.total == 0 {
-                screen = .failed(source, "That file has no items to import. Choose the file \(source.name) saved when you exported, or pick another source.")
-            } else { screen = .preview(ImportPending(source: source, fileName: name, size: data.count, data: data, preview: p)) }
-        }
-    }
-
-    /// The picker's completion: loads with the source captured when the picker opened.
-    func finishPick(_ result: Result<URL, Error>) {
-        guard let s = pickedSource else { return }
-        pickedSource = nil
-        if case .success(let u) = result { Task { await load(u, source: s) } }
-    }
-
-    func chooseAnother() { picking = lastSource }
-
-    /// Writes into "Personal" off the main thread. A thrown commit shows the failed screen with the error as body.
-    func commit(_ p: ImportPending, session: PassSession, vaultId: String) async {
-        screen = .running(p)
-        let fmt = p.source.format, data = p.data
-        let r: Result<ImportOutcome, Error> = await Task.detached(priority: .userInitiated) {
-            do { return .success(try session.importCommit(vaultId: vaultId, format: fmt, data: data)) } catch { return .failure(error) }
-        }.value
-        switch r {
-        case .failure(let e): screen = .failed(p.source, AppModel.message(e))
-        case .success(let o):
-            let skipped = p.preview.skipped + o.failed
-            screen = .done(ImportDone(source: p.source, fileName: p.fileName, imported: Int(o.imported), found: p.found,
-                                      skipped: skipped, partial: !o.failed.isEmpty))
-        }
-    }
-
-    #if DEBUG
-    /// Frame demo data for the states the simulator cannot reach by hand (PI-O60..O62c).
-    func debug(_ name: String) {
-        let skips = [SkippedItem(label: "a", reason: "type not supported"), SkippedItem(label: "b", reason: "type not supported"),
-                     SkippedItem(label: "c", reason: "type not supported"), SkippedItem(label: "d", reason: "no password"),
-                     SkippedItem(label: "e", reason: "no password"), SkippedItem(label: "f", reason: "already in your vault")]
-        let prev = ImportPreview(total: 206, logins: 171, notes: 14, cards: 12, identities: 0, other: 9, skipped: skips)
-        let p = ImportPending(source: .onePassword, fileName: "1password-export.1pux", size: 2_100_000, data: Data(), preview: prev)
-        switch name {
-        case "import-preview": screen = .preview(p)
-        case "import-progress": screen = .running(p)
-        case "import-done": screen = .done(ImportDone(source: .onePassword, fileName: p.fileName, imported: 206, found: 212, skipped: skips, partial: false))
-        case "import-partial":
-            let eight = skips + [SkippedItem(label: "g", reason: "save failed"), SkippedItem(label: "h", reason: "save failed")]
-            screen = .done(ImportDone(source: .onePassword, fileName: p.fileName, imported: 204, found: 212, skipped: eight, partial: true))
-        case "import-failed":
-            screen = .failed(.onePassword, "That file isn't a 1Password export. Choose the file 1Password saved when you exported, or pick another source.")
-        case "import-pickrace": Task { await pickRace() }
-        default: break
-        }
-    }
-
-    /// Simulates the picker dismissing (which clears `picking`) before its completion runs, then a real pick.
-    /// Passes when the pick reaches `load` (the screen leaves the offer); logs PICKRACE PASS/FAIL.
-    func pickRace() async {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("not-an-export.txt")
-        try? Data("hello".utf8).write(to: url)
-        picking = .bitwarden
-        picking = nil   // what the fileImporter binding setter does on dismiss
-        finishPick(.success(url))
-        for _ in 0..<50 { if case .offer = screen { try? await Task.sleep(nanoseconds: 100_000_000) } else { break } }
-        if case .offer = screen { NSLog("PICKRACE FAIL: pick dropped") } else { NSLog("PICKRACE PASS") }
-    }
-    #endif
-}
-
-struct LocalImportView: View {
-    @EnvironmentObject var app: AppModel
-    @Environment(\.theme) private var t
-    @StateObject private var model = ImportModel()
-    @State private var shared: SharedFile?
-
-    private var debugFile: String? {
-        #if DEBUG
-        UserDefaults.standard.string(forKey: "BBDebugImportFile")
-        #else
-        nil
-        #endif
-    }
-
-    private func pick(_ s: ImportSource) {
-        if let path = debugFile { Task { await model.load(URL(fileURLWithPath: path), source: s) } }
-        else { model.picking = s }
-    }
-
-    var body: some View {
-        Group {
-            switch model.screen {
-            case .offer: offer
-            case .preview(let p): preview(p)
-            case .running(let p): running(p)
-            case .done(let d): done(d)
-            case .failed(let s, let msg): failed(s, msg)
-            }
-        }
-        .fileImporter(isPresented: Binding(get: { model.picking != nil }, set: { if !$0 { model.picking = nil } }),
-                      allowedContentTypes: [.item]) { result in
-            model.finishPick(result)
-        }
-        .sheet(item: $shared) { f in ShareFileSheet(url: f.url) { try? FileManager.default.removeItem(at: f.url); shared = nil } }
-        .onAppear {
-            #if DEBUG
-            if let n = app.debugStageName, n.hasPrefix("import-") { model.debug(n) }
-            #endif
-        }
-    }
-
-    // PI-K14
-    private var offer: some View {
-        VStack(alignment: .leading, spacing: Space.lg) {
-            LocalHeader(lit: 4, name: "Import")
-            ScreenTitle(title: "Bring your passwords", sub: "Import from another password manager now, or start with an empty vault.")
-            VStack(spacing: 0) {
-                ForEach(Array(ImportSource.allCases.enumerated()), id: \.element) { i, s in
-                    if i > 0 { Divider().padding(.leading, 70) }
-                    Button { pick(s) } label: {
-                        HStack(spacing: 14) {
-                            Text(s.letter).font(.system(size: 15, weight: .bold)).frame(width: 36, height: 36)
-                                .background(t.tile, in: RoundedRectangle(cornerRadius: 9))
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(s.rowTitle).font(.system(size: 17)); Text(s.sub).font(.system(size: 16)).foregroundStyle(t.textTertiary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.system(size: 13)).foregroundStyle(t.textQuaternary)
-                        }.padding(.horizontal, 16).padding(.vertical, 12).contentShape(Rectangle())
-                    }.buttonStyle(.plain).foregroundStyle(t.text).accessibilityIdentifier("import-source-\(s.format)")
-                }
-            }
-            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-            Text("The file is read and encrypted on this iPhone. Nothing is sent anywhere.").font(.system(size: 15)).foregroundStyle(t.textTertiary)
-            ErrorLine(text: app.error)
-            Spacer(minLength: 0)
-            PrimaryButton(title: "Open my vault", busy: app.busy, id: "open-vault") { Task { await app.localOpenVault() } }
-            Text("You can import later from Settings > Data.").font(.system(size: 15)).foregroundStyle(t.textTertiary).frame(maxWidth: .infinity)
-        }.padding(.horizontal, 20).padding(.bottom, 12)
-    }
-
-    private func countsLine(_ p: ImportPreview) -> String {
-        func n(_ v: UInt64, _ one: String, _ many: String) -> String? { v == 0 ? nil : "\(v) \(v == 1 ? one : many)" }
-        return [n(p.logins, "login", "logins"), n(p.notes, "note", "notes"), n(p.cards, "card", "cards"),
-                n(p.identities, "identity", "identities"), n(p.other, "other", "other")].compactMap { $0 }.joined(separator: ", ")
-    }
-
-    // PI-O60
-    private func preview(_ p: ImportPending) -> some View {
-        let groups = Dictionary(grouping: p.preview.skipped, by: { $0.reason }).sorted { $0.value.count > $1.value.count || ($0.value.count == $1.value.count && $0.key < $1.key) }
-        return VStack(alignment: .leading, spacing: Space.lg) {
-            LocalHeader(back: "Back", backId: "preview-back", lit: 4, name: "Import") { model.screen = .offer }
-            ScreenTitle(title: p.source.title, sub: "Read and encrypted on this iPhone. Nothing is sent anywhere.")
-            VStack(alignment: .leading, spacing: 8) {
-                sectionLabel("FILE")
-                HStack(spacing: 14) {
-                    Image(systemName: "doc").font(.system(size: 20, weight: .light)).foregroundStyle(t.textSecondary).frame(width: 28)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(p.fileName).font(.system(size: 17)).lineLimit(1)
-                        Text("From Files · \(ImportModel.sizeText(p.size))").font(.system(size: 16)).foregroundStyle(t.textTertiary)
-                    }.accessibilityIdentifier("preview-file")
-                    Spacer()
-                }.padding(.horizontal, 16).padding(.vertical, 12).card(t)
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                sectionLabel("\(p.found) FOUND, \(p.preview.skipped.count) SKIPPED").accessibilityIdentifier("preview-found")
-                VStack(spacing: 0) {
-                    HStack(spacing: 14) {
-                        Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold)).foregroundStyle(t.green)
-                            .frame(width: 36, height: 36).background(t.green.opacity(0.16), in: RoundedRectangle(cornerRadius: 9))
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("\(p.preview.total) ready to import").font(.system(size: 17))
-                            Text(countsLine(p.preview)).font(.system(size: 16)).foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                    }.padding(.horizontal, 16).padding(.vertical, 12).accessibilityIdentifier("preview-ready")
-                    ForEach(groups, id: \.key) { g in
-                        Divider().padding(.leading, 66)
-                        HStack(spacing: 14) {
-                            Image(systemName: "info.circle").font(.system(size: 16)).foregroundStyle(t.textSecondary)
-                                .frame(width: 36, height: 36).background(t.tile, in: RoundedRectangle(cornerRadius: 9))
-                            Text("\(g.value.count) skipped: \(g.key)").font(.system(size: 17))
-                            Spacer(minLength: 0)
-                        }.padding(.horizontal, 16).padding(.vertical, 10)
-                    }
-                }.card(t)
-            }
-            Spacer(minLength: 0)
-            PrimaryButton(title: "Import \(p.preview.total) \(p.preview.total == 1 ? "item" : "items")", busy: false, id: "import-commit") {
-                guard let v = app.selected else { return }
-                let s = app.session
-                Task { await model.commit(p, session: s, vaultId: v.id) }
-            }
-        }.padding(.horizontal, 20).padding(.bottom, 12)
-    }
-
-    private func sectionLabel(_ s: String) -> some View {
-        Text(s).font(.system(size: 14)).foregroundStyle(t.textTertiary).padding(.leading, 16)
-    }
-
-    // PI-O61: no live count (the crate has no progress callback yet).
-    private func running(_ p: ImportPending) -> some View {
-        VStack(spacing: Space.md) {
-            Spacer()
-            Spinner()
-            Text("Importing from \(p.source.name)").font(.system(size: 34, weight: .bold)).tracking(-0.8).multilineTextAlignment(.center)
-                .padding(.top, Space.md)
-            Text("Encrypting \(p.preview.total) \(p.preview.total == 1 ? "item" : "items"). Keep Pass open.")
-                .font(.system(size: 17)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).accessibilityIdentifier("import-progress")
-            Text("Everything stays on this iPhone. Nothing is sent anywhere.").font(.system(size: 15)).foregroundStyle(t.textTertiary)
-                .multilineTextAlignment(.center).padding(.top, 4)
-            Spacer(); Spacer()
-        }.padding(.horizontal, 20)
-    }
-
-    // PI-O62 / PI-O62b
-    private func done(_ d: ImportDone) -> some View {
-        let skipped = d.skipped.count
-        let title = d.partial ? "Imported most of it" : "\(d.imported) \(d.imported == 1 ? "item" : "items") imported"
-        let body: String
-        if d.partial { body = "\(d.imported) of \(d.found) imported. The \(skipped) skipped are listed with a reason. Nothing else was changed." }
-        else if skipped > 0 { body = "They're encrypted in your vault on this iPhone. The \(skipped) skipped are in the report." }
-        else { body = "They're encrypted in your vault on this iPhone." }
-        return VStack(spacing: Space.lg) {
-            Spacer().frame(height: 60)
-            tile(d.partial ? "info.circle" : "checkmark", fill: d.partial ? t.tile : t.green.opacity(0.16), tint: d.partial ? t.text : t.green)
-            Text(title).font(.system(size: 34, weight: .bold)).tracking(-0.8).multilineTextAlignment(.center).accessibilityIdentifier("import-done-title")
-            Text(body).font(.system(size: 17)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).accessibilityIdentifier("import-done-body")
-            if skipped > 0 {
-                Button { shareReport(d.skipped) } label: {
-                    HStack(spacing: 14) {
-                        Image(systemName: "arrow.down.to.line").font(.system(size: 18, weight: .light)).foregroundStyle(t.textSecondary).frame(width: 28)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Skipped items report").font(.system(size: 17))
-                            Text("import-report.csv · \(skipped) \(skipped == 1 ? "row" : "rows")").font(.system(size: 14, design: .monospaced)).foregroundStyle(t.textTertiary)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.system(size: 13)).foregroundStyle(t.textQuaternary)
-                    }.padding(.horizontal, 16).padding(.vertical, 12).card(t)
-                }.buttonStyle(.plain).foregroundStyle(t.text).accessibilityIdentifier("skipped-report")
-            }
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "trash").font(.system(size: 17, weight: .light)).foregroundStyle(t.textSecondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Delete the export file").font(.system(size: 16, weight: .semibold))
-                    Text("\(d.fileName) holds your passwords unencrypted. Delete it from Files.").font(.system(size: 16)).foregroundStyle(t.textSecondary)
-                }
-                Spacer(minLength: 0)
-            }.padding(14).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityIdentifier("delete-note")
-            Spacer()
-            PrimaryButton(title: "Open my vault", busy: app.busy, id: "open-vault") { Task { await app.localOpenVault() } }
-        }.padding(.horizontal, 20).padding(.bottom, 12)
-    }
-
-    // PI-O62c
-    private func failed(_ s: ImportSource, _ msg: String) -> some View {
-        VStack(spacing: Space.lg) {
-            Spacer().frame(height: 60)
-            tile("info.circle", fill: t.red.opacity(0.16), tint: t.red)
-            Text("Nothing was imported").font(.system(size: 34, weight: .bold)).tracking(-0.8).multilineTextAlignment(.center)
-            Text(msg).font(.system(size: 17)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).accessibilityIdentifier("import-failed-body")
-            Spacer()
-            PrimaryButton(title: "Choose another file", busy: false, id: "choose-another") {
-                #if DEBUG
-                if let path = debugFile { Task { await model.load(URL(fileURLWithPath: path), source: s) }; return }
-                #endif
-                model.picking = s
-            }
-            TextAction(title: "Pick another source", id: "pick-another") { model.screen = .offer }
-        }.padding(.horizontal, 20).padding(.bottom, 12)
-    }
-
-    private func tile(_ icon: String, fill: Color, tint: Color) -> some View {
-        Image(systemName: icon).font(.system(size: 40, weight: .light)).foregroundStyle(tint)
-            .frame(width: 72, height: 72).background(fill, in: RoundedRectangle(cornerRadius: 22))
-    }
-
-    /// import-report.csv: label and reason per skipped item, no field values. Deleted after the share sheet closes.
-    private func shareReport(_ skipped: [SkippedItem]) {
-        func q(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
-        let csv = "label,reason\n" + skipped.map { "\(q($0.label)),\(q($0.reason))" }.joined(separator: "\n") + "\n"
-        if let u = tempFile("import-report.csv", csv) { shared = SharedFile(url: u) }
-    }
-}
-
-private extension View {
+extension View {
     func card(_ t: Theme) -> some View {
         background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-    }
-}
-
-/// PI-O61 ring: a grey track and a dark arc that turns.
-private struct Spinner: View {
-    @Environment(\.theme) private var t
-    @State private var spin = false
-    var body: some View {
-        ZStack {
-            Circle().stroke(t.cardBorder, lineWidth: 4)
-            Circle().trim(from: 0, to: 0.72).stroke(t.text, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                .rotationEffect(.degrees(spin ? 360 : 0))
-        }.frame(width: 64, height: 64)
-        .onAppear { withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { spin = true } }
-        .accessibilityLabel("Working")
     }
 }
 
@@ -921,6 +537,7 @@ struct LocalLockedView: View {
             if !localExists(storage: GroupStorage.shared) { GroupStorage.seedDebugVault() }
             mode = .forgotWords; words = demo
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { verify() }   // same call the Verify button makes
+        case "lock-forgot-words": mode = .forgotWords
         case "lock-wrong-words": mode = .forgotWords; words = demo; alert = .wrongWords
         case "lock-no-key": mode = .noKey
         case "lock-new-password": mode = .forgotNew
@@ -949,14 +566,14 @@ struct LocalLockedView: View {
                     Image("PassLogo").resizable().interpolation(.high).frame(width: 44, height: 44)
                         .clipShape(RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
                     VStack(alignment: .center, spacing: 0) {
-                        (Text("beebeeb").foregroundStyle(t.text) + Text(".io").foregroundStyle(t.accent)).font(.system(size: 30, weight: .bold))
-                        Text("PASS").font(.system(size: 10, weight: .medium, design: .monospaced)).tracking(2).foregroundStyle(t.textTertiary)
+                        (Text("beebeeb").foregroundStyle(t.text) + Text(".io").foregroundStyle(t.accent)).font(.title.weight(.bold))
+                        Text("PASS").font(.system(.caption2, design: .monospaced).weight(.medium)).tracking(2).foregroundStyle(t.textTertiary)
                     }
                 }
-                Text("Pass is locked").font(.system(size: 36, weight: .bold)).tracking(-0.8)
+                Text("Pass is locked").font(.largeTitle.weight(.bold)).tracking(-0.8)
                 HStack(spacing: 8) {
                     OfflinePill()
-                    Text("On this iPhone only").font(.system(size: 17)).foregroundStyle(t.textTertiary)
+                    Text("On this iPhone only").font(.body).foregroundStyle(t.textTertiary)
                 }
             }
             if let a = alert, mode == .password || a == .faceFailed || a == .faceCancelled || a == .wrongPassword {
@@ -975,7 +592,7 @@ struct LocalLockedView: View {
                     }
                     TextAction(title: "Use password", id: "use-password") { mode = .password; app.error = nil; pwFocus = true }
                 } else {
-                    PrimaryButton(title: "Unlock", busy: app.busy, id: "unlock", action: unlock).modifier(DimWhenDisabled()).disabled(password.isEmpty)
+                    PrimaryButton(title: "Unlock", busy: app.busy, id: "unlock", action: unlock).disabled(password.isEmpty)
                     if faceOn {
                         TextAction(title: "Use Face ID", id: "use-face-id", icon: "faceid") { mode = .face; alert = nil; app.error = nil; Task { await faceID() } }
                     }
@@ -984,7 +601,7 @@ struct LocalLockedView: View {
                     Text("Forgot password?").foregroundStyle(t.textTertiary)
                     Button("Use your master key") { app.error = nil; alert = nil; mode = .forgotWords }
                         .underline().foregroundStyle(t.text).accessibilityIdentifier("forgot-master-key")
-                }.font(.system(size: 17)).frame(height: 44)
+                }.font(.body).frame(height: 44)
             }
         }
         .padding(.horizontal, 20).padding(.bottom, 8)
@@ -996,7 +613,7 @@ struct LocalLockedView: View {
         case .faceFailed: return ToneAlert(danger: true, title: "Face ID didn't recognize you", text: "Nothing was unlocked. Try again, or use your password.", id: "alert-face-failed")
         case .faceCancelled: return ToneAlert(danger: false, title: "You cancelled Face ID", text: "Nothing was unlocked. Try again, or use your password.", id: "alert-face-cancelled")
         case .wrongPassword: return ToneAlert(danger: true, title: "That password doesn't open this vault", text: "Nothing was unlocked. Check it and try again.", id: "alert-wrong-password")
-        case .wrongWords: return ToneAlert(danger: true, title: "That master key doesn't open this vault", text: "Check the words against what you wrote down. Nothing was changed, and your password is as it was.", id: "alert-wrong-words")
+        case .wrongWords: return ToneAlert(danger: true, title: "That master key doesn't open this vault", text: "Check the words against what you wrote down. Nothing was changed, and your password is as it was.", id: "alert-wrong-words", small: true)
         }
     }
 
@@ -1011,14 +628,14 @@ struct LocalLockedView: View {
 
     private func box(_ i: Int) -> some View {
         HStack(spacing: 8) {
-            Text("\(i + 1)").font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 18, alignment: .trailing)
+            Text("\(i + 1)").font(.system(.caption, design: .monospaced)).foregroundStyle(t.textTertiary).fixedSize().frame(minWidth: 18, alignment: .trailing)
             TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) }))
-                .font(.system(size: 16, design: .monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .font(.system(.footnote, design: .monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(i == 11 ? .go : .next).focused($wordFocus, equals: i)
                 .onSubmit { if i < 11 { wordFocus = i + 1 } else if wordsComplete { verify() } }
                 .accessibilityIdentifier("forgot-word-\(i + 1)")
         }
-        .padding(.horizontal, 10).frame(height: 38)
+        .padding(.horizontal, 10).frame(minHeight: 38)
         .background(wordFocus == i ? t.card : t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(wordFocus == i ? t.accentDeep : t.cardBorder, lineWidth: wordFocus == i ? 1.5 : 0.5))
     }
@@ -1032,17 +649,15 @@ struct LocalLockedView: View {
         Task {
             do {
                 let ok = try await Task.detached(priority: .userInitiated) { try localMasterKeyMatches(w) }.value
-                NSLog("BB-VERIFY ok=%d", ok ? 1 : 0)
                 if ok { mode = .forgotNew } else { alert = .wrongWords }
-            } catch { NSLog("BB-VERIFY err %@", "\(error)"); app.error = AppModel.message(error) }
+            } catch { app.error = AppModel.message(error) }
         }
     }
 
     private var forgotWords: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                LocalHeader(back: "Locked", backId: "forgot-back") { alert = nil; mode = faceOn ? .face : .password }
-                ScreenTitle(title: "Recover with your master key", sub: "Enter the 12 words you wrote down when you made this vault.")
+                ScreenTitle(title: "Recover with your master key", sub: "Enter the 12 words you wrote down when you made this vault.", subPrimary: true)
                 if alert == .wrongWords { lockAlert(.wrongWords) }
                 VStack(spacing: 8) {
                     ForEach(0..<4, id: \.self) { r in
@@ -1050,11 +665,15 @@ struct LocalLockedView: View {
                     }
                 }
                 ErrorLine(text: app.error)
-                IconPrimaryButton(title: "Verify master key", icon: "key", id: "verify-master-key", action: verify)
-                    .disabled(!wordsComplete).padding(.top, Space.md)
-                TextAction(title: "I don't have it", id: "i-dont-have-it") { mode = .noKey }
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }.scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 6) {
+                IconPrimaryButton(title: "Verify master key", icon: "key", enabled: wordsComplete, id: "verify-master-key", action: verify)
+                if wordFocus == nil { TextAction(title: "I don't have it", id: "i-dont-have-it") { mode = .noKey } }
+            }.padding(.horizontal, 20).padding(.bottom, 8)
+        }
+        .localNav(back: "Locked", id: "forgot-back") { alert = nil; mode = faceOn ? .face : .password }
     }
 
     // PI-O05c
@@ -1063,54 +682,74 @@ struct LocalLockedView: View {
         let valid = c.ok && newPw == newAgain
         return ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                LocalHeader(back: "Back", backId: "new-back") { mode = .forgotWords }
-                ScreenTitle(title: "Set a new password", sub: "Choose a new password for this vault. Your master key is checked when you continue.")
+                ScreenTitle(title: "Set a new password", sub: "Your master key was verified. Choose a new password for this vault.")
                 PwField(label: "New password", text: $newPw, id: "new-password", reveal: $reveal)
                 StrengthBar(password: newPw, minLength: Int(c.minLength), score: Int(c.score))
-                PwField(label: "Confirm password", placeholder: "Type it again", text: $newAgain, id: "new-password-again", reveal: $reveal)
-                if !newAgain.isEmpty && newPw != newAgain { Text("The two passwords don't match.").font(.system(size: 14)).foregroundStyle(t.redText) }
+                PwField(label: "Confirm password", placeholder: "Type it again", text: $newAgain, id: "new-password-again", reveal: $reveal, eye: false)
+                if !newAgain.isEmpty && newPw != newAgain { Text("The two passwords don't match.").font(.footnote).foregroundStyle(t.redText) }
                 ErrorLine(text: app.error)
-                PrimaryButton(title: "Set new password", busy: app.busy, id: "set-new-password") {
-                    guard valid else { return }
-                    let w = phrase, p = newPw
-                    Task {
-                        let r = await app.localRecover(words: w, newPassword: p)
-                        if let r { alert = r; mode = .forgotWords } else if app.stage == .unlocked { newPw = ""; newAgain = ""; words = Array(repeating: "", count: 12) }
-                    }
-                }.modifier(DimWhenDisabled()).disabled(!valid).padding(.top, Space.md)
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }.scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) {
+            PrimaryButton(title: "Set new password", busy: app.busy, id: "set-new-password") {
+                guard valid else { return }
+                let w = phrase, p = newPw
+                Task {
+                    let r = await app.localRecover(words: w, newPassword: p)
+                    if let r { alert = r; mode = .forgotWords } else if app.stage == .unlocked { newPw = ""; newAgain = ""; words = Array(repeating: "", count: 12) }
+                }
+            }.disabled(!valid).padding(.horizontal, 20).padding(.bottom, 8)
+        }
+        .localNav(back: "Back", id: "new-back") { mode = .forgotWords }
     }
 
     // PI-O52
     private var noKey: some View {
-        VStack(alignment: .leading, spacing: Space.lg) {
-            LocalHeader(back: "Master key", backId: "nokey-back") { mode = .forgotWords }
+        ScrollView {
+          VStack(alignment: .leading, spacing: Space.lg) {
             ScreenTitle(title: "We can't open this vault without it",
                         sub: "Your password or your master key opens it. Beebeeb never had either, so we can't reset anything.")
             VStack(alignment: .leading, spacing: 8) {
-                Text("WHERE TO LOOK").font(.system(size: 14)).foregroundStyle(t.textTertiary).padding(.leading, 16)
+                Text("WHERE TO LOOK").font(.footnote).foregroundStyle(t.textTertiary).padding(.leading, 16)
                 VStack(spacing: 0) {
                     lookRow("pencil", "On paper", "Where you wrote the 12 words", mono: false)
                     Divider().padding(.leading, 58)
                     lookRow("doc", "In Files", "beebeeb-master-key.txt", mono: true)
                 }.card(t)
             }
-            Spacer()
+          }.padding(.horizontal, 20).padding(.bottom, 12)
+        }
+        .safeAreaInset(edge: .bottom) {
             PrimaryButton(title: "Try the password again", busy: false, id: "try-password-again") {
                 alert = nil; app.error = nil; mode = .password
-            }
-        }.padding(.horizontal, 20).padding(.bottom, 12)
+            }.padding(.horizontal, 20).padding(.bottom, 12)
+        }
+        .localNav(back: "Master key", id: "nokey-back") { mode = .forgotWords }
     }
 
     private func lookRow(_ icon: String, _ title: String, _ sub: String, mono: Bool) -> some View {
         HStack(spacing: 14) {
-            Image(systemName: icon).font(.system(size: 20, weight: .light)).foregroundStyle(t.textSecondary).frame(width: 28)
+            Image(systemName: icon).font(.title3.weight(.light)).foregroundStyle(t.textSecondary).frame(width: 28)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 17))
-                Text(sub).font(mono ? .system(size: 15, design: .monospaced) : .system(size: 16)).foregroundStyle(t.textTertiary)
+                Text(title).font(.body)
+                Text(sub).font(mono ? .system(.subheadline, design: .monospaced) : .callout).foregroundStyle(t.textTertiary)
             }
             Spacer(minLength: 0)
         }.padding(.horizontal, 16).padding(.vertical, 12)
+    }
+}
+
+/// The plain key PI-O05 draws on Verify master key: a ring bow, a shaft up to the right and one tooth.
+private struct PlainKey: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let c = CGPoint(x: r.minX + r.width * 0.28, y: r.maxY - r.height * 0.28), rad = r.width * 0.2
+        p.addEllipse(in: CGRect(x: c.x - rad, y: c.y - rad, width: rad * 2, height: rad * 2))
+        let d = rad / 2.0.squareRoot()
+        let a = CGPoint(x: c.x + d, y: c.y - d), b = CGPoint(x: r.maxX - r.width * 0.06, y: r.minY + r.height * 0.06)
+        p.move(to: a); p.addLine(to: b)
+        let t1 = CGPoint(x: a.x + (b.x - a.x) * 0.72, y: a.y + (b.y - a.y) * 0.72)
+        p.move(to: t1); p.addLine(to: CGPoint(x: t1.x + r.width * 0.13, y: t1.y + r.width * 0.13))
+        return p
     }
 }

@@ -2,7 +2,7 @@ import AuthenticationServices
 import SwiftUI
 import UIKit
 
-/// Passkey provider (iOS 17+; the deployment target is 17.0): register a passkey into the vault and sign in with
+/// Passkey provider (deployment target 26.0): register a passkey into the vault and sign in with
 /// one (PI-09i). Unlocks like the password AutoFill (Face ID or the password), builds the WebAuthn request from the
 /// system's `clientDataHash`, and lets the crates (`passkey_create`, `passkey_get`, `passkey_sign_assertion`) do
 /// all crypto. `backed_up` (the BS flag) is `!isLocal`: the offline vault is BE=1 BS=0, an account vault BE=1 BS=1.
@@ -37,16 +37,23 @@ struct PasskeyCandidate: Identifiable, Hashable {
     let title: String
     let user: String
     let record: String      // the stored Passkey record, JSON
+    var vault = ""          // the login's vault and id: where the use is recorded after a sign-in (PI-18 Last used)
+    var itemId = ""
 }
 
 @MainActor
 final class PasskeyModel: ObservableObject {
-    enum Phase: Equatable { case locked, password, loading, confirmRegister, pick, error(String) }
+    enum Phase: Equatable { case locked, handOver, loading, confirmRegister, pick, error(String) }
     @Published var phase: Phase = .locked
-    @Published var wrongPassword = false
     @Published var faceIdFailed = false
     @Published var candidates: [PasskeyCandidate] = []
     @Published var target = ""          // where a new passkey will be saved (a login title, or "New login")
+    /// A login for this site exists (the target row is shown); false when only "A new login" is possible.
+    @Published var matched = true
+    /// "A new login" is the chosen target (PI-O10b).
+    @Published var saveAsNew = false
+    /// The linked copy is gone: the "open Pass" message, nothing to retry here.
+    @Published var linkedGone = false
     /// DEBUG stage (read by UI tests and the evidence script): "unlocked", "created flags=BE1BS0", "signed ...".
     @Published var stage = ""
 
@@ -75,9 +82,16 @@ final class PasskeyModel: ObservableObject {
     }
 
     var rp: String { op.rp }
-    var hasFaceId: Bool { isLocal ? true : store.faceIdEnabled }
+    /// Signed in to Pass through Drive (linked mode): the linked copy opens with the Face ID / passcode secret, no password.
+    var isLinked: Bool { !isLocal && store.signInKind == .drive }
+    var hasFaceId: Bool { isLocal ? true : (isLinked || store.faceIdEnabled) }
     var isRegister: Bool { if case .register = op { return true } else { return false } }
     var backedUp: Bool { !isLocal }
+    /// The account name the new passkey is for (PI-O10 / O10b subtitle).
+    var registerUser: String {
+        if case .register(let r) = op, let id = r.credentialIdentity as? ASPasskeyCredentialIdentity { return id.userName }
+        return ""
+    }
 
     func cancel() {
         live?.lock(); live = nil
@@ -87,59 +101,70 @@ final class PasskeyModel: ObservableObject {
     // MARK: unlock
 
     func start() async {
-        if !isLocal && store.sealed == nil { phase = .error("Open Beebeeb Pass and sign in first."); return }
-        #if DEBUG
-        // Simulator evidence: BB_PASSKEY_DEBUG_PASSWORD unlocks without a Face ID prompt (the sim has no enrolment).
-        if let pw = ProcessInfo.processInfo.environment["BB_PASSKEY_DEBUG_PASSWORD"] ?? UserDefaults(suiteName: GroupStorage.groupId)?.string(forKey: "bb-passkey-debug-password") {
-            await unlock(password: pw); return
+        if !isLocal && !isLinked && store.sealed == nil { phase = .error(String(localized: "Open Beebeeb Pass and sign in first.")); return }
+        if hasFaceId { await unlockWithFaceId() } else { phase = .handOver }
+    }
+
+    /// Linked path for register and sign-in: one secret read (Face ID, the system offers the passcode), then `open`.
+    private func unlockLinked() async {
+        guard store.sealedLinked != nil, store.sealedSession != nil else { markLinkedGone(); return }
+        phase = .locked; faceIdFailed = false; linkedGone = false
+        switch await store.linkedSecret(reason: String(localized: "Unlock Beebeeb Pass to use a passkey")) {
+        case .secret(var s):
+            defer { s.resetBytes(in: 0..<s.count) }
+            await open(secret: s, linked: true)
+        case .cancelled, .failed: faceIdFailed = true
+        case .gone: markLinkedGone()
         }
-        #endif
-        if hasFaceId { await unlockWithFaceId() } else { phase = .password }
+    }
+
+    private func markLinkedGone() {
+        linkedGone = true
+        phase = .error(String(localized: "Pass couldn't read the vault on this iPhone, so no passkey was used. Open Pass to check it, then try again."))
     }
 
     func unlockWithFaceId() async {
+        if isLinked { await unlockLinked(); return }
         phase = .locked; faceIdFailed = false
         if isLocal {
-            switch await store.localFaceIdSecretResult(reason: "Unlock Beebeeb Pass to use a passkey") {
-            case .secret(let s): await open(secret: s, password: nil)
+            switch await store.localFaceIdSecretResult(reason: String(localized: "Unlock Beebeeb Pass to use a passkey")) {
+            case .secret(var s):
+                defer { s.resetBytes(in: 0..<s.count) }
+                await open(secret: s)
             case .cancelled, .failed: faceIdFailed = true
-            case .unavailable: phase = .password
+            case .unavailable: phase = .handOver
             }
         } else {
-            guard store.sealedBio != nil, store.sealedSession != nil else { phase = .password; return }
-            do { await open(secret: Data((try await store.faceIdSecret(reason: "Unlock Beebeeb Pass to use a passkey")).utf8), password: nil) }
-            catch { faceIdFailed = true }
+            guard store.sealedBio != nil, store.sealedSession != nil else { phase = .handOver; return }
+            do {
+                var s = try await store.faceIdSecret(reason: String(localized: "Unlock Beebeeb Pass to use a passkey"))
+                defer { s.resetBytes(in: 0..<s.count) }
+                await open(secret: s)
+            } catch { faceIdFailed = true }
         }
     }
 
-    func unlock(password: String) async { await open(secret: nil, password: password) }
-
-    private func open(secret: Data?, password: String?) async {
-        let wasPassword = phase == .password
-        wrongPassword = false; phase = .loading
-        let f = fetch, local = isLocal, acct = account, device = store.deviceId
-        let sealed = secret != nil ? store.sealedBio : store.sealed, sealedSession = store.sealedSession
+    /// Opens with the Face ID or linked secret only; a password-format seal hands over to the app (no fallback).
+    private func open(secret: Data, linked: Bool = false) async {
+        phase = .loading
+        let f = fetch, local = isLocal, acct = account, device = store.deviceId, ks = store
+        let sealed = linked ? store.sealedLinked : store.sealedBio, sealedSession = store.sealedSession
         let result: Result<PassSession, Error> = await Task.detached(priority: .userInitiated) {
             do {
                 if local {
-                    if let secret {
-                        return .success(try PassSession.localOpenSecret(storage: GroupStorage.shared, fetch: f,
-                                                                        credential: Self.localFaceCredential, secret: secret))
-                    }
-                    return .success(try PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: password ?? ""))
+                    return .success(try PassSession.localOpenSecret(storage: GroupStorage.shared, fetch: f,
+                                                                    credential: Self.localFaceCredential, secret: secret))
                 }
-                guard let sealed, let sealedSession else { throw PassFfiError.Failed(message: "Open Beebeeb Pass and sign in first.") }
-                let pw = secret.flatMap { String(data: $0, encoding: .utf8) } ?? password ?? ""
-                try acct.unlockPassword(sealed: sealed, password: pw, sealedSession: sealedSession, deviceId: device)
+                guard let sealed, let sealedSession else { throw PassFfiError.Failed(message: String(localized: "Open Beebeeb Pass and sign in first.")) }
+                try ks.unlockWithSecret(acct, slot: linked ? .linked : .bio, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device, passwordFallback: false)
                 return .success(acct)
             } catch { return .failure(error) }
         }.value
         switch result {
         case .failure(let e):
-            let m = AppModelMessage.text(e)
-            if wasPassword && (m == "Wrong email or password." || m.contains("wrong_password")) { wrongPassword = true; phase = .password }
-            else if secret != nil { phase = .password }
-            else { phase = .error(m) }
+            if linked { markLinkedGone() }
+            else if isLocal || KeyStore.isWrongFormat(e) { phase = .handOver }
+            else { phase = .error(AppModelMessage.text(e)) }
         case .success(let s):
             live = s; userVerified = true; stage = "unlocked"
             await afterUnlock(s)
@@ -155,7 +180,8 @@ final class PasskeyModel: ObservableObject {
                 let rows = try await Task.detached { try Self.rows(s) }.value
                 let host = rp
                 let match = rows.first { $0.type == "login" && AutoFillModel.matches($0.urls, host: host) }
-                target = match?.title ?? "New login for \(host)"
+                target = match?.title ?? String(localized: "New login for \(host)")
+                matched = match != nil; saveAsNew = match == nil
                 phase = .confirmRegister
                 _ = req
             case .assert(let rp, _, let allowed, let credentialID):
@@ -167,11 +193,12 @@ final class PasskeyModel: ObservableObject {
                         if !allowed.isEmpty && !allowed.contains(data) { continue }
                         if let want = credentialID, want != data { continue }
                         guard let json = Self.json(p) else { continue }
-                        out.append(PasskeyCandidate(id: cid, title: r.title, user: (p["user_name"] as? String) ?? "", record: json))
+                        out.append(PasskeyCandidate(id: cid, title: r.title, user: (p["user_name"] as? String) ?? "", record: json,
+                                                vault: r.vault, itemId: r.id))
                     }
                 }
                 candidates = out
-                if out.isEmpty { phase = .error("No passkey saved for \(rp) in Pass."); return }
+                if out.isEmpty { phase = .error(String(localized: "No passkey saved for \(rp) in Pass.")); return }
                 if credentialID != nil, let only = out.first { await sign(only); return }
                 phase = .pick
             }
@@ -210,7 +237,7 @@ final class PasskeyModel: ObservableObject {
     func createPasskey() async {
         guard case .register(let req) = op, let s = live else { return }
         phase = .loading
-        let verified = userVerified, backed = backedUp
+        let verified = userVerified, backed = backedUp, forceNew = saveAsNew
         let result: Result<ASPasskeyRegistrationCredential, Error> = await Task.detached(priority: .userInitiated) {
             do {
                 guard let id = req.credentialIdentity as? ASPasskeyCredentialIdentity else { throw PassFfiError.Failed(message: "passkey_malformed") }
@@ -232,7 +259,7 @@ final class PasskeyModel: ObservableObject {
                       let authData = (resp["authenticatorData"] as? String).flatMap({ Data(b64u: $0) }) else {
                     throw PassFfiError.Failed(message: "passkey_malformed")
                 }
-                try Self.saveRecord(record, rp: id.relyingPartyIdentifier, user: id.userName, session: s, now: now)
+                try Self.saveRecord(record, rp: id.relyingPartyIdentifier, user: id.userName, session: s, now: now, forceNew: forceNew)
                 let c = ASPasskeyRegistrationCredential(relyingParty: id.relyingPartyIdentifier, clientDataHash: req.clientDataHash,
                                                         credentialID: rawId, attestationObject: att)
                 #if DEBUG
@@ -251,17 +278,19 @@ final class PasskeyModel: ObservableObject {
         }
     }
 
-    /// Into an existing login for the rp, or a new login in the first vault.
-    nonisolated private static func saveRecord(_ record: [String: Any], rp: String, user: String, session s: PassSession, now: Int64) throws {
+    /// Into an existing login for the rp, or a new login in the first vault the account owns (never a shared one).
+    nonisolated private static func saveRecord(_ record: [String: Any], rp: String, user: String, session s: PassSession, now: Int64, forceNew: Bool) throws {
         let rows = try rows(s)
-        if var r = rows.first(where: { $0.type == "login" && AutoFillModel.matches($0.urls, host: rp) }) {
+        if !forceNew, var r = rows.first(where: { $0.type == "login" && AutoFillModel.matches($0.urls, host: rp) }) {
             var list = r.passkeys; list.append(record)
             r.item["passkeys"] = list; r.item["updated"] = now
             guard let j = json(r.item) else { throw PassFfiError.Failed(message: "passkey_malformed") }
             _ = try s.saveItemMerged(vaultId: r.vault, itemId: r.id, itemJson: j)
             return
         }
-        guard let vault = try Decode.vaults(try s.listVaults()).first else { throw PassFfiError.Failed(message: "No vault to save the passkey in.") }
+        guard let vault = try Decode.ownedVault(try s.listVaults()) else {
+            throw PassFfiError.Failed(message: String(localized: "No vault of your own to save the passkey in."))
+        }
         let item: [String: Any] = [
             "v": 2, "type": "login", "title": rp,
             "fields": [["id": newId(), "name": "username", "kind": "text", "value": user]],
@@ -299,9 +328,20 @@ final class PasskeyModel: ObservableObject {
             } catch { return .failure(error) }
         }.value
         switch result {
-        case .success(let a): stage = "signed"; live?.lock(); live = nil; completeAssertion(a)
+        case .success(let a):
+            stage = "signed"
+            recordUse(c, session: live)
+            live?.lock(); live = nil; completeAssertion(a)
         case .failure(let e): phase = .error(AppModelMessage.text(e))
         }
+    }
+
+    /// Records the use for that login and the relying party's host (PI-18 Last used). A failed write never blocks the sign-in.
+    private func recordUse(_ c: PasskeyCandidate, session: PassSession?) {
+        guard let session, !c.vault.isEmpty, !c.itemId.isEmpty else { return }
+        var usage = LoginUsage.load(session: session, vaultId: c.vault)
+        usage.record(itemId: c.itemId, page: SitePage(host: Site.host(of: rp) ?? rp, path: ""))
+        usage.save(session: session, vaultId: c.vault)
     }
 
     // MARK: DEBUG evidence
@@ -323,169 +363,175 @@ final class PasskeyModel: ObservableObject {
     #endif
 }
 
-// MARK: views (PI-09i, nearest PI-09 for registration)
+// MARK: views (PI-09i, nearest PI-09 for registration, PI-O10 save)
 
 struct PasskeySheet: View {
     @EnvironmentObject var m: PasskeyModel
     @Environment(\.theme) private var t
-    @State private var password = ""
+    @Environment(\.dynamicTypeSize) private var size
+    @State private var chosen = ""
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            switch m.phase {
-            case .locked, .loading: locked
-            case .password: passwordEntry
-            case .confirmRegister: confirm
-            case .pick: pick
-            case .error(let msg): errorView(msg)
-            }
-        }
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(t.surface.ignoresSafeArea())
-    }
-
-    private var header: some View {
-        VStack(spacing: 6) {
-            ZStack {
-                HStack {
-                    Button("Cancel") { m.cancel() }.font(.system(size: 17)).foregroundStyle(t.textSecondary)
-                        .accessibilityIdentifier("pk-cancel")
-                    Spacer()
+        NavigationStack {
+            content
+                .navigationTitle("Pass")
+                .navigationSubtitle(m.rp)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { m.cancel() }.accessibilityIdentifier("pk-cancel")
+                    }
                 }
-                HStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 5).fill(t.accent).frame(width: 20, height: 20)
-                        .overlay(Text("b").font(.system(size: 13, weight: .heavy)).foregroundStyle(t.accentTextOn))
-                    Text("Pass").font(.system(size: 17, weight: .semibold))
-                }
-            }
-            Text(m.rp).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textSecondary)
         }
-        .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 12)
     }
 
-    private var title: String { m.isRegister ? "Create a passkey" : "Sign in with a passkey" }
-
-    private func tileIcon(_ name: String) -> some View {
-        Image(systemName: name).font(.system(size: 20)).frame(width: 44, height: 44)
-            .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
+    @ViewBuilder private var content: some View {
+        switch m.phase {
+        case .locked, .loading: locked
+        case .handOver: handOver
+        case .confirmRegister: confirm
+        case .pick: pick
+        case .error(let msg): errorView(msg)
+        }
     }
 
-    // PI-09 shape: the locked sheet, in the words of a passkey.
+    private var title: String { m.isRegister ? String(localized: "Save a passkey") : String(localized: "Sign in with a passkey") }
+    private var subtitle: String {
+        m.isRegister && !m.registerUser.isEmpty ? String(localized: "\(m.rp) \u{00B7} \(m.registerUser)") : m.rp
+    }
+
+    private func titleBlock(_ id: String) -> some View {
+        HStack(spacing: 12) {
+            AFTile(side: 44, radius: Radius.xl) { Image(systemName: "person.badge.key").font(.title3) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline).accessibilityAddTraits(.isHeader).accessibilityIdentifier(id)
+                Text(subtitle).font(.subheadline).foregroundStyle(t.textSecondary)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 20).padding(.top, 8)
+    }
+
+    // PI-09 shape / PI-O10: the locked sheet, in the words of a passkey.
     private var locked: some View {
-        VStack(spacing: 10) {
-            Spacer().frame(height: 24)
-            Image(systemName: "lock").font(.system(size: 26)).frame(width: 56, height: 56)
-                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
-            Text("Pass is locked").font(.system(size: 22, weight: .semibold)).padding(.top, 8)
-                .accessibilityIdentifier("pk-locked")
-            Text(m.isRegister ? "Unlock to save a new passkey for \(m.rp)." : "Unlock to sign in to \(m.rp) with a passkey.")
-                .font(.system(size: 15)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).padding(.horizontal, 28)
-            Spacer()
-            if m.hasFaceId {
-                PrimaryButton(title: "Unlock with Face ID", busy: m.phase == .loading, id: "pk-face-id") {
-                    Task { await m.unlockWithFaceId() }
+        lockedBody
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 8) {
+                    PrimaryButton(title: String(localized: "Unlock with Face ID"), systemImage: "faceid", busy: m.phase == .loading, id: "pk-face-id") {
+                        Task { await m.unlockWithFaceId() }
+                    }
                 }
+                .padding(.horizontal, 20).padding(.bottom, 8)
             }
-            Button("Use password") { m.phase = .password }.font(.system(size: 17, weight: .semibold))
-                .padding(.vertical, 12).accessibilityIdentifier("pk-use-password")
-        }
-        .padding(.horizontal, 20).padding(.bottom, 16)
     }
 
-    private var passwordEntry: some View {
-        VStack(spacing: 14) {
-            Text("Enter your password").font(.system(size: 22, weight: .semibold)).padding(.top, 20)
-            BBField(label: "Password", icon: "lock", text: $password, secure: true, id: "pk-password",
-                    onSubmit: { Task { await m.unlock(password: password) } }) { EmptyView() }
-            if m.wrongPassword { ErrorLine(text: "Wrong password. Try again.") }
-            PrimaryButton(title: "Unlock", id: "pk-unlock") { Task { await m.unlock(password: password) } }
-            Spacer()
+    @ViewBuilder private var lockedBody: some View {
+        if m.isRegister {
+            // PI-O10: the title block, then one line.
+            VStack(alignment: .leading, spacing: 16) {
+                titleBlock("pk-register-title")
+                Text("Unlock Pass to choose where this passkey goes.").font(.body).foregroundStyle(t.textSecondary)
+                    .lineLimit(size.isAccessibilitySize ? nil : 1).minimumScaleFactor(size.isAccessibilitySize ? 1 : 0.8)
+                    .padding(.horizontal, 20).accessibilityIdentifier("pk-locked")
+                Spacer()
+            }
+        } else {
+            AFMessage(symbol: "lock", title: String(localized: "Pass is locked"),
+                      text: String(localized: "Unlock to sign in to \(m.rp) with a passkey."), titleId: "pk-locked")
         }
-        .padding(.horizontal, 20)
     }
 
-    // Not drawn: registration after unlock. Nearest PI-09i: same title block, the target login as the one row.
+    /// The extension never asks for the password (Argon2id, 256 MiB): the app unlocks the vault.
+    private var handOver: some View {
+        AFMessage(symbol: "lock", title: String(localized: "Open Beebeeb Pass to unlock"),
+                  text: KeyStore.biometryAvailable ? String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here, if you turned it on in Pass.") : String(localized: "Open Beebeeb Pass to unlock."), titleId: "pk-hand-over")
+    }
+
+    // Registration after unlock (PI-O10b): the target login as the one row.
     private var confirm: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                tileIcon("person.badge.key")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 17, weight: .semibold)).accessibilityIdentifier("pk-register-title")
-                    Text(m.rp).font(.system(size: 15)).foregroundStyle(t.textSecondary)
+        VStack(alignment: .leading, spacing: 0) {
+            titleBlock("pk-register-title")
+            List {
+                Section {
+                    if m.matched {
+                        Button { m.saveAsNew = false } label: {
+                            rowLabel(title: m.target, sub: m.registerUser, trailing: m.saveAsNew ? "" : "checkmark", letter: true)
+                        }.buttonStyle(.plain).accessibilityIdentifier("pk-target")
+                            .accessibilityAddTraits(m.saveAsNew ? [] : .isSelected)
+                    }
+                    Button { m.saveAsNew = true } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "plus").font(.body).frame(width: 34).accessibilityHidden(true)
+                            Text("A new login").font(.body)
+                            Spacer()
+                            if m.saveAsNew || !m.matched { Image(systemName: "checkmark").font(.footnote.weight(.semibold)).accessibilityHidden(true) }
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("pk-new-login")
+                        .accessibilityAddTraits(m.saveAsNew || !m.matched ? .isSelected : [])
+                } header: { AFHeader("Save into") }
+                Section {
+                    PrimaryButton(title: String(localized: "Save passkey"), id: "pk-create") { Task { await m.createPasskey() } }
+                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                } footer: {
+                    Text("The passkey stays in your vault on this iPhone. It syncs only if you turn on sync.")
                 }
             }
-            row(title: m.target, sub: "Saved in this login's encrypted vault", id: "pk-target")
-            PrimaryButton(title: "Create passkey", id: "pk-create") { Task { await m.createPasskey() } }
-            Text(m.backedUp ? "This passkey syncs with your Beebeeb account. Its private key never leaves your encrypted vault."
-                            : "This passkey stays on this iPhone. Its private key never leaves your encrypted vault.")
-                .font(.system(size: 13)).foregroundStyle(t.textSecondary).padding(.horizontal, 4)
-            Spacer()
+            .listStyle(.insetGrouped)
         }
-        .padding(.horizontal, 16)
     }
 
     // PI-09i
     private var pick: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                tileIcon("person.badge.key")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 17, weight: .semibold)).accessibilityIdentifier("pk-sign-title")
-                    Text(m.rp).font(.system(size: 15)).foregroundStyle(t.textSecondary)
+        VStack(alignment: .leading, spacing: 0) {
+            titleBlock("pk-sign-title")
+            List {
+                Section {
+                    ForEach(m.candidates) { c in
+                        Button { chosen = c.id } label: { rowLabel(title: c.title, sub: c.user) }
+                            .buttonStyle(.plain).accessibilityIdentifier("pk-row-\(c.title)")
+                            .accessibilityAddTraits(c.id == (chosen.isEmpty ? m.candidates.first?.id : chosen) ? .isSelected : [])
+                    }
+                }
+                Section {
+                    VStack(spacing: 8) {
+                        PrimaryButton(title: String(localized: "Continue with Face ID"), systemImage: "faceid", id: "pk-continue") {
+                            if let c = m.candidates.first(where: { $0.id == chosen }) ?? m.candidates.first { Task { await m.sign(c) } }
+                        }
+                    }
+                    .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                } footer: {
+                    Text("The passkey signs in on this iPhone. Its private key never leaves your encrypted vault.")
                 }
             }
-            VStack(spacing: 0) {
-                ForEach(Array(m.candidates.enumerated()), id: \.element.id) { i, c in
-                    Button { Task { await m.sign(c) } } label: {
-                        rowLabel(title: c.title, sub: c.user)
-                    }.buttonStyle(.plain).accessibilityIdentifier("pk-row-\(c.title)")
-                    if i < m.candidates.count - 1 { Divider().padding(.leading, 60) }
-                }
-            }
-            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-            Text(m.backedUp ? "The passkey signs in through your Beebeeb account. Its private key never leaves your encrypted vault."
-                            : "The passkey signs in on this iPhone. Its private key never leaves your encrypted vault.")
-                .font(.system(size: 13)).foregroundStyle(t.textSecondary).padding(.horizontal, 4)
-            Spacer()
+            .listStyle(.insetGrouped)
         }
-        .padding(.horizontal, 16)
     }
 
-    private func row(title: String, sub: String, id: String) -> some View {
-        rowLabel(title: title, sub: sub)
-            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-            .accessibilityIdentifier(id)
-    }
-
-    private func rowLabel(title: String, sub: String) -> some View {
+    private func rowLabel(title: String, sub: String, trailing: String = "chevron.right", letter: Bool = false) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: "person.badge.key").font(.system(size: 15)).frame(width: 34, height: 34)
-                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg))
+            AFTile(side: 34) {
+                if letter { Text(String(title.prefix(1)).uppercased()).font(.subheadline.weight(.semibold)) }
+                else { Image(systemName: "person.badge.key").font(.subheadline) }
+            }
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 17, weight: .medium)).lineLimit(1)
-                Text(sub).font(.system(size: 13, design: .monospaced)).foregroundStyle(t.textSecondary).lineLimit(1)
+                Text(title).font(.body.weight(.medium)).lineLimit(1)
+                Text(sub).font(.footnote.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
             }
             Spacer()
-            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(t.textQuaternary)
+            if !trailing.isEmpty {
+                Image(systemName: trailing).font(.footnote.weight(.semibold))
+                    .foregroundStyle(trailing == "chevron.right" ? t.textQuaternary : .primary).accessibilityHidden(true)
+            }
         }
-        .padding(.horizontal, 14).padding(.vertical, 10).contentShape(Rectangle())
+        .contentShape(Rectangle())
     }
 
     // PI-09f shape
     private func errorView(_ msg: String) -> some View {
-        VStack(spacing: 10) {
-            Spacer().frame(height: 24)
-            Image(systemName: "exclamationmark.triangle").font(.system(size: 24)).frame(width: 52, height: 52)
-                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
-            Text("Pass can't use a passkey right now").font(.system(size: 20, weight: .semibold)).multilineTextAlignment(.center)
-            Text(msg).font(.system(size: 15)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
-                .accessibilityIdentifier("pk-error")
-            Spacer()
-            Button("Cancel") { m.cancel() }.font(.system(size: 17, weight: .semibold)).padding(.vertical, 12)
-        }
-        .padding(.horizontal, 24).padding(.bottom, 16)
+        AFMessage(symbol: "exclamationmark.circle", title: String(localized: "Pass can't use a passkey right now"), text: msg, textId: "pk-error", danger: true)
+            .safeAreaInset(edge: .bottom) {
+                GlassButton(title: String(localized: "Cancel"), id: "pk-error-cancel") { m.cancel() }
+                    .padding(.horizontal, 20).padding(.bottom, 8)
+            }
     }
 }

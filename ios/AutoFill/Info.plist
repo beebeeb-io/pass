@@ -7,13 +7,13 @@
   <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
-  <key>CFBundleDisplayName</key><string>Beebeeb Pass</string>
+  <key>CFBundleDisplayName</key><string>$(BB_DISPLAY_NAME)</string>
   <key>CFBundlePackageType</key><string>XPC!</string>
   <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
   <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
   <key>NSFaceIDUsageDescription</key><string>Face ID unlocks Beebeeb Pass to fill a login. Your face data stays with iOS.</string>
   <key>BBApiBase</key><string>$(API_BASE)</string>
-  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>BBAppGroup</key><string>$(BB_APP_GROUP)</string>
   <key>NSExtension</key>
   <dict>
     <key>NSExtensionPointIdentifier</key><string>com.apple.authentication-services-credential-provider-ui</string>
@@ -21,7 +21,9 @@
     <key>NSExtensionAttributes</key>
     <dict>
       <key>ASCredentialProviderExtensionCapabilities</key>
-      <dict><key>ProvidesPasswords</key><true/><key>ProvidesPasskeys</key><true/></dict>
+      <dict><key>ProvidesPasswords</key><true/><key>ProvidesPasskeys</key><true/><key>ProvidesOneTimeCodes</key><true/><key>SupportsSavePasswordCredentials</key><true/>
+        <key>SupportsCredentialExchange</key><true/><key>SupportedCredentialExchangeVersions</key><array><string>1.0</string></array></dict>
+      <key>ASCredentialProviderExtensionShowsConfigurationUI</key><true/>
     </dict>
   </dict>
 </dict>

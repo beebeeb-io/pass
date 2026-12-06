@@ -2,9 +2,21 @@
 # Shared bits for the ios-*.sh scripts. Source it; do not run it.
 # Only ever drives the one simulator below; never `killall`/`pkill` by name.
 IOS_SIM_UDID="${IOS_SIM_UDID:-E5687133-5645-48E3-86D0-1546B3DFBD33}"   # iPhone 16 Pro
-IOS_BUNDLE_ID=io.beebeeb.pass.ios
 _IOS_LIB_SRC="${BASH_SOURCE[0]:-${(%):-%x}}"   # bash, or zsh when sourced
 ROOT="$(cd "$(dirname "$_IOS_LIB_SRC")/.." && pwd -P)"   # absolute, independent of the caller's cwd
+# Build variant (ios/project.yml): prod = io.beebeeb.pass.ios, test = io.beebeeb.pass.ios.test with its own app group
+# and keychain group. Simulator scripts default to prod; the device scripts set test before sourcing this file.
+PASS_VARIANT="${PASS_VARIANT:-prod}"
+# Value of a variant setting in ios/project.yml, e.g. `ios_variant_value BB_APP_ID` -> io.beebeeb.pass.ios
+ios_variant_value() {
+  awk -v k="$1_${PASS_VARIANT}:" '$1 == k { $1 = ""; sub(/^ +/, ""); gsub(/["\047]/, ""); print; exit }' "$ROOT/ios/project.yml"
+}
+case "$PASS_VARIANT" in prod|test) ;; *) echo "PASS_VARIANT must be prod or test, got $PASS_VARIANT" >&2; return 2 2>/dev/null || exit 2;; esac
+IOS_BUNDLE_ID="$(ios_variant_value BB_APP_ID)"
+IOS_EXT_ID="$IOS_BUNDLE_ID.autofill"
+IOS_APP_GROUP="$(ios_variant_value BB_APP_GROUP)"
+[ -n "$IOS_BUNDLE_ID" ] && [ -n "$IOS_APP_GROUP" ] || { echo "no BB_APP_ID_$PASS_VARIANT / BB_APP_GROUP_$PASS_VARIANT in ios/project.yml" >&2; return 2 2>/dev/null || exit 2; }
+export PASS_VARIANT MAESTRO_APP_ID="$IOS_BUNDLE_ID"   # ios/maestro/*.yaml: appId: ${MAESTRO_APP_ID}
 IOS_DERIVED="$ROOT/ios/build"
 IOS_APP="$IOS_DERIVED/Build/Products/Debug-iphonesimulator/Beebeeb Pass.app"
 IOS_API="${BB_API_BASE:-http://localhost:3001}"
@@ -44,7 +56,7 @@ ios_build() {
   # Log to a file so the exit status is xcodebuild's own (a pipe through grep hides it), then show the errors.
   local log rc; log="$(mktemp -t ios_build)"
   (cd "$ROOT/ios" && xcodegen >/dev/null && xcodebuild -scheme BeebeebPass \
-    -destination "platform=iOS Simulator,id=$IOS_SIM_UDID" -derivedDataPath build build "API_BASE=$IOS_API/api" >"$log" 2>&1)
+    -destination "platform=iOS Simulator,id=$IOS_SIM_UDID" -derivedDataPath build build "API_BASE=$IOS_API/api" "PASS_VARIANT=$PASS_VARIANT" >"$log" 2>&1)
   rc=$?
   grep -E "error:|BUILD (SUCCEEDED|FAILED)" "$log"
   [ "$rc" -eq 0 ] || { echo "ios_build failed (exit $rc); full log: $log" >&2; return "$rc"; }

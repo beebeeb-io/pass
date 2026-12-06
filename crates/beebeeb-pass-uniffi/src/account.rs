@@ -98,6 +98,11 @@ impl PassSignUp {
         })
     }
 
+    /// The "I saved it" tick: replaces `confirm_words` (call `phrase` first).
+    pub fn acknowledge_saved(&self) -> R<()> {
+        self.with(|s| Ok(s.acknowledge_saved()?))
+    }
+
     /// Creates the account; returns the signed-in, unlocked session. The sign-up is spent after this.
     pub fn finish(&self, device_name: String) -> R<Arc<PassSession>> {
         let su = self

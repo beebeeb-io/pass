@@ -96,11 +96,7 @@ impl DowngradeUi {
 
     pub fn fraction(&self) -> f32 {
         let (d, t) = *self.progress.lock().unwrap_or_else(PoisonError::into_inner);
-        if t == 0 {
-            0.0
-        } else {
-            d as f32 / t as f32
-        }
+        if t == 0 { 0.0 } else { d as f32 / t as f32 }
     }
 }
 
@@ -292,7 +288,7 @@ impl State {
 mod tests {
     use super::*;
     use crate::keybag::Keybag;
-    use crate::net::{fake::Server, Backend};
+    use crate::net::{Backend, fake::Server};
     use beebeeb_core::recovery::generate_recovery_phrase;
     use beebeeb_pass::api::{Role, VaultList};
     use beebeeb_pass::error::TransportError;

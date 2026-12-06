@@ -5,7 +5,9 @@ import Foundation
 /// ciphertext and the password or the recovery phrase restores them. Names are flat paths of
 /// `[A-Za-z0-9._/-]`; `..` is refused.
 final class GroupStorage: LocalStorage {
-    static let groupId = "group.io.beebeeb.pass"
+    /// The app group of this build variant, from the Info.plist key `BBAppGroup` (ios/project.yml, PASS_VARIANT).
+    /// The app and the AutoFill extension carry the same value.
+    static let groupId = (Bundle.main.object(forInfoDictionaryKey: "BBAppGroup") as? String) ?? "group.io.beebeeb.pass"
     static let shared = GroupStorage()
 
     private let root: URL?

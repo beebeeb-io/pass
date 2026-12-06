@@ -1,17 +1,9 @@
 import Foundation
+import os
 import LocalAuthentication
 import Security
 import SwiftUI
 
-enum SignUpStep: Int { case email = 1, verify, terms, phrase, password, device, creating, done }
-
-/// Offline create steps (PI-K10..K14): 1 Master key (words, then confirm 3), 2 Password, 3 Face ID, 4 Import.
-enum LocalStep: Int, Equatable { case master = 1, confirm, password, faceId, importFiles }
-enum LinkPhase: Equatable { case waiting, approved, denied, expired }
-struct LinkInfo: Equatable {
-    let id: String, qrPath: String, size: Int, code: String, deadline: Date
-    var phase: LinkPhase
-}
 
 enum Stage: Equatable {
     case signedOut     // Welcome (PI-O01), or SignInView once "Sign in" was chosen
@@ -22,6 +14,7 @@ enum Stage: Equatable {
     case recovery      // signed in on this device, master key not here yet
     case locked
     case faceIdOffer   // PI-01d/e: optional step 2 after the first sign-in
+    case autofillOffer // PI-S01: step 3 after the account Face ID offer
     case unlocked
 }
 
@@ -42,50 +35,64 @@ final class AppModel: ObservableObject {
     /// The vault that was left: the Vault tab shows LeftVaultView (PI-22r) until another is picked.
     @Published var leftMarker: VaultInfo?
     /// Ids of the vaults shared with this account (kept by ShareModel.refresh): only these can be "left".
-    var sharedVaultIds: Set<String> = []
+    var sharedVaultIds: Set<String> = [] { didSet { shareTick += 1 } }
+    /// Counts the writes of `sharedVaultIds`: the identity write after an unlock waits for ShareModel.refresh with it.
+    private var shareTick = 0
+    /// The vault and revision of the list in `items` (ItemCache): the next load pulls only what changed since.
+    private var shownRevision: (vault: String, revision: UInt64)?
     @Published var unlockWait: Date?
     @Published var faceIdEnabled = false
     @Published var faceIdFailed = false
     @Published var biometryAvailable = KeyStore.biometryAvailable
     @Published var showSignIn = false
+    @Published var driveCard: DriveCard?
+    @Published var continueState: ContinueState = .idle
     @Published var localWords: [String] = []
     @Published var localChallenge: [Int] = []
     @Published var wrongWords = false
+    @Published var vaultTabRequests = 0   // each bump selects the Vault tab (Open Pass after Turn on sync, from Settings)
     @Published var upgradeResume = false   // an upgrade journal is in the offline vault: offer Resume (po-i6)
-    private var localCreate: LocalCreate?
+    var localCreate: LocalCreate?
     #if DEBUG
     /// `-BBDebugStage <name>` (DEBUG only, compiled out of Release): opens a frame state the simulator cannot reach by hand.
     let debugStage: String? = UserDefaults.standard.string(forKey: "BBDebugStage")
     #endif
 
-    private(set) var session: PassSession
+    var session: PassSession
     @Published var signUpStep: SignUpStep = .email
     @Published var recoveryPhrase: [String] = []
     @Published var challenge: [Int] = []
     @Published var minPassword = 12
     @Published var codeLength = 6
     @Published var resent = false
-    private(set) var localUnlocked = false
+    var localUnlocked = false
     @Published var link: LinkInfo?          // PI-A07..A10, shown by SignInView while set
-    private var linkTask: Task<Void, Never>?
-    private var wantsLink = false           // second factor in the middle of an other-device sign-in
-    private var signUp: PassSignUp?
-    private var finished: PassSession?   // account created by core finish; only the local seal may be retried
-    private var termsDone = false
-    private let fetch: URLSessionFetch
-    private var password = ""
-    private let store = KeyStore()
+    var linkTask: Task<Void, Never>?
+    var wantsLink = false           // second factor in the middle of an other-device sign-in
+    var signUp: PassSignUp?
+    var finished: PassSession?   // account created by core finish; only the local seal may be retried
+    var termsDone = false
+    let fetch: URLSessionFetch
+    var password = ""
+    let store = KeyStore()
+    var seam = ContinueSeam.live
+    var openedWithCard = false
+    var appFetch: URLSessionFetch { fetch }
 
     nonisolated static var apiBase: String {
-        ProcessInfo.processInfo.environment["BB_API_BASE"]
-            ?? (Bundle.main.object(forInfoDictionaryKey: "BBApiBase") as? String) ?? "https://api.beebeeb.io/api"
+        // Release reads only the Info.plist value the build setting wrote; the environment is a Debug convenience.
+        #if DEBUG
+        if let env = ProcessInfo.processInfo.environment["BB_API_BASE"] { return env }
+        #endif
+        return (Bundle.main.object(forInfoDictionaryKey: "BBApiBase") as? String) ?? "https://api.beebeeb.io/api"
     }
 
     init() {
         fetch = URLSessionFetch(base: Self.apiBase)
         session = PassSession.signedOut(fetch: fetch)
-        if store.sealed != nil { email = store.email ?? ""; stage = .locked; faceIdEnabled = store.faceIdEnabled }
+        if store.hasAccount { email = store.email ?? ""; stage = .locked; faceIdEnabled = store.faceIdEnabled }
         else if localExists(storage: GroupStorage.shared) { stage = .localLocked }
+        if !store.hasAccount { ItemCache.clear() }   // no account on this iPhone: no item cache either, whichever path removed the account
         #if DEBUG
         applyDebugStage()
         PasskeyDebug.runSelfCheckIfRequested()   // po-i16
@@ -105,10 +112,43 @@ final class AppModel: ObservableObject {
         #endif
     }
 
-    private func run<T>(_ work: @escaping @Sendable () throws -> T) async -> T? {
+    /// Face ID timing (milliseconds only, nothing else) for the launch measurement: `log show` on the simulator.
+    nonisolated private static let timing = Logger(subsystem: "io.beebeeb.pass.timing", category: "faceid")
+
+    func persistLinked(_ s: PassSession, email: String) throws {
+        let device = store.deviceId
+        try store.linkedEnable { try s.sealMasterKeySecret(secret: $0) }
+        store.saveLinked(session: try s.sealSession(deviceId: device), email: email)
+    }
+
+    func run<T>(_ work: @escaping @Sendable () throws -> T) async -> T? {
         busy = true; error = nil
         defer { busy = false }
         do { return try await Task.detached(priority: .userInitiated, operation: work).value }
+        catch { self.error = Self.message(error); return nil }
+    }
+
+    /// What an unlock read ahead, off the main actor: the vault list and the first vault's list from the sealed cache.
+    struct Preload: @unchecked Sendable {
+        let vaults: [VaultInfo]
+        let shown: (vault: String, revision: UInt64, items: [VaultItem])?
+    }
+
+    /// Runs an unlock call of the account session off the main actor. The moment it succeeded, one background pass
+    /// reads the vault list and opens the first vault's cached items, while the main actor switches to the tabs: the
+    /// list is ready when the tabs are, with no hop back to a busy main thread in between. `nil` = the unlock failed
+    /// (`error` is set). The pass makes no share or peer call, so `loadPeers()` still comes before any of those.
+    func unlockSession(_ work: @escaping @Sendable () throws -> Void) async -> Task<Preload?, Never>? {
+        busy = true; error = nil
+        defer { busy = false }
+        let s = session
+        let unlock = Task.detached(priority: .userInitiated, operation: work)
+        let ahead = Task.detached(priority: .userInitiated) { () -> Preload? in
+            guard (try? await unlock.value) != nil, let list = try? Decode.vaults(try s.listVaults()) else { return nil }
+            guard let first = list.first, let c = ItemCache.load(session: s, vaultId: first.id) else { return Preload(vaults: list, shown: nil) }
+            return Preload(vaults: list, shown: (first.id, c.revision, c.items))
+        }
+        do { try await unlock.value; return ahead }
         catch { self.error = Self.message(error); return nil }
     }
 
@@ -122,25 +162,30 @@ final class AppModel: ObservableObject {
         }
         if raw.contains("unknown vault") { return SharedGate.vaultGone }
         if raw.contains("wrong_password") || raw.contains("invalid") && raw.contains("credential") {
-            return "Wrong email or password."
+            return String(localized: "Wrong email or password.")
         }
         if raw.contains("network") || raw.contains("offline") || raw.contains("Internet") || raw.contains("connect") {
-            return "You're offline. Check your connection and try again."
+            return String(localized: "You're offline. Check your connection and try again.")
         }
-        if raw.contains("invalid recovery phrase") { return "These words don't match your master key. Check them against what you saved." }  // matches core's error text
-        if raw.contains("wrong_words") { return "These words don't match your master key. Check them against what you saved." }
+        if raw.contains("invalid recovery phrase") { return String(localized: "These words don't match your master key. Check them against what you saved.") }
+        if raw.contains("wrong_words") { return String(localized: "These words don't match your master key. Check them against what you saved.") }
         if raw.contains("code") && (raw.contains("invalid") || raw.contains("expired") || raw.contains("wrong")) {
-            return "That code is wrong or expired. Check it or ask for a new one."
+            return String(localized: "That code is wrong or expired. Check it or ask for a new one.")
         }
-        if raw.contains("rate_limited") { return "Too many tries. Wait a moment and try again." }
+        if raw.contains("key_binding_missing") { return String(localized: "Sign in with your password once on this device, then try again.") }
+        if raw.contains("pass_not_enabled") { return AppModel.syncNeedsPlanCopy }
+        if raw.contains("rate_limited") { return String(localized: "Too many tries. Wait a moment and try again.") }
         return calm(raw)
     }
+
+    /// Pass sync is a paid plan or trial only: no price, no purchase link, no web link.
+    nonisolated static var syncNeedsPlanCopy: String { String(localized: "Sync comes with a Beebeeb plan. Your vault stays offline on this iPhone.") }
 
     /// Raw core or server text ("http 409: {...}", "bad format ...") never reaches the person.
     nonisolated static func calm(_ raw: String) -> String {
         let r = raw.lowercased()
         let technical = ["http ", "{", "}", "bad format", "peer_key", "invite_not", "status ", "error domain", "0x", "::", "exception"]
-        if raw.isEmpty || technical.contains(where: { r.contains($0) }) { return "Something went wrong. Nothing was changed. Try again in a moment." }
+        if raw.isEmpty || technical.contains(where: { r.contains($0) }) { return String(localized: "Something went wrong. Nothing was changed. Try again in a moment.") }
         return raw
     }
 
@@ -160,207 +205,21 @@ final class AppModel: ObservableObject {
         stage = .recovery
     }
 
-    // MARK: sign in with another device (PI-A07..A10)
-
-    /// The server starts a link only for a signed-in session: password sign-in first, then the QR.
-    func signInViaDevice(email: String, password: String) async {
-        let s = session
-        guard let r = await run({ try s.signIn(email: email, password: password) }) else { return }
-        self.email = email; self.password = password
-        if r == .secondFactor { wantsLink = true; stage = .secondFactor; return }
-        await beginLink()
-    }
-
-    /// New code (first time, "Ask again", "Get a new code"): 300 s lifetime, polled every 2 s.
-    func beginLink() async {
-        linkTask?.cancel()
-        if let old = link { let s = session; let id = old.id; _ = await run({ s.linkCancel(linkId: id); return true }) }
-        let s = session, name = UIDevice.current.name
-        guard let j = await run({ try s.linkStart(deviceName: name) }),
-              let o = try? JSONSerialization.jsonObject(with: Data(j.utf8)) as? [String: Any],
-              let id = o["link_id"] as? String, let qr = o["qr_svg_path"] as? String,
-              let size = o["size"] as? Int, let code = o["code"] as? String else { return }
-        link = LinkInfo(id: id, qrPath: qr, size: size, code: code, deadline: Date().addingTimeInterval(300), phase: .waiting)
-        linkTask = Task { [weak self] in await self?.pollLink(id) }
-    }
-
-    private func pollLink(_ id: String) async {
-        var failures = 0
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled, let l = link, l.id == id, l.phase == .waiting else { return }
-            if Date() >= l.deadline { await endLink(id, .expired); return }
-            let s = session
-            do {
-                let st = try await Task.detached { try s.linkPoll(linkId: id) }.value
-                failures = 0
-                switch st {
-                case "approved": await finishLink(id); return
-                case "denied": await endLink(id, .denied); return
-                case "expired": await endLink(id, .expired); return
-                default: break
-                }
-            } catch let e {
-                failures += 1
-                if failures >= 5 { self.error = Self.message(e); await endLink(id, .expired); return }
-            }
-        }
-    }
-
-    private func endLink(_ id: String, _ phase: LinkPhase) async {
-        let s = session
-        _ = await run({ s.linkCancel(linkId: id); return true })
-        if link?.id == id { link?.phase = phase }
-    }
-
-    private func finishLink(_ id: String) async {
-        let s = session, pw = password, device = store.deviceId
-        let ok: (Data, Data)? = await run {
-            let sealed = try s.linkFinish(linkId: id, password: pw)
-            return (sealed, try s.sealSession(deviceId: device))
-        }
-        guard let (sealed, sealedSession) = ok else { await endLink(id, .expired); return }
-        store.save(sealed: sealed, session: sealedSession, email: email)
-        link?.phase = .approved
-    }
-
-    /// PI-A08 "Open Pass": same hand-off as the 12-word step.
-    func openAfterLink() {
-        password = ""; link = nil
-        biometryAvailable = KeyStore.biometryAvailable
-        stage = .faceIdOffer
-    }
-
-    /// Back, or "Use email and password instead": drop the link and the password session.
-    func leaveLink() async {
-        linkTask?.cancel()
-        if let l = link { let s = session; _ = await run({ s.linkCancel(linkId: l.id); return true }) }
-        await signOut()
-    }
-
-    /// First sign-in on this device: the master key (12 words) opens it; the password then seals it
-    /// (with the session) for the next unlock.
-    func finishWithPhrase(_ phrase: String) async {
-        let s = session, pw = password, device = store.deviceId
-        let ok: (Data, Data)? = await run {
-            try s.unlockWithRecoveryPhrase(phrase: phrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-            return (try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device))
-        }
-        guard let (sealed, sealedSession) = ok else { return }
-        store.save(sealed: sealed, session: sealedSession, email: email)
-        password = ""
-        biometryAvailable = KeyStore.biometryAvailable
-        stage = .faceIdOffer
-    }
-
-    // MARK: create account (PI-A31..A44)
-
-    func startSignUp() { error = nil; signUp = nil; finished = nil; termsDone = false; signUpStep = .email; stage = .signUp }
-
-    func cancelSignUp() {
-        signUp = nil; finished = nil; termsDone = false; recoveryPhrase = []; challenge = []; password = ""; error = nil
-        stage = .signedOut
-    }
-
-    /// Back past a completed core step (password/phrase): the core flow is forward-only, so start over cleanly.
-    func restartSignUp(message: String) {
-        guard finished == nil else { return }
-        signUp = nil; termsDone = false; recoveryPhrase = []; challenge = []; password = ""
-        signUpStep = .email
-        error = message
-    }
-
-    func signUpEmail(_ email: String) async {
-        let f = fetch
-        guard let su = await run({ try signUpStart(fetch: f, email: email) }) else { return }
-        signUp = su; self.email = email
-        codeLength = Int((try? su.codeLength()) ?? 6)
-        minPassword = Int((try? su.minLength()) ?? 12)
-        resent = false
-        signUpStep = .verify
-    }
-
-    func signUpVerify(_ code: String) async {
-        guard let su = signUp else { return }
-        guard await run({ try su.verifyEmail(code: code) }) != nil else { return }
-        signUpStep = .terms
-    }
-
-    func signUpResend() async {
-        guard let su = signUp else { return }
-        resent = await run({ try su.resendCode() }) != nil
-    }
-
-    /// Step 1 is the master key: the words show right after the terms, before any password.
-    func signUpAcceptTerms() {
-        guard let su = signUp else { return }
-        if !termsDone {
-            do { try su.acceptTerms() } catch { self.error = Self.message(error); return }
-            termsDone = true
-        }
-        do {
-            recoveryPhrase = try su.phrase().split(separator: " ").map(String.init)
-            challenge = ((try? su.challengePositions()) ?? []).map(Int.init)
-        } catch { self.error = Self.message(error); return }
-        error = nil; signUpStep = .phrase
-    }
-
-    /// Step 2: the password for this device. The account is made right after (the device is named after the iPhone).
-    func signUpPassword(_ pw: String) async {
-        guard let su = signUp else { return }
-        guard await run({ try su.setPassword(password: pw) }) != nil else { return }
-        password = pw
-        await signUpFinish(deviceName: UIDevice.current.name)
-    }
-
-    func signUpConfirm(_ words: [String]) async {
-        guard let su = signUp else { return }
-        let w = words.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
-        guard await run({ try su.confirmWords(words: w) }) != nil else {
-            // A miss may re-roll the asked positions; show the ones core asks for now.
-            challenge = ((try? su.challengePositions()) ?? []).map(Int.init)
-            return
-        }
-        error = nil; signUpStep = .password
-    }
-
-    func signUpFinish(deviceName: String) async {
-        guard finished != nil || signUp != nil else { return }
-        signUpStep = .creating
-        let pw = password, device = store.deviceId
-        let su = signUp
-        let already = finished
-        // finish runs once. If sealing then fails, the finished session is kept and only the seal is retried.
-        let box = FinishBox()
-        let r: (PassSession, Data, Data)? = await run {
-            let s: PassSession
-            if let already { s = already } else { s = try su!.finish(deviceName: deviceName); box.session = s }
-            return (s, try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device))
-        }
-        if let kept = box.session { finished = kept }
-        guard let (s, sealed, sealedSession) = r else { signUpStep = .password; return }
-        session = s
-        store.save(sealed: sealed, session: sealedSession, email: email)
-        signUp = nil; finished = nil; termsDone = false; recoveryPhrase = []; challenge = []; password = ""
-        biometryAvailable = KeyStore.biometryAvailable
-        signUpStep = .done
-    }
-
-    /// PI-A44 "You're in": on to the Face ID offer.
-    func signUpDone() { stage = .faceIdOffer }
-
     // MARK: Face ID
 
-    /// PI-01d "Turn on Face ID": a random secret behind biometryCurrentSet seals a second master-key blob.
+    /// PI-01d "Turn on Face ID": a random secret behind biometryCurrentSet seals a second master-key blob (no Argon2id).
     func enableFaceID() async {
         let s = session, st = store
         let ok: Bool? = await run {
-            try st.enableFaceID { try s.sealMasterKey(password: $0) }
+            try st.enableFaceID { try s.sealMasterKeySecret(secret: $0) }
             return true
         }
         faceIdEnabled = ok != nil && store.faceIdEnabled
-        if ok != nil { await finishOffer() }
+        if ok != nil { endFaceIdOffer() }
     }
+
+    /// Account Face ID offer done (on, skipped or unavailable): the AutoFill offer is next.
+    func endFaceIdOffer() { error = nil; stage = .autofillOffer }
 
     func finishOffer() async {
         error = nil
@@ -374,23 +233,27 @@ final class AppModel: ObservableObject {
     /// PI-02 / 02b: Face ID unlock. A miss leaves the screen locked with the password fallback.
     func unlockWithFaceID() async {
         guard faceIdEnabled, !busy, let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { return }
-        let secret: String
+        var secret: Data
         do { secret = try await store.faceIdSecret(reason: "Unlock Beebeeb Pass") }
         catch KeyStore.BioError.gone { disableFaceID(); error = "Face ID changed on this iPhone. Use your password."; return }
         catch { faceIdFailed = true; return }
+        defer { KeyStore.wipe(&secret) }
         faceIdFailed = false
-        let s = session, device = store.deviceId
-        let ok: Bool? = await run {
-            try s.unlockPassword(sealed: sealedBio, password: secret, sealedSession: sealedSession, deviceId: device)
-            return true
-        }
-        guard ok != nil else {
+        let matchedAt = Date()
+        let s = session, device = store.deviceId, st = store
+        guard let ahead = await unlockSession({ try st.unlockWithSecret(s, slot: .bio, sealed: sealedBio, secret: secret, sealedSession: sealedSession, deviceId: device) }) else {
             if session.lockState() == "vault_closed" { await signOut() }
             return
         }
         stage = .unlocked
+        #if DEBUG
+        Self.timing.notice("faceid_to_unlocked_ms=\(Int(Date().timeIntervalSince(matchedAt) * 1000))")
+        #endif
         loadPeers()
-        await loadVaults()
+        await loadVaults(ahead: ahead)
+        #if DEBUG
+        Self.timing.notice("faceid_to_loaded_ms=\(Int(Date().timeIntervalSince(matchedAt) * 1000))")
+        #endif
     }
 
     // MARK: peer pins (core's peer store, sealed under the master key, kept in the keychain)
@@ -409,9 +272,9 @@ final class AppModel: ObservableObject {
     // MARK: lock
 
     func lock() {
-        PasskeyIdentities.invalidate()   // pa-112: a sync in flight must not write after this lock
-        Task { await PasskeyIdentities.clear() }   // po-i16
+        PasskeyIdentities.invalidate()   // pa-112: a sync in flight must not write after this lock; the identities stay (Guus 2026-11-27)
         session.lock(); items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []
+        shownRevision = nil
         faceIdFailed = false
         if localUnlocked {
             // Offline vault: drop the session so no key stays in memory; PI-O04 opens a fresh one.
@@ -424,11 +287,7 @@ final class AppModel: ObservableObject {
     func unlock(password: String) async {
         guard let sealed = store.sealed, let sealedSession = store.sealedSession else { stage = .signedOut; return }
         let s = session, device = store.deviceId
-        let ok: Bool? = await run {
-            try s.unlockPassword(sealed: sealed, password: password, sealedSession: sealedSession, deviceId: device)
-            return true
-        }
-        guard ok != nil else {
+        guard let ahead = await unlockSession({ try s.unlockPassword(sealed: sealed, password: password, sealedSession: sealedSession, deviceId: device) }) else {
             let a = session.attemptState()
             if a.waitUntilMs > 0 { unlockWait = Date(timeIntervalSince1970: Double(a.waitUntilMs) / 1000) }
             if session.lockState() == "vault_closed" { await signOut() }
@@ -438,17 +297,27 @@ final class AppModel: ObservableObject {
         faceIdFailed = false
         stage = .unlocked
         loadPeers()
-        await loadVaults()
+        await loadVaults(ahead: ahead)
     }
 
     // MARK: vault
 
-    func loadVaults() async {
-        let s = session
+    /// `afterLocalCreate`: the offline create loads its new vault while the stage is still a setup step (canLoadVaults stays unlocked-only).
+    /// `ahead`: what the unlock is already reading (`unlockSession`); without it, or when it failed, the list is read here.
+    func loadVaults(afterLocalCreate: Bool = false, ahead: Task<Preload?, Never>? = nil) async {
+        let s = session, tick = shareTick   // before anything of this load: a share refresh that ends after this point counts
         // A foreground reload can land on a session that just auto-locked: do nothing, so Face ID's prompt is not blocked.
-        guard Self.canLoadVaults(stage: stage) else { return }
-        guard let json = await run({ try s.listVaults() }), let list = try? Decode.vaults(json) else { return }
-        guard Self.canLoadVaults(stage: stage) else { return }
+        guard afterLocalCreate || Self.canLoadVaults(stage: stage) else { return }
+        var pre: Preload?
+        if let ahead { busy = true; pre = await ahead.value; busy = false }
+        guard session === s else { return }
+        let list: [VaultInfo]
+        if let pre { list = pre.vaults }
+        else {
+            guard let json = await run({ try s.listVaults() }), let l = try? Decode.vaults(json) else { return }
+            list = l
+        }
+        guard afterLocalCreate || Self.canLoadVaults(stage: stage) else { return }
         var list2 = list
         if list2.isEmpty && !localUnlocked {
             // A new account owns no vault: create "Personal" (as desktop does). Never over an empty list caused
@@ -469,7 +338,7 @@ final class AppModel: ObservableObject {
             leftMarker = Self.leftMarker(vanished: sel, shared: sharedVaultIds)
         }
         if selected == nil && leftMarker == nil { selected = list2.first }
-        await loadItems()
+        await loadItems(listed: list2, preloaded: pre?.shown, sharesSince: tick)
     }
 
     /// "You left this vault" only for a vault that was shared with this account; any other vanished vault (hidden by travel mode) gives no marker.
@@ -480,13 +349,72 @@ final class AppModel: ObservableObject {
     /// A reload only runs on an unlocked session; on a locked one it would set busy and a raw "locked" error.
     nonisolated static func canLoadVaults(stage: Stage) -> Bool { stage == .unlocked }
 
-    func loadItems() async {
-        guard let v = selected else { items = []; return }
-        let s = session
-        guard let json = await run({ try s.pullItems(vaultId: v.id, since: 0) }),
-              let list = try? Decode.items(json, vault: v.id) else { return }
-        items = list.sorted { $0.item.title.localizedCaseInsensitiveCompare($1.item.title) == .orderedAscending }
-        Task { await PasskeyIdentities.sync(session: s) }   // po-i16: after unlock and every save/delete
+    func loadItems() async { await loadItems(listed: nil, preloaded: nil) }
+
+    /// Shows the selected vault's list. With nothing of that vault on screen, the list comes first from the sealed
+    /// cache (`ItemCache`); then only the rows since its revision are pulled. Opening, decoding and sorting run off the
+    /// main actor. `listed`: the vault list `loadVaults` just read, so the identity write does not list again.
+    /// `preloaded`: the cached list the unlock already opened.
+    private func loadItems(listed: [VaultInfo]?, preloaded: (vault: String, revision: UInt64, items: [VaultItem])?, sharesSince: Int? = nil) async {
+        // No vault selected (left or revoked): its logins leave QuickType at once.
+        guard let v = selected else { items = []; shownRevision = nil; writeIdentities(loaded: [:], listed: listed, sharesSince: sharesSince); return }
+        let s = session, vid = v.id, cached = !localUnlocked   // the offline vault's store is already on this iPhone
+        var shown: (revision: UInt64, items: [VaultItem])?
+        if let r = shownRevision, r.vault == vid, items.first?.vaultId == vid { shown = (r.revision, items) }
+        else if cached, let p = preloaded, p.vault == vid {
+            shown = (p.revision, p.items)
+            items = p.items; shownRevision = (vid, p.revision)
+        } else if cached {
+            shown = await Task.detached(priority: .userInitiated) { ItemCache.load(session: s, vaultId: vid) }.value
+            guard selected?.id == vid, session === s else { return }
+            if let shown { items = shown.items; shownRevision = (vid, shown.revision) }
+        }
+        let base = shown
+        let pulled: ItemCache.Pulled? = await run {
+            cached ? try ItemCache.pull(session: s, vaultId: vid, shown: base) : try ItemCache.full(session: s, vaultId: vid, cache: false)
+        }
+        guard let p = pulled, selected?.id == vid, session === s else { return }
+        if p.changed { items = p.items }
+        shownRevision = cached ? (vid, p.revision) : nil
+        Task.detached(priority: .utility) { p.persist() }
+        writeIdentities(loaded: [vid: p.items], listed: listed, sharesSince: sharesSince)   // po-i16: after unlock and every save/delete
+    }
+
+    /// The QuickType identities, from the list just loaded: no second pull of the vault on screen. The other vaults come
+    /// from their cache plus the rows since. After a vault load (`sharesSince`, the share marker when that load began)
+    /// it waits for the ShareModel.refresh the list view starts, so that refresh never queues behind this on the session.
+    private func writeIdentities(loaded: [String: [VaultItem]], listed: [VaultInfo]?, sharesSince: Int? = nil) {
+        Task { await identityWrite(loaded: loaded, listed: listed, sharesSince: sharesSince) }
+    }
+
+    private func identityWrite(loaded: [String: [VaultItem]], listed: [VaultInfo]?, sharesSince: Int? = nil) async {
+        let s = session, cached = !localUnlocked
+        await PasskeyIdentities.write(session: s) { [weak self] in
+            if let tick = sharesSince { await self?.sharesRefreshed(since: tick) }
+            return try await Task.detached(priority: .utility) {
+                var all: [VaultItem] = []
+                // Not after a vault load: the vault list is read fresh, so a left vault's logins drop out.
+                for v in try listed ?? Decode.vaults(try s.listVaults()) {
+                    if let have = loaded[v.id] { all += have; continue }
+                    let p = cached ? try ItemCache.pull(session: s, vaultId: v.id, shown: nil) : try ItemCache.full(session: s, vaultId: v.id, cache: false)
+                    p.persist()
+                    all += p.items
+                }
+                return all
+            }.value
+        }
+    }
+
+    /// Returns once ShareModel.refresh wrote `sharedVaultIds` after `tick`, or after 3 seconds.
+    private func sharesRefreshed(since tick: Int) async {
+        for _ in 0..<60 where shareTick == tick { try? await Task.sleep(nanoseconds: 50_000_000) }
+    }
+
+    /// Every return to the foreground (App.swift, after `AutoFillStatus.refresh()`): writes the identities when unlocked and
+    /// AutoFill is on. iOS may have changed the store while Pass was away.
+    func writeIdentitiesOnForeground() async {
+        guard stage == .unlocked, AutoFillStatus.shared.isOn else { return }
+        await identityWrite(loaded: [:], listed: nil)
     }
 
     func totp(_ secret: String) -> TotpState? {
@@ -501,265 +429,16 @@ final class AppModel: ObservableObject {
         let f = fetch
         _ = await run({ f.revoke(); return true })
         await PasskeyIdentities.clear()   // po-i16
+        ItemCache.clear()
+        LoginUsage.removeAll()
         session.signOut()
         store.wipe()
         items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []; password = ""; email = ""
+        shownRevision = nil
         SharedGate.invites = 0
         faceIdEnabled = false; faceIdFailed = false
         showSignIn = true
         stage = .signedOut
+        await detectDrive()   // Drive may still be signed in: show the "Continue as" card without a relaunch
     }
 }
-
-#if DEBUG
-extension AppModel {
-    /// State mapping of the review fixes (2), (3), (5), run with BB_DEBUG_INVITE_CHECK=1; returns what is wrong.
-    @MainActor static func stateCheck() -> [String] {
-        var bad: [String] = []
-        func eq<T: Equatable>(_ a: T, _ b: T, _ what: String) { if a != b { bad.append("\(what): \(a) != \(b)") } }
-        eq(canLoadVaults(stage: .locked), false, "no reload while locked")
-        eq(canLoadVaults(stage: .unlocked), true, "reload while unlocked")
-        let a = VaultInfo(id: "a", name: "A", icon: nil)
-        eq(leftMarker(vanished: a, shared: []), nil, "own vault that vanished is not left")
-        eq(leftMarker(vanished: a, shared: ["a"]), a, "shared vault that vanished is left")
-        eq(calm("http 409: {\"error\":\"x\"}"), "Something went wrong. Nothing was changed. Try again in a moment.", "raw http text is hidden")
-        eq(calm("bad format"), "Something went wrong. Nothing was changed. Try again in a moment.", "bad format is hidden")
-        let m = ShareModel()
-        m.scopeOwner(to: "A")
-        m.vaultInvites = [InviteRow(id: "i1", vaultId: "A", status: "pending")]
-        m.gone = [InviteRow(id: "i2", vaultId: "A", status: "declined")]
-        m.ownerNotice = InviteNotice(kind: .info, title: "t", text: "t", id: "o")
-        m.ownerSeen = ["i1": m.vaultInvites[0]]
-        eq(m.scopeOwner(to: "A"), false, "same vault keeps its invites")
-        eq(m.vaultInvites.count, 1, "same vault keeps its invites (count)")
-        eq(m.scopeOwner(to: "B"), true, "other vault clears")
-        eq(m.vaultInvites.count + m.gone.count + m.ownerSeen.count, 0, "vault B starts empty")
-        eq(m.ownerNotice == nil, true, "vault B has no notice")
-        return bad
-    }
-}
-#endif
-
-private final class FinishBox: @unchecked Sendable { var session: PassSession? }
-
-// MARK: offline vault (po-i2): create, unlock, recover
-
-/// The Face ID credential name inside the local vault file.
-private let localFaceCredential = "face-id"
-
-enum LocalLockAlert: Equatable { case faceFailed, faceCancelled, wrongPassword, wrongWords }
-
-extension AppModel {
-    private var nowMs: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
-
-    /// "Use offline": the master key (12 words) is made first and kept in this one object; nothing is stored yet.
-    func startLocalSetup() {
-        error = nil; wrongWords = false
-        do {
-            let c = try LocalCreate.begin()
-            localCreate = c
-            localWords = try c.words().split(separator: " ").map(String.init)
-            localChallenge = try c.challengePositions().map(Int.init)
-            stage = .localSetup(.master)
-        } catch { self.error = Self.message(error) }
-    }
-
-    /// Back on step 1: nothing was written, drop the LocalCreate.
-    func cancelLocalSetup() {
-        localCreate = nil; localWords = []; localChallenge = []; wrongWords = false; error = nil
-        stage = .signedOut
-    }
-
-    func localSetupBack(to step: LocalStep) { error = nil; wrongWords = false; stage = .localSetup(step) }
-
-    /// PI-K11: `answers` are in the order of the asked positions. A miss shows PI-K11b.
-    func localConfirm(_ answers: [String]) {
-        guard let c = localCreate else { return }
-        let a = answers.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-        do {
-            try c.confirmWords(answers: a)
-            wrongWords = false; error = nil
-            stage = .localSetup(.password)
-        } catch {
-            if "\(error)".contains("wrong_words") { wrongWords = true; self.error = nil }
-            else { self.error = Self.message(error) }
-            // A miss may re-roll the asked positions; ask the ones the crate asks now.
-            localChallenge = ((try? c.challengePositions()) ?? []).map(Int.init)
-        }
-    }
-
-    /// PI-K12 Continue: writes the vault set with "Personal" and opens the session.
-    func localFinish(password pw: String) async {
-        guard let c = localCreate else { return }
-        let f = fetch, now = nowMs
-        let s: PassSession? = await run { try c.finish(storage: GroupStorage.shared, fetch: f, password: pw, nowMs: now) }
-        guard let s else { return }
-        session = s; localUnlocked = true
-        localCreate = nil; localWords = []; localChallenge = []
-        biometryAvailable = KeyStore.biometryAvailable
-        await loadVaults()
-        stage = .localSetup(.faceId)
-    }
-
-    /// PI-K13 "Turn on Face ID": a random secret behind biometryCurrentSet, added as the "face-id" secret.
-    func localEnableFaceID() async {
-        let s = session, st = store
-        let ok: Bool? = await run {
-            let secret = try st.localFaceIdEnable()
-            do { try s.localAddSecret(credential: localFaceCredential, secret: secret) }
-            catch { st.localFaceIdDisable(); throw error }
-            return true
-        }
-        if ok != nil { error = nil; stage = .localSetup(.importFiles) }
-    }
-
-    func localSkipFaceID() { error = nil; stage = .localSetup(.importFiles) }
-
-    /// True when a Face ID secret is stored for the offline vault (no prompt).
-    func localFaceIdOn() -> Bool {
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                kSecAttrService as String: "io.beebeeb.pass.vault",
-                                kSecAttrAccount as String: "local-bio-secret",
-                                kSecUseDataProtectionKeychain as String: true,
-                                kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail,
-                                kSecReturnAttributes as String: true]
-        let st = SecItemCopyMatching(q as CFDictionary, nil)
-        return st == errSecSuccess || st == errSecInteractionNotAllowed
-    }
-
-    private func openLocal(_ s: PassSession) async {
-        session = s; localUnlocked = true; error = nil
-        upgradeResume = s.upgradePending()
-        #if DEBUG
-        if UserDefaults.standard.bool(forKey: "BBDebugUpgrade") { upgradeResume = true }   // opens the Turn on sync flow without Settings
-        #endif
-        stage = .unlocked
-        await loadVaults()
-    }
-
-    /// po-i6, after `upgradeFinalize`: the session is the account session. Seals the account master and the session as at
-    /// sign-in, and removes the offline vault's Face ID secret (its credential went with the wiped vault file).
-    func sealAfterUpgrade(email: String, password pw: String) async -> Bool {
-        let s = session, device = store.deviceId
-        let r: (Data, Data)? = await run { (try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device)) }
-        guard let (sealed, sealedSession) = r else { return false }
-        store.save(sealed: sealed, session: sealedSession, email: email)
-        store.localFaceIdDisable()
-        self.email = email
-        return true
-    }
-
-    /// pass-apple-127, Go offline / Keep a copy: called the moment `downgradeRun` returns. The session is the new local vault
-    /// now, so the account sign-out happens here (server revoke while the token is there, passkey identities, KeyStore wipe,
-    /// account Face ID) WITHOUT `session.signOut()` and without leaving the full-screen flow. A kill or lock after this
-    /// leaves a normal offline vault: relaunch shows PI-O04. Safe to call twice.
-    func handOffToLocal() async {
-        linkTask?.cancel(); wantsLink = false; link = nil
-        if !localUnlocked {
-            let f = fetch
-            _ = await run({ f.revoke(); return true })
-        }
-        await PasskeyIdentities.clear()
-        store.wipe()
-        password = ""; email = ""
-        SharedGate.invites = 0
-        faceIdEnabled = false; faceIdFailed = false
-        localUnlocked = true
-        error = nil
-        objectWillChange.send()
-        selected = nil; items = []; vaults = []; leftMarker = nil; sharedVaultIds = []
-        await loadVaults()
-    }
-
-    /// pass-apple-127, Turn on sync: called right after `upgradeFinalize` succeeded. The offline vault file is wiped, so a
-    /// lock from here (done step, or after a failed seal) goes to the account lock, never to PI-O04. Safe to call twice.
-    func handOffToAccount() {
-        localUnlocked = false
-        objectWillChange.send()
-    }
-
-    /// po-i6 "Open Pass" on the done step: the account vaults open.
-    func finishUpgrade() async {
-        localUnlocked = false; upgradeResume = false
-        faceIdEnabled = store.faceIdEnabled
-        selected = nil
-        await finishOffer()
-    }
-
-    /// po-i13: the local vault was removed from this device (core call + Face ID Keychain item done): back to Welcome (PI-O01).
-    func didRemoveLocalVault() {
-        Task { await PasskeyIdentities.clear() }   // po-i16
-        session.lock()
-        session = PassSession.signedOut(fetch: fetch)
-        items = []; vaults = []; selected = nil
-        localUnlocked = false; upgradeResume = false; faceIdFailed = false; error = nil
-        stage = .signedOut
-    }
-
-    /// PI-O04 / PI-O51: Face ID unlock. Returns the alert to show on a miss; nil when unlocked or not applicable.
-    func localUnlockFaceID() async -> LocalLockAlert? {
-        guard !busy else { return nil }
-        let secret: Data
-        switch await KeyStore().localFaceIdSecretResult(reason: "Unlock Beebeeb Pass") {
-        case .cancelled: return .faceCancelled
-        case .failed: return .faceFailed
-        case .unavailable: error = "Face ID changed on this iPhone. Use your password."; return .faceFailed
-        case .secret(let d): secret = d
-        }
-        let f = fetch
-        guard let s = await run({ try PassSession.localOpenSecret(storage: GroupStorage.shared, fetch: f, credential: localFaceCredential, secret: secret) })
-        else { return .faceFailed }
-        await openLocal(s)
-        return nil
-    }
-
-    /// PI-O50 Unlock. A wrong password returns `.wrongPassword` and opens nothing.
-    func localUnlockPassword(_ pw: String) async -> LocalLockAlert? {
-        guard !busy else { return nil }
-        let f = fetch
-        guard let s = await run({ try PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: pw) }) else {
-            if (error ?? "").contains("wrong") || (error ?? "").contains("Wrong") { error = nil; return .wrongPassword }
-            return nil
-        }
-        await openLocal(s)
-        return nil
-    }
-
-    /// PI-O05c: the 12 words open the vault file and set the new password (the old one stops working only
-    /// when the words are right). A miss returns `.wrongWords`; nothing is changed.
-    func localRecover(words: String, newPassword pw: String) async -> LocalLockAlert? {
-        guard !busy else { return nil }
-        let f = fetch
-        guard let s = await run({ try PassSession.localRecover(storage: GroupStorage.shared, fetch: f, phrase: words, newPassword: pw) }) else {
-            if (error ?? "").contains("wrong_phrase") || (error ?? "").contains("phrase") { error = nil; return .wrongWords }
-            return nil
-        }
-        await openLocal(s)
-        return nil
-    }
-
-    /// Leaves the create flow: the vault (PI-O03).
-    func localOpenVault() async { await finishOffer() }
-}
-
-#if DEBUG
-extension AppModel {
-    /// DEBUG only: opens the stage a frame shows with demo data (no real words, nothing stored).
-    fileprivate func applyDebugStage() {
-        guard let n = debugStage else { return }
-        let demo = ["harbor", "maple", "quiet", "lantern", "orbit", "copper", "meadow", "ribbon", "atlas", "velvet", "thunder", "pebble"]
-        switch n {
-        case "master-demo": localWords = demo; localChallenge = [3, 7, 11]; stage = .localSetup(.master)
-        case "faceid", "faceid-unavailable": stage = .localSetup(.faceId)
-        case "import": stage = .localSetup(.importFiles)
-        case _ where n.hasPrefix("import-"): stage = .localSetup(.importFiles)
-        case "lock-race-check", "lock-race-check-broken":   // pa-112 proof: logs the identity count after a lock during a sync
-            Task { let n = await PasskeyIdentities.debugLockRaceCheck(broken: n.hasSuffix("broken")); NSLog("pa112-lock-race identities=%d", n) }
-        case "passkey-register": Task { await debugRegisterPasskey() }   // po-i16 real check (PasskeyIdentities.swift)
-        case "unlock-local": Task { _ = await localUnlockPassword("debug-pw-1234") }   // po-i13 real check: opens the seeded vault
-        case _ where n.hasPrefix("lock-"): stage = .localLocked
-        default: break
-        }
-    }
-}
-#endif

@@ -18,7 +18,7 @@ function setup(passOn: { v: boolean }, status = 403, body = BODY, routeOpen?: { 
       return {
         signIn: async () => { signed = true; return 'signed_in' }, verifySecondFactor: async () => {},
         lock() {}, signOut: () => { signed = false }, isSignedIn: () => signed, isUnlocked: () => false,
-        unlockWithRecoveryPhrase() {}, unlockSealed() {}, pullItems: async () => ({}), saveItem: async () => 1, deleteItem: async () => 1,
+        async unlockWithRecoveryPhrase() {}, unlockSealed() {}, pullItems: async () => ({}), saveItem: async () => 1, deleteItem: async () => 1,
         createVault: async () => ({ id: 'v', revision: 1 }), updateVaultMeta: async () => 1, signOutRemote: async () => {},
         // The real session reaches the server through the driver; the 403 is what trips the flag.
         listVaults: async () => { const r = await driver('GET', '/v1/pass/vaults'); if (r.status !== 200) throw new Error(r.body); return [] },

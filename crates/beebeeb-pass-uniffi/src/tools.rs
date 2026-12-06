@@ -2,7 +2,7 @@
 
 use beebeeb_pass::generator::GeneratorOptions;
 use beebeeb_pass::totp::Totp;
-use beebeeb_pass_import::{Import, ImportError};
+use beebeeb_pass_import::{Format, Import, ImportError};
 
 use crate::{PassFfiError, now_ms};
 
@@ -25,13 +25,20 @@ pub struct GeneratorSpec {
     pub symbols: bool,
 }
 
-#[derive(uniffi::Record)]
+#[derive(uniffi::Record, Debug)]
 pub struct SkippedItem {
     pub label: String,
     pub reason: String,
 }
 
-#[derive(uniffi::Record)]
+/// A CXF collection (Proton vault, Apple group) that becomes a tag, with the items directly in it.
+#[derive(uniffi::Record, Debug)]
+pub struct CollectionCount {
+    pub name: String,
+    pub count: u64,
+}
+
+#[derive(uniffi::Record, Debug)]
 pub struct ImportPreview {
     pub total: u64,
     pub logins: u64,
@@ -41,6 +48,7 @@ pub struct ImportPreview {
     /// Everything created that is none of the four above (passwords, wifi, ssh, ...): the "Other" line, so the parts add up to `total`.
     pub other: u64,
     pub skipped: Vec<SkippedItem>,
+    pub collections: Vec<CollectionCount>,
 }
 
 /// `otpauth://` URI or bare base32 secret -> the code at `unix_secs`.
@@ -86,16 +94,39 @@ pub fn password_entropy(spec: GeneratorSpec) -> Result<f64, PassFfiError> {
     options(&spec).entropy_bits().map_err(PassFfiError::msg)
 }
 
-/// Parse an export. `format`: `1pux` | `1password-csv` | `bitwarden-json` | `chrome-csv`.
-pub(crate) fn parse_import(format: &str, data: &[u8], now_ms: i64) -> Result<Import, PassFfiError> {
-    let r: Result<Import, ImportError> = match format {
-        "1pux" => beebeeb_pass_import::import_1pux(data, now_ms),
-        "1password-csv" => beebeeb_pass_import::import_1password_csv(data, now_ms),
-        "bitwarden-json" => beebeeb_pass_import::import_bitwarden_json(data, now_ms),
-        "chrome-csv" => beebeeb_pass_import::import_chrome_csv(data, now_ms),
-        other => return Err(PassFfiError::msg(format!("unknown import format: {other}"))),
-    };
-    r.map_err(PassFfiError::msg)
+/// Parse an export through the registry. `format` is a `Format::id()` (`1pux`, `1password-csv`,
+/// `bitwarden-json`, `bitwarden-csv`, `chrome-csv`, `firefox-csv`, `safari-csv` (alias
+/// `apple-passwords-csv`), `lastpass-csv`, `dashlane-csv`, `dashlane-json`, `keeper-csv`, `keeper-json`,
+/// `nordpass-csv`, `keepass-xml`, `keepass-csv`, `kdbx`, `proton-json`, `proton-csv`, `beebeeb`, `cxf`).
+/// Errors are codes: `unknown_format` (unknown id, or the bytes are not that source's export, never a
+/// panic), `password_required`, `wrong_password`, `encrypted_unsupported`. The password is wiped after use.
+pub(crate) fn parse_import(
+    format: &str,
+    data: &[u8],
+    now_ms: i64,
+    password: Option<String>,
+) -> Result<Import, PassFfiError> {
+    let password = password.map(zeroize::Zeroizing::new);
+    let f = Format::from_id(format).ok_or_else(|| PassFfiError::msg("unknown_format"))?;
+    // Parsers read untrusted files: a bug in one must surface as an error, not take the app down.
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        beebeeb_pass_import::import(f, data, now_ms, password.as_ref().map(|p| p.as_str()))
+    }))
+    .map_err(|_| PassFfiError::msg("unknown_format"))?;
+    r.map_err(|e| {
+        PassFfiError::msg(match e {
+            ImportError::PasswordRequired => "password_required",
+            ImportError::WrongPassword => "wrong_password",
+            ImportError::Encrypted => "encrypted_unsupported",
+            ImportError::UnknownFormat | ImportError::Format(..) => "unknown_format",
+        })
+    })
+}
+
+/// Format id guessed from the file name and its first bytes (a few KiB), or `None`: ask the user to pick.
+#[uniffi::export]
+pub fn guess_import_format(file_name: String, first_bytes: Vec<u8>) -> Option<String> {
+    beebeeb_pass_import::guess(&file_name, &first_bytes).map(|f| f.id().to_string())
 }
 
 /// What is left of `total` after the four named types (the web's "other" line).
@@ -125,13 +156,30 @@ pub(crate) fn preview_of(import: &Import) -> ImportPreview {
                 reason: s.reason.clone(),
             })
             .collect(),
+        collections: p
+            .collections
+            .iter()
+            .map(|(name, n)| CollectionCount {
+                name: name.clone(),
+                count: *n as u64,
+            })
+            .collect(),
     }
 }
 
 /// What an import would add. Nothing is stored; `PassSession::import_commit` writes it.
 #[uniffi::export]
-pub fn import_preview(format: String, data: Vec<u8>) -> Result<ImportPreview, PassFfiError> {
-    Ok(preview_of(&parse_import(&format, &data, now_ms())?))
+pub fn import_preview(
+    format: String,
+    data: Vec<u8>,
+    password: Option<String>,
+) -> Result<ImportPreview, PassFfiError> {
+    Ok(preview_of(&parse_import(
+        &format,
+        &data,
+        now_ms(),
+        password,
+    )?))
 }
 
 #[cfg(test)]

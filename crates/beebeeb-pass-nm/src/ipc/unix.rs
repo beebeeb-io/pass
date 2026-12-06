@@ -138,7 +138,7 @@ impl Stream for UnixConn {
         let rc = unsafe {
             libc::getsockopt(
                 self.0.as_raw_fd(),
-                0, // SOL_LOCAL
+                0,     // SOL_LOCAL
                 0x002, // LOCAL_PEERPID
                 (&raw mut pid).cast(),
                 &mut len,

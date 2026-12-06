@@ -42,5 +42,6 @@ pub mod totp;
 pub mod transport;
 pub mod travel;
 pub mod upgrade;
+pub mod usage;
 
 pub use error::{PassError, TransportError};

@@ -10,10 +10,10 @@
 
 use std::path::{Path, PathBuf};
 
-use beebeeb_core::kdf::{derive_file_subkey, derive_master_key, FileKey, MasterKey};
-use beebeeb_core::passkey_seal::{open_master_key, seal_master_key, PasskeySealedMasterKey};
+use beebeeb_core::kdf::{FileKey, MasterKey, derive_file_subkey, derive_master_key};
+use beebeeb_core::passkey_seal::{PasskeySealedMasterKey, open_master_key, seal_master_key};
 use beebeeb_pass::api::{b64, unb64};
-use beebeeb_pass::envelope::{decrypt_vault_meta, encrypt_vault_meta, VaultKey};
+use beebeeb_pass::envelope::{VaultKey, decrypt_vault_meta, encrypt_vault_meta};
 use beebeeb_pass::model::VaultMeta;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

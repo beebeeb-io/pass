@@ -1,6 +1,6 @@
 //! Sign-in and unlock for every Pass client. No crypto here: the OPAQUE sign-in is
 //! `beebeeb_core::auth_flow::sign_in::SignIn` (login-start, login-finish, optional second factor),
-//! the master key arrives from the caller (device key store, the 12 words via core, device link)
+//! the master key arrives from the caller (device key store, recovery phrase via core, device link)
 //! and `pass_root` is `derive_product_key(master, Product::Pass)`.
 //!
 //! Signed in (a session token, held by the [`HttpDriver`]) and unlocked (a `pass_root`) are separate:
@@ -10,10 +10,10 @@
 use beebeeb_core::auth_flow::sign_in::{PendingSecondFactor, SignIn, SignInStep};
 use beebeeb_core::auth_flow::{AuthFlowError, HttpRequest, HttpResponse, Method};
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::product_keys::{derive_product_key, Product, ProductKey};
+use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
 use core_flows::flows::{LockFlow, LockLevel, LockState as CoreLockState, StartFacts};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroizing;
 
 use crate::error::PassError;
@@ -168,7 +168,7 @@ impl<D: HttpDriver> AuthSession<D> {
     /// read nothing.
     pub fn unlock(&mut self, master: &MasterKey) -> Result<(), PassError> {
         self.install_keys(master)?;
-        // The strongest proof (key from the device store, the 12 words, device link).
+        // The strongest proof (key from the device store, recovery phrase, device link).
         let _ = self.flow.known_device_unlocked();
         Ok(())
     }
@@ -204,6 +204,44 @@ impl<D: HttpDriver> AuthSession<D> {
         }
         prove_account_key(&self.driver, &master).await?;
         self.unlock(&master)
+    }
+
+    /// After a PASSWORD unlock: gives an account that has no key binding (the oldest) one, so a later 12-word
+    /// sign-in can be proved. Sends the recovery check and the sharing public key, both set-once on the server
+    /// (an equal resend is a no-op, a different value is refused). Best effort: the server may ask for a step-up
+    /// it does not get here (403); the host ignores the error and tries on the next password unlock.
+    pub async fn bind_key_if_missing(&self) -> Result<(), PassError> {
+        use base64::Engine as _;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let master = self
+            .master
+            .as_ref()
+            .ok_or_else(|| PassError::Auth("master_key_unavailable".into()))?;
+        match crate::link::prove_key(&self.driver, master).await {
+            Err(PassError::Transport(crate::error::TransportError::Http { status: 409, body }))
+                if body.contains(KEY_BINDING_MISSING) => {}
+            r => return r,
+        }
+        let check = beebeeb_core::opaque::compute_recovery_check(master);
+        let private = beebeeb_core::opaque::derive_x25519_private(master);
+        let public = beebeeb_core::opaque::derive_x25519_public(&private);
+        for (path, body) in [
+            (
+                "/v1/auth/recovery-check",
+                serde_json::json!({ "recovery_check": b64(&*check) }),
+            ),
+            (
+                "/v1/auth/public-key",
+                serde_json::json!({ "public_key": b64(&public) }),
+            ),
+        ] {
+            let (status, text) = self
+                .driver
+                .request("POST", path, Some(body.to_string()))
+                .await?;
+            crate::http::parse::<serde_json::Value>(status, &text)?;
+        }
+        Ok(())
     }
 
     /// Drops `pass_root` (zeroized on drop); the sign-in stays. The caller also locks its `SyncClient`.
@@ -317,11 +355,14 @@ impl From<AuthFlowError> for PassError {
     }
 }
 
+/// Code of a 12-word sign-in on an account that has no key binding yet (the apps ask for the password once).
+pub const KEY_BINDING_MISSING: &str = "key_binding_missing";
+
 /// Proves `master` is the signed-in account's key. First the key-proof challenge (`prove_key`); an old
 /// account without a key binding (409 `key_binding_missing`) falls back to the stored recovery check
 /// (`POST /v1/auth/verify-recovery-check`). A refusal is `Auth("wrong_words")`. If the fallback cannot
-/// answer (no check stored for the account answers as a refusal; a missing route or any other error stays
-/// an error), the key is not trusted: nothing is installed.
+/// answer (no check stored for the account answers as a refusal: `Auth("key_binding_missing")`, not
+/// `wrong_words`; a missing route or any other error stays an error), the key is not trusted: nothing is installed.
 pub async fn prove_account_key<D: HttpDriver>(
     driver: &D,
     master: &MasterKey,
@@ -348,11 +389,47 @@ pub async fn prove_account_key<D: HttpDriver>(
                 .await?;
             match status {
                 200..=299 => Ok(()),
-                400 if text.contains("invalid_recovery_phrase") => Err(wrong()),
+                // No binding AND no stored check (the oldest accounts): the server cannot tell right words from
+                // wrong ones, so this is not "wrong_words". The host says "sign in with your password once".
+                400 if text.contains("invalid_recovery_phrase") => {
+                    Err(PassError::Auth(KEY_BINDING_MISSING.into()))
+                }
                 _ => Err(TransportError::Http { status, body: text }.into()),
             }
         }
         Err(e) => Err(e),
+    }
+}
+
+/// Proves 12 words are the master key of the account `email` WITHOUT a session (a device that never
+/// signed in, a restore) by sending core's phrase-recovery check to `recover-with-phrase-start` (no auth).
+/// WARNING: on correct words the server STARTS A REAL ACCOUNT RECOVERY (recovery token, push, alert mail to
+/// the owner) and limits it to 3 per hour. Not for a plain "are these my words" check; use
+/// [`prove_account_key`] with a session for that. Nothing is stored on this side. Any refusal of the check (400/401/403/404) is `Auth("wrong_words")`; a network or
+/// server error stays an error, so unproved words are never trusted.
+pub async fn prove_phrase_for_email<D: HttpDriver>(
+    driver: &D,
+    email: &str,
+    phrase: &str,
+) -> Result<(), PassError> {
+    use base64::Engine as _;
+    let master = master_from_phrase(phrase)?;
+    let check = beebeeb_core::opaque::compute_recovery_check(&master);
+    let body = serde_json::json!({
+        "email": beebeeb_core::auth_flow::sign_in::canonical_email(email),
+        "recovery_check": base64::engine::general_purpose::STANDARD.encode(*check),
+    });
+    let (status, text) = driver
+        .request(
+            "POST",
+            "/v1/auth/recover-with-phrase-start",
+            Some(body.to_string()),
+        )
+        .await?;
+    match status {
+        200..=299 => Ok(()),
+        400 | 401 | 403 | 404 => Err(PassError::Auth("wrong_words".into())),
+        _ => Err(crate::error::TransportError::Http { status, body: text }.into()),
     }
 }
 
