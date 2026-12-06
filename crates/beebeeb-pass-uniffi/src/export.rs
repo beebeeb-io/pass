@@ -9,7 +9,8 @@ type R<T> = Result<T, PassFfiError>;
 
 #[uniffi::export]
 impl PassSession {
-    /// ZIP with AES-256 entries under `file_password`. Works in local (offline) mode too.
+    /// The encrypted Pass file (`.bbpass`, Argon2id + AES-256-GCM, see `beebeeb_pass::export`) under
+    /// `file_password`. Works in local (offline) mode too.
     pub fn export_encrypted(&self, vault_ids: Vec<String>, file_password: String) -> R<Vec<u8>> {
         let ids = vault_ids
             .iter()

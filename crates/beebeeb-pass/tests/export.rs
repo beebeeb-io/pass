@@ -1,9 +1,9 @@
-//! Export against an in-memory server: encrypted file -> unzip with the password -> same items;
+//! Export against an in-memory server: encrypted file -> open with the password -> same items;
 //! wrong password fails; CSV escaping and formula injection.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 use std::rc::Rc;
 
 use beebeeb_core::kdf::MasterKey;
@@ -214,12 +214,18 @@ fn csv_of(e: &Env, ids: &[Uuid], tok: &str) -> Result<Vec<u8>, PassError> {
     block_on(export::export_csv(&e.auth, &mut fresh(e), ids, tok))
 }
 
-fn read_entry(zip: &[u8], name: &str, pw: &str) -> Result<Vec<u8>, zip::result::ZipError> {
-    let mut a = zip::ZipArchive::new(Cursor::new(zip))?;
-    let mut f = a.by_name_decrypt(name, pw.as_bytes())?;
-    let mut out = vec![];
-    f.read_to_end(&mut out).map_err(zip::result::ZipError::Io)?;
-    Ok(out)
+/// Every entry of an encrypted file, by name (one Argon2id run per call).
+fn open(file: &[u8], pw: &str) -> Result<BTreeMap<String, Vec<u8>>, PassError> {
+    Ok(export::open_file(file, pw)?
+        .into_iter()
+        .map(|(n, b)| (n, b.to_vec()))
+        .collect())
+}
+
+fn read_entry(file: &[u8], name: &str, pw: &str) -> Result<Vec<u8>, PassError> {
+    open(file, pw)?
+        .remove(name)
+        .ok_or_else(|| PassError::Format(format!("no entry {name}")))
 }
 
 #[test]
@@ -251,9 +257,10 @@ fn encrypted_round_trip_with_attachment() {
     e.items[0].1 = expected;
 
     let zip = enc(&e, &[e.vault], STRONG).unwrap();
+    let entries = open(&zip, STRONG).unwrap();
+    assert_eq!(entries.len(), 2);
 
-    let json: serde_json::Value =
-        serde_json::from_slice(&read_entry(&zip, export::JSON_ENTRY, STRONG).unwrap()).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&entries[export::JSON_ENTRY]).unwrap();
     assert_eq!(json["format"], "beebeeb-pass");
     assert_eq!(json["version"], 1);
     let v = &json["vaults"][0];
@@ -272,28 +279,68 @@ fn encrypted_round_trip_with_attachment() {
         .collect();
     let want: BTreeMap<Uuid, Item> = e.items.iter().cloned().collect();
     assert_eq!(got, want);
-    assert_eq!(
-        read_entry(&zip, &format!("attachments/{item_id}/0"), STRONG).unwrap(),
-        bytes
-    );
+    assert_eq!(entries[&format!("attachments/{item_id}/0")], bytes);
 
-    // No plaintext in the file, and every entry is AES-encrypted.
+    // No plaintext in the file; it is the v2 container, not a zip (so no zip tool opens it with the password).
     assert!(
         !zip.windows(4).any(|w| w == b"pw1\0") && !String::from_utf8_lossy(&zip).contains("Bank")
     );
-    let mut a = zip::ZipArchive::new(Cursor::new(&zip[..])).unwrap();
-    for i in 0..a.len() {
-        let f = a.by_index_raw(i).unwrap();
-        assert!(f.encrypted(), "entry {i} not encrypted");
+    assert!(export::is_export_file(&zip));
+    assert_eq!(&zip[..9], b"BEEBPASS\x02");
+    assert!(zip::ZipArchive::new(Cursor::new(&zip[..])).is_err());
+}
+
+/// Any changed byte (header, salt, nonce, ciphertext or tag) is refused, never half-read.
+#[test]
+fn tampered_file_is_refused() {
+    let e = env(vec![login("Mail", "u", "p", "")]);
+    let file = enc(&e, &[e.vault], STRONG).unwrap();
+    // salt, nonce, first ciphertext byte, last tag byte: each fails the AES-GCM tag.
+    for at in [12, 26 + 3, 26 + 12, file.len() - 1] {
+        let mut bad = file.clone();
+        bad[at] ^= 0x01;
+        let r = export::open_file(&bad, STRONG);
+        assert!(
+            matches!(&r, Err(PassError::Auth(m)) if m == "wrong_password_or_damaged"),
+            "byte {at}: {:?}",
+            r.err()
+        );
     }
+    // A cut-off file is refused too.
+    assert!(export::open_file(&file[..file.len() - 1], STRONG).is_err());
+    // Version and kdf id are checked before any work; the magic must match.
+    let mut v = file.clone();
+    v[8] = 3;
+    assert!(
+        matches!(export::open_file(&v, STRONG), Err(PassError::Format(m)) if m == "unsupported_export_version")
+    );
+    let mut k = file.clone();
+    k[9] = 9;
+    assert!(matches!(
+        export::open_file(&k, STRONG),
+        Err(PassError::Format(_))
+    ));
+    let mut magic = file.clone();
+    magic[0] = b'X';
+    assert!(
+        matches!(export::open_file(&magic, STRONG), Err(PassError::Format(m)) if m == "not_export_file")
+    );
+    // The untouched file still opens.
+    assert!(export::open_file(&file, STRONG).is_ok());
 }
 
 #[test]
 fn wrong_password_fails() {
     let e = env(vec![login("Mail", "u", "p", "")]);
     let zip = enc(&e, &[e.vault], STRONG).unwrap();
-    assert!(read_entry(&zip, export::JSON_ENTRY, "wrong").is_err());
+    assert!(matches!(
+        export::open_file(&zip, "wrong"),
+        Err(PassError::Auth(_))
+    ));
     assert!(read_entry(&zip, export::JSON_ENTRY, "").is_err());
+    // A password differing only by case or a trailing space is another password.
+    assert!(read_entry(&zip, export::JSON_ENTRY, &STRONG.to_uppercase()).is_err());
+    assert!(read_entry(&zip, export::JSON_ENTRY, &format!("{STRONG} ")).is_err());
     assert!(read_entry(&zip, export::JSON_ENTRY, STRONG).is_ok());
     // An empty export password is refused outright.
     let r = enc(&e, &[e.vault], "");
@@ -374,9 +421,12 @@ fn generated_passphrase_is_accepted() {
     let e = env(vec![login("Mail", "u", "p", "")]);
     for _ in 0..20 {
         let pw = PassphraseOptions::default().generate().unwrap();
-        let zip = enc(&e, &[e.vault], &pw).unwrap_or_else(|err| panic!("{pw:?} refused: {err}"));
-        assert!(read_entry(&zip, export::JSON_ENTRY, &pw).is_ok());
+        export::check_file_password(&pw).unwrap_or_else(|err| panic!("{pw:?} refused: {err}"));
     }
+    // One full export with a generated passphrase (each export runs Argon2id once).
+    let pw = PassphraseOptions::default().generate().unwrap();
+    let zip = enc(&e, &[e.vault], &pw).unwrap();
+    assert!(read_entry(&zip, export::JSON_ENTRY, &pw).is_ok());
 }
 
 #[test]
@@ -418,12 +468,9 @@ fn local_export_includes_attachments_and_cxf_works() {
         STRONG,
     ))
     .unwrap();
-    assert_eq!(
-        read_entry(&zip, &format!("attachments/{item_id}/0"), STRONG).unwrap(),
-        bytes
-    );
-    let json: serde_json::Value =
-        serde_json::from_slice(&read_entry(&zip, export::JSON_ENTRY, STRONG).unwrap()).unwrap();
+    let entries = open(&zip, STRONG).unwrap();
+    assert_eq!(entries[&format!("attachments/{item_id}/0")], bytes);
+    let json: serde_json::Value = serde_json::from_slice(&entries[export::JSON_ENTRY]).unwrap();
     assert_eq!(
         json["vaults"][0]["items"][0]["item"]["attachments"][0]["name"],
         "a.bin"

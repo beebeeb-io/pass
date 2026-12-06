@@ -8,7 +8,8 @@ fn fx(n: &str) -> Vec<u8> {
     std::fs::read(format!("{}/tests/fixtures/{n}", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
 
-/// Packs the fixture the way `beebeeb_pass::export::export_encrypted` does (AES-256 zip entries).
+/// Packs the fixture the way the old export (container v1, before 2026-12) did: AES-256 zip entries. Files
+/// people saved then must keep importing.
 fn pack(password: &str, json: &[u8]) -> Vec<u8> {
     let mut buf = std::io::Cursor::new(Vec::new());
     let mut z = zip::ZipWriter::new(&mut buf);
@@ -64,6 +65,63 @@ fn own_export_round_trip() {
     assert!(d.attachments.is_empty());
     assert_eq!(r.items[2].tags, ["Work"]);
     assert_eq!(r.items[2].expires.as_deref(), Some("2030-05"));
+}
+
+/// An old (v1 zip) export is still recognised by its content and imports with its password.
+#[test]
+fn old_zip_export_still_imports() {
+    let file = pack("fixture-pass", &fx("beebeeb-pass.json"));
+    assert_eq!(
+        guess("beebeeb-pass-export.zip", &file[..file.len().min(4096)]),
+        Some(Format::Beebeeb)
+    );
+    let r = import(Format::Beebeeb, &file, NOW, Some("fixture-pass")).unwrap();
+    assert_eq!(r.items.len(), 4);
+    assert!(import(Format::Beebeeb, &file, NOW, Some("fixture-pas")).is_err());
+}
+
+/// The v2 file (Argon2id + AES-256-GCM): wrong password and any flipped byte are refused with a clear
+/// message, and the file is not a zip.
+#[test]
+fn new_export_refuses_wrong_password_and_tampering() {
+    use beebeeb_pass::export::ArchiveWriter;
+    const PW: &str = "tulip-gravel-ocean-fabric-hazard";
+    let mut w = ArchiveWriter::new(PW, &fx("beebeeb-pass.json")).unwrap();
+    w.attachment(
+        &"00000000-0000-4000-8000-0000000000a2".parse().unwrap(),
+        0,
+        b"pdf",
+    )
+    .unwrap();
+    let file = w.finish().unwrap();
+    assert!(file.starts_with(b"BEEBPASS"));
+    assert!(zip::ZipArchive::new(std::io::Cursor::new(&file[..])).is_err());
+    // Recognised by content even under a neutral name.
+    assert_eq!(guess("backup.bin", &file[..64]), Some(Format::Beebeeb));
+
+    let r = import(Format::Beebeeb, &file, NOW, Some(PW)).unwrap();
+    assert_eq!(r.items.len(), 4);
+    assert_eq!(r.items[0].fields[1].value, "pw-fixture");
+
+    let msg = |r: Result<Import, ImportError>| match r {
+        Err(ImportError::Format(_, m)) => m,
+        Err(e) => panic!("unexpected error {e:?}"),
+        Ok(_) => panic!("imported"),
+    };
+    assert_eq!(
+        msg(import(Format::Beebeeb, &file, NOW, Some("wrong"))),
+        "wrong password or damaged file"
+    );
+    let mut bad = file.clone();
+    let mid = bad.len() / 2;
+    bad[mid] ^= 0x80;
+    assert_eq!(
+        msg(import(Format::Beebeeb, &bad, NOW, Some(PW))),
+        "wrong password or damaged file"
+    );
+    let mut newer = file.clone();
+    newer[8] = 3;
+    assert!(msg(import(Format::Beebeeb, &newer, NOW, Some(PW))).contains("newer"));
 }
 
 #[test]
@@ -184,7 +242,11 @@ fn every_item_type_round_trips() {
     for ((_, want), got) in items.iter().zip(&r.items) {
         // The import's own bookkeeping (what wrote the item) is the only difference.
         let mut got = got.clone();
-        assert!(got.extra.remove(beebeeb_pass_import::IMPORTED_FROM).is_some());
+        assert!(
+            got.extra
+                .remove(beebeeb_pass_import::IMPORTED_FROM)
+                .is_some()
+        );
         got.extra.remove(beebeeb_pass_import::SOURCE_TAGS);
         assert_eq!(want, &got, "{}", want.title);
     }
