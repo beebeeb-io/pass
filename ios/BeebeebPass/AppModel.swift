@@ -22,7 +22,11 @@ enum Stage: Equatable {
 /// the sealed blobs the session hands out; the blobs are ciphertext, wiped on sign-out.
 @MainActor
 final class AppModel: ObservableObject {
-    @Published var stage: Stage = .signedOut
+    /// Every path into `.unlocked` (password, Face ID, offers, Drive Continue, linked unlock, other-device link) starts
+    /// live sync and the push registration here, so no unlock path can miss them (pass-live-sync 18).
+    @Published var stage: Stage = .signedOut {
+        didSet { applyStageEffect(Self.stageEffect(from: oldValue, to: stage, local: localUnlocked)) }
+    }
     @Published var busy = false
     @Published var error: String?
     @Published var email = ""
@@ -83,6 +87,40 @@ final class AppModel: ObservableObject {
     /// Live sync socket (LiveSync.swift): open while unlocked on an account in the foreground.
     lazy var live = LiveSync(app: self)
 
+    enum StageEffect: Equatable { case none, startAccount, stop }
+
+    /// What a stage change does to live sync and push: entering `.unlocked` on an account starts both; leaving it stops
+    /// the socket. The offline vault has neither.
+    nonisolated static func stageEffect(from old: Stage, to new: Stage, local: Bool) -> StageEffect {
+        if new == .unlocked, old != .unlocked { return local ? .none : .startAccount }
+        if old == .unlocked, new != .unlocked { return .stop }
+        return .none
+    }
+
+    private func applyStageEffect(_ e: StageEffect) {
+        switch e {
+        case .none: break
+        case .startAccount:
+            guard debugStageName == nil else { return }   // a DEBUG frame state has no server session
+            live.start()
+            PushSync.shared.accountUnlocked(self)
+        case .stop: live.stop()
+        }
+    }
+
+    /// When the app last went to the background (nil while in the foreground). The silent-push refresh checks the
+    /// auto-lock deadline against it: the in-memory key is not used past that deadline.
+    var backgroundedAt: Date?
+    private var lifecycle: [NSObjectProtocol] = []
+
+    /// True when the app has been in the background for at least the auto-lock preset.
+    nonisolated static func autoLockPassed(backgroundedAt: Date?, now: Date, minutes: Int) -> Bool {
+        guard let b = backgroundedAt else { return false }
+        return now.timeIntervalSince(b) >= Double(minutes) * 60
+    }
+
+    var autoLockDue: Bool { Self.autoLockPassed(backgroundedAt: backgroundedAt, now: Date(), minutes: Prefs.autoLockMin) }
+
     /// True when a vault change at `revision` is news: unknown vault, or above what the item cache holds.
     func liveIsNewer(vault: String, revision: UInt64?) async -> Bool {
         guard stage == .unlocked, !localUnlocked else { return false }
@@ -108,6 +146,15 @@ final class AppModel: ObservableObject {
         if store.hasAccount { email = store.email ?? ""; stage = .locked; faceIdEnabled = store.faceIdEnabled }
         else if localExists(storage: GroupStorage.shared) { stage = .localLocked }
         if !store.hasAccount { ItemCache.clear() }   // no account on this iPhone: no item cache either, whichever path removed the account
+        let nc = NotificationCenter.default
+        lifecycle = [
+            nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.backgroundedAt = Date() }
+            },
+            nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.backgroundedAt = nil }
+            },
+        ]
         AutoFillStatus.shared.onTurnedOn = { [weak self] in await self?.writeIdentitiesOnForeground() }   // AutoFill switched on while Pass is open
         #if DEBUG
         applyDebugStage()
@@ -243,8 +290,6 @@ final class AppModel: ObservableObject {
         error = nil
         stage = .unlocked
         loadPeers()
-        live.start()
-        PushSync.shared.accountUnlocked(self)
         await loadVaults()
     }
 
@@ -270,8 +315,6 @@ final class AppModel: ObservableObject {
         Self.timing.notice("faceid_to_unlocked_ms=\(Int(Date().timeIntervalSince(matchedAt) * 1000))")
         #endif
         loadPeers()
-        live.start()
-        PushSync.shared.accountUnlocked(self)
         await loadVaults(ahead: ahead)
         #if DEBUG
         Self.timing.notice("faceid_to_loaded_ms=\(Int(Date().timeIntervalSince(matchedAt) * 1000))")
@@ -324,8 +367,6 @@ final class AppModel: ObservableObject {
         faceIdFailed = false
         stage = .unlocked
         loadPeers()
-        live.start()
-        PushSync.shared.accountUnlocked(self)
         await loadVaults(ahead: ahead)
     }
 
