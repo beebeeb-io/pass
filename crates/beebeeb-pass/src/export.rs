@@ -1,10 +1,22 @@
-//! Export: encrypted Pass file (ZIP, AES-256 entries, 7-Zip compatible) and unencrypted CSV.
+//! Export: encrypted Pass file (Beebeeb export format v2) and unencrypted CSV.
 //!
-//! # Encrypted Pass file (format `beebeeb`, version 1; task 60 imports it)
+//! # Encrypted Pass file (`.bbpass`, container version 2)
 //!
-//! A ZIP archive. Every entry is deflated and encrypted with WinZip AES-256 (AE-2) under the password the
-//! user typed for the export (the zip crate derives the key with PBKDF2-HMAC-SHA1 and a random salt per
-//! entry, as 7-Zip and WinZip do). A wrong password fails the entry's password check on read. Entries:
+//! ```text
+//! header  = "BEEBPASS" (8) || version 0x02 (1) || kdf 0x01 (1) || salt (16)
+//! file    = header || nonce (12) || AES-256-GCM(key, payload, aad = header)
+//! key     = HKDF-SHA256(Argon2id(password, salt), "beebeeb/pass/export-file/v2")
+//! payload = entry*,  entry = name_len u32 LE || name (UTF-8) || len u64 LE || bytes
+//! ```
+//!
+//! Every primitive is core's: Argon2id is `kdf::derive_master_key` (the vault's own parameters, 256 MiB,
+//! 4 passes, 2 lanes; kdf id `0x01` names them so a later file can change them), the subkey is
+//! `kdf::derive_file_subkey` and the AEAD is `encrypt::seal_raw_with_aad`. The header is the AAD, so a
+//! changed version, kdf id or salt fails like a wrong password; a flipped byte anywhere fails the tag. The
+//! password is used as typed (its UTF-8 bytes, no trimming or normalisation). The file is not a zip.
+//!
+//! Container version 1 (until 2026-12) was a zip with WinZip AES-256 entries (PBKDF2-HMAC-SHA1 x1000);
+//! the importer still reads it. The entries are the same in both:
 //!
 //! * `beebeeb-pass.json`, always first:
 //!   `{"format":"beebeeb-pass","version":1,"vaults":[{"id":"<uuid>","name":"…","icon":"…",
@@ -27,10 +39,11 @@
 //! with `=`, `+`, `-`, `@`, tab or CR gets a leading `'`, so a password that starts with `-` is changed in
 //! the CSV. The CSV is lossy by design (custom fields, passkeys and attachments are left out); the
 //! encrypted file is the lossless backup. CSV is plaintext, so it needs a step-up confirm token.
-use std::io::{Cursor, Write};
-
+use beebeeb_core::encrypt::{open_raw_with_aad, seal_raw_with_aad};
+use beebeeb_core::kdf::{FileKey, derive_file_subkey, derive_master_key};
+use rand::RngCore;
 use uuid::Uuid;
-use zip::{AesMode, CompressionMethod, ZipWriter};
+use zeroize::Zeroizing;
 
 use crate::api::PassTransport;
 use crate::attach;
@@ -92,54 +105,146 @@ async fn collect<T: PassTransport, C: PassCache>(
     Ok(out)
 }
 
-fn zip_err<E: std::fmt::Display>(e: E) -> PassError {
-    PassError::Encrypt(format!("zip: {e}"))
+/// First bytes of an encrypted Pass file.
+pub const FILE_MAGIC: &[u8; 8] = b"BEEBPASS";
+/// Container version this writer produces.
+pub const FILE_VERSION: u8 = 2;
+/// Key derivation id: core's `derive_master_key` (Argon2id, 256 MiB, 4 passes, 2 lanes).
+const KDF_CORE_ARGON2ID: u8 = 1;
+const SALT_LEN: usize = 16;
+const HEADER_LEN: usize = FILE_MAGIC.len() + 2 + SALT_LEN;
+const FILE_KEY_INFO: &[u8] = b"beebeeb/pass/export-file/v2";
+
+/// True when `bytes` start like an encrypted Pass file of container version 2 or later (not the old zip).
+pub fn is_export_file(bytes: &[u8]) -> bool {
+    bytes.starts_with(FILE_MAGIC)
+}
+
+fn file_key(password: &str, salt: &[u8]) -> Result<FileKey, PassError> {
+    let stretched = derive_master_key(password, salt)
+        .map_err(|e| PassError::Encrypt(format!("kdf: {e}")))?
+        .to_bytes();
+    Ok(derive_file_subkey(
+        &FileKey::from_bytes(*stretched),
+        FILE_KEY_INFO,
+    ))
 }
 
 /// Writes the encrypted Pass file (see the module docs). The export and the importer's round-trip test
 /// share it, so the file an importer is tested against is the file the export writes.
 pub struct ArchiveWriter {
-    zip: ZipWriter<Cursor<Vec<u8>>>,
-    password: String,
-}
-
-fn entry_opts(password: &str) -> zip::write::FileOptions<'_, 'static, ()> {
-    zip::write::FileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .with_aes_encryption(AesMode::Aes256, password)
+    key: FileKey,
+    header: [u8; HEADER_LEN],
+    payload: Zeroizing<Vec<u8>>,
 }
 
 impl ArchiveWriter {
-    /// Starts the file with its `beebeeb-pass.json` entry. The password is used as typed (its UTF-8
-    /// bytes, no trimming or normalisation); an empty one is refused.
+    /// Starts the file with its `beebeeb-pass.json` entry and derives the file key (Argon2id, so this
+    /// takes about a second). The password is used as typed; an empty one is refused.
     pub fn new(file_password: &str, json: &[u8]) -> Result<Self, PassError> {
         if file_password.is_empty() {
             return Err(PassError::Format("empty file password".into()));
         }
-        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-        zip.start_file(JSON_ENTRY, entry_opts(file_password))
-            .map_err(zip_err)?;
-        zip.write_all(json).map_err(zip_err)?;
-        Ok(Self {
-            zip,
-            password: file_password.to_string(),
-        })
+        let mut salt = [0u8; SALT_LEN];
+        rand::rngs::OsRng.fill_bytes(&mut salt);
+        let mut header = [0u8; HEADER_LEN];
+        header[..8].copy_from_slice(FILE_MAGIC);
+        header[8] = FILE_VERSION;
+        header[9] = KDF_CORE_ARGON2ID;
+        header[10..].copy_from_slice(&salt);
+        let mut w = Self {
+            key: file_key(file_password, &salt)?,
+            header,
+            payload: Zeroizing::new(Vec::with_capacity(json.len() + 64)),
+        };
+        w.entry(JSON_ENTRY, json);
+        Ok(w)
+    }
+
+    fn entry(&mut self, name: &str, bytes: &[u8]) {
+        let need = self.payload.len() + 12 + name.len() + bytes.len();
+        if need > self.payload.capacity() {
+            // Grow by hand so the old buffer (plaintext) is wiped rather than left behind by a realloc.
+            let mut bigger =
+                Zeroizing::new(Vec::with_capacity(need.max(self.payload.capacity() * 2)));
+            bigger.extend_from_slice(&self.payload);
+            self.payload = bigger;
+        }
+        self.payload
+            .extend_from_slice(&(name.len() as u32).to_le_bytes());
+        self.payload.extend_from_slice(name.as_bytes());
+        self.payload
+            .extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        self.payload.extend_from_slice(bytes);
     }
 
     /// Adds `attachments/<item id>/<n>`.
     pub fn attachment(&mut self, item_id: &Uuid, n: usize, bytes: &[u8]) -> Result<(), PassError> {
-        self.zip
-            .start_file(
-                format!("attachments/{item_id}/{n}"),
-                entry_opts(&self.password),
-            )
-            .map_err(zip_err)?;
-        self.zip.write_all(bytes).map_err(zip_err)
+        self.entry(&format!("attachments/{item_id}/{n}"), bytes);
+        Ok(())
     }
 
+    /// Seals the payload: `header || nonce || AES-256-GCM(key, payload, aad = header)`.
     pub fn finish(self) -> Result<Vec<u8>, PassError> {
-        Ok(self.zip.finish().map_err(zip_err)?.into_inner())
+        let sealed = seal_raw_with_aad(&self.key, &self.payload, &self.header)
+            .map_err(|e| PassError::Encrypt(e.to_string()))?;
+        let mut out = Vec::with_capacity(HEADER_LEN + sealed.len());
+        out.extend_from_slice(&self.header);
+        out.extend_from_slice(&sealed);
+        Ok(out)
     }
+}
+
+fn take<'a>(rest: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+    if rest.len() < n {
+        return None;
+    }
+    let (a, b) = rest.split_at(n);
+    *rest = b;
+    Some(a)
+}
+
+/// One entry of an opened file: its name and plaintext bytes (wiped on drop).
+pub type FileEntry = (String, Zeroizing<Vec<u8>>);
+
+/// Opens an encrypted Pass file of container version 2 and returns its entries in file order.
+///
+/// Not this format (no magic): `PassError::Format("not_export_file")`; an unknown version or kdf id:
+/// `PassError::Format("unsupported_export_version")`; wrong password or any changed byte:
+/// `PassError::Auth("wrong_password_or_damaged")` (AES-GCM cannot tell them apart).
+pub fn open_file(file: &[u8], file_password: &str) -> Result<Vec<FileEntry>, PassError> {
+    if !is_export_file(file) || file.len() < HEADER_LEN {
+        return Err(PassError::Format("not_export_file".into()));
+    }
+    let (header, sealed) = file.split_at(HEADER_LEN);
+    if header[8] != FILE_VERSION || header[9] != KDF_CORE_ARGON2ID {
+        return Err(PassError::Format("unsupported_export_version".into()));
+    }
+    let wrong = || PassError::Auth("wrong_password_or_damaged".into());
+    if file_password.is_empty() {
+        return Err(wrong());
+    }
+    let key = file_key(file_password, &header[10..])?;
+    let payload = Zeroizing::new(open_raw_with_aad(&key, sealed, header).map_err(|_| wrong())?);
+    // Authenticated, so a bad layout here is a writer bug, not an attack; still refuse it cleanly.
+    let bad = || PassError::Format("damaged export file".into());
+    let mut rest: &[u8] = &payload;
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let n = take(&mut rest, 4).ok_or_else(bad)?;
+        let n = u32::from_le_bytes(n.try_into().map_err(|_| bad())?) as usize;
+        let name = take(&mut rest, n).ok_or_else(bad)?;
+        let name = String::from_utf8(name.to_vec()).map_err(|_| bad())?;
+        let len = take(&mut rest, 8).ok_or_else(bad)?;
+        let len = usize::try_from(u64::from_le_bytes(len.try_into().map_err(|_| bad())?))
+            .map_err(|_| bad())?;
+        let bytes = take(&mut rest, len).ok_or_else(bad)?;
+        out.push((name, Zeroizing::new(bytes.to_vec())));
+    }
+    if out.first().map(|(n, _)| n.as_str()) != Some(JSON_ENTRY) {
+        return Err(bad());
+    }
+    Ok(out)
 }
 
 /// One vault as `(id, name, icon, items)`.
@@ -162,8 +267,8 @@ pub fn document(vaults: &[VaultDoc<'_>]) -> Result<Vec<u8>, PassError> {
 
 /// Lowest [`health::strength`] score (0-4) accepted as an export file password: "strong".
 ///
-/// WinZip AES derives its key with PBKDF2-HMAC-SHA1 x1000, which is cheap to brute-force, so the password
-/// itself must carry the strength. The generated 5-word passphrase the export screen offers passes.
+/// The file key comes from Argon2id, but a backup file can be attacked offline forever, so the password must
+/// carry real strength too. The generated 5-word passphrase the export screen offers passes.
 pub const MIN_FILE_PASSWORD_SCORE: u8 = 4;
 
 /// Refuses an empty or weak export file password (same estimator as the health report and generator).

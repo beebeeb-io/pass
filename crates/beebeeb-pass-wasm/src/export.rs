@@ -8,7 +8,8 @@ use crate::session::{PassSession, pe, uuid};
 
 #[wasm_bindgen]
 impl PassSession {
-    /// ZIP with AES-256 entries under `file_password`: `beebeeb-pass.json` + attachments.
+    /// The encrypted Pass file (`.bbpass`, Argon2id + AES-256-GCM, see `beebeeb_pass::export`) under
+    /// `file_password`: `beebeeb-pass.json` + attachments. Not a zip: save it as `application/octet-stream`.
     #[wasm_bindgen(js_name = exportEncrypted)]
     pub async fn export_encrypted(
         &mut self,

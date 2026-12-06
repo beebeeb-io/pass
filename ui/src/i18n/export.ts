@@ -38,6 +38,6 @@ export const en: Record<string, string> = {
   'export.gen.own': 'Use my own password instead',
   'export.gen.use': 'Use a generated passphrase instead',
   'export.own.hint': 'The file key is derived cheaply, so the password must be Strong. Longer is better.',
-  'export.file.enc': 'beebeeb-pass-export.zip',
+  'export.file.enc': 'beebeeb-pass-export.bbpass',
   'export.file.csv': 'beebeeb-pass-export.csv',
 }

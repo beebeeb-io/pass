@@ -434,7 +434,10 @@ pub fn guess(file_name: &str, first_bytes: &[u8]) -> Option<Format> {
         "bbpass" => return Some(Format::Beebeeb),
         _ => {}
     }
-    // zip container: 1pux (has export.data) or our own encrypted export
+    if beebeeb_pass::export::is_export_file(first_bytes) {
+        return Some(Format::Beebeeb);
+    }
+    // zip container: 1pux (has export.data) or our own old (v1) encrypted export
     if first_bytes.starts_with(b"PK") {
         return Some(if has("beebeeb") || has("bbpass") {
             Format::Beebeeb

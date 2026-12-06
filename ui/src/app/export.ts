@@ -142,7 +142,7 @@ export function exportPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
         try { bytes = await pass.exportEncrypted(ids, filePw) } catch (e) {
           throw /weak/i.test((e as Error).message) ? new ExErr('file', t('export.err.weak')) : new ExErr('acct', t('export.err.generic'))
         }
-        download(bytes, t('export.file.enc'), 'application/zip')
+        download(bytes, t('export.file.enc'), 'application/octet-stream')
       } else {
         try { bytes = await pass.exportCsv(ids, token) } catch { throw new ExErr('acct', t('export.err.generic')) }
         download(bytes, t('export.file.csv'), 'text/csv')
