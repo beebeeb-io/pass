@@ -3,7 +3,8 @@
 //! Layout: `{"version","userId","encrypted":false,"vaults":{"<shareId>":{"name","items":[{"data":
 //! {"metadata":{"name","note"},"extraFields":[…],"type","content":{…}},"state","aliasEmail","pinned",
 //! "createTime","modifyTime","files"}]}}}`; times are unix seconds, `state` 2 is trash. The vault name
-//! becomes a tag. Aliases: the alias address is kept in the notes, the alias itself cannot be created.
+//! becomes a tag and the item's source vault (`Import::item_vaults`). Aliases: the alias address is kept in
+//! the notes, the alias itself cannot be created.
 
 use std::io::Read;
 
@@ -275,17 +276,13 @@ fn literal(stream: &[u8], depth: u8) -> Result<Vec<u8>, ImportError> {
             }
             8 if depth < 4 => {
                 let (algo, data) = body.split_first().ok_or_else(|| bad("damaged PGP data"))?;
-                let mut out = Vec::new();
-                let r = match algo {
-                    0 => {
-                        out = data.to_vec();
-                        Ok(0)
-                    }
-                    1 => flate2::read::DeflateDecoder::new(data).read_to_end(&mut out),
-                    2 => flate2::read::ZlibDecoder::new(data).read_to_end(&mut out),
+                let cap = crate::limits::MAX_INFLATED_BYTES;
+                let out = match algo {
+                    0 => data.to_vec(),
+                    1 => capped(flate2::read::DeflateDecoder::new(data), cap)?,
+                    2 => capped(flate2::read::ZlibDecoder::new(data), cap)?,
                     _ => return Err(bad("unsupported PGP compression")),
                 };
-                r.map_err(|_| bad("damaged PGP data"))?;
                 return literal(&out, depth + 1);
             }
             _ => {}
@@ -391,9 +388,7 @@ fn import_plain(data: &[u8], now_ms: i64) -> Result<Import, ImportError> {
             .find(|n| n.to_lowercase().ends_with("data.json"))
             .ok_or_else(|| err("no Data.json in the zip".into()))?;
         let mut f = zip.by_name(&name).map_err(|e| err(e.to_string()))?;
-        let mut buf = Vec::new();
-        f.read_to_end(&mut buf).map_err(|e| err(e.to_string()))?;
-        buf
+        capped(&mut f, crate::limits::MAX_INFLATED_BYTES)?
     } else {
         data.to_vec()
     };
@@ -618,8 +613,43 @@ fn import_plain(data: &[u8], now_ms: i64) -> Result<Import, ImportError> {
                     };
                 }
             }
-            b.push(item);
+            b.push_in_vault(item, vault_name);
         }
     }
     Ok(b.finish())
+}
+
+/// Inflates at most `cap` bytes; more is a decompression bomb and an error.
+fn capped(r: impl Read, cap: u64) -> Result<Vec<u8>, ImportError> {
+    crate::limits::read_capped(r, cap).map_err(|e| match e {
+        Ok(()) => ImportError::Format(NAME, "the file inflates beyond what an import accepts".into()),
+        Err(_) => ImportError::Format(NAME, "damaged PGP data".into()),
+    })
+}
+
+#[cfg(test)]
+mod vault_tests {
+    use super::*;
+
+    #[test]
+    fn every_item_records_its_source_vault_in_order() {
+        let data = include_bytes!("../tests/fixtures/proton-3-vaults.json");
+        let r = import(data, 1, None).unwrap();
+        assert_eq!(r.item_vaults.len(), r.items.len());
+        for (i, it) in r.items.iter().enumerate() {
+            let v = r.vault_of(i).unwrap();
+            assert!(
+                it.tags.iter().any(|t| t == v),
+                "the vault tag stays at parse time"
+            );
+        }
+        let mut names: Vec<(&str, usize)> = r
+            .preview
+            .vaults
+            .iter()
+            .map(|(n, c)| (n.as_str(), *c))
+            .collect();
+        names.sort();
+        assert_eq!(names, vec![("Family", 2), ("Personal", 4), ("Work", 3)]);
+    }
 }

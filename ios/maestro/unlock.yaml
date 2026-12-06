@@ -4,4 +4,4 @@ appId: ${MAESTRO_APP_ID}
 - tapOn: { id: unlock-password }
 - inputText: ${PASSWORD}
 - pressKey: Enter
-- extendedWaitUntil: { visible: { id: "row-Northwind CRM" }, timeout: 30000 }
+- extendedWaitUntil: { visible: { id: tab-home }, timeout: 30000 }

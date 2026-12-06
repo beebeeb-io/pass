@@ -3,8 +3,8 @@
 //! Pure functions, no I/O. Matching, in order: the stored `import_source_id` (the source app's own item id,
 //! namespaced by exporter), else a fingerprint of (type, normalised title, normalised username, first url
 //! host + path). Each existing item is used at most once per import, so a vault holding two items with the
-//! same fingerprint pairs them with two imported ones, in order. Trashed items never match: a re-import
-//! after a clean-up brings the items back as new ones.
+//! same fingerprint pairs them with two imported ones, in order. A live imported item never matches a trashed
+//! one: a re-import after a clean-up brings the items back as new ones. [`Matcher`] matches across vaults.
 
 use std::collections::{HashMap, HashSet};
 
@@ -131,7 +131,8 @@ fn merged(old: &Item, new: &Item, now_ms: i64) -> Item {
     m.favorite = new.favorite || old.favorite;
     m.pinned = old.pinned;
     m.archived = old.archived;
-    m.trashed = None;
+    // A trashed item only ever pairs with a trashed one: it stays in the trash since the first time.
+    m.trashed = new.trashed.and(old.trashed.or(new.trashed));
     m.attachments = old.attachments.clone();
     if new.passkeys.is_empty() {
         m.passkeys = old.passkeys.clone();
@@ -154,69 +155,155 @@ fn merged(old: &Item, new: &Item, now_ms: i64) -> Item {
     m
 }
 
-/// Plans `import` against the vault's `existing` live items. With `update` false every item is added.
+/// Plans `import` against one vault's `existing` items. With `update` false every item is added.
 pub fn plan(existing: &[(Uuid, Item)], import: &Import, update: bool, now_ms: i64) -> Plan {
-    let mut p = Plan::default();
-    if !update {
-        for it in &import.items {
-            p.actions.push(Action::Add(it.clone()));
-        }
-        p.added = p.actions.len();
-        return p;
-    }
-    let live: Vec<&(Uuid, Item)> = existing
-        .iter()
-        .filter(|(_, i)| i.trashed.is_none())
-        .collect();
-    let mut by_source: HashMap<&str, Vec<usize>> = HashMap::new();
-    let mut by_fp: HashMap<String, Vec<usize>> = HashMap::new();
-    for (n, (_, it)) in live.iter().enumerate() {
-        if let Some(s) = source_id(it) {
-            by_source.entry(s).or_default().push(n);
-        }
-        by_fp.entry(fingerprint(it)).or_default().push(n);
-    }
-    let old_keys: Vec<String> = live.iter().map(|(_, i)| content_key(i)).collect();
-    let mut taken = vec![false; live.len()];
-    let mut matched_any: HashSet<usize> = HashSet::new();
-    let mut seen_incoming: HashSet<String> = HashSet::new();
-
-    for it in &import.items {
-        // Two identical items in one import are one item.
-        if !seen_incoming.insert(content_key(it)) {
-            p.identical_in_file += 1;
-            continue;
-        }
-        let bucket: &[usize] = source_id(it)
-            .and_then(|s| by_source.get(s))
-            .filter(|b| !b.is_empty())
-            .or_else(|| by_fp.get(&fingerprint(it)))
-            .map_or(&[], Vec::as_slice);
-        matched_any.extend(bucket.iter().copied());
-        let free = || bucket.iter().copied().filter(|n| !taken[*n]);
-        // The candidate whose content already equals the import wins, else the first free one.
-        let pick = free()
-            .find(|n| content_key(&merged(&live[*n].1, it, live[*n].1.updated)) == old_keys[*n])
-            .or_else(|| free().next());
-        let Some(n) = pick else {
-            p.actions.push(Action::Add(it.clone()));
-            p.added += 1;
-            continue;
-        };
-        taken[n] = true;
-        let (id, old) = (live[n].0, &live[n].1);
-        let mut next = merged(old, it, old.updated);
-        if content_key(&next) == old_keys[n] {
-            p.actions.push(Action::Unchanged(id));
-            p.unchanged += 1;
-        } else {
-            next.updated = now_ms;
-            p.actions.push(Action::Update { id, item: next });
-            p.updated += 1;
-        }
-    }
-    p.duplicates_found = matched_any.iter().filter(|n| !taken[**n]).count();
+    let here = Uuid::nil();
+    let mut m = Matcher::new(
+        existing
+            .iter()
+            .map(|(id, i)| (here, *id, i.clone()))
+            .collect(),
+    );
+    let mut p = m.plan(&here, &import.items, update, now_ms);
+    p.duplicates_found = m.duplicates_found();
     p
+}
+
+/// An existing item and where it sits: (vault id, item id, item).
+pub type Existing = (Uuid, Uuid, Item);
+
+/// Matches imported items against the existing items of SEVERAL vaults, for imports that write more than
+/// one vault (Proton's vaults kept as vaults) and for re-imports whose earlier run put the items in
+/// another vault (an earlier build wrote everything into one vault; a later run keeps the source vaults).
+///
+/// Candidates in the target vault come first, then the other vaults' (an item of an earlier import found
+/// in another vault is updated where it sits, never moved: an import deletes nothing). Each existing item
+/// is used at most once across every `plan` call of one `Matcher`. A live imported item never matches a
+/// trashed one (a re-import after a clean-up brings the items back as new ones); a trashed imported item
+/// (sources that export their trash, as Proton does) only matches a trashed one, so a re-import does not
+/// add the trash again.
+pub struct Matcher {
+    pool: Vec<Existing>,
+    by_source: HashMap<String, Vec<usize>>,
+    by_fp: HashMap<String, Vec<usize>>,
+    old_keys: Vec<String>,
+    taken: Vec<bool>,
+    matched: HashSet<usize>,
+}
+
+impl Matcher {
+    /// `pool` in a stable order (oldest first): "the first match" is the first in it.
+    pub fn new(pool: Vec<Existing>) -> Self {
+        let mut by_source: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_fp: HashMap<String, Vec<usize>> = HashMap::new();
+        for (n, (_, _, it)) in pool.iter().enumerate() {
+            if let Some(s) = source_id(it) {
+                by_source.entry(s.to_string()).or_default().push(n);
+            }
+            by_fp.entry(fingerprint(it)).or_default().push(n);
+        }
+        let old_keys = pool.iter().map(|(_, _, i)| content_key(i)).collect();
+        let taken = vec![false; pool.len()];
+        Self {
+            pool,
+            by_source,
+            by_fp,
+            old_keys,
+            taken,
+            matched: HashSet::new(),
+        }
+    }
+
+    /// Live existing items in the pool (every vault it holds).
+    pub fn live(&self) -> usize {
+        self.pool
+            .iter()
+            .filter(|(_, _, i)| i.trashed.is_none())
+            .count()
+    }
+
+    /// Existing items that matched an imported one but were not the one updated, over every call so far.
+    pub fn duplicates_found(&self) -> usize {
+        self.matched.iter().filter(|n| !self.taken[**n]).count()
+    }
+
+    /// The vault an `Update` / `Unchanged` id of this matcher's plans sits in.
+    pub fn vault_of(&self, id: &Uuid) -> Option<Uuid> {
+        self.pool
+            .iter()
+            .find(|(_, i, _)| i == id)
+            .map(|(v, _, _)| *v)
+    }
+
+    /// Plans `items` going to `target`. With `update` false every item is added. `duplicates_found` of the
+    /// returned plan is left 0: ask [`Matcher::duplicates_found`] once every vault is planned.
+    pub fn plan(&mut self, target: &Uuid, items: &[Item], update: bool, now_ms: i64) -> Plan {
+        let mut p = Plan::default();
+        if !update {
+            for it in items {
+                p.actions.push(Action::Add(it.clone()));
+            }
+            p.added = p.actions.len();
+            return p;
+        }
+        let mut seen_incoming: HashSet<String> = HashSet::new();
+        for it in items {
+            // Two identical items in one import are one item.
+            if !seen_incoming.insert(content_key(it)) {
+                p.identical_in_file += 1;
+                continue;
+            }
+            let trashed = it.trashed.is_some();
+            let bucket: Vec<usize> = source_id(it)
+                .and_then(|s| self.by_source.get(s))
+                .filter(|b| !b.is_empty())
+                .or_else(|| self.by_fp.get(&fingerprint(it)))
+                .map_or_else(Vec::new, |b| {
+                    b.iter()
+                        .copied()
+                        .filter(|n| self.pool[*n].2.trashed.is_some() == trashed)
+                        .collect()
+                });
+            self.matched.extend(bucket.iter().copied());
+            let pick = {
+                let me: &Matcher = self;
+                let free = |here: bool| {
+                    bucket
+                        .iter()
+                        .copied()
+                        .filter(move |n| !me.taken[*n] && (me.pool[*n].0 == *target) == here)
+                };
+                let same = |n: &usize| {
+                    let old = &me.pool[*n].2;
+                    content_key(&merged(old, it, old.updated)) == me.old_keys[*n]
+                };
+                // In the target vault first, then elsewhere; in each, the candidate whose content already
+                // equals the import wins, else the first free one.
+                free(true)
+                    .find(same)
+                    .or_else(|| free(true).next())
+                    .or_else(|| free(false).find(same))
+                    .or_else(|| free(false).next())
+            };
+            let Some(n) = pick else {
+                p.actions.push(Action::Add(it.clone()));
+                p.added += 1;
+                continue;
+            };
+            self.taken[n] = true;
+            let (id, old) = (self.pool[n].1, &self.pool[n].2);
+            let mut next = merged(old, it, old.updated);
+            if content_key(&next) == self.old_keys[n] {
+                p.actions.push(Action::Unchanged(id));
+                p.unchanged += 1;
+            } else {
+                next.updated = now_ms;
+                p.actions.push(Action::Update { id, item: next });
+                p.updated += 1;
+            }
+        }
+        p
+    }
 }
 
 /// Items an import wrote, for the clean-up: those carrying the import marker, and (as a best guess for
@@ -248,7 +335,7 @@ pub fn cleanup_candidates(items: &[(Uuid, Item)], min_batch: usize) -> (Vec<Uuid
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{import, Format};
+    use crate::{Format, import};
     use beebeeb_pass::model::{Field, FieldKind, ItemType};
     use serde_json::json;
 
@@ -430,6 +517,123 @@ mod tests {
         assert!(i.tags.contains(&"mine".to_string()));
         assert!(i.tags.contains(&"from-file-2".to_string()));
         assert!(!i.tags.contains(&"from-file".to_string()));
+    }
+
+    /// The pool of several vaults after applying a plan for `target` (what the session writes).
+    fn apply_in(pool: &mut Vec<Existing>, target: Uuid, p: &Plan) {
+        for a in &p.actions {
+            match a {
+                Action::Add(i) => pool.push((target, Uuid::new_v4(), i.clone())),
+                Action::Update { id, item } => {
+                    pool.iter_mut().find(|(_, v, _)| v == id).unwrap().2 = item.clone()
+                }
+                Action::Unchanged(_) => {}
+            }
+        }
+    }
+
+    #[test]
+    fn keep_vaults_reimport_adds_nothing_in_any_vault() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let ia = doc((0..30).map(login).collect()).items;
+        let ib = doc((30..50).map(login).collect()).items;
+        let mut pool: Vec<Existing> = Vec::new();
+        let mut m = Matcher::new(pool.clone());
+        let pa = m.plan(&a, &ia, true, 2_000);
+        let pb = m.plan(&b, &ib, true, 2_000);
+        apply_in(&mut pool, a, &pa);
+        apply_in(&mut pool, b, &pb);
+        assert_eq!(pool.len(), 50);
+
+        let mut m = Matcher::new(pool.clone());
+        let pa = m.plan(&a, &ia, true, 3_000);
+        let pb = m.plan(&b, &ib, true, 3_000);
+        assert_eq!((counts(&pa), counts(&pb)), ((0, 0, 30), (0, 0, 20)));
+        assert_eq!(m.duplicates_found(), 0);
+    }
+
+    #[test]
+    fn items_of_an_earlier_single_vault_import_are_updated_where_they_sit() {
+        // The bug (TestFlight 2064): ~974 Proton items imported by an earlier build into the default vault, the
+        // vault names as tags; the same file again with "keep vaults" and "Update matching items" on added every
+        // item a second time into the new named vaults, because matching only looked in the target vault.
+        let (default, work, family) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut first = doc((0..40).map(login).collect());
+        for (n, it) in first.items.iter_mut().enumerate() {
+            it.tags.push(if n < 25 { "Work" } else { "Family" }.into());
+            // What the earlier build stored: no import bookkeeping at all.
+            it.extra.clear();
+        }
+        let mut pool: Vec<Existing> = Vec::new();
+        let p = Matcher::new(Vec::new()).plan(&default, &first.items, false, 2_000);
+        apply_in(&mut pool, default, &p);
+        let ids: Vec<Uuid> = pool.iter().map(|(_, i, _)| *i).collect();
+
+        let again = doc((0..40).map(login).collect()).items;
+        let mut m = Matcher::new(pool.clone());
+        let pw = m.plan(&work, &again[..25], true, 3_000);
+        let pf = m.plan(&family, &again[25..], true, 3_000);
+        assert_eq!((pw.added, pf.added), (0, 0), "nothing is added again");
+        assert_eq!(pw.updated + pw.unchanged, 25);
+        assert_eq!(pf.updated + pf.unchanged, 15);
+        assert_eq!(m.duplicates_found(), 0);
+        for a in pw.actions.iter().chain(&pf.actions) {
+            let id = match a {
+                Action::Update { id, .. } | Action::Unchanged(id) => *id,
+                Action::Add(_) => unreachable!(),
+            };
+            assert_eq!(m.vault_of(&id), Some(default), "updated in place");
+        }
+        apply_in(&mut pool, work, &pw);
+        apply_in(&mut pool, family, &pf);
+        assert_eq!(pool.iter().map(|(_, i, _)| *i).collect::<Vec<_>>(), ids);
+
+        // A third run matches the same items again: still nothing added.
+        let mut m = Matcher::new(pool);
+        let pw = m.plan(&work, &again[..25], true, 4_000);
+        let pf = m.plan(&family, &again[25..], true, 4_000);
+        assert_eq!((pw.added, pf.added), (0, 0));
+        assert_eq!((pw.unchanged, pf.unchanged), (25, 15));
+    }
+
+    #[test]
+    fn the_target_vault_wins_over_a_copy_elsewhere() {
+        let (a, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let items = doc(vec![login(1)]).items;
+        let mut pool: Vec<Existing> = Vec::new();
+        // The same item in another vault first (older), then in the target.
+        let p = Matcher::new(Vec::new()).plan(&other, &items, false, 1_000);
+        apply_in(&mut pool, other, &p);
+        let p = Matcher::new(Vec::new()).plan(&a, &items, false, 2_000);
+        apply_in(&mut pool, a, &p);
+        let mut m = Matcher::new(pool.clone());
+        let p = m.plan(&a, &items, true, 3_000);
+        let Action::Unchanged(id) = p.actions[0] else {
+            panic!("{:?}", p.actions[0])
+        };
+        assert_eq!(m.vault_of(&id), Some(a));
+        assert_eq!(
+            m.duplicates_found(),
+            1,
+            "the other copy is reported, not touched"
+        );
+    }
+
+    #[test]
+    fn trashed_items_in_the_file_are_not_added_again() {
+        let mut imp = doc((0..6).map(login).collect());
+        for it in imp.items.iter_mut().take(2) {
+            it.trashed = Some(1_650_000_000_000);
+        }
+        let mut vault = Vec::new();
+        let p = plan(&vault, &imp, true, 2_000);
+        apply(&mut vault, &p);
+        let p = plan(&vault, &imp, true, 3_000);
+        assert_eq!(counts(&p), (0, 0, 6));
+        // A live item in the file still does not revive one the user trashed: it comes back as new.
+        vault[5].1.trashed = Some(9);
+        let p = plan(&vault, &imp, true, 4_000);
+        assert_eq!((p.added, p.unchanged), (1, 5));
     }
 
     #[test]

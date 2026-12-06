@@ -20,6 +20,7 @@ pub mod health;
 pub mod history;
 pub mod http;
 pub mod link;
+pub mod live;
 pub mod local;
 pub mod lock;
 pub mod merge;
@@ -43,5 +44,6 @@ pub mod transport;
 pub mod travel;
 pub mod upgrade;
 pub mod usage;
+pub mod vault_delete;
 
 pub use error::{PassError, TransportError};

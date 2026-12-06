@@ -194,7 +194,7 @@ struct SendLinksView: View {
                             .buttonStyle(.plain).disabled(revoking != nil)
                             .accessibilityIdentifier("send-active-\(model.titles[r.id] ?? r.id)")
                             .accessibilityHint("Opens the choice to revoke this link")
-                            .swipeActions { Button("Revoke", role: .destructive) { Task { await revoke(r) } } }
+                            .swipeActions { Button("Revoke", systemImage: "xmark.circle", role: .destructive) { Task { await revoke(r) } } }
                     }
                 } header: { Text("Active").font(.footnote).textCase(.uppercase).sectionText().accessibilityIdentifier("send-active-head") }
                 footer: { if finished.isEmpty { hint } }

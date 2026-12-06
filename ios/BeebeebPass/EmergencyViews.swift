@@ -478,6 +478,7 @@ struct EmergencyGrantView: View {
     @State private var vaults: [EmergencyVault]?
     @State private var openError: String?
     @State private var showVault = false
+    @State private var gate: IdentityRequest?
 
     var body: some View {
         ScrollView {
@@ -496,6 +497,7 @@ struct EmergencyGrantView: View {
         .background(t.bg)
         .navigationTitle("Emergency access").navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("emergency-grant-screen")
+        .identityGate($gate)
         .refreshable { await model.refresh(app: app) }
         .navigationDestination(isPresented: $showVault) {
             if let g = model.grant(grantId) { EmergencyVaultView(owner: model.who(g), vaults: vaults ?? []) }
@@ -565,7 +567,11 @@ struct EmergencyGrantView: View {
             ringLine(g, String(localized: "\(g.waitDays)-day wait you set for them. Pass emails you each day until it ends."))
             PrimaryButton(title: String(localized: "Deny the request"), busy: working == "deny", id: "emergency-deny") { Task { await decide(g, approve: false) } }
                 .disabled(working != nil)
-            GlassButton(title: String(localized: "Allow now"), id: "emergency-allow") { Task { await decide(g, approve: true) } }
+            GlassButton(title: String(localized: "Allow now"), id: "emergency-allow") {
+                // Allowing releases the vault to the contact at once: biometrics (no passcode) or the password first.
+                gate = .destructive("reauth-emergency", title: String(localized: "Allow emergency access"),
+                                    reason: String(localized: "Allow emergency access")) { _ in await decide(g, approve: true) }
+            }
                 .tint(t.text).disabled(working != nil)
         case "released":
             heading(g, String(localized: "\(who) can open your vault"),

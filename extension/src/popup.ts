@@ -1,7 +1,7 @@
 import { logoMark } from '../../ui/src/logo.ts'
 import { errMessage } from '../../ui/src/pass.ts'
 import { plainError } from '../../ui/src/pass/core.ts'
-import { groupCode, filterItems, groupByLetter, viewOf, GROUP_LABEL, pushRecent, recentRows, siteRows, subtitle, TYPE_LABEL } from '../../ui/src/list.ts'
+import { groupCode, filterItems, groupByLetter, viewOf, GROUP_LABEL, recentRows, usageKey, siteRows, subtitle, TYPE_LABEL } from '../../ui/src/list.ts'
 import { blankItem, CONFLICT_MSG } from '../../ui/src/edit.ts'
 import { leaveSignal, remotePass } from './remote.ts'
 import { lockOnLeave } from './immediate-lock.ts'
@@ -307,23 +307,17 @@ async function vaultScreen() {
     return show(lockup(), errorView((e as Error).message))
   }
   const list = h('div', { class: 'list' })
-  const recentKey = `recent:${vault.id}`
-  const recentIds: string[] = ((await chrome.storage.local.get(recentKey))[recentKey] as string[] | undefined) ?? []
+  const used = await pass.lastUsed(vault.id)
   let tabUrl = ''
   try { tabUrl = (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.url ?? '' } catch { /* no tab access */ }
   const here = tabUrl ? siteRows(rows, tabUrl) : []
-  const open = (r: ItemRow) => {
-    const next = pushRecent(recentIds, r.id)
-    recentIds.splice(0, recentIds.length, ...next)
-    void chrome.storage.local.set({ [recentKey]: next })
-    itemScreen(vault.id, r, back)
-  }
+  const open = (r: ItemRow) => itemScreen(vault.id, r, back)
   const chips = h('div', { class: 'chips' })
   const hasCodes = rows.some((r) => r.item.totp)
   const kinds: (ItemType | 'all' | 'codes')[] = ['all', ...(Object.keys(GROUP_LABEL) as ItemType[]).filter((t) => rows.some((r) => r.item.type === t)), ...(hasCodes ? ['codes' as const] : [])]
   const chipLabel = (t: string) => (t === 'all' ? 'All' : t === 'codes' ? 'Codes' : GROUP_LABEL[t as ItemType])
   const quickCopy = async (r: ItemRow) => {
-    try { const st = await pass.totp(r.item.totp!); await navigator.clipboard.writeText(st.code); await pass.touch(); toast('Code copied') }
+    try { const st = await pass.totp(r.item.totp!); await navigator.clipboard.writeText(st.code); await pass.touch(); void pass.recordUse(vault.id, r.id, usageKey(r.item), Date.now()); toast('Code copied') }
     catch { toast('Could not copy') }
   }
   const row = (r: ItemRow, code = false) => h('button', { class: 'row' + (code ? ' quick' : ''), title: code ? 'Copy code' : '', onclick: () => (code && r.item.totp ? void quickCopy(r) : open(r)) },
@@ -344,7 +338,7 @@ async function vaultScreen() {
     if (type === 'all' && !q.trim()) {
       const hereShown = shown.filter((r) => here.some((x) => x.id === r.id))
       if (hereShown.length) pre.push(...grp('For this site', hereShown))
-      const rec = recentRows(shown, recentIds).filter((r) => !hereShown.some((x) => x.id === r.id))
+      const rec = recentRows(shown, used).filter((r) => !hereShown.some((x) => x.id === r.id))
       if (rec.length) pre.push(...grp('Recent', rec))
     }
     // All: logins by letter, then Cards / Identities / Notes as their own sections. A single kind: by letter.
@@ -430,7 +424,7 @@ function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
   onEsc = back
   const it: Item = r.item
   const revealed = new Set<string>()
-  const copy = async (value: string) => { await navigator.clipboard.writeText(value); await pass.touch(); toast('Copied') }
+  const copy = async (value: string) => { await navigator.clipboard.writeText(value); await pass.touch(); void pass.recordUse(vaultId, r.id, usageKey(it), Date.now()); toast('Copied') }
   const sendLink = async () => {
     try {
       const l = await pass.sendCreate(vaultId, r.id, 86400, 1)
@@ -552,5 +546,8 @@ async function render() {
   else if (s === 'locked') await unlockScreen()
   else await vaultScreen()
 }
+
+// Another device changed a vault: re-render, only while the plain list is shown (never over a form or a sign-in).
+chrome.runtime.onMessage?.addListener((m, sender) => { if (sender.id === chrome.runtime.id && m?.t === 'bb-vault-changed' && !onEsc && app.querySelector('.search')) void render().catch(() => undefined); return false })
 
 render().catch(async (e) => { if (await notEnabledInstead().catch(() => false)) return; if (isAuthDead(e)) return sessionEndedScreen(); show(lockup(), errorView(String(e))) })

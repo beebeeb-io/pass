@@ -38,7 +38,7 @@ final class CredentialExchangeTests: XCTestCase {
 
     /// The exchange path is titled with the sending app, never "Apple Passwords (direct)"; a file import keeps its name.
     func testExchangeTitleNamesTheSendingApp() {
-        let prev = ImportPreview(total: 1, logins: 1, notes: 0, cards: 0, identities: 0, other: 0, skipped: [], collections: [])
+        let prev = ImportPreview(total: 1, logins: 1, notes: 0, cards: 0, identities: 0, other: 0, skipped: [], collections: [], vaults: [])
         let cx = ImportPending(source: .appleDirect, fileName: "Proton Pass", size: 1, data: Data(), preview: prev)
         XCTAssertEqual(cx.title, "Import from Proton Pass")
         let file = ImportPending(source: .apple, fileName: "Passwords.csv", size: 1, data: Data(), preview: prev)

@@ -57,3 +57,19 @@ fn proton_pgp_encrypted() {
         ));
     }
 }
+
+#[test]
+fn bitwarden_kdf_cost_above_the_bound_is_refused() {
+    use beebeeb_pass_import::{import, Format};
+    for doc in [
+        r#"{"encrypted":true,"passwordProtected":true,"salt":"s","kdfType":0,"kdfIterations":4000000000,"encKeyValidation_DO_NOT_EDIT":"x","data":"x"}"#,
+        r#"{"encrypted":true,"passwordProtected":true,"salt":"s","kdfType":1,"kdfIterations":3,"kdfMemory":100000,"kdfParallelism":4,"encKeyValidation_DO_NOT_EDIT":"x","data":"x"}"#,
+        r#"{"encrypted":true,"passwordProtected":true,"salt":"s","kdfType":1,"kdfIterations":100000,"kdfMemory":64,"kdfParallelism":4,"encKeyValidation_DO_NOT_EDIT":"x","data":"x"}"#,
+    ] {
+        let r = import(Format::BitwardenJson, doc.as_bytes(), 0, Some("pw"));
+        assert!(
+            matches!(r, Err(beebeeb_pass_import::ImportError::Format(_, ref m)) if m.contains("above what")),
+            "{r:?}"
+        );
+    }
+}

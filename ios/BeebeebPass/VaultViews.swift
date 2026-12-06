@@ -3,41 +3,87 @@ import SwiftUI
 /// PI-03: vault list on system chrome (large title, toolbar, searchable, inset-grouped list). The tab bar is MainTabs.
 struct VaultListView: View {
     @EnvironmentObject var app: AppModel
+    /// What the list shows (Interfaces): the selected vault, or every vault (optionally one type). Read from 09 on.
+    let scope: ListScope
+    init(scope: ListScope = .selectedVault) { self.scope = scope }
     @Environment(\.theme) private var t
     @State private var query = ""
     @State private var sharingRow: VaultItem?
+    @State private var movingRow: VaultItem?
     @State private var deleting: VaultItem?
     @State private var adding = false
     @StateObject private var shares = ShareModel()
     @State private var sharedOpen = false
     @Environment(\.scenePhase) private var phase
+    @State private var wasBackgrounded = false   // reload on .active only after a real .background; the live socket covers inactive flips
     @State private var sharingVault = false
     @State private var chip = "All"
     @State private var vaultsOpen = false
     /// Where the "<vault> · n items" line sits in the window, and whether this list is the page on screen.
-    @State private var subtitleFrame = CGRect.zero
+    /// A reference box, not @State: the subtitle's window frame changes on every scroll frame (the large title collapses), and a
+    /// state write re-rendered the whole list at 60 Hz (measured: VaultList body 360x in 8 s of scrolling, pass-ios-items-autofill 07).
+    @State private var subtitleFrame = FrameBox()
     @State private var onScreen = false
     /// The list's width. The bar centres the line's item, so the item is as wide as the page minus the large title's
     /// 16 pt margins and the line sits at its leading edge, under the title.
     @State private var pageWidth: CGFloat = 0
     /// Interfaces 6f: "" all types, "passkey" items with a passkey, else an item `type`. Written by VaultsSheet's TYPES
     /// section and by the chips; search ignores it and keeps its own scope chip.
-    @AppStorage("vault-type-filter") private var typeFilter = ""
+    @AppStorage("vault-type-filter") private var storedTypeFilter = ""
+    @ObservedObject private var index = VaultIndex.shared
+    @State private var opening = false
+    private var allScope: Bool { if case .allVaults = scope { return true } else { return false } }
+    /// The type an all-vaults list is limited to; the selected vault's list reads the shared filter instead.
+    private var typeFilter: String { allScope ? "" : storedTypeFilter }
+    /// The items the list works on; an all-vaults list of one type holds only that type, so search stays inside it.
+    private var source: [VaultItem] {
+        guard case .allVaults(let t) = scope else { return app.items }
+        switch t ?? "" {
+        case "": return index.all
+        case "passkey": return index.all.filter { $0.item.hasPasskey }
+        case "favorite": return index.all.filter { $0.item.favorite }
+        case let k: return index.all.filter { $0.item.type == k }
+        }
+    }
+    private var scopeTitle: Text {
+        guard case .allVaults(let t) = scope else {
+            // One vault's list (from the Vaults tab): its name, not the word "Vault" (rc3).
+            if let name = app.selected?.name, !name.isEmpty { return Text(verbatim: name) }
+            return Text("Vault")
+        }
+        return Text(Self.typeTitle(t))
+    }
+    private static func typeTitle(_ t: String?) -> LocalizedStringKey {
+        switch t {
+        case nil, "": return "All items"
+        case "login": return "Logins"
+        case "note": return "Notes"
+        case "card": return "Cards"
+        case "server": return "Servers"
+        case "ssh": return "SSH keys"
+        case "api_credential": return "API credentials"
+        case "passkey": return "Passkeys"
+        case "favorite": return "Favorites"
+        default: return "All items"
+        }
+    }
+    private func vaultName(_ r: VaultItem) -> String? { allScope ? index.vault(of: r)?.name : nil }
     /// Search result, letter groups, typed list and reused count, worked out once per change of items, query, type or chip.
     @State private var cache = VaultListCache()
-    private var view: VaultListCache.Snapshot { cache.snapshot(items: app.items, query: query, chip: chip, typeFilter: typeFilter) }
+    private var view: VaultListCache.Snapshot { cache.snapshot(items: source, query: query, chip: chip, typeFilter: typeFilter) }
     /// PI-03b: after unlock the pull is running and nothing has arrived yet.
-    private var loading: Bool { app.busy && app.items.isEmpty }
-    private static let chips = ["All", "Logins", "Notes", "Servers", "Cards"]
-    private static let chipKeys = ["All": "", "Logins": "login", "Notes": "note", "Servers": "server", "Cards": "card"]
+    private var loading: Bool { allScope ? index.loading && index.all.isEmpty : app.busy && app.items.isEmpty }
+    private static let chips = ["All", "Logins", "Notes", "Servers", "Cards", "Passkeys"]
+    private static let chipKeys = ["All": "", "Logins": "login", "Notes": "note", "Servers": "server", "Cards": "card", "Passkeys": "passkey"]
     private func ofType(_ i: VaultItem) -> Bool {
         switch typeFilter {
         case "": return true
-        case "passkey": return !i.item.passkeys.isEmpty
+        case "passkey": return i.item.hasPasskey
         default: return i.item.type == typeFilter
         }
     }
     private var subtitle: String {
+        if allScope { return String(AttributedString(localized: "^[\(view.typed.count) item](inflect: true)", comment: "Line under the title of an all-vaults list: how many items it shows").characters) }
         let place = app.localUnlocked ? String(localized: "On this iPhone only") : app.selected?.name ?? String(localized: "Personal", comment: "Name of the default vault")
         if loading { return place }
         // AttributedString applies the plural agreement; String(localized:) alone leaves the markup in.
@@ -70,26 +116,29 @@ struct VaultListView: View {
     private var plainTop: Bool { typeFilter.isEmpty && query.isEmpty }
     private var searching: Bool { !query.isEmpty }
     /// PI-03d / PI-03i: while searching the scope chips read "All vaults", "Logins", "Notes", "Servers".
-    private var chipList: [String] { searching ? Array(Self.chips.dropLast()) : Self.chips }
+    private var chipList: [String] { searching ? Array(Self.chips.dropLast(2)) : Self.chips }
     private func chipTitle(_ c: String) -> LocalizedStringKey {
         switch c {
         case "All": return searching ? "All vaults" : "All"
         case "Logins": return "Logins"
         case "Notes": return "Notes"
         case "Servers": return "Servers"
+        case "Passkeys": return "Passkeys"
         default: return "Cards"
         }
     }
 
     var body: some View {
-        let v = view
+        let v = Perf.time("VaultList.view") { view }
+        Perf.body("VaultList", source.count)
         return List {
+            if !allScope {
             Section {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.sm) {
                         ForEach(chipList, id: \.self) { c in
-                            Button { if searching { chip = c } else { typeFilter = Self.chipKeys[c] ?? "" } } label: {
-                                Text(chipTitle(c)).font(.footnote.weight(.semibold))
+                            Button { if searching { chip = c } else { storedTypeFilter = Self.chipKeys[c] ?? "" } } label: {
+                                Text(chipTitle(c)).font(.footnote.weight(.semibold)).lineLimit(1).fixedSize()
                                     .foregroundStyle(chipOn(c) ? t.surface : t.textSecondary)
                                     .padding(.horizontal, Space.md).padding(.vertical, 6)
                                     .background(chipOn(c) ? t.text : t.tile, in: Capsule())
@@ -99,12 +148,14 @@ struct VaultListView: View {
                                 .accessibilityIdentifier("chip-\(c)")
                         }
                     }
+                    .padding(.horizontal, Space.lg)   // inside the scroll, so the last chip scrolls fully into view
                 }
                 .padding(.bottom, Space.sm)   // PI-03: 8 pt between the chips and the Health card
                 .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
             .listSectionSeparator(.hidden).listRowSeparator(.hidden).listSectionSpacing(Space.xs)
-            if plainTop && !loading {   // PI-03b: chips, then the placeholder card only
+            }
+            if plainTop && !loading && !allScope {   // PI-03b: chips, then the placeholder card only
                 Section {
                     do {
                         HStack(spacing: Space.md) {
@@ -153,12 +204,16 @@ struct VaultListView: View {
                     .listRowBackground(Color.clear)
                 }
             }
-            if showLeft {
+            if showLeft && !allScope {
                 Section { LeftVaultView(from: shares.leftVault?.fromEmail ?? "").frame(minHeight: 360).listRowBackground(Color.clear) }
             } else if loading {
                 Section { LoadingRows() }
-            } else if app.items.isEmpty && !app.busy {
-                Section { Text("No items yet.").foregroundStyle(t.textTertiary).frame(maxWidth: .infinity).listRowBackground(Color.clear) }
+            } else if source.isEmpty && !(allScope ? index.loading : app.busy) {
+                Section {
+                    ContentUnavailableView("No items yet", systemImage: "key",
+                                           description: Text(allScope ? "Nothing of this kind in your vaults." : "Add an item to this vault with the + button."))
+                        .listRowBackground(Color.clear).accessibilityIdentifier("vault-empty")
+                }
             }
             if searching && !v.filtered.isEmpty {
                 Section {
@@ -185,29 +240,34 @@ struct VaultListView: View {
         .listStyle(.insetGrouped)
         .tint(t.textSecondary)   // PI-03: the A-Z index is grey; the bar's buttons sit outside the list and keep the app tint
         .environment(\.defaultMinListRowHeight, 1).environment(\.defaultMinListHeaderHeight, 1)   // the chips row is as tall as its chips plus its own 8 pt
-        .background(WindowTap(frame: subtitleFrame, active: onScreen && !searching) { vaultsOpen = true })
+        .background(WindowTap(box: subtitleFrame, active: onScreen && !searching && !allScope) { vaultsOpen = true })
         .onAppear { onScreen = true }.onDisappear { onScreen = false }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .listSectionIndexVisibility(searching ? .hidden : .visible)
         .accessibilityIdentifier("vault-list")
-        .navigationTitle("Vault")
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: loading ? Text("Search", comment: "Placeholder of the vault search field while the vault loads") : Text("Search ^[\(app.items.count) item](inflect: true)", comment: "Placeholder of the vault search field"))
+        .navigationTitle(scopeTitle)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: loading ? Text("Search", comment: "Placeholder of the vault search field while the vault loads") : Text("Search ^[\(source.count) item](inflect: true)", comment: "Placeholder of the vault search field"))
         .toolbar {
             // PI-03 / PI-O03 / PI-03h: the "<vault> · n items" line with the frame's chevron sits between the title and
             // the search field and opens Vaults and types. The bar's large-title area delivers no taps to SwiftUI, so
             // WindowTap opens the sheet for a tap inside this line's frame.
             ToolbarItem(placement: .largeSubtitle) {
+                if allScope {
+                    Text(subtitle).font(.body).foregroundStyle(t.text).accessibilityIdentifier("vault-subtitle")
+                        .frame(width: pageWidth > 32 ? pageWidth - 32 : nil, alignment: .leading)
+                } else {
                 Button { vaultsOpen = true } label: {
                     Label(subtitle, systemImage: "chevron.down").labelStyle(TrailingIconLabel())
                         .font(.body).foregroundStyle(t.text).contentShape(Rectangle())
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { subtitleFrame = $0 }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { subtitleFrame.frame = $0 }
                 }
                 .buttonStyle(.plain).accessibilityHint("Opens vaults and types").accessibilityIdentifier("vault-subtitle")
-                .onDisappear { subtitleFrame = .zero }
+                .onDisappear { subtitleFrame.frame = .zero }
                 .frame(width: pageWidth > 32 ? pageWidth - 32 : nil, alignment: .leading)
+                }
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                if canShareVault {
+                if canShareVault && !allScope {
                     Button { sharingVault = true } label: { Label("Share vault", systemImage: "point.3.connected.trianglepath.dotted") }
                         .accessibilityIdentifier("share-vault")
                 }
@@ -216,7 +276,10 @@ struct VaultListView: View {
             }
         }
         .refreshable { await app.loadVaults(); await shares.refresh(app: app) }
-        .onChange(of: phase) { _, p in if p == .active, app.stage == .unlocked { Task { await app.loadVaults(); await shares.refresh(app: app) } } }
+        .onChange(of: phase) { _, p in
+            if p == .background { wasBackgrounded = true }
+            if p == .active, wasBackgrounded { wasBackgrounded = false; if app.stage == .unlocked { Task { await app.loadVaults(); await shares.refresh(app: app) } } }
+        }
         // Waits for `stage == .unlocked`: MainTabs may be built behind the lock screen while the unlock runs (App.swift), and
         // a share refresh before AppModel.loadPeers() has put the peer pins back would pin wrongly. The id carries the stage, so the task starts when it turns.
         .task(id: ReadyKey(unlocked: app.stage == .unlocked, vault: app.selected?.id)) {
@@ -229,6 +292,7 @@ struct VaultListView: View {
             if let row = app.items.first ?? app.selected.flatMap({ VaultItem.anchor(vault: $0.id) }) { ShareSheet(row: row, startWhole: true).environmentObject(app).environmentObject(shares) }
         }
         .sheet(item: $sharingRow) { ShareSheet(row: $0).environmentObject(app).environmentObject(shares) }
+        .sheet(item: $movingRow) { MoveToVaultSheet(row: $0).environmentObject(app) }
         .confirmationDialog("Delete this item?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible) {
             Button("Delete", role: .destructive) { if let r = deleting { Task { _ = await app.delete(r) } }; deleting = nil }
@@ -241,8 +305,8 @@ struct VaultListView: View {
 
     @ViewBuilder private func resultRows(_ rows: [VaultItem]) -> some View {
                     ForEach(rows) { row in
-                        NavigationLink { ItemView(row: row).environmentObject(shares) } label: {
-                            ItemRow(row: row, avatars: shares.avatars(for: row.id, me: app.email))
+                        NavigationLink { FocusedItemView(row: row).environmentObject(shares) } label: {
+                            ItemRow(row: row, avatars: shares.avatars(for: row.id, me: app.email), vaultName: vaultName(row))
                         }
                         .accessibilityIdentifier("row-\(row.item.title)")
                         .onAppear { LaunchTiming.mark("first_row") }
@@ -252,7 +316,11 @@ struct VaultListView: View {
                         .contextMenu {
                             if let u = row.item.username, !u.isEmpty { Button("Copy username", systemImage: "person") { copy(u) } }
                             if let p = row.item.password, !p.isEmpty { Button("Copy password", systemImage: "key") { copy(p) } }
+                            Button(row.item.favorite ? "Remove from favorites" : "Add to favorites", systemImage: row.item.favorite ? "star.slash" : "star") {
+                                Task { _ = await app.setFavorite(row, on: !row.item.favorite) }
+                            }.accessibilityIdentifier("favorite-row-toggle")
                             Button("Share", systemImage: "square.and.arrow.up") { sharingRow = row }
+                            if index.vaults.filter(\.canWrite).count > 1 { Button("Move to vault...", systemImage: "folder") { movingRow = row } }
                             Button("Delete", systemImage: "trash", role: .destructive) { deleting = row }
                         }
                     }
@@ -263,18 +331,20 @@ struct VaultListView: View {
     }
 }
 
-/// Calls `action` for a tap inside `frame` (window coordinates) while `active` and nothing is presented over the page.
+final class FrameBox { var frame = CGRect.zero }
+
+/// Calls `action` for a tap inside `box.frame` (window coordinates) while `active` and nothing is presented over the page.
 /// The recogniser sits on the window and cancels no touches, so every other control keeps its taps.
 private struct WindowTap: UIViewRepresentable {
-    var frame: CGRect
+    var box: FrameBox
     var active: Bool
     var action: () -> Void
     func makeUIView(context: Context) -> Probe { Probe() }
-    func updateUIView(_ v: Probe, context: Context) { v.frameInWindow = frame; v.active = active; v.action = action }
+    func updateUIView(_ v: Probe, context: Context) { v.box = box; v.active = active; v.action = action }
     static func dismantleUIView(_ v: Probe, coordinator: ()) { v.detach() }
 
     final class Probe: UIView, UIGestureRecognizerDelegate {
-        var frameInWindow = CGRect.zero
+        var box = FrameBox()
         var active = false
         var action: () -> Void = {}
         private lazy var tap: UITapGestureRecognizer = {
@@ -290,7 +360,7 @@ private struct WindowTap: UIViewRepresentable {
         func detach() { tap.view?.removeGestureRecognizer(tap) }
         @objc private func fired(_ g: UITapGestureRecognizer) {
             guard active, let w = window, w.rootViewController?.presentedViewController == nil,
-                  frameInWindow.insetBy(dx: -Space.sm, dy: -Space.sm).contains(g.location(in: w)) else { return }
+                  box.frame.insetBy(dx: -Space.sm, dy: -Space.sm).contains(g.location(in: w)) else { return }
             action()
         }
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
@@ -326,8 +396,15 @@ struct ItemRow: View {
     @Environment(\.theme) private var t
     let row: VaultItem
     var avatars: [String] = []
+    /// The row's vault name, shown at the end of the second line in an all-vaults list.
+    var vaultName: String? = nil
     /// PI-03i: a card shows its last 4 digits, a passkey its site.
     private var subtitle: String {
+        let base = baseSubtitle
+        guard let vaultName, !vaultName.isEmpty else { return base }
+        return "\(base) · \(vaultName)"
+    }
+    private var baseSubtitle: String {
         if row.item.type == "card", let n = cardNumber(row.item) { return "•••• \(n.suffix(4))" }
         if row.item.username == nil, let p = row.item.passkeys.first { return p.rpId }
         return row.subtitle
@@ -349,6 +426,7 @@ struct ItemRow: View {
                     .accessibilityLabel(spokenSubtitle)
             }
             Spacer(minLength: 0)
+            PasskeyBadge(row.item.hasPasskey)
             SharedAvatars(emails: avatars)
         }
     }
@@ -361,6 +439,119 @@ func cardNumber(_ item: PassItem) -> String? {
     return d.count >= 4 ? d : nil
 }
 
+/// Opens an item from an all-vaults list: makes the row's vault the selected one first (ItemView, the editor and
+/// sharing read it), then shows the item.
+struct FocusedItemView: View {
+    @EnvironmentObject var app: AppModel
+    let row: VaultItem
+    @State private var ready = false
+    var body: some View {
+        Group {
+            if ready { ItemView(row: row) } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+        }
+        // The item shows at once from `row`; making its vault the selected one and reloading that vault never blocks it (measured: 250 ms of
+        // spinner on 1000 items offline, a network pull more when synced).
+        .task { Perf.mark("item.open"); app.focusNow(vaultOf: row); ready = true; Perf.mark("item.ready") }
+    }
+}
+
+extension AppModel {
+    /// Favorite on or off: the stored item with only `favorite` changed and `updated` touched (web's asFavorite),
+    /// through the editor's raw-JSON path so tags, sections, passkeys and attachments stay. Then the index refreshes.
+    @discardableResult func setFavorite(_ row: VaultItem, on: Bool) async -> Bool {
+        await focus(vaultOf: row)
+        guard var d = await draft(for: row) else { return false }
+        d.raw["favorite"] = on
+        guard await save(d) else { return false }
+        await VaultIndex.shared.refresh(app: self)
+        return true
+    }
+
+    /// Moves an item to another vault (core `move_item`: written into the target first, then deleted from the source, so a
+    /// failure in between keeps it in both). Items with attachments stay put: their files live under the source path.
+    /// Returns nil on success, else a message for the user.
+    func moveItem(_ row: VaultItem, to target: VaultInfo) async -> String? {
+        await focus(vaultOf: row)
+        guard let d = await draft(for: row) else { return error ?? String(localized: "Could not read the item.") }
+        if let a = d.raw["attachments"] as? [Any], !a.isEmpty {
+            return String(localized: "This item has attachments. Remove them first, then move the item.", comment: "Move to vault: why an item with files cannot move")
+        }
+        let s = session, from = row.vaultId, id = row.id
+        let ok = await runDetached({ try s.moveItem(fromVaultId: from, toVaultId: target.id, itemId: id) }) != nil
+        let message = ok ? nil : (error ?? String(localized: "Could not move the item."))
+        await loadItems()
+        await VaultIndex.shared.refresh(app: self)
+        if ok { return nil }
+        return String(localized: "\(message ?? "") The item is still in its vault; check \(target.name) for a copy.", comment: "Move to vault failed; the reason and the target vault name")
+    }
+}
+
+extension VaultInfo {
+    /// Owner, manager and editor write; a viewer does not. A vault with no role (the offline vault) writes.
+    var canWrite: Bool { role.map { ["owner", "manager", "editor"].contains($0) } ?? true }
+}
+
+/// "Move to vault...": the writable vaults other than the item's own, then a confirmation.
+struct MoveToVaultSheet: View {
+    @EnvironmentObject private var app: AppModel
+    @ObservedObject private var index = VaultIndex.shared
+    @Environment(\.theme) private var t
+    @Environment(\.dismiss) private var dismiss
+    let row: VaultItem
+    var onMoved: () -> Void = {}
+    @State private var target: VaultInfo?
+    @State private var working = false
+    @State private var failure: String?
+
+    private var targets: [VaultInfo] {
+        let list = index.vaults.isEmpty ? app.vaults : index.vaults
+        return list.filter { $0.id != row.vaultId && $0.canWrite }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(targets) { v in
+                        Button { target = v } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: VaultIcon.of(v).symbol).foregroundStyle(VaultColor.of(v).fg(t)).accessibilityHidden(true)
+                                Text(verbatim: v.name).foregroundStyle(t.text)
+                                Spacer()
+                            }
+                        }.accessibilityIdentifier("move-target-\(v.name)")
+                    }
+                } header: { Text("Move \(row.item.title) to") }
+                footer: {
+                    if targets.isEmpty { Text("There is no other vault you can add items to.") }
+                    else { Text("Fields, tags, passkeys and favorite stay with the item. It is removed from its current vault.") }
+                }
+                if let failure { Section { Text(verbatim: failure).foregroundStyle(t.redText).accessibilityIdentifier("move-error") } }
+            }
+            .navigationTitle("Move to vault")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("move-cancel") } }
+            .disabled(working)
+            .confirmationDialog(target.map { String(localized: "Move to \($0.name)?") } ?? "", isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }), titleVisibility: .visible) {
+                if let v = target {
+                    Button("Move") { run(v) }.accessibilityIdentifier("move-confirm")
+                }
+                Button("Cancel", role: .cancel) { target = nil }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func run(_ v: VaultInfo) {
+        working = true; failure = nil
+        Task {
+            let m = await app.moveItem(row, to: v)
+            working = false
+            if let m { failure = m } else { onMoved(); dismiss() }
+        }
+    }
+}
+
 /// PI-04 / PI-04b: a login, masked and revealed.
 struct ItemView: View {
     @EnvironmentObject var app: AppModel
@@ -370,10 +561,13 @@ struct ItemView: View {
     @State private var reveal = false
     @State private var revealed: Set<String> = []
     @State private var editing: Draft?
+    @State private var warming = false
     @State private var confirmDelete = false
     @State private var sharing = false
+    @State private var moving = false
     @State var deletingPasskey: PassPasskey?
     @EnvironmentObject var shares: ShareModel
+    @ObservedObject private var index = VaultIndex.shared
     @State private var now = Date()
     @State private var copiedId: String?
     @State var lastUsedAt: Date?
@@ -386,7 +580,7 @@ struct ItemView: View {
     var item: PassItem { app.items.first { $0.id == row.id }?.item ?? row.item }
     /// Note, card and passkey items show their type icon in the header tile, like the design; logins show the letter.
     private var headerSymbol: String? {
-        if !item.passkeys.isEmpty { return "person.badge.key" }
+        if item.hasPasskey { return "person.badge.key" }
         switch item.type {
         case "note": return "doc.text"
         case "card": return "creditcard"
@@ -394,13 +588,27 @@ struct ItemView: View {
         }
     }
 
+    /// The positions of the login's user and password fields by the shared rule (CredentialFields: any stored name,
+    /// `Username`, `Email`, `Password` too). A card's or identity's fields are its own rows, never credentials.
+    private var credentialIndices: (user: Int?, password: Int?) {
+        guard item.type != "card" && item.type != "identity" else { return (nil, nil) }
+        let names = item.fields.map(\.name), kinds = item.fields.map(\.kind)
+        return (CredentialFields.userIndex(names: names, kinds: kinds),
+                CredentialFields.passwordIndex(names: names, kinds: kinds, type: item.type))
+    }
+    private var credentialUser: String? { credentialIndices.user.map { item.fields[$0].value }.flatMap { $0.isEmpty ? nil : $0 } }
+    private var credentialPassword: String? { credentialIndices.password.map { item.fields[$0].value }.flatMap { $0.isEmpty ? nil : $0 } }
+
+    /// Every other field: exactly the two credential fields are left out (they have their own rows with the eye).
     private var shownFields: [ItemField] {
-        item.fields.filter { !["username", "password"].contains($0.name) && !$0.value.isEmpty }
+        let c = credentialIndices
+        let skip = Set([c.user, c.password].compactMap { $0 })
+        return item.fields.enumerated().filter { !skip.contains($0.offset) && !$0.element.value.isEmpty }.map(\.element)
     }
 
     /// Item type "account" (the Beebeeb account entry) has its own screen.
     var body: some View {
-        if item.type == "account" { AccountEntryView(itemId: row.id) } else { itemBody }
+        if item.type == "account" { AccountEntryView(itemId: row.id) } else { itemBody.remaskOnBackground { reveal = false; revealed = [] } }
     }
 
     private var itemBody: some View {
@@ -418,15 +626,24 @@ struct ItemView: View {
                         Text(item.title).font(.largeTitle.weight(.bold)).fitLines(2)
                             .accessibilityAddTraits(.isHeader)
                         AdaptiveStack(spacing: 6) {
-                            pill(item.passkeys.isEmpty ? item.typeLabel : String(localized: "Passkey", comment: "Item type"))
-                            pill(app.selected?.name ?? String(localized: "Personal", comment: "Name of the default vault"), icon: "lock")
+                            pill(!item.hasPasskey ? item.typeLabel : String(localized: "Passkey", comment: "Item type"))
+                            vaultPill
+                            if item.favorite { pill(String(localized: "Favorite", comment: "Chip on an item that is a favorite"), icon: "star.fill").accessibilityIdentifier("favorite-chip") }
                         }
                     }
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
+            if !item.passkeys.isEmpty {
+                Section {
+                    Text("Passkey", comment: "Heading of the section with the item's passkeys").font(.headline)
+                        .accessibilityAddTraits(.isHeader).accessibilityIdentifier("passkey-section")
+                        .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 0, trailing: 4))
+                }
+                ForEach(item.passkeys, id: \.id) { passkeyBlock($0) }
+            }
             if item.type == "card" { cardPreview }
-            if let u = item.username, !item.passkeys.contains(where: { $0.userName == u }) { fieldRow(String(localized: "Username"), u, id: "field-username", copy: u, icon: u.contains("@") ? "envelope" : "person") }
-            if let p = item.password {
+            if let u = credentialUser, !item.passkeys.contains(where: { $0.userName == u }) { fieldRow(String(localized: "Username"), u, id: "field-username", copy: u, icon: u.contains("@") ? "envelope" : "person") }
+            if let p = credentialPassword {
                 fieldRow(String(localized: "Password"), reveal ? p : String(repeating: "•", count: min(max(p.count, 8), 16)),
                          mono: true, id: "field-password", copy: p, hidden: !reveal) {
                     IconButton(systemName: reveal ? "eye.slash" : "eye", label: reveal ? Text("Hide password") : Text("Show password"), id: "reveal") { reveal.toggle() }
@@ -463,7 +680,6 @@ struct ItemView: View {
                     if let url = URL(string: w.contains("://") ? w : "https://\(w)") { openLink(url) }
                 }
             }
-            ForEach(item.passkeys, id: \.id) { passkeyBlock($0) }
             if !item.notes.isEmpty {
                 if item.type == "note" {
                     Section {
@@ -491,6 +707,19 @@ struct ItemView: View {
         .listStyle(.insetGrouped).scrollContentBackground(.hidden)
         .background(t.bg).navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar).listSectionSpacing(2).environment(\.defaultMinListRowHeight, 40)   // system back button: keeps the edge-swipe pop
         .onReceive(tick) { now = $0 }
+        .background { if warming { editorWarmUp } }
+        .task {   // once per run, after the item has settled; never while an edit is open
+            guard !EditorWarmUp.done else { return }
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled, !EditorWarmUp.done, editing == nil else { return }
+            EditorWarmUp.done = true
+            warming = true
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            warming = false
+        }
+        #if DEBUG
+        .task(id: row.id) { await editBench() }
+        #endif
         .task(id: row.id) {
             let s = app.session, v = row.vaultId, id = row.id
             lastUsedAt = await Task.detached { LoginUsage.load(session: s, vaultId: v).lastUsed(itemId: id) }.value
@@ -502,16 +731,24 @@ struct ItemView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    Button("Edit", systemImage: "pencil") { Task { editing = await app.draft(for: row) } }.accessibilityIdentifier("edit")
+                    Button("Edit", systemImage: "pencil") { openEditor() }.accessibilityIdentifier("edit")
+                    Button(item.favorite ? "Remove from favorites" : "Add to favorites", systemImage: item.favorite ? "star.slash" : "star") {
+                        Task { _ = await app.setFavorite(row, on: !item.favorite) }
+                    }.accessibilityIdentifier("favorite-toggle")
+                    if item.type != "account", index.vaults.filter(\.canWrite).count > 1 {
+                        Button("Move to vault...", systemImage: "folder") { moving = true }.accessibilityIdentifier("move-to-vault")
+                    }
                     Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }.accessibilityIdentifier("delete")
                 } label: { Image(systemName: "ellipsis") }.foregroundStyle(t.text).accessibilityIdentifier("item-menu").accessibilityLabel("More")
             }
             ToolbarItem(placement: .primaryAction) {
-                Button("Edit") { Task { editing = await app.draft(for: row) } }.foregroundStyle(t.text).accessibilityIdentifier("edit-header")
+                Button("Edit") { openEditor() }.foregroundStyle(t.text).accessibilityIdentifier("edit-header")
             }
         }
         .sheet(isPresented: $sharing) { ShareSheet(row: row).environmentObject(app).environmentObject(shares) }
-        .fullScreenCover(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) }.background(t.surface.ignoresSafeArea()) }
+        .sheet(isPresented: $moving) { MoveToVaultSheet(row: row) { dismiss() }.environmentObject(app) }
+        // NUI-Sheets: the editor is a large sheet with its own NavigationStack (Cancel, Save); a dirty one asks before it goes.
+        .sheet(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) }.environmentObject(app).presentationDetents([.large]) }
         .sheet(isPresented: $confirmDelete) {
             DeleteSheet(title: String(localized: "Delete \(item.title)?", comment: "Title of the delete sheet; the item's title"),
                         message: String(localized: "This removes it from every device, and from the people you shared it with. It can't be undone."),
@@ -531,12 +768,59 @@ struct ItemView: View {
         }
     }
 
+    /// Edit opens at once from the item on screen: no pull, no parse, no spinner. The editor reads the stored copy
+    /// for the save after it shows.
+    private func openEditor() {
+        EditorOpenClock.tap()
+        editing = EditorDraft.make(item: item, itemId: row.id, vaultId: row.vaultId)
+        EditorOpenClock.mark("draft-made")
+    }
+
+    /// EditorWarmUp: the editor of this item, laid out full size, invisible, untouchable and out of the accessibility tree.
+    private var editorWarmUp: some View {
+        NavigationStack { ItemEditor(draft: EditorDraft.make(item: item, itemId: row.id, vaultId: row.vaultId), warmUp: true) }
+            .environmentObject(app)
+            .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    #if DEBUG
+    /// `-BBEditBench <wait s>`: opens and closes the editor 4 times without a UI test attached (the driver navigates
+    /// here, ends, and the opens run after it is gone), so the editor-open log lines carry no XCUITest work.
+    private func editBench() async {
+        let wait = UserDefaults.standard.integer(forKey: "BBEditBench")
+        guard wait > 0 else { return }
+        try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000)
+        for _ in 0..<4 {
+            if Task.isCancelled { return }
+            openEditor()
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            editing = nil
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+        }
+    }
+    #endif
+
     private func spaced(_ c: String) -> String {
         c.count == 6 ? "\(c.prefix(3)) \(c.suffix(3))" : c
     }
     func date(_ ms: Int64) -> String {
         let f = DateFormatter(); f.dateFormat = "d MMM yyyy, HH:mm"
         return f.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
+    }
+    /// The row's own vault: its name, in its icon and colour (VaultBadge's), not the selected vault's.
+    @ViewBuilder private var vaultPill: some View {
+        if let v = index.vault(of: row) ?? app.vaults.first(where: { $0.id == row.vaultId }) {
+            let c = VaultColor.of(v)
+            HStack(spacing: 3) {
+                Image(systemName: VaultIcon.of(v).symbol).font(.caption2).foregroundStyle(c.fg(t)).accessibilityHidden(true)
+                Text(v.name)
+            }.font(.caption.weight(.medium)).padding(.horizontal, 8).padding(.vertical, 3)
+                .background(c.tint(t), in: Capsule())
+                .accessibilityElement(children: .ignore).accessibilityLabel(v.name)
+                .accessibilityIdentifier("vault-chip")
+        } else {
+            pill(app.selected?.name ?? String(localized: "Personal", comment: "Name of the default vault"), icon: "lock")
+        }
     }
     private func pill(_ s: String, icon: String? = nil) -> some View {
         HStack(spacing: 3) {
@@ -800,7 +1084,7 @@ final class VaultListCache {
     private static func typeOK(_ i: VaultItem, _ f: String) -> Bool {
         switch f {
         case "": return true
-        case "passkey": return !i.item.passkeys.isEmpty
+        case "passkey": return i.item.hasPasskey
         default: return i.item.type == f
         }
     }
@@ -810,6 +1094,7 @@ final class VaultListCache {
         case "Notes": return i.item.type == "note"
         case "Servers": return i.item.type == "server" || i.item.type == "ssh" || i.item.type == "api_credential"
         case "Cards": return i.item.type == "card"
+        case "Passkeys": return i.item.hasPasskey
         default: return true
         }
     }

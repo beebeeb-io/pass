@@ -83,6 +83,19 @@ fn decrypt_protected(root: &Value, password: Option<&str>) -> Result<Vec<u8>, Im
         .get("kdfIterations")
         .and_then(Value::as_u64)
         .unwrap_or(600_000);
+    let kdf_type = root.get("kdfType").and_then(Value::as_u64).unwrap_or(0);
+    if kdf_type == 0 {
+        crate::limits::check_pbkdf2("bitwarden json", iterations)?;
+    } else if kdf_type == 1 {
+        let mem = root.get("kdfMemory").and_then(Value::as_u64).unwrap_or(0);
+        let par = root.get("kdfParallelism").and_then(Value::as_u64).unwrap_or(0);
+        crate::limits::check_argon2(
+            "bitwarden json",
+            mem.saturating_mul(1 << 20),
+            iterations,
+            par,
+        )?;
+    }
     let iterations = u32::try_from(iterations).map_err(|_| err("bad kdf iterations"))?;
     let mut master: [u8; 32] = match root.get("kdfType").and_then(Value::as_u64).unwrap_or(0) {
         0 => pbkdf2_sha256(password.as_bytes(), salt.as_bytes(), iterations),

@@ -22,8 +22,12 @@ fn copy(s: &mut State, tx: &mut Tx, what: quick::QuickCopy) {
     if s.screen != Screen::Vault {
         return;
     }
-    if let Some(v) = s.selected.and_then(|i| s.quick_value(i, what)) {
+    if let Some((i, v)) = s
+        .selected
+        .and_then(|i| s.quick_value(i, what).map(|v| (i, v)))
+    {
         copy_secret(tx, v);
+        crate::usage::record(s, i);
     }
 }
 
@@ -142,7 +146,7 @@ mod status {
     use super::{LOCK, OPEN, QUICK, VAULT};
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, NSObject};
-    use objc2::{MainThreadOnly, define_class, msg_send, sel};
+    use objc2::{define_class, msg_send, sel, MainThreadOnly};
     use objc2_foundation::{MainThreadMarker, NSString};
     use std::cell::RefCell;
     use std::ffi::c_void;

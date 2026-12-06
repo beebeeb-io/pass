@@ -5,7 +5,7 @@
 use std::sync::Mutex;
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::screen_lock::{AttemptState, TryDecision, next_try, wait_after_ms};
+use beebeeb_core::screen_lock::{next_try, wait_after_ms, AttemptState, TryDecision};
 use core_flows::flows::LockState as CoreLockState;
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +53,9 @@ pub fn lock_state<D: HttpDriver>(auth: &AuthSession<D>) -> LockState {
 
 /// Drops every key and the token from memory; keeps the sealed values in KV.
 pub fn lock<D: HttpDriver>(auth: &mut AuthSession<D>) {
+    // A running health report holds decrypted items: stop it. The breach cache (public range answers keyed by
+    // prefixes the server already saw) stays for the app session, so unlocking does not repeat every lookup.
+    crate::health::end_running_reports();
     auth.apply_ended();
     auth.lock();
 }

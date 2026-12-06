@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use beebeeb_pass::api::{BulkRequest, PassTransport, BULK_MAX_BYTES, BULK_MAX_ITEMS};
+use beebeeb_pass::api::{BULK_MAX_BYTES, BULK_MAX_ITEMS, BulkRequest, PassTransport};
 use beebeeb_pass::error::{PassError, TransportError};
 use beebeeb_pass::model::Item;
 use beebeeb_pass::transport::AnyTransport;
@@ -127,7 +127,7 @@ fn push_bulk(client: &mut Client, vid: &Uuid, chunk: Vec<Job>) -> Result<ChunkRe
     let (mut entries, mut sent) = (Vec::new(), Vec::new());
     let mut size = 16usize;
     let mut jobs = chunk.into_iter();
-    while let Some(job) = jobs.next() {
+    for job in jobs.by_ref() {
         if entries.len() == BULK_MAX_ITEMS {
             r.rest.push(job);
             break;
@@ -345,10 +345,13 @@ fn jitter(max_ms: u64) -> Duration {
     Duration::from_millis(r % (max_ms + 1))
 }
 
+/// Gives the session's client to the closure, under the session lock.
+pub(crate) type WithClient<'a> = dyn Fn(&mut dyn FnMut(&mut Client)) + 'a;
+
 /// Runs the queue. `with_client` gives the session's client for one chunk; the session lock is held only
 /// while a chunk is sent, never across a wait, so the app stays usable during a long import.
 pub(crate) fn push_all(
-    with_client: &dyn Fn(&mut dyn FnMut(&mut Client)),
+    with_client: &WithClient<'_>,
     vid: &Uuid,
     jobs: Vec<Job>,
     clock: &dyn ImportClock,

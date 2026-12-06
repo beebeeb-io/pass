@@ -2,9 +2,10 @@
 import type { PassCore } from './core.ts'
 import type { Vault } from './types.ts'
 import { mapConflict } from '../edit.ts'
+import { serialise } from './items.ts'
 
 export async function vaults(core: PassCore): Promise<Vault[]> {
-  return (await core.s().listVaults()) as Vault[]
+  return (await serialise(core, () => core.s().listVaults())) as Vault[]
 }
 
 /** wasm `createVault(name, icon, color?)` and `updateVaultMeta(..., color?)` take a trailing colour the SessionLike type does not list. */

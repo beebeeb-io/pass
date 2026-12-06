@@ -26,7 +26,7 @@ if (!res.success || !main.success) {
 const manifest = JSON.parse(await Bun.file('manifest.json').text())
 if (process.env.BB_API_URL) {
   // Dev only: the page policy may also reach the dev API.
-  manifest.content_security_policy.extension_pages = manifest.content_security_policy.extension_pages.replace("connect-src 'self'", `connect-src 'self' ${new URL(process.env.BB_API_URL).origin}`)
+  manifest.content_security_policy.extension_pages = manifest.content_security_policy.extension_pages.replace("connect-src 'self'", `connect-src 'self' ${new URL(process.env.BB_API_URL).origin} ${new URL(process.env.BB_API_URL).origin.replace(/^http/, 'ws')}`)
   manifest.host_permissions.push(`${new URL(process.env.BB_API_URL).origin}/*`)
   // Dev only: the local web app may say hello too.
   manifest.externally_connectable.matches.push('http://localhost/*', 'http://127.0.0.1/*')

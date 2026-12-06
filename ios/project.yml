@@ -35,10 +35,15 @@ settings:
     BB_API_BASE_prod: "https://api.beebeeb.io/api"
     BB_API_BASE_test: "http://localhost:3001/api"
     BB_API_BASE: $(BB_API_BASE_$(PASS_VARIANT))
+    # APNs: development for Debug and the test variant, production for the prod Release (entitlement aps-environment, Info.plist BBApsEnv).
+    BB_APS_ENV_prod: production
+    BB_APS_ENV_test: development
+    BB_APS_ENV: $(BB_APS_ENV_$(PASS_VARIANT))
   configs:
     Debug:
       BB_LOCAL_NETWORKING: "YES"
       BB_API_BASE: "http://localhost:3001/api"
+      BB_APS_ENV: development
 targets:
   BeebeebPass:
     type: application
@@ -58,7 +63,7 @@ targets:
       - target: AutoFill
         embed: true
     postBuildScripts: &ats
-      - name: Local networking (Debug and test variant only)
+      - name: Local networking (Debug and test variant only); simulator fetch mode
         basedOnDependencyAnalysis: false
         inputFiles: ["$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)"]
         script: |
@@ -67,6 +72,11 @@ targets:
           /usr/libexec/PlistBuddy -c 'Delete :NSAppTransportSecurity' "$P" >/dev/null 2>&1 || true
           if [ "$BB_LOCAL_NETWORKING" = YES ]; then
             /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity dict' -c 'Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true' "$P"
+          fi
+          # Simulator app only: `xcrun simctl push` delivers a silent push as a background-fetch launch, which SpringBoard
+          # refuses unless UIBackgroundModes has `fetch` (PushSync.swift, performFetch). Device builds keep remote-notification only.
+          if [ "$PLATFORM_NAME" = iphonesimulator ] && [ "$WRAPPER_EXTENSION" = app ]; then
+            /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' "$P" | grep -qx ' *fetch' || /usr/libexec/PlistBuddy -c 'Add :UIBackgroundModes: string fetch' "$P"
           fi
     settings:
       base:

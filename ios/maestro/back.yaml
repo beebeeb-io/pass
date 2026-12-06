@@ -1,7 +1,7 @@
 # The variant's bundle id: scripts/ios-lib.sh exports MAESTRO_APP_ID from PASS_VARIANT (default prod on the simulator).
 appId: ${MAESTRO_APP_ID}
-# Back from an item lands on the vault list (add-item); back from a Settings page on Settings.
+# Back from an item lands on the screen it was opened from (Home, with the system tab bar: tab-home); back from a Settings page on Settings.
 ---
 - tapOn:
     id: BackButton
-- extendedWaitUntil: { visible: { id: "add-item|settings-(account|local-title)" }, timeout: 10000 }
+- extendedWaitUntil: { visible: { id: "tab-home|settings-(account|local-title)" }, timeout: 10000 }

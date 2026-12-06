@@ -1,20 +1,23 @@
 // The extension's host adapter: chrome.storage KV, alarms and the wasm loader. The only file besides web/src/wasm.ts that
 // imports the wasm pkg. ui/ never sees chrome.* or the pkg.
-import type { DesktopPairLike, Env, FetchDriver, ImportFormatInfo, ImportPreview, KV, SessionLike, Tools, TotpState } from '../../ui/src/pass.ts'
+import type { LiveEnv } from '../../ui/src/pass/live.ts'
+import type { DesktopPairLike, Env, LiveEventInfo, FetchDriver, ImportFormatInfo, ImportPreview, KV, SessionLike, Tools, TotpState } from '../../ui/src/pass.ts'
 
 export const LOCK_ALARM = 'bb-pass-autolock'
 export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
 
-/** Same keys as web/src/store.ts: only these (plus `recent:*`) may reach chrome.storage.local, so a bare token or key
+/** Same keys as web/src/store.ts: only these may reach chrome.storage.local, so a bare token or key
  *  cannot be stored by mistake. `pin`, `passkey`, `sealed` and `snapshot` hold sealed records; `desktop_pair` holds the raw
  *  pairing key (see security-model). */
 export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'autofill', 'extLinkedShown'] as const
 const KEYS = new Set<string>(['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'desktop_pair', 'peers', 'ended', 'offer_snooze', 'send_items', 'inviteEmails', 'emergencyEmails', ...SETTINGS])
 export function allowed(k: string): boolean {
-  return KEYS.has(k) || (k.startsWith('recent:') && k.length > 7)
+  return KEYS.has(k)
 }
-function check(ks: string[]): void {
-  for (const k of ks) if (!allowed(k)) throw new Error(`store: key not allowed: ${k}`)
+/** Old plaintext `recent:<vault>` id lists: never written now, but sign-out still removes them (keep for one release). */
+export const legacy = (k: string) => k.startsWith('recent:') && k.length > 7
+function check(ks: string[], removing = false): void {
+  for (const k of ks) if (!allowed(k) && !(removing && legacy(k))) throw new Error(`store: key not allowed: ${k}`)
 }
 
 // chrome.storage is JSON: bytes (the encrypted snapshot) travel as { __b64 }.
@@ -43,16 +46,21 @@ export function chromeKV(area: chrome.storage.StorageArea): KV {
       await area.set(Object.fromEntries(Object.entries(items).map(([k, v]) => [k, enc(v)])))
     },
     remove: async (keys) => {
-      check(keys)
+      check(keys, true)
       await area.remove(keys)
     },
-    keys: async () => Object.keys(await area.get(null)).filter(allowed),
+    keys: async () => Object.keys(await area.get(null)).filter((k) => allowed(k) || legacy(k)), // legacy recent:* too, so a sign-out sweep finds them
   }
 }
 
+/** Sign-out removes `email` with the rest of its key list: that is the moment the live socket's token must go too. */
+export function signOutClears(kv: KV, clear: () => void): KV {
+  return { ...kv, remove: async (keys) => { if (keys.includes('email')) clear(); return kv.remove(keys) } }
+}
+let lastToken: string | undefined // the token the session's driver last sent; read by the live socket (service worker), never stored
 async function wasmSession(driver: FetchDriver): Promise<SessionLike> {
   const mod = await wasmTools()
-  return mod.PassSession.signedOut(driver) as unknown as SessionLike
+  return mod.PassSession.signedOut(((m: string, p: string, b?: string, t?: string) => { if (t) lastToken = t; return driver(m, p, b, t) }) as FetchDriver) as unknown as SessionLike
 }
 
 let wasmReady: Promise<typeof import('../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm.js')> | undefined
@@ -76,11 +84,15 @@ export const chromeTools: Tools = {
   strength: async (pw) => (await wasmTools()).strength(pw) as { score: number; bits: number },
 }
 
-export function chromeEnv(): Env {
+export function chromeEnv(): Env & LiveEnv {
   return {
-    local: chromeKV(chrome.storage.local),
+    local: signOutClears(chromeKV(chrome.storage.local), () => { lastToken = undefined }),
     fetch: (u, i) => fetch(u, i),
     makeSession: wasmSession,
+    live: {
+      wasm: async () => { const w = await wasmTools(); return { parseLiveEvent: (t: string) => w.parseLiveEvent(t) as LiveEventInfo | null, liveBackoffMs: (n: number) => w.liveBackoffMs(n), liveUrl: (b: string) => w.liveUrl(b) } },
+      token: () => lastToken,
+    },
     tools: chromeTools,
     scheduleLock: (m) => {
       void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 0.5) })

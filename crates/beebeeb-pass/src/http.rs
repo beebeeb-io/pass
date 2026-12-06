@@ -9,8 +9,9 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use crate::api::{
-    BulkRequest, BulkResponse, ConflictBody, CreateVault, ItemsResponse, PassTransport, PutItem,
-    PutUsage, RevisionResponse, UpdateVault, UsageBlob, VaultList,
+    BulkDeleteRequest, BulkDeleteResponse, BulkRequest, BulkResponse, ConflictBody, CreateVault,
+    ItemsResponse, PassTransport, PutItem, PutUsage, RevisionResponse, UpdateVault, UsageBlob,
+    VaultList,
 };
 use crate::error::TransportError;
 
@@ -163,6 +164,18 @@ impl<D: HttpDriver> PassTransport for HttpTransport<D> {
         self.call(
             "POST",
             &format!("/v1/pass/vaults/{vault_id}/items/bulk"),
+            Some(body),
+        )
+        .await
+    }
+    async fn delete_items_bulk(
+        &self,
+        vault_id: &Uuid,
+        body: &BulkDeleteRequest,
+    ) -> Result<BulkDeleteResponse, TransportError> {
+        self.call(
+            "POST",
+            &format!("/v1/pass/vaults/{vault_id}/items/bulk-delete"),
             Some(body),
         )
         .await

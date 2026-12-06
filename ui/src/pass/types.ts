@@ -58,6 +58,8 @@ export interface SessionLike {
   unlockSealed(sealed: Uint8Array, password: string): void
   listVaults(): Promise<any>
   pullItems(vaultId: string, since: number): Promise<any>
+  /** Cached incremental pull; rows shaped like pullItems. Do not run beside an upload (borrow guard). */
+  pullChanged?(vaultId: string): Promise<{ revision: number; items: Array<{ id: string; revision: number; deleted: boolean; item?: any }> }>
   saveItem(vaultId: string, itemId: string, item: unknown, baseRevision: number): Promise<number>
   deleteItem(vaultId: string, itemId: string, baseRevision: number): Promise<number>
   importCommit?(vaultId: string, format: string, data: Uint8Array): Promise<any>
@@ -113,6 +115,9 @@ export interface SessionLike {
   // history
   itemHistory?(vaultId: string, itemId: string): Promise<ItemRevision[]>
   restoreRevision?(vaultId: string, itemId: string, revision: number): Promise<number>
+  // synced last use
+  recordUse?(vaultId: string, itemId: string, key: string, atMs: number): Promise<void>
+  lastUsed?(vaultId: string): Promise<UsedMap>
   // attachments
   attachUpload?(vaultId: string, itemId: string, name: string, mime: string, bytes: Uint8Array, onProgress?: (done: number, total: number) => void): Promise<Attachment>
   attachDownload?(vaultId: string, itemId: string, attachmentId: string): Promise<Uint8Array>
@@ -162,6 +167,13 @@ export interface SessionLike {
   lastSynced?(): number
 }
 /** The wasm calls this as (method, path, body, token); we add the base URL and the bearer token. */
+/** wasm `parseLiveEvent`: a Pass socket frame, or null for anything else. */
+export type LiveEventInfo = { vaultId: string; kind: 'vault'; revision: number } | { vaultId: string; kind: 'usage'; version: number }
+export type ParseLiveEvent = (text: string) => LiveEventInfo | null
+/** wasm `liveBackoffMs`: reconnect delay in ms (1 s doubling to 30 s, +-20 % jitter). */
+export type LiveBackoffMs = (attempt: number) => number
+/** wasm `liveUrl`: socket URL for an API base; the caller adds the token. */
+export type LiveUrl = (apiBase: string) => string
 export type FetchDriver = (method: string, path: string, body?: string, token?: string) => Promise<{ status: number; body: string }>
 export type SessionFactory = (driver: FetchDriver) => Promise<SessionLike>
 
@@ -293,6 +305,9 @@ export type SaveDecision = { kind: 'none' } | { kind: 'new' } | { kind: 'update'
 
 /** What the popup calls. `Pass` implements it in the service worker; the popup uses a message proxy.
  *  Over the message bridge, bytes travel as base64 (`Uint8Array | string` on input; the proxy decodes bytes it returns). */
+/** Item id → key → last-used ms (core `last_used`). */
+export type UsedMap = Record<string, Record<string, number>>
+
 export interface PassApi {
   /** Extension pages only (not on the Pass class): the tab "Fill into this tab" would use, or null. */
   pickTarget?(): Promise<{ host: string; url: string } | null>
@@ -400,6 +415,10 @@ export interface PassApi {
   // history
   itemHistory(vaultId: string, itemId: string): Promise<ItemRevision[]>
   restoreRevision(vaultId: string, itemId: string, revision: number): Promise<number>
+  /** Record a use in the synced sealed blob. Never rejects: a failed record is logged and dropped. */
+  recordUse(vaultId: string, itemId: string, key: string, atMs: number): Promise<void>
+  /** Item id → key → last-used ms, across devices. `{}` when unavailable. */
+  lastUsed(vaultId: string): Promise<UsedMap>
   // attachments
   attachUpload(vaultId: string, itemId: string, name: string, mime: string, data: Uint8Array | string): Promise<Attachment>
   attachDownload(vaultId: string, itemId: string, attachmentId: string): Promise<Uint8Array>

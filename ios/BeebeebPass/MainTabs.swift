@@ -9,32 +9,134 @@ final class PrebuiltTabs: ObservableObject {
     @Published var building = false
 }
 
-/// Root of the unlocked app: the system tab bar, one NavigationStack per tab.
+/// The tabs of the unlocked app: Home, Vaults, Health and the search tab (the system's round search button beside the tab
+/// bar). Raw values are the DEBUG `BBDebugTab` numbers; 3 is not a tab ("open Settings on Home").
+enum MainTab: Int, CaseIterable {
+    case home = 0, vaults = 1, health = 2, search = 4
+
+    var title: LocalizedStringKey {
+        switch self { case .home: "Home"; case .vaults: "Vaults"; case .health: "Health"; case .search: "Search" }
+    }
+    var symbol: String {
+        switch self { case .home: "house"; case .vaults: "list.bullet.rectangle"; case .health: "shield"; case .search: "magnifyingglass" }
+    }
+    var identifier: String {
+        switch self { case .home: "tab-home"; case .vaults: "tab-vaults"; case .health: "tab-health"; case .search: "search-button" }
+    }
+}
+
+/// The AppModel by reference, WITHOUT observing it. A tab that only calls the model from actions (or reads its plain,
+/// unpublished fields) takes this instead of `@EnvironmentObject`, so the hidden tabs stop re-running their bodies on every
+/// AppModel publish (measured, pass-ios-items-autofill 09: Health 10 body runs in one flow, each a layout pass of the tab).
+struct AppHandle: @unchecked Sendable { let model: AppModel? }
+private struct AppHandleKey: EnvironmentKey { static let defaultValue = AppHandle(model: nil) }
+extension EnvironmentValues {
+    var appHandle: AppHandle {
+        get { self[AppHandleKey.self] }
+        set { self[AppHandleKey.self] = newValue }
+    }
+}
+
+/// Switches the main tab from inside a tab (Home's score row opens Health). MainTabs sets it; the default does nothing.
+struct SelectTabAction {
+    let action: @MainActor (MainTab) -> Void
+    init(_ action: @escaping @MainActor (MainTab) -> Void = { _ in }) { self.action = action }
+    @MainActor func callAsFunction(_ tab: MainTab) { action(tab) }
+}
+
+private struct SelectTabKey: EnvironmentKey { static let defaultValue = SelectTabAction() }
+extension EnvironmentValues {
+    var selectTab: SelectTabAction {
+        get { self[SelectTabKey.self] }
+        set { self[SelectTabKey.self] = newValue }
+    }
+}
+
+/// Root of the unlocked app (NUI-Root): the system `TabView` with Home, Vaults and Health and the search tab, one
+/// NavigationStack each with the `AccountRoute` destinations. The system tab bar shows on tab roots and pushed screens.
 struct MainTabs: View {
     #if DEBUG
-    @State private var tab = UserDefaults.standard.integer(forKey: "BBDebugTab")   // po-i13: opens Settings without a tap
+    @State private var tab = MainTabs.debugTab()   // po-i13: BBDebugTab 0-2 a tab, 3 Settings on Home, 4 Search
     #else
-    @State private var tab = 0
+    @State private var tab = MainTab.home
     #endif
     @EnvironmentObject private var app: AppModel
     @ObservedObject private var exchange = CredentialExchangeInbox.shared
     @State private var showExchangeImport = false
+    @State private var paths: [MainTab: NavigationPath] = [:]
+    /// The account screen open on each tab (Settings, Activity): an item destination on that tab's own root, not a value
+    /// in a NavigationPath. The path form lost its `AccountRoute` destination after Home items and Search had been
+    /// browsed (a blank page with a warning triangle, pii-09 sim leg); an item binding resolves in place.
+    @State private var accountOpen: [MainTab: AccountRoute] = [:]
+    #if DEBUG
+    private let legacyPush = UserDefaults.standard.bool(forKey: "BBAccountPushLegacy")   // proof leg: the old path form
+    #else
+    private let legacyPush = false
+    #endif
+
+    #if DEBUG
+    private static func debugTab() -> MainTab {
+        let n = UserDefaults.standard.integer(forKey: "BBDebugTab")
+        return n == 3 ? .home : (MainTab(rawValue: n) ?? .home)
+    }
+    #endif
+
+    private func path(_ t: MainTab) -> Binding<NavigationPath> {
+        Binding(get: { paths[t] ?? NavigationPath() }, set: { paths[t] = $0 })
+    }
+
+    /// One tab: its own stack and the account screens (Settings, Activity) it can push.
+    @ViewBuilder
+    private func stack<Root: View>(_ t: MainTab, @ViewBuilder root: () -> Root) -> some View {
+        if legacyPush {
+            NavigationStack(path: path(t)) {
+                root()
+                    .navigationDestination(for: AccountRoute.self) { accountScreen($0) }
+            }
+        } else {
+            NavigationStack {
+                root()
+                    .navigationDestination(item: Binding(get: { accountOpen[t] }, set: { accountOpen[t] = $0 })) { accountScreen($0) }
+            }
+        }
+    }
+
+    /// The account screens carry the same environment objects as every tab screen (a pushed destination inherits them).
+    @ViewBuilder
+    private func accountScreen(_ route: AccountRoute) -> some View {
+        switch route {
+        case .settings: SettingsView()
+        case .activity: ActivityView()
+        }
+    }
+
+    /// Pushes on the current tab's stack (Search included: it is a tab with its own stack).
+    private func push(_ route: AccountRoute) {
+        if legacyPush { paths[tab, default: NavigationPath()].append(route) } else { accountOpen[tab] = route }
+    }
+
     var body: some View {
         TabView(selection: $tab) {
-            Tab("Vault", systemImage: "key", value: 0) {
-                NavigationStack { VaultListView() }
-            }
-            .accessibilityIdentifier("tab-vault")
-            Tab("Activity", systemImage: "waveform.path.ecg", value: 1) {
-                NavigationStack { ActivityView() }
-            }
-            .accessibilityIdentifier("tab-activity")
-            Tab("Settings", systemImage: "gearshape", value: 2) {
-                NavigationStack { SettingsView() }
-            }
-            .accessibilityIdentifier("settings")
+            Tab("Home", systemImage: "house", value: MainTab.home) { stack(.home) { HomeView() } }
+                .accessibilityIdentifier("tab-home")
+            Tab("Vaults", systemImage: "list.bullet.rectangle", value: MainTab.vaults) { stack(.vaults) { VaultsTabView() } }
+                .accessibilityIdentifier("tab-vaults")
+            Tab("Health", systemImage: "shield", value: MainTab.health) { stack(.health) { HealthTabView() } }
+                .accessibilityIdentifier("tab-health")
+            // No modifier on this Tab: on an iOS 26 device (TestFlight 2064) the search tab sat inside the pill, the iOS 27
+            // simulator detached it. The bare `Tab(role: .search)` is Apple's form; the system labels it "Search" itself.
+            Tab("Search", systemImage: "magnifyingglass", value: MainTab.search, role: .search) { stack(.search) { SearchView() } }
         }
-        .onChange(of: app.vaultTabRequests) { _, _ in tab = 0 }
+        // Selecting the round search button activates the search field of the search tab (iOS 26).
+        .tabViewSearchActivation(.searchTabSelection)
+        .environment(\.selectTab, SelectTabAction { tab = $0 })
+        .environment(\.appHandle, AppHandle(model: app))
+        .environment(\.accountPush, AccountPushAction { push($0) })
+        #if DEBUG
+        .onAppear { if UserDefaults.standard.integer(forKey: "BBDebugTab") == 3 { push(.settings) } }
+        #endif
+        .onChange(of: tab) { _, t in Perf.mark("tab.\(t)") }
+        .onChange(of: app.vaultTabRequests) { _, _ in tab = .home }
         .modifier(AutoLockWatcher())
         // Credential Exchange: another app's export waits in the inbox until the vault is unlocked (this view only exists then).
         .onAppear { if exchange.pending != nil { showExchangeImport = true } }

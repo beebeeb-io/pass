@@ -1,5 +1,6 @@
 //! Proton Pass `.csv` export. Header `type,name,url,email,username,password,note,totp,createTime,
-//! modifyTime,vault`. Only logins, notes and aliases have columns; other types are skipped.
+//! modifyTime,vault`. Only logins, notes and aliases have columns; other types are skipped. The `vault` column
+//! becomes a tag and the item's source vault (`Import::item_vaults`).
 
 use beebeeb_pass::model::{FieldKind, Item, ItemType};
 
@@ -76,9 +77,9 @@ pub(crate) fn import(
         item.notes = col("note").to_string();
         item.created = stamp(col("createtime")).unwrap_or(now_ms);
         item.updated = stamp(col("modifytime")).unwrap_or(item.created);
-        let vault = col("vault").trim();
+        let vault = col("vault").trim().to_string();
         if !vault.is_empty() {
-            item.tags.push(vault.to_string());
+            item.tags.push(vault.clone());
         }
         if col("type").trim().eq_ignore_ascii_case("alias") {
             let addr = if col("email").is_empty() {
@@ -117,7 +118,7 @@ pub(crate) fn import(
                 add_url(&mut item, u);
             }
         }
-        b.push(item);
+        b.push_in_vault(item, &vault);
     }
     Ok(b.finish())
 }

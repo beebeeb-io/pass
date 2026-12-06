@@ -18,7 +18,7 @@ struct BeebeebPassApp: App {
     @StateObject private var autofill = AutoFillStatus.shared
     @StateObject private var prebuilt = PrebuiltTabs()
     @Environment(\.scenePhase) private var phase
-    init() { SecretFile.sweepLeftovers() }
+    init() { SecretFile.sweepLeftovers(); ExportFiles.sweep(); Perf.startWatchdog() }
     var body: some Scene {
         WindowGroup {
             #if DEBUG
@@ -58,13 +58,18 @@ struct BeebeebPassApp: App {
             .environmentObject(model)
             .environmentObject(autofill)
             .environmentObject(prebuilt)
+            .environmentObject(VaultIndex.shared)
+            .environmentObject(HealthStore.shared)
             .onChange(of: model.stage) { _, st in if st != .locked { prebuilt.building = false } }
             .onReceive(model.$stage.dropFirst()) { if $0 == .unlocked { LaunchTiming.mark("unlocked") } }   // willSet: the moment the derivation ended
             .task { await autofill.refresh() }
             .task { await DebugSeed.runIfRequested() }
             .task { if model.stage == .signedOut { await model.detectDrive() } }
             .modifier(CredentialExchange.ImportHandler(model: model))
+            .modifier(AddCodeHost(model: model))
             .onChange(of: phase) { _, p in
+                PrivacyCover.set(p != .active)
+                model.live.setForeground(p == .active)
                 if p == .active { Task { await autofill.refresh(); await model.writeIdentitiesOnForeground() } }
                 if p == .active, model.stage == .signedOut { Task { await model.detectDrive() } }
             }

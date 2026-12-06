@@ -9,24 +9,29 @@ enum PasskeyIdentities {
     /// One identity per saved passkey of the given vault items.
     static func build(_ items: [VaultItem]) -> [ASPasskeyCredentialIdentity] {
         var out: [ASPasskeyCredentialIdentity] = []
+        var skipped = 0
         for row in items {
             for p in row.item.passkeys {
-                guard let cid = decode(p.credentialId), let handle = decode(p.userHandle) else { continue }
+                guard let cid = decode(p.credentialId), let handle = decode(p.userHandle) else { skipped += 1; continue }
                 out.append(ASPasskeyCredentialIdentity(relyingPartyIdentifier: p.rpId, userName: p.userName, credentialID: cid,
                                                        userHandle: handle, recordIdentifier: "\(row.vaultId)/\(row.id)/\(p.id)"))
             }
         }
+        #if DEBUG
+        if skipped > 0 { debugLog("passkeys skipped=\(skipped) (credential id or user handle not decodable)") }   // a count, never a value
+        #endif
         return out
     }
 
-    /// One password identity per saved login website: `.domain` = the host (`Site.host(of:)`), the user name, record
+    /// One password identity per website of every login-bearing item (`PassItem.isLoginBearing`): `.domain` = the host
+    /// (`Site.host(of:)`), the user name else the title (`identityLabel`, so QuickType never shows a bare site), record
     /// `"<vaultId>/<itemId>"`. `rank` is the ranking rule's (`LoginRank.quickTypeRank`, SiteMatch.swift): a login saved
     /// for a page above one saved for the bare host, then the last use on that host. Public fields only: the password is
     /// never read.
     static func buildPasswords(_ items: [VaultItem], usage: [String: LoginUsage]) -> [ASPasswordCredentialIdentity] {
         sites(items, usage: usage).map { e in
             let id = ASPasswordCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: e.host, type: .domain),
-                                                  user: e.row.item.username ?? "", recordIdentifier: "\(e.row.vaultId)/\(e.row.id)")
+                                                  user: e.row.item.identityLabel, recordIdentifier: "\(e.row.vaultId)/\(e.row.id)")
             id.rank = e.rank
             return id
         }
@@ -37,19 +42,18 @@ enum PasskeyIdentities {
     /// is only tested for presence here: it never reaches an identity. The code is made after the unlock, at the pick.
     static func buildOneTimeCodes(_ items: [VaultItem], usage: [String: LoginUsage]) -> [ASOneTimeCodeCredentialIdentity] {
         sites(items.filter { $0.item.totp?.isEmpty == false }, usage: usage).map { e in
-            let user = e.row.item.username ?? ""
             let id = ASOneTimeCodeCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: e.host, type: .domain),
-                                                     label: user.isEmpty ? e.row.item.title : user,
+                                                     label: e.row.item.identityLabel,
                                                      recordIdentifier: "\(e.row.vaultId)/\(e.row.id)")
             id.rank = e.rank
             return id
         }
     }
 
-    /// Each login once per saved host, with the rank of its deepest saved path on that host.
+    /// Each login-bearing item once per saved host, with the rank of its deepest saved path on that host.
     private static func sites(_ items: [VaultItem], usage: [String: LoginUsage]) -> [(row: VaultItem, host: String, rank: Int)] {
         var out: [(row: VaultItem, host: String, rank: Int)] = []
-        for row in items where row.item.type == "login" {
+        for row in items where row.item.isLoginBearing {
             var at: [String: Int] = [:]
             for u in row.item.urls {
                 guard let host = Site.host(of: u) else { continue }
@@ -139,10 +143,12 @@ enum PasskeyIdentities {
             await prev?.value
             if let g, currentGeneration() != g { return }
             guard await enabled() else { return }
-            #if DEBUG
-            debugLog("identities passwords=\(ids.filter { $0 is ASPasswordCredentialIdentity }.count) passkeys=\(ids.filter { $0 is ASPasskeyCredentialIdentity }.count) codes=\(ids.filter { $0 is ASOneTimeCodeCredentialIdentity }.count)")
-            #endif
             try? await w(ids)
+            #if DEBUG
+            // Counts only, never a value, a host or a name. `unlabeled`: password identities QuickType would show without a user.
+            let pw = ids.compactMap { $0 as? ASPasswordCredentialIdentity }
+            debugLog("identities=\(ids.count) passwords=\(pw.count) unlabeled=\(pw.filter { $0.user.isEmpty }.count) passkeys=\(ids.filter { $0 is ASPasskeyCredentialIdentity }.count) codes=\(ids.filter { $0 is ASOneTimeCodeCredentialIdentity }.count)")
+            #endif
         }
         tail = t
         gate.unlock()

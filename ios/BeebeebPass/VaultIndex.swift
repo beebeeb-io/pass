@@ -1,0 +1,221 @@
+import Foundation
+import SwiftUI
+
+/// Which vaults Home and Search show: all of them, or one (the account menu's SHOW section). Kept in UserDefaults.
+enum VaultScope: Hashable, Codable {
+    case all
+    case vault(String)
+}
+
+/// What a VaultListView lists: the selected vault (the Vault list as today), or every vault, optionally one item type.
+enum ListScope: Hashable {
+    case selectedVault
+    case allVaults(type: String?)
+}
+
+/// Every listed vault's items in memory while unlocked, for Home, Vaults, Search and Health (pass-ios-design-1pw).
+/// Decrypted items live here only between an unlock and the next lock or sign-out: `clear()` drops them (AppModel's
+/// `lock()` and `signOut()` call it), and a refresh that ends after a clear or on another session publishes nothing.
+@MainActor
+final class VaultIndex: ObservableObject {
+    static let shared = VaultIndex()
+
+    @Published private(set) var all: [VaultItem] = []
+    @Published private(set) var vaults: [VaultInfo] = []
+    /// The account-menu vault filter. In memory only: every cold start begins at "All vaults".
+    @Published var scope: VaultScope = .all
+    @Published private(set) var loading = false
+    /// True once a refresh pass has finished since the last clear (pass-ios-items-autofill 20). "No items" may show only then:
+    /// before it, an empty `all` means "not read yet", and Home, Search and Vaults show a skeleton instead.
+    @Published private(set) var loaded = false
+
+    /// Per vault: the list and the revision it was pulled at, so the next refresh pulls only the rows since.
+    private var held: [String: Held] = [:]
+    /// Item id -> folded search text (title, user name, URLs, tags), prepared once per refresh.
+    private var texts: [String: String] = [:]
+    /// Bumped by `clear()`: a refresh that began before it publishes nothing.
+    private var generation = 0
+    private var running = false
+    private var again = false
+
+    struct Held: @unchecked Sendable {
+        let revision: UInt64
+        let items: [VaultItem]
+    }
+
+    /// What one refresh built off the main actor.
+    struct Built: @unchecked Sendable {
+        let vaults: [VaultInfo]
+        let held: [String: Held]
+        let all: [VaultItem]
+        let texts: [String: String]
+        /// Set off the main actor: the list and the vaults are what is on screen already, so publishing them would only re-diff every list.
+        var sameAll = false, sameVaults = false
+    }
+
+    init() { UserDefaults.standard.removeObject(forKey: Self.legacyScopeKey) }
+
+    // MARK: refresh and clear
+
+    /// Reads every listed vault through ItemCache, only the rows since what this index holds, off the main actor.
+    /// Never on a locked session. Calls that come in while one runs fold into one more pass after it.
+    func refresh(app: AppModel) async {
+        if running { again = true; return }
+        running = true
+        defer { running = false }
+        repeat {
+            again = false
+            await Perf.time("index.refreshOnce") { await refreshOnce(app: app) }
+        } while again
+    }
+
+    private func refreshOnce(app: AppModel) async {
+        guard Self.canRefresh(stage: app.stage) else { return }
+        let s = app.session, list = app.vaults, cached = !app.localUnlocked, gen = generation, have = held, shownAll = all, shownVaults = vaults
+        guard !list.isEmpty else { publish(Built(vaults: [], held: [:], all: [], texts: [:])); loaded = true; return }
+        loading = true
+        let built: Built? = await Task.detached(priority: .utility) { () -> Built? in
+            var next: [String: Held] = [:]
+            for v in list {
+                let shown = have[v.id].map { (revision: $0.revision, items: $0.items) }
+                do {
+                    let p: ItemCache.Pulled
+                    if cached { p = try ItemCache.pull(session: s, vaultId: v.id, shown: shown) }
+                    else if let shown {
+                        // The offline vault keeps no cache file: pull since what is held and merge here.
+                        let json = try s.pullItems(vaultId: v.id, since: shown.revision)
+                        let d = try ItemCache.rows(json)
+                        if d.rows.isEmpty { next[v.id] = Held(revision: shown.revision, items: shown.items); continue }
+                        let items = ItemCache.merge(shown.items, changed: Set(d.rows.map(\.id)), live: try Decode.items(json, vault: v.id))
+                        next[v.id] = Held(revision: d.revision, items: items); continue
+                    } else { p = try ItemCache.full(session: s, vaultId: v.id, cache: false) }
+                    if cached { p.persist() }
+                    next[v.id] = Held(revision: p.revision, items: p.items)
+                } catch {
+                    // A vault that does not answer keeps what was held (or stays out); a locked session ends the pass.
+                    if let h = have[v.id] { next[v.id] = h }
+                }
+            }
+            var b = VaultIndex.build(vaults: list, held: next)
+            b.sameAll = b.all == shownAll; b.sameVaults = b.vaults == shownVaults
+            return b
+        }.value
+        loading = false
+        if gen == generation { loaded = true }
+        guard let built, gen == generation, app.session === s, Self.canRefresh(stage: app.stage) else { return }
+        publish(built)
+    }
+
+    /// Drops every decrypted item and search text. Called by lock and sign-out.
+    func clear() {
+        generation += 1
+        all = []; vaults = []; held = [:]; texts = [:]; loading = false; loaded = false
+    }
+
+    /// Refresh only on an unlocked app (or the offline create, whose first load runs before the stage turns unlocked).
+    nonisolated static func canRefresh(stage: Stage) -> Bool {
+        switch stage {
+        case .unlocked, .localSetup, .faceIdOffer, .autofillOffer: return true
+        default: return false
+        }
+    }
+
+    /// The merged, title-sorted list and the search texts of a set of vault lists. Pure; runs off the main actor.
+    nonisolated static func build(vaults: [VaultInfo], held: [String: Held]) -> Built {
+        var items: [VaultItem] = []
+        for v in vaults { items += held[v.id]?.items ?? [] }
+        let sorted = ItemCache.sorted(items)
+        var texts: [String: String] = [:]
+        texts.reserveCapacity(sorted.count)
+        for r in sorted { texts[r.id] = searchText(r.item) }
+        return Built(vaults: vaults, held: held, all: sorted, texts: texts)
+    }
+
+    /// Puts a built index on screen.
+    func publish(_ b: Built) {
+        held = b.held; texts = b.texts
+        if !b.sameVaults { vaults = b.vaults }
+        if !b.sameAll { all = b.all }
+    }
+
+    // MARK: reads
+
+    /// The items of the scope: every vault, or the one picked (every vault when that one is not listed any more).
+    var inScope: [VaultItem] { items(in: scope) }
+
+    func count(vault: String) -> Int { held[vault]?.items.count ?? 0 }
+
+    func typeCounts(_ scope: VaultScope) -> [String: Int] {
+        var out: [String: Int] = [:]
+        for r in items(in: scope) {
+            out[r.item.type, default: 0] += 1
+        }
+        // "passkey" is the filter key, not only a type: items with passkeys count too, once (the chip and the token agree).
+        out["passkey"] = items(in: scope).filter { $0.item.hasPasskey }.count
+        return out
+    }
+
+    /// The favorite items of the scope, by title.
+    var favorites: [VaultItem] { inScope.filter { $0.item.favorite } }
+
+    /// The newest items of the scope by creation time.
+    func recentlyAdded(limit: Int) -> [VaultItem] {
+        Array(inScope.sorted { $0.item.created > $1.item.created }.prefix(max(limit, 0)))
+    }
+
+    func item(id: String) -> VaultItem? { all.first { $0.id == id } }
+
+    func vault(of row: VaultItem) -> VaultInfo? { vaults.first { $0.id == row.vaultId } }
+
+    /// Items of the scope whose title, user name, URLs or tags hold every word of the query (case and accent blind),
+    /// of the given types (empty = every type), with a one-time code when `hasCode`. An empty query matches all.
+    func search(_ query: String, types: Set<String>, hasCode: Bool) -> [VaultItem] {
+        let words = Self.fold(query).split(whereSeparator: \.isWhitespace)
+        return inScope.filter { r in
+            if !types.isEmpty, !types.contains(r.item.type), !(types.contains("passkey") && r.item.hasPasskey) { return false }
+            if hasCode, (r.item.totp ?? "").isEmpty { return false }
+            guard !words.isEmpty else { return true }
+            let text = texts[r.id] ?? Self.searchText(r.item)
+            return words.allSatisfy { text.contains($0) }
+        }
+    }
+
+    private func items(in scope: VaultScope) -> [VaultItem] {
+        switch scope {
+        case .all: return all
+        case .vault(let id):
+            guard vaults.contains(where: { $0.id == id }) else { return all }
+            return all.filter { $0.vaultId == id }
+        }
+    }
+
+    nonisolated static func searchText(_ it: PassItem) -> String {
+        fold(([it.title, it.username ?? "", it.field("email") ?? ""] + it.urls + it.tags).joined(separator: "\n"))
+    }
+
+    nonisolated static func fold(_ s: String) -> String {
+        s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+    }
+
+    /// The scope used to be stored across launches; the old value is dropped.
+    private static let legacyScopeKey = "vault-scope"
+}
+
+extension AppModel {
+    /// Makes the row's vault the selected one (and loads it) when it is not. ItemView, the editor and sharing read
+    /// `selected`, so an item opened from Home, Search, Health or All items goes through this first.
+    /// `focus` without waiting: the vault is selected now and its list loads in the background.
+    func focusNow(vaultOf row: VaultItem) {
+        guard selected?.id != row.vaultId else { return }
+        guard let v = vaults.first(where: { $0.id == row.vaultId }) ?? VaultIndex.shared.vault(of: row) else { return }
+        selected = v
+        Task { await loadItems() }
+    }
+
+    func focus(vaultOf row: VaultItem) async {
+        guard selected?.id != row.vaultId else { return }
+        guard let v = vaults.first(where: { $0.id == row.vaultId }) ?? VaultIndex.shared.vault(of: row) else { return }
+        selected = v
+        await loadItems()
+    }
+}

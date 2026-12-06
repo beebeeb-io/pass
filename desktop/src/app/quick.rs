@@ -164,11 +164,13 @@ impl State {
         let user = self.copy_value(index, false);
         let pw = self.copy_value(index, true);
         if typing::fill(user, pw.clone(), false).is_ok() {
+            crate::usage::record(self, index);
             self.close_quick(tx);
             true
         } else {
             if let Some(v) = pw {
                 copy_secret(tx, v);
+                crate::usage::record(self, index);
             }
             false
         }

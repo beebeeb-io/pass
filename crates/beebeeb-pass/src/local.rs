@@ -135,7 +135,7 @@ impl LocalRootFile {
             return Ok(None);
         };
         let f: Self =
-            serde_json::from_slice(&bytes).map_err(|e| PassError::Format(e.to_string()))?;
+            serde_json::from_slice(&bytes).map_err(|e| crate::error::json_err(&e))?;
         if f.v != FILE_V {
             return Err(PassError::Format(format!(
                 "unsupported local root version {}",
@@ -145,7 +145,7 @@ impl LocalRootFile {
         Ok(Some(f))
     }
     pub async fn save<B: LocalBackend>(&self, b: &B) -> Result<(), PassError> {
-        let bytes = serde_json::to_vec(self).map_err(|e| PassError::Format(e.to_string()))?;
+        let bytes = serde_json::to_vec(self).map_err(|e| crate::error::json_err(&e))?;
         b.write(ROOT_FILE, &bytes).await
     }
     pub fn has_secret(&self, credential: &str) -> bool {

@@ -2,11 +2,12 @@
 appId: ${MAESTRO_APP_ID}
 # I4 / PI-O70: in a local vault the Sharing rows show "Needs sync" and open the needs-sync card, never a raw error.
 # The system back control pops with a left-edge swipe (its label "Settings" also matches the tab and the title).
-# Start: the local vault just created (or unlocked) and open on the Vault tab.
+# Start: the local vault just created (or unlocked) and open on the Home tab; Settings is in the account menu.
 ---
-- tapOn: { text: "Vault", optional: true }   # tab label; ids do not reach maestro on iOS 26
-- extendedWaitUntil: { visible: { id: add-item }, timeout: 20000 }
-- tapOn: { text: "Settings" }
+- tapOn: { id: tab-home, optional: true }
+- extendedWaitUntil: { visible: { id: account-menu }, timeout: 20000 }
+- tapOn: { id: account-menu }
+- tapOn: "Settings"   # a system Menu item: by label (the system may not pass menu-settings through)
 - assertVisible: { id: settings-local-title }
 - assertVisible: "Master key"
 - assertVisible: { id: settings-recovery-phrase }

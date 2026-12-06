@@ -1,0 +1,60 @@
+{
+  "version": "1.21.0",
+  "userId": "fixture-user-3v",
+  "encrypted": false,
+  "vaults": {
+    "share-p": {
+      "name": "Personal",
+      "description": "Synthetic fixture: three vaults, nine items, no real data.",
+      "items": [
+        {"itemId": "p1", "shareId": "share-p", "state": 1, "aliasEmail": null, "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000100,
+         "data": {"metadata": {"name": "Mail", "note": ""}, "extraFields": [], "type": "login",
+                  "content": {"itemEmail": "", "itemUsername": "me.personal", "password": "pw-p1-fixture", "urls": ["https://mail.example.test"], "totpUri": "", "passkeys": []}}},
+        {"itemId": "p2", "shareId": "share-p", "state": 1, "aliasEmail": null, "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000100,
+         "data": {"metadata": {"name": "Bank", "note": ""}, "extraFields": [], "type": "login",
+                  "content": {"itemEmail": "", "itemUsername": "me.bank", "password": "pw-p2-fixture", "urls": ["https://bank.example.test"], "totpUri": "", "passkeys": []}}},
+        {"itemId": "p3", "shareId": "share-p", "state": 1, "aliasEmail": null, "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000000,
+         "data": {"metadata": {"name": "Locker code", "note": "locker 4711"}, "extraFields": [], "type": "note", "content": {}}},
+        {"itemId": "p4", "shareId": "share-p", "state": 1, "aliasEmail": null, "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000000,
+         "data": {"metadata": {"name": "Debit card", "note": ""}, "extraFields": [], "type": "creditCard",
+                  "content": {"cardholderName": "A Person", "cardType": 0, "number": "4111111111111111",
+                              "verificationNumber": "123", "expirationDate": "2031-01", "pin": "0000"}}}
+      ]
+    },
+    "share-w": {
+      "name": "Work",
+      "description": "",
+      "items": [
+        {"itemId": "w1", "shareId": "share-w", "state": 1, "aliasEmail": null, "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000100,
+         "data": {"metadata": {"name": "Git host", "note": ""}, "extraFields": [], "type": "login",
+                  "content": {"itemEmail": "", "itemUsername": "dev.user", "password": "pw-w1-fixture", "urls": ["https://git.example.test"], "totpUri": "", "passkeys": []}}},
+        {"itemId": "w2", "shareId": "share-w", "state": 1, "aliasEmail": null, "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000100,
+         "data": {"metadata": {"name": "Tracker", "note": ""}, "extraFields": [], "type": "login",
+                  "content": {"itemEmail": "", "itemUsername": "dev.user", "password": "pw-w2-fixture", "urls": ["https://tracker.example.test"], "totpUri": "", "passkeys": []}}},
+        {"itemId": "w3", "shareId": "share-w", "state": 1, "aliasEmail": null, "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000000,
+         "data": {"metadata": {"name": "Office wifi", "note": "ssid office, key in the drawer"}, "extraFields": [], "type": "note", "content": {}}}
+      ]
+    },
+    "share-f": {
+      "name": "Family",
+      "description": "",
+      "items": [
+        {"itemId": "f1", "shareId": "share-f", "state": 1, "aliasEmail": null, "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000100,
+         "data": {"metadata": {"name": "Streaming", "note": ""}, "extraFields": [], "type": "login",
+                  "content": {"itemEmail": "", "itemUsername": "family.user", "password": "pw-f1-fixture", "urls": ["https://stream.example.test"], "totpUri": "", "passkeys": []}}},
+        {"itemId": "f2", "shareId": "share-f", "state": 1, "aliasEmail": null, "pinned": false,
+         "createTime": 1700000000, "modifyTime": 1700000000,
+         "data": {"metadata": {"name": "Kid", "note": ""}, "extraFields": [], "type": "identity",
+                  "content": {"fullName": "B Person", "email": "b@example.test", "phoneNumber": "+31000001"}}}
+      ]
+    }
+  }
+}

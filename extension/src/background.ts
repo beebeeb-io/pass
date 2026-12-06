@@ -1,13 +1,14 @@
 // Service worker: owns the one Pass session (wasm, in memory only), auto-lock, and the broker for the popup and
 // the content script. Locking or stopping the worker drops the session; nothing secret is persisted.
 import { Pass } from '../../ui/src/pass.ts'
-import { chromeEnv, chromeKV, KEEPALIVE_ALARM, LOCK_ALARM } from './chrome-env.ts'
+import { chromeEnv, chromeKV, KEEPALIVE_ALARM, legacy, LOCK_ALARM } from './chrome-env.ts'
 import { createBroker } from './broker.ts'
 import type { Host } from './broker.ts'
 import { createDesktopPair } from './desktop-pair.ts'
 import type { Port } from './desktop-pair.ts'
 import { listenPasskeys } from './passkeys-bg.ts'
 import { listenExternal } from './external.ts'
+import { listenLive } from './live-bg.ts'
 
 const env = chromeEnv()
 const pass = new Pass(env)
@@ -37,6 +38,8 @@ async function keepAlive() {
 // passkey records and the snapshot stay in chrome.storage.local.
 void chrome.alarms.clear(KEEPALIVE_ALARM)
 void chrome.alarms.clear(LOCK_ALARM)
+// Old plaintext `recent:<vault>` id lists are never written now: remove any left from an older version, once per worker start.
+void (async () => { const kv = chromeKV(chrome.storage.local); await kv.remove((await kv.keys!()).filter(legacy)) })().catch(() => undefined)
 // First install: open the vault tab (welcome / sign-in). Every install, update and reload still locks.
 chrome.runtime.onInstalled.addListener((d) => {
   void desktop.quietLock()
@@ -63,6 +66,7 @@ chrome.runtime.onMessage.addListener((m, sender, send) => broker.onMessage(m, se
 chrome.tabs.onActivated.addListener((i) => void broker.activated(i.tabId))
 chrome.tabs.onRemoved.addListener((id) => void broker.tabClosed(id))
 listenPasskeys(pass)
+listenLive((m) => chrome.runtime.sendMessage(m))
 // The inline menu's Unlock button: open the popup (falls back to the vault tab where openPopup is not allowed).
 chrome.runtime.onMessage.addListener((m, sender) => {
   if (sender.id !== chrome.runtime.id || !sender.tab || !m || m.t !== 'openPopup') return false

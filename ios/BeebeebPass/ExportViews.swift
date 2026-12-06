@@ -17,6 +17,7 @@ struct ExportView: View {
     @State private var busy = false
     @State private var err: String?
     @State private var shared: SharedFile?
+    @State private var gate: IdentityRequest?
 
     private var vault: VaultInfo? { app.vaults.first { $0.id == vaultId } ?? app.selected ?? app.vaults.first }
     /// The core refuses a file password below "strong" (score 4): the zip key is cheap to brute-force, so the password carries it.
@@ -41,12 +42,13 @@ struct ExportView: View {
             }.padding(.horizontal, 20).padding(.vertical, Space.md)
         }
         .navigationTitle("Export").navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $shared) { f in ShareFileSheet(url: f.url) { ExportFiles.remove(f.url); shared = nil } }
+        .sheet(item: $shared, onDismiss: { ExportFiles.sweep() }) { f in ShareFileSheet(url: f.url) { ExportFiles.remove(f.url); shared = nil } }
         .alert("Export as plain text?", isPresented: $confirmCsv) {
             Button("Export CSV", role: .destructive) { Task { await runCsv() } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("The file holds every password unencrypted. Anyone who gets it can read them. Delete it once you are done.") }
         .onAppear { ExportFiles.sweep() }
+        .identityGate($gate)
         .accessibilityIdentifier("export-screen")
     }
 
@@ -106,9 +108,10 @@ struct ExportView: View {
         }
     }
 
-    /// Credential Exchange: straight to another app through iOS, no file; Face ID first.
+    /// Credential Exchange: straight to another app through iOS, no file; the account (or vault) password first, as
+    /// the CSV export asks: the move carries every password and passkey private key.
     private var exchangeRow: some View {
-        Button { Task { await runExchange() } } label: {
+        Button { askExchange() } label: {
             HStack(spacing: 14) {
                 Image(systemName: "arrow.up.forward.app").font(.title3.weight(.light)).foregroundStyle(t.textSecondary).frame(width: 28).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
@@ -119,6 +122,12 @@ struct ExportView: View {
                 Image(systemName: "chevron.right").font(.footnote).foregroundStyle(t.textQuaternary).accessibilityHidden(true)
             }.padding(.horizontal, 16).padding(.vertical, 12).card(t).contentShape(Rectangle())
         }.buttonStyle(.plain).foregroundStyle(t.text).disabled(busy).accessibilityIdentifier("export-to-app")
+    }
+
+    private func askExchange() {
+        gate = IdentityRequest(sheetId: "reauth-cxf", title: String(localized: "Export to another app"),
+                               message: String(localized: "We ask again because an export contains everything, passkeys included."),
+                               button: String(localized: "Continue")) { _ in await runExchange() }
     }
 
     private func runExchange() async {
@@ -159,24 +168,16 @@ struct ExportView: View {
             let out = try await Task.detached(priority: .userInitiated) { () -> Data in
                 // The offline vault has no account to step up against: its own password is asked, and the core
                 // takes any non-empty token there.
-                let token: String
-                if local {
-                    let f = URLSessionFetch(base: "http://localhost:0")
-                    guard (try? PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: pw)) != nil else { throw ExportError.wrongPassword }
-                    token = "offline"
-                } else { token = try s.stepUp(password: pw) }
+                let token = try PasswordCheck.token(session: s, local: local, password: pw)
                 return Data(try s.exportCsv(vaultIds: [id], confirmToken: token))
             }.value
             hand([UInt8](out), name: "beebeeb-pass-export.csv")
             accountPassword = ""
         } catch {
-            let raw = AppModel.message(error)
-            err = error is ExportError || raw.contains("password") || raw.contains("credential") ? String(localized: "Incorrect password. Nothing was exported.") : raw
+            err = PasswordCheck.isWrongPassword(error) ? String(localized: "Incorrect password. Nothing was exported.") : AppModel.message(error)
         }
     }
 }
-
-private enum ExportError: Error { case wrongPassword }
 
 /// Export files live in their own temp folder, are written with complete file protection and removed when the share
 /// sheet closes; leftovers (a crash mid-share) are swept when the screen opens.

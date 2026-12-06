@@ -18,11 +18,11 @@ use uuid::Uuid;
 
 use crate::driver::{HttpFetch, NativeDriver};
 use crate::import_push::{
-    push_all, ImportClock, ImportProgress, Job, NoProgress, Pacer, Pushed, RealClock,
+    ImportClock, ImportProgress, Job, NoProgress, Pacer, Pushed, RealClock, push_all,
 };
 use crate::local::{LocalStorage, StorageBackend};
-use crate::tools::{parse_import, preview_of, ImportPreview};
-use crate::{block_on, now_ms, PassFfiError};
+use crate::tools::{ImportPreview, parse_import, preview_of};
+use crate::{PassFfiError, block_on, now_ms};
 
 pub(crate) type Client = SyncClient<
     AnyTransport<HttpTransport<NativeDriver>, LocalTransport<StorageBackend>>,
@@ -51,10 +51,10 @@ pub(crate) fn uuid(s: &str) -> R<Uuid> {
     Uuid::parse_str(s).map_err(PassFfiError::msg)
 }
 pub(crate) fn json<T: serde::Serialize>(v: &T) -> R<String> {
-    serde_json::to_string(v).map_err(PassFfiError::msg)
+    serde_json::to_string(v).map_err(|_| PassFfiError::msg("json encode failed"))
 }
 fn item_from(json: &str) -> R<Item> {
-    serde_json::from_str(json).map_err(PassFfiError::msg)
+    serde_json::from_str(json).map_err(|_| PassFfiError::msg("bad item json"))
 }
 
 #[derive(uniffi::Enum, Debug, PartialEq, Eq)]
@@ -197,11 +197,28 @@ impl PassSession {
     }
 
     /// Runs the push queue on this session's client; the lock is taken per chunk, never across a wait.
-    fn push(&self, vid: &Uuid, jobs: Vec<Job>, progress: &Arc<dyn ImportProgress>) -> Pushed {
+    pub(crate) fn push(
+        &self,
+        vid: &Uuid,
+        jobs: Vec<Job>,
+        progress: &Arc<dyn ImportProgress>,
+    ) -> Pushed {
         let clock = self.clock.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let with = |f: &mut dyn FnMut(&mut Client)| f(&mut self.g().client);
         let mut pacer = self.pacer.lock().unwrap_or_else(|e| e.into_inner());
         push_all(&with, vid, jobs, &*clock, &mut pacer, progress)
+    }
+
+    /// Runs the erase's deletes on this session's client, paced with the same window as imports.
+    pub(crate) fn delete_queue(
+        &self,
+        jobs: Vec<crate::erase::Del>,
+        progress: &Arc<dyn ImportProgress>,
+    ) -> crate::erase::EraseOutcome {
+        let clock = self.clock.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let with = |f: &mut dyn FnMut(&mut Client)| f(&mut self.g().client);
+        let mut pacer = self.pacer.lock().unwrap_or_else(|e| e.into_inner());
+        crate::erase::delete_all(&with, jobs, &*clock, &mut pacer, progress)
     }
 }
 
@@ -425,6 +442,19 @@ impl PassSession {
         ))?)
     }
 
+    /// Moves an item to another vault: the item is written into the target first (re-sealed under the target
+    /// vault key), then deleted from the source, so a failure in between keeps the item in both. Attachment
+    /// files stay under the source path (the caller must not move items that hold attachments). Returns the
+    /// item's revision in the target vault.
+    pub fn move_item(&self, from_vault_id: String, to_vault_id: String, item_id: String) -> R<u64> {
+        let mut g = self.g();
+        Ok(block_on(g.client.move_item(
+            &uuid(&from_vault_id)?,
+            &uuid(&to_vault_id)?,
+            &uuid(&item_id)?,
+        ))?)
+    }
+
     /// Cached incremental pull.
     pub fn sync_vault(&self, vault_id: String) -> R<SyncResult> {
         let mut g = self.g();
@@ -479,14 +509,15 @@ impl PassSession {
         let vid = uuid(&vault_id)?;
         let import = parse_import(&format, &data, now_ms(), password)?;
         let mut g = self.g();
-        let existing = live_items(&mut g.client, &vid)?;
-        let p = beebeeb_pass_import::plan(&existing, &import, true, now_ms());
+        let mut m = single_vault_matcher(&mut g, &vid, true)?;
+        let existing = m.live() as u64;
+        let p = m.plan(&vid, &import.items, true, now_ms());
         Ok(ImportPlanCounts {
-            existing: existing.iter().filter(|(_, i)| i.trashed.is_none()).count() as u64,
+            existing,
             updated: p.updated as u64,
             added: p.added as u64,
             unchanged: p.unchanged as u64,
-            duplicates_found: p.duplicates_found as u64,
+            duplicates_found: m.duplicates_found() as u64,
             identical_in_file: p.identical_in_file as u64,
         })
     }
@@ -525,26 +556,32 @@ impl PassSession {
         update_matching: bool,
         progress: Arc<dyn ImportProgress>,
     ) -> R<ImportOutcome> {
-        use beebeeb_pass_import::Action;
         let vid = uuid(&vault_id)?;
         let stamp = now_ms();
         let import = parse_import(&format, &data, stamp, password)?;
-        let existing = live_items(&mut self.g().client, &vid)?;
-        let plan = beebeeb_pass_import::plan(&existing, &import, update_matching, stamp);
-        let mut jobs = Vec::new();
-        for a in &plan.actions {
-            match a {
-                Action::Add(item) => {
-                    let mut item = item.clone();
-                    item.created = stamp;
-                    item.updated = stamp;
-                    jobs.push((Uuid::new_v4(), item, false));
-                }
-                Action::Update { id, item } => jobs.push((*id, item.clone(), true)),
-                Action::Unchanged(_) => {}
-            }
+        let mut m = single_vault_matcher(&mut self.g(), &vid, update_matching)?;
+        let mut plan = m.plan(&vid, &import.items, update_matching, stamp);
+        plan.duplicates_found = m.duplicates_found();
+        let jobs = crate::import_vaults::jobs_of(&m, &vid, &mut plan, stamp);
+        let mut pushed = Pushed::default();
+        let total = jobs.len() as u64;
+        if total == 0 {
+            progress.on_progress(0, 0, 0);
         }
-        let pushed = self.push(&vid, jobs, &progress);
+        let mut base = 0u64;
+        for (v, jobs) in crate::import_vaults::per_vault(jobs) {
+            let n = jobs.len() as u64;
+            let step: Arc<dyn ImportProgress> = Arc::new(crate::import_vaults::Offset {
+                inner: progress.clone(),
+                base,
+                total,
+            });
+            let p = self.push(&v, jobs, &step);
+            base += n;
+            pushed.done.extend(p.done);
+            pushed.failed.extend(p.failed);
+            pushed.pending.extend(p.pending);
+        }
         Ok(ImportOutcome {
             imported: pushed.done.iter().filter(|u| !**u).count() as u64,
             updated: pushed.done.iter().filter(|u| **u).count() as u64,
@@ -670,7 +707,8 @@ pub fn new_id() -> String {
 /// Counts of an import with "Update matching items" on.
 #[derive(uniffi::Record, Debug)]
 pub struct ImportPlanCounts {
-    /// Live items in the vault now (0: nothing to update, "add everything" is the same thing).
+    /// Live items in the vaults the import matches against: the target and every vault the account owns
+    /// (0: nothing to update, "add everything" is the same thing).
     pub existing: u64,
     pub updated: u64,
     pub added: u64,
@@ -697,8 +735,30 @@ pub struct CleanupOutcome {
 /// A batch of this many unedited unmarked items with one creation instant is taken for an import.
 const LEGACY_BATCH: usize = 10;
 
+/// The matcher of a single-vault import into `vid`: that vault's items (its read error is returned) and,
+/// with `everywhere`, those of every other vault this account owns, so an item an earlier import put in
+/// another vault is updated where it sits instead of being added again.
+fn single_vault_matcher(
+    g: &mut Inner,
+    vid: &Uuid,
+    everywhere: bool,
+) -> R<beebeeb_pass_import::Matcher> {
+    let mut pool: Vec<beebeeb_pass_import::Existing> = live_items(&mut g.client, vid)?
+        .into_iter()
+        .map(|(id, i)| (*vid, id, i))
+        .collect();
+    if everywhere {
+        let others: Vec<Uuid> = crate::import_vaults::owned_vaults(g)
+            .into_iter()
+            .filter(|v| v != vid)
+            .collect();
+        pool.extend(crate::import_vaults::pool_of(&mut g.client, &others).0);
+    }
+    Ok(beebeeb_pass_import::Matcher::new(pool))
+}
+
 /// The vault's cached items after a pull, oldest first (a stable order for "the first match").
-fn live_items(c: &mut Client, vid: &Uuid) -> R<Vec<(Uuid, Item)>> {
+pub(crate) fn live_items(c: &mut Client, vid: &Uuid) -> R<Vec<(Uuid, Item)>> {
     use beebeeb_pass::cache::PassCache;
     block_on(c.pull(vid))?;
     let mut v: Vec<(Uuid, Item)> = c

@@ -8,6 +8,10 @@ struct VaultInfo: Codable, Identifiable, Hashable {
     let icon: String?
     /// The account's role in the vault as listVaults gives it (owner, manager, editor, viewer); offline vaults list as owner.
     var role: String? = nil
+    /// The vault colour key from the sealed vault meta ("vault-1".."vault-8"; empty or unknown reads as vault-1, VaultStyle).
+    var color: String? = nil
+    /// The vault revision listVaults gives; a rename or recolour (updateVaultMetaWithColor) sends it back.
+    var revision: UInt64? = nil
 }
 
 struct ItemField: Codable, Hashable, Identifiable {
@@ -40,8 +44,12 @@ struct PassItem: Codable, Hashable {
     var trashed: Int64?
     /// Passkeys saved in this login. Public fields only: the private key in the stored record is never decoded.
     var passkeys: [PassPasskey] = []
+    /// The item's favorite flag (web's ListFilter "favorites"), false when absent.
+    var favorite: Bool = false
+    /// The item's tags, [] when absent.
+    var tags: [String] = []
 
-    enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed, passkeys }
+    enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed, passkeys, favorite, tags }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         type = try c.decode(String.self, forKey: .type)
@@ -54,11 +62,27 @@ struct PassItem: Codable, Hashable {
         updated = try c.decode(Int64.self, forKey: .updated)
         trashed = try c.decodeIfPresent(Int64.self, forKey: .trashed)
         passkeys = try c.decodeIfPresent([PassPasskey].self, forKey: .passkeys) ?? []
+        favorite = (try? c.decodeIfPresent(Bool.self, forKey: .favorite)) ?? false
+        tags = (try? c.decodeIfPresent([String].self, forKey: .tags)) ?? []
     }
 
-    func field(_ name: String) -> String? { fields.first { $0.name == name }?.value }
-    var username: String? { field("username") }
-    var password: String? { field("password") }
+    /// The value of the first field with this name, compared case-insensitively ("Password" finds "password").
+    func field(_ name: String) -> String? { fields.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value }
+    /// The login's user field and password field, by the one rule (CredentialFields) every caller shares.
+    var userField: ItemField? {
+        CredentialFields.userIndex(names: fields.map(\.name), kinds: fields.map(\.kind)).map { fields[$0] }
+    }
+    var passwordField: ItemField? {
+        CredentialFields.passwordIndex(names: fields.map(\.name), kinds: fields.map(\.kind), type: type).map { fields[$0] }
+    }
+    var username: String? { userField.flatMap { $0.value.isEmpty ? nil : $0.value } }
+    var password: String? { passwordField.flatMap { $0.value.isEmpty ? nil : $0.value } }
+    /// What QuickType and the AutoFill sheet show: the username, else the title.
+    var identityLabel: String { username ?? title }
+    /// AutoFill candidates and password identities use exactly this.
+    var isLoginBearing: Bool {
+        type == "login" || type == "passkey" || (urls.contains { !$0.isEmpty } && passwordField != nil)
+    }
     var typeLabel: String {
         switch type {
         case "login": return "Login"
@@ -66,8 +90,26 @@ struct PassItem: Codable, Hashable {
         case "card": return "Card"
         case "api_credential": return "API credential"
         case "ssh": return "SSH key"
+        case "passkey": return "Passkey"
+        case "server": return "Server"
         default: return type.replacingOccurrences(of: "_", with: " ").capitalized
         }
+    }
+}
+
+/// The web `credFields` rule (ui/src/pass/items.ts), on plain arrays so the editor can use it on raw JSON fields.
+enum CredentialFields {
+    private static func matches(_ name: String, _ pattern: String) -> Bool {
+        name.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+    /// The first field whose kind is not "hidden" and whose name matches /user|e-?mail|login/i.
+    static func userIndex(names: [String], kinds: [String]) -> Int? {
+        names.indices.first { $0 < kinds.count && kinds[$0] != "hidden" && matches(names[$0], "user|e-?mail|login") }
+    }
+    /// The first "hidden" field matching /pass/i; else, only for a login, the first "hidden" field.
+    static func passwordIndex(names: [String], kinds: [String], type: String) -> Int? {
+        let hidden = names.indices.filter { $0 < kinds.count && kinds[$0] == "hidden" }
+        return hidden.first { matches(names[$0], "pass") } ?? (type == "login" ? hidden.first : nil)
     }
 }
 
@@ -76,7 +118,7 @@ struct VaultItem: Identifiable, Hashable {
     let vaultId: String
     let item: PassItem
     /// The row's second line: username, or the first hidden field names for a server/API item.
-    var subtitle: String { item.username ?? item.field("email") ?? item.urls.first ?? item.typeLabel }
+    var subtitle: String { item.username ?? item.urls.first ?? item.typeLabel }
     /// Anchor for the whole-vault Share sheet of a vault with no items: only its vault id is read in that mode.
     static func anchor(vault: String) -> VaultItem? {
         let j = #"{"type":"note","title":"","created":0,"updated":0}"#

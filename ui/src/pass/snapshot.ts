@@ -3,6 +3,7 @@
 // (read-only), wiped on sign-out (auth.ts KEY_LIST) and whenever travel mode changes (hidden vaults must not survive in it).
 import type { PassCore } from './core.ts'
 import type { SessionLike } from './types.ts'
+import { createQueue } from './queue.ts'
 
 const KEY = 'snapshot'
 const wrapped = new WeakSet<SessionLike>()
@@ -17,6 +18,15 @@ export async function writeSnapshot(core: PassCore, s: SessionLike | undefined =
 }
 export const dropSnapshot = (core: PassCore): Promise<void> => core.env.local.remove([KEY])
 
+/** Async session methods (the wasm borrow is held until they settle) that the wrapper below queues without a snapshot hook.
+ *  test/wasm-queue.test.ts fails when an async method of SessionLike is in neither this list, the wrap() calls below, nor
+ *  UNQUEUED_ASYNC, so a new wasm call cannot bypass the one queue. */
+export const OTHER_QUEUED = ['products', 'importCommit', 'pinSet', 'pinRemove', 'passkeyEnrollOptions', 'linkPending', 'linkApproveTyped', 'linkDeny',
+  'stepUp', 'deleteAccount', 'sessions', 'revokeSession', 'revokeOthers', 'devices', 'activity', 'registerDevice', 'deleteVault', 'travelState']
+/** Run before the wrapper exists (sign-in and unlock paths) or end the session (sign-out), so they cannot be queued. */
+export const UNQUEUED_ASYNC = ['signIn', 'verifySecondFactor', 'unlockWithRecoveryPhrase', 'signOutRemote', 'resumeSealed', 'unlockPassword',
+  'pinUnlock', 'passkeySignIn', 'passkeyUnlock', 'resumeFromDesktop', 'linkStart', 'linkPoll', 'linkFinish']
+
 /** Hooks the session once. wasm-bindgen async methods hold a borrow on the session until they finish, and a second call made
  *  meanwhile throws "recursive use of an object" (an upload racing the list refresh). So every async session call goes through
  *  one queue, and the snapshot work (cache mirror, export: sync `&mut` calls) runs inside its call, when nothing else is active.
@@ -25,30 +35,40 @@ export const dropSnapshot = (core: PassCore): Promise<void> => core.env.local.re
 export function attachSnapshot(core: PassCore, s: SessionLike | undefined = core.session): void {
   if (!s || wrapped.has(s)) return
   wrapped.add(s)
-  let tail: Promise<unknown> = Promise.resolve()
+  const queue = createQueue() // the one queue of this wasm object: every async method below runs through it
   const wrap = (name: string, post?: (args: any[], result: any) => Promise<void> | void, pre?: () => void) => {
     const orig = (s as any)[name] as ((...a: any[]) => Promise<any>) | undefined
     if (typeof orig !== 'function') return
     ;(s as any)[name] = (...a: any[]) => {
-      const run = tail.then(async () => {
+      return queue(async () => {
         pre?.()
         const r = await orig.apply(s, a)
         try { await post?.(a, r) } catch { /* snapshot only */ }
         return r
       })
-      tail = run.catch(() => undefined)
-      return run
     }
   }
   guardUnlocked(s)
   const guard = () => { if (offlineLoaded.has(s)) { if (!isOnline(s)) throw new OfflineReadOnly(); offlineLoaded.delete(s) } }
-  const forget = (a: any[]) => { (s as any).forgetCached?.(a[0], a[1]) } // the mirror must not serve the pre-save copy
+  // The mirror (the cache the snapshot is exported from) must equal the current list: after a delta pull or a local write the
+  // cached incremental pull (the unwrapped syncVault: we are already inside the queue) brings the changes in, then the snapshot is written.
+  const origSync = (s as any).syncVault as ((v: string) => Promise<unknown>) | undefined
+  const mirror = async (vaultId: string) => { if (!offlineLoaded.has(s) && origSync) await origSync.call(s, vaultId) }
+  const forget = async (a: any[]) => { // the mirror must not serve the pre-save copy; then pick the change up and snapshot it
+    (s as any).forgetCached?.(a[0], a[1])
+    try { await mirror(a[0]) } catch { /* the next sync mirrors it */ }
+    await writeSnapshot(core, s)
+  }
   wrap('listVaults', () => writeSnapshot(core, s))
   wrap('pullItems', async (a, r) => {
-    if (a[1] === 0 && !offlineLoaded.has(s)) (s as any).cacheFetched?.(a[0], JSON.stringify(r)) // the snapshot is exported from the cache
+    if (!offlineLoaded.has(s)) {
+      if (a[1] === 0) (s as any).cacheFetched?.(a[0], JSON.stringify(r)) // the snapshot is exported from the cache
+      else await mirror(a[0]) // a delta answer is not a full list: the cached pull catches the mirror up
+    }
     await writeSnapshot(core, s)
   })
   wrap('syncVault')
+  for (const n of ['pullChanged', 'recordUse', 'lastUsed', ...OTHER_QUEUED]) wrap(n) // the live socket's pull, the usage log, the rest
   for (const n of ['attachUpload', 'attachDownload', 'attachDelete', 'usage']) wrap(n)
   wrap('saveItem', forget, guard)
   wrap('deleteItem', forget, guard)

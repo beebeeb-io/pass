@@ -133,7 +133,7 @@ test('items skips deleted; filter, sort and group', async () => {
   expect(clip).toEqual(['secret'])
 })
 
-import { pushRecent, recentRows, siteRows, subtitle } from '../src/list.ts'
+import { recentRows, siteRows, subtitle, usageKey } from '../src/list.ts'
 const f = (name: string, value: string, kind = 'text') => ({ id: name, name, kind, value })
 test('card and identity subtitles use the real importer field names', () => {
   const card = { ...item('Visa', 'card'), fields: [f('Cardholder', 'A B'), f('Brand', 'Visa'), f('Number', '4111 1111 1111 1234', 'hidden'), f('Expiry', '04/2030'), f('Security code', '123', 'hidden')] }
@@ -148,7 +148,11 @@ test('subtitle falls back to the translated type name, never the raw key', () =>
 test('recent and per-site rows', () => {
   const rows = [{ id: 'a', revision: 1, item: item('A') }, { id: 'b', revision: 1, item: { ...item('B'), urls: ['https://y.io'] } }]
   expect(siteRows(rows, 'https://x.io/login').map((r) => r.id)).toEqual(['a'])
-  expect(recentRows(rows, pushRecent(['a', 'gone'], 'b')).map((r) => r.id)).toEqual(['b', 'a'])
+  expect(recentRows(rows, { a: { 'x.io': 1000 }, b: { 'y.io': 2000, app: 500 }, gone: { 'z.io': 9000 }, c: {} }).map((r) => r.id)).toEqual(['b', 'a'])
+  expect(recentRows(rows, { a: { k: 1 }, b: { k: 2 } }, 1).map((r) => r.id)).toEqual(['b'])
+  expect(usageKey(rows[1]!.item, 'https://www.X.io/login')).toBe('x.io')
+  expect(usageKey(rows[1]!.item)).toBe('y.io')
+  expect(usageKey({ urls: [] })).toBe('app')
 })
 
 test('sign-out sweeps recent:* keys', async () => {

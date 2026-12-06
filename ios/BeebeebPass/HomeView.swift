@@ -1,0 +1,338 @@
+import SwiftUI
+
+/// Which items were used lately, for Home's "Recently used": the uses core keeps (`lastUsed` per vault, written by AutoFill
+/// and synced with the vault) and the items opened or copied in this app since the unlock (memory only, gone on lock).
+@MainActor
+final class RecentUse: ObservableObject {
+    static let shared = RecentUse()
+    /// Item id -> last use in milliseconds.
+    @Published private(set) var used: [String: Int64] = [:]
+    private var loadedFor: Set<String> = []
+
+    func touch(_ id: String, at: Date = .now) {
+        used[id] = max(used[id] ?? 0, Int64(at.timeIntervalSince1970 * 1000))
+    }
+
+    /// The newest core use per item of every listed vault, once per vault per unlock.
+    func load(app: AppModel, vaults: [String]) async {
+        guard !app.localUnlocked else { return }
+        let ids = vaults.filter { !loadedFor.contains($0) }
+        guard !ids.isEmpty else { return }
+        loadedFor.formUnion(ids)
+        let s = app.session
+        let found = await Task.detached { () -> [String: Int64] in
+            var out: [String: Int64] = [:]
+            for id in ids {
+                for (item, keys) in (try? s.lastUsed(vaultId: id)) ?? [:] {
+                    if let ms = keys.values.max() { out[item] = max(out[item] ?? 0, ms) }
+                }
+            }
+            return out
+        }.value
+        for (k, v) in found { used[k] = max(used[k] ?? 0, v) }
+    }
+
+    /// Lock and sign-out (AppModel) call this. It publishes only when something was held: a write of an empty value still
+    /// fires objectWillChange, and Home observes this object (pass-ios-items-autofill 23).
+    func clear() {
+        if !used.isEmpty { used = [:] }
+        loadedFor = []
+    }
+
+    /// Live sync: the next `load` reads this vault's uses again.
+    func forget(_ vault: String) { loadedFor.remove(vault) }
+
+    /// The used items of `items`, newest first; when none was used, the most recently changed ones.
+    static func recent(_ items: [VaultItem], used: [String: Int64], limit: Int) -> [VaultItem] {
+        let hits = items.filter { used[$0.id] != nil }.sorted { used[$0.id]! > used[$1.id]! }
+        if !hits.isEmpty { return Array(hits.prefix(limit)) }
+        return Array(items.sorted { max($0.item.updated, $0.item.created) > max($1.item.updated, $1.item.created) }.prefix(limit))
+    }
+}
+
+/// Home (Guus on TestFlight 2064): "Recently used" at the top, then every item of the scope, searchable in place with the
+/// system pull-down field. Favorites carry a star in the list; there is no Favorites or Health section here.
+struct HomeView: View {
+    @Environment(\.appHandle) private var handle
+    private var app: AppModel { handle.model! }
+    /// Mirrors of the three AppModel fields Home reads, so Home re-runs for these only, not for every AppModel publish.
+    @State private var appItems: [VaultItem] = []
+    @State private var appBusy = false
+    @ObservedObject private var index = VaultIndex.shared
+    @ObservedObject private var health = HealthStore.shared
+    @ObservedObject private var recentUse = RecentUse.shared
+    @StateObject private var shares = ShareModel()
+    @Environment(\.theme) private var t
+    @State private var adding = false
+    @State private var importing = false
+    @State private var healthStarted = false
+    @State private var reported = 0
+    @State private var query = ""
+
+    /// The one vault Home shows, when the account menu picked one; nil for All vaults.
+    private var scopeName: String? {
+        if case .vault(let id) = index.scope, let v = index.vaults.first(where: { $0.id == id }) { return v.name }
+        return nil
+    }
+    private var caption: String { scopeName ?? String(localized: "All vaults") }
+    private var empty: Bool { index.loaded && index.all.isEmpty && appItems.isEmpty && !index.loading && !appBusy }
+    /// Nothing to show yet and the index has not finished its first read: a skeleton, never the empty state.
+    private var skeleton: Bool { !index.loaded && index.all.isEmpty && appItems.isEmpty }
+    /// Every item of the scope. Guus on 2093: the list read "All items · 0" while the vault list held 973. The index fills in the
+    /// background (it can lag behind the selected vault's own list, or hold a scope that matches nothing), so Home falls back to
+    /// the whole index, then to the selected vault's list, rather than showing nothing.
+    private var homeItems: [VaultItem] {
+        let s = index.inScope
+        // A vault picked in the filter shows its items even when it has none (an empty vault read as "everything" before).
+        if !s.isEmpty || (scopeName != nil && !index.all.isEmpty) { return s }
+        if !index.all.isEmpty { return index.all }
+        return appItems
+    }
+    private var homeHits: [VaultItem] {
+        if !index.all.isEmpty { return index.search(query, types: [], hasCode: false) }
+        let hits = index.all.isEmpty ? appItems : index.all
+        let q = VaultIndex.fold(query.trimmingCharacters(in: .whitespaces))
+        return hits.filter { VaultIndex.searchText($0.item).localizedCaseInsensitiveContains(q) }
+    }
+    private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    var body: some View {
+        let _ = Perf.loopCheck("HomeView")
+        Group {
+            if empty {
+                // A system empty state (Guus on 2069): the buttons carry an explicit tint and label colour, because the app
+                // tint is the text colour (white in dark mode) and a bare .borderedProminent drew a blank white pill.
+                ContentUnavailableView {
+                    Label("No items yet", systemImage: "key")
+                } description: {
+                    Text("Add your first item, or import your passwords from another password manager. Everything is encrypted on this iPhone before it syncs.")
+                } actions: {
+                    Button { addItem() } label: { Label("Add item", systemImage: "plus").foregroundStyle(t.accentTextOn) }
+                        .buttonStyle(.borderedProminent).tint(t.accent).controlSize(.large)
+                        .accessibilityIdentifier("home-empty-add")
+                    Button { importing = true } label: { Label("Import passwords", systemImage: "square.and.arrow.down").foregroundStyle(.white) }
+                        .buttonStyle(.borderedProminent).tint(.blue).controlSize(.large)
+                        .accessibilityIdentifier("home-empty-import")
+                }
+                .accessibilityIdentifier("home-empty")
+            } else if skeleton {
+                SkeletonList()
+            } else {
+                list.safeAreaInset(edge: .top, spacing: 0) { filterChip }
+            }
+        }
+        .navigationTitle("Home")
+        // One vault picked in the account menu: its name under the title, the system's own subtitle. All vaults needs none.
+        .navigationSubtitle(empty ? "" : scopeName ?? "")
+        .navigationDestination(isPresented: $importing) { ImportView(entry: .settings) }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) { AccountMenuButton(showsVaultFilter: true) }
+            ToolbarItem(placement: .primaryAction) {
+                Button { addItem() } label: { Label("Add item", systemImage: "plus") }
+                    .accessibilityIdentifier("add-item-home")
+            }
+        }
+        .sheet(isPresented: $adding) { NewItemFlow().presentationDetents([.medium, .large]) }
+        .task(id: index.vaults.map(\.id)) {
+            guard VaultIndex.canRefresh(stage: app.stage) else { return }
+            await recentUse.load(app: app, vaults: index.vaults.map(\.id))
+        }
+        .onAppear { appItems = app.items; appBusy = app.busy }
+        .onReceive(app.$items) { appItems = $0 }
+        .onReceive(app.$busy.removeDuplicates()) { appBusy = $0 }
+        // No `.onReceive(app.$stage)` here (pass-ios-items-autofill 23): SwiftUI resubscribes onReceive on every body run and a
+        // @Published publisher replays its current value, so while the tabs are built under the lock (stage .locked) a
+        // `recentUse.clear()` there re-ran this body, which resubscribed, which cleared again: the main thread at 100 % and the
+        // unlock spinner forever. AppModel clears RecentUse on lock and sign-out.
+        .task {
+            // The index is empty although the vault list is not: ask for it again (one pass; a running one folds this in).
+            if index.all.isEmpty, !appItems.isEmpty, VaultIndex.canRefresh(stage: app.stage) { await index.refresh(app: app) }
+        }
+        .task {
+            // The Health tab's report starts here once per unlock when none is held; not on every appearance.
+            guard !healthStarted, health.summary == nil, VaultIndex.canRefresh(stage: app.stage) else { return }
+            healthStarted = true
+            reported = index.all.count
+            await health.refresh(app: app)
+        }
+        // The report was made over fewer items (the first pull ends after Home appears, or an item was added): once more.
+        .onChange(of: index.all.count) { _, n in
+            guard healthStarted, n != reported else { return }
+            reported = n
+            Task { await health.refresh(app: app) }
+        }
+    }
+
+    /// One vault picked: its name and a one-tap way back to every vault.
+    @ViewBuilder private var filterChip: some View {
+        if let name = scopeName {
+            Button { index.scope = .all } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "line.3.horizontal.decrease.circle.fill").accessibilityHidden(true)
+                    Text("Only \(name)").lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text("Show all").foregroundStyle(.secondary)
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                .font(.subheadline.weight(.medium)).padding(.horizontal, Space.md).padding(.vertical, 8)
+                .background(.thinMaterial, in: Capsule()).padding(.horizontal, Space.md).padding(.vertical, 4)
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("home-filter-chip")
+            .accessibilityLabel(Text("Showing only \(name). Show all vaults"))
+        }
+    }
+
+    private var list: some View {
+        let items = homeItems
+        Perf.body("Home", items.count)
+        let hits = searching ? homeHits : []
+        let recent = searching ? [] : RecentUse.recent(items, used: recentUse.used, limit: 5)
+        let loading = index.loading
+        // The rows are a separate Equatable view that does not observe the AppModel: Home's body re-ran 8 to 20 times around an
+        // unlock or an item open (every AppModel publish), and each run diffed all 1000 rows (measured, pass-ios-items-autofill 07).
+        return HomeList(items: items, recent: recent, hits: hits, query: query, searching: searching, loading: loading, app: app, shares: shares)
+            .equatable()
+            .searchable(text: $query, prompt: Text("Search \(caption)"))
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .overlay {
+                if searching && hits.isEmpty && !loading {
+                    ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .accessibilityIdentifier("home")
+    }
+
+    /// With one vault in scope that vault becomes the selected one first, so the new item lands there.
+    private func addItem() {
+        if case .vault(let id) = index.scope, app.selected?.id != id, let v = index.vaults.first(where: { $0.id == id }) {
+            app.selected = v
+            Task { await app.loadItems() }
+        }
+        adding = true
+    }
+
+    /// The password of a login, else the username; nil when the item has neither.
+    static func copyValue(_ row: VaultItem) -> (value: String, password: Bool)? {
+        if row.item.type == "login", let p = row.item.password, !p.isEmpty { return (p, true) }
+        if let u = row.item.username, !u.isEmpty { return (u, false) }
+        return nil
+    }
+
+    /// 60 s, this device only, as the vault list's copy.
+    static func copyText(_ s: String) {
+        UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: s]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
+    }
+
+    /// "Today", "Yesterday" or a short date. `created` is in milliseconds.
+    static func when(_ created: Int64, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let d = Date(timeIntervalSince1970: Double(created) / 1000)
+        if calendar.isDate(d, inSameDayAs: now) { return String(localized: "Today") }
+        if calendar.isDate(d, inSameDayAs: calendar.date(byAdding: .day, value: -1, to: now) ?? now) { return String(localized: "Yesterday") }
+        return d.formatted(.dateTime.day().month(.abbreviated))
+    }
+}
+
+/// Home's list: inputs by value, so it re-renders only when they change.
+private struct HomeList: View, Equatable {
+    let items: [VaultItem]
+    let recent: [VaultItem]
+    let hits: [VaultItem]
+    let query: String
+    let searching: Bool
+    let loading: Bool
+    let app: AppModel          // not observed: only called from actions
+    let shares: ShareModel
+    @State private var movingRow: VaultItem?
+
+    static func == (a: HomeList, b: HomeList) -> Bool {
+        a.query == b.query && a.searching == b.searching && a.loading == b.loading && a.items == b.items && a.recent == b.recent && a.hits == b.hits
+    }
+
+    var body: some View {
+        let _ = Perf.body("HomeList", items.count)
+        List {
+            if searching {
+                if items.isEmpty && loading { loadingRow }
+                if !hits.isEmpty {
+                    Section {
+                        ForEach(hits) { itemRow($0) }
+                    } header: {
+                        Text("^[\(hits.count) result](inflect: true)").accessibilityIdentifier("home-search-count")
+                    }
+                }
+            } else {
+                if !recent.isEmpty {
+                    Section("Recently used") { ForEach(recent) { itemRow($0, recent: true) } }
+                }
+                Section {
+                    if items.isEmpty && loading { loadingRow }
+                    ForEach(items) { itemRow($0) }
+                } header: {
+                    Text("All items · \(items.count)").accessibilityIdentifier("home-all-header")
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .sheet(item: $movingRow) { MoveToVaultSheet(row: $0).environmentObject(app) }
+    }
+
+    private var loadingRow: some View {
+        HStack(spacing: 12) { ProgressView(); Text("Loading your items").foregroundStyle(.secondary) }.frame(maxWidth: .infinity)
+    }
+
+    // MARK: rows
+
+    private func itemRow(_ row: VaultItem, recent: Bool = false) -> some View {
+        let secret = HomeView.copyValue(row)
+        return NavigationLink {
+            FocusedItemView(row: row).environmentObject(shares)
+                .onAppear { RecentUse.shared.touch(row.id) }
+        } label: {
+            HStack(spacing: Space.md) {
+                ItemMonogram(row: row)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: row.item.title)
+                    Text(verbatim: row.subtitle).font(.subheadline).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                PasskeyBadge(row.item.hasPasskey)
+                if row.item.favorite {
+                    Image(systemName: "star.fill").font(.footnote).foregroundStyle(.yellow)
+                        .accessibilityLabel(Text("Favorite"))
+                }
+            }
+        }
+        .accessibilityIdentifier(recent ? "home-recent-\(row.item.title)" : "home-row-\(row.item.title)")
+        .swipeActions(edge: .leading) {
+            if let secret {
+                Button(secret.password ? "Copy password" : "Copy username", systemImage: "doc.on.doc") { copy(row, secret.value) }
+                    .tint(.blue)
+            }
+        }
+        .swipeActions(edge: .trailing) {
+            favoriteButton(row).tint(.yellow)
+        }
+        .contextMenu {
+            if let u = row.item.username, !u.isEmpty { Button("Copy username", systemImage: "person") { copy(row, u) } }
+            if let p = row.item.password, !p.isEmpty { Button("Copy password", systemImage: "key") { copy(row, p) } }
+            favoriteButton(row)
+            if VaultIndex.shared.vaults.filter(\.canWrite).count > 1 {
+                Button("Move to vault...", systemImage: "folder") { movingRow = row }.accessibilityIdentifier("move-row")
+            }
+        }
+    }
+
+    private func favoriteButton(_ row: VaultItem) -> some View {
+        Button(row.item.favorite ? "Remove from favorites" : "Add to favorites", systemImage: row.item.favorite ? "star.slash" : "star") {
+            Task { _ = await app.setFavorite(row, on: !row.item.favorite) }
+        }
+    }
+
+    private func copy(_ row: VaultItem, _ s: String) {
+        HomeView.copyText(s)
+        RecentUse.shared.touch(row.id)
+    }
+
+}

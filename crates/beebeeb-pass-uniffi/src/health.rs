@@ -2,8 +2,8 @@
 
 use beebeeb_pass::health as core;
 
-use crate::session::{PassSession, json, uuid};
-use crate::{PassFfiError, block_on, now_ms};
+use crate::session::{json, uuid, PassSession};
+use crate::{block_on, now_ms, PassFfiError};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -31,17 +31,57 @@ impl PassSession {
                 now_ms(),
             )?);
         }
-        let mut g = self.ga()?;
-        let g = &mut *g;
-        for id in &ids {
-            block_on(g.client.pull(id))?;
+        // Hold the session lock only to sync and read the cache; the classification and the (network, paced)
+        // breach lookups run after it is released, so other calls (item open, load items) are never blocked.
+        let (driver, items, epoch) = {
+            let mut g = self.ga()?;
+            let g = &mut *g;
+            for id in &ids {
+                block_on(g.client.pull(id))?;
+            }
+            (
+                g.auth.driver().clone(),
+                core::collect_items(g.client.cache(), &ids)?,
+                core::lock_epoch(),
+            )
+        };
+        // A lock or sign-out while the lookups run stops the report: no result, and `items` is dropped here.
+        // Up to six lookups in flight; prefixes answered earlier this app session come from the cache.
+        let report = core::health_report_for_items_parallel(
+            &driver,
+            &items,
+            now_ms(),
+            epoch,
+            core::LOOKUPS_IN_FLIGHT,
+        );
+        drop(items);
+        match report {
+            Some(r) => json(&r),
+            None => Err(beebeeb_pass::PassError::Locked.into()),
         }
-        json(&block_on(core::health_report(
-            &g.auth,
-            &mut g.client,
+    }
+
+    /// The report from the cache alone, at once: weak, reused, http, missing 2FA and old are complete, `breached`
+    /// stays empty (no sync, no network). The host shows it while [`Self::health_report`] runs the breach lookups.
+    pub fn health_report_local(&self, vault_ids: Vec<String>) -> R<String> {
+        let ids = vault_ids
+            .iter()
+            .map(|s| uuid(s))
+            .collect::<Result<Vec<_>, _>>()?;
+        let g = if self.g().is_local() {
+            let g = self.g();
+            if g.local.is_none() {
+                return Err(beebeeb_pass::PassError::Locked.into());
+            }
+            g
+        } else {
+            self.ga()?
+        };
+        json(&core::local_report_from_cache(
+            g.client.cache(),
             &ids,
             now_ms(),
-        ))?)
+        )?)
     }
 
     /// How many times the password appears in known breaches (0 = none).

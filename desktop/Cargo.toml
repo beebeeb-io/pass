@@ -15,6 +15,8 @@ bip39 = "2"
 beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "d16f88d426a18ff302deb516357808d35a90e4dc", default-features = false }
 rune = { git = "https://github.com/anomalyco/rune", rev = "c92e462e", default-features = false, features = ["accessibility"] }
 uuid = { version = "1", features = ["v4"] }
+# Live sync socket: blocking WebSocket client, rustls with the same bundled roots as ureq.
+tungstenite = { version = "0.29", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 zeroize = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }

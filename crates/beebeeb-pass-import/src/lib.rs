@@ -18,6 +18,7 @@ mod keepass_csv;
 mod keepass_xml;
 mod keeper_csv;
 mod keeper_json;
+mod limits;
 mod lastpass;
 mod nordpass;
 mod onepassword;
@@ -33,10 +34,8 @@ use beebeeb_pass::model::{Field, FieldKind, Item};
 
 pub use bitwarden::import_bitwarden_json;
 pub use chrome::import_chrome_csv;
-pub use plan::{
-    cleanup_candidates, fingerprint, is_imported, plan, source_id, Action, Plan,
-};
 pub use onepassword::{import_1password_csv, import_1pux, import_1pux_data};
+pub use plan::{Action, Existing, Matcher, Plan, cleanup_candidates, fingerprint, is_imported, plan, source_id};
 
 /// `extra` key: the source app's own id for the item (`cxf:<exporter>:<id>`), for matching a re-import.
 pub const SOURCE_ID: &str = "import_source_id";
@@ -99,6 +98,9 @@ pub struct Preview {
     pub skipped: Vec<Skipped>,
     /// Collection paths (`Work`, `Work/Clients`) with the items directly in each; each became a tag on its items.
     pub collections: Vec<(String, usize)>,
+    /// Source vaults (Proton Pass) with the items in each, in the order the parser met them. Empty for sources
+    /// without vaults.
+    pub vaults: Vec<(String, usize)>,
 }
 
 impl Preview {
@@ -121,12 +123,24 @@ impl Preview {
 pub struct Import {
     pub items: Vec<Item>,
     pub preview: Preview,
+    /// The source vault of each item (same order as `items`), for a commit that keeps the source's vaults.
+    /// Empty when the source has no vaults (every format but Proton Pass); `None` for an item outside one.
+    /// The vault name is also a tag on the item, so a single-vault commit keeps it.
+    pub item_vaults: Vec<Option<String>>,
+}
+
+impl Import {
+    /// The source vault of item `i`, if the source has vaults and the item is in a named one.
+    pub fn vault_of(&self, i: usize) -> Option<&str> {
+        self.item_vaults.get(i).and_then(|v| v.as_deref())
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct Builder {
     items: Vec<Item>,
     preview: Preview,
+    item_vaults: Vec<Option<String>>,
 }
 
 impl Builder {
@@ -141,6 +155,23 @@ impl Builder {
         }
         *self.preview.type_counts.entry(name).or_insert(0) += 1;
         self.items.push(item);
+        self.item_vaults.push(None);
+    }
+
+    /// `push` for an item from a source vault (Proton Pass); an empty name is no vault.
+    pub fn push_in_vault(&mut self, item: Item, vault: &str) {
+        self.push(item);
+        let vault = vault.trim();
+        if vault.is_empty() {
+            return;
+        }
+        if let Some(last) = self.item_vaults.last_mut() {
+            *last = Some(vault.to_string());
+        }
+        match self.preview.vaults.iter_mut().find(|v| v.0 == vault) {
+            Some(v) => v.1 += 1,
+            None => self.preview.vaults.push((vault.to_string(), 1)),
+        }
     }
 
     pub fn skip(&mut self, label: impl Into<String>, reason: impl Into<String>) {
@@ -161,9 +192,15 @@ impl Builder {
     }
 
     pub fn finish(self) -> Import {
+        let item_vaults = if self.item_vaults.iter().any(Option::is_some) {
+            self.item_vaults
+        } else {
+            Vec::new()
+        };
         Import {
             items: self.items,
             preview: self.preview,
+            item_vaults,
         }
     }
 }
@@ -338,7 +375,11 @@ pub fn import(
         it.extra.insert(
             SOURCE_TAGS.to_string(),
             serde_json::Value::Array(
-                it.tags.iter().cloned().map(serde_json::Value::String).collect(),
+                it.tags
+                    .iter()
+                    .cloned()
+                    .map(serde_json::Value::String)
+                    .collect(),
             ),
         );
     }
@@ -351,7 +392,7 @@ fn dispatch(
     now_ms: i64,
     password: Option<&str>,
 ) -> Result<Import, ImportError> {
-    match format {
+    let imported = match format {
         Format::OnePux => import_1pux(bytes, now_ms),
         Format::OnePasswordCsv => import_1password_csv(bytes, now_ms),
         Format::BitwardenJson => bitwarden::import(bytes, now_ms, password),
@@ -372,7 +413,9 @@ fn dispatch(
         Format::ProtonCsv => proton_csv::import(bytes, now_ms, password),
         Format::Beebeeb => beebeeb::import(bytes, now_ms, password),
         Format::Cxf => cxf::import(bytes, now_ms),
-    }
+    }?;
+    limits::check_entries(imported.items.len())?;
+    Ok(imported)
 }
 
 /// Best guess of the format from the file name and its first bytes (a few KiB is enough). `None` when
@@ -391,7 +434,10 @@ pub fn guess(file_name: &str, first_bytes: &[u8]) -> Option<Format> {
         "bbpass" => return Some(Format::Beebeeb),
         _ => {}
     }
-    // zip container: 1pux (has export.data) or our own encrypted export
+    if beebeeb_pass::export::is_export_file(first_bytes) {
+        return Some(Format::Beebeeb);
+    }
+    // zip container: 1pux (has export.data) or our own old (v1) encrypted export
     if first_bytes.starts_with(b"PK") {
         return Some(if has("beebeeb") || has("bbpass") {
             Format::Beebeeb

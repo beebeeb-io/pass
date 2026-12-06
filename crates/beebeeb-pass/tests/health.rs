@@ -3,7 +3,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use beebeeb_pass::TransportError;
 use beebeeb_pass::api::*;
 use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::cache::{CachedItem, MemoryCache, PassCache};
@@ -12,6 +11,7 @@ use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType};
 use beebeeb_pass::sync::SyncClient;
+use beebeeb_pass::TransportError;
 use sha1::{Digest, Sha1};
 use uuid::Uuid;
 
@@ -216,7 +216,7 @@ fn strength_scores() {
     assert!(health::strength("k9#Vq!2mZr$Lw8@xPt5&Nb").bits > health::strength("abc").bits);
 }
 
-/// A node without a loaded corpus answers 503: the report stays fail-open (not breached), like the old 404.
+/// A node without a loaded corpus answers 503: the check errors (an empty range would claim "no breaches").
 #[derive(Clone)]
 struct Down(u16, &'static str);
 impl HttpDriver for Down {
@@ -231,10 +231,10 @@ impl HttpDriver for Down {
 }
 
 #[test]
-fn breach_check_is_fail_open_on_503_but_not_on_other_errors() {
+fn breach_check_errors_on_503_never_claims_not_breached() {
     let mut auth = AuthSession::new(Down(503, r#"{"error":"no_corpus"}"#));
     auth.assume_signed_in();
-    assert_eq!(block_on(health::breach_check(&auth, "hunter2")).unwrap(), 0);
+    assert!(block_on(health::breach_check(&auth, "hunter2")).is_err());
     let mut auth = AuthSession::new(Down(500, "boom"));
     auth.assume_signed_in();
     assert!(block_on(health::breach_check(&auth, "hunter2")).is_err());

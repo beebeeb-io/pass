@@ -11,8 +11,8 @@ const area = () => {
 }
 
 test('allowlist mirrors the web store', () => {
-  for (const k of ['email', 'sealed', 'pin', 'passkey', 'snapshot', 'autoLockMin', 'autofill', 'recent:abc']) expect(allowed(k)).toBe(true)
-  for (const k of ['token', 'masterKey', 'recent:', 'recovery']) expect(allowed(k)).toBe(false)
+  for (const k of ['email', 'sealed', 'pin', 'passkey', 'snapshot', 'autoLockMin', 'autofill']) expect(allowed(k)).toBe(true)
+  for (const k of ['token', 'masterKey', 'recent:', 'recent:abc', 'recovery']) expect(allowed(k)).toBe(false)
 })
 
 test('a bare key or token is refused', async () => {
@@ -29,4 +29,23 @@ test('snapshot bytes survive the JSON store', async () => {
   expect(r.snapshot).toEqual(bytes)
   expect(r.pin).toEqual({ v: 1 })
   expect(await kv.keys!()).toEqual(['snapshot', 'pin'])
+})
+
+test('keys() lists legacy recent:* so a sign-out sweep finds and removes them', async () => {
+  const a = area()
+  await a.set({ email: 'x', 'recent:abc': ['1'] })
+  const kv = chromeKV(a)
+  const ks = await kv.keys!()
+  expect(ks.sort()).toEqual(['email', 'recent:abc'])
+  await kv.remove(ks.filter((k) => k.startsWith('recent:')))
+  expect(await kv.keys!()).toEqual(['email'])
+})
+test('sign-out clears the live token', async () => {
+  const { signOutClears } = await import('../src/chrome-env.ts')
+  let tok: string | undefined = 't'
+  const kv = signOutClears(chromeKV(area()), () => { tok = undefined })
+  await kv.remove(['pin'])
+  expect(tok).toBe('t')
+  await kv.remove(['email', 'sealed'])
+  expect(tok).toBeUndefined()
 })

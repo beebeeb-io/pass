@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use beebeeb_pass_uniffi::*;
 
+type BreachGate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
 #[derive(Clone, Debug)]
 struct Req {
     method: String,
@@ -23,6 +25,8 @@ struct Host {
     log: Arc<Mutex<Vec<Req>>>,
     routes: Arc<Mutex<Vec<(String, u16, String)>>>,
     bytes_reply: Arc<Mutex<Vec<u8>>>,
+    /// One-shot: the next breach request signals `.0` and then waits for `.1`.
+    breach_gate: Arc<Mutex<Option<BreachGate>>>,
 }
 
 impl Host {
@@ -86,6 +90,13 @@ impl HttpFetch for Host {
         t: Option<String>,
     ) -> Result<HttpReply, FetchError> {
         self.push(&m, &p, b, t, HashMap::new());
+        if p.contains("/pass/breach/") {
+            let gate = self.breach_gate.lock().unwrap().take();
+            if let Some((entered, release)) = gate {
+                entered.send(()).unwrap();
+                release.recv().unwrap();
+            }
+        }
         Ok(self.reply(&m, &p))
     }
     fn request_with_headers(
@@ -147,9 +158,13 @@ const ITEM: &str = r#"{"type":"login","title":"Example","fields":[],"urls":[],"n
 
 /// Saves `ITEM` so the sealed ciphertext the server would hold is known, and serves it for pulls/history.
 fn stored_item(s: &PassSession, host: &Host, vault: &str) -> String {
+    stored_item_json(s, host, vault, ITEM)
+}
+
+fn stored_item_json(s: &PassSession, host: &Host, vault: &str, item_json: &str) -> String {
     let item = new_id();
     host.route("PUT ", 200, r#"{"revision":1}"#);
-    s.save_item(vault.into(), item.clone(), ITEM.into(), 0)
+    s.save_item(vault.into(), item.clone(), item_json.into(), 0)
         .unwrap();
     let body: serde_json::Value =
         serde_json::from_str(host.last().body.as_deref().unwrap()).unwrap();
@@ -245,22 +260,20 @@ fn share_vault_calls() {
     s.finish_invite(uid.into()).unwrap_or(());
     s.fingerprint(uid.into()).unwrap_or_default();
     // Every wrapper must have reached the share API (or refused locally with a bad id, never panicked).
-    assert!(
-        s.set_role("nope".into(), uid.into(), "viewer".into())
-            .is_err()
-    );
+    assert!(s
+        .set_role("nope".into(), uid.into(), "viewer".into())
+        .is_err());
     assert!(s.remove_member("nope".into(), uid.into()).is_err());
     assert!(s.transfer_ownership("nope".into(), uid.into()).is_err());
-    assert!(
-        s.approve_invite(
+    assert!(s
+        .approve_invite(
             "nope".into(),
             uid.into(),
             String::new(),
             false,
             String::new()
         )
-        .is_err()
-    );
+        .is_err());
 }
 
 #[test]
@@ -276,8 +289,8 @@ fn share_item_learns_the_key_by_pulling_then_shares() {
         String::new(),
     );
     assert_req(&host, "GET", &format!("{v}/items?since=0"));
-    assert!(
-        s.share_item(
+    assert!(s
+        .share_item(
             v,
             new_id(),
             "a@beebeeb.io".into(),
@@ -285,8 +298,7 @@ fn share_item_learns_the_key_by_pulling_then_shares() {
             false,
             String::new()
         )
-        .is_err()
-    );
+        .is_err());
 }
 
 #[test]
@@ -517,10 +529,9 @@ fn emergency_calls() {
     assert!(s.emergency_accept("nope".into()).is_err());
     assert!(s.emergency_request("nope".into()).is_err());
     assert!(s.emergency_decide("nope".into(), false).is_err());
-    assert!(
-        s.emergency_confirm("nope".into(), false, String::new())
-            .is_err()
-    );
+    assert!(s
+        .emergency_confirm("nope".into(), false, String::new())
+        .is_err());
     assert!(s.emergency_open("nope".into()).is_err());
 }
 
@@ -559,6 +570,34 @@ fn history_and_restore() {
 
 // ---- health ----
 
+/// The session lock is not held across the breach lookups: while one is in flight, another call returns.
+#[test]
+fn health_report_does_not_hold_the_session_lock_during_breach_lookups() {
+    let (s, host, v, _g) = setup();
+    let with_pw = r#"{"type":"login","title":"Example","fields":[{"id":"f1","name":"password","kind":"hidden","value":"lock-test-Zq7!vN2x-unique"}],"urls":[],"notes":"n","created":1,"updated":1}"#;
+    stored_item_json(&s, &host, &v, with_pw);
+    host.route("/pass/breach/", 200, "");
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *host.breach_gate.lock().unwrap() = Some((entered_tx, release_rx));
+    let (s2, v2) = (s.clone(), v.clone());
+    let t = std::thread::spawn(move || s2.health_report(vec![v2]).unwrap());
+    // The report is now inside its breach request.
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("breach request reached");
+    // Takes the session lock; would deadlock here if health_report still held it.
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let s3 = s.clone();
+    std::thread::spawn(move || done_tx.send(s3.is_unlocked()).unwrap());
+    let unlocked = done_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("another session call must not wait for the breach lookup");
+    assert!(unlocked);
+    release_tx.send(()).unwrap();
+    json(&t.join().unwrap());
+}
+
 #[test]
 fn health_report_and_strength() {
     let (s, host, v, _g) = setup();
@@ -593,10 +632,9 @@ fn export_encrypted_and_csv() {
     // calls must go through the session and refuse an empty password / token locally.
     assert!(s.export_encrypted(vec![v.clone()], String::new()).is_err());
     assert!(s.export_csv(vec![v.clone()], "  ".into()).is_err());
-    assert!(
-        s.export_encrypted(vec!["nope".into()], "pw".into())
-            .is_err()
-    );
+    assert!(s
+        .export_encrypted(vec!["nope".into()], "pw".into())
+        .is_err());
     assert!(s.export_csv(vec!["nope".into()], "tok".into()).is_err());
     let _ = s.export_encrypted(
         vec![v.clone()],
@@ -631,14 +669,12 @@ fn sign_up_and_recovery_start_over_the_host() {
     host.route("/v1/auth", 500, r#"{"error":"nope"}"#);
     assert!(sign_up_start(Arc::new(host.clone()), "a@beebeeb.io".into()).is_err());
     assert!(!host.reqs().is_empty());
-    assert!(
-        recover_start(
-            Arc::new(host.clone()),
-            "a@beebeeb.io".into(),
-            "one two".into()
-        )
-        .is_err()
-    );
+    assert!(recover_start(
+        Arc::new(host.clone()),
+        "a@beebeeb.io".into(),
+        "one two".into()
+    )
+    .is_err());
     assert!(
         recover_finish("new-password".into()).is_err(),
         "no recovery in progress"
@@ -742,10 +778,9 @@ fn attach_usage_upload_download_delete() {
     );
     // Download/delete need the stored item to carry the entry; at least prove they reach the server
     // and refuse an unknown attachment.
-    assert!(
-        s.attach_download(v.clone(), item.clone(), "nope".into())
-            .is_err()
-    );
+    assert!(s
+        .attach_download(v.clone(), item.clone(), "nope".into())
+        .is_err());
     host.clear();
     host.route("DELETE ", 200, "{}");
     let _ = s.attach_delete(v, item, entry["id"].as_str().unwrap().into());
@@ -756,8 +791,8 @@ fn attach_usage_upload_download_delete() {
         "{:?}",
         host.reqs()
     );
-    assert!(
-        s.attach_upload(
+    assert!(s
+        .attach_upload(
             "nope".into(),
             "x".into(),
             "n".into(),
@@ -765,8 +800,7 @@ fn attach_usage_upload_download_delete() {
             vec![],
             progress
         )
-        .is_err()
-    );
+        .is_err());
 }
 
 // ---- pin store lifetime ----

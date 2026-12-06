@@ -59,6 +59,11 @@ struct SettingsView: View {
     @EnvironmentObject var autofill: AutoFillStatus
     @State private var neverCount = Prefs.neverOffer.count
     @State private var phraseGate = false
+    @State private var faceSheet = false
+    @State private var faceOn = false
+    @State private var faceOffConfirm = false
+    @State private var syncedOffConfirm = false
+    @State private var faceGate: IdentityRequest?
     @State private var syncSheet = false
     @State private var backupFile: SettingsSharedFile?
     @State private var backupErr: String?
@@ -95,19 +100,32 @@ struct SettingsView: View {
             Section {
                 autoLockRow
                 Toggle(isOn: Binding(get: { app.faceIdEnabled }, set: { on in
-                    if on { Task { await app.enableFaceID() } } else { app.disableFaceID() }
-                })) { iconLabel("faceid", "Face ID") }
-                    .tint(t.accent).disabled(!app.biometryAvailable && !app.faceIdEnabled).accessibilityIdentifier("faceid-toggle")
+                    // The account password first (as the offline vault's switch asks its own): a passcode holder could
+                    // otherwise enrol a face and bind a fresh Face ID secret to it.
+                    if on { faceGate = IdentityRequest(sheetId: "reauth-faceid", title: String(localized: "Face ID"),
+                                                       message: String(localized: "Enter your account password to turn on Face ID. AutoFill and passkeys then open this vault with a glance."),
+                                                       button: String(localized: "Turn on Face ID")) { _ in await app.enableFaceID() } }
+                    else { syncedOffConfirm = true }
+                })) { iconLabel("faceid", "Unlock with Face ID") }
+                    .tint(t.accent).disabled(!app.biometryAvailable && !app.faceIdEnabled).accessibilityIdentifier("faceid-switch")
+                    .confirmationDialog("Turn off Face ID?", isPresented: $syncedOffConfirm, titleVisibility: .visible) {
+                        Button("Turn off", role: .destructive) { app.disableFaceID() }.accessibilityIdentifier("faceoff-confirm")
+                        Button("Cancel", role: .cancel) {}
+                    } message: { Text("AutoFill and passkeys will no longer open this vault until you turn it on again.") }
+                if !app.biometryAvailable && !app.faceIdEnabled {
+                    Text("Face ID is not set up on this iPhone.").font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-unavailable-reason")
+                }
                 Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
                 healthLink
                 NavigationLink { TravelView() } label: { row("airplane", "Travel mode", travel.map { $0 ? String(localized: "On") : String(localized: "Off") }) }
                     .accessibilityIdentifier("settings-travel")
-            } header: { head("Security") }
+            } header: { head("Security") } footer: { Text("Face ID also lets AutoFill and passkeys unlock this vault.").sectionText() }
             autofillSection
             // PI-15f Data: Import and Export, each its own screen (pass-ios-launch 02).
             Section {
                 dataRows
             } header: { head("Data") }
+            eraseSection
             #if DEBUG
             // pass-ios-launch 44 (18): DEBUG only, the two-simulator usage-sync proof. Make a login with a passkey in this
             // vault, and record a use of it (core PUTs it to /vaults/{id}/usage). Not in Release builds.
@@ -150,6 +168,7 @@ struct SettingsView: View {
             } header: { head("Account") } footer: { Text("Go offline copies your own vaults to this iPhone, then stops syncing here.").sectionText() }
         }
         .bbList(t)
+        .identityGate($faceGate)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
         .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().bbList(t).presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.62), .large]).bbSheet(t) }
@@ -185,6 +204,17 @@ struct SettingsView: View {
             .accessibilityIdentifier("settings-import-cleanup")
         NavigationLink { ExportView() } label: { row("square.and.arrow.up", "Export", nil) }
             .accessibilityIdentifier("settings-export")
+    }
+
+    /// Danger zone: Erase all items (both modes), its own screen with a two-step confirm.
+    private var eraseSection: some View {
+        Section {
+            NavigationLink { EraseItemsView() } label: {
+                Label { Text("Erase all items…").foregroundStyle(t.redText) } icon: {
+                    Image(systemName: "trash.slash").foregroundStyle(Color.primary)
+                }
+            }.accessibilityIdentifier("settings-erase")
+        } header: { head("Danger zone") } footer: { Text("Deletes every item in all or one of your vaults, for good. The vaults stay.").sectionText() }
     }
 
     private var healthLink: some View {
@@ -237,15 +267,26 @@ struct SettingsView: View {
             }
             Section {
                 autoLockRow
-                // PI-S05: the frame draws a switch; it shows the stored state (turn it on in the setup, off by removing the vault).
-                Toggle(isOn: .constant(app.localFaceIdOn())) { iconLabel("faceid", "Face ID") }
-                    .tint(t.accent).allowsHitTesting(false).accessibilityIdentifier("faceid-state")
+                // PI-S05: on asks for the password first (sheet), off asks to confirm, then removes the secret.
+                Toggle(isOn: Binding(get: { faceOn }, set: { on in
+                    if on { faceSheet = true } else { faceOffConfirm = true }
+                })) { iconLabel("faceid", "Unlock with Face ID") }
+                    .tint(t.accent).disabled(!app.biometryAvailable && !faceOn).accessibilityIdentifier("faceid-switch")
+                    .onAppear { faceOn = app.localFaceIdOn() }
+                    .confirmationDialog("Turn off Face ID?", isPresented: $faceOffConfirm, titleVisibility: .visible) {
+                        Button("Turn off", role: .destructive) { Task { _ = await app.localSetFaceID(on: false, password: ""); faceOn = app.localFaceIdOn() } }
+                            .accessibilityIdentifier("faceoff-confirm")
+                        Button("Cancel", role: .cancel) { faceOn = app.localFaceIdOn() }
+                    } message: { Text("AutoFill and passkeys will no longer open this vault until you turn it on again.") }
+                if !app.biometryAvailable && !faceOn {
+                    Text("Face ID is not set up on this iPhone.").font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-unavailable-reason")
+                }
                 Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
                 Button { phraseGate = true } label: { row("key", "Master key", String(localized: "Show", comment: "Settings, Master key row: opens the 12 words"), chevron: true) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-recovery-phrase")
                 healthLink
-            } header: { head("Security").accessibilityIdentifier("settings-local-title") }
+            } header: { head("Security").accessibilityIdentifier("settings-local-title") } footer: { Text("Face ID also lets AutoFill and passkeys unlock this vault.").sectionText() }
             autofillSection
             Section {
                 Button { exportBackup() } label: { row("square.and.arrow.up", "Export a backup", nil, chevron: true) }
@@ -254,6 +295,7 @@ struct SettingsView: View {
                 if backupErr != nil { ErrorLine(text: backupErr) }
                 dataRows
             } header: { head("Data") }
+            eraseSection
             Section {
                 ForEach(Self.syncAreas, id: \.id) { a in
                     NavigationLink {
@@ -279,11 +321,14 @@ struct SettingsView: View {
         .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().bbList(t).presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.62), .large]).bbSheet(t) }
         .onAppear { neverCount = Prefs.neverOffer.count }
         .sheet(isPresented: $phraseGate) { LocalPhraseSheet() }
+        .sheet(isPresented: $faceSheet, onDismiss: { faceOn = app.localFaceIdOn() }) { LocalFaceIdSheet() }
         #if DEBUG
         .task { await app.debugSeedItems(); if UserDefaults.standard.string(forKey: "BBDebugRemove") != nil || UserDefaults.standard.bool(forKey: "BBDebugRemoveOpen") { debugRemoveOpen = true } }
         .navigationDestination(isPresented: $debugRemoveOpen) { RemoveVaultView() }
         #endif
-        .sheet(item: $backupFile) { f in SettingsShareFile(url: f.url) { try? FileManager.default.removeItem(at: f.url); backupFile = nil } }
+        .sheet(item: $backupFile, onDismiss: {   // also when the sheet is swiped away (F8)
+            try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("beebeeb-pass.bbpass-backup"))
+        }) { f in SettingsShareFile(url: f.url) { try? FileManager.default.removeItem(at: f.url); backupFile = nil } }
         .task {
             let s = app.session, ids = app.vaults.map(\.id)
             await autofill.refresh()
@@ -310,7 +355,7 @@ struct SettingsView: View {
                         .foregroundStyle(t.textSecondary)
                 }
                 Section {
-                    Toggle("Keep a copy on this iPhone as an offline vault", isOn: $keepCopy).accessibilityIdentifier("keep-copy")
+                    Toggle("Keep a copy on this iPhone as an offline vault", isOn: $keepCopy).tint(t.accent).accessibilityIdentifier("keep-copy")
                 } footer: { Text("Vaults shared with you are not copied").sectionText() }
                 Section {
                     Button(role: .destructive) {
@@ -462,174 +507,6 @@ struct VaultsSheet: View {
     }
 }
 
-/// Counts out of the health report JSON `{weak, reused, http, missing_2fa, old, breached}` (arrays or numbers).
-struct HealthSummary {
-    let obj: [String: Any]
-    init(json: String) { obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:] }
-    func count(_ k: String) -> Int { (obj[k] as? [Any])?.count ?? (obj[k] as? Int) ?? 0 }
-    /// Item ids flagged under `k` (reused is a list of groups; flatten, first sight wins).
-    func ids(_ k: String) -> [String] {
-        var out: [String] = []
-        func add(_ v: Any) {
-            if let a = v as? [Any] { a.forEach(add) }
-            else if let d = v as? [String: Any], let id = d["item_id"] as? String, !out.contains(id) { out.append(id) }
-        }
-        if let v = obj[k] { add(v) }
-        return out
-    }
-    var total: Int { ["weak", "reused", "http", "missing_2fa", "old"].reduce(0) { $0 + count($1) } }
-}
-
-/// PI-25: health report.
-struct HealthView: View {
-    @EnvironmentObject var app: AppModel
-    @Environment(\.theme) private var t
-    @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 30
-    @ScaledMetric(relativeTo: .body) private var ring: CGFloat = 64
-    @State private var sum: HealthSummary?
-    @State private var err: String?
-    @State private var checkedAt = Date()
-    @Environment(\.dynamicTypeSize) private var typeSize
-    private let rows: [(String, String, LocalizedStringResource, LocalizedStringResource)] = [
-        ("weak", "exclamationmark.circle", "Weak passwords", "These passwords are easy to guess. Change them to something stronger."),
-        ("reused", "heart", "Reused passwords", "These items use the same password. If one site leaks it, both are open."),
-        ("old", "clock", "Not changed in a year", "These passwords have not changed for over a year."),
-        ("missing_2fa", "clock", "Two-step sites, no code saved", "These sites offer two-factor sign-in, but it is not set up here.")]
-
-    private func iconTile(_ icon: String, tint: Color? = nil, fill: Color? = nil) -> some View {
-        Image(systemName: icon).font(.subheadline).foregroundStyle(tint ?? Color.primary).frame(width: tile, height: tile)
-            .background(fill ?? t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityHidden(true)
-    }
-    private var checkedLabel: String {
-        // English keeps the frames' "2 Nov, 08:50"; every other language gets its own order and month names.
-        let english = Locale.current.language.languageCode == .english
-        return checkedAt.formatted(.dateTime.day().month(.abbreviated).hour().minute(.twoDigits).locale(english ? Locale(identifier: "en_GB") : .current))
-            .replacingOccurrences(of: " at ", with: ", ")
-    }
-
-    /// PI-25b: the reused banner names how many items share a password ("These two items ...").
-    private static func explain(_ k: String, _ text: LocalizedStringResource, _ n: Int) -> String {
-        guard k == "reused", n > 1 else { return String(localized: text) }
-        if n == 2 { return String(localized: "These two items use the same password. If one site leaks it, both are open.") }
-        return String(localized: "These \(n) items use the same password. If one site leaks it, all of them are open.",
-                      comment: "Health, reused passwords: n is 3 or more")
-    }
-
-    var body: some View {
-        List {
-            if let sum {
-                let n = max(app.items.filter { $0.item.password != nil }.count, 1)
-                let score = max(0, 100 - sum.total * 100 / (n * 2))
-                Section {
-                    // The ring beside the summary as PI-25 draws it; above it at the accessibility sizes.
-                    let header = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16)) : AnyLayout(HStackLayout(spacing: 16))
-                    header {
-                        ZStack {
-                            Circle().stroke(t.separator, lineWidth: 6)
-                            Circle().trim(from: 0, to: Double(score) / 100).stroke(t.green, style: StrokeStyle(lineWidth: 6, lineCap: .round)).rotationEffect(.degrees(-90))
-                            Text(Double(score) / 100, format: .percent).font(.caption2.weight(.bold))
-                        }.frame(width: ring, height: ring).padding(3).padding(.leading, 4)
-                            .accessibilityElement(children: .ignore).accessibilityLabel("Health score")
-                            .accessibilityValue(Text(Double(score) / 100, format: .percent)).accessibilityIdentifier("health-score")
-                        VStack(alignment: .leading, spacing: 2) {
-                            (sum.total == 0 ? Text("All healthy") : score >= 60 ? Text("Mostly healthy") : Text("Needs attention")).font(.headline)
-                            Text("Checked on this device on \(checkedLabel).").font(.subheadline).foregroundStyle(t.textSecondary)
-                        }.accessibilityElement(children: .combine).accessibilityIdentifier("health-summary")
-                        if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
-                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-                Section {
-                    ForEach(rows, id: \.0) { k, icon, title, explain in
-                        NavigationLink { HealthFixView(title: String(localized: title), explain: Self.explain(k, explain, sum.ids(k).count), ids: sum.ids(k), generate: k == "reused") } label: {
-                            HStack(spacing: 12) {
-                                if k == "weak" { iconTile(icon, tint: t.redText, fill: t.red.opacity(0.15)) } else { iconTile(icon) }
-                                Text(title).lineLimit(typeSize.isAccessibilitySize ? nil : 1); Spacer()
-                                Text(verbatim: sum.count(k).formatted()).font(.caption).foregroundStyle(t.textSecondary).accessibilityIdentifier("health-\(k)")
-                            }
-                        }.accessibilityIdentifier("health-row-\(k)")
-                    }
-                } header: { Text("To fix").font(.footnote).textCase(.uppercase).sectionText() }
-                Section {
-                    HStack(spacing: 12) {
-                        iconTile("shield", tint: t.green, fill: t.green.opacity(0.15))
-                        VStack(alignment: .leading, spacing: 2) {
-                            let b = sum.count("breached")
-                            (b == 0 ? Text("No passwords found in breaches") : Text("^[\(b) password](inflect: true) found in breaches"))
-                                .accessibilityValue(Text(verbatim: "\(b)")).accessibilityIdentifier("health-breached")
-                            Text("Last checked \(checkedLabel)").font(.subheadline).foregroundStyle(t.textSecondary)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                } header: { Text("Breaches").font(.footnote).textCase(.uppercase).sectionText() } footer: {
-                    Text("Checks run on this device. Only a short hash prefix is sent to look up a breach list, never a password.").sectionText()
-                }
-            } else if let err { Section { ErrorLine(text: err) } }
-            else { Section { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40) }.listRowBackground(Color.clear) }
-        }
-        .bbList(t)
-        .navigationTitle("Health").navigationBarTitleDisplayMode(.inline)
-        .task {
-            let s = app.session, ids = app.vaults.map(\.id)
-            do { sum = HealthSummary(json: try await Task.detached { try s.healthReport(vaultIds: ids) }.value); checkedAt = Date() }
-            catch { err = AppModel.message(error) }
-        }
-    }
-}
-
-/// PI-25b: the items behind one "To fix" row: the banner, then each item with a Change pill that opens it.
-struct HealthFixView: View {
-    @EnvironmentObject var app: AppModel
-    @Environment(\.theme) private var t
-    let title: String, explain: String
-    let ids: [String]
-    /// PI-25b: the amber "Generate new passwords" button under the rows.
-    var generate = false
-    @State private var changing: VaultItem?
-    @Environment(\.dynamicTypeSize) private var typeSize
-    var body: some View {
-        let rows = ids.compactMap { id in app.items.first { $0.id == id } }
-            .sorted { $0.item.title.localizedStandardCompare($1.item.title) == .orderedAscending }
-        List {
-            Section {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Image(systemName: "heart").font(.subheadline).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: title).font(.subheadline.weight(.semibold))
-                        Text(verbatim: explain).font(.footnote).foregroundStyle(t.text)
-                    }
-                }.padding(.vertical, 2).listRowBackground(t.selection).accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("health-fix-banner")
-            }
-            Section {
-                if rows.isEmpty { Text("Nothing to fix here.").foregroundStyle(t.textSecondary).frame(maxWidth: .infinity) }
-                ForEach(rows, id: \.id) { r in
-                    NavigationLink { ItemView(row: r) } label: {
-                        HStack(spacing: Space.sm) {
-                            IconTile(text: String(r.item.title.prefix(1)).uppercased())
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(verbatim: r.item.title).font(.body.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                                Text(verbatim: r.subtitle).font(.subheadline.monospaced()).foregroundStyle(t.textSecondary)
-                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                            }
-                            Spacer(minLength: 0)
-                            Text("Change").font(.footnote.weight(.semibold)).padding(.horizontal, 12).padding(.vertical, 6)
-                                .background(t.tile, in: Capsule())
-                        }
-                    }.navigationLinkIndicatorVisibility(.hidden).accessibilityIdentifier("health-item-\(r.item.title)")
-                }
-            }
-            if generate, let first = rows.first {
-                Section {
-                    PrimaryButton(title: String(localized: "Generate new passwords"), systemImage: "arrow.clockwise", id: "health-generate") { changing = first }
-                        .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-                }
-            }
-        }
-        .navigationDestination(item: $changing) { ItemView(row: $0) }
-        .bbList(t).navigationTitle(Text(verbatim: title)).navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 /// PI-26: travel mode.
 struct TravelView: View {
     @EnvironmentObject var app: AppModel
@@ -659,7 +536,7 @@ struct TravelView: View {
                         Image(systemName: "airplane").font(.subheadline).foregroundStyle(Color.primary).frame(width: tile, height: tile)
                             .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityIdentifier("row-icon-Travel mode")
                     }
-                }.disabled(!loaded).accessibilityIdentifier("travel-toggle")
+                }.tint(t.accent).disabled(!loaded).accessibilityIdentifier("travel-toggle")
             }
             if on {
                 Section {
@@ -734,7 +611,7 @@ private struct SafeRow: View {
                     (isSafe ? Text("Stays on this device") : Text("Removed while travelling")).font(.subheadline).foregroundStyle(t.textSecondary)
                 }
             } icon: { Image(systemName: "lock").foregroundStyle(Color.primary) }
-        }.accessibilityIdentifier("safe-\(vault.name)")
+        }.tint(t.accent).accessibilityIdentifier("safe-\(vault.name)")
     }
 }
 
@@ -901,6 +778,7 @@ struct LocalPhraseSheet: View {
             .navigationTitle("Recovery phrase").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { words = nil; dismiss() }.accessibilityIdentifier("phrase-cancel") } }
         }.presentationDetents([.large]).bbSheet(t)
+        .remaskOnBackground { words = nil }
     }
     private func reveal() {
         do { words = try app.session.localPhraseWords(); err = nil }
@@ -921,5 +799,38 @@ struct LocalPhraseSheet: View {
         let ok = await Task.detached { (try? PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: pw)) != nil }.value
         password = ""
         if ok { reveal() } else { err = String(localized: "Wrong password.") }
+    }
+}
+
+/// Settings > Security, offline vault: the master password proves it is you before Face ID is turned on.
+struct LocalFaceIdSheet: View {
+    @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+    @State private var err: String?
+    @State private var working = false
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Enter your master password to turn on Face ID. AutoFill and passkeys then open this vault with a glance.")
+                    .font(.subheadline).foregroundStyle(t.textSecondary)
+                SecureField("Password", text: $password).textContentType(.password).padding(.horizontal, 12).padding(.vertical, 12)
+                    .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityIdentifier("faceon-password")
+                ErrorLine(text: err)
+                PrimaryButton(title: String(localized: "Turn on Face ID"), systemImage: "faceid", busy: working, id: "faceon-confirm") { Task { await go() } }
+                    .padding(.top, 8)
+                Spacer(minLength: 0)
+            }.padding(24)
+            .navigationTitle("Face ID").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("faceon-cancel") } }
+        }.presentationDetents([.medium, .large]).bbSheet(t)
+    }
+    private func go() async {
+        guard !password.isEmpty else { err = String(localized: "Enter your password."); return }
+        working = true; defer { working = false }
+        let ok = await app.localSetFaceID(on: true, password: password)
+        password = ""
+        if ok { dismiss() } else { err = app.error ?? String(localized: "Face ID could not be turned on."); app.error = nil }
     }
 }

@@ -299,6 +299,7 @@ impl State {
     /// Lock now: the plaintext goes from the window and, on a worker, from the session; the keybag stays.
     pub fn lock(&mut self) {
         let was_open = self.open.is_some();
+        self.live_stop();
         self.backup_if_due();
         self.acct.reset();
         // The window only shows "locked" once the session has really let go of its keys. A worker does it

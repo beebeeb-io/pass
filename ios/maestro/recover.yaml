@@ -10,4 +10,4 @@ appId: ${MAESTRO_APP_ID}
 - tapOn: { id: faceid-skip }
 - extendedWaitUntil: { visible: { id: "autofill-(later|continue)" }, timeout: 20000 }
 - tapOn: { id: "autofill-(later|continue)" }
-- extendedWaitUntil: { visible: { id: "row-Northwind CRM" }, timeout: 30000 }
+- extendedWaitUntil: { visible: { id: tab-home }, timeout: 30000 }

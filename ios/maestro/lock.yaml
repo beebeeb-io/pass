@@ -1,6 +1,7 @@
 # The variant's bundle id: scripts/ios-lib.sh exports MAESTRO_APP_ID from PASS_VARIANT (default prod on the simulator).
 appId: ${MAESTRO_APP_ID}
+# Start: a root screen (Home) with the avatar. The account menu's "Lock now".
 ---
-- tapOn: { text: "Settings" }   # iOS 26 tab bar buttons expose no id to maestro: tap by label
-- tapOn: { id: lock }
-- extendedWaitUntil: { visible: { id: unlock }, timeout: 10000 }
+- tapOn: { id: account-menu }
+- tapOn: "Lock now"   # a system Menu item: by label (the system may not pass menu-lock through)
+- extendedWaitUntil: { visible: { id: "unlock|forgot-master-key" }, timeout: 10000 }

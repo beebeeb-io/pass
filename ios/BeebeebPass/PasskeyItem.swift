@@ -1,5 +1,10 @@
 import Foundation
 
+extension PassItem {
+    /// The "passkey" type filter key (epic Interfaces): the item holds passkeys, or is of type `passkey` (CXF and Proton imports).
+    var hasPasskey: Bool { !passkeys.isEmpty || type == "passkey" }
+}
+
 /// po-i16 (app only): delete a passkey from its login, plus the DEBUG helpers for the evidence run.
 extension AppModel {
     /// Removes one passkey from the login and saves it; the other keys of the stored item stay (the editor's raw copy).

@@ -22,7 +22,11 @@ enum Stage: Equatable {
 /// the sealed blobs the session hands out; the blobs are ciphertext, wiped on sign-out.
 @MainActor
 final class AppModel: ObservableObject {
-    @Published var stage: Stage = .signedOut
+    /// Every path into `.unlocked` (password, Face ID, offers, Drive Continue, linked unlock, other-device link) starts
+    /// live sync and the push registration here, so no unlock path can miss them (pass-live-sync 18).
+    @Published var stage: Stage = .signedOut {
+        didSet { applyStageEffect(Self.stageEffect(from: oldValue, to: stage, local: localUnlocked)) }
+    }
     @Published var busy = false
     @Published var error: String?
     @Published var email = ""
@@ -59,6 +63,8 @@ final class AppModel: ObservableObject {
     #endif
 
     var session: PassSession
+    /// The off-main `session.lock()` of the latest `lock()`. Unlock and sign-out wait for it, so a late lock can never hit a fresh unlock.
+    var pendingLock: Task<Void, Never>?
     @Published var signUpStep: SignUpStep = .email
     @Published var recoveryPhrase: [String] = []
     @Published var challenge: [Int] = []
@@ -78,6 +84,53 @@ final class AppModel: ObservableObject {
     var seam = ContinueSeam.live
     var openedWithCard = false
     var appFetch: URLSessionFetch { fetch }
+    /// Live sync socket (LiveSync.swift): open while unlocked on an account in the foreground.
+    lazy var live = LiveSync(app: self)
+
+    enum StageEffect: Equatable { case none, startAccount, stop }
+
+    /// What a stage change does to live sync and push: entering `.unlocked` on an account starts both; leaving it stops
+    /// the socket. The offline vault has neither.
+    nonisolated static func stageEffect(from old: Stage, to new: Stage, local: Bool) -> StageEffect {
+        if new == .unlocked, old != .unlocked { return local ? .none : .startAccount }
+        if old == .unlocked, new != .unlocked { return .stop }
+        return .none
+    }
+
+    private func applyStageEffect(_ e: StageEffect) {
+        switch e {
+        case .none: break
+        case .startAccount:
+            guard debugStageName == nil else { return }   // a DEBUG frame state has no server session
+            live.start()
+            PushSync.shared.accountUnlocked(self)
+        case .stop: live.stop()
+        }
+    }
+
+    /// When the app last went to the background (nil while in the foreground). The silent-push refresh checks the
+    /// auto-lock deadline against it: the in-memory key is not used past that deadline.
+    var backgroundedAt: Date?
+    private var lifecycle: [NSObjectProtocol] = []
+
+    /// True when the app has been in the background for at least the auto-lock preset.
+    nonisolated static func autoLockPassed(backgroundedAt: Date?, now: Date, minutes: Int) -> Bool {
+        guard let b = backgroundedAt else { return false }
+        return now.timeIntervalSince(b) >= Double(minutes) * 60
+    }
+
+    var autoLockDue: Bool { Self.autoLockPassed(backgroundedAt: backgroundedAt, now: Date(), minutes: Prefs.autoLockMin) }
+
+    /// True when a vault change at `revision` is news: unknown vault, or above what the item cache holds.
+    func liveIsNewer(vault: String, revision: UInt64?) async -> Bool {
+        guard stage == .unlocked, !localUnlocked else { return false }
+        guard vaults.contains(where: { $0.id == vault }) else { return true }
+        guard let revision else { return true }
+        if let r = shownRevision, r.vault == vault { return revision > r.revision }
+        let s = session
+        let have = await Task.detached { ItemCache.load(session: s, vaultId: vault)?.revision }.value
+        return revision > (have ?? 0)
+    }
 
     nonisolated static var apiBase: String {
         // Release reads only the Info.plist value the build setting wrote; the environment is a Debug convenience.
@@ -93,6 +146,16 @@ final class AppModel: ObservableObject {
         if store.hasAccount { email = store.email ?? ""; stage = .locked; faceIdEnabled = store.faceIdEnabled }
         else if localExists(storage: GroupStorage.shared) { stage = .localLocked }
         if !store.hasAccount { ItemCache.clear() }   // no account on this iPhone: no item cache either, whichever path removed the account
+        let nc = NotificationCenter.default
+        lifecycle = [
+            nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.backgroundedAt = Date() }
+            },
+            nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.backgroundedAt = nil }
+            },
+        ]
+        AutoFillStatus.shared.onTurnedOn = { [weak self] in await self?.writeIdentitiesOnForeground() }   // AutoFill switched on while Pass is open
         #if DEBUG
         applyDebugStage()
         PasskeyDebug.runSelfCheckIfRequested()   // po-i16
@@ -142,7 +205,8 @@ final class AppModel: ObservableObject {
         busy = true; error = nil
         defer { busy = false }
         let s = session
-        let unlock = Task.detached(priority: .userInitiated, operation: work)
+        let pending = pendingLock   // an earlier lock of this session may still wait on the session mutex: it must land before this unlock, never after
+        let unlock = Task.detached(priority: .userInitiated) { await pending?.value; try work() }
         let ahead = Task.detached(priority: .userInitiated) { () -> Preload? in
             guard (try? await unlock.value) != nil, let list = try? Decode.vaults(try s.listVaults()) else { return nil }
             guard let first = list.first, let c = ItemCache.load(session: s, vaultId: first.id) else { return Preload(vaults: list, shown: nil) }
@@ -215,7 +279,8 @@ final class AppModel: ObservableObject {
             return true
         }
         faceIdEnabled = ok != nil && store.faceIdEnabled
-        if ok != nil { endFaceIdOffer() }
+        // Only the first-run offer moves on to the AutoFill offer; turned on from Settings the person stays there.
+        if ok != nil, stage == .faceIdOffer { endFaceIdOffer() }
     }
 
     /// Account Face ID offer done (on, skipped or unavailable): the AutoFill offer is next.
@@ -273,8 +338,13 @@ final class AppModel: ObservableObject {
 
     func lock() {
         PasskeyIdentities.invalidate()   // pa-112: a sync in flight must not write after this lock; the identities stay (Guus 2026-11-27)
-        session.lock(); items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []
+        // The UI locks at once; the core lock may queue behind a network pull that holds the session mutex, so it runs off main.
+        let locking = session, before = pendingLock
+        pendingLock = Task.detached(priority: .userInitiated) { await before?.value; locking.lock() }
+        items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []
+        VaultIndex.shared.clear(); HealthStore.shared.clear(); RecentUse.shared.clear()   // no decrypted item outlives a lock
         shownRevision = nil
+        live.stop()
         faceIdFailed = false
         if localUnlocked {
             // Offline vault: drop the session so no key stays in memory; PI-O04 opens a fresh one.
@@ -305,6 +375,10 @@ final class AppModel: ObservableObject {
     /// `afterLocalCreate`: the offline create loads its new vault while the stage is still a setup step (canLoadVaults stays unlocked-only).
     /// `ahead`: what the unlock is already reading (`unlockSession`); without it, or when it failed, the list is read here.
     func loadVaults(afterLocalCreate: Bool = false, ahead: Task<Preload?, Never>? = nil) async {
+        await Perf.time("loadVaults") { await loadVaultsInner(afterLocalCreate: afterLocalCreate, ahead: ahead) }
+    }
+
+    private func loadVaultsInner(afterLocalCreate: Bool, ahead: Task<Preload?, Never>?) async {
         let s = session, tick = shareTick   // before anything of this load: a share refresh that ends after this point counts
         // A foreground reload can land on a session that just auto-locked: do nothing, so Face ID's prompt is not blocked.
         guard afterLocalCreate || Self.canLoadVaults(stage: stage) else { return }
@@ -349,7 +423,7 @@ final class AppModel: ObservableObject {
     /// A reload only runs on an unlocked session; on a locked one it would set busy and a raw "locked" error.
     nonisolated static func canLoadVaults(stage: Stage) -> Bool { stage == .unlocked }
 
-    func loadItems() async { await loadItems(listed: nil, preloaded: nil) }
+    func loadItems() async { await Perf.time("loadItems") { await loadItems(listed: nil, preloaded: nil) } }
 
     /// Shows the selected vault's list. With nothing of that vault on screen, the list comes first from the sealed
     /// cache (`ItemCache`); then only the rows since its revision are pulled. Opening, decoding and sorting run off the
@@ -378,6 +452,7 @@ final class AppModel: ObservableObject {
         shownRevision = cached ? (vid, p.revision) : nil
         Task.detached(priority: .utility) { p.persist() }
         writeIdentities(loaded: [vid: p.items], listed: listed, sharesSince: sharesSince)   // po-i16: after unlock and every save/delete
+        Task { await VaultIndex.shared.refresh(app: self) }   // every vault for Home, Vaults, Search; after the list, never before it
     }
 
     /// The QuickType identities, from the list just loaded: no second pull of the vault on screen. The other vaults come
@@ -426,14 +501,18 @@ final class AppModel: ObservableObject {
     func signOut() async {
         if localUnlocked { lock(); return }   // an offline vault has no account to sign out of
         linkTask?.cancel(); wantsLink = false; link = nil
+        live.stop()
         let f = fetch
+        await PushSync.shared.signingOut(fetch: f)   // before the revoke: the delete needs the bearer
         _ = await run({ f.revoke(); return true })
+        await pendingLock?.value
         await PasskeyIdentities.clear()   // po-i16
         ItemCache.clear()
         LoginUsage.removeAll()
         session.signOut()
         store.wipe()
         items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []; password = ""; email = ""
+        VaultIndex.shared.clear(); HealthStore.shared.clear(); RecentUse.shared.clear()
         shownRevision = nil
         SharedGate.invites = 0
         faceIdEnabled = false; faceIdFailed = false

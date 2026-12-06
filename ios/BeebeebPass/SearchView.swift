@@ -1,0 +1,194 @@
+import SwiftUI
+import os
+
+/// A type filter of Search, offered as a suggested token of the search field (P1W-04b's Logins, Notes, Cards, Has 2FA).
+enum SearchToken: String, Identifiable, CaseIterable, Hashable {
+    case favorite, login, note, card, passkey, twoFactor
+    var id: String { rawValue }
+    var title: LocalizedStringKey {
+        switch self { case .favorite: "Favorites"; case .login: "Logins"; case .note: "Notes"; case .card: "Cards"; case .passkey: "Passkeys"; case .twoFactor: "Has 2FA" }
+    }
+    var symbol: String {
+        switch self { case .favorite: "star.fill"; case .login: "key"; case .note: "note.text"; case .card: "creditcard"; case .passkey: "person.badge.key"; case .twoFactor: "lock.badge.clock" }
+    }
+}
+
+/// Search (P1W-04b on system components): the root of the search tab. `.searchable` with type tokens, the account menu and a
+/// vault menu in the toolbar, an inset-grouped list (Recently added before typing, then the results). The matching is
+/// `VaultIndex.search` over the texts prepared once per refresh, so a key costs one pass over folded strings.
+struct SearchView: View {
+    @Environment(\.appHandle) private var handle
+    private var app: AppModel { handle.model! }
+    @ObservedObject private var index = VaultIndex.shared
+    @StateObject private var shares = ShareModel()
+    @FocusState private var focused: Bool
+    @State private var query = ""
+    @State private var tokens: [SearchToken] = []
+    @State private var results: [VaultItem] = []
+    #if DEBUG
+    @State private var lastMs = ""   // the proof reads the time of the last key from the accessibility tree
+    #endif
+
+    private static let log = Logger(subsystem: "io.beebeeb.pass.timing", category: "search")
+
+    private var scopeVault: VaultInfo? {
+        if case .vault(let id) = index.scope { return index.vaults.first { $0.id == id } }
+        return nil
+    }
+    private var scopeName: String { scopeVault?.name ?? String(localized: "All vaults") }
+    private var prompt: Text {
+        if let v = scopeVault { return Text("Search \(v.name)") }
+        return Text("Search all vaults")
+    }
+    private var types: Set<String> { Set(tokens.filter { $0 != .twoFactor && $0 != .favorite }.map(\.rawValue)) }
+    private var hasCode: Bool { tokens.contains(.twoFactor) }
+    private var typed: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty || !tokens.isEmpty }
+    /// The tokens not in the field yet.
+    private var suggested: Binding<[SearchToken]> {
+        .constant(SearchToken.allCases.filter { !tokens.contains($0) })
+    }
+
+    var body: some View {
+        let _ = Perf.body("Search", results.count)
+        List { content }
+            .listStyle(.insetGrouped)
+            .navigationTitle("Search")
+            .toolbarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { AccountMenuButton(showsVaultFilter: true) }
+                ToolbarItem(placement: .topBarTrailing) { vaultMenu }
+            }
+            .searchable(text: $query, tokens: $tokens, suggestedTokens: suggested, prompt: prompt) { token in
+                Label(token.title, systemImage: token.symbol)
+            }
+            // The system search tab hides the navigation bar while the field is active (wave 4 sim leg: 0 bars, so no
+            // avatar and no vault menu); keep the title and the toolbar items up during search.
+            .searchPresentationToolbarBehavior(.avoidHidingContent)
+            .searchFocused($focused)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .overlay { if typed && results.isEmpty && index.loaded { none } }
+            .scrollDismissesKeyboard(.interactively)
+            .environmentObject(shares)
+            // One tap on the search tab: the field is up with the keyboard (when the system has not raised it itself).
+            .onAppear {
+                recompute(timed: false)
+                guard !typed else { return }
+                Task { try? await Task.sleep(for: .milliseconds(150)); focused = true }
+            }
+            .onChange(of: query) { _, _ in recompute(timed: true) }
+            .onChange(of: tokens) { _, _ in recompute(timed: false) }
+            .onChange(of: index.scope) { _, _ in recompute(timed: false) }
+            .onChange(of: index.all.count) { _, _ in recompute(timed: false) }
+            #if DEBUG
+            .overlay(alignment: .bottomTrailing) {
+                Text(verbatim: lastMs).font(.caption2).opacity(0.02).frame(width: 40, height: 10).accessibilityIdentifier("search-ms")
+            }
+            #endif
+    }
+
+    private func recompute(timed: Bool) {
+        let start = DispatchTime.now().uptimeNanoseconds
+        results = typed ? index.search(query, types: types, hasCode: hasCode).filter { !tokens.contains(.favorite) || $0.item.favorite } : []
+        if timed {
+            let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+            #if DEBUG
+            lastMs = String(format: "%.2f", ms)
+            #endif
+            Self.log.notice("t07 key len=\(query.count, privacy: .public) results=\(results.count, privacy: .public) ms=\(ms, format: .fixed(precision: 2), privacy: .public)")
+        }
+    }
+
+    /// The vault filter: a toolbar menu with an inline picker on the scope (shared with Home and the account menu).
+    private var vaultMenu: some View {
+        Menu {
+            Picker("Search in", selection: $index.scope) {
+                Text("All vaults").tag(VaultScope.all).accessibilityIdentifier("search-scope-all")
+                ForEach(index.vaults) { v in Text(verbatim: v.name).tag(VaultScope.vault(v.id)).accessibilityIdentifier("search-scope-\(v.name)") }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label { Text(verbatim: scopeName) } icon: {
+                Image(systemName: scopeVault == nil ? "square.stack.3d.up" : "square.stack.3d.up.fill")
+            }
+        }
+        .accessibilityIdentifier("search-chip-vault")
+        .accessibilityLabel(Text("Vault"))
+        .accessibilityValue(Text(verbatim: scopeName))
+    }
+
+    // MARK: content
+
+    @ViewBuilder private var content: some View {
+        if !typed {
+            let recent = index.recentlyAdded(limit: 5)
+            if !recent.isEmpty {
+                Section("Recently added") { ForEach(recent) { resultRow($0) } }
+            }
+        } else if !results.isEmpty {
+            Section {
+                ForEach(results) { resultRow($0) }
+            } header: {
+                Text("^[\(results.count) result](inflect: true)").accessibilityIdentifier("search-count")
+            } footer: {
+                Text("Search runs on this iPhone, over titles, usernames, websites and tags.")
+            }
+        }
+    }
+
+    /// Interfaces "Rows": monogram, title, "<host, username or type> · <vault>", the system chevron; copy and favorite in
+    /// the swipe actions and the context menu.
+    private func resultRow(_ row: VaultItem) -> some View {
+        let lead = ItemMonogram.host(row.item) ?? row.item.username ?? row.item.field("email") ?? row.item.typeLabel
+        let sub = [lead, index.vault(of: row)?.name].compactMap { $0 }.joined(separator: " · ")
+        let password = row.item.password.flatMap { $0.isEmpty ? nil : $0 }
+        let username = row.item.username.flatMap { $0.isEmpty ? nil : $0 }
+        return NavigationLink {
+            FocusedItemView(row: row).environmentObject(shares).onAppear { RecentUse.shared.touch(row.id) }
+        } label: {
+            HStack(spacing: 12) {
+                ItemMonogram(row: row)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: row.item.title).font(.body)
+                    Text(verbatim: sub).font(.subheadline).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                PasskeyBadge(row.item.hasPasskey)
+                if row.item.favorite {
+                    Image(systemName: "star.fill").font(.footnote).foregroundStyle(.yellow).accessibilityLabel(Text("Favorite"))
+                }
+            }
+        }
+        .accessibilityIdentifier("search-row-\(row.item.title)")
+        .swipeActions(edge: .trailing) {
+            if let password { Button("Copy password", systemImage: "key") { copy(password) }.tint(.blue) }
+            else if let username { Button("Copy username", systemImage: "person") { copy(username) }.tint(.blue) }
+        }
+        .swipeActions(edge: .leading) {
+            favoriteButton(row).tint(.yellow)
+        }
+        .contextMenu {
+            if let username { Button("Copy username", systemImage: "person") { copy(username) } }
+            if let password { Button("Copy password", systemImage: "key") { copy(password) } }
+            favoriteButton(row)
+        }
+    }
+
+    private func favoriteButton(_ row: VaultItem) -> some View {
+        Button(row.item.favorite ? "Remove from favorites" : "Add to favorites", systemImage: row.item.favorite ? "star.slash" : "star") {
+            Task { _ = await app.setFavorite(row, on: !row.item.favorite) }
+        }
+    }
+
+    /// 60 s, this device only, as the vault list's copy.
+    private func copy(_ s: String) {
+        UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: s]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
+    }
+
+    /// PI-03d (before-PI-03d.png): the system's no-result view and copy ("No Results for ..." / "Check the spelling ...").
+    private var none: some View {
+        ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("search-none")
+    }
+}

@@ -38,7 +38,7 @@ pub type Client =
 /// The offline copy: the crate's snapshot bytes (envelopes as the server holds them and the time of the last
 /// sync; no plaintext and no key).
 #[derive(Clone, Default)]
-pub struct Snapshot(Vec<u8>);
+pub struct Snapshot(pub(crate) Vec<u8>);
 
 impl Snapshot {
     /// Nothing to save (local mode: `cache.json` is account-only).
@@ -348,6 +348,7 @@ impl Session {
             self.sync.add_vault_key(row.id, key);
             block_on(self.sync.pull(&row.id))?;
         }
+        self.drop_unlisted(&list.vaults);
         self.rows = list.vaults;
         self.sync.set_vault_rows(self.rows.clone());
         self.sync.set_last_synced(now_ms());
@@ -362,6 +363,7 @@ impl Session {
             self.sync.add_vault_key(row.id, key);
             block_on(self.sync.pull(&row.id))?;
         }
+        self.drop_unlisted(&rows);
         self.rows = rows;
         self.sync.set_vault_rows(self.rows.clone());
         self.sync.set_last_synced(now_ms());
@@ -370,6 +372,27 @@ impl Session {
                 .synced(last_synced(&self.sync)),
             self.snapshot()?,
         ))
+    }
+
+    /// Drop from the in-memory cache every vault we held that the server no longer lists (removed by its
+    /// owner), so neither the screens nor the offline copy keep its items.
+    fn drop_unlisted(&mut self, listed: &[VaultRow]) {
+        let gone: Vec<Uuid> = self
+            .rows
+            .iter()
+            .map(|r| r.id)
+            .filter(|id| !listed.iter().any(|r| r.id == *id))
+            .collect();
+        for id in gone {
+            let _ = self.sync.drop_vault(&id);
+        }
+    }
+
+    /// One vault answered 403/404 or is unknown: purge it from the cache and the rows (so the next offline
+    /// copy no longer holds it).
+    pub fn purge_vault(&mut self, id: &Uuid) {
+        let _ = self.sync.drop_vault(id);
+        self.rows.retain(|r| r.id != *id);
     }
 
     /// Forget every vault and item held in memory; the keys of the sign-in stay (unlike `lock`).
