@@ -619,6 +619,14 @@ fn import_plain(data: &[u8], now_ms: i64) -> Result<Import, ImportError> {
     Ok(b.finish())
 }
 
+/// Inflates at most `cap` bytes; more is a decompression bomb and an error.
+fn capped(r: impl Read, cap: u64) -> Result<Vec<u8>, ImportError> {
+    crate::limits::read_capped(r, cap).map_err(|e| match e {
+        Ok(()) => ImportError::Format(NAME, "the file inflates beyond what an import accepts".into()),
+        Err(_) => ImportError::Format(NAME, "damaged PGP data".into()),
+    })
+}
+
 #[cfg(test)]
 mod vault_tests {
     use super::*;
@@ -644,12 +652,4 @@ mod vault_tests {
         names.sort();
         assert_eq!(names, vec![("Family", 2), ("Personal", 4), ("Work", 3)]);
     }
-}
-
-/// Inflates at most `cap` bytes; more is a decompression bomb and an error.
-fn capped(r: impl Read, cap: u64) -> Result<Vec<u8>, ImportError> {
-    crate::limits::read_capped(r, cap).map_err(|e| match e {
-        Ok(()) => ImportError::Format(NAME, "the file inflates beyond what an import accepts".into()),
-        Err(_) => ImportError::Format(NAME, "damaged PGP data".into()),
-    })
 }

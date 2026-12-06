@@ -101,10 +101,10 @@ pub fn check_kdbx(data: &[u8]) -> Result<(), ImportError> {
             return check_kdbx4_kdf(F, body);
         }
         if major < 4 && id == 6 {
-            if let Ok(b) = <[u8; 8]>::try_from(body) {
-                if u64::from_le_bytes(b) > MAX_AES_KDF_ROUNDS {
-                    return Err(too_big(F, "the key derivation cost"));
-                }
+            if let Ok(b) = <[u8; 8]>::try_from(body)
+                && u64::from_le_bytes(b) > MAX_AES_KDF_ROUNDS
+            {
+                return Err(too_big(F, "the key derivation cost"));
             }
             return Ok(());
         }
