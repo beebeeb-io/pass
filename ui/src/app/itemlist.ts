@@ -43,7 +43,11 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     const target = f.vaultId ?? ctx.vault.id
     if (target === ctx.vault.id) { await ctx.load(); rows = ctx.rows; vid = target } else {
       loading = true; draw()
-      try { rows = await ctx.pass.items(target); vid = target } catch (e) { toast(ctx.fail(e)) }
+      try { rows = await ctx.pass.items(target); vid = target } catch (e) {
+        // the other vault may be gone (deleted, member removed): re-read the vault list; no error toast for that
+        try { await ctx.reloadVaults(); if (!ctx.vaults.some((v) => v.id === target)) { f = { ...f, vaultId: undefined }; sync(); loading = false; return void (await reload()) } } catch { /* keeps the toast */ }
+        toast(ctx.fail(e))
+      }
       loading = false
     }
     draw()

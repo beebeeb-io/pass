@@ -2,7 +2,7 @@
 import { t } from '../i18n.ts'
 import { filterItems } from '../list.ts'
 import type { Item, ItemRow, ItemType, PassApi, Vault } from '../pass.ts'
-import { errMessage } from '../pass.ts'
+import { errMessage, onVaultChanged } from '../pass.ts'
 import { accountPanel } from './account.ts'
 import { clearClipboardNow } from './clipboard.ts'
 import { openCmdk } from './cmdk.ts'
@@ -46,6 +46,17 @@ const live = (r: ItemRow) => !r.item.trashed && !r.item.archived
 /** Wraps a navigation so it runs at once, or only after `may()` agrees while `editing()` (an editor with a leave check is open). */
 export function leaveGuard<A extends unknown[]>(fn: (...a: A) => void, editing: () => boolean, may: () => Promise<boolean>): (...a: A) => void {
   return (...a) => { if (!editing()) return fn(...a); void may().then((ok) => { if (ok) fn(...a) }) }
+}
+/** A vault-level change (deleted, member removed, role changed, a new vault): re-read the list. True when the open vault is gone and
+ *  the first one took its place (the caller then reloads the items). A vault that is simply gone is not a sync error. */
+export async function refreshVaults(ctx: Pick<Ctx, 'pass' | 'vaults' | 'vault' | 'sel' | 'filter'>): Promise<boolean> {
+  const was = ctx.vault.id
+  ctx.vaults = await ctx.pass.vaults()
+  const cur = ctx.vaults.find((v) => v.id === was)
+  ctx.vault = cur ?? ctx.vaults[0] ?? ctx.vault
+  if (cur) return false
+  ctx.sel = undefined; ctx.filter = {}
+  return true
 }
 export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOptions, render: () => Promise<void>): Promise<() => void> {
   const fail = (e: unknown) => plainError(new Error(errMessage((e as Error).message) || (e as Error).message))
@@ -121,6 +132,8 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     try { ctx.rows = await pass.items(ctx.vault.id); loadErr = '' } catch (e) {
       if (/locked/i.test((e as Error).message) || (await notEnabled(pass))) return void render()
       loadErr = fail(e)
+      // the vault may simply be gone (deleted, member removed): re-read the list, and show no sync error for that
+      try { if (await refreshVaults(ctx)) { ctx.rows = await pass.items(ctx.vault.id); loadErr = '' } else if (!ctx.vaults.some((v) => v.id === ctx.vault.id)) loadErr = '' } catch { /* keeps the error */ }
     }
     if (ctx.sel && !ctx.rows.some((r) => r.id === ctx.sel)) ctx.sel = undefined
     // every item mutation reloads through here: other vaults' counts are stale (a move changes two), and the sidebar redraws
@@ -131,6 +144,12 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     ctx.vaults = await pass.vaults()
     ctx.vault = ctx.vaults.find((v) => v.id === ctx.vault.id) ?? ctx.vaults[0] ?? ctx.vault
   }
+  // A live event for a vault this list does not know (new vault, or the sidebar is behind): re-read the vaults, redraw the sidebar.
+  const unsubVaults = onVaultChanged((id) => {
+    if (!root.isConnected) return unsubVaults()
+    if (ctx.vaults.some((v) => v.id === id)) return
+    void refreshVaults(ctx).then(async (moved) => { if (moved) await load(); drawAll() }).catch(() => undefined)
+  })
   async function setVault(v: Vault) {
     ctx.vault = v; ctx.sel = undefined; ctx.filter = {}; search.value = ''; panel = { k: 'item' }; view = 'list'; setNav(false)
     await load(); drawAll(); record('push')
@@ -191,7 +210,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     clearInterval(poll); timers.forEach(clearTimeout); chan?.close()
     root.removeEventListener('pointerdown', idle); root.removeEventListener('keydown', idle)
     document.removeEventListener('keydown', onKey); document.removeEventListener('pointerdown', onOutside)
-    stop = undefined
+    unsubVaults(); stop = undefined
   }
   const stopNow = () => stop?.()
 

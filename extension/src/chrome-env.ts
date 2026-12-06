@@ -15,7 +15,7 @@ export function allowed(k: string): boolean {
   return KEYS.has(k)
 }
 /** Old plaintext `recent:<vault>` id lists: never written now, but sign-out still removes them (keep for one release). */
-const legacy = (k: string) => k.startsWith('recent:') && k.length > 7
+export const legacy = (k: string) => k.startsWith('recent:') && k.length > 7
 function check(ks: string[], removing = false): void {
   for (const k of ks) if (!allowed(k) && !(removing && legacy(k))) throw new Error(`store: key not allowed: ${k}`)
 }
@@ -49,10 +49,14 @@ export function chromeKV(area: chrome.storage.StorageArea): KV {
       check(keys, true)
       await area.remove(keys)
     },
-    keys: async () => Object.keys(await area.get(null)).filter(allowed),
+    keys: async () => Object.keys(await area.get(null)).filter((k) => allowed(k) || legacy(k)), // legacy recent:* too, so a sign-out sweep finds them
   }
 }
 
+/** Sign-out removes `email` with the rest of its key list: that is the moment the live socket's token must go too. */
+export function signOutClears(kv: KV, clear: () => void): KV {
+  return { ...kv, remove: async (keys) => { if (keys.includes('email')) clear(); return kv.remove(keys) } }
+}
 let lastToken: string | undefined // the token the session's driver last sent; read by the live socket (service worker), never stored
 async function wasmSession(driver: FetchDriver): Promise<SessionLike> {
   const mod = await wasmTools()
@@ -82,7 +86,7 @@ export const chromeTools: Tools = {
 
 export function chromeEnv(): Env & LiveEnv {
   return {
-    local: chromeKV(chrome.storage.local),
+    local: signOutClears(chromeKV(chrome.storage.local), () => { lastToken = undefined }),
     fetch: (u, i) => fetch(u, i),
     makeSession: wasmSession,
     live: {

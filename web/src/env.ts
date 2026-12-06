@@ -1,6 +1,6 @@
 // Web host adapter: Env for the Pass class. No chrome.*, no TS crypto; everything secret goes through wasm.
 import { API_URL } from '../../ui/src/pass.ts'
-import type { Env, FetchDriver, SessionLike, TotpState, ImportPreview, ImportFormatInfo, Item, Tools } from '../../ui/src/pass.ts'
+import type { Env, FetchDriver, KV, SessionLike, TotpState, ImportPreview, ImportFormatInfo, Item, Tools } from '../../ui/src/pass.ts'
 import type { AccountWasm, SignUpLike } from '../../ui/src/pass/signup.ts'
 import { browserWebauthn } from '../../ui/src/pass/webauthn.ts'
 import { autoLock, tabSync } from './lock.ts'
@@ -37,6 +37,10 @@ const tools: Tools = {
 }
 
 /** `onLock` runs when the idle timer fires or another tab locks. */
+/** Sign-out removes `email` with the rest of its key list: that is the moment the live socket's token must go too. */
+export function signOutClears(kv: KV, clear: () => void): KV {
+  return { ...kv, remove: async (keys) => { if (keys.includes('email')) clear(); return kv.remove(keys) } }
+}
 export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = onLock, onUnlocked?: () => void): WebEnv {
   const timer = autoLock({ onLock })
   const tabs = tabSync({ onLock, onSignedOut, onUnlocked })
@@ -73,7 +77,7 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
       wasm: async () => { const w = await wasm(); return { parseLiveEvent: (t) => w.parseLiveEvent(t) as LiveEventInfo | null, liveBackoffMs: (n) => w.liveBackoffMs(n), liveUrl: (b) => w.liveUrl(b) } },
       token: () => lastToken,
     },
-    local: idbKV(),
+    local: signOutClears(idbKV(), () => { lastToken = undefined }),
     // The pass origin never sends or receives the api cookie.
     fetch: fetchOmit,
     // The core's own driver (`d`) is JSON-only: it drops binary bodies/answers and extra headers

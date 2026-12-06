@@ -1,7 +1,7 @@
 // Service worker: owns the one Pass session (wasm, in memory only), auto-lock, and the broker for the popup and
 // the content script. Locking or stopping the worker drops the session; nothing secret is persisted.
 import { Pass } from '../../ui/src/pass.ts'
-import { chromeEnv, chromeKV, KEEPALIVE_ALARM, LOCK_ALARM } from './chrome-env.ts'
+import { chromeEnv, chromeKV, KEEPALIVE_ALARM, legacy, LOCK_ALARM } from './chrome-env.ts'
 import { createBroker } from './broker.ts'
 import type { Host } from './broker.ts'
 import { createDesktopPair } from './desktop-pair.ts'
@@ -38,6 +38,8 @@ async function keepAlive() {
 // passkey records and the snapshot stay in chrome.storage.local.
 void chrome.alarms.clear(KEEPALIVE_ALARM)
 void chrome.alarms.clear(LOCK_ALARM)
+// Old plaintext `recent:<vault>` id lists are never written now: remove any left from an older version, once per worker start.
+void (async () => { const kv = chromeKV(chrome.storage.local); await kv.remove((await kv.keys!()).filter(legacy)) })().catch(() => undefined)
 // First install: open the vault tab (welcome / sign-in). Every install, update and reload still locks.
 chrome.runtime.onInstalled.addListener((d) => {
   void desktop.quietLock()

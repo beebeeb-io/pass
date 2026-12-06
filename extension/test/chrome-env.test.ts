@@ -30,3 +30,22 @@ test('snapshot bytes survive the JSON store', async () => {
   expect(r.pin).toEqual({ v: 1 })
   expect(await kv.keys!()).toEqual(['snapshot', 'pin'])
 })
+
+test('keys() lists legacy recent:* so a sign-out sweep finds and removes them', async () => {
+  const a = area()
+  await a.set({ email: 'x', 'recent:abc': ['1'] })
+  const kv = chromeKV(a)
+  const ks = await kv.keys!()
+  expect(ks.sort()).toEqual(['email', 'recent:abc'])
+  await kv.remove(ks.filter((k) => k.startsWith('recent:')))
+  expect(await kv.keys!()).toEqual(['email'])
+})
+test('sign-out clears the live token', async () => {
+  const { signOutClears } = await import('../src/chrome-env.ts')
+  let tok: string | undefined = 't'
+  const kv = signOutClears(chromeKV(area()), () => { tok = undefined })
+  await kv.remove(['pin'])
+  expect(tok).toBe('t')
+  await kv.remove(['email', 'sealed'])
+  expect(tok).toBeUndefined()
+})

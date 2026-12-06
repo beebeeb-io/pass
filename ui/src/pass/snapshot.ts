@@ -50,10 +50,21 @@ export function attachSnapshot(core: PassCore, s: SessionLike | undefined = core
   }
   guardUnlocked(s)
   const guard = () => { if (offlineLoaded.has(s)) { if (!isOnline(s)) throw new OfflineReadOnly(); offlineLoaded.delete(s) } }
-  const forget = (a: any[]) => { (s as any).forgetCached?.(a[0], a[1]) } // the mirror must not serve the pre-save copy
+  // The mirror (the cache the snapshot is exported from) must equal the current list: after a delta pull or a local write the
+  // cached incremental pull (the unwrapped syncVault: we are already inside the queue) brings the changes in, then the snapshot is written.
+  const origSync = (s as any).syncVault as ((v: string) => Promise<unknown>) | undefined
+  const mirror = async (vaultId: string) => { if (!offlineLoaded.has(s) && origSync) await origSync.call(s, vaultId) }
+  const forget = async (a: any[]) => { // the mirror must not serve the pre-save copy; then pick the change up and snapshot it
+    (s as any).forgetCached?.(a[0], a[1])
+    try { await mirror(a[0]) } catch { /* the next sync mirrors it */ }
+    await writeSnapshot(core, s)
+  }
   wrap('listVaults', () => writeSnapshot(core, s))
   wrap('pullItems', async (a, r) => {
-    if (a[1] === 0 && !offlineLoaded.has(s)) (s as any).cacheFetched?.(a[0], JSON.stringify(r)) // the snapshot is exported from the cache
+    if (!offlineLoaded.has(s)) {
+      if (a[1] === 0) (s as any).cacheFetched?.(a[0], JSON.stringify(r)) // the snapshot is exported from the cache
+      else await mirror(a[0]) // a delta answer is not a full list: the cached pull catches the mirror up
+    }
     await writeSnapshot(core, s)
   })
   wrap('syncVault')
