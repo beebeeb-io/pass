@@ -5,35 +5,26 @@ import type { Field, FillData, GenOptions, Item, ItemRow, LoginMatch, SaveDecisi
 import { fillableUrl, hostOf, urlMatches } from '../detect.ts'
 import { endSession } from './lock.ts'
 import { ensureLive } from './live.ts'
+import { attachSnapshot } from './snapshot.ts'
 import { asArchived, asFavorite, asPinned, asRestored, asTrashed, mapConflict, normalizeTotp, prepareItem, TRASH_KEEP_MS, withUrl } from '../edit.ts'
 
-/** One promise queue: a second call never enters while one runs; an error does not stall the queue. */
-export function createQueue(): <T>(fn: () => Promise<T>) => Promise<T> {
-  let tail: Promise<unknown> = Promise.resolve()
-  return <T>(fn: () => Promise<T>): Promise<T> => {
-    const run = tail.then(fn, fn)
-    tail = run.catch(() => undefined)
-    return run
-  }
-}
-const queues = new WeakMap<PassCore, ReturnType<typeof createQueue>>()
+export { createQueue } from './queue.ts'
 const sessionGone = (e: unknown): boolean => /^\s*http 401\b|session_ended/i.test(e instanceof Error ? e.message : String(e))
 
-/** A mutating wasm call: serialised per core; a 401 marks the session ended (KV `ended`, no `session`) and drops it so the
- *  lock screen shows its ended view. The unsaved draft is not kept. */
-export function serialise<T>(core: PassCore, fn: () => Promise<T>): Promise<T> {
-  let q = queues.get(core)
-  if (!q) { q = createQueue(); queues.set(core, q) }
-  return q(async () => {
-    try { return await fn() } catch (e) {
-      if (sessionGone(e) && core.session) {
-        await endSession(core)
-        await core.env.local.set({ ended: { at: Date.now(), reason: 'revoked' } })
-        core.dropSession()
-      }
-      throw e
+/** A wasm session call: the session object queues every async method itself (attachSnapshot's wrapper, the one queue; the
+ *  list is QUEUED in snapshot.ts and a test fails on an async method missing from it), so this attaches the wrapper if no
+ *  unlock path did, then runs `fn`. A 401 marks the session ended (KV `ended`, no `session`) and drops it so the lock screen
+ *  shows its ended view. The unsaved draft is not kept. */
+export async function serialise<T>(core: PassCore, fn: () => Promise<T>): Promise<T> {
+  attachSnapshot(core)
+  try { return await fn() } catch (e) {
+    if (sessionGone(e) && core.session) {
+      await endSession(core)
+      await core.env.local.set({ ended: { at: Date.now(), reason: 'revoked' } })
+      core.dropSession()
     }
-  })
+    throw e
+  }
 }
 
 const rowsOf = (r: { items: any[] }): ItemRow[] =>
