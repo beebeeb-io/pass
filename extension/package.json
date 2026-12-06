@@ -6,7 +6,8 @@
   "scripts": {
     "build": "bun run build.ts",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "package:store": "bash scripts/package-store.sh"
   },
   "devDependencies": {
     "@fontsource/inter": "^5.3.0",
