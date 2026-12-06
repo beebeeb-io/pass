@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use beebeeb_pass_uniffi::*;
 
+type BreachGate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
 #[derive(Clone, Debug)]
 struct Req {
     method: String,
@@ -24,7 +26,7 @@ struct Host {
     routes: Arc<Mutex<Vec<(String, u16, String)>>>,
     bytes_reply: Arc<Mutex<Vec<u8>>>,
     /// One-shot: the next breach request signals `.0` and then waits for `.1`.
-    breach_gate: Arc<Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>>,
+    breach_gate: Arc<Mutex<Option<BreachGate>>>,
 }
 
 impl Host {
