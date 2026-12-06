@@ -71,6 +71,10 @@ impl State {
             LivePulled::Gone(v, snap) => (v, snap, true),
         };
         let Some(open) = &self.open else { return };
+        if !open.online {
+            // A live pull reached the server: the "offline copy" note no longer holds.
+            self.note = None;
+        }
         let _ = snap.save(&self.dir);
         self.list.vaults.borrow_mut().0 = None;
         if gone {
@@ -314,7 +318,11 @@ fn live_job(session: &Shared, open_id: Uuid, batch: &[(Uuid, u64)], all: bool) -
             Ok(_) => pulled = true,
             Err(PassError::Transport(TransportError::Http {
                 status: 403 | 404, ..
-            })) => reload = true,
+            }))
+            | Err(PassError::UnknownVault(_)) => {
+                sess.purge_vault(&vault_id);
+                reload = true;
+            }
             Err(_) => {}
         }
     }
@@ -951,5 +959,34 @@ mod tests {
         assert_eq!(s.list.vault, None);
         let ids: Vec<Uuid> = s.vault_list().into_iter().map(|(id, ..)| id).collect();
         assert_eq!(ids, vec![personal]);
+        // Gone from the in-memory cache and from the saved offline copy too.
+        use beebeeb_pass::cache::PassCache;
+        let left = s
+            .session
+            .lock()
+            .unwrap()
+            .with_parts(|_, c| c.cache().list_items(&work).unwrap().len());
+        assert_eq!(left, 0, "the removed vault's items left the cache");
+        let snap = crate::session::Snapshot::load(&s.dir).expect("an offline copy");
+        let text = String::from_utf8_lossy(&snap.0);
+        assert!(
+            !text.contains(&work.to_string()),
+            "the removed vault left the offline copy"
+        );
+        assert!(text.contains(&personal.to_string()));
+    }
+
+    #[test]
+    fn a_live_pull_clears_the_offline_note() {
+        let server = Server::default();
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        server.seed_phrase(&phrase);
+        let (mut s, personal, _) = account_on(Net::new(server), &phrase, false);
+        s.note = Some("You're offline. This is your last synced copy.".into());
+        s.open.as_mut().unwrap().online = false;
+        s.refresh_vaults(vec![(personal, u64::MAX)]);
+        settle_live(&mut s);
+        assert!(s.open.as_ref().unwrap().online);
+        assert_eq!(s.note, None);
     }
 }
