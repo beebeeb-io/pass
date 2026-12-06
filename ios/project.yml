@@ -63,7 +63,7 @@ targets:
       - target: AutoFill
         embed: true
     postBuildScripts: &ats
-      - name: Local networking (Debug and test variant only)
+      - name: Local networking (Debug and test variant only); simulator fetch mode
         basedOnDependencyAnalysis: false
         inputFiles: ["$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)"]
         script: |
@@ -72,6 +72,11 @@ targets:
           /usr/libexec/PlistBuddy -c 'Delete :NSAppTransportSecurity' "$P" >/dev/null 2>&1 || true
           if [ "$BB_LOCAL_NETWORKING" = YES ]; then
             /usr/libexec/PlistBuddy -c 'Add :NSAppTransportSecurity dict' -c 'Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true' "$P"
+          fi
+          # Simulator app only: `xcrun simctl push` delivers a silent push as a background-fetch launch, which SpringBoard
+          # refuses unless UIBackgroundModes has `fetch` (PushSync.swift, performFetch). Device builds keep remote-notification only.
+          if [ "$PLATFORM_NAME" = iphonesimulator ] && [ "$WRAPPER_EXTENSION" = app ]; then
+            /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' "$P" | grep -qx ' *fetch' || /usr/libexec/PlistBuddy -c 'Add :UIBackgroundModes: string fetch' "$P"
           fi
     settings:
       base:

@@ -10,7 +10,7 @@ import UIKit
 @MainActor
 final class PushSync {
     static let shared = PushSync()
-    private static let log = Logger(subsystem: "io.beebeeb.pass", category: "push")
+    fileprivate static let log = Logger(subsystem: "io.beebeeb.pass", category: "push")
     private static let tokenKey = "bb.push.apnsToken"
     private weak var app: AppModel?
     private var uploaded: String?   // the token the server holds for this sign-in
@@ -138,4 +138,20 @@ extension PassAppDelegate {
         let h = Handler(call: completionHandler)
         Task { @MainActor in h.call(await PushSync.shared.handleSilentPush()) }
     }
+
+    #if targetEnvironment(simulator)
+    /// Simulator only. `xcrun simctl push` of a content-available payload never reaches didReceiveRemoteNotification:
+    /// CoreSimulatorBridge asks SpringBoard for a `background_fetch` launch (refused without the `fetch` mode: "doesn't
+    /// declare the proper UIBackgroundMode") and posts the payload as a local notification that is dropped (no alert).
+    /// Simulator builds declare `fetch` (project.yml post-build script); the fetch runs the same refresh. Real APNs on a
+    /// device takes the method above.
+    func application(_ application: UIApplication,
+                     performFetchWithCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        let h = Handler(call: completionHandler)
+        Task { @MainActor in
+            PushSync.log.notice("push: silent via simulator fetch")
+            h.call(await PushSync.shared.handleSilentPush())
+        }
+    }
+    #endif
 }
