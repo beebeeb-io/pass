@@ -675,8 +675,9 @@ struct ItemView: View {
                     }
                 }
             }
-            if let w = item.urls.first, !item.passkeys.contains(where: { w.contains($0.rpId) }) {
-                fieldRow(String(localized: "Website"), w.replacingOccurrences(of: "https://", with: ""), mono: true, id: "field-url", copy: w) {
+            let sites = item.urls.filter { w in !w.isEmpty && !item.passkeys.contains(where: { w.contains($0.rpId) }) }
+            ForEach(Array(sites.enumerated()), id: \.offset) { n, w in
+                fieldRow(String(localized: "Website"), w.replacingOccurrences(of: "https://", with: ""), mono: true, id: n == 0 ? "field-url" : "field-url-\(n)", copy: w) {
                     if let url = URL(string: w.contains("://") ? w : "https://\(w)") { openLink(url) }
                 }
             }
