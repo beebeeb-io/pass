@@ -64,7 +64,8 @@ struct Draft {
     var type: String
     var title = ""
     var fields: [DraftField] = []
-    var url = ""
+    /// Every website, in order; a row being typed may be empty (stored: trimmed, empties dropped).
+    var urls: [String] = [""]
     var totp = ""
     var notes = ""
     var raw: [String: Any] = [:]
@@ -96,7 +97,7 @@ enum EditorDraft {
         d.raw = raw; d.isNew = false; d.itemId = itemId; d.revision = revision; d.vaultId = vaultId
         d.storedType = d.type
         d.title = raw["title"] as? String ?? ""
-        d.url = (raw["urls"] as? [String])?.first ?? ""
+        d.urls = (raw["urls"] as? [String]) ?? []
         d.totp = raw["totp"] as? String ?? ""
         d.notes = raw["notes"] as? String ?? ""
         d.hasPasskeys = !((raw["passkeys"] as? [Any]) ?? []).isEmpty
@@ -114,7 +115,7 @@ enum EditorDraft {
         var d = Draft(type: it.type)
         d.isNew = false; d.itemId = itemId; d.vaultId = vaultId; d.storedType = it.type; d.loaded = false
         d.title = it.title
-        d.url = it.urls.first ?? ""
+        d.urls = it.urls
         d.totp = it.totp ?? ""
         d.notes = it.notes
         d.hasPasskeys = !it.passkeys.isEmpty
@@ -172,13 +173,18 @@ enum EditorDraft {
     }
 
     /// The fields a save writes: an edit leaves out the template rows that were added empty and never filled.
+    /// The websites a save writes: trimmed, empty rows dropped, order kept.
+    static func storedUrls(_ d: Draft) -> [String] {
+        d.urls.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
     static func kept(_ d: Draft) -> [DraftField] {
         d.isNew ? d.fields : d.fields.filter { !($0.fromTemplate && $0.value.isEmpty) }
     }
 
     /// What a save would change, to tell an edit from no edit.
     static func content(_ d: Draft) -> [String] {
-        [d.type, d.title, d.url, d.totp, d.notes] + kept(d).map { [$0.id, $0.name, $0.kind, $0.value].joined(separator: "\u{1F}") }
+        [d.type, d.title, storedUrls(d).joined(separator: "\u{1F}"), d.totp, d.notes] + kept(d).map { [$0.id, $0.name, $0.kind, $0.value].joined(separator: "\u{1F}") }
     }
 
     /// The JSON a save seals: `raw` with the editor's keys written over it; every other key stays as stored.
@@ -188,10 +194,7 @@ enum EditorDraft {
         raw["type"] = d.type
         raw["title"] = d.title.trimmingCharacters(in: .whitespaces)
         raw["fields"] = kept(d).map { ["id": $0.id, "name": $0.name.trimmingCharacters(in: .whitespaces), "kind": $0.kind, "value": $0.value] }
-        let url = d.url.trimmingCharacters(in: .whitespaces)
-        var urls = (raw["urls"] as? [String]) ?? []
-        if url.isEmpty { if !urls.isEmpty { urls.removeFirst() } } else if urls.isEmpty { urls = [url] } else { urls[0] = url }
-        raw["urls"] = urls
+        raw["urls"] = storedUrls(d)
         let secret = d.totp.trimmingCharacters(in: .whitespaces)
         if secret.isEmpty { raw.removeValue(forKey: "totp") } else { raw["totp"] = secret }
         raw["notes"] = d.notes
@@ -484,7 +487,7 @@ struct ItemEditor: View {
         case (false, _): return String(localized: "Edit item")
         }
     }
-    private var urlError: String? { submitted ? Self.websiteError(draft.url) : nil }
+    private var urlError: String? { submitted ? draft.urls.lazy.compactMap { Self.websiteError($0) }.first : nil }
 
     /// The Website rule. Valid: empty, http(s):// with a host, or a host / host+path without a scheme ("github.com",
     /// "login.github.com/orgs/x": logins saved from a prompt or a passkey store no scheme, SiteMatch adds https://).
@@ -518,7 +521,7 @@ struct ItemEditor: View {
     /// Anything typed (new item) or changed (edit).
     private var dirty: Bool {
         if draft.isNew {
-            return !draft.title.trimmingCharacters(in: .whitespaces).isEmpty || !draft.url.isEmpty || !draft.totp.isEmpty
+            return !draft.title.trimmingCharacters(in: .whitespaces).isEmpty || !EditorDraft.storedUrls(draft).isEmpty || !draft.totp.isEmpty
                 || !draft.notes.isEmpty || draft.fields.contains { !$0.value.isEmpty }
         }
         return EditorDraft.content(original) != EditorDraft.content(draft)
@@ -823,15 +826,29 @@ struct ItemEditor: View {
     private var websiteSection: some View {
         let website = String(localized: "Website")
         return Section {
-            HStack(spacing: 10) {
-                Image(systemName: "globe").foregroundStyle(t.textTertiary).accessibilityHidden(true)
-                TextField(text: $draft.url, prompt: Text(verbatim: "https://")) { Text(website) }
-                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(nil)
-                    .accessibilityLabel(website).accessibilityIdentifier("edit-url")
+            ForEach(Array(draft.urls.indices), id: \.self) { i in
+                HStack(spacing: 10) {
+                    Image(systemName: "globe").foregroundStyle(t.textTertiary).accessibilityHidden(true)
+                    TextField(text: Binding(get: { i < draft.urls.count ? draft.urls[i] : "" },
+                                            set: { if i < draft.urls.count { draft.urls[i] = $0 } }),
+                              prompt: Text(verbatim: "https://")) { Text(website) }
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().textContentType(nil)
+                        .accessibilityLabel(website).accessibilityIdentifier(i == 0 ? "edit-url" : "edit-url-\(i)")
+                    if draft.urls.count > 1 || !draft.urls[i].isEmpty {
+                        Button { if i < draft.urls.count { draft.urls.remove(at: i) } } label: {
+                            Image(systemName: "minus.circle.fill").foregroundStyle(t.redText)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(String(localized: "Remove website")).accessibilityIdentifier("remove-url-\(i)")
+                    }
+                }
             }
+            .onDelete { draft.urls.remove(atOffsets: $0) }
+            Button { draft.urls.append("") } label: { Label(String(localized: "Add website"), systemImage: "plus.circle.fill") }
+                .accessibilityIdentifier("add-url")
         } header: { Text(website) } footer: {
             if let e = urlError { Text(e).foregroundStyle(t.redText).accessibilityIdentifier("validation") }
-            else if draft.url.isEmpty { Text("Pass offers this login only on this site.").accessibilityIdentifier("footer-Website") }
+            else if EditorDraft.storedUrls(draft).isEmpty { Text("Pass offers this login only on this site.").accessibilityIdentifier("footer-Website") }
         }
     }
 
