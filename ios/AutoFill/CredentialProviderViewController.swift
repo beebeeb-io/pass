@@ -322,6 +322,13 @@ final class AutoFillModel: ObservableObject {
     private var finishing = false
     /// The picked row's password is being read from the session.
     private var picking = false
+    /// "Add <host> to <title>?": the picked login (user and password already read) waits for the answer.
+    struct AddSitePrompt: Identifiable { let item: AFItem; let user: String; let password: String; var id: String { item.id } }
+    @Published var addSitePrompt: AddSitePrompt?
+    /// The write of "Add and fill" is running.
+    private var addingSite = false
+    /// Set when "Add and fill" could not write: the fill still went ahead.
+    @Published var addSiteFailed: AddSitePrompt?
 
     init(host: String, scheme: String = "https", port: Int? = 443,
          pick: @escaping (String, String) -> Void, cancel: @escaping () -> Void) {
@@ -456,7 +463,11 @@ final class AutoFillModel: ObservableObject {
             picking = false
             switch read {
             case .found(let user, let password):
-                finish(r) { [weak self] in self?.pick(user, password) }
+                if Site.needsWebsite(urls: r.urls, page: page) {
+                    addSitePrompt = AddSitePrompt(item: r, user: user, password: password)
+                } else {
+                    finish(r) { [weak self] in self?.pick(user, password) }
+                }
             case .noPassword:
                 // Never hand iOS an empty credential.
                 s.lock(); openSession = nil
@@ -467,6 +478,32 @@ final class AutoFillModel: ObservableObject {
             }
         }
     }
+
+    /// The answer to the prompt: "Add and fill" writes the page's website into the login first (a failure still fills),
+    /// "Just fill" only fills.
+    func answerAddSite(add: Bool) {
+        guard let p = addSitePrompt, !addingSite else { return }
+        addSitePrompt = nil
+        guard add, let s = openSession else { fillAfterAddSite(p); return }
+        addingSite = true
+        let pg = page
+        Task {
+            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try Self.writePassword(s, target: r, password: nil, website: pg) }
+            }.value
+            addingSite = false
+            if case .failure = result { addSiteFailed = p } else { fillAfterAddSite(p) }
+        }
+    }
+
+    /// The write failed and the person saw it: fill anyway.
+    func fillAfterAddSite(_ p: AddSitePrompt) {
+        addSiteFailed = nil
+        finish(p.item) { [weak self] in self?.pick(p.user, p.password) }
+    }
+
+    /// Dismissing the dialog (Cancel, tap outside): back to the list, nothing filled.
+    func dismissAddSite() { if !addingSite { addSitePrompt = nil } }
 
     enum LoginRead: Sendable { case found(user: String, password: String), noPassword, gone }
 
@@ -607,8 +644,9 @@ final class AutoFillModel: ObservableObject {
         guard let req = saveRequest, let target = saveTarget, let s = openSession, !saving else { return }
         saving = true
         let password = req.password
+        let pg = page
         let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
-            Result { try Self.writePassword(s, target: target, password: password) }
+            Result { try Self.writePassword(s, target: target, password: password, website: pg) }
         }.value
         saving = false
         switch result {
@@ -646,17 +684,22 @@ final class AutoFillModel: ObservableObject {
         phase = .error(AppModelMessage.text(e))
     }
 
-    nonisolated private static func writePassword(_ s: PassSession, target: AFItem, password: String) throws {
+    /// Sets the login's password (nil: leave it) and appends `website`'s saved form to its urls when it has no website
+    /// for that host. Both go through one merged save.
+    nonisolated private static func writePassword(_ s: PassSession, target: AFItem, password: String?, website: SitePage?) throws {
         guard var r = try PasskeyModel.rows(s).first(where: { $0.vault == target.vaultId && $0.id == target.id }) else {
             throw PassFfiError.Failed(message: String(localized: "This login is no longer in your vault."))
         }
         var fields = r.item["fields"] as? [[String: Any]] ?? []
+        if let website, Site.needsWebsite(urls: r.item["urls"] as? [String] ?? [], page: website) {
+            r.item["urls"] = (r.item["urls"] as? [String] ?? []) + [website.savedWebsite]
+        }
         // The item's own password field (any client's name for it: CredentialFields), its name and id kept.
-        if let i = CredentialFields.passwordIndex(names: fields.map { $0["name"] as? String ?? "" },
+        if let password, let i = CredentialFields.passwordIndex(names: fields.map { $0["name"] as? String ?? "" },
                                                   kinds: fields.map { $0["kind"] as? String ?? "" },
                                                   type: r.item["type"] as? String ?? "login") {
             fields[i]["value"] = password
-        } else { fields.append(["id": newId(), "name": "password", "kind": "hidden", "value": password]) }
+        } else if let password { fields.append(["id": newId(), "name": "password", "kind": "hidden", "value": password]) }
         r.item["fields"] = fields
         r.item["updated"] = Int64(Date().timeIntervalSince1970 * 1000)
         guard let j = PasskeyModel.json(r.item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
@@ -1256,6 +1299,16 @@ struct AutoFillSheet: View {
         .listStyle(.insetGrouped)
         }
         .background(t.bg)   // PI-09e: one sheet colour behind the search field and the list
+        .confirmationDialog(m.addSitePrompt.map { String(localized: "Add \(m.page.host) to \($0.item.title)?") } ?? "",
+                            isPresented: Binding(get: { m.addSitePrompt != nil }, set: { if !$0 { m.dismissAddSite() } }),
+                            titleVisibility: .visible) {
+            Button("Add and fill") { m.answerAddSite(add: true) }
+            Button("Just fill") { m.answerAddSite(add: false) }
+            Button("Cancel", role: .cancel) { }
+        }
+        .alert("Couldn't add the website", isPresented: Binding(get: { m.addSiteFailed != nil }, set: { _ in }), presenting: m.addSiteFailed) { p in
+            Button("Fill anyway") { m.fillAfterAddSite(p) }
+        } message: { _ in Text("The website was not added to this login. It will still be filled.") }
         .textInputAutocapitalization(.never).autocorrectionDisabled()
     }
 

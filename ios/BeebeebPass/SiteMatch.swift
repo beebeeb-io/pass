@@ -167,6 +167,17 @@ enum Site {
         return (nested ? .subdomain : .domain, 0)
     }
 
+    /// Whether filling a login with these saved websites on `page` should offer to add the page's website: the page is
+    /// a trusted site (non-empty host; an untrusted or app identifier has none) and no saved website has the same host
+    /// (`www.` ignored) and origin. A subdomain, the registrable domain, another scheme or port, all still need it.
+    nonisolated static func needsWebsite(urls: [String], page: SitePage) -> Bool {
+        guard !page.host.isEmpty else { return false }
+        return !urls.contains { u in
+            guard let s = parts(of: u) else { return false }
+            return s.host == page.host && sameOrigin(s, page)
+        }
+    }
+
     /// How many path segments a saved URL has (0 for a bare host or an unreadable URL).
     nonisolated static func pathDepth(of url: String) -> Int { parts(of: url).map { segments($0.path) } ?? 0 }
 }
