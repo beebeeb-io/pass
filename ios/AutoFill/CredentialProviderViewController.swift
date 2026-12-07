@@ -129,7 +129,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     /// (and `...WithUI` false) in the extension's Info.plist, which project.yml adds after the build.
     @available(iOS 26.2, *)
     override func performWithoutUserInteraction(generatePasswordsRequest: ASGeneratePasswordsRequest) {
-        let results = Self.generatedPasswords()
+        let results = Self.generatedPasswords(rules: generatePasswordsRequest.passwordFieldPasswordRules ?? generatePasswordsRequest.passwordRulesFromQuirks)
         guard !results.isEmpty else {
             extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.failed.rawValue))
             return
@@ -139,15 +139,42 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     /// A strong password (all character classes) and one without symbols, both from the crate.
     @available(iOS 26.2, *)
-    nonisolated static func generatedPasswords() -> [ASGeneratedPassword] {
+    nonisolated static func generatedPasswords(rules: String? = nil) -> [ASGeneratedPassword] {
         var out: [ASGeneratedPassword] = []
-        if let p = try? generatePassword(spec: GeneratorSpec(length: 20, lowercase: true, uppercase: true, digits: true, symbols: true)) {
+        let strong = generatorSpec(rules: rules, symbols: true), plain = generatorSpec(rules: rules, symbols: false)
+        if let p = try? generatePassword(spec: strong) {
             out.append(ASGeneratedPassword(kind: .strong, value: p))
         }
-        if let p = try? generatePassword(spec: GeneratorSpec(length: 20, lowercase: true, uppercase: true, digits: true, symbols: false)) {
+        if let p = try? generatePassword(spec: plain) {
             out.append(ASGeneratedPassword(kind: .alphanumeric, value: p))
         }
         return out
+    }
+
+    /// The site's password rules (Apple's grammar, "minlength: 8; maxlength: 16; required: lower; allowed: digit") as a spec:
+    /// length 20 kept inside min/max, a class left out when the rules never mention it, symbols only when asked for and allowed.
+    nonisolated static func generatorSpec(rules: String?, symbols: Bool) -> GeneratorSpec {
+        var length = 20, lower = true, upper = true, digits = true, sym = symbols
+        if let rules = rules?.lowercased(), !rules.isEmpty {
+            var minLen = 0, maxLen = Int.max
+            for part in rules.split(separator: ";") {
+                let kv = part.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                guard kv.count == 2 else { continue }
+                if kv[0] == "minlength" { minLen = Int(kv[1]) ?? 0 } else if kv[0] == "maxlength" { maxLen = Int(kv[1]) ?? Int.max }
+            }
+            length = max(min(length, maxLen), minLen)
+            let allowed = rules.split(separator: ";").filter { $0.contains("required") || $0.contains("allowed") }.joined(separator: ";")
+            if !allowed.isEmpty {
+                lower = allowed.contains("lower") || allowed.contains("ascii-printable") || allowed.contains("unicode")
+                upper = allowed.contains("upper") || allowed.contains("ascii-printable") || allowed.contains("unicode")
+                digits = allowed.contains("digit") || allowed.contains("ascii-printable") || allowed.contains("unicode")
+                let symbolsAllowed = allowed.contains("special") || allowed.contains("ascii-printable") || allowed.contains("unicode")
+                    || allowed.contains("[")
+                sym = sym && symbolsAllowed
+                if !(lower || upper || digits) { lower = true }
+            }
+        }
+        return GeneratorSpec(length: UInt32(length), lowercase: lower, uppercase: upper, digits: digits, symbols: sym)
     }
 
     // MARK: configuration screen (PI-S06, S06b): iOS shows it once when Pass is turned on under AutoFill
@@ -618,6 +645,7 @@ final class AutoFillModel: ObservableObject {
     enum SaveChoice: Equatable {
         case new                 // saved as a new login
         case done                // that password is already saved: nothing written
+        case fillUser(AFItem)    // a generated password saved earlier has no user name yet: the submit adds it (and the website)
         case confirm(AFItem)     // PI-S09 asks about this login
         case pick([AFItem])      // PI-09l: the request names no user and the site has several logins
     }
@@ -630,7 +658,8 @@ final class AutoFillModel: ObservableObject {
         let named: [AFItem] = user.isEmpty ? matches : matches.filter { $0.user.caseInsensitiveCompare(user) == .orderedSame }
         if named.contains(where: { $0.password == password }) { return .done }
         // A generated password saved before the form was submitted has no user name yet: the submit finds it, no duplicate.
-        if matches.contains(where: { $0.user.isEmpty && $0.password == password }) { return .done }
+        // Same password, empty user name: the request's user name (when it has one) is written into that login.
+        if let g = matches.first(where: { $0.user.isEmpty && $0.password == password }) { return user.isEmpty ? .done : .fillUser(g) }
         guard let t = named.first else { return .new }
         if user.isEmpty && matches.count > 1 { return .pick(matches) }
         return .confirm(t)
@@ -647,6 +676,7 @@ final class AutoFillModel: ObservableObject {
         switch Self.saveChoice(matches: scored.map { $0.item }, user: req.user, password: req.password) {
         case .new: saveNew(req)
         case .done: endSave()
+        case .fillUser(let t): fillUser(t, user: req.user)
         case .confirm(let t): saveTarget = t; saveStep = .confirm
         case .pick(let list): saveCandidates = list; saveTarget = list.first; saveStep = .pick
         }
@@ -686,6 +716,24 @@ final class AutoFillModel: ObservableObject {
     func endSave() {
         openSession?.lock(); openSession = nil
         completeSave?()
+    }
+
+    /// The saved generated login gets the submitted user name (and the page's website when it has none); the password stays.
+    private func fillUser(_ target: AFItem, user: String) {
+        guard let s = openSession else { return }
+        phase = .loading
+        let pg = page
+        Task {
+            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try Self.writePassword(s, target: target, password: nil, website: pg, username: user) }
+            }.value
+            switch result {
+            case .success:
+                await PasskeyIdentities.sync(session: s)
+                endSave()
+            case .failure(let e): failSave(e)
+            }
+        }
     }
 
     private func saveNew(_ req: AFSaveRequest) {
@@ -742,7 +790,7 @@ final class AutoFillModel: ObservableObject {
 
     /// Sets the login's password (nil: leave it) and appends `website`'s saved form to its urls when it has no website
     /// for that host. Both go through one merged save.
-    nonisolated private static func writePassword(_ s: PassSession, target: AFItem, password: String?, website: SitePage?) throws {
+    nonisolated private static func writePassword(_ s: PassSession, target: AFItem, password: String?, website: SitePage?, username: String? = nil) throws {
         guard var r = try PasskeyModel.rows(s).first(where: { $0.vault == target.vaultId && $0.id == target.id }) else {
             throw PassFfiError.Failed(message: String(localized: "This login is no longer in your vault."))
         }
@@ -756,6 +804,10 @@ final class AutoFillModel: ObservableObject {
                                                   type: r.item["type"] as? String ?? "login") {
             fields[i]["value"] = password
         } else if let password { fields.append(["id": newId(), "name": "password", "kind": "hidden", "value": password]) }
+        if let username {
+            if let i = fields.firstIndex(where: { ($0["name"] as? String)?.lowercased() == "username" }) { fields[i]["value"] = username }
+            else { fields.append(["id": newId(), "name": "username", "kind": "text", "value": username]) }
+        }
         r.item["fields"] = fields
         r.item["updated"] = Int64(Date().timeIntervalSince1970 * 1000)
         guard let j = PasskeyModel.json(r.item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
