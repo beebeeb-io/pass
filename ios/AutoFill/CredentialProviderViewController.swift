@@ -110,11 +110,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     @available(iOS 26.2, *)
     override func prepareInterface(for savePasswordRequest: ASSavePasswordRequest) {
-        // A generated password filled into a form that is not submitted yet: nothing is saved (the submit sends its own request).
-        if savePasswordRequest.event == .generatedPasswordFilled {
-            extensionContext.completeSavePasswordRequest(completionHandler: nil)
-            return
-        }
+        // A generated password filled into a form (ours below, or iOS's own suggestion): it is saved as a login right away, so it
+        // is never lost if the form is not submitted. The later submit asks again and finds it saved (saveChoice).
         // An untrusted identifier (an App ID) is never stored as the login's website: the login is saved without one.
         let page = Self.page([savePasswordRequest.serviceIdentifier]) ?? SitePage(host: "", path: "")
         let title = savePasswordRequest.title?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -123,6 +120,34 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         presentList(page: page, recordIdentifier: nil, save: req) { [weak self] in
             self?.extensionContext.completeSavePasswordRequest(completionHandler: nil)
         }
+    }
+
+    // MARK: generated passwords (iOS 26.2): the sign-up field's "Strong Password" asks Pass for one
+
+    /// No sheet and nothing saved here: iOS fills the password, then sends a save request with `.generatedPasswordFilled`,
+    /// and that one saves it (prepareInterface(for: savePasswordRequest)). Needs `SupportsGeneratePasswordCredentials`
+    /// (and `...WithUI` false) in the extension's Info.plist, which project.yml adds after the build.
+    @available(iOS 26.2, *)
+    override func performWithoutUserInteraction(generatePasswordsRequest: ASGeneratePasswordsRequest) {
+        let results = Self.generatedPasswords()
+        guard !results.isEmpty else {
+            extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.failed.rawValue))
+            return
+        }
+        extensionContext.completeGeneratePasswordRequest(results: results, completionHandler: nil)
+    }
+
+    /// A strong password (all character classes) and one without symbols, both from the crate.
+    @available(iOS 26.2, *)
+    nonisolated static func generatedPasswords() -> [ASGeneratedPassword] {
+        var out: [ASGeneratedPassword] = []
+        if let p = try? generatePassword(spec: GeneratorSpec(length: 20, lowercase: true, uppercase: true, digits: true, symbols: true)) {
+            out.append(ASGeneratedPassword(kind: .strong, value: p))
+        }
+        if let p = try? generatePassword(spec: GeneratorSpec(length: 20, lowercase: true, uppercase: true, digits: true, symbols: false)) {
+            out.append(ASGeneratedPassword(kind: .alphanumeric, value: p))
+        }
+        return out
     }
 
     // MARK: configuration screen (PI-S06, S06b): iOS shows it once when Pass is turned on under AutoFill
@@ -604,6 +629,8 @@ final class AutoFillModel: ObservableObject {
         guard !matches.isEmpty else { return .new }
         let named: [AFItem] = user.isEmpty ? matches : matches.filter { $0.user.caseInsensitiveCompare(user) == .orderedSame }
         if named.contains(where: { $0.password == password }) { return .done }
+        // A generated password saved before the form was submitted has no user name yet: the submit finds it, no duplicate.
+        if matches.contains(where: { $0.user.isEmpty && $0.password == password }) { return .done }
         guard let t = named.first else { return .new }
         if user.isEmpty && matches.count > 1 { return .pick(matches) }
         return .confirm(t)
@@ -678,6 +705,35 @@ final class AutoFillModel: ObservableObject {
         }
     }
 
+    /// "Suggest strong password" (a page with no login): the generated password is saved as a new login with the page's website
+    /// first, and only then filled, so it is never lost. A failed save fills nothing.
+    @Published var showGenerator = false
+    @Published var savingGenerated = false
+    func useGenerated(_ password: String) {
+        guard !finishing, !savingGenerated, let s = openSession else { return }
+        savingGenerated = true
+        let req = Self.generatedRequest(password), pg = page
+        Task {
+            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try Self.writeNew(s, req: req, page: pg) }
+            }.value
+            savingGenerated = false
+            switch result {
+            case .success:
+                await PasskeyIdentities.sync(session: s)
+                finishing = true
+                s.lock(); openSession = nil
+                pick("", password)
+            case .failure(let e):
+                s.lock(); openSession = nil
+                phase = .error(AppModelMessage.text(e))
+            }
+        }
+    }
+
+    /// The save a generated password makes: no user name yet, titled after the site.
+    nonisolated static func generatedRequest(_ password: String) -> AFSaveRequest { AFSaveRequest(user: "", password: password, title: nil) }
+
     private func failSave(_ e: Error) {
         openSession?.lock(); openSession = nil
         saveFailed = true
@@ -712,17 +768,20 @@ final class AutoFillModel: ObservableObject {
         guard let vault = try Decode.ownedVault(try s.listVaults()) else {
             throw PassFfiError.Failed(message: String(localized: "No vault of your own to save the login in."))
         }
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let item = newLoginItem(req: req, page: page, now: Int64(Date().timeIntervalSince1970 * 1000))
+        guard let j = PasskeyModel.json(item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
+        _ = try s.saveItemMerged(vaultId: vault.id, itemId: newId(), itemJson: j)
+    }
+
+    nonisolated static func newLoginItem(req: AFSaveRequest, page: SitePage, now: Int64) -> [String: Any] {
         let site = Site.registrableDomain(page.host) ?? page.host
-        let item: [String: Any] = [
+        return [
             "v": 2, "type": "login", "title": req.title ?? (site.isEmpty ? String(localized: "Login") : site),
             "fields": [["id": newId(), "name": "username", "kind": "text", "value": req.user],
                        ["id": newId(), "name": "password", "kind": "hidden", "value": req.password]],
             "sections": [], "urls": page.host.isEmpty ? [] : [page.savedWebsite], "notes": "", "tags": [], "favorite": false,
             "pinned": false, "passkeys": [], "attachments": [], "created": now, "updated": now,
         ]
-        guard let j = PasskeyModel.json(item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
-        _ = try s.saveItemMerged(vaultId: vault.id, itemId: newId(), itemJson: j)
     }
 
     #if DEBUG
@@ -1268,6 +1327,14 @@ struct AutoFillSheet: View {
                         .listRowBackground(t.card)
                     } header: { AFHeader("Passkey") }
                 }
+                if rk.best.isEmpty && !m.host.isEmpty {
+                    Section {
+                        Button { m.showGenerator = true } label: {
+                            Label("Suggest strong password", systemImage: "wand.and.stars").font(.body.weight(.medium))
+                        }
+                        .disabled(m.savingGenerated).accessibilityIdentifier("af-suggest-password")
+                    } footer: { Text("Saved to Pass as a new login for \(m.host) before it is filled.") }
+                }
                 if rk.best.isEmpty && rk.recent.isEmpty && rk.other.isEmpty && pks.isEmpty {
                     Section {
                         VStack(spacing: 8) {
@@ -1310,6 +1377,7 @@ struct AutoFillSheet: View {
             Button("Fill anyway") { m.fillAfterAddSite(p) }
         } message: { _ in Text("The website was not added to this login. It will still be filled.") }
         .textInputAutocapitalization(.never).autocorrectionDisabled()
+        .sheet(isPresented: $m.showGenerator) { GeneratorSheet { m.useGenerated($0) } }
     }
 
     @ViewBuilder private func rankedSection(_ title: LocalizedStringKey, _ rows: [RankedRow], _ byId: [String: AFItem],
