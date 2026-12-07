@@ -489,7 +489,7 @@ final class AutoFillModel: ObservableObject {
         let pg = page
         Task {
             let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
-                Result { try Self.writePassword(s, target: r, password: nil, website: pg) }
+                Result { try Self.writePassword(s, target: p.item, password: nil, website: pg) }
             }.value
             addingSite = false
             if case .failure = result { addSiteFailed = p } else { fillAfterAddSite(p) }
