@@ -1,4 +1,5 @@
 import os
+import CryptoKit
 import AuthenticationServices
 import Darwin
 import SwiftUI
@@ -641,6 +642,27 @@ final class AutoFillModel: ObservableObject {
         }.max()
     }
 
+    /// The login a generated password was first saved as, per site and password, so every later write of the same
+    /// sign-up (the filled event, the submit) updates it instead of creating a second one. The list the extension reads
+    /// can be a stale cache that lacks the new login, so the id is kept here (app group; a hash, never the password).
+    enum GeneratedLedger {
+        nonisolated static let ttl: TimeInterval = 3600
+        nonisolated private static var defaults: UserDefaults? { UserDefaults(suiteName: GroupStorage.groupId) }
+        nonisolated static func key(host: String, password: String) -> String {
+            "gen." + SHA256.hash(data: Data((host.lowercased() + "\n" + password).utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        nonisolated static func remember(host: String, password: String, vault: String, id: String, now: Date = Date(), in d: UserDefaults? = defaults) {
+            d?.set([vault, id, String(now.timeIntervalSince1970)], forKey: key(host: host, password: password))
+        }
+        nonisolated static func recall(host: String, password: String, now: Date = Date(), in d: UserDefaults? = defaults) -> (vault: String, id: String)? {
+            let k = key(host: host, password: password)
+            guard let a = d?.stringArray(forKey: k), a.count == 3, let t = Double(a[2]), now.timeIntervalSince1970 - t < ttl else {
+                d?.removeObject(forKey: k); return nil
+            }
+            return (a[0], a[1])
+        }
+    }
+
     /// What a save request does once the vault is open, given the site's logins (best match first).
     enum SaveChoice: Equatable {
         case new                 // saved as a new login
@@ -653,7 +675,12 @@ final class AutoFillModel: ObservableObject {
     /// No login for the site: a new login. The password is already saved: nothing written. A login with the request's
     /// user name: PI-S09. A user name none of the site's logins has: a new login (a second account), never the pick
     /// list, so another user name's password is not overwritten. No user name: PI-S09 for one login, PI-09l for several.
-    nonisolated static func saveChoice(matches: [AFItem], user: String, password: String) -> SaveChoice {
+    nonisolated static func saveChoice(matches: [AFItem], user: String, password: String, remembered: AFItem? = nil) -> SaveChoice {
+        // This sign-up already saved the password as a login (first write): later writes only update it.
+        if let g = remembered {
+            let current = matches.first(where: { $0.id == g.id && $0.vaultId == g.vaultId }) ?? g
+            return user.isEmpty || current.user.caseInsensitiveCompare(user) == .orderedSame ? .done : .fillUser(current)
+        }
         guard !matches.isEmpty else { return .new }
         let named: [AFItem] = user.isEmpty ? matches : matches.filter { $0.user.caseInsensitiveCompare(user) == .orderedSame }
         if named.contains(where: { $0.password == password }) { return .done }
@@ -673,7 +700,12 @@ final class AutoFillModel: ObservableObject {
             if a.score != b.score { return a.score > b.score }
             return a.item.title.localizedCaseInsensitiveCompare(b.item.title) == .orderedAscending
         }
-        switch Self.saveChoice(matches: scored.map { $0.item }, user: req.user, password: req.password) {
+        var remembered: AFItem?
+        if let g = GeneratedLedger.recall(host: page.host, password: req.password) {
+            remembered = all.first(where: { $0.id == g.id && $0.vaultId == g.vault })
+                ?? AFItem(id: g.id, title: "", user: "", password: req.password, urls: [], vaultId: g.vault, hasCode: false)
+        }
+        switch Self.saveChoice(matches: scored.map { $0.item }, user: req.user, password: req.password, remembered: remembered) {
         case .new: saveNew(req)
         case .done: endSave()
         case .fillUser(let t): fillUser(t, user: req.user)
@@ -816,13 +848,18 @@ final class AutoFillModel: ObservableObject {
 
     /// Title: the request's own, else the registrable domain. Website: the page (host and path; scheme and port too when
     /// they are not https on 443, so a plain-http LAN login stays exact for its page). No page (an untrusted identifier): none.
-    nonisolated private static func writeNew(_ s: PassSession, req: AFSaveRequest, page: SitePage) throws {
+    @discardableResult
+    nonisolated private static func writeNew(_ s: PassSession, req: AFSaveRequest, page: SitePage) throws -> (vault: String, id: String) {
         guard let vault = try Decode.ownedVault(try s.listVaults()) else {
             throw PassFfiError.Failed(message: String(localized: "No vault of your own to save the login in."))
         }
         let item = newLoginItem(req: req, page: page, now: Int64(Date().timeIntervalSince1970 * 1000))
         guard let j = PasskeyModel.json(item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
-        _ = try s.saveItemMerged(vaultId: vault.id, itemId: newId(), itemJson: j)
+        let id = newId()
+        _ = try s.saveItemMerged(vaultId: vault.id, itemId: id, itemJson: j)
+        // Every new login with a password is remembered for this site: a later write of it updates this one.
+        GeneratedLedger.remember(host: page.host, password: req.password, vault: vault.id, id: id)
+        return (vault.id, id)
     }
 
     nonisolated static func newLoginItem(req: AFSaveRequest, page: SitePage, now: Int64) -> [String: Any] {

@@ -84,4 +84,22 @@ final class AutoFillSaveTests: XCTestCase {
         // The same password under another user name is not "already saved" for this one.
         XCTAssertEqual(AutoFillModel.saveChoice(matches: matches, user: "admin", password: "new-made-up"), .confirm(matches[1]))
     }
+
+    // pass-ios-autofill-save-07: generate -> generatedPasswordFilled -> submit(username) is one login
+    func testGeneratedSequenceIsOneLogin() {
+        let d = UserDefaults(suiteName: "bb.test.ledger.\(UUID().uuidString)")!
+        let p = "made-up-Gen#rated1"
+        // first write: nothing remembered, no match -> new, then remembered
+        XCTAssertEqual(AutoFillModel.saveChoice(matches: [], user: "", password: p), .new)
+        AutoFillModel.GeneratedLedger.remember(host: "example.com", password: p, vault: "v", id: "1", in: d)
+        let g = AutoFillModel.GeneratedLedger.recall(host: "example.com", password: p, in: d)
+        XCTAssertEqual(g?.id, "1")
+        let stub = AFItem(id: "1", title: "", user: "", password: p, urls: [], vaultId: "v", hasCode: false)
+        // the filled event, stale list without the login: nothing written
+        XCTAssertEqual(AutoFillModel.saveChoice(matches: [], user: "", password: p, remembered: stub), .done)
+        // the submit with a user name: updates that login
+        XCTAssertEqual(AutoFillModel.saveChoice(matches: [], user: "alice", password: p, remembered: stub), .fillUser(stub))
+        XCTAssertNil(AutoFillModel.GeneratedLedger.recall(host: "other.com", password: p, in: d))
+        XCTAssertNil(AutoFillModel.GeneratedLedger.recall(host: "example.com", password: p, now: Date().addingTimeInterval(7200), in: d))
+    }
 }
