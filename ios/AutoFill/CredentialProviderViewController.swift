@@ -888,6 +888,10 @@ final class AutoFillModel: ObservableObject {
     /// first, and only then filled, so it is never lost. A failed save fills nothing.
     @Published var showGenerator = false
     @Published var savingGenerated = false
+    func useFreshPassword() {
+        guard let p = try? generatePassword(spec: CredentialProviderViewController.generatorSpec(rules: nil, symbols: true)) else { return }
+        useGenerated(p)
+    }
     func useGenerated(_ password: String) {
         guard !finishing, !savingGenerated, let s = openSession else { return }
         savingGenerated = true
@@ -1521,10 +1525,15 @@ struct AutoFillSheet: View {
                 }
                 if rk.best.isEmpty && !m.host.isEmpty {
                     Section {
-                        Button { m.showGenerator = true } label: {
+                        // One tap: a fresh strong password is saved and filled. The sheet is only for changing its options.
+                        Button { m.useFreshPassword() } label: {
                             Label("Suggest strong password", systemImage: "wand.and.stars").font(.body.weight(.medium))
                         }
                         .disabled(m.savingGenerated).accessibilityIdentifier("af-suggest-password")
+                        Button { m.showGenerator = true } label: {
+                            Label("Change options…", systemImage: "slider.horizontal.3").font(.body)
+                        }
+                        .disabled(m.savingGenerated).accessibilityIdentifier("af-generator-options")
                     } footer: { Text("Saved to Pass as a new login for \(m.host) before it is filled.") }
                 }
                 if rk.best.isEmpty && rk.recent.isEmpty && rk.other.isEmpty && pks.isEmpty {
