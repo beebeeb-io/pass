@@ -12,7 +12,7 @@ on the Mac or a build VM, never on the CI host. Desktop releases are tagged `des
 ## macOS
 
 Run `scripts/macos/release-macos.sh` on the Mac. It builds, signs, notarizes and staples the app, and prints the
-output zip and its sha256. Inputs (the script's header lists the exact variable names; values stay in the Mac's keychain
+output zip (in `target/macos-release/`) and its sha256. Inputs (the script's header lists the exact variable names; values stay in the Mac's keychain
 and your shell, never in the repo):
 
 - Signing identity: Developer ID Application, Devidee B.V. (team `R8352WDJJR`).
@@ -22,6 +22,10 @@ and your shell, never in the repo):
 Then publish by hand: `gh release upload desktop-v<version> <zip> --repo beebeeb-io/pass` (create the release first
 if it does not exist) and put the sha256 in the release notes. Release 0.1.0 was arm64-only and was made by hand the
 same way, before the script existed.
+
+Verify: extract with `ditto -x -k <zip> <dir>`, then run `spctl -a -vv <dir>/*.app`. Do not use plain `unzip`: it adds
+`._*` files and spctl then reports a sealed resource missing. The same goes for users: tell them to open the zip in
+Finder or run `ditto -x -k`, not `unzip`.
 
 ## Windows
 
