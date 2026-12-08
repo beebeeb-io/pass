@@ -7,7 +7,7 @@ const pkg = '../crates/beebeeb-pass-wasm/pkg'
 await rm(out, { recursive: true, force: true })
 await mkdir(out, { recursive: true })
 const res = await Bun.build({
-  entrypoints: ['src/popup.ts', 'src/vault.ts', 'src/background.ts', 'src/content.ts', 'src/external-bridge.ts'],
+  entrypoints: ['src/popup.ts', 'src/vault.ts', 'src/background.ts', 'src/content.ts'],
   outdir: out,
   target: 'browser',
   format: 'esm',
@@ -17,8 +17,9 @@ const res = await Bun.build({
   define: { BB_API_URL: JSON.stringify(process.env.BB_API_URL ?? ''), BB_E2E: JSON.stringify(process.env.BB_E2E ? '1' : '') },
 })
 // The MAIN-world hook runs in the page: an IIFE, so none of its top-level names become page globals.
+// external-bridge is a content script (a classic script, no export allowed), so it is an IIFE too.
 const main = await Bun.build({
-  entrypoints: ['src/passkeys-main.ts'], outdir: out, target: 'browser', format: 'iife', minify: false,
+  entrypoints: ['src/passkeys-main.ts', 'src/external-bridge.ts'], outdir: out, target: 'browser', format: 'iife', minify: false,
   define: { BB_API_URL: JSON.stringify(process.env.BB_API_URL ?? ''), BB_E2E: JSON.stringify(process.env.BB_E2E ? '1' : '') },
 })
 if (!res.success || !main.success) {

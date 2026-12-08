@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { bridgeReply, PAGE_SRC, EXT_SRC } from '../src/external-bridge.ts'
+import { bridgeReply, PAGE_SRC, EXT_SRC } from '../src/bridge-core.ts'
 import { HELLO } from '../src/external.ts'
 
 const M = ['https://pass.beebeeb.io/*']
