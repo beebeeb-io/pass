@@ -7,7 +7,7 @@ const pkg = '../crates/beebeeb-pass-wasm/pkg'
 await rm(out, { recursive: true, force: true })
 await mkdir(out, { recursive: true })
 const res = await Bun.build({
-  entrypoints: ['src/popup.ts', 'src/vault.ts', 'src/background.ts', 'src/content.ts'],
+  entrypoints: ['src/popup.ts', 'src/vault.ts', 'src/background.ts', 'src/content.ts', 'src/external-bridge.ts'],
   outdir: out,
   target: 'browser',
   format: 'esm',
@@ -42,10 +42,12 @@ if (!process.env.BB_API_URL && !process.env.BB_E2E) {
 }
 if (firefox) {
   delete manifest.key
+  // The bridge content script answers the page's hello; it runs on the same origins externally_connectable listed.
+  manifest.content_scripts.push({ matches: manifest.externally_connectable.matches, js: ['external-bridge.js'], run_at: 'document_start' })
   delete manifest.externally_connectable
   for (const r of manifest.web_accessible_resources) delete r.use_dynamic_url
   manifest.background = { scripts: ['background.js'], type: 'module' }
-  manifest.browser_specific_settings = { gecko: { id: 'pass@beebeeb.io', strict_min_version: '128.0' } }
+  manifest.browser_specific_settings = { gecko: { id: 'pass@beebeeb.io', strict_min_version: '128.0', data_collection_permissions: { required: ['none'] } } }
 }
 await Bun.write(`${out}/manifest.json`, JSON.stringify(manifest, null, 2))
 for (const f of ['popup.html', 'popup.css']) await cp(f, `${out}/${f}`)
