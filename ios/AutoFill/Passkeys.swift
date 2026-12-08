@@ -583,7 +583,9 @@ struct PasskeySheet: View {
 
     private func titleBlock(_ id: String) -> some View {
         HStack(spacing: 12) {
-            AFTile(side: 44, radius: Radius.xl) { Image(systemName: "person.badge.key").font(.title3) }
+            // PI-09i: the Pass logo tile.
+            Image("PassLogo").resizable().interpolation(.high).frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 44 * 0.2)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline).accessibilityAddTraits(.isHeader).accessibilityIdentifier(id)
                 Text(subtitle).font(.subheadline).foregroundStyle(t.textSecondary)
