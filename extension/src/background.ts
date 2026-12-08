@@ -70,6 +70,8 @@ listenLive((m) => chrome.runtime.sendMessage(m))
 // The inline menu's Unlock button: open the popup (falls back to the vault tab where openPopup is not allowed).
 chrome.runtime.onMessage.addListener((m, sender) => {
   if (sender.id !== chrome.runtime.id || !sender.tab || !m || m.t !== 'openPopup') return false
-  chrome.action.openPopup().catch(() => chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') }))
+  const vault = () => chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') })
+  // Guarded: openPopup is missing or throws synchronously in some browsers (Firefox needs a user gesture).
+  try { chrome.action?.openPopup?.()?.catch(vault) ?? vault() } catch { void vault() }
   return false
 })
