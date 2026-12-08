@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { Pass } from '../../ui/src/pass/core'
+import { PassCore } from '../../ui/src/pass/core.ts'
 
 // Firefox: the server refuses a moz-extension origin that carries the bb_session cookie, so every API call
 // (pre-auth ones included) must go with credentials 'omit', and with a Bearer header only once there is a token.
@@ -7,7 +7,7 @@ function recorder() {
   const calls: RequestInit[] = []
   const env = { local: {}, fetch: (async (_u: string, i: RequestInit) => { calls.push(i); return new Response('{}') }) as any,
     makeSession: async () => ({}), scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {} } as any
-  return { calls, pass: new Pass(env) }
+  return { calls, pass: new PassCore(env) }
 }
 
 test('pre-auth call: credentials omit, no authorization header', async () => {
