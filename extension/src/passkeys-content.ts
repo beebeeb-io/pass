@@ -4,6 +4,7 @@
 const PASSKEY_PORT = 'bb-passkey' // = passkeys-bg.ts (not imported: keeps the worker code out of the content bundle)
 import type { PkIn, PkOut, PkStart } from './passkeys-bg.ts'
 import type { CredentialJSON } from './passkeys.ts'
+import { passkeysOff } from './passkeys-page.ts'
 
 const BRIDGE = 'bb-pass-passkey'
 export interface Kit {
@@ -65,7 +66,8 @@ export function showVerify(k: Kit, m: { rp: string }, say: (a: PkIn) => void): C
   return { result, close: c.close }
 }
 
-export function startPasskeyBridge(k: Kit, port = (): chrome.runtime.Port => chrome.runtime.connect({ name: PASSKEY_PORT })): void {
+export function startPasskeyBridge(k: Kit, port = (): chrome.runtime.Port => chrome.runtime.connect({ name: PASSKEY_PORT }), off = passkeysOff()): void {
+  if (off) return // Firefox: passkeys are off, nothing listens
   window.addEventListener('message', (e: MessageEvent) => {
     const d = e.data
     if (e.source !== window || !d || d.bridge !== BRIDGE || d.dir !== 'ask' || typeof d.id !== 'string' || (d.op !== 'create' && d.op !== 'get')) return
