@@ -385,10 +385,11 @@ impl<S: Stream> Shared<S> {
         else {
             return None;
         };
-        if !allowed_origin(&origin) {
+        let app_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        let host = app_dir.join(trust::HOST_EXE);
+        if !allowed_origin(&origin) && !crate::browsers::firefox_hello_allowed(&origin, &host) {
             return None;
         }
-        let app_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
         let peer = stream.peer().ok()?;
         trust::check_host(&peer, &app_dir)
             .is_trusted()
