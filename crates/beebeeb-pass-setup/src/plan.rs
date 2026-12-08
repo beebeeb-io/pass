@@ -1,6 +1,7 @@
 //! The installer's registry and file writes as a plain list. Paths are Windows strings (`\` joined) so the
 //! plan for a given prefix is the same, and testable, on any OS.
 
+use beebeeb_pass_nm::trust::FIREFOX_EXTENSION_ID;
 use beebeeb_pass_nm::{EXTENSION_IDS, HOST_NAME};
 use serde::Serialize;
 
@@ -12,6 +13,7 @@ pub const PAIRS_FILE: &str = "browser-pairs.json";
 pub const APP_NAME: &str = "Beebeeb Pass";
 pub const CHROME_KEY: &str = r"Software\Google\Chrome\NativeMessagingHosts\io.beebeeb.pass";
 pub const EDGE_KEY: &str = r"Software\Microsoft\Edge\NativeMessagingHosts\io.beebeeb.pass";
+pub const FIREFOX_KEY: &str = r"Software\Mozilla\NativeMessagingHosts\io.beebeeb.pass";
 pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\BeebeebPass";
 
 /// Where things go; resolved from the OS by the caller (known folders), fixed in tests.
@@ -95,6 +97,53 @@ pub fn manifest_json(host_path: &str) -> String {
     serde_json::to_string_pretty(&m).expect("manifest serializes")
 }
 
+#[derive(Serialize)]
+struct FirefoxManifest<'a> {
+    name: &'a str,
+    description: &'a str,
+    path: &'a str,
+    #[serde(rename = "type")]
+    kind: &'a str,
+    allowed_extensions: Vec<&'a str>,
+}
+
+/// Firefox's host manifest: `allowed_extensions` (the extension id), no `allowed_origins`.
+pub fn firefox_manifest_json(host_path: &str) -> String {
+    let m = FirefoxManifest {
+        name: HOST_NAME,
+        description: "Beebeeb Pass desktop link",
+        path: host_path,
+        kind: "stdio",
+        allowed_extensions: vec![FIREFOX_EXTENSION_ID],
+    };
+    serde_json::to_string_pretty(&m).expect("manifest serializes")
+}
+
+pub const FIREFOX_MANIFEST_FILE: &str = "io.beebeeb.pass.json";
+
+/// Firefox manifest location for the user's home (macOS, Linux). Windows uses `FIREFOX_KEY` instead.
+pub fn firefox_manifest_path_macos(home: &str) -> String {
+    format!(
+        "{}/Library/Application Support/Mozilla/NativeMessagingHosts/{FIREFOX_MANIFEST_FILE}",
+        home.trim_end_matches('/')
+    )
+}
+
+pub fn firefox_manifest_path_linux(home: &str) -> String {
+    format!(
+        "{}/.mozilla/native-messaging-hosts/{FIREFOX_MANIFEST_FILE}",
+        home.trim_end_matches('/')
+    )
+}
+
+/// macOS/Linux: write the Firefox manifest for a host at `host_path`.
+pub fn firefox_unix_plan(manifest_path: &str, host_path: &str) -> Vec<Action> {
+    vec![Action::WriteFile {
+        path: manifest_path.into(),
+        content: Content::Text(firefox_manifest_json(host_path)),
+    }]
+}
+
 fn registration(manifest_path: &str) -> Vec<Action> {
     [CHROME_KEY, EDGE_KEY]
         .iter()
@@ -113,12 +162,30 @@ pub fn shortcut_path(p: &Paths) -> String {
 /// `--register-only <dir>`: the manifest and the two keys for a dev build whose host sits in `dir`.
 pub fn register_only_plan(dir: &str) -> Vec<Action> {
     let manifest = join(dir, MANIFEST_FILE);
-    let mut v = vec![Action::WriteFile {
-        path: manifest.clone(),
-        content: Content::Text(manifest_json(&join(dir, HOST_FILE))),
-    }];
+    let mut v = vec![
+        Action::WriteFile {
+            path: manifest.clone(),
+            content: Content::Text(manifest_json(&join(dir, HOST_FILE))),
+        },
+        Action::WriteFile {
+            path: join(dir, FIREFOX_MANIFEST_FILE_WIN),
+            content: Content::Text(firefox_manifest_json(&join(dir, HOST_FILE))),
+        },
+    ];
     v.extend(registration(&manifest));
+    v.push(firefox_reg(&join(dir, FIREFOX_MANIFEST_FILE_WIN)));
     v
+}
+
+/// Windows keeps the Firefox manifest beside the Chrome one under another name (a key points at each).
+pub const FIREFOX_MANIFEST_FILE_WIN: &str = "io.beebeeb.pass.firefox.json";
+
+fn firefox_reg(manifest_path: &str) -> Action {
+    Action::RegSet {
+        key: FIREFOX_KEY.into(),
+        name: String::new(),
+        data: RegData::Str(manifest_path.into()),
+    }
 }
 
 pub fn unregister_only_plan(dir: &str) -> Vec<Action> {
@@ -129,8 +196,14 @@ pub fn unregister_only_plan(dir: &str) -> Vec<Action> {
         Action::RemoveRegKey {
             key: EDGE_KEY.into(),
         },
+        Action::RemoveRegKey {
+            key: FIREFOX_KEY.into(),
+        },
         Action::RemoveFile {
             path: join(dir, MANIFEST_FILE),
+        },
+        Action::RemoveFile {
+            path: join(dir, FIREFOX_MANIFEST_FILE_WIN),
         },
     ]
 }
@@ -160,6 +233,12 @@ pub fn install_plan(p: &Paths) -> Vec<Action> {
         },
     ];
     v.extend(registration(&manifest));
+    let ff_manifest = join(&p.prefix, FIREFOX_MANIFEST_FILE_WIN);
+    v.push(Action::WriteFile {
+        path: ff_manifest.clone(),
+        content: Content::Text(firefox_manifest_json(&join(&p.prefix, HOST_FILE))),
+    });
+    v.push(firefox_reg(&ff_manifest));
     v.push(Action::Shortcut {
         path: shortcut_path(p),
         target: app.clone(),
@@ -203,6 +282,12 @@ pub fn uninstall_plan(p: &Paths) -> Vec<Action> {
         },
         Action::RemoveRegKey {
             key: EDGE_KEY.into(),
+        },
+        Action::RemoveRegKey {
+            key: FIREFOX_KEY.into(),
+        },
+        Action::RemoveFile {
+            path: join(&p.prefix, FIREFOX_MANIFEST_FILE_WIN),
         },
         Action::RemoveFile {
             path: shortcut_path(p),
@@ -281,6 +366,56 @@ mod tests {
     }
 
     #[test]
+    fn firefox_manifest_is_exact() {
+        let json = firefox_manifest_json("/x/beebeeb-pass-nm");
+        let want = "{\n  \"name\": \"io.beebeeb.pass\",\n  \"description\": \"Beebeeb Pass desktop link\",\n  \"path\": \"/x/beebeeb-pass-nm\",\n  \"type\": \"stdio\",\n  \"allowed_extensions\": [\n    \"pass@beebeeb.io\"\n  ]\n}";
+        assert_eq!(json, want);
+        assert!(!json.contains("allowed_origins"));
+    }
+
+    #[test]
+    fn plan_has_firefox_manifest_at_each_os_path() {
+        // Windows: install plan writes the manifest and points HKCU\Software\Mozilla at it
+        let p = paths();
+        let plan = install_plan(&p);
+        let ff = r"C:\Users\u\AppData\Local\Programs\Beebeeb Pass\io.beebeeb.pass.firefox.json";
+        let host = r"C:\Users\u\AppData\Local\Programs\Beebeeb Pass\beebeeb-pass-nm.exe";
+        assert!(plan.contains(&Action::WriteFile {
+            path: ff.into(),
+            content: Content::Text(firefox_manifest_json(host)),
+        }));
+        assert!(plan.contains(&Action::RegSet {
+            key: FIREFOX_KEY.into(),
+            name: String::new(),
+            data: RegData::Str(ff.into()),
+        }));
+        assert_eq!(
+            FIREFOX_KEY,
+            r"Software\Mozilla\NativeMessagingHosts\io.beebeeb.pass"
+        );
+        // macOS and Linux
+        assert_eq!(
+            firefox_manifest_path_macos("/Users/u"),
+            "/Users/u/Library/Application Support/Mozilla/NativeMessagingHosts/io.beebeeb.pass.json"
+        );
+        assert_eq!(
+            firefox_manifest_path_linux("/home/u/"),
+            "/home/u/.mozilla/native-messaging-hosts/io.beebeeb.pass.json"
+        );
+        let up = firefox_unix_plan(
+            &firefox_manifest_path_linux("/home/u"),
+            "/opt/bb/beebeeb-pass-nm",
+        );
+        assert_eq!(
+            up,
+            vec![Action::WriteFile {
+                path: "/home/u/.mozilla/native-messaging-hosts/io.beebeeb.pass.json".into(),
+                content: Content::Text(firefox_manifest_json("/opt/bb/beebeeb-pass-nm")),
+            }]
+        );
+    }
+
+    #[test]
     fn uninstall_removes_everything_install_adds() {
         let p = paths();
         let un = uninstall_plan(&p);
@@ -320,7 +455,7 @@ mod tests {
     #[test]
     fn register_only_writes_only_manifest_and_keys() {
         let plan = register_only_plan(r"D:\dev\target\debug");
-        assert_eq!(plan.len(), 3);
+        assert_eq!(plan.len(), 5);
         assert!(
             matches!(&plan[0], Action::WriteFile { path, .. } if path == r"D:\dev\target\debug\io.beebeeb.pass.json")
         );
