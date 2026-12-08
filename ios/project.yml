@@ -62,8 +62,9 @@ targets:
         link: true
       - target: AutoFill
         embed: true
-    postBuildScripts: &ats
-      - name: Local networking (Debug and test variant only); simulator fetch mode
+    postBuildScripts:
+      - &ats
+        name: Local networking (Debug and test variant only); simulator fetch mode
         basedOnDependencyAnalysis: false
         inputFiles: ["$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)"]
         script: |
@@ -113,13 +114,26 @@ targets:
       - path: BeebeebPass/Tokens.swift
       - path: BeebeebPass/Components.swift
       - path: BeebeebPass/Assets.xcassets   # PassLogo, for the passkey sheet's title tile (PI-09i)
+      - path: BeebeebPass/GeneratorView.swift
       - path: ../target/apple/swift/beebeeb_pass_uniffi.swift
         group: Generated
     dependencies:
       - framework: ../target/apple/BeebeebPassFFI.xcframework
         embed: false
         link: true
-    postBuildScripts: *ats
+    postBuildScripts:
+      - *ats
+      - name: Generate-password capability (iOS 26.2), no sheet
+        basedOnDependencyAnalysis: false
+        inputFiles: ["$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)"]
+        script: |
+          set -e
+          P="$TARGET_BUILD_DIR/$INFOPLIST_PATH"
+          C=:NSExtension:NSExtensionAttributes:ASCredentialProviderExtensionCapabilities
+          for k in SupportsGeneratePasswordCredentials SupportsGeneratePasswordCredentialsWithUI; do
+            /usr/libexec/PlistBuddy -c "Delete $C:$k" "$P" >/dev/null 2>&1 || true
+          done
+          /usr/libexec/PlistBuddy -c "Add $C:SupportsGeneratePasswordCredentials bool true" -c "Add $C:SupportsGeneratePasswordCredentialsWithUI bool false" "$P"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(BB_APP_ID).autofill
