@@ -47,7 +47,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     /// `session`: a vault the passkey sheet already opened ("Use a password instead", PI-09i): the list reads it, no
     /// second Face ID.
     private func presentList(page: SitePage, recordIdentifier: String?, codes: Bool = false, save: AFSaveRequest? = nil,
-                             saved: (() -> Void)? = nil, session: PassSession? = nil, cached: Bool = false) {
+                             saved: (() -> Void)? = nil, session: PassSession? = nil, cached: Bool = false, text: Bool = false) {
         let m = AutoFillModel(host: page.host, scheme: page.scheme, port: page.port,
                               pick: { [weak self] user, password in
                                   self?.extensionContext.completeRequest(
@@ -64,6 +64,12 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             m.mode = .codes
             m.pickCode = { [weak self] code in
                 self?.extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code))
+            }
+        }
+        if text {
+            m.mode = .text
+            m.pickText = { [weak self] value in
+                self?.extensionContext.completeRequest(withTextToInsert: value, completionHandler: nil)
             }
         }
         if let save {
@@ -98,6 +104,14 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         presentList(page: Self.page(serviceIdentifiers) ?? SitePage(host: "", path: ""), recordIdentifier: nil, codes: true)
+    }
+
+    // MARK: text insertion (iOS 18+): "AutoFill > Passwords" in any text field; pick an item, then the field to insert
+
+    /// Needs `ProvidesTextToInsert` in the extension's Info.plist. Not tied to a site: the sheet lists every item
+    /// (logins, cards, notes), then the fields of the one picked. Locked first, like every other sheet.
+    override func prepareInterfaceForUserChoosingTextToInsert() {
+        presentList(page: SitePage(host: "", path: ""), recordIdentifier: nil, text: true)
     }
 
     // MARK: save request (iOS 26.2): a new login is saved after unlock, a changed password asks first (PI-S09, S09b, 09l)
@@ -291,10 +305,12 @@ struct AFItem: Identifiable, Hashable {
     var label: String { user.isEmpty ? title : user }
     /// The passkeys the login holds (public fields only), for the "Passkey available" row of the password list.
     var passkeys: [AFPasskey] = []
+    /// The item's type ("login", "card", "note", ...): text-insertion mode lists every type.
+    var type: String = "login"
 
     init(id: String, title: String, user: String, password: String, urls: [String], vaultId: String = "",
-         totp: String? = nil, hasCode: Bool? = nil, passkeys: [AFPasskey] = []) {
-        self.passkeys = passkeys
+         totp: String? = nil, hasCode: Bool? = nil, passkeys: [AFPasskey] = [], type: String = "login") {
+        self.passkeys = passkeys; self.type = type
         self.id = id; self.title = title; self.user = user; self.password = password; self.urls = urls
         self.vaultId = vaultId; self.totp = totp
         self.hasCode = hasCode ?? (totp?.isEmpty == false)
@@ -303,9 +319,37 @@ struct AFItem: Identifiable, Hashable {
 
 struct AFPasskey: Hashable { let rpId: String; let userName: String }
 
+/// One field of an item the text-insertion sheet can insert. `value` is the text (for a code, the TOTP secret); never logged.
+struct AFTextOption: Identifiable, Hashable, Sendable {
+    let id: String
+    let label: String
+    let value: String
+    /// Shown as dots until inserted (passwords, hidden fields, notes).
+    let secret: Bool
+    var isCode = false
+
+    /// Username, password, one-time code, then the other fields (card number, ...), then the note; empty ones left out.
+    static func options(_ item: PassItem) -> [AFTextOption] {
+        var out: [AFTextOption] = []
+        let userId = item.userField?.id, passId = item.passwordField?.id
+        if let u = item.userField, !u.value.isEmpty { out.append(AFTextOption(id: u.id, label: String(localized: "Username"), value: u.value, secret: false)) }
+        if let p = item.passwordField, !p.value.isEmpty { out.append(AFTextOption(id: p.id, label: String(localized: "Password"), value: p.value, secret: true)) }
+        if let t = item.totp, !t.isEmpty {
+            out.append(AFTextOption(id: "totp", label: String(localized: "One-time code"), value: t, secret: false, isCode: true))
+        }
+        for f in item.fields where f.id != userId && f.id != passId && !f.value.isEmpty {
+            out.append(AFTextOption(id: f.id, label: f.name, value: f.value, secret: f.kind == "hidden"))
+        }
+        if !item.notes.isEmpty { out.append(AFTextOption(id: "notes", label: String(localized: "Note"), value: item.notes, secret: true)) }
+        return out
+    }
+}
+
 /// What `AutoFillModel.logins` keeps of the secrets (see `AFItem`).
 struct AFKeep: Sendable {
     var totp = false
+    /// Text insertion: every item type, not only the login-bearing ones.
+    var allTypes = false
     /// A save request: keep the password of the logins whose websites match this page.
     var passwordsFor: SitePage? = nil
 }
@@ -335,7 +379,7 @@ final class AutoFillModel: ObservableObject {
     /// the keychain without prompting).
     @Published private var localFaceIdGone = false
 
-    enum Mode { case passwords, codes, save }
+    enum Mode { case passwords, codes, save, text }
     /// `.codes` after prepareOneTimeCodeCredentialList: the sheet lists one-time codes (PI-S07). `.save` for a save
     /// request: the sheet asks before it overwrites a saved password (PI-S09).
     var mode: Mode = .passwords { didSet { stale = true } }
@@ -355,6 +399,11 @@ final class AutoFillModel: ObservableObject {
     @Published var saveFailed = false
     /// Hands the picked login's current code back (code mode only).
     var pickCode: ((String) -> Void)?
+    /// Hands the chosen field's text back to the text field (text mode only).
+    var pickText: ((String) -> Void)?
+    /// Text mode: the item whose fields are listed, and those fields. Values live here only until a pick, Cancel or a lock.
+    @Published var textItem: AFItem?
+    @Published var textOptions: [AFTextOption] = []
 
     /// QuickType pick: "<vaultId>/<itemId>" of the login to fill as soon as the vault opens.
     var wantedRecord: String?
@@ -449,6 +498,7 @@ final class AutoFillModel: ObservableObject {
         switch mode {
         case .save: return String(localized: "Unlock Beebeeb Pass to save a password")
         case .codes: return String(localized: "Unlock Beebeeb Pass to fill a one-time code")
+        case .text: return String(localized: "Unlock Beebeeb Pass to insert text")
         case .passwords: return String(localized: "Unlock Beebeeb Pass to fill a login")
         }
     }
@@ -610,6 +660,55 @@ final class AutoFillModel: ObservableObject {
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + 1, execute: fire)
     }
+
+    // MARK: text insertion (iOS 18): pick an item, then one of its fields
+
+    /// Reads the picked item from the open session (the sealed copy when it has one, as a login pick does) and lists its fields.
+    func chooseForText(_ r: AFItem) {
+        guard !finishing, !picking, let s = openSession else { return }
+        picking = true
+        let cache = readsCache, changed = refreshed.contains("\(r.vaultId)/\(r.id)")
+        Task {
+            let options = await Task.detached(priority: .userInitiated) {
+                Self.readItem(s, r, cache: cache, changed: changed).map { AFTextOption.options($0) }
+            }.value
+            picking = false
+            guard let options else {
+                s.lock(); openSession = nil
+                phase = .error(String(localized: "This item is no longer in your vault."))
+                return
+            }
+            textOptions = options; textItem = r
+        }
+    }
+
+    /// The item's decoded form, same lookup as `readLogin`.
+    nonisolated static func readItem(_ s: PassSession, _ r: AFItem, cache: Bool, changed: Bool) -> PassItem? {
+        autoreleasepool {
+            let copy = cache ? ItemCache.load(session: s, vaultId: r.vaultId) : nil
+            let held = copy?.items.first { $0.id == r.id }
+            if let held, !changed { return held.item }
+            guard let json = try? s.pullItems(vaultId: r.vaultId, since: copy?.revision ?? 0) else { return held?.item }
+            if let live = try? Decode.items(json, vault: r.vaultId).first(where: { $0.id == r.id }) { return live.item }
+            if let held, let d = try? ItemCache.rows(json), !d.rows.contains(where: { $0.id == r.id }) { return held.item }
+            return nil
+        }
+    }
+
+    /// Hands the chosen field's text to the text field. A code is made now, so it is the current one.
+    func insert(_ o: AFTextOption) {
+        guard let r = textItem else { return }
+        var text = o.value
+        if o.isCode {
+            guard let c = try? totpState(secretOrUri: o.value, unixSecs: UInt64(max(0, Date.now.timeIntervalSince1970))) else { return }
+            text = c.code
+        }
+        textOptions = []
+        finish(r) { [weak self] in self?.pickText?(text) }
+    }
+
+    /// Back from the field list to the item list.
+    func backToItems() { textItem = nil; textOptions = [] }
 
     // MARK: one-time codes (PI-S07)
 
@@ -891,6 +990,7 @@ final class AutoFillModel: ObservableObject {
         if !all.isEmpty { all = [] }
         if !usages.isEmpty { usages = [] }
         saveCandidates = []; saveTarget = nil
+        textItem = nil; textOptions = []
     }
 
     // MARK: unlock
@@ -1121,7 +1221,7 @@ final class AutoFillModel: ObservableObject {
     }
 
     nonisolated static func afItems(_ rows: [VaultItem], keep: AFKeep, sorted: Bool = true) -> [AFItem] {
-        let out = rows.filter { $0.item.isLoginBearing }.map { row -> AFItem in
+        let out = rows.filter { keep.allTypes || $0.item.isLoginBearing }.map { row -> AFItem in
             let totp = row.item.totp?.isEmpty == false ? row.item.totp : nil
             let wantPassword = keep.passwordsFor.map { pg in
                 row.item.urls.contains { Site.match(saved: $0, page: pg) != nil }
@@ -1129,13 +1229,13 @@ final class AutoFillModel: ObservableObject {
             return AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
                           password: wantPassword ? (row.item.password ?? "") : "", urls: row.item.urls, vaultId: row.vaultId,
                           totp: keep.totp ? totp : nil, hasCode: totp != nil,
-                          passkeys: row.item.passkeys.map { AFPasskey(rpId: $0.rpId, userName: $0.userName) })
+                          passkeys: row.item.passkeys.map { AFPasskey(rpId: $0.rpId, userName: $0.userName) }, type: row.item.type)
         }
         return sorted ? out.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending } : out
     }
 
     /// What this unlock keeps of the secrets: see `AFItem`.
-    private var keep: AFKeep { AFKeep(totp: mode == .codes, passwordsFor: mode == .save ? page : nil) }
+    private var keep: AFKeep { AFKeep(totp: mode == .codes, allTypes: mode == .text, passwordsFor: mode == .save ? page : nil) }
 
     /// `secret`: the Face ID or linked secret, opened without Argon2id. A blob in the old (password) format does not open
     /// here (no fallback): the extension hands over to the app, which opens it with the password and reseals.
@@ -1331,6 +1431,7 @@ struct AutoFillSheet: View {
         case .ready:
             switch m.mode {
             case .codes: codes
+            case .text: textInsert
             case .save: AFSaveBody()
             case .passwords: list
             }
@@ -1343,6 +1444,8 @@ struct AutoFillSheet: View {
         AFMessage(symbol: "lock", title: m.isLocal ? String(localized: "Unlock Pass") : String(localized: "Pass is locked"),
                   text: m.mode == .save
                       ? String(localized: "Unlock to save the password for this site in Pass.")
+                      : m.mode == .text
+                      ? String(localized: "Unlock to pick an item and a field to insert. Nothing is inserted until you tap a field.")
                       : m.mode == .codes
                       ? String(localized: "Unlock to see the one-time codes saved for this site. Nothing is filled until you pick one.")
                       : m.isLocal
@@ -1506,6 +1609,68 @@ struct AutoFillSheet: View {
         Button { m.choose(r) } label: { AFLoginRow(item: r, used: used, chip: chip, match: match) }
         .buttonStyle(.plain).accessibilityIdentifier("af-row-\(r.title)")
         .listRowBackground(t.card)   // PI-S08: a half-height sheet greys the system row fill
+    }
+
+    // Text insertion: every item, then the fields of the one picked. Nothing is inserted until a field is tapped.
+    @ViewBuilder private var textInsert: some View {
+        if let item = m.textItem { textFields(item) } else { textItems }
+    }
+
+    private var textItems: some View {
+        VStack(spacing: 0) {
+            AFSearchField(prompt: "Search all items", active: true)
+            List {
+                let r = m.searchResults
+                if r.isEmpty {
+                    Section { Text("Nothing in your vault matches.").foregroundStyle(t.textSecondary).accessibilityIdentifier("af-text-empty") }
+                } else {
+                    Section {
+                        ForEach(r) { item in
+                            Button { m.chooseForText(item) } label: {
+                                AFLoginRow(item: item, used: nil, chip: nil, match: nil)
+                            }
+                            .buttonStyle(.plain).accessibilityIdentifier("af-row-\(item.title)")
+                            .listRowBackground(t.card)
+                        }
+                    } header: { AFHeader("\(r.count) items") } footer: {
+                        Text("Pick an item, then the field to insert. Search runs on this iPhone.")
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+        }
+        .background(t.bg)
+        .textInputAutocapitalization(.never).autocorrectionDisabled()
+    }
+
+    private func textFields(_ item: AFItem) -> some View {
+        List {
+            Section {
+                if m.textOptions.isEmpty {
+                    Text("This item has nothing to insert.").foregroundStyle(t.textSecondary)
+                }
+                ForEach(m.textOptions) { o in
+                    Button { m.insert(o) } label: {
+                        HStack {
+                            Text(o.label).font(.body.weight(.medium))
+                            Spacer(minLength: 8)
+                            Text(o.isCode ? String(localized: "Current code") : o.secret ? "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}" : o.value)
+                                .font(.callout.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityIdentifier("af-field-\(o.label)")
+                    .listRowBackground(t.card)
+                }
+            } header: { AFHeader("\(item.title)") } footer: {
+                Text("Tap a field to insert it where you were typing.")
+            }
+            Section {
+                Button("Choose another item") { m.backToItems() }.accessibilityIdentifier("af-text-back")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .background(t.bg)
     }
 
     // PI-S07: one-time codes. Rows tick every second off the clock; a code is only ever on screen, never logged.
