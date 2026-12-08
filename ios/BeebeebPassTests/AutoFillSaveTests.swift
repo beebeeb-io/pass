@@ -74,6 +74,16 @@ final class AutoFillSaveTests: XCTestCase {
         XCTAssertEqual(AutoFillModel.saveChoice(matches: [only], user: "", password: "new-made-up"), .confirm(only))
     }
 
+    // pass-ios-autofill-save-10
+    func testSameSiteLoginRule() {
+        XCTAssertEqual(AutoFillModel.sameSiteLogin(users: ["Anna"], requestUser: "anna"), 0)
+        XCTAssertEqual(AutoFillModel.sameSiteLogin(users: ["admin", "anna"], requestUser: "ANNA"), 1)
+        XCTAssertEqual(AutoFillModel.sameSiteLogin(users: ["anna"], requestUser: ""), 0)
+        XCTAssertNil(AutoFillModel.sameSiteLogin(users: ["anna", "admin"], requestUser: ""))
+        XCTAssertNil(AutoFillModel.sameSiteLogin(users: ["anna"], requestUser: "bob"))
+        XCTAssertNil(AutoFillModel.sameSiteLogin(users: [], requestUser: "anna"))
+    }
+
     func testNoLoginForTheSiteIsANewLogin() {
         XCTAssertEqual(AutoFillModel.saveChoice(matches: [], user: "anna", password: "new-made-up"), .new)
     }

@@ -1010,6 +1010,23 @@ final class AutoFillModel: ObservableObject {
         guard let vault = try Decode.ownedVault(try s.listVaults()) else {
             throw PassFfiError.Failed(message: String(localized: "No vault of your own to save the login in."))
         }
+        // The list the sheet read can be stale or miss a login: read the vault itself once more. A login on this site with the
+        // same user name (or the only one, when the request has none) takes the password: never a second login for it.
+        if !generated, !page.host.isEmpty, let rows = try? PasskeyModel.rows(s) {
+            let cands: [(vault: String, id: String, user: String)] = rows.compactMap { r in
+                guard (r.item["type"] as? String ?? "login") == "login",
+                      (r.item["urls"] as? [String] ?? []).contains(where: { Site.match(saved: $0, page: page) != nil }) else { return nil }
+                let fields = r.item["fields"] as? [[String: Any]] ?? []
+                let names = fields.map { $0["name"] as? String ?? "" }, kinds = fields.map { $0["kind"] as? String ?? "" }
+                let user = CredentialFields.userIndex(names: names, kinds: kinds).flatMap { fields[$0]["value"] as? String } ?? ""
+                return (r.vault, r.id, user)
+            }
+            if let i = sameSiteLogin(users: cands.map { $0.user }, requestUser: req.user) {
+                let t = AFItem(id: cands[i].id, title: "", user: cands[i].user, password: "", urls: [], vaultId: cands[i].vault, hasCode: false)
+                try writePassword(s, target: t, password: req.password, website: page)
+                return (t.vaultId, t.id)
+            }
+        }
         let item = newLoginItem(req: req, page: page, now: Int64(Date().timeIntervalSince1970 * 1000))
         guard let j = PasskeyModel.json(item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
         let id = newId()
@@ -1017,6 +1034,13 @@ final class AutoFillModel: ObservableObject {
         // A password Pass generated is remembered for this origin: a later write of it updates this login.
         if generated { GeneratedLedger.remember(page: page, password: req.password, vault: vault.id, id: id) }
         return (vault.id, id)
+    }
+
+    /// Which of the site's logins (by user name) a save request updates: the one with the request's user name (case-insensitive);
+    /// with no user name in the request, the only login. Otherwise nil (a new login, or the caller asks).
+    nonisolated static func sameSiteLogin(users: [String], requestUser: String) -> Int? {
+        if requestUser.isEmpty { return users.count == 1 ? 0 : nil }
+        return users.firstIndex { $0.caseInsensitiveCompare(requestUser) == .orderedSame }
     }
 
     nonisolated static func newLoginItem(req: AFSaveRequest, page: SitePage, now: Int64) -> [String: Any] {
