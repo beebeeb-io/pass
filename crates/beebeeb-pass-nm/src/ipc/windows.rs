@@ -7,51 +7,50 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING, ERROR_NO_DATA,
+    CloseHandle, LocalFree, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING, ERROR_NO_DATA,
     ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
-    LocalFree,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows::Win32::Security::Cryptography::{
-    CERT_X500_NAME_STR, CRYPT_INTEGER_BLOB, CertNameToStrW, CryptProtectData, CryptUnprotectData,
+    CertNameToStrW, CryptProtectData, CryptUnprotectData, CERT_X500_NAME_STR, CRYPT_INTEGER_BLOB,
     X509_ASN_ENCODING,
 };
 use windows::Win32::Security::WinTrust::{
-    WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
-    WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
     WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData,
-    WinVerifyTrust,
+    WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0,
+    WINTRUST_FILE_INFO, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
+    WTD_STATEACTION_VERIFY, WTD_UI_NONE,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
+    GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+    TOKEN_USER,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE,
-    OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
-    WriteFile,
+    CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+    FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
-use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
     PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 
 use super::{Ipc, Listener, Stream};
-use crate::Peer;
 use crate::trust::Trust;
+use crate::Peer;
 
 pub struct Windows;
 
@@ -201,7 +200,7 @@ impl Read for PipeConn {
         if buf.is_empty() {
             return Ok(0);
         }
-        let h = self.0.0;
+        let h = self.0 .0;
         // SAFETY: `buf` stays alive and untouched until `overlapped` has waited for completion.
         overlapped(h, |ov| unsafe { ReadFile(h, Some(buf), None, Some(ov)) })
     }
@@ -212,7 +211,7 @@ impl Write for PipeConn {
         if buf.is_empty() {
             return Ok(0);
         }
-        let h = self.0.0;
+        let h = self.0 .0;
         // SAFETY: as for read.
         let n = overlapped(h, |ov| unsafe { WriteFile(h, Some(buf), None, Some(ov)) })?;
         if n == 0 {
@@ -254,8 +253,8 @@ impl Stream for PipeConn {
         let mut pid = 0u32;
         // SAFETY: valid pipe handle and out pointer.
         match self.1 {
-            End::Server => unsafe { GetNamedPipeClientProcessId(self.0.0, &mut pid) },
-            End::Client => unsafe { GetNamedPipeServerProcessId(self.0.0, &mut pid) },
+            End::Server => unsafe { GetNamedPipeClientProcessId(self.0 .0, &mut pid) },
+            End::Client => unsafe { GetNamedPipeServerProcessId(self.0 .0, &mut pid) },
         }
         .map_err(io_err)?;
         Ok(Peer {
