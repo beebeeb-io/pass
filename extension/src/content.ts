@@ -8,6 +8,7 @@ import { classify, formKind } from '../../ui/src/detect.ts'
 import type { FieldInfo, Role } from '../../ui/src/detect.ts'
 import { classifyFill, clickSafe, fillableBox, opensMenu } from './detect.ts'
 import type { FillKind, FillRole, KindMsg, KindReply } from './detect.ts'
+import { pickNewPassword } from './broker.ts'
 import { startPasskeyBridge } from './passkeys-content.ts'
 import type { FillPickMsg, MenuItem, Msg, Reply } from './messages.ts'
 
@@ -422,7 +423,7 @@ function capture(scope: ParentNode) {
   if (neverHere || Date.now() - lastSubmit < 1000) return
   const inputs = inputsIn(scope)
   if (captureCard(inputs)) return
-  const pwEl = inputs.find((i) => i.value && (roleOf(i) === 'new-password' || roleOf(i) === 'password'))
+  const pwEl = pickNewPassword(inputs.filter((i) => i.value && (roleOf(i) === 'new-password' || roleOf(i) === 'password')))
   if (!pwEl) return
   const user = inputs.filter((i) => i.value && roleOf(i) === 'username' && (i.compareDocumentPosition(pwEl) & Node.DOCUMENT_POSITION_FOLLOWING)).pop()
   lastSubmit = Date.now()
