@@ -2,6 +2,7 @@ import os
 import CryptoKit
 import AuthenticationServices
 import Darwin
+import Security
 import SwiftUI
 import UIKit
 
@@ -741,24 +742,66 @@ final class AutoFillModel: ObservableObject {
         }.max()
     }
 
-    /// The login a generated password was first saved as, per site and password, so every later write of the same
+    /// The login a generated password was first saved as, per origin and password, so every later write of the same
     /// sign-up (the filled event, the submit) updates it instead of creating a second one. The list the extension reads
-    /// can be a stale cache that lacks the new login, so the id is kept here (app group; a hash, never the password).
+    /// can be a stale cache that lacks the new login, so the id is kept here: only for passwords Pass generated, only
+    /// for a page with a host, in the shared keychain (never UserDefaults), as a hash (never the password), one hour.
     enum GeneratedLedger {
         nonisolated static let ttl: TimeInterval = 3600
-        nonisolated private static var defaults: UserDefaults? { UserDefaults(suiteName: GroupStorage.groupId) }
-        nonisolated static func key(host: String, password: String) -> String {
-            "gen." + SHA256.hash(data: Data((host.lowercased() + "\n" + password).utf8)).map { String(format: "%02x", $0) }.joined()
+        nonisolated static let service = "io.beebeeb.pass.generated-ledger"
+        nonisolated static func key(origin: String, password: String) -> String {
+            SHA256.hash(data: Data((origin.lowercased() + "\n" + password).utf8)).map { String(format: "%02x", $0) }.joined()
         }
-        nonisolated static func remember(host: String, password: String, vault: String, id: String, now: Date = Date(), in d: UserDefaults? = defaults) {
-            d?.set([vault, id, String(now.timeIntervalSince1970)], forKey: key(host: host, password: password))
-        }
-        nonisolated static func recall(host: String, password: String, now: Date = Date(), in d: UserDefaults? = defaults) -> (vault: String, id: String)? {
-            let k = key(host: host, password: password)
-            guard let a = d?.stringArray(forKey: k), a.count == 3, let t = Double(a[2]), now.timeIntervalSince1970 - t < ttl else {
-                d?.removeObject(forKey: k); return nil
+        /// Where the entries live: the keychain item in the app's shared group; tests use a memory store.
+        nonisolated protocol Store: AnyObject { func load() -> Data?; func save(_ d: Data?) }
+        nonisolated final class KeychainStore: Store {
+            nonisolated private var query: [CFString: Any] {
+                [kSecClass: kSecClassGenericPassword, kSecAttrService: GeneratedLedger.service, kSecAttrAccount: "ledger"]
             }
+            nonisolated func load() -> Data? {
+                var r: CFTypeRef?
+                let q = query.merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 }
+                return SecItemCopyMatching(q as CFDictionary, &r) == errSecSuccess ? r as? Data : nil
+            }
+            nonisolated func save(_ d: Data?) {
+                SecItemDelete(query as CFDictionary)
+                guard let d else { return }
+                let q = query.merging([kSecValueData: d, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlock]) { $1 }
+                SecItemAdd(q as CFDictionary, nil)
+            }
+        }
+        nonisolated static let keychain = KeychainStore()
+
+        /// The old UserDefaults ledger (unsalted hashes, never purged): deleted.
+        nonisolated static func dropLegacy() {
+            guard let d = UserDefaults(suiteName: GroupStorage.groupId) else { return }
+            for k in d.dictionaryRepresentation().keys where k.hasPrefix("gen.") { d.removeObject(forKey: k) }
+        }
+
+        nonisolated private static func entries(_ store: Store, now: Date) -> [String: [String]] {
+            guard let d = store.load(), let all = try? JSONDecoder().decode([String: [String]].self, from: d) else { return [:] }
+            return all.filter { _, a in a.count == 3 && Double(a[2]).map { now.timeIntervalSince1970 - $0 < ttl } == true }
+        }
+        nonisolated private static func write(_ e: [String: [String]], _ store: Store) {
+            store.save(e.isEmpty ? nil : try? JSONEncoder().encode(e))
+        }
+
+        /// No host (an untrusted app identifier all share ""): nothing is written. Expired entries go on every call.
+        nonisolated static func remember(page: SitePage, password: String, vault: String, id: String, now: Date = Date(), in store: Store = keychain) {
+            if store === keychain { dropLegacy() }
+            var e = entries(store, now: now)
+            if !page.host.isEmpty { e[key(origin: page.origin, password: password)] = [vault, id, String(now.timeIntervalSince1970)] }
+            write(e, store)
+        }
+        nonisolated static func recall(page: SitePage, password: String, now: Date = Date(), in store: Store = keychain) -> (vault: String, id: String)? {
+            guard !page.host.isEmpty, let a = entries(store, now: now)[key(origin: page.origin, password: password)] else { return nil }
             return (a[0], a[1])
+        }
+        /// The sign-up is complete (the user name is written): the entry is no longer needed.
+        nonisolated static func forget(page: SitePage, password: String, now: Date = Date(), in store: Store = keychain) {
+            var e = entries(store, now: now)
+            e[key(origin: page.origin, password: password)] = nil
+            write(e, store)
         }
     }
 
@@ -778,7 +821,9 @@ final class AutoFillModel: ObservableObject {
         // This sign-up already saved the password as a login (first write): later writes only update it.
         if let g = remembered {
             let current = matches.first(where: { $0.id == g.id && $0.vaultId == g.vaultId }) ?? g
-            return user.isEmpty || current.user.caseInsensitiveCompare(user) == .orderedSame ? .done : .fillUser(current)
+            if user.isEmpty || current.user.caseInsensitiveCompare(user) == .orderedSame { return .done }
+            // Only a login that has no user name yet takes this one; another user name is a different login (the normal rules).
+            if current.user.isEmpty { return .fillUser(current) }
         }
         guard !matches.isEmpty else { return .new }
         let named: [AFItem] = user.isEmpty ? matches : matches.filter { $0.user.caseInsensitiveCompare(user) == .orderedSame }
@@ -800,14 +845,14 @@ final class AutoFillModel: ObservableObject {
             return a.item.title.localizedCaseInsensitiveCompare(b.item.title) == .orderedAscending
         }
         var remembered: AFItem?
-        if let g = GeneratedLedger.recall(host: page.host, password: req.password) {
+        if let g = GeneratedLedger.recall(page: page, password: req.password) {
             remembered = all.first(where: { $0.id == g.id && $0.vaultId == g.vault })
                 ?? AFItem(id: g.id, title: "", user: "", password: req.password, urls: [], vaultId: g.vault, hasCode: false)
         }
         switch Self.saveChoice(matches: scored.map { $0.item }, user: req.user, password: req.password, remembered: remembered) {
         case .new: saveNew(req)
         case .done: endSave()
-        case .fillUser(let t): fillUser(t, user: req.user)
+        case .fillUser(let t): fillUser(t, req: req)
         case .confirm(let t): saveTarget = t; saveStep = .confirm
         case .pick(let list): saveCandidates = list; saveTarget = list.first; saveStep = .pick
         }
@@ -850,16 +895,25 @@ final class AutoFillModel: ObservableObject {
     }
 
     /// The saved generated login gets the submitted user name (and the page's website when it has none); the password stays.
-    private func fillUser(_ target: AFItem, user: String) {
+    private func fillUser(_ target: AFItem, req: AFSaveRequest) {
         guard let s = openSession else { return }
         phase = .loading
         let pg = page
         Task {
-            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
-                Result { try Self.writePassword(s, target: target, password: nil, website: pg, username: user) }
+            // The remembered login was deleted or trashed meanwhile: the sign-up is saved as a new login instead.
+            let result: Result<Bool, Error> = await Task.detached(priority: .userInitiated) {
+                Result {
+                    guard try PasskeyModel.rows(s).contains(where: { $0.vault == target.vaultId && $0.id == target.id }) else { return false }
+                    try Self.writePassword(s, target: target, password: nil, website: pg, username: req.user)
+                    return true
+                }
             }.value
             switch result {
-            case .success:
+            case .success(false):
+                GeneratedLedger.forget(page: pg, password: req.password)
+                saveNew(req)
+            case .success(true):
+                GeneratedLedger.forget(page: pg, password: req.password)
                 await PasskeyIdentities.sync(session: s)
                 endSave()
             case .failure(let e): failSave(e)
@@ -898,7 +952,7 @@ final class AutoFillModel: ObservableObject {
         let req = Self.generatedRequest(password), pg = page
         Task {
             let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
-                Result { try Self.writeNew(s, req: req, page: pg) }
+                Result { try Self.writeNew(s, req: req, page: pg, generated: true) }
             }.value
             savingGenerated = false
             switch result {
@@ -940,7 +994,7 @@ final class AutoFillModel: ObservableObject {
             fields[i]["value"] = password
         } else if let password { fields.append(["id": newId(), "name": "password", "kind": "hidden", "value": password]) }
         if let username {
-            if let i = fields.firstIndex(where: { ($0["name"] as? String)?.lowercased() == "username" }) { fields[i]["value"] = username }
+            if let i = CredentialFields.userIndex(names: fields.map { $0["name"] as? String ?? "" }, kinds: fields.map { $0["kind"] as? String ?? "" }) { fields[i]["value"] = username }
             else { fields.append(["id": newId(), "name": "username", "kind": "text", "value": username]) }
         }
         r.item["fields"] = fields
@@ -952,7 +1006,7 @@ final class AutoFillModel: ObservableObject {
     /// Title: the request's own, else the registrable domain. Website: the page (host and path; scheme and port too when
     /// they are not https on 443, so a plain-http LAN login stays exact for its page). No page (an untrusted identifier): none.
     @discardableResult
-    nonisolated private static func writeNew(_ s: PassSession, req: AFSaveRequest, page: SitePage) throws -> (vault: String, id: String) {
+    nonisolated private static func writeNew(_ s: PassSession, req: AFSaveRequest, page: SitePage, generated: Bool = false) throws -> (vault: String, id: String) {
         guard let vault = try Decode.ownedVault(try s.listVaults()) else {
             throw PassFfiError.Failed(message: String(localized: "No vault of your own to save the login in."))
         }
@@ -960,8 +1014,8 @@ final class AutoFillModel: ObservableObject {
         guard let j = PasskeyModel.json(item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
         let id = newId()
         _ = try s.saveItemMerged(vaultId: vault.id, itemId: id, itemJson: j)
-        // Every new login with a password is remembered for this site: a later write of it updates this one.
-        GeneratedLedger.remember(host: page.host, password: req.password, vault: vault.id, id: id)
+        // A password Pass generated is remembered for this origin: a later write of it updates this login.
+        if generated { GeneratedLedger.remember(page: page, password: req.password, vault: vault.id, id: id) }
         return (vault.id, id)
     }
 
