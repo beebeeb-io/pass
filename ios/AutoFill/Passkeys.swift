@@ -624,8 +624,8 @@ struct PasskeySheet: View {
 
     /// The extension never asks for the password (Argon2id, 256 MiB): the app unlocks the vault.
     private var handOver: some View {
-        AFMessage(symbol: "lock", title: String(localized: "Open Beebeeb Pass to unlock"),
-                  text: KeyStore.biometryAvailable ? String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here, if you turned it on in Pass.") : String(localized: "Open Beebeeb Pass to unlock."), titleId: "pk-hand-over")
+        AFMessage(symbol: "lock", title: m.isLocal ? String(localized: "Turn on Face ID in Pass") : String(localized: "Open Beebeeb Pass to unlock"),
+                  text: m.isLocal ? String(localized: "Turn on Face ID in Pass to use AutoFill. Open Pass, go to Settings, and switch on Unlock with Face ID.") : KeyStore.biometryAvailable ? String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here, if you turned it on in Pass.") : String(localized: "Open Beebeeb Pass to unlock."), titleId: "pk-hand-over")
         #if DEBUG
         .overlay(alignment: .bottom) { Text(verbatim: "why: " + KeyStore.whyBox.text).font(.caption2).accessibilityIdentifier("pk-why") }
         #endif
