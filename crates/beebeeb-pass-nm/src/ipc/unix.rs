@@ -211,6 +211,7 @@ mod tests {
     #[test]
     fn listen_connect_peer_and_single_owner() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let name = dir.path().join("s.sock").to_string_lossy().into_owned();
         let l = Unix::listen(&name).unwrap();
         assert_eq!(

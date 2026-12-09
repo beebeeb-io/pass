@@ -53,7 +53,7 @@ fn check_dir_meta(is_dir: bool, uid: u32, mode: u32, own: u32) -> io::Result<()>
     if !is_dir || uid != own || mode & 0o077 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "socket directory is not a private per-user directory (needs 0700, owned by this user)",
+            format!("socket directory is not a private per-user directory (needs 0700, owned by this user; found uid {uid} mode {mode:o}, dir {is_dir})"),
         ));
     }
     Ok(())
