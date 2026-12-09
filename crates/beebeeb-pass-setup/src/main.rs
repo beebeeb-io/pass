@@ -1,4 +1,4 @@
-//! `beebeeb-pass-setup [--quiet] [--uninstall] [--prefix <dir>] [--register-only <dir>] [--unregister] [--extract <dir>]`
+//! `beebeeb-pass-setup [--quiet] [--uninstall] [--prefix <dir>] [--register-only <dir>] [--unregister [--prefix <dir>] on Windows] [--extract <dir>]`
 
 use std::process::ExitCode;
 
@@ -28,7 +28,7 @@ fn main() -> ExitCode {
     }
     let (Some(i), Some(home)) = (args.iter().position(|a| a == "--register-only"), home) else {
         eprintln!(
-            "usage: beebeeb-pass-setup --register-only <dir with beebeeb-pass-nm> | --unregister (macOS/Linux)"
+            "usage: beebeeb-pass-setup --register-only <dir with beebeeb-pass-nm> | --unregister"
         );
         return ExitCode::from(1);
     };

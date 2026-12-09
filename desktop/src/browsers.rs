@@ -175,13 +175,12 @@ pub trait ManifestRegistry {
     fn manifest_path(&self) -> Option<PathBuf>;
 }
 
-/// Parses `reg query <key> /ve` output: `    (Default)    REG_SZ    C:\path\manifest.json`.
-pub fn parse_reg_default(out: &str) -> Option<PathBuf> {
-    out.lines().find_map(|l| {
-        let (_, v) = l.split_once("REG_SZ")?;
-        let v = v.trim();
-        (!v.is_empty()).then(|| PathBuf::from(v))
-    })
+/// Turns the UTF-16 data of a REG_SZ value (as RegGetValueW returns it, with or without the trailing NUL)
+/// into a path. Empty or invalid UTF-16 gives None.
+pub fn reg_sz_to_path(data: &[u16]) -> Option<PathBuf> {
+    let end = data.iter().position(|&c| c == 0).unwrap_or(data.len());
+    let s = String::from_utf16(&data[..end]).ok()?;
+    (!s.is_empty()).then(|| PathBuf::from(s))
 }
 
 /// Windows decision. With a manifest in the registry it must pass [`firefox_origin_ok`]; read errors fail.
@@ -208,14 +207,38 @@ struct WinRegistry;
 #[cfg(windows)]
 impl ManifestRegistry for WinRegistry {
     fn manifest_path(&self) -> Option<PathBuf> {
-        use std::os::windows::process::CommandExt;
-        const NO_WINDOW: u32 = 0x0800_0000;
-        let out = std::process::Command::new("reg")
-            .args(["query", FIREFOX_REG_KEY, "/ve"])
-            .creation_flags(NO_WINDOW)
-            .output()
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+        use windows::core::HSTRING;
+        let sub = HSTRING::from(FIREFOX_REG_KEY.strip_prefix(r"HKCU\")?);
+        let mut bytes = 0u32;
+        // SAFETY: plain size query, then a read into a buffer of exactly that size.
+        unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                &sub,
+                None,
+                RRF_RT_REG_SZ,
+                None,
+                None,
+                Some(&mut bytes),
+            )
+            .ok()
             .ok()?;
-        parse_reg_default(&String::from_utf8_lossy(&out.stdout))
+            let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                &sub,
+                None,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            )
+            .ok()
+            .ok()?;
+            buf.truncate((bytes as usize / 2).min(buf.len()));
+            reg_sz_to_path(&buf)
+        }
     }
 }
 
@@ -230,10 +253,12 @@ pub fn firefox_hello_allowed(origin: &str, host: &Path) -> bool {
     });
     #[cfg(not(windows))]
     let ok = firefox_hello_allowed_unix(origin, host);
-    if ok {
-        FIREFOX_PAIRED.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
     ok
+}
+
+/// Call once the Firefox host also passed `check_host`: the extension is installed and paired.
+pub fn mark_firefox_paired() {
+    FIREFOX_PAIRED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[cfg(not(windows))]
@@ -525,13 +550,31 @@ mod tests {
     }
 
     #[test]
-    fn reg_default_parses() {
-        let out = "\r\nHKEY_CURRENT_USER\\Software\\X\r\n    (Default)    REG_SZ    C:\\Program Files\\B\\m.json\r\n\r\n";
-        assert_eq!(
-            parse_reg_default(out),
-            Some(PathBuf::from(r"C:\Program Files\B\m.json"))
+    fn non_ascii_manifest_path_through_registry() {
+        let p = r"C:\Users\Zoë Ünal\AppData\m.json";
+        let mut wide: Vec<u16> = p.encode_utf16().collect();
+        wide.push(0);
+        assert_eq!(reg_sz_to_path(&wide), Some(PathBuf::from(p)));
+        assert_eq!(reg_sz_to_path(&[0]), None);
+        assert_eq!(reg_sz_to_path(&[0xD800]), None);
+        let host = Path::new(r"C:\App\beebeeb-pass-nm.exe");
+        let good = format!(
+            r#"{{"path":{:?},"allowed_extensions":["{}"]}}"#,
+            host.to_str().unwrap(),
+            FIREFOX_ID
         );
-        assert_eq!(parse_reg_default("ERROR: not found"), None);
+        let reg = Reg(reg_sz_to_path(&wide));
+        let seen = std::cell::RefCell::new(None);
+        let read = |q: &Path| {
+            *seen.borrow_mut() = Some(q.to_path_buf());
+            Some(good.clone())
+        };
+        assert!(firefox_hello_allowed_win(FIREFOX_ID, host, &reg, &read));
+        assert_eq!(seen.into_inner(), Some(PathBuf::from(p)));
+    }
+
+    #[test]
+    fn firefox_manifest_paths() {
         assert!(
             firefox_manifest_path(Path::new("/h"), true)
                 .ends_with("Mozilla/NativeMessagingHosts/io.beebeeb.pass.json")

@@ -27,7 +27,7 @@ dev-unsigned = ["beebeeb-pass-nm/dev-unsigned"]
 
 # Windows Hello: the KeyCredential API (a hardware-backed key the person unlocks with face, finger or PIN).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Foundation", "Security_Credentials", "Security_Cryptography", "Storage_Streams"] }
+windows = { version = "0.62", features = ["Foundation", "Security_Credentials", "Security_Cryptography", "Storage_Streams", "Win32_Foundation", "Win32_System_Registry"] }
 
 # macOS: Touch ID unlock (Keychain item guarded by biometryCurrentSet) and the native open/save panels.
 [target.'cfg(target_os = "macos")'.dependencies]
