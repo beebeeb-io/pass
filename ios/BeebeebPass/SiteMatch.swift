@@ -151,6 +151,14 @@ enum Site {
         return nil
     }
 
+    /// One-time codes are offered only on the saved host and its subdomains, never on a sibling of the same registrable domain
+    /// (the short public-suffix list here cannot tell `bank.co.at` from `evil.co.at`). `www.` is ignored on both sides.
+    nonisolated static func offersCode(saved url: String, onHost host: String) -> Bool {
+        guard let s = parts(of: url), !host.isEmpty, !isPublicSuffix(s.host) else { return false }
+        let h = host.lowercased()
+        return h == s.host || h.hasSuffix("." + s.host)
+    }
+
     /// The group a saved URL falls in for the asking page (the ranking rule below), nil when it does not match at all.
     /// `depth` is the saved path's segment count for `.page` (the longest prefix wins), else 0.
     nonisolated static func tier(saved url: String, page: SitePage) -> (tier: MatchTier, depth: Int)? {

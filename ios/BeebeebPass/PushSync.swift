@@ -13,6 +13,8 @@ final class PushSync {
     fileprivate static let log = Logger(subsystem: "io.beebeeb.pass", category: "push")
     private static let tokenKey = "bb.push.apnsToken"
     private weak var app: AppModel?
+    /// What runs after a sync brought changes: rewrites the credential identities (passwords, codes, passkeys). A test swaps it.
+    var afterSync: @MainActor (AppModel) async -> Void = { await $0.writeIdentitiesAfterSync() }
     private var uploaded: String?   // the token the server holds for this sign-in
 
     private var token: String? {
@@ -105,6 +107,13 @@ final class PushSync {
             return moved
         } ?? false
         Self.log.notice("push: silent, cache \(moved ? "updated" : "unchanged", privacy: .public)")
+        // A TOTP or login added on another device must reach QuickType now, not at the next unlock (pass-ios-otp 01).
+        return await finishSync(moved: moved, model: model)
+    }
+
+    /// The end of a silent-push sync: when the cache moved, rewrite the identities, then report. Split out so a test can run it.
+    func finishSync(moved: Bool, model: AppModel) async -> UIBackgroundFetchResult {
+        if moved { await afterSync(model) }
         return moved ? .newData : .noData
     }
 
