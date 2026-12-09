@@ -2,7 +2,7 @@
 import type { PassCore } from './core.ts'
 import { DEFAULT_GEN, Locked } from './types.ts'
 import type { Field, FillData, GenOptions, Item, ItemRow, LoginMatch, SaveDecision, TotpState } from './types.ts'
-import { fillableUrl, hostOf, urlMatches } from '../detect.ts'
+import { fillableUrl, hostOf, urlMatches, urlMatchesOtp } from '../detect.ts'
 import { endSession } from './lock.ts'
 import { ensureLive } from './live.ts'
 import { attachSnapshot } from './snapshot.ts'
@@ -134,12 +134,13 @@ export async function purgeTrash(core: PassCore, vaultId: string, olderThanMs: n
 // ---- browser fill / save ----
 
 /** Logins whose saved website matches the page, across all vaults. Locked → throws Locked. */
-export async function matches(core: PassCore, pageUrl: string): Promise<LoginMatch[]> {
+export async function matches(core: PassCore, pageUrl: string, otp = false): Promise<LoginMatch[]> {
+  const match = otp ? urlMatchesOtp : urlMatches
   if (!fillableUrl(pageUrl)) return []
   const out: LoginMatch[] = []
   for (const v of (await serialise(core, () => core.s().listVaults())) as { id: string }[]) {
     for (const row of await items(core, v.id)) {
-      if (row.item.type === 'login' && row.item.urls.some((u) => urlMatches(u, pageUrl))) out.push({ vaultId: v.id, row })
+      if (row.item.type === 'login' && row.item.urls.some((u) => match(u, pageUrl))) out.push({ vaultId: v.id, row })
     }
   }
   return out.sort((a, b) => a.row.item.title.localeCompare(b.row.item.title))

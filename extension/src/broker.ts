@@ -88,8 +88,8 @@ export async function readAutofill(settings: KV): Promise<Autofill> {
   return { logins: a.enabled, cards: false, identities: false, totp: a.enabled, savePrompt: a.offerSave }
 }
 /** Logins for this page that may be offered: trashed and archived items never are. */
-async function liveMatches(pass: Pass, url: string): Promise<LoginMatch[]> {
-  return (await pass.matches(url)).filter((x) => live(x.row.item))
+async function liveMatches(pass: Pass, url: string, otp = false): Promise<LoginMatch[]> {
+  return (await pass.matches(url, otp)).filter((x) => live(x.row.item))
 }
 /** A card in the item model. The v2 lists start empty; `createItem` keeps type, title, fields and urls. */
 export function newCard(number: string, name: string, exp: string, csc: string): Item {
@@ -206,7 +206,7 @@ const KIND_SETTING: Record<FillKind, keyof Autofill> = { card: 'cards', identity
 
 /** One-time codes of logins for this site only; cards and identities are never listed inline. */
 async function listKind(pass: Pass, _kind: FillKind, url: string): Promise<KindItem[]> {
-  return (await liveMatches(pass, url)).filter((x) => hasTotp(x.row.item)).map((x) => ({
+  return (await liveMatches(pass, url, true)).filter((x) => hasTotp(x.row.item)).map((x) => ({
     vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username }))
 }
 
@@ -220,7 +220,7 @@ async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: 
     if (state !== 'unlocked') return m.t === 'fillKind' ? { ok: false, error: 'locked' } : { ok: true, state }
     if (m.t === 'listKind') return { ok: true, state: 'unlocked', items: await listKind(pass, m.kind, url) }
     if (typeof m.vaultId !== 'string' || typeof m.id !== 'string') return { ok: false, error: 'bad request' }
-    const hit = (await liveMatches(pass, url)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
+    const hit = (await liveMatches(pass, url, true)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
     if (!hit?.row.item.totp) throw new Error('no matching login for this site')
     return { ok: true, values: { otp: (await pass.totp(hit.row.item.totp)).code } }
   }
