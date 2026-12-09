@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { createBroker, isPopup, pickNewPassword } from '../src/broker.ts'
+import { createBroker, isPopup } from '../src/broker.ts'
+import { pickNewPassword } from '../src/detect.ts'
 import type { Host, Sender } from '../src/broker.ts'
 import { Pass } from '../../ui/src/pass.ts'
 import type { Env, Item, KV, SessionLike } from '../../ui/src/pass.ts'
@@ -330,4 +331,31 @@ test('overlapping broker calls are serialised: the usage record of a fill ends b
   const [f] = await Promise.all([fill, next])
   expect(f.ok).toBe(true)
   expect(overlap).toBe(false)
+})
+
+test('fill replies while recordUse is pending (stalled network does not hang the fill)', async () => {
+  const pass = await unlockedPass()
+  pass.recordUse = () => new Promise(() => {}) // never settles
+  const { host } = setup()
+  await host.settings.set({ autofill: { logins: true } }).catch(() => {})
+  const b = createBroker(pass, host)
+  const f = await Promise.race([call(b, { t: 'fill', vaultId: 'v', id: 'bank' }, page('https://bank.example/login')), new Promise((r) => setTimeout(() => r('HUNG'), 2000))]) as any
+  expect(f.ok).toBe(true)
+  expect(f.data.password).toBe('bank-secret')
+})
+
+test('generated:TABID is cleared on tab close and when the desktop app locks us', async () => {
+  const pass = await unlockedPass()
+  const { host } = setup()
+  pass.generate = async () => 'Gen-x7Qp2mZk9Lw'
+  const b = createBroker(pass, host)
+  await call(b, { t: 'generate' }, page('https://bank.example/login', 11))
+  expect((await host.store.get(['generated:11']))['generated:11']).toBeDefined()
+  await b.tabClosed(11)
+  expect(await host.store.get(['generated:11'])).toEqual({})
+  // desktop lock: the session locks without pass.lock; the onLock hook (or the next message) drops it
+  await call(b, { t: 'generate' }, page('https://bank.example/login', 12))
+  expect((await host.store.get(['generated:12']))['generated:12']).toBeDefined()
+  await pass.lock()
+  expect(await host.store.get(['generated:12'])).toEqual({})
 })
