@@ -24,7 +24,12 @@ function info(el: HTMLInputElement): FieldInfo {
   const lbl = el.labels?.[0]?.textContent ?? ''
   return { type: (el.type || 'text').toLowerCase(), name: el.name, id: el.id, autocomplete: el.autocomplete,
     placeholder: el.placeholder, label: `${el.getAttribute('aria-label') ?? ''} ${lbl}`.trim(), maxLength: el.maxLength,
-    inputMode: el.inputMode.toLowerCase(), splitBox: el.maxLength === 1 && inSplitRun(el) }
+    inputMode: el.inputMode.toLowerCase(), splitBox: el.maxLength === 1 && inSplitRun(el), credsInForm: credsInForm(el) }
+}
+/** The form (or page) holds a password field or another username-like field. */
+function credsInForm(el: HTMLInputElement): boolean {
+  return inputsIn(scopeOf(el)).some((i) => i !== el && (i.type === 'password' ||
+    /user|login|e-?mail|account|identifier/.test(`${i.name} ${i.id} ${i.autocomplete}`.toLowerCase())))
 }
 /** A run of 4..8 adjacent visible single-character inputs (a code split over boxes) that contains `el`. */
 function inSplitRun(el: HTMLInputElement): boolean {
