@@ -50,10 +50,25 @@ chrome.runtime.onInstalled.addListener((d) => {
 listenExternal()
 void desktop.start()
 
+// Chrome: the worker has no clipboard, so copy/read/clear go through an offscreen document.
+async function offscreenOp(op: 'write' | 'read', text?: string): Promise<string> {
+  const has = (await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT] })).length > 0
+  if (!has) await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: [chrome.offscreen.Reason.CLIPBOARD], justification: 'Copy a one-time code and clear it after 30 seconds' })
+  const r = (await chrome.runtime.sendMessage({ t: 'offscreen-clip', op, text })) as { ok: boolean; text?: string } | undefined
+  if (!r?.ok) throw new Error('clipboard')
+  return r.text ?? ''
+}
+const offscreenClip = {
+  readText: () => offscreenOp('read'),
+  writeText: async (t: string) => void (await offscreenOp('write', t)),
+}
+const pageClip = () => (globalThis as { navigator?: Navigator }).navigator?.clipboard
+const clipboard = () => (pageClip()?.writeText ? pageClip()! : typeof chrome.offscreen?.createDocument === 'function' ? offscreenClip : undefined)
+
 const clipClear = createClipClear({
   store: chrome.storage.session as unknown as Parameters<typeof createClipClear>[0]['store'],
   alarms: { create: (n, o) => void chrome.alarms.create(n, o), clear: (n) => void chrome.alarms.clear(n) },
-  get clip() { return (globalThis as { navigator?: Navigator }).navigator!.clipboard },
+  get clip() { return clipboard()! },
 })
 void clipClear.run() // a wake past the deadline (the page was suspended): clear now
 
@@ -68,11 +83,11 @@ const host: Host = {
   },
   // Firefox runs this as a page with a DOM: clipboardWrite lets it write, but readText needs a permission we do not ask for,
   // so the 30 s clear is a stored deadline plus an alarm (a suspended page loses timers), cleared only when the text is unreadable or still ours. Chrome's worker has no clipboard:
-  // false sends the content script down its own path.
+  // Chrome copies through the offscreen document; either way the clear is the stored deadline plus an alarm.
   async copyText(text) {
-    const cb = (globalThis as { navigator?: Navigator }).navigator?.clipboard
-    if (!cb?.writeText) return false
-    await cb.writeText(text)
+    const cb = clipboard()
+    if (!cb) return false
+    try { await cb.writeText(text) } catch { return false }
     await clipClear.schedule(text)
     return true
   },
@@ -86,6 +101,12 @@ chrome.tabs.onActivated.addListener((i) => void broker.activated(i.tabId))
 chrome.tabs.onRemoved.addListener((id) => void broker.tabClosed(id))
 listenPasskeys(pass)
 listenLive((m) => chrome.runtime.sendMessage(m))
+// A page reported a user copy/cut: if it came after our write, the clipboard is theirs, so skip the clear.
+chrome.runtime.onMessage.addListener((m, sender) => {
+  if (sender.id !== chrome.runtime.id || !sender.tab || !m || m.t !== 'userCopy') return false
+  void clipClear.userCopied(typeof m.at === 'number' ? m.at : Date.now())
+  return false
+})
 // The inline menu's Unlock button: open the popup (falls back to the vault tab where openPopup is not allowed).
 chrome.runtime.onMessage.addListener((m, sender) => {
   if (sender.id !== chrome.runtime.id || !sender.tab || !m || m.t !== 'openPopup') return false

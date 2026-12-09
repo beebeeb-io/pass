@@ -360,18 +360,16 @@ async function openKindMenu(input: HTMLInputElement, kind: FillKind) {
   }
 }
 
-/** After a login fill: if the login has a one-time code (and codes are on), copy the current one; clear it after 30 s if still ours. */
+/** After a login fill: if the login has a one-time code (and codes are on), the background copies the current one and clears it after 30 s. */
 async function copyCode(it: { vaultId: string; id: string }) {
   try {
-    const f = await sendKind({ t: 'fillKind', kind: 'totp', vaultId: it.vaultId, id: it.id, copy: true } as KindMsg)
-    const code = f.ok ? f.values?.otp : undefined
-    if (!code || f.copied) return // copied (and later cleared) by the background page, which Firefox lets write and clear
-    await navigator.clipboard.writeText(code)
-    setTimeout(async () => {
-      try { if ((await navigator.clipboard.readText()) === code) await navigator.clipboard.writeText('') } catch { /* cannot read: leave it */ }
-    }, 30_000)
-  } catch { /* no code, or the clipboard is blocked */ }
+    await sendKind({ t: 'fillKind', kind: 'totp', vaultId: it.vaultId, id: it.id, copy: true } as KindMsg)
+    // Copied, and cleared after 30 s, by the background (alarm + stored deadline); a page timer would die on submit navigation.
+  } catch { /* no code */ }
 }
+
+// Tell the background when the user copies on this page, so it never wipes their copy after ours.
+for (const ev of ['copy', 'cut']) document.addEventListener(ev, (e) => { if (e.isTrusted) void chrome.runtime.sendMessage({ t: 'userCopy', at: Date.now() }).catch(() => undefined) }, true)
 
 const fillAction = (role: Role): { kind: FillKind } | undefined => (role === 'otp' ? { kind: 'totp' } : undefined)
 
