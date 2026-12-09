@@ -1,4 +1,4 @@
-//! `beebeeb-pass-setup [--quiet] [--uninstall] [--prefix <dir>] [--register-only <dir>] [--extract <dir>]`
+//! `beebeeb-pass-setup [--quiet] [--uninstall] [--prefix <dir>] [--register-only <dir>] [--unregister] [--extract <dir>]`
 
 use std::process::ExitCode;
 
@@ -7,11 +7,29 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     use beebeeb_pass_setup::plan::*;
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (Some(i), Some(home)) = (
-        args.iter().position(|a| a == "--register-only"),
-        std::env::var_os("HOME"),
-    ) else {
-        eprintln!("usage: beebeeb-pass-setup --register-only <dir with beebeeb-pass-nm> (macOS/Linux, Firefox manifest only)");
+    let home = std::env::var_os("HOME");
+    if args.iter().any(|a| a == "--unregister") {
+        let Some(home) = home else {
+            eprintln!("HOME is not set");
+            return ExitCode::from(1);
+        };
+        return match unregister_unix(&home.to_string_lossy(), cfg!(target_os = "macos")) {
+            Ok(removed) => {
+                for p in removed {
+                    println!("removed {p}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    let (Some(i), Some(home)) = (args.iter().position(|a| a == "--register-only"), home) else {
+        eprintln!(
+            "usage: beebeeb-pass-setup --register-only <dir with beebeeb-pass-nm> | --unregister (macOS/Linux)"
+        );
         return ExitCode::from(1);
     };
     let Some(dir) = args.get(i + 1).and_then(|d| std::path::absolute(d).ok()) else {

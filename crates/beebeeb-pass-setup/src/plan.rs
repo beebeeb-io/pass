@@ -144,6 +144,38 @@ pub fn firefox_unix_plan(manifest_path: &str, host_path: &str) -> Vec<Action> {
     }]
 }
 
+/// Chrome's manifest location for the user's home (macOS, Linux).
+pub fn chrome_manifest_path_unix(home: &str, macos: bool) -> String {
+    let home = home.trim_end_matches('/');
+    if macos {
+        format!("{home}/Library/Application Support/Google/Chrome/NativeMessagingHosts/{MANIFEST_FILE}")
+    } else {
+        format!("{home}/.config/google-chrome/NativeMessagingHosts/{MANIFEST_FILE}")
+    }
+}
+
+/// macOS/Linux `--unregister`: remove the Chrome and Firefox manifests for this home. A missing file is fine.
+/// Returns the paths removed.
+pub fn unregister_unix(home: &str, macos: bool) -> std::io::Result<Vec<String>> {
+    let (chrome, firefox) = (
+        chrome_manifest_path_unix(home, macos),
+        if macos {
+            firefox_manifest_path_macos(home)
+        } else {
+            firefox_manifest_path_linux(home)
+        },
+    );
+    let mut removed = Vec::new();
+    for p in [chrome, firefox] {
+        match std::fs::remove_file(&p) {
+            Ok(()) => removed.push(p),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(removed)
+}
+
 fn registration(manifest_path: &str) -> Vec<Action> {
     [CHROME_KEY, EDGE_KEY]
         .iter()
@@ -317,6 +349,33 @@ pub fn uninstall_plan(p: &Paths) -> Vec<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unregister_removes_both_unix_manifests_in_a_temp_home() {
+        let home = std::env::temp_dir().join(format!("bb-unreg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let h = home.to_string_lossy().into_owned();
+        for macos in [true, false] {
+            let paths = [
+                chrome_manifest_path_unix(&h, macos),
+                if macos {
+                    firefox_manifest_path_macos(&h)
+                } else {
+                    firefox_manifest_path_linux(&h)
+                },
+            ];
+            for p in &paths {
+                std::fs::create_dir_all(std::path::Path::new(p).parent().unwrap()).unwrap();
+                std::fs::write(p, "{}").unwrap();
+            }
+            assert_eq!(unregister_unix(&h, macos).unwrap(), paths);
+            assert!(paths.iter().all(|p| !std::path::Path::new(p).exists()));
+            // Second run: nothing left, no error.
+            assert!(unregister_unix(&h, macos).unwrap().is_empty());
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     use beebeeb_pass_nm::trust::HOST_EXE;
 
     fn paths() -> Paths {

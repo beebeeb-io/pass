@@ -225,13 +225,15 @@ pub fn firefox_hello_allowed(origin: &str, host: &Path) -> bool {
         return false;
     }
     #[cfg(windows)]
-    {
-        firefox_hello_allowed_win(origin, host, &WinRegistry, &|p| {
-            std::fs::read_to_string(p).ok()
-        })
-    }
+    let ok = firefox_hello_allowed_win(origin, host, &WinRegistry, &|p| {
+        std::fs::read_to_string(p).ok()
+    });
     #[cfg(not(windows))]
-    firefox_hello_allowed_unix(origin, host)
+    let ok = firefox_hello_allowed_unix(origin, host);
+    if ok {
+        FIREFOX_PAIRED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    ok
 }
 
 #[cfg(not(windows))]
@@ -337,6 +339,13 @@ struct Probe {
 static PROBE: std::sync::OnceLock<Probe> = std::sync::OnceLock::new();
 static STARTED: std::sync::Once = std::sync::Once::new();
 
+/// Set once a Firefox hello passed [`firefox_hello_allowed`]: the extension is installed and paired.
+static FIREFOX_PAIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn firefox_paired() -> bool {
+    FIREFOX_PAIRED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Start the probe if it has not started; never blocks. Called at startup so the answer is ready by the first
 /// vault open and by every Settings render.
 pub fn warm() {
@@ -362,7 +371,10 @@ pub fn warm() {
 pub fn offer_target() -> Option<Browser> {
     warm();
     let p = PROBE.get()?;
-    p.links.iter().copied().find(|b| *b == p.default)
+    p.links
+        .iter()
+        .copied()
+        .find(|b| *b == p.default && !(*b == Browser::Firefox && firefox_paired()))
 }
 
 /// The browsers the Settings row offers: the default one when it is Chrome or Edge, both when it is something
@@ -370,7 +382,17 @@ pub fn offer_target() -> Option<Browser> {
 /// cache; empty until the probe has finished.
 pub fn settings_links() -> Vec<Browser> {
     warm();
-    PROBE.get().map(|p| p.links.clone()).unwrap_or_default()
+    let paired = firefox_paired();
+    PROBE
+        .get()
+        .map(|p| {
+            p.links
+                .iter()
+                .copied()
+                .filter(|b| !(paired && *b == Browser::Firefox))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A store URL safe to put on a command line.
@@ -510,8 +532,10 @@ mod tests {
             Some(PathBuf::from(r"C:\Program Files\B\m.json"))
         );
         assert_eq!(parse_reg_default("ERROR: not found"), None);
-        assert!(firefox_manifest_path(Path::new("/h"), true)
-            .ends_with("Mozilla/NativeMessagingHosts/io.beebeeb.pass.json"));
+        assert!(
+            firefox_manifest_path(Path::new("/h"), true)
+                .ends_with("Mozilla/NativeMessagingHosts/io.beebeeb.pass.json")
+        );
         assert!(firefox_manifest_path(Path::new("/h"), false).starts_with("/h/.mozilla"));
     }
 
