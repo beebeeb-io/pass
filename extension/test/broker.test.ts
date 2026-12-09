@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { createBroker, isPopup } from '../src/broker.ts'
+import { createBroker, isPopup, pickNewPassword } from '../src/broker.ts'
 import type { Host, Sender } from '../src/broker.ts'
 import { Pass } from '../../ui/src/pass.ts'
 import type { Env, Item, KV, SessionLike } from '../../ui/src/pass.ts'
@@ -271,4 +271,44 @@ test('a worker error carries attemptsLeft to the popup', async () => {
   const fake = { lock: async () => {}, signOut: async () => {}, state: async () => 'locked', unlockWithPin: async () => { throw Object.assign(new Error('pin_wrong'), { attemptsLeft: 2 }) } } as unknown as Pass
   const b = createBroker(fake, host)
   expect(await call(b, { t: 'popup', op: 'unlockWithPin', args: ['1'] }, popup)).toEqual({ ok: false, error: 'pin_wrong', attemptsLeft: 2 })
+})
+
+// ---- pass-firefox-06: a generated password ends as one login with the user name ----
+test('generate -> submit(username) gives one save offer and one item; a second sign-up with another user name is a second login', async () => {
+  const saved: any[] = []
+  const { host } = setup()
+  const pass = await unlockedPass({ saveItem: async (_v: string, _id: string, _r: number, item: any) => { saved.push(item); return 1 } })
+  let n = 0
+  pass.generate = async () => `Gen-${++n}-x7Qp2mZk9Lw`
+  const b = createBroker(pass, host)
+  const site = page('https://new.example/signup', 9)
+  const pw = (await call(b, { t: 'generate' }, site)).password
+  expect(pw.length).toBeGreaterThan(8)
+  expect((await host.store.get(['generated:9']))['generated:9'].password).toBe(pw)
+  // the click capture sends the form; the submit event lands without the user name: still one entry, with the name
+  const first = await call(b, { t: 'submitted', username: 'ann@beebeeb.io', password: pw }, site)
+  expect(first.offer).toMatchObject({ kind: 'new', username: 'ann@beebeeb.io' })
+  await call(b, { t: 'submitted', username: '', password: pw }, site)
+  expect((await host.store.get(['pending:9']))['pending:9'].username).toBe('ann@beebeeb.io')
+  expect((await call(b, { t: 'save' }, site)).ok).toBe(true)
+  expect(saved.length).toBe(1)
+  expect(await host.store.get(['pending:9', 'generated:9'])).toEqual({})
+  // second sign-up, another user name, another generated password
+  const pw2 = (await call(b, { t: 'generate' }, site)).password
+  expect((await call(b, { t: 'submitted', username: 'bob@beebeeb.io', password: pw2 }, site)).offer.kind).toBe('new')
+  await call(b, { t: 'save' }, site)
+  expect(saved.length).toBe(2)
+  await pass.lock()
+  expect(await host.store.get(['generated:9', 'pending:9', 'pendingTabs'])).toEqual({})
+})
+
+test('pickNewPassword: two- and three-field change forms capture the new password', () => {
+  const f = (v: string, autocomplete = '') => ({ v, autocomplete })
+  expect(pickNewPassword([f('old'), f('new')])?.v).toBe('new')
+  expect(pickNewPassword([f('old', 'current-password'), f('new', 'new-password')])?.v).toBe('new')
+  expect(pickNewPassword([f('old'), f('new'), f('new')])?.v).toBe('new')
+  expect(pickNewPassword([f('new', 'new-password'), f('new', 'new-password')])?.v).toBe('new')
+  expect(pickNewPassword([f('new', 'new-password'), f('old', 'current-password')])?.v).toBe('new')
+  expect(pickNewPassword([f('only')])?.v).toBe('only')
+  expect(pickNewPassword([])).toBeUndefined()
 })

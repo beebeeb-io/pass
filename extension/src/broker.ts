@@ -35,6 +35,20 @@ interface FilledFrom { at: number; url: string; vaultId: string; id: string }
 const fkey = (tab: number) => `filled:${tab}`
 const pkey = (tab: number) => `pending:${tab}`
 const ckey = (tab: number) => `pendingcard:${tab}`
+// The password the inline generator made for this tab, per origin. Session storage only (cleared on lock), never a hash on disk.
+interface Generated { at: number; origin: string; password: string }
+const gkey = (tab: number) => `generated:${tab}`
+
+/** The password to capture from a form's filled password fields (document order). A change form has current + new
+ *  (+ confirm): take the field marked new-password, else the one after the first (current) one. Sign-up and login
+ *  forms with one field give that field. */
+export function pickNewPassword<T extends { autocomplete?: string }>(fields: T[]): T | undefined {
+  const marked = fields.find((f) => (f.autocomplete ?? '').toLowerCase().split(/\s+/).includes('new-password'))
+  if (marked) return marked
+  const cur = fields.findIndex((f) => (f.autocomplete ?? '').toLowerCase().split(/\s+/).includes('current-password'))
+  if (cur >= 0 && fields.length > 1) return fields[cur === 0 ? 1 : 0]
+  return fields.length > 1 ? fields[1] : fields[0]
+}
 
 // A pending entry is a plaintext password or card (with CVC) waiting for the save prompt: it must not outlive the
 // unlocked session. chrome.storage.session cannot list keys through `KV`, so the tabs that hold one are indexed here.
@@ -52,7 +66,7 @@ function setPending(store: KV, tab: number, key: string, value: unknown): Promis
 export function clearPending(store: KV): Promise<void> {
   const run = indexQ.then(async () => {
     const tabs = ((await store.get([PTABS]))[PTABS] as number[] | undefined) ?? []
-    await store.remove([...tabs.flatMap((t) => [pkey(t), ckey(t)]), PTABS])
+    await store.remove([...tabs.flatMap((t) => [pkey(t), ckey(t), gkey(t)]), PTABS])
   })
   indexQ = run.catch(() => {})
   return run
@@ -101,7 +115,11 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     return { ok: true }
   }
   if (isNeverOffer(never, url)) return { ok: true, never: true }
-  if (m.t === 'generate') return { ok: true, password: await pass.generate(DEFAULT_GEN) }
+  if (m.t === 'generate') {
+    const password = await pass.generate(DEFAULT_GEN)
+    if (tab >= 0 && (await pass.state()) === 'unlocked') await setPending(store, tab, gkey(tab), { at: Date.now(), origin: new URL(url).origin, password } satisfies Generated)
+    return { ok: true, password }
+  }
   if (m.t === 'list') {
     if (!af.logins) return { ok: true, off: true } as Reply
     if ((await pass.state()) !== 'unlocked') return { ok: true, state: await pass.state() }
@@ -122,7 +140,16 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
   if ((m.t === 'submitted' || m.t === 'pending') && !af.savePrompt) return { ok: true }
   if (m.t === 'submitted') {
     if ((await pass.state()) !== 'unlocked' || !m.password) return { ok: true }
-    const from = (await store.get([fkey(tab)]))[fkey(tab)] as FilledFrom | undefined
+    const origin = new URL(url).origin
+    const got = await store.get([fkey(tab), pkey(tab), gkey(tab)])
+    const from = got[fkey(tab)] as FilledFrom | undefined
+    // A generated password ends as ONE login: a repeat submit of it (the click and the form submit, or a step that lost the
+    // user name) replaces the pending entry, and keeps the user name the earlier submit had.
+    const gen = got[gkey(tab)] as Generated | undefined
+    if (gen && gen.origin === origin && gen.password === m.password && Date.now() - gen.at < PENDING_TTL_MS) {
+      const prev = got[pkey(tab)] as Pending | undefined
+      if (!m.username && prev && prev.url === origin && prev.password === m.password && !prev.addTo) m.username = prev.username
+    }
     if (from && Date.now() - from.at < PENDING_TTL_MS && from.url === new URL(url).origin) {
       const hit = await pass.findLogin(from.vaultId, from.id)
       // Only when the form was sent with that item's own password (the user did not type something else).
@@ -150,7 +177,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: p.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: p.username, host: hostOf(url) } }
   }
   if (m.t === 'dismiss') {
-    await store.remove([pkey(tab), fkey(tab), ckey(tab)])
+    await store.remove([pkey(tab), fkey(tab), ckey(tab), gkey(tab)])
     return { ok: true }
   }
   if (m.t === 'save') {
@@ -166,7 +193,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     // tags, sections, passkeys and attachments stay. Neither goes through the popup's prepareItem, which drops them.
     if (d.kind === 'new') await pass.saveLogin(url, p.username, p.password)
     else if (d.kind === 'update') await pass.updatePassword(url, d.vaultId, d.itemId, p.password)
-    await store.remove([pkey(tab)])
+    await store.remove([pkey(tab), gkey(tab)])
     return { ok: true }
   }
   return { ok: false, error: 'unknown message' }
