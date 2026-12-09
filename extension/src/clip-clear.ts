@@ -4,7 +4,7 @@ export const CLIP_ALARM = 'clip-clear'
 const KEY = 'clip_clear'
 export const CLIP_MS = 30_000
 
-type Rec = { at: number; h: string }
+type Rec = { at: number; h: string; w: number }
 export interface ClipDeps {
   store: { get(k: string): Promise<Record<string, unknown>>; set(o: Record<string, unknown>): Promise<void>; remove(k: string): Promise<void> }
   alarms: { create(n: string, o: { when: number }): void; clear(n: string): void }
@@ -25,14 +25,22 @@ export function createClipClear(d: ClipDeps) {
     if (now() < rec.at) { d.alarms.create(CLIP_ALARM, { when: rec.at }); return } // woken early: re-arm
     await d.store.remove(KEY)
     d.alarms.clear(CLIP_ALARM)
-    try { if ((await hash(await d.clip.readText!())) !== rec.h) return } catch { /* unreadable: clear on the deadline */ }
+    // Where the clipboard can be read (Chrome's offscreen document) clear only a copy that is still ours; where it cannot (Firefox), a user copy has already dropped the record.
+    if (d.clip.readText) { try { if ((await hash(await d.clip.readText())) !== rec.h) return } catch { /* unreadable: clear on the deadline */ } }
     await d.clip.writeText('').catch(() => undefined)
   }
   return {
     async schedule(text: string): Promise<void> {
       const at = now() + CLIP_MS
-      await d.store.set({ [KEY]: { at, h: await hash(text) } satisfies Rec })
+      await d.store.set({ [KEY]: { at, h: await hash(text), w: now() } satisfies Rec })
       d.alarms.create(CLIP_ALARM, { when: at })
+    },
+    /** The user copied something on a page at `when`: if that is after our write, the clipboard is theirs, so drop the pending clear. */
+    async userCopied(when: number = now()): Promise<void> {
+      const rec = (await d.store.get(KEY))[KEY] as Rec | undefined
+      if (!rec || when < rec.w) return
+      await d.store.remove(KEY)
+      d.alarms.clear(CLIP_ALARM)
     },
     /** The alarm fired, or the worker woke: clear if the deadline has passed. */
     run,

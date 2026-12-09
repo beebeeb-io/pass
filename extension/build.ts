@@ -7,7 +7,7 @@ const pkg = '../crates/beebeeb-pass-wasm/pkg'
 await rm(out, { recursive: true, force: true })
 await mkdir(out, { recursive: true })
 const res = await Bun.build({
-  entrypoints: ['src/popup.ts', 'src/vault.ts', 'src/background.ts', 'src/content.ts'],
+  entrypoints: ['src/popup.ts', 'src/vault.ts', 'src/background.ts', 'src/content.ts', 'src/offscreen.ts'],
   outdir: out,
   target: 'browser',
   format: 'esm',
@@ -41,6 +41,7 @@ if (!process.env.BB_API_URL && !process.env.BB_E2E) {
   for (const c of manifest.content_scripts) c.matches = c.matches.filter((m: string) => !local(m))
   for (const w of manifest.web_accessible_resources) w.matches = w.matches.filter((m: string) => !local(m))
 }
+if (!firefox) manifest.permissions.push('offscreen', 'clipboardRead') // Chrome only: the offscreen clipboard document reads back before it clears
 if (firefox) {
   delete manifest.key
   // The bridge content script answers the page's hello; it runs on the same origins externally_connectable listed.
@@ -51,7 +52,7 @@ if (firefox) {
   manifest.browser_specific_settings = { gecko: { id: 'pass@beebeeb.io', strict_min_version: '128.0', data_collection_permissions: { required: ['none'] } } }
 }
 await Bun.write(`${out}/manifest.json`, JSON.stringify(manifest, null, 2))
-for (const f of ['popup.html', 'popup.css']) await cp(f, `${out}/${f}`)
+for (const f of firefox ? ['popup.html', 'popup.css'] : ['popup.html', 'popup.css', 'offscreen.html']) await cp(f, `${out}/${f}`)
 // Shared styles and fonts come from ui/ (flat, so base.css finds fonts/).
 for (const f of new Bun.Glob('*.css').scanSync('../ui/styles')) await cp(`../ui/styles/${f}`, `${out}/${f}`)
 // vault.html links every shared sheet, as the web shell does (base first, the rest sorted).
