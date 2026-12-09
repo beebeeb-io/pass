@@ -1,6 +1,10 @@
 //! Unix socket transport (macOS, Linux). The socket lives in a 0700 per-user directory and every accepted
 //! connection's peer is checked: same uid, and on macOS in release the Team ID signature (see `peer`).
 //! `protect` is the identity: the pair file is 0600 in the user's data dir.
+//!
+//! Release builds keep this link OFF unless the `unix-link` feature is set: on macOS the sandboxed app and
+//! the browser-spawned host never share a socket path, and the pair key sits in clear in browser-pairs.json,
+//! so a same-uid reader could open the vault. Debug builds (and tests) have it on.
 
 use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -11,6 +15,29 @@ use super::{Ipc, Listener, Stream};
 use crate::Peer;
 
 pub struct Unix;
+
+/// Whether the link may run: debug builds, or release with the `unix-link` feature.
+pub(crate) const fn link_allowed(debug: bool, feature: bool) -> bool {
+    debug || feature
+}
+
+fn check_enabled(allowed: bool) -> io::Result<()> {
+    if allowed {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "unix browser link is disabled in this build",
+        ))
+    }
+}
+
+fn enabled() -> io::Result<()> {
+    check_enabled(link_allowed(
+        cfg!(debug_assertions),
+        cfg!(feature = "unix-link"),
+    ))
+}
 
 pub struct UnixAcceptor(UnixListener);
 
@@ -70,6 +97,7 @@ impl Ipc for Unix {
     type Listener = UnixAcceptor;
 
     fn listen(name: &str) -> io::Result<UnixAcceptor> {
+        enabled()?;
         let own = super::peer::own_uid();
         if let Some(dir) = std::path::Path::new(name).parent() {
             super::peer::secure_dir(dir, own)?;
@@ -87,6 +115,7 @@ impl Ipc for Unix {
     }
 
     fn connect(name: &str) -> io::Result<UnixConn> {
+        enabled()?;
         let s = UnixStream::connect(name)?;
         verify_peer(&s)?;
         Ok(UnixConn(s))
@@ -208,6 +237,35 @@ impl Stream for UnixConn {
 mod tests {
     use super::*;
 
+    #[test]
+    fn release_profile_refuses_link() {
+        assert!(!link_allowed(false, false));
+        assert!(link_allowed(false, true));
+        assert!(link_allowed(true, false));
+        assert_eq!(
+            check_enabled(link_allowed(false, false))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+
+    #[cfg(not(any(debug_assertions, feature = "unix-link")))]
+    #[test]
+    fn release_build_refuses_listen_and_connect() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir.path().join("s.sock").to_string_lossy().into_owned();
+        assert_eq!(
+            Unix::listen(&name).err().unwrap().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            Unix::connect(&name).err().unwrap().kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+
+    #[cfg(any(debug_assertions, feature = "unix-link"))]
     #[test]
     fn listen_connect_peer_and_single_owner() {
         let dir = tempfile::tempdir().unwrap();

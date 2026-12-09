@@ -22,6 +22,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [features]
+# Turns the unix browser link on in release builds (off by default; see beebeeb-pass-nm ipc/unix.rs).
+unix-link = ["beebeeb-pass-nm/unix-link"]
 # Local packaging only: skip the Authenticode check on the browser link (never shipped).
 dev-unsigned = ["beebeeb-pass-nm/dev-unsigned"]
 

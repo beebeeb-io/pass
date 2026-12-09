@@ -1,7 +1,8 @@
 //! Who may be on the other end of the unix socket. The socket sits in a 0700 per-user directory
 //! (`secure_dir`), the peer's uid must be ours (`check_uid`), and on macOS a release peer must carry our
 //! Apple Team ID (`mac::verify_team`, bound to the peer's audit token so a reused pid cannot pass). On Linux
-//! the exe path rule in `trust::check` (/proc/<pid>/exe) completes the same bar as the Windows path.
+//! the exe path rule in `trust::check` (/proc/<pid>/exe) only compares paths: any same-uid process can still
+//! connect, so the Linux link is not a trust boundary until the pair key is sealed.
 
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
