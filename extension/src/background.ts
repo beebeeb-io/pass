@@ -9,6 +9,7 @@ import type { Port } from './desktop-pair.ts'
 import { listenPasskeys } from './passkeys-bg.ts'
 import { listenExternal } from './external.ts'
 import { listenLive } from './live-bg.ts'
+import { CLIP_ALARM, createClipClear } from './clip-clear.ts'
 
 const env = chromeEnv()
 const pass = new Pass(env)
@@ -26,6 +27,7 @@ const desktop = createDesktopPair(pass, env, () => {
 
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === LOCK_ALARM) void pass.lock()
+  else if (a.name === CLIP_ALARM) void clipClear.run()
   else if (a.name === KEEPALIVE_ALARM) void keepAlive()
   else desktop.onAlarm(a.name)
 })
@@ -48,6 +50,13 @@ chrome.runtime.onInstalled.addListener((d) => {
 listenExternal()
 void desktop.start()
 
+const clipClear = createClipClear({
+  store: chrome.storage.session as unknown as Parameters<typeof createClipClear>[0]['store'],
+  alarms: { create: (n, o) => void chrome.alarms.create(n, o), clear: (n) => void chrome.alarms.clear(n) },
+  get clip() { return (globalThis as { navigator?: Navigator }).navigator!.clipboard },
+})
+void clipClear.run() // a wake past the deadline (the page was suspended): clear now
+
 const host: Host = {
   extId: chrome.runtime.id,
   pageUrl: (p) => chrome.runtime.getURL(p),
@@ -58,16 +67,13 @@ const host: Host = {
     return t?.id !== undefined && t.url ? { tab: t.id, url: t.url } : undefined
   },
   // Firefox runs this as a page with a DOM: clipboardWrite lets it write, but readText needs a permission we do not ask for,
-  // so the 30 s clear is a timer, cleared only when the text is unreadable or still ours. Chrome's worker has no clipboard:
+  // so the 30 s clear is a stored deadline plus an alarm (a suspended page loses timers), cleared only when the text is unreadable or still ours. Chrome's worker has no clipboard:
   // false sends the content script down its own path.
   async copyText(text) {
     const cb = (globalThis as { navigator?: Navigator }).navigator?.clipboard
     if (!cb?.writeText) return false
     await cb.writeText(text)
-    setTimeout(async () => {
-      try { if ((await cb.readText()) !== text) return } catch { /* unreadable: clear on the timer */ }
-      await cb.writeText('').catch(() => undefined)
-    }, 30_000)
+    await clipClear.schedule(text)
     return true
   },
   async sendToTab(tab, msg) {
