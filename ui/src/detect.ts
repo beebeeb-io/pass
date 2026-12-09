@@ -99,9 +99,9 @@ export function urlMatches(itemUrl: string, pageUrl: string): boolean {
 export function urlMatchesOtp(itemUrl: string, pageUrl: string): boolean {
   const clean = itemUrl.replace(/^([a-z][a-z0-9+.-]*:\/\/)?\*\./i, '$1')
   const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(clean) ? clean : `https://${clean}`
-  const a = hostOf(withScheme), b = hostOf(pageUrl)
+  const a = hostOf(withScheme).replace(/^www\./, ''), b = hostOf(pageUrl)
   if (!a || !b || !fillableUrl(pageUrl) || isPublicSuffix(a)) return false
-  return b === a || b.endsWith('.' + a)
+  return b === a || b.endsWith('.' + a) || b === 'www.' + a
 }
 
 /** Hosts on the never-offer list cover their subdomains. */

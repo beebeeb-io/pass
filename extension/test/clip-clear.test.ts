@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { CLIP_ALARM, CLIP_MS, createClipClear } from '../src/clip-clear.ts'
+import { CLIP_ALARM, CLIP_MS, createClipClear, createOffscreenOps } from '../src/clip-clear.ts'
+import { write as offscreenWrite } from '../src/offscreen.ts'
 
 function setup(clipText: string | Error, canRead = true) {
   const mem: Record<string, unknown> = {}
@@ -63,4 +64,45 @@ test('Chrome path schedules an alarm (stored deadline), not a content timer', as
   expect(src).toContain("'copy'")
   const s = setup('123456'); await s.c.schedule('123456')
   expect(s.alarms[CLIP_ALARM]).toBe(1000 + CLIP_MS)
+})
+
+test('the empty clear goes through setData(\'\') on a one-shot copy listener over a selected space', () => {
+  const calls: string[] = []
+  let listener: ((e: unknown) => void) | undefined
+  const box = { value: '', select: () => calls.push('select:' + box.value), remove: () => calls.push('remove') }
+  const doc = {
+    createElement: () => box, body: { append: () => undefined },
+    addEventListener: (_t: string, f: (e: unknown) => void, o: { once?: boolean }) => { expect(o.once).toBe(true); listener = f },
+    removeEventListener: () => { listener = undefined },
+    execCommand: () => { listener?.({ clipboardData: { setData: (t: string, v: string) => calls.push(`set:${t}:${v}`) }, preventDefault: () => calls.push('prevent') }); return true },
+  }
+  expect(offscreenWrite('', doc as never)).toBe(true)
+  expect(calls).toEqual(['select: ', 'set:text/plain:', 'prevent', 'remove'])
+})
+test('overlapping offscreen operations run one at a time and each closes the document', async () => {
+  const log: string[] = []
+  let open = false
+  const ops = createOffscreenOps({
+    has: async () => open, create: async () => { await Promise.resolve(); log.push('create'); open = true },
+    close: async () => { log.push('close'); open = false },
+    send: async (op, text) => { log.push('send:' + op + ':' + (text ?? '')); return { ok: true, text: 'r' } },
+  })
+  await Promise.all([ops('write', 'a'), ops('read'), ops('write', '')])
+  expect(log).toEqual(['create', 'send:write:a', 'close', 'create', 'send:read:', 'close', 'create', 'send:write:', 'close'])
+})
+test('a failed offscreen operation does not block the next', async () => {
+  let n = 0
+  const ops = createOffscreenOps({ has: async () => true, create: async () => undefined, close: async () => undefined, send: async () => (n++ === 0 ? { ok: false } : { ok: true, text: 'x' }) })
+  await expect(ops('read')).rejects.toThrow()
+  expect(await ops('read')).toBe('x')
+})
+test('the Chrome manifest has offscreen and minimum_chrome_version but no clipboardRead', async () => {
+  const src = await Bun.file(new URL('../build.ts', import.meta.url)).text()
+  expect(src).not.toContain("'clipboardRead'")
+  expect(src).toContain("manifest.permissions.push('offscreen')")
+  expect(src).toContain("minimum_chrome_version = '116'")
+})
+test('credsInForm ignores hidden and invisible inputs', async () => {
+  const src = await Bun.file(new URL('../src/content.ts', import.meta.url)).text()
+  expect(src).toMatch(/i !== el && i\.type !== 'hidden' && visible\(i\)/)
 })

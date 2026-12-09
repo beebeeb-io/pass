@@ -7,8 +7,19 @@ function withBox<T>(f: (box: HTMLTextAreaElement) => T): T {
   document.body.append(box)
   try { return f(box) } finally { box.remove() }
 }
-function write(text: string): boolean {
-  return withBox((box) => { box.value = text; box.select(); return document.execCommand('copy') })
+/** An empty selection copies nothing, so the empty clear selects a space and a one-shot copy listener swaps in ''. */
+export function write(text: string, doc: Document = document): boolean {
+  const box = doc.createElement('textarea')
+  doc.body.append(box)
+  const swap = (e: ClipboardEvent) => { e.clipboardData?.setData('text/plain', ''); e.preventDefault() }
+  try {
+    box.value = text === '' ? ' ' : text
+    box.select()
+    if (text === '') doc.addEventListener('copy', swap, { once: true, capture: true })
+    const ok = doc.execCommand('copy')
+    doc.removeEventListener('copy', swap, true)
+    return ok
+  } finally { box.remove() }
 }
 function read(): string {
   return withBox((box) => { box.focus(); return document.execCommand('paste') ? box.value : (() => { throw new Error('unreadable') })() })

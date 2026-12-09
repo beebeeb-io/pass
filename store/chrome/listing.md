@@ -42,6 +42,9 @@ manager, with sign-in detection, autofill, saving, passkeys and unlock as parts 
   Chrome otherwise) and the retry of the desktop link. Alarms are cleared when the vault locks.
 - activeTab: when the user opens the popup, it reads the URL of the current tab to list the logins for that site, and
   sends the fill command to that tab after the user chooses an item.
+- offscreen: Chrome's service worker has no clipboard, so a hidden offscreen document (reason CLIPBOARD) writes the copied
+  one-time code and clears it 30 seconds later. It is created for the one operation and closed straight after; it
+  shows nothing and reads nothing from the page.
 - clipboardWrite: copies a password, a one-time code or a share link when the user presses Copy.
 - nativeMessaging: talks to the Beebeeb Pass desktop app (native host `io.beebeeb.pass`) on the same computer so the
   extension can unlock from it. It is used only when the user has the desktop app and turned the link on; the

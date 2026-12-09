@@ -46,3 +46,27 @@ export function createClipClear(d: ClipDeps) {
     run,
   }
 }
+
+export interface OffscreenApi {
+  has(): Promise<boolean>
+  create(): Promise<void>
+  close(): Promise<void>
+  send(op: 'write' | 'read', text?: string): Promise<{ ok: boolean; text?: string } | undefined>
+}
+/** One offscreen operation at a time (two overlapping ones would race createDocument and lose a copy); the document is closed after each. */
+export function createOffscreenOps(a: OffscreenApi) {
+  let tail: Promise<unknown> = Promise.resolve()
+  return (op: 'write' | 'read', text?: string): Promise<string> => {
+    const run = async () => {
+      try {
+        if (!(await a.has())) await a.create()
+        const r = await a.send(op, text)
+        if (!r?.ok) throw new Error('clipboard')
+        return r.text ?? ''
+      } finally { await a.close().catch(() => undefined) }
+    }
+    const p = tail.then(run, run)
+    tail = p.catch(() => undefined)
+    return p
+  }
+}

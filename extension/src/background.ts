@@ -9,7 +9,7 @@ import type { Port } from './desktop-pair.ts'
 import { listenPasskeys } from './passkeys-bg.ts'
 import { listenExternal } from './external.ts'
 import { listenLive } from './live-bg.ts'
-import { CLIP_ALARM, createClipClear } from './clip-clear.ts'
+import { CLIP_ALARM, createClipClear, createOffscreenOps } from './clip-clear.ts'
 
 const env = chromeEnv()
 const pass = new Pass(env)
@@ -51,13 +51,12 @@ listenExternal()
 void desktop.start()
 
 // Chrome: the worker has no clipboard, so copy/read/clear go through an offscreen document.
-async function offscreenOp(op: 'write' | 'read', text?: string): Promise<string> {
-  const has = (await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT] })).length > 0
-  if (!has) await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: [chrome.offscreen.Reason.CLIPBOARD], justification: 'Copy a one-time code and clear it after 30 seconds' })
-  const r = (await chrome.runtime.sendMessage({ t: 'offscreen-clip', op, text })) as { ok: boolean; text?: string } | undefined
-  if (!r?.ok) throw new Error('clipboard')
-  return r.text ?? ''
-}
+const offscreenOp = createOffscreenOps({
+  has: async () => (await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT] })).length > 0,
+  create: () => chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: [chrome.offscreen.Reason.CLIPBOARD], justification: 'Copy a one-time code and clear it after 30 seconds' }),
+  close: () => chrome.offscreen.closeDocument(),
+  send: (op, text) => chrome.runtime.sendMessage({ t: 'offscreen-clip', op, text }),
+})
 const offscreenClip = {
   readText: () => offscreenOp('read'),
   writeText: async (t: string) => void (await offscreenOp('write', t)),
@@ -105,6 +104,12 @@ listenLive((m) => chrome.runtime.sendMessage(m))
 chrome.runtime.onMessage.addListener((m, sender) => {
   if (sender.id !== chrome.runtime.id || !sender.tab || !m || m.t !== 'userCopy') return false
   void clipClear.userCopied(typeof m.at === 'number' ? m.at : Date.now())
+  return false
+})
+// The popup copied a code itself (it has a clipboard): arm the same 30 s clear.
+chrome.runtime.onMessage.addListener((m, sender) => {
+  if (sender.id !== chrome.runtime.id || sender.tab || !m || m.t !== 'armClear' || typeof m.text !== 'string') return false
+  void clipClear.schedule(m.text)
   return false
 })
 // The inline menu's Unlock button: open the popup (falls back to the vault tab where openPopup is not allowed).
