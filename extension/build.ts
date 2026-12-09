@@ -41,7 +41,8 @@ if (!process.env.BB_API_URL && !process.env.BB_E2E) {
   for (const c of manifest.content_scripts) c.matches = c.matches.filter((m: string) => !local(m))
   for (const w of manifest.web_accessible_resources) w.matches = w.matches.filter((m: string) => !local(m))
 }
-if (!firefox) manifest.permissions.push('offscreen', 'clipboardRead') // Chrome only: the offscreen clipboard document reads back before it clears
+// Chrome only: the offscreen clipboard document. No clipboardRead (it changes the install warning and disables the extension on update).
+if (!firefox) { manifest.permissions.push('offscreen'); manifest.minimum_chrome_version = '116' }
 if (firefox) {
   delete manifest.key
   // The bridge content script answers the page's hello; it runs on the same origins externally_connectable listed.

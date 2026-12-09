@@ -391,9 +391,11 @@ impl<S: Stream> Shared<S> {
             return None;
         }
         let peer = stream.peer().ok()?;
-        trust::check_host(&peer, &app_dir)
-            .is_trusted()
-            .then_some(browser)
+        let trusted = trust::check_host(&peer, &app_dir).is_trusted();
+        if trusted && origin == crate::browsers::FIREFOX_ID {
+            crate::browsers::mark_firefox_paired();
+        }
+        trusted.then_some(browser)
     }
 
     fn session(self: &Arc<Self>, id: u64, browser: &str, conn: &Conn<S>, stream: &mut S) {

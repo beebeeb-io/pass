@@ -320,7 +320,7 @@ async function vaultScreen() {
   const kinds: (ItemType | 'all' | 'codes')[] = ['all', ...(Object.keys(GROUP_LABEL) as ItemType[]).filter((t) => rows.some((r) => r.item.type === t)), ...(hasCodes ? ['codes' as const] : [])]
   const chipLabel = (t: string) => (t === 'all' ? 'All' : t === 'codes' ? 'Codes' : GROUP_LABEL[t as ItemType])
   const quickCopy = async (r: ItemRow) => {
-    try { const st = await pass.totp(r.item.totp!); await navigator.clipboard.writeText(st.code); await pass.touch(); void pass.recordUse(vault.id, r.id, usageKey(r.item), Date.now()); toast('Code copied') }
+    try { const st = await pass.totp(r.item.totp!); await navigator.clipboard.writeText(st.code); armClear(st.code); await pass.touch(); void pass.recordUse(vault.id, r.id, usageKey(r.item), Date.now()); toast('Code copied') }
     catch { toast('Could not copy') }
   }
   const row = (r: ItemRow, code = false) => h('button', { class: 'row' + (code ? ' quick' : ''), title: code ? 'Copy code' : '', onclick: () => (code && r.item.totp ? void quickCopy(r) : open(r)) },
@@ -423,6 +423,8 @@ function generatorScreen(back: () => void) {
 
 const lockBtn = () => h('button', { class: 'ib', type: 'button', title: 'Lock', 'aria-label': 'Lock', onclick: async () => { await pass.lock(); await render() } }, icon('lock'))
 
+/** A code copied from the popup arms the same 30 s clear the background runs. */
+const armClear = (text: string) => { try { void chrome.runtime.sendMessage({ t: 'armClear', text }) } catch { /* no background */ } }
 function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
   onEsc = back
   let it: Item = r.item
@@ -445,7 +447,7 @@ function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
     }
     const code = (secret: string) => h('div', { class: 'field' }, h('div', { class: 'k' }, 'One-time code'),
       h('div', { class: 'box' }, totpLive(secret, (c, rg) => h('span', { class: 'codebox' }, h('span', { class: 'v big' }, groupCode(c)), rg)),
-        h('div', { class: 'actions' }, iconBtn('copy', 'Copy code', () => void pass.totp(secret).then((st) => copy(st.code))))))
+        h('div', { class: 'actions' }, iconBtn('copy', 'Copy code', () => void pass.totp(secret).then((st) => copy(st.code).then(() => armClear(st.code)))))))
     const scrolled = [document.scrollingElement, app.querySelector?.('.screen')].map((e) => (e as HTMLElement | null)?.scrollTop ?? 0)
     show(
       h('div', { class: 'bar' }, h('button', { class: 'link back', onclick: back }, icon('back', 14), 'Back'),

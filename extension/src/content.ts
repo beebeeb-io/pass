@@ -27,7 +27,7 @@ function info(el: HTMLInputElement): FieldInfo {
 }
 /** The form (or page) holds a password field or another username-like field. */
 function credsInForm(el: HTMLInputElement): boolean {
-  return inputsIn(scopeOf(el)).some((i) => i !== el && (i.type === 'password' ||
+  return inputsIn(scopeOf(el)).some((i) => i !== el && i.type !== 'hidden' && visible(i) && (i.type === 'password' ||
     /user|login|e-?mail|account|identifier/.test(`${i.name} ${i.id} ${i.autocomplete}`.toLowerCase())))
 }
 /** A run of 4..8 adjacent visible single-character inputs (a code split over boxes) that contains `el`. */
