@@ -23,7 +23,21 @@ const sendKind = (m: KindMsg): Promise<KindReply> => send(m as unknown as Msg) a
 function info(el: HTMLInputElement): FieldInfo {
   const lbl = el.labels?.[0]?.textContent ?? ''
   return { type: (el.type || 'text').toLowerCase(), name: el.name, id: el.id, autocomplete: el.autocomplete,
-    placeholder: el.placeholder, label: `${el.getAttribute('aria-label') ?? ''} ${lbl}`.trim(), maxLength: el.maxLength }
+    placeholder: el.placeholder, label: `${el.getAttribute('aria-label') ?? ''} ${lbl}`.trim(), maxLength: el.maxLength,
+    inputMode: el.inputMode.toLowerCase(), splitBox: el.maxLength === 1 && inSplitRun(el) }
+}
+/** A run of 4..8 adjacent visible single-character inputs (a code split over boxes) that contains `el`. */
+function inSplitRun(el: HTMLInputElement): boolean {
+  const boxType = (i: HTMLInputElement) => ['text', 'tel', 'number', ''].includes((i.type || 'text').toLowerCase())
+  const all = inputsIn(scopeOf(el)).filter((i) => i.type !== 'hidden')
+  const at = all.indexOf(el)
+  if (at < 0) return false
+  const box = (i: HTMLInputElement | undefined) => !!i && i.maxLength === 1 && boxType(i) && !i.disabled && !i.readOnly && visible(i)
+  let lo = at, hi = at
+  while (box(all[lo - 1])) lo--
+  while (box(all[hi + 1])) hi++
+  const n = hi - lo + 1
+  return n >= 4 && n <= 8
 }
 const visible = (el: HTMLElement) => {
   const r = el.getBoundingClientRect(), chain: CSSStyleDeclaration[] = []
@@ -224,7 +238,7 @@ async function openMenu(input: HTMLInputElement, role: Role) {
   const fillFrom = async (it: { vaultId: string; id: string }) => {
     const r = await send({ t: 'fill', vaultId: it.vaultId, id: it.id })
     closeMenu()
-    if (r.ok && r.data) fillLogin(input, r.data.username, r.data.password)
+    if (r.ok && r.data) { fillLogin(input, r.data.username, r.data.password); void copyCode(it) }
     else toast(r.error === 'locked' ? 'Pass is locked' : 'Could not fill')
   }
 
@@ -340,6 +354,19 @@ async function openKindMenu(input: HTMLInputElement, kind: FillKind) {
     b.append(el('span', 'tile', (it.title.trim()[0] ?? '?').toUpperCase()), tx, ret)
     body.append(b)
   }
+}
+
+/** After a login fill: if the login has a one-time code (and codes are on), copy the current one; clear it after 30 s if still ours. */
+async function copyCode(it: { vaultId: string; id: string }) {
+  try {
+    const f = await sendKind({ t: 'fillKind', kind: 'totp', vaultId: it.vaultId, id: it.id })
+    const code = f.ok ? f.values?.otp : undefined
+    if (!code) return
+    await navigator.clipboard.writeText(code)
+    setTimeout(async () => {
+      try { if ((await navigator.clipboard.readText()) === code) await navigator.clipboard.writeText('') } catch { /* cannot read: leave it */ }
+    }, 30_000)
+  } catch { /* no code, or the clipboard is blocked */ }
 }
 
 const fillAction = (role: Role): { kind: FillKind } | undefined => (role === 'otp' ? { kind: 'totp' } : undefined)

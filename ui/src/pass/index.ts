@@ -186,7 +186,7 @@ export class Pass implements PassApi {
   setSetting<K extends SettingKey>(key: K, value: Settings[K]): Promise<void> { return settings.setSetting(this.core, key, value) }
 
   // ---- browser fill / save (used by the background worker for the content script) ----
-  matches(pageUrl: string): Promise<LoginMatch[]> { return items.matches(this.core, pageUrl) }
+  matches(pageUrl: string, otp = false): Promise<LoginMatch[]> { return items.matches(this.core, pageUrl, otp) }
   allLogins(): Promise<LoginMatch[]> { return items.allLogins(this.core) }
   findLogin(vaultId: string, itemId: string): Promise<LoginMatch | undefined> { return items.findLogin(this.core, vaultId, itemId) }
   fillData(vaultId: string, itemId: string, pageUrl: string): Promise<FillData> { return items.fillData(this.core, vaultId, itemId, pageUrl) }
