@@ -6,9 +6,8 @@
 import { logoMark } from '../../ui/src/logo.ts'
 import { classify, formKind } from '../../ui/src/detect.ts'
 import type { FieldInfo, Role } from '../../ui/src/detect.ts'
-import { classifyFill, clickSafe, fillableBox, opensMenu } from './detect.ts'
+import { classifyFill, clickSafe, fillableBox, opensMenu, pickNewPassword } from './detect.ts'
 import type { FillKind, FillRole, KindMsg, KindReply } from './detect.ts'
-import { pickNewPassword } from './broker.ts'
 import { startPasskeyBridge } from './passkeys-content.ts'
 import type { FillPickMsg, MenuItem, Msg, Reply } from './messages.ts'
 
