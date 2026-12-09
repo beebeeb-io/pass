@@ -359,9 +359,9 @@ async function openKindMenu(input: HTMLInputElement, kind: FillKind) {
 /** After a login fill: if the login has a one-time code (and codes are on), copy the current one; clear it after 30 s if still ours. */
 async function copyCode(it: { vaultId: string; id: string }) {
   try {
-    const f = await sendKind({ t: 'fillKind', kind: 'totp', vaultId: it.vaultId, id: it.id })
+    const f = await sendKind({ t: 'fillKind', kind: 'totp', vaultId: it.vaultId, id: it.id, copy: true } as KindMsg)
     const code = f.ok ? f.values?.otp : undefined
-    if (!code) return
+    if (!code || f.copied) return // copied (and later cleared) by the background page, which Firefox lets write and clear
     await navigator.clipboard.writeText(code)
     setTimeout(async () => {
       try { if ((await navigator.clipboard.readText()) === code) await navigator.clipboard.writeText('') } catch { /* cannot read: leave it */ }

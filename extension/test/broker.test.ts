@@ -312,3 +312,22 @@ test('pickNewPassword: two- and three-field change forms capture the new passwor
   expect(pickNewPassword([f('only')])?.v).toBe('only')
   expect(pickNewPassword([])).toBeUndefined()
 })
+
+test('overlapping broker calls are serialised: the usage record of a fill ends before the next message enters the session', async () => {
+  const pass = await unlockedPass()
+  let inRecord = false, overlap = false
+  const rec = pass.recordUse.bind(pass)
+  pass.recordUse = async (...a: Parameters<typeof rec>) => { inRecord = true; await new Promise((r) => setTimeout(r, 30)); try { return await rec(...a) } finally { inRecord = false } }
+  const state = pass.state.bind(pass)
+  pass.state = async () => { if (inRecord) overlap = true; return state() }
+  const { host } = setup()
+  await host.settings.set({ autofill: { logins: true } }).catch(() => {})
+  const b = createBroker(pass, host)
+  const web = page('https://bank.example/login')
+  inRecord = false; overlap = false
+  const fill = call(b, { t: 'fill', vaultId: 'v', id: 'bank' }, web)
+  const next = call(b, { t: 'list' }, web) // sent right after, as the code fetch is
+  const [f] = await Promise.all([fill, next])
+  expect(f.ok).toBe(true)
+  expect(overlap).toBe(false)
+})

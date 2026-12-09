@@ -26,6 +26,9 @@ export interface Host {
   activeWebTab(): Promise<{ tab: number; url: string } | undefined>
   /** Message one tab's content script. Resolves to its reply. */
   sendToTab(tab: number, msg: unknown): Promise<{ ok: boolean; error?: string } | undefined>
+  /** Put text on the clipboard from where the browser allows it (Firefox: the background page, with clipboardWrite) and clear it
+   *  later. Absent or false where only the content script can (Chrome's service worker has no clipboard). */
+  copyText?(text: string): Promise<boolean>
 }
 export const PENDING_TTL_MS = 120_000
 
@@ -134,7 +137,9 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     // Re-check the site match here: a compromised page cannot ask for another site's login.
     const hit = (await liveMatches(pass, url)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
     if (!hit) throw new Error('no matching login for this site')
-    void pass.recordUse(hit.vaultId, hit.row.id, usageKey(hit.row.item, url), Date.now())
+    // Awaited, inside the queue: a fire-and-forget call would still be running in the wasm object when the next message (the
+    // code fetch right after a fill) enters it, and wasm-bindgen throws "recursive use of an object".
+    await pass.recordUse(hit.vaultId, hit.row.id, usageKey(hit.row.item, url), Date.now()).catch(() => undefined)
     return { ok: true, data: loginCreds(hit.row.item) }
   }
   if ((m.t === 'submitted' || m.t === 'pending') && !af.savePrompt) return { ok: true }
@@ -210,7 +215,7 @@ async function listKind(pass: Pass, _kind: FillKind, url: string): Promise<KindI
     vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username }))
 }
 
-async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: string, tab: number): Promise<KindReply> {
+async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: string, tab: number, copyText?: Host['copyText']): Promise<KindReply> {
   const af = await readAutofill(settings)
   if (isNeverOffer(await pass.neverOfferList(), url)) return { ok: true, never: true }
   const state = await pass.state()
@@ -222,7 +227,10 @@ async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: 
     if (typeof m.vaultId !== 'string' || typeof m.id !== 'string') return { ok: false, error: 'bad request' }
     const hit = (await liveMatches(pass, url, true)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
     if (!hit?.row.item.totp) throw new Error('no matching login for this site')
-    return { ok: true, values: { otp: (await pass.totp(hit.row.item.totp)).code } }
+    const code = (await pass.totp(hit.row.item.totp)).code
+    // `copy`: the login fill wants the code on the clipboard. Done here when the host can; else the content script writes it.
+    const copied = (m as { copy?: boolean }).copy && copyText ? await copyText(code).catch(() => false) : false
+    return { ok: true, values: { otp: code }, ...(copied ? { copied } : {}) } as KindReply
   }
   if (state !== 'unlocked' || !af.savePrompt) return { ok: true }
   const cardOffer = async (p: PendingCard): Promise<CardOffer | undefined> => {
@@ -287,7 +295,7 @@ async function handlePick(pass: Pass, host: Host, m: PopupMsg): Promise<PopupRep
   const c = loginCreds(hit.row.item)
   const r = await host.sendToTab(t.tab, { t: 'fillpick', origin: new URL(t.url).origin, username: c.username, password: c.password })
   if (!r?.ok) return { ok: false, error: r?.error ?? 'Open the sign-in form on that tab first.' }
-  void pass.recordUse(vaultId, itemId, usageKey(hit.row.item, t.url), Date.now())
+  await pass.recordUse(vaultId, itemId, usageKey(hit.row.item, t.url), Date.now()).catch(() => undefined)
   await host.store.set({ [fkey(t.tab)]: { at: Date.now(), url: new URL(t.url).origin, vaultId, id: itemId } satisfies FilledFrom })
   return { ok: true, value: null }
 }
@@ -375,7 +383,7 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
       const run = serial(async () => {
         // Backstop for a lock that did not come through pass.lock (the desktop app locking us): nothing pending survives it.
         if ((await pass.state()) !== 'unlocked') await host.store.remove([pkey(tab), ckey(tab)])
-        return (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab) : handle(pass, host.store, host.settings, m as Msg, url, tab)
+        return (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab, host.copyText) : handle(pass, host.store, host.settings, m as Msg, url, tab)
       })
       run.then(send, (e) =>
         send({ ok: false, error: e instanceof Locked ? 'locked' : (e as Error).message } satisfies Reply))

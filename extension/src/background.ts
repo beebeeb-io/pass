@@ -57,6 +57,19 @@ const host: Host = {
     const [t] = await chrome.tabs.query({ active: true, currentWindow: true })
     return t?.id !== undefined && t.url ? { tab: t.id, url: t.url } : undefined
   },
+  // Firefox runs this as a page with a DOM: clipboardWrite lets it write, but readText needs a permission we do not ask for,
+  // so the 30 s clear is a timer, cleared only when the text is unreadable or still ours. Chrome's worker has no clipboard:
+  // false sends the content script down its own path.
+  async copyText(text) {
+    const cb = (globalThis as { navigator?: Navigator }).navigator?.clipboard
+    if (!cb?.writeText) return false
+    await cb.writeText(text)
+    setTimeout(async () => {
+      try { if ((await cb.readText()) !== text) return } catch { /* unreadable: clear on the timer */ }
+      await cb.writeText('').catch(() => undefined)
+    }, 30_000)
+    return true
+  },
   async sendToTab(tab, msg) {
     try { return await chrome.tabs.sendMessage(tab, msg, { frameId: 0 }) } catch { return undefined }
   },
