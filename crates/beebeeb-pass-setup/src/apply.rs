@@ -15,6 +15,7 @@ use windows::core::{GUID, HSTRING, Interface, PCWSTR};
 
 use crate::plan::*;
 
+#[derive(Debug)]
 pub struct Failure {
     pub code: u8,
     pub message: String,

@@ -136,6 +136,7 @@ fn https_bundle_in(text: &str) -> Option<String> {
 }
 
 /// Where Firefox looks for our native-messaging host manifest (macOS, Linux). None on Windows (registry).
+#[cfg(any(not(windows), test))]
 pub fn firefox_manifest_path(home: &Path, macos: bool) -> PathBuf {
     if macos {
         home.join("Library/Application Support/Mozilla/NativeMessagingHosts/io.beebeeb.pass.json")
