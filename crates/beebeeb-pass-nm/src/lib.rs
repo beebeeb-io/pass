@@ -73,6 +73,7 @@ where
         match n.as_str() {
             "msedge.exe" => return "edge",
             "chrome.exe" => return "chrome",
+            "firefox.exe" => return "firefox",
             _ => {}
         }
     }
@@ -166,6 +167,7 @@ mod tests {
             "edge"
         );
         assert_eq!(browser_from_chain(["chrome.exe"]), "chrome");
+        assert_eq!(browser_from_chain(["cmd.exe", "Firefox.exe"]), "firefox");
         assert_eq!(browser_from_chain(["cmd.exe", "explorer.exe"]), "other");
         assert_eq!(browser_from_chain(Vec::<String>::new()), "other");
     }

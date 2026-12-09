@@ -167,11 +167,75 @@ pub fn firefox_origin_ok(origin: &str, manifest: &str, host: &Path) -> bool {
     path_ok && ids_ok && m.get("allowed_origins").is_none()
 }
 
-/// Reads the Firefox manifest of this user and applies [`firefox_origin_ok`] (macOS and Linux; Windows: no).
-pub fn firefox_hello_allowed(origin: &str, host: &Path) -> bool {
-    if origin != FIREFOX_ID || cfg!(windows) {
+/// Where the Windows installer registers the Firefox host: the key's default value is the manifest path.
+pub const FIREFOX_REG_KEY: &str = r"HKCU\Software\Mozilla\NativeMessagingHosts\io.beebeeb.pass";
+
+/// Lookup of the Firefox manifest path in the registry (a trait so tests need no Windows).
+pub trait ManifestRegistry {
+    fn manifest_path(&self) -> Option<PathBuf>;
+}
+
+/// Parses `reg query <key> /ve` output: `    (Default)    REG_SZ    C:\path\manifest.json`.
+pub fn parse_reg_default(out: &str) -> Option<PathBuf> {
+    out.lines().find_map(|l| {
+        let (_, v) = l.split_once("REG_SZ")?;
+        let v = v.trim();
+        (!v.is_empty()).then(|| PathBuf::from(v))
+    })
+}
+
+/// Windows decision. With a manifest in the registry it must pass [`firefox_origin_ok`]; read errors fail.
+/// Without a registry entry the bare id is accepted, because the Authenticode `check_host` that follows
+/// still has to pass.
+pub fn firefox_hello_allowed_win(
+    origin: &str,
+    host: &Path,
+    reg: &dyn ManifestRegistry,
+    read: &dyn Fn(&Path) -> Option<String>,
+) -> bool {
+    if origin != FIREFOX_ID {
         return false;
     }
+    match reg.manifest_path() {
+        Some(p) => read(&p).is_some_and(|t| firefox_origin_ok(origin, &t, host)),
+        None => true,
+    }
+}
+
+#[cfg(windows)]
+struct WinRegistry;
+
+#[cfg(windows)]
+impl ManifestRegistry for WinRegistry {
+    fn manifest_path(&self) -> Option<PathBuf> {
+        use std::os::windows::process::CommandExt;
+        const NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("reg")
+            .args(["query", FIREFOX_REG_KEY, "/ve"])
+            .creation_flags(NO_WINDOW)
+            .output()
+            .ok()?;
+        parse_reg_default(&String::from_utf8_lossy(&out.stdout))
+    }
+}
+
+/// Reads the Firefox manifest of this user and applies [`firefox_origin_ok`] (Windows: via the registry path).
+pub fn firefox_hello_allowed(origin: &str, host: &Path) -> bool {
+    if origin != FIREFOX_ID {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        firefox_hello_allowed_win(origin, host, &WinRegistry, &|p| {
+            std::fs::read_to_string(p).ok()
+        })
+    }
+    #[cfg(not(windows))]
+    firefox_hello_allowed_unix(origin, host)
+}
+
+#[cfg(not(windows))]
+fn firefox_hello_allowed_unix(origin: &str, host: &Path) -> bool {
     let Some(home) = std::env::var_os("HOME") else {
         return false;
     };
@@ -396,6 +460,56 @@ mod tests {
         assert!(!firefox_origin_ok("pass@beebeeb.io", "nope", host));
         let two = good.replace("[\"pass@beebeeb.io\"]", "[\"pass@beebeeb.io\",\"x@y\"]");
         assert!(!firefox_origin_ok("pass@beebeeb.io", &two, host));
+    }
+
+    struct Reg(Option<PathBuf>);
+    impl ManifestRegistry for Reg {
+        fn manifest_path(&self) -> Option<PathBuf> {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn windows_firefox_hello_registry() {
+        let host = Path::new(r"C:\App\beebeeb-pass-nm.exe");
+        let good = format!(
+            r#"{{"path":{:?},"allowed_extensions":["{}"]}}"#,
+            host.to_str().unwrap(),
+            FIREFOX_ID
+        );
+        let read_good = |_: &Path| Some(good.clone());
+        let read_none = |_: &Path| None;
+        let reg = Reg(Some(PathBuf::from("m.json")));
+        assert!(firefox_hello_allowed_win(
+            FIREFOX_ID, host, &reg, &read_good
+        ));
+        assert!(!firefox_hello_allowed_win("x@y.io", host, &reg, &read_good));
+        // registered but unreadable or pointing at another host: refuse
+        assert!(!firefox_hello_allowed_win(
+            FIREFOX_ID, host, &reg, &read_none
+        ));
+        let other = Path::new(r"C:\Evil\h.exe");
+        assert!(!firefox_hello_allowed_win(
+            FIREFOX_ID, other, &reg, &read_good
+        ));
+        // no registry entry: bare id accepted (check_host follows)
+        let none = Reg(None);
+        assert!(firefox_hello_allowed_win(
+            FIREFOX_ID, host, &none, &read_none
+        ));
+        assert!(!firefox_hello_allowed_win(
+            "x@y.io", host, &none, &read_none
+        ));
+    }
+
+    #[test]
+    fn reg_default_parses() {
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\X\r\n    (Default)    REG_SZ    C:\\Program Files\\B\\m.json\r\n\r\n";
+        assert_eq!(
+            parse_reg_default(out),
+            Some(PathBuf::from(r"C:\Program Files\B\m.json"))
+        );
+        assert_eq!(parse_reg_default("ERROR: not found"), None);
         assert!(firefox_manifest_path(Path::new("/h"), true)
             .ends_with("Mozilla/NativeMessagingHosts/io.beebeeb.pass.json"));
         assert!(firefox_manifest_path(Path::new("/h"), false).starts_with("/h/.mozilla"));
