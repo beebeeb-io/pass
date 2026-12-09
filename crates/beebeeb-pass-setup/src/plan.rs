@@ -148,7 +148,9 @@ pub fn firefox_unix_plan(manifest_path: &str, host_path: &str) -> Vec<Action> {
 pub fn chrome_manifest_path_unix(home: &str, macos: bool) -> String {
     let home = home.trim_end_matches('/');
     if macos {
-        format!("{home}/Library/Application Support/Google/Chrome/NativeMessagingHosts/{MANIFEST_FILE}")
+        format!(
+            "{home}/Library/Application Support/Google/Chrome/NativeMessagingHosts/{MANIFEST_FILE}"
+        )
     } else {
         format!("{home}/.config/google-chrome/NativeMessagingHosts/{MANIFEST_FILE}")
     }
