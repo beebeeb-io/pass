@@ -10,7 +10,7 @@ use beebeeb_pass::pair::AppState;
 impl State {
     /// Start the service over `dir`. Its threads reach the window through `inbox` and `wake`; the unlock
     /// secrets are read from the session at send time.
-    #[cfg_attr(not(windows), allow(dead_code))] // Windows starts it in `new`; tests start it by hand
+    #[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))] // started in `new`; tests start it by hand
     pub(crate) fn start_browsers(&mut self, dir: PathBuf) {
         let (inbox, wake) = (self.inbox.clone(), self.wake.clone());
         let notify = Box::new(move |e: BrowserEvent| {
