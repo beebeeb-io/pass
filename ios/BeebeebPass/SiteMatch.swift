@@ -156,7 +156,8 @@ enum Site {
     nonisolated static func offersCode(saved url: String, onHost host: String) -> Bool {
         guard let s = parts(of: url), !host.isEmpty, !isPublicSuffix(s.host) else { return false }
         let h = host.lowercased()
-        return h == s.host || h.hasSuffix("." + s.host)
+        // A single-label saved host (`localhost`, `com`) offers a code only on itself, never on its "subdomains".
+        return h == s.host || (s.host.contains(".") && h.hasSuffix("." + s.host))
     }
 
     /// The group a saved URL falls in for the asking page (the ranking rule below), nil when it does not match at all.

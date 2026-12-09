@@ -44,5 +44,29 @@ final class OneTimeCodeTests: XCTestCase {
         XCTAssertEqual(code.count, 6); XCTAssertTrue(code.allSatisfy(\.isNumber))
         AutoFillModel.copyCode(secret: "", now: now, board: board)
         XCTAssertEqual(board.string, code, "an empty secret copies nothing")
+        let o = AutoFillModel.codeOptions(now: now)
+        XCTAssertEqual(o[.localOnly] as? Bool, true)
+        XCTAssertEqual(o[.expirationDate] as? Date, now.addingTimeInterval(60))
+    }
+
+    func testCodeCopiedOnlyWhenAnOfferingSiteMatchesThePageHost() {
+        let s = "GEZDGNBVGY3TQOJQ"
+        XCTAssertEqual(AutoFillModel.codeSecret(totp: s, urls: ["https://login.bank.com"], host: "login.bank.com"), s)
+        XCTAssertNil(AutoFillModel.codeSecret(totp: s, urls: ["https://login.bank.com"], host: "evil.bank.com"))
+        XCTAssertNil(AutoFillModel.codeSecret(totp: s, urls: ["https://bank.com"], host: ""))
+        XCTAssertNil(AutoFillModel.codeSecret(totp: nil, urls: ["https://bank.com"], host: "bank.com"))
+        XCTAssertNil(AutoFillModel.codeSecret(totp: s, urls: [], host: "bank.com"))
+    }
+
+    func testSingleLabelSavedHostOffersCodeOnlyOnItself() {
+        XCTAssertTrue(Site.offersCode(saved: "http://localhost", onHost: "localhost"))
+        XCTAssertFalse(Site.offersCode(saved: "http://localhost", onHost: "evil.localhost"))
+    }
+
+    func testDropUnlockedClearsPendingCodeAndPrompt() {
+        let m = AutoFillModel(host: "", pick: { _, _ in }, cancel: {})
+        m.fillTotp = "X"
+        m.dropUnlocked()
+        XCTAssertNil(m.fillTotp)
     }
 }

@@ -582,7 +582,7 @@ final class AutoFillModel: ObservableObject {
         // No open session (the debug seeds): the row holds what it holds.
         guard let s = openSession else {
             let (user, password) = (r.user, r.password)
-            fillTotp = r.totp
+            fillTotp = Self.codeSecret(totp: r.totp, urls: r.urls, host: page.host)
             finish(r) { [weak self] in self?.fillLogin(user, password) }
             return
         }
@@ -593,7 +593,7 @@ final class AutoFillModel: ObservableObject {
             picking = false
             switch read {
             case .found(let user, let password, let totp):
-                fillTotp = totp
+                fillTotp = Self.codeSecret(totp: totp, urls: r.urls, host: page.host)
                 if Site.needsWebsite(urls: r.urls, page: page) {
                     addSitePrompt = AddSitePrompt(item: r, user: user, password: password)
                 } else {
@@ -639,7 +639,7 @@ final class AutoFillModel: ObservableObject {
     enum LoginRead: Sendable { case found(user: String, password: String, totp: String?), noPassword, gone }
 
     /// The TOTP secret of the login being filled (nil: it has none). Only held until `fillLogin`; never logged.
-    private var fillTotp: String?
+    var fillTotp: String?
 
     /// Hands the login back, after putting its current one-time code on the pasteboard when it has a TOTP secret (iOS shows the
     /// code bar only for a field it knows is a code field; after the password fill the next screen's code field can paste it).
@@ -649,12 +649,24 @@ final class AutoFillModel: ObservableObject {
         pick(user, password)
     }
 
+    /// The secret to copy after a fill: only when one of the login's saved sites offers a code on the page's host
+    /// (a login matched by registrable domain, "used here" or search does not); nothing for an empty host.
+    nonisolated static func codeSecret(totp: String?, urls: [String], host: String) -> String? {
+        guard let t = totp, !t.isEmpty, !host.isEmpty, urls.contains(where: { Site.offersCode(saved: $0, onHost: host) }) else { return nil }
+        return t
+    }
+
+    /// Pasteboard options of a copied code: this device only (no Universal Clipboard), gone after 60 seconds.
+    nonisolated static func codeOptions(now: Date) -> [UIPasteboard.OptionsKey: Any] {
+        [.localOnly: true, .expirationDate: now.addingTimeInterval(60)]
+    }
+
     /// This device only (no Universal Clipboard), gone after 60 seconds. Nothing is copied for a missing or unreadable secret.
     nonisolated static func copyCode(secret: String, now: Date = .now, board: UIPasteboard = .general) {
         guard !secret.isEmpty,
               let c = try? totpState(secretOrUri: secret, unixSecs: UInt64(max(0, now.timeIntervalSince1970))) else { return }
         board.setItems([["public.utf8-plain-text": c.code]],
-                       options: [.localOnly: true, .expirationDate: now.addingTimeInterval(60)])
+                       options: codeOptions(now: now))
     }
 
     /// The picked login's user name and password (`PassItem.username` / `password`, the CredentialFields rule), read from
@@ -1118,6 +1130,7 @@ final class AutoFillModel: ObservableObject {
         if !all.isEmpty { all = [] }
         if !usages.isEmpty { usages = [] }
         saveCandidates = []; saveTarget = nil
+        fillTotp = nil; addSitePrompt = nil
         textItem = nil; textOptions = []
     }
 
