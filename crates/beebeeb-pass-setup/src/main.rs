@@ -67,7 +67,8 @@ fn main() -> ExitCode {
 fn main() -> ExitCode {
     use beebeeb_pass_setup::apply;
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let quiet = args.iter().any(|a| a == "--quiet");
+    // `--extract` is a scripted mode (the signing guard runs it): never show a message box.
+    let quiet = args.iter().any(|a| a == "--quiet" || a == "--extract");
     let result = apply::run(&args, quiet);
     match result {
         Ok(msg) => {
