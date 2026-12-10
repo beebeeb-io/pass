@@ -26,6 +26,9 @@ export interface Host {
   activeWebTab(): Promise<{ tab: number; url: string } | undefined>
   /** Message one tab's content script. Resolves to its reply. */
   sendToTab(tab: number, msg: unknown): Promise<{ ok: boolean; error?: string } | undefined>
+  /** Put text on the clipboard from where the browser allows it (Firefox: the background page, with clipboardWrite) and clear it
+   *  later. Absent or false where only the content script can (Chrome's service worker has no clipboard). */
+  copyText?(text: string): Promise<boolean>
 }
 export const PENDING_TTL_MS = 120_000
 
@@ -35,6 +38,9 @@ interface FilledFrom { at: number; url: string; vaultId: string; id: string }
 const fkey = (tab: number) => `filled:${tab}`
 const pkey = (tab: number) => `pending:${tab}`
 const ckey = (tab: number) => `pendingcard:${tab}`
+// The password the inline generator made for this tab, per origin. Session storage only (cleared on lock), never a hash on disk.
+interface Generated { at: number; origin: string; password: string }
+const gkey = (tab: number) => `generated:${tab}`
 
 // A pending entry is a plaintext password or card (with CVC) waiting for the save prompt: it must not outlive the
 // unlocked session. chrome.storage.session cannot list keys through `KV`, so the tabs that hold one are indexed here.
@@ -52,7 +58,7 @@ function setPending(store: KV, tab: number, key: string, value: unknown): Promis
 export function clearPending(store: KV): Promise<void> {
   const run = indexQ.then(async () => {
     const tabs = ((await store.get([PTABS]))[PTABS] as number[] | undefined) ?? []
-    await store.remove([...tabs.flatMap((t) => [pkey(t), ckey(t)]), PTABS])
+    await store.remove([...tabs.flatMap((t) => [pkey(t), ckey(t), gkey(t)]), PTABS])
   })
   indexQ = run.catch(() => {})
   return run
@@ -74,8 +80,8 @@ export async function readAutofill(settings: KV): Promise<Autofill> {
   return { logins: a.enabled, cards: false, identities: false, totp: a.enabled, savePrompt: a.offerSave }
 }
 /** Logins for this page that may be offered: trashed and archived items never are. */
-async function liveMatches(pass: Pass, url: string): Promise<LoginMatch[]> {
-  return (await pass.matches(url)).filter((x) => live(x.row.item))
+async function liveMatches(pass: Pass, url: string, otp = false): Promise<LoginMatch[]> {
+  return (await pass.matches(url, otp)).filter((x) => live(x.row.item))
 }
 /** A card in the item model. The v2 lists start empty; `createItem` keeps type, title, fields and urls. */
 export function newCard(number: string, name: string, exp: string, csc: string): Item {
@@ -93,7 +99,11 @@ async function firstVault(pass: Pass): Promise<string> {
 
 const addOffer = (p: Pending, title: string): Offer => ({ kind: 'addurl', username: p.username, title, host: hostOf(p.url) })
 
-async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, tab: number): Promise<Reply> {
+/** Work that runs after the reply is sent, outside the fill's critical path. */
+type Defer = (f: () => Promise<unknown>) => void
+const RECORD_TIMEOUT_MS = 10_000
+
+async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, tab: number, defer: Defer = (f) => void f().catch(() => {})): Promise<Reply> {
   const af = await readAutofill(settings)
   const never = await pass.neverOfferList()
   if (m.t === 'never') {
@@ -101,7 +111,11 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     return { ok: true }
   }
   if (isNeverOffer(never, url)) return { ok: true, never: true }
-  if (m.t === 'generate') return { ok: true, password: await pass.generate(DEFAULT_GEN) }
+  if (m.t === 'generate') {
+    const password = await pass.generate(DEFAULT_GEN)
+    if (tab >= 0 && (await pass.state()) === 'unlocked') await setPending(store, tab, gkey(tab), { at: Date.now(), origin: new URL(url).origin, password } satisfies Generated)
+    return { ok: true, password }
+  }
   if (m.t === 'list') {
     if (!af.logins) return { ok: true, off: true } as Reply
     if ((await pass.state()) !== 'unlocked') return { ok: true, state: await pass.state() }
@@ -116,13 +130,23 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     // Re-check the site match here: a compromised page cannot ask for another site's login.
     const hit = (await liveMatches(pass, url)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
     if (!hit) throw new Error('no matching login for this site')
-    void pass.recordUse(hit.vaultId, hit.row.id, usageKey(hit.row.item, url), Date.now())
+    // Queued after the reply (the broker runs it in the same serial queue, so it never overlaps another wasm call, with a timeout).
+    defer(() => pass.recordUse(hit.vaultId, hit.row.id, usageKey(hit.row.item, url), Date.now()))
     return { ok: true, data: loginCreds(hit.row.item) }
   }
   if ((m.t === 'submitted' || m.t === 'pending') && !af.savePrompt) return { ok: true }
   if (m.t === 'submitted') {
     if ((await pass.state()) !== 'unlocked' || !m.password) return { ok: true }
-    const from = (await store.get([fkey(tab)]))[fkey(tab)] as FilledFrom | undefined
+    const origin = new URL(url).origin
+    const got = await store.get([fkey(tab), pkey(tab), gkey(tab)])
+    const from = got[fkey(tab)] as FilledFrom | undefined
+    // A generated password ends as ONE login: a repeat submit of it (the click and the form submit, or a step that lost the
+    // user name) replaces the pending entry, and keeps the user name the earlier submit had.
+    const gen = got[gkey(tab)] as Generated | undefined
+    if (gen && gen.origin === origin && gen.password === m.password && Date.now() - gen.at < PENDING_TTL_MS) {
+      const prev = got[pkey(tab)] as Pending | undefined
+      if (!m.username && prev && prev.url === origin && prev.password === m.password && !prev.addTo) m.username = prev.username
+    }
     if (from && Date.now() - from.at < PENDING_TTL_MS && from.url === new URL(url).origin) {
       const hit = await pass.findLogin(from.vaultId, from.id)
       // Only when the form was sent with that item's own password (the user did not type something else).
@@ -150,7 +174,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: p.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: p.username, host: hostOf(url) } }
   }
   if (m.t === 'dismiss') {
-    await store.remove([pkey(tab), fkey(tab), ckey(tab)])
+    await store.remove([pkey(tab), fkey(tab), ckey(tab), gkey(tab)])
     return { ok: true }
   }
   if (m.t === 'save') {
@@ -166,7 +190,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     // tags, sections, passkeys and attachments stay. Neither goes through the popup's prepareItem, which drops them.
     if (d.kind === 'new') await pass.saveLogin(url, p.username, p.password)
     else if (d.kind === 'update') await pass.updatePassword(url, d.vaultId, d.itemId, p.password)
-    await store.remove([pkey(tab)])
+    await store.remove([pkey(tab), gkey(tab)])
     return { ok: true }
   }
   return { ok: false, error: 'unknown message' }
@@ -179,11 +203,11 @@ const KIND_SETTING: Record<FillKind, keyof Autofill> = { card: 'cards', identity
 
 /** One-time codes of logins for this site only; cards and identities are never listed inline. */
 async function listKind(pass: Pass, _kind: FillKind, url: string): Promise<KindItem[]> {
-  return (await liveMatches(pass, url)).filter((x) => hasTotp(x.row.item)).map((x) => ({
+  return (await liveMatches(pass, url, true)).filter((x) => hasTotp(x.row.item)).map((x) => ({
     vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username }))
 }
 
-async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: string, tab: number): Promise<KindReply> {
+async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: string, tab: number, copyText?: Host['copyText']): Promise<KindReply> {
   const af = await readAutofill(settings)
   if (isNeverOffer(await pass.neverOfferList(), url)) return { ok: true, never: true }
   const state = await pass.state()
@@ -193,9 +217,12 @@ async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: 
     if (state !== 'unlocked') return m.t === 'fillKind' ? { ok: false, error: 'locked' } : { ok: true, state }
     if (m.t === 'listKind') return { ok: true, state: 'unlocked', items: await listKind(pass, m.kind, url) }
     if (typeof m.vaultId !== 'string' || typeof m.id !== 'string') return { ok: false, error: 'bad request' }
-    const hit = (await liveMatches(pass, url)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
+    const hit = (await liveMatches(pass, url, true)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
     if (!hit?.row.item.totp) throw new Error('no matching login for this site')
-    return { ok: true, values: { otp: (await pass.totp(hit.row.item.totp)).code } }
+    const code = (await pass.totp(hit.row.item.totp)).code
+    // `copy`: the login fill wants the code on the clipboard. Done here when the host can; else the content script writes it.
+    const copied = (m as { copy?: boolean }).copy && copyText ? await copyText(code).catch(() => false) : false
+    return { ok: true, values: { otp: code }, ...(copied ? { copied } : {}) } as KindReply
   }
   if (state !== 'unlocked' || !af.savePrompt) return { ok: true }
   const cardOffer = async (p: PendingCard): Promise<CardOffer | undefined> => {
@@ -243,7 +270,7 @@ async function pickTarget(host: Host): Promise<{ tab: number; url: string } | un
   return site && fillableUrl(site) ? { tab: last, url: site } : undefined
 }
 
-async function handlePick(pass: Pass, host: Host, m: PopupMsg): Promise<PopupReply> {
+async function handlePick(pass: Pass, host: Host, m: PopupMsg, defer: Defer): Promise<PopupReply> {
   // The popup closed or the vault tab was hidden: lock when the setting is "Immediately" and we are unlocked. Decided here, not in the page.
   if (m.op === 'leave') {
     if ((await pass.state()) === 'unlocked' && (await pass.autoLockMinutes()) === IMMEDIATE_LOCK_MIN) await pass.lock()
@@ -260,7 +287,7 @@ async function handlePick(pass: Pass, host: Host, m: PopupMsg): Promise<PopupRep
   const c = loginCreds(hit.row.item)
   const r = await host.sendToTab(t.tab, { t: 'fillpick', origin: new URL(t.url).origin, username: c.username, password: c.password })
   if (!r?.ok) return { ok: false, error: r?.error ?? 'Open the sign-in form on that tab first.' }
-  void pass.recordUse(vaultId, itemId, usageKey(hit.row.item, t.url), Date.now())
+  defer(() => pass.recordUse(vaultId, itemId, usageKey(hit.row.item, t.url), Date.now()))
   await host.store.set({ [fkey(t.tab)]: { at: Date.now(), url: new URL(t.url).origin, vaultId, id: itemId } satisfies FilledFrom })
   return { ok: true, value: null }
 }
@@ -278,7 +305,7 @@ export function workerQueue(pass: object): ReturnType<typeof createQueue> {
   return q
 }
 
-async function handlePopup(pass: Pass, host: Host, m: PopupMsg, desktop?: DesktopOps, hc?: { c?: HealthCache }): Promise<PopupReply> {
+async function handlePopup(pass: Pass, host: Host, m: PopupMsg, desktop?: DesktopOps, hc?: { c?: HealthCache }, defer: Defer = (f) => void f().catch(() => {})): Promise<PopupReply> {
   if (hc) {
     if (m.op === 'healthReport') {
       const key = JSON.stringify(m.args ?? [])
@@ -298,7 +325,7 @@ async function handlePopup(pass: Pass, host: Host, m: PopupMsg, desktop?: Deskto
     const args = Array.isArray(m.args) ? m.args : []
     return { ok: true, value: await (desktop as any)[m.op](...args) }
   }
-  if ((PICK_OPS as readonly string[]).includes(m.op)) return handlePick(pass, host, m)
+  if ((PICK_OPS as readonly string[]).includes(m.op)) return handlePick(pass, host, m, defer)
   if (!(POPUP_OPS as readonly string[]).includes(m.op)) return { ok: false, error: 'unknown message' }
   const args = Array.isArray(m.args) ? m.args : []
   // The PRF output crosses messaging as base64 (remote.ts toB64); the worker's Pass wants bytes.
@@ -320,10 +347,18 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
     pass[op] = async () => { try { await raw() } finally { await clearPending(host.store) } }
   }
   const hc: { c?: HealthCache } = {}
+  // Runs deferred work after a reply, one at a time in the wasm queue; a stalled call is abandoned after RECORD_TIMEOUT_MS.
+  const deferTo = (todo: Array<() => Promise<unknown>>) => (f: () => Promise<unknown>) => void todo.push(f)
+  const flush = (todo: Array<() => Promise<unknown>>) => {
+    for (const f of todo) void serial(() => new Promise<void>((res) => {
+      const t = setTimeout(res, RECORD_TIMEOUT_MS)
+      f().catch(() => {}).finally(() => { clearTimeout(t); res() })
+    })).catch(() => {})
+  }
   // wasm-bindgen sessions throw "recursive use of an object" when two calls overlap. Each message runs alone, in arrival order;
   // an error does not stall the queue. (The Pass core queues its own mutating calls inside this one: never nested the other way.)
   const serial = workerQueue(pass)
-  pass.onLock?.(() => { hc.c = undefined }) // any lock: user, auto-lock alarm, desktop app, sign-out
+  pass.onLock?.(() => { hc.c = undefined; void clearPending(host.store).catch(() => {}) }) // any lock: user, auto-lock alarm, desktop app, sign-out
   void pass.state().then((s) => (s === 'unlocked' ? undefined : clearPending(host.store))).catch(() => {})
   return {
     onMessage(m: Msg | PopupMsg, sender: Sender, send: (r: unknown) => void): boolean {
@@ -333,8 +368,9 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
         // Lock, sign-out and leave must not wait behind a slow call (a sync, an import); lock drops the session under it.
         const op = (m as PopupMsg).op
         const direct = (DESKTOP_OPS as readonly string[]).includes(op) || op === 'lock' || op === 'signOut' || op === 'leave'
-        const run = direct ? handlePopup(pass, host, m as PopupMsg, desktop, hc) : serial(() => handlePopup(pass, host, m as PopupMsg, desktop, hc))
-        run.then(send, (e) => {
+        const todo: Array<() => Promise<unknown>> = []
+        const run = direct ? handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)) : serial(() => handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)))
+        run.then((r) => { send(r); flush(todo) }, (e) => {
           const left = (e as { attemptsLeft?: unknown }).attemptsLeft
           send({ ok: false, error: (e as Error).message, ...(typeof left === 'number' ? { attemptsLeft: left } : {}) } satisfies PopupReply)
         })
@@ -345,12 +381,13 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
       const tab = sender.tab!.id!
       void host.store.set({ [skey(tab)]: url, [LAST]: tab })
       if (m.t === 'save' || m.t === 'submitted' || (m.t as string).toLowerCase().includes('card')) hc.c = undefined
+      const todo: Array<() => Promise<unknown>> = []
       const run = serial(async () => {
         // Backstop for a lock that did not come through pass.lock (the desktop app locking us): nothing pending survives it.
-        if ((await pass.state()) !== 'unlocked') await host.store.remove([pkey(tab), ckey(tab)])
-        return (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab) : handle(pass, host.store, host.settings, m as Msg, url, tab)
+        if ((await pass.state()) !== 'unlocked') await host.store.remove([pkey(tab), ckey(tab), gkey(tab)])
+        return (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab, host.copyText) : handle(pass, host.store, host.settings, m as Msg, url, tab, deferTo(todo))
       })
-      run.then(send, (e) =>
+      run.then((r) => { send(r); flush(todo) }, (e) =>
         send({ ok: false, error: e instanceof Locked ? 'locked' : (e as Error).message } satisfies Reply))
       return true
     },
@@ -358,6 +395,6 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
     async activated(tab: number) {
       if ((await host.store.get([skey(tab)]))[skey(tab)]) await host.store.set({ [LAST]: tab })
     },
-    async tabClosed(tab: number) { await host.store.remove([pkey(tab), fkey(tab), skey(tab), ckey(tab)]) },
+    async tabClosed(tab: number) { await host.store.remove([pkey(tab), fkey(tab), skey(tab), ckey(tab), gkey(tab)]) },
   }
 }

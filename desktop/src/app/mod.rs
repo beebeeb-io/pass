@@ -223,7 +223,7 @@ pub struct State {
     pub waker: Option<Waker>,
     /// The same waker, for the browser service's threads (set once in `setup`).
     pub wake: Arc<std::sync::OnceLock<Waker>>,
-    /// The paired-browser service; started on Windows only (`State::new`), so tests and macOS open no socket.
+    /// The paired-browser service; started by `State::new` (not by `with`, so tests open no socket).
     pub browsers: Option<crate::browser::Browsers>,
     /// The signed-in account's email while the vault is open: the browser service builds unlock handoffs from it.
     pub acct_email: Arc<Mutex<Option<String>>>,
@@ -312,7 +312,7 @@ impl State {
         if let Ok(name) = std::env::var("BEEBEEB_PASS_DEMO") {
             crate::demo::apply(&mut s, &name);
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         s.start_browsers(s.dir.clone());
         s
     }

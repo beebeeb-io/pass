@@ -28,6 +28,17 @@ pub fn allowed_origin(origin: &str) -> bool {
         .is_some_and(|id| EXTENSION_IDS.contains(&id))
 }
 
+/// The host's argv (without argv[0]) -> the caller identity to serve, or None. Chrome/Edge pass
+/// `chrome-extension://<id>/` as argv[1]; Firefox passes the manifest path, then the extension id.
+pub fn allowed_caller(args: &[String]) -> Option<String> {
+    let first = args.first().map(String::as_str).unwrap_or_default();
+    if allowed_origin(first) {
+        return Some(first.to_string());
+    }
+    let id = args.get(1).map(String::as_str).unwrap_or_default();
+    trust::firefox_id_allowed(id).then(|| id.to_string())
+}
+
 /// The other end of a connection: its process id and image path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
@@ -62,6 +73,7 @@ where
         match n.as_str() {
             "msedge.exe" => return "edge",
             "chrome.exe" => return "chrome",
+            "firefox.exe" => return "firefox",
             _ => {}
         }
     }
@@ -135,12 +147,27 @@ mod tests {
     }
 
     #[test]
+    fn caller_rules() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let ok = format!("chrome-extension://{}/", EXTENSION_IDS[0]);
+        assert_eq!(allowed_caller(&s(&[&ok])), Some(ok.clone()));
+        assert_eq!(
+            allowed_caller(&s(&["/p/io.beebeeb.pass.json", "pass@beebeeb.io"])),
+            Some("pass@beebeeb.io".into())
+        );
+        assert_eq!(allowed_caller(&s(&["/p/m.json", "evil@x.io"])), None);
+        assert_eq!(allowed_caller(&s(&["/p/m.json"])), None);
+        assert_eq!(allowed_caller(&[]), None);
+    }
+
+    #[test]
     fn browser_chain() {
         assert_eq!(
             browser_from_chain(["cmd.exe", "MSEdge.exe", "chrome.exe"]),
             "edge"
         );
         assert_eq!(browser_from_chain(["chrome.exe"]), "chrome");
+        assert_eq!(browser_from_chain(["cmd.exe", "Firefox.exe"]), "firefox");
         assert_eq!(browser_from_chain(["cmd.exe", "explorer.exe"]), "other");
         assert_eq!(browser_from_chain(Vec::<String>::new()), "other");
     }

@@ -91,9 +91,12 @@ function totpLive(secret: string, mk: (code: string, ringEl: HTMLElement) => Nod
 }
 /** Escape on a sub-screen = its Back/Cancel. Set at sub-screen entry, cleared on every root render. */
 let onEsc: (() => void) | undefined
+/** The item detail on screen, if any: a vault change re-reads it (cleared by every other screen). */
+let openDetail: { vaultId: string; id: string; back: () => void; refresh: (r: ItemRow) => void } | undefined
 document.addEventListener?.('keydown', (e) => { if (e.key === 'Escape' && onEsc && !e.defaultPrevented) { e.preventDefault(); onEsc() } })
 const show = (...n: Node[]) => {
   app.replaceChildren(h('div', { class: 'screen' }, ...n))
+  if (!app.querySelector?.('.detail')) openDetail = undefined
   ;(app.querySelector?.('[autofocus]') as HTMLElement | null)?.focus?.()
 }
 const markBad = (el: HTMLElement, on = true) => on ? el.setAttribute('aria-invalid', 'true') : el.removeAttribute('aria-invalid')
@@ -317,7 +320,7 @@ async function vaultScreen() {
   const kinds: (ItemType | 'all' | 'codes')[] = ['all', ...(Object.keys(GROUP_LABEL) as ItemType[]).filter((t) => rows.some((r) => r.item.type === t)), ...(hasCodes ? ['codes' as const] : [])]
   const chipLabel = (t: string) => (t === 'all' ? 'All' : t === 'codes' ? 'Codes' : GROUP_LABEL[t as ItemType])
   const quickCopy = async (r: ItemRow) => {
-    try { const st = await pass.totp(r.item.totp!); await navigator.clipboard.writeText(st.code); await pass.touch(); void pass.recordUse(vault.id, r.id, usageKey(r.item), Date.now()); toast('Code copied') }
+    try { const st = await pass.totp(r.item.totp!); await navigator.clipboard.writeText(st.code); armClear(st.code); await pass.touch(); void pass.recordUse(vault.id, r.id, usageKey(r.item), Date.now()); toast('Code copied') }
     catch { toast('Could not copy') }
   }
   const row = (r: ItemRow, code = false) => h('button', { class: 'row' + (code ? ' quick' : ''), title: code ? 'Copy code' : '', onclick: () => (code && r.item.totp ? void quickCopy(r) : open(r)) },
@@ -420,9 +423,11 @@ function generatorScreen(back: () => void) {
 
 const lockBtn = () => h('button', { class: 'ib', type: 'button', title: 'Lock', 'aria-label': 'Lock', onclick: async () => { await pass.lock(); await render() } }, icon('lock'))
 
+/** A code copied from the popup arms the same 30 s clear the background runs. */
+const armClear = (text: string) => { try { void chrome.runtime.sendMessage({ t: 'armClear', text }) } catch { /* no background */ } }
 function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
   onEsc = back
-  const it: Item = r.item
+  let it: Item = r.item
   const revealed = new Set<string>()
   const copy = async (value: string) => { await navigator.clipboard.writeText(value); await pass.touch(); void pass.recordUse(vaultId, r.id, usageKey(it), Date.now()); toast('Copied') }
   const sendLink = async () => {
@@ -442,11 +447,12 @@ function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
     }
     const code = (secret: string) => h('div', { class: 'field' }, h('div', { class: 'k' }, 'One-time code'),
       h('div', { class: 'box' }, totpLive(secret, (c, rg) => h('span', { class: 'codebox' }, h('span', { class: 'v big' }, groupCode(c)), rg)),
-        h('div', { class: 'actions' }, iconBtn('copy', 'Copy code', () => void pass.totp(secret).then((st) => copy(st.code))))))
+        h('div', { class: 'actions' }, iconBtn('copy', 'Copy code', () => void pass.totp(secret).then((st) => copy(st.code).then(() => armClear(st.code)))))))
+    const scrolled = [document.scrollingElement, app.querySelector?.('.screen')].map((e) => (e as HTMLElement | null)?.scrollTop ?? 0)
     show(
       h('div', { class: 'bar' }, h('button', { class: 'link back', onclick: back }, icon('back', 14), 'Back'),
         h('span', { class: 'bar-r' }, iconBtn('send', 'Copy a one-time Send link', () => void sendLink()), h('button', { class: 'edit', onclick: () => editScreen(vaultId, r, r.item.type, () => itemScreen(vaultId, r, back)) }, icon('edit', 14), 'Edit'), lockBtn())),
-      h('div', { class: 'head' }, tile(it, true),
+      h('div', { class: 'head detail' }, tile(it, true),
         h('div', {}, h('h1', {}, it.title), h('span', { class: 'tag' }, TYPE_LABEL[it.type] ?? it.type))),
       ...it.fields.map((f) => field(f.id, f.name, f.value, f.kind === 'hidden')),
       ...(it.totp ? [code(it.totp)] : []),
@@ -456,7 +462,9 @@ function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
       h('p', { class: 'sub' }, `Changed ${new Date(it.updated).toLocaleString()}`),
       h('p', { class: 'note' }, icon('lock', 13), 'Encrypted on this device. Beebeeb can’t read this item.'),
     )
+    ;[document.scrollingElement, app.querySelector?.('.screen')].forEach((e, i) => { if (e && scrolled[i]) (e as HTMLElement).scrollTop = scrolled[i]! })
   }
+  openDetail = { vaultId, id: r.id, back, refresh: (next) => { r = next; it = next.item; draw() } }
   draw()
 }
 
@@ -548,6 +556,21 @@ async function render() {
 }
 
 // Another device changed a vault: re-render, only while the plain list is shown (never over a form or a sign-in).
-chrome.runtime.onMessage?.addListener((m, sender) => { if (sender.id === chrome.runtime.id && m?.t === 'bb-vault-changed' && !onEsc && app.querySelector('.search')) void render().catch(() => undefined); return false })
+chrome.runtime.onMessage?.addListener((m, sender) => {
+  if (sender.id !== chrome.runtime.id || m?.t !== 'bb-vault-changed') return false
+  if (openDetail && app.querySelector('.detail')) void refreshDetail().catch(() => undefined)
+  else if (!onEsc && app.querySelector('.search')) void render().catch(() => undefined)
+  return false
+})
+
+/** Re-read the open item after a vault change, keeping scroll and revealed fields; gone or trashed: fresh list. */
+async function refreshDetail() {
+  const d = openDetail
+  if (!d) return
+  const next = (await pass.items(d.vaultId)).find((x) => x.id === d.id)
+  if (openDetail !== d) return // the user moved on meanwhile
+  if (!next || viewOf(next.item) !== 'active') return render()
+  d.refresh(next)
+}
 
 render().catch(async (e) => { if (await notEnabledInstead().catch(() => false)) return; if (isAuthDead(e)) return sessionEndedScreen(); show(lockup(), errorView(String(e))) })

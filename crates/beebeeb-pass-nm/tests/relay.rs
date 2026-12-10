@@ -5,11 +5,19 @@
 use std::io::Read;
 use std::process::{Command, Stdio};
 
-use beebeeb_pass_nm::EXTENSION_IDS;
 use beebeeb_pass_nm::frame;
 use beebeeb_pass_nm::ipc::{Ipc, Listener, Platform};
+use beebeeb_pass_nm::EXTENSION_IDS;
 
 const HOST: &str = env!("CARGO_BIN_EXE_beebeeb-pass-nm");
+
+/// A temp dir the socket rules accept (0700).
+fn private_dir() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    d
+}
 
 fn origin() -> String {
     format!("chrome-extension://{}/", EXTENSION_IDS[0])
@@ -29,7 +37,7 @@ fn host(sock: &str, origin: &str) -> Command {
 
 #[test]
 fn hello_first_then_frames_both_ways_unchanged() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_dir();
     let sock = dir.path().join("a.sock").to_string_lossy().into_owned();
     let listener = Platform::listen(&sock).unwrap();
     let mut child = host(&sock, &origin()).spawn().unwrap();
@@ -60,7 +68,7 @@ fn hello_first_then_frames_both_ways_unchanged() {
 
 #[test]
 fn app_going_away_tells_the_extension() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_dir();
     let sock = dir.path().join("b.sock").to_string_lossy().into_owned();
     let listener = Platform::listen(&sock).unwrap();
     let mut child = host(&sock, &origin()).spawn().unwrap();
@@ -74,7 +82,7 @@ fn app_going_away_tells_the_extension() {
 
 #[test]
 fn bad_origin_never_connects() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_dir();
     let sock = dir.path().join("c.sock").to_string_lossy().into_owned();
     let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
     l.set_nonblocking(true).unwrap();
@@ -97,7 +105,7 @@ fn bad_origin_never_connects() {
 
 #[test]
 fn wrong_server_path_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_dir();
     let sock = dir.path().join("d.sock").to_string_lossy().into_owned();
     let listener = Platform::listen(&sock).unwrap();
     let mut cmd = host(&sock, &origin());
@@ -113,7 +121,7 @@ fn wrong_server_path_is_refused() {
 
 #[test]
 fn app_closed_when_nothing_listens() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = private_dir();
     let sock = dir.path().join("none.sock").to_string_lossy().into_owned();
     let mut child = host(&sock, &origin()).spawn().unwrap();
     let f = frame::read(&mut child.stdout.take().unwrap())

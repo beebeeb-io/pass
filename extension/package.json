@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "bun run build.ts",
+    "build:firefox": "bun run build.ts --firefox",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "package:store": "bash scripts/package-store.sh"

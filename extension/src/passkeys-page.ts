@@ -5,6 +5,10 @@
 import { b64u, unb64u } from './passkeys.ts'
 import type { CreateRequest, CredentialJSON, GetRequest } from './passkeys.ts'
 
+/** Passkeys are off on Firefox: the MAIN-world override and the verify window are not proven there, so the site's own WebAuthn runs untouched
+ *  (no hook, no bridge, no listener). Checked in every layer, from the browser's own user agent. */
+export const passkeysOff = (ua: string = typeof navigator === 'undefined' ? '' : navigator.userAgent): boolean => /\bFirefox\//.test(ua)
+
 /** Resolves to a credential, or null for "use the platform". */
 export type Ask = (op: 'create' | 'get', req: CreateRequest | GetRequest) => Promise<CredentialJSON | null>
 

@@ -4,17 +4,17 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_pass::pair::{
-    AppState, Channel, ExtHandshake, Inner, PairRecord, Reason, Side, Wire, account_tag, new_nonce,
+    account_tag, new_nonce, AppState, Channel, ExtHandshake, Inner, PairRecord, Reason, Side, Wire,
 };
-use beebeeb_pass_nm::EXTENSION_IDS;
 use beebeeb_pass_nm::frame;
 use beebeeb_pass_nm::ipc::{Ipc, Platform, Stream};
+use beebeeb_pass_nm::EXTENSION_IDS;
 
 use super::*;
 
@@ -34,6 +34,11 @@ fn tmp(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("bb-pass-browser-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     d
 }
 

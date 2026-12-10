@@ -33,6 +33,16 @@ export function classify(e: unknown, online = true): AuthError {
   return { kind, wait, text }
 }
 
+/** What a failed phrase restore means. Only a failure that is about the words themselves is "words"; anything else (a thrown
+ *  runtime error, a server refusal) must not be shown as "wrong words". Core's invalid-phrase errors and the machine code
+ *  `wrong_words` are the word cases. */
+export function phraseFailure(e: unknown, online = true): 'words' | 'offline' | 'other' {
+  const c = classify(e, online)
+  if (c.kind === 'offline') return 'offline'
+  const m = `${(e as Error)?.message ?? String(e)}`.toLowerCase()
+  return /wrong[_ ]words|recovery phrase|master key|mnemonic|checksum|unknown word|invalid (word|phrase)|word count|\b12 words\b/.test(m) ? 'words' : 'other'
+}
+
 /** Words from a typed or pasted phrase. A numbered list ("1. harbor", "2) maple", "3 quiet") loses its numbers. */
 export function parsePhrase(text: string): string[] {
   return text.toLowerCase().split(/[\s,;]+/).map((w) => w.replace(/^\d+[.):\-]*/, '').replace(/[^a-z]/g, '')).filter(Boolean)
@@ -337,12 +347,16 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
         await pass.unlockWithPhrase(boxes.map((b) => b.value.trim().toLowerCase()).join(' '), carry ?? own?.pw.value ?? '')
         await finishUnlocked()
       } catch (e) {
-        const c = classify(e)
+        const why = phraseFailure(e)
+        // The cause goes to the console (name and message only: errors from the restore never carry the words or keys).
+        if (why === 'other') console.error('restore keys failed:', (e as Error)?.name, (e as Error)?.message ?? e)
         sync()
         err.removeAttribute('hidden')
-        err.replaceChildren(c.kind === 'offline'
+        err.replaceChildren(why === 'offline'
           ? callout({ tone: 'bad', icon: 'cloud-off', title: t('auth.err.offline.title'), body: t('auth.err.offline.body') })
-          : callout({ tone: 'bad', icon: 'info', title: t('auth.phrase.wrong'), body: t('auth.phrase.wrong.body') }))
+          : why === 'other'
+            ? callout({ tone: 'bad', icon: 'info', title: t('auth.phrase.failed'), body: t('auth.phrase.failed.body') })
+            : callout({ tone: 'bad', icon: 'info', title: t('auth.phrase.wrong'), body: t('auth.phrase.wrong.body') }))
       }
     })
     frame([h('h1', {}, t('auth.phrase.title')), h('p', { class: 'sub' }, t('auth.phrase.sub')),

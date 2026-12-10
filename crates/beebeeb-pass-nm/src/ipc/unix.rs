@@ -1,5 +1,10 @@
-//! Dev/test transport: a plain Unix socket. Debug builds only: in release it refuses to listen or
-//! connect. `protect` is the identity (macOS replaces this module).
+//! Unix socket transport (macOS, Linux). The socket lives in a 0700 per-user directory and every accepted
+//! connection's peer is checked: same uid, and on macOS in release the Team ID signature (see `peer`).
+//! `protect` is the identity: the pair file is 0600 in the user's data dir.
+//!
+//! Release builds keep this link OFF unless the `unix-link` feature is set: on macOS the sandboxed app and
+//! the browser-spawned host never share a socket path, and the pair key sits in clear in browser-pairs.json,
+//! so a same-uid reader could open the vault. Debug builds (and tests) have it on.
 
 use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -11,32 +16,80 @@ use crate::Peer;
 
 pub struct Unix;
 
-pub struct UnixAcceptor(UnixListener);
+/// Whether the link may run: debug builds, or release with the `unix-link` feature.
+pub(crate) const fn link_allowed(debug: bool, feature: bool) -> bool {
+    debug || feature
+}
 
-pub struct UnixConn(UnixStream);
-
-fn refuse_in_release() -> io::Result<()> {
-    if cfg!(debug_assertions) {
+fn check_enabled(allowed: bool) -> io::Result<()> {
+    if allowed {
         Ok(())
     } else {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "the unix socket transport is for debug builds only",
+            "unix browser link is disabled in this build",
         ))
     }
 }
 
+fn enabled() -> io::Result<()> {
+    check_enabled(link_allowed(
+        cfg!(debug_assertions),
+        cfg!(feature = "unix-link"),
+    ))
+}
+
+pub struct UnixAcceptor(UnixListener);
+
+pub struct UnixConn(UnixStream);
+
 pub(crate) fn default_endpoint() -> String {
     match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
-        Some(d) => PathBuf::from(d).join("io.beebeeb.pass.sock"),
-        None => {
-            // SAFETY: getuid has no preconditions.
-            let uid = unsafe { libc::getuid() };
-            std::env::temp_dir().join(format!("io.beebeeb.pass.{uid}.sock"))
-        }
+        Some(d) => PathBuf::from(d).join("io.beebeeb.pass").join("pass.sock"),
+        None => std::env::temp_dir()
+            .join(format!("io.beebeeb.pass-{}", super::peer::own_uid()))
+            .join("pass.sock"),
     }
     .to_string_lossy()
     .into_owned()
+}
+
+/// Same uid; on macOS in release also our Team ID. Linux's exe-path rule runs in `trust::check`.
+fn verify_peer(s: &UnixStream) -> io::Result<()> {
+    let own = super::peer::own_uid();
+    #[cfg(target_os = "macos")]
+    {
+        super::peer::check_uid(super::peer::mac::peer_uid(s)?, own)?;
+        if super::peer::signature_required() {
+            super::peer::mac::verify_team(&super::peer::mac::peer_token(s)?, super::peer::TEAM_ID)?;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let mut cred = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: `cred` and `len` are valid for the call; the fd is a live socket.
+        let rc = unsafe {
+            libc::getsockopt(
+                s.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut cred).cast(),
+                &mut len,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        super::peer::check_uid(cred.uid, own)?;
+    }
+    let _ = (s, own);
+    Ok(())
 }
 
 impl Ipc for Unix {
@@ -44,8 +97,12 @@ impl Ipc for Unix {
     type Listener = UnixAcceptor;
 
     fn listen(name: &str) -> io::Result<UnixAcceptor> {
-        refuse_in_release()?;
-        // Dev only: a leftover socket file from a crashed run is replaced, a live one is not.
+        enabled()?;
+        let own = super::peer::own_uid();
+        if let Some(dir) = std::path::Path::new(name).parent() {
+            super::peer::secure_dir(dir, own)?;
+        }
+        // A leftover socket file from a crashed run is replaced, a live one is not.
         if std::path::Path::new(name).exists() {
             if UnixStream::connect(name).is_ok() {
                 return Err(io::Error::new(io::ErrorKind::AddrInUse, "endpoint in use"));
@@ -58,8 +115,10 @@ impl Ipc for Unix {
     }
 
     fn connect(name: &str) -> io::Result<UnixConn> {
-        refuse_in_release()?;
-        UnixStream::connect(name).map(UnixConn)
+        enabled()?;
+        let s = UnixStream::connect(name)?;
+        verify_peer(&s)?;
+        Ok(UnixConn(s))
     }
 
     fn protect(plain: &[u8]) -> io::Result<Vec<u8>> {
@@ -74,8 +133,13 @@ impl Ipc for Unix {
 impl Listener for UnixAcceptor {
     type Stream = UnixConn;
     fn accept(&self) -> io::Result<UnixConn> {
-        refuse_in_release()?;
-        self.0.accept().map(|(s, _)| UnixConn(s))
+        loop {
+            let (s, _) = self.0.accept()?;
+            // A refused peer is dropped here; the caller's accept loop must not end because of it.
+            if verify_peer(&s).is_ok() {
+                return Ok(UnixConn(s));
+            }
+        }
     }
 }
 
@@ -173,11 +237,24 @@ impl Stream for UnixConn {
 mod tests {
     use super::*;
 
-    #[cfg(not(debug_assertions))]
     #[test]
-    fn refuses_in_release() {
-        let dir = std::env::temp_dir().join("bb-pass-nm-release-test.sock");
-        let name = dir.to_string_lossy().into_owned();
+    fn release_profile_refuses_link() {
+        assert!(!link_allowed(false, false));
+        assert!(link_allowed(false, true));
+        assert!(link_allowed(true, false));
+        assert_eq!(
+            check_enabled(link_allowed(false, false))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+
+    #[cfg(not(any(debug_assertions, feature = "unix-link")))]
+    #[test]
+    fn release_build_refuses_listen_and_connect() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir.path().join("s.sock").to_string_lossy().into_owned();
         assert_eq!(
             Unix::listen(&name).err().unwrap().kind(),
             io::ErrorKind::Unsupported
@@ -186,13 +263,13 @@ mod tests {
             Unix::connect(&name).err().unwrap().kind(),
             io::ErrorKind::Unsupported
         );
-        assert!(!dir.exists());
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "unix-link"))]
     #[test]
     fn listen_connect_peer_and_single_owner() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let name = dir.path().join("s.sock").to_string_lossy().into_owned();
         let l = Unix::listen(&name).unwrap();
         assert_eq!(
