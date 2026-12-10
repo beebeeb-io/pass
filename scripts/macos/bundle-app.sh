@@ -4,7 +4,8 @@
 # Signing: APPLE_SIGNING_IDENTITY="Developer ID Application: ..." signs for distribution (hardened runtime);
 # unset + profile embedded = the valid keychain identity whose cert is inside the profile (picked by SHA-1, never
 # by name); unset + no profile = ad-hoc, for local checks only. MACOS_PASS_PROVISION_PROFILE=<file> embeds a profile and adds the
-# Keychain group entitlements. SKIP_BUILD=1 reuses target/release. No notarize, no upload.
+# Keychain group entitlements. SKIP_BUILD=1 reuses target/release. PASS_BINARY=<file> bundles that already built
+# binary (e.g. a lipo universal one) instead of target/release/beebeeb-pass, and builds nothing. No notarize, no upload.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
@@ -19,8 +20,12 @@ PROFILE="${MACOS_PASS_PROVISION_PROFILE:-}"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 [[ -n "$VERSION" ]] || { echo "cannot read workspace version" >&2; exit 1; }
 
-[[ "${SKIP_BUILD:-}" == 1 ]] || cargo build -p beebeeb-pass-desktop --release --locked
-BIN="$ROOT/target/release/beebeeb-pass"
+if [[ -n "${PASS_BINARY:-}" ]]; then
+  BIN="$PASS_BINARY"
+else
+  [[ "${SKIP_BUILD:-}" == 1 ]] || cargo build -p beebeeb-pass-desktop --release --locked
+  BIN="$ROOT/target/release/beebeeb-pass"
+fi
 [[ -f "$BIN" ]] || { echo "binary missing: $BIN" >&2; exit 1; }
 
 rm -rf "$APP"

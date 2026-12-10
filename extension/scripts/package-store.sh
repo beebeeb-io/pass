@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
-# Chrome Web Store package: production build, manifest without "key", zip in extension/store-dist/.
+# Store package (Chrome Web Store, Microsoft Edge Add-ons): production build, manifest without "key", zip in
+# extension/store-dist/. Same build and checks for both; only the zip name differs.
 # Usage: scripts/package-store.sh <previous-store-version>   (e.g. 0.0.0 for the first upload)
+#   STORE=chrome (default) -> beebeeb-pass-<ver>.zip      STORE=edge -> beebeeb-pass-edge-<ver>.zip
+# (bun run package:store <prev> / bun run package:edge <prev>)
 # Refuses a version that is not higher than <previous>. BB_API_URL / BB_E2E are cleared: production API only.
 set -euo pipefail
 prev="${1:?usage: package-store.sh <previous-store-version>}"
+store="${STORE:-chrome}"
+case "$store" in chrome | edge) ;; *) echo "STORE must be chrome or edge" >&2; exit 1 ;; esac
 cd "$(dirname "$0")/.."
 ver="$(bun -e 'console.log(JSON.parse(require("fs").readFileSync("manifest.json","utf8")).version)')"
 if [ "$(printf '%s\n%s\n' "$prev" "$ver" | sort -V | tail -1)" != "$ver" ] || [ "$prev" = "$ver" ]; then
@@ -22,7 +27,21 @@ if (m.key || /localhost|127\.0\.0\.1/.test(s)) { console.error("manifest still h
 if (JSON.stringify(m.host_permissions) !== JSON.stringify(["https://api.beebeeb.io/*"])) { console.error("host_permissions is not production only"); process.exit(1) }
 '
 mkdir -p store-dist
-out="store-dist/beebeeb-pass-$ver.zip"
+if [ "$store" = edge ]; then out="store-dist/beebeeb-pass-edge-$ver.zip"; else out="store-dist/beebeeb-pass-$ver.zip"; fi
 rm -f "$out"
-(cd dist && zip -qr -X "../$out" .)
+if command -v zip >/dev/null 2>&1; then
+  (cd dist && zip -qr -X "../$out" .)
+else
+  # no zip (e.g. bb-build-linux): python3's zipfile, files sorted, manifest.json at the zip root
+  python3 - "$out" <<'PY'
+import os, sys, zipfile
+out = sys.argv[1]
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    for root, dirs, files in os.walk("dist"):
+        dirs.sort()
+        for f in sorted(files):
+            p = os.path.join(root, f)
+            z.write(p, os.path.relpath(p, "dist"))
+PY
+fi
 echo "wrote extension/$out"

@@ -600,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "beebeeb-pass"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "base64 0.23.1",
  "beebeeb-api",
@@ -629,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "beebeeb-pass-desktop"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "beebeeb-core",
  "beebeeb-pass",
@@ -653,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "beebeeb-pass-e2e"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "beebeeb-core",
  "beebeeb-pass",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "beebeeb-pass-import"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "aes 0.8.4",
  "argon2",
@@ -688,7 +688,7 @@ dependencies = [
 
 [[package]]
 name = "beebeeb-pass-nm"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "libc",
  "serde_json",
@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "beebeeb-pass-setup"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "beebeeb-pass-nm",
  "serde",
@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "beebeeb-pass-uniffi"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "beebeeb-core",
  "beebeeb-pass",
@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "beebeeb-pass-wasm"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "beebeeb-core",
  "beebeeb-pass",
