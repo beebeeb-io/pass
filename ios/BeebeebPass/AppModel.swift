@@ -84,6 +84,8 @@ final class AppModel: ObservableObject {
     var seam = ContinueSeam.live
     var openedWithCard = false
     var appFetch: URLSessionFetch { fetch }
+    /// StoreKit side of "sync needs a plan"; its Transaction.updates listener runs from launch (init).
+    lazy var plans = StoreModel(server: { [unowned self] in SessionPlanServer(session: self.session) })
     /// Live sync socket (LiveSync.swift): open while unlocked on an account in the foreground.
     lazy var live = LiveSync(app: self)
 
@@ -155,6 +157,7 @@ final class AppModel: ObservableObject {
                 MainActor.assumeIsolated { self?.backgroundedAt = nil }
             },
         ]
+        plans.start()
         AutoFillStatus.shared.onTurnedOn = { [weak self] in await self?.writeIdentitiesOnForeground() }   // AutoFill switched on while Pass is open
         #if DEBUG
         applyDebugStage()

@@ -11,6 +11,7 @@
 
 mod account;
 mod attach;
+mod billing;
 mod autofill;
 mod devices;
 mod drive_signin;

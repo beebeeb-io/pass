@@ -67,7 +67,8 @@ private struct UpgradeFlow: View {
             case .duplicates: DuplicatesStep(m: m, close: close)
             case .progress: ProgressStep(m: m)
             case .done: DoneStep(m: m, dismiss: { dismiss() })
-            case .failed: FailedStep(m: m, close: close)
+            case .failed:
+                if m.needsPlan { PaywallStep(m: m, store: app.plans, close: close) } else { FailedStep(m: m, close: close) }
             }
     }
 
