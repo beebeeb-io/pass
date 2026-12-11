@@ -31,7 +31,13 @@ final class StoreTests: XCTestCase {
 
     override func setUp() async throws {
         let url = try XCTUnwrap(Bundle(for: StoreTests.self).url(forResource: "BeebeebPass", withExtension: "storekit"))
-        session = try SKTestSession(contentsOf: url)
+        // SKTestSession saves the configuration next to the file it was given; the test bundle is read-only
+        // ("Error saving configuration file", SKInternalErrorDomain 3), so it gets a writable copy.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("storekit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let copy = dir.appendingPathComponent("BeebeebPass.storekit")
+        try FileManager.default.copyItem(at: url, to: copy)
+        session = try SKTestSession(contentsOf: copy)
         session.resetToDefaultState()
         session.clearTransactions()
         session.disableDialogs = true

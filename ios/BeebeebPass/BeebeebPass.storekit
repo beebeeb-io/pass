@@ -3,10 +3,13 @@
   "nonRenewingSubscriptions": [],
   "products": [],
   "settings": {
+    "_askToBuyEnabled": false,
+    "_billingGracePeriodEnabled": false,
     "_failTransactionsEnabled": false,
     "_locale": "en_US",
     "_storefront": "NLD",
-    "_storeKitErrors": []
+    "_storeKitErrors": [],
+    "_timeRate": 0
   },
   "subscriptionGroups": [
     {
