@@ -174,15 +174,12 @@ private struct IntroStep: View {
     @ObservedObject var m: UpgradeModel
     let close: () -> Void
     @Environment(\.theme) private var t
-    @Environment(\.openURL) private var openURL
 
     private static let benefits: [(icon: String, title: String, detail: String)] = [
         ("lock", "Still encrypted on this iPhone", "Beebeeb can't read it."),
         ("key", "Your items go up as they are", "Logins, notes, passkeys and codes."),
         ("person.2", "Sharing and Send come with it", "Part of every Beebeeb plan."),
     ]
-
-    private func web(_ s: String) { if let u = URL(string: s) { openURL(u) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -250,10 +247,6 @@ private struct IntroStep: View {
             PrimaryButton(title: "Sign in", id: "upgrade-start") { m.start() }
             GlassButton(title: "Create a Beebeeb account", id: "upgrade-create") { m.startCreate() }
                 .tint(t.text)
-            HStack(spacing: 4) {
-                Button("Get Beebeeb") { web("https://beebeeb.io") }.underline().accessibilityIdentifier("upgrade-plans")
-                Text("· plans on beebeeb.io")
-            }.font(.body).foregroundStyle(t.textSecondary)
         }
     }
 }
