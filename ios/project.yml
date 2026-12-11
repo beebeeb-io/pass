@@ -50,6 +50,8 @@ targets:
     platform: iOS
     sources:
       - path: BeebeebPass
+        # The StoreKit test config is for the test scheme and the unit tests only; it never ships in the app.
+        excludes: ["*.storekit"]
       # The extension's two Swift files, for the Debug-only AutoFill preview (BB_AUTOFILL_PREVIEW); Release excludes them.
       - path: AutoFill
         includes: ["*.swift"]
@@ -138,6 +140,8 @@ targets:
     platform: iOS
     sources:
       - path: BeebeebPassTests
+      - path: BeebeebPass/BeebeebPass.storekit
+        buildPhase: resources
     dependencies:
       - target: BeebeebPass
     settings:
@@ -149,6 +153,20 @@ targets:
         DEVELOPMENT_TEAM: R8352WDJJR
         CODE_SIGN_STYLE: Automatic
 schemes:
+  # The test scheme: the same app and tests with the StoreKit configuration (six Pass products, 14-day free trial).
+  # The plain BeebeebPass scheme has none, so a run from it talks to the real App Store.
+  BeebeebPass-StoreKit:
+    build:
+      targets:
+        BeebeebPass: all
+    run:
+      config: Debug
+      storeKitConfiguration: BeebeebPass/BeebeebPass.storekit
+    test:
+      config: Debug
+      storeKitConfiguration: BeebeebPass/BeebeebPass.storekit
+      targets:
+        - BeebeebPassTests
   BeebeebPass:
     build:
       targets:

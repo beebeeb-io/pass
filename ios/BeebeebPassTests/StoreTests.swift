@@ -1,0 +1,124 @@
+import StoreKit
+import StoreKitTest
+import XCTest
+@testable import Beebeeb_Pass
+
+/// StoreKit 2 purchase flow against the BeebeebPass.storekit test configuration (SKTestSession): the JWS goes to the
+/// server, the transaction is finished only after the server said OK, and nothing is lost when it did not.
+private final class FakeServer: PlanServer, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _submitted: [String] = []
+    private var _failure: Error?
+    let token = UUID().uuidString
+    var submitted: [String] { lock.lock(); defer { lock.unlock() }; return _submitted }
+    var failure: Error? {
+        get { lock.lock(); defer { lock.unlock() }; return _failure }
+        set { lock.lock(); _failure = newValue; lock.unlock() }
+    }
+    func clear() { lock.lock(); _submitted = []; lock.unlock() }
+    func accountToken() throws -> String { token }
+    func submit(jws: String) throws {
+        lock.lock(); _submitted.append(jws); let f = _failure; lock.unlock()
+        if let f { throw f }
+    }
+}
+
+@MainActor
+final class StoreTests: XCTestCase {
+    private var session: SKTestSession!
+    private var server: FakeServer!
+    private var model: StoreModel!
+
+    override func setUp() async throws {
+        let url = try XCTUnwrap(Bundle(for: StoreTests.self).url(forResource: "BeebeebPass", withExtension: "storekit"))
+        session = try SKTestSession(contentsOf: url)
+        session.resetToDefaultState()
+        session.clearTransactions()
+        session.disableDialogs = true
+        server = FakeServer()
+        let s = server!
+        model = StoreModel(server: { s })
+        await model.loadProducts()
+    }
+
+    override func tearDown() async throws {
+        for await result in Transaction.unfinished { if case .verified(let t) = result { await t.finish() } }
+        session.clearTransactions()
+    }
+
+    private func unfinished() async -> Int {
+        var n = 0
+        for await _ in Transaction.unfinished { n += 1 }
+        return n
+    }
+
+    private func starterMonthly() throws -> Product {
+        try XCTUnwrap(model.products.first { $0.id == "io.beebeeb.pass.starter.monthly" })
+    }
+
+    private func payload(_ jws: String) throws -> [String: Any] {
+        var b64 = String(jws.split(separator: ".")[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        let data = try XCTUnwrap(Data(base64Encoded: b64))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    func testSixProductsWithTrial() {
+        XCTAssertEqual(model.products.map(\.id), PassPlans.productIDs)
+        XCTAssertEqual(model.load, .ready)
+        for p in model.products {
+            XCTAssertFalse(p.displayPrice.isEmpty)
+            XCTAssertEqual(model.trialDays[p.id], 14, p.id)
+        }
+    }
+
+    func testPurchaseSendsJWSAndFinishesAfterOK() async throws {
+        var activated = 0
+        model.onDelivered = { await MainActor.run { activated += 1 } }
+        await model.purchase(try starterMonthly())
+        XCTAssertEqual(server.submitted.count, 1)
+        let p = try payload(server.submitted[0])
+        XCTAssertEqual(p["productId"] as? String, "io.beebeeb.pass.starter.monthly")
+        XCTAssertEqual((p["appAccountToken"] as? String)?.lowercased(), server.token.lowercased(), "bound to the server's account token")
+        let unfinished = await unfinished()
+        XCTAssertEqual(unfinished, 0, "finished after the server said OK")
+        XCTAssertEqual(model.delivered, 1)
+        XCTAssertEqual(activated, 1, "sync is retried after the OK")
+        XCTAssertNil(model.message)
+    }
+
+    func testServerFailureLeavesTransactionUnfinished() async throws {
+        server.failure = PassFfiError.Failed(message: "http 500: {}")
+        await model.purchase(try starterMonthly())
+        XCTAssertEqual(server.submitted.count, 1)
+        let unfinished = await unfinished()
+        XCTAssertEqual(unfinished, 1, "an unconfirmed purchase stays for the next delivery")
+        XCTAssertEqual(model.delivered, 0)
+        XCTAssertNotNil(model.message)
+        XCTAssertFalse(model.message?.contains("500") ?? true, "no raw server text")
+    }
+
+    func testManagedOnWebShowsTheWebMessage() async throws {
+        server.failure = PassFfiError.Failed(message: "http 409: {\"error\":\"managed_on_web\",\"message\":\"x\"}")
+        await model.purchase(try starterMonthly())
+        XCTAssertEqual(model.message, "Your plan is managed on the web. Sign in there to change it.")
+        let unfinished = await unfinished()
+        XCTAssertEqual(unfinished, 1)
+    }
+
+    func testRestoreResendsCurrentEntitlements() async throws {
+        await model.purchase(try starterMonthly())
+        XCTAssertEqual(server.submitted.count, 1)
+        server.clear()
+        await model.restore(sync: {})
+        XCTAssertEqual(server.submitted.count, 1, "the active entitlement is sent again")
+        XCTAssertEqual(try payload(server.submitted[0])["productId"] as? String, "io.beebeeb.pass.starter.monthly")
+        XCTAssertNil(model.message)
+    }
+
+    func testRestoreWithNothingSaysSo() async {
+        await model.restore(sync: {})
+        XCTAssertTrue(server.submitted.isEmpty)
+        XCTAssertNotNil(model.message)
+    }
+}
