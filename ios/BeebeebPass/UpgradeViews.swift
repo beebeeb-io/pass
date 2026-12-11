@@ -23,7 +23,25 @@ private struct UpgradeResumeHost: ViewModifier {
         #if DEBUG
         .task { await UpgradeDebugSeed.runIfRequested() }
         #endif
+        .fullScreenCover(isPresented: $app.planRefused) { Themed { RefusedWritePaywall(app: app) }.environmentObject(app) }
         .fullScreenCover(isPresented: $app.upgradeResume) { Themed { TurnOnSyncSheet(resuming: app.session.upgradePending()) }.environmentObject(app) }
+    }
+}
+
+/// A write or sync of a signed-in account was refused with pass_not_enabled: the same paywall, no Turn-on-sync flow.
+private struct RefusedWritePaywall: View {
+    @EnvironmentObject var app: AppModel
+    @StateObject private var m: UpgradeModel
+    init(app: AppModel) {
+        let model = UpgradeModel(app: app)
+        model.refusedWrite = true
+        _m = StateObject(wrappedValue: model)
+    }
+    var body: some View {
+        NavigationStack {
+            PaywallStep(m: m, store: app.plans, close: { app.planRefused = false })
+                .padding(.horizontal, 20).padding(.bottom, 12)
+        }
     }
 }
 

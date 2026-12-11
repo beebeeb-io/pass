@@ -28,7 +28,11 @@ final class AppModel: ObservableObject {
         didSet { applyStageEffect(Self.stageEffect(from: oldValue, to: stage, local: localUnlocked)) }
     }
     @Published var busy = false
-    @Published var error: String?
+    @Published var error: String? {
+        didSet { if Self.refusesPlan(error, stage: stage, local: localUnlocked) { planRefused = true; error = Self.planExpiredCopy } }
+    }
+    /// A signed-in synced account was refused with pass_not_enabled (its plan ended): the paywall is up.
+    @Published var planRefused = false
     @Published var email = ""
     @Published var items: [VaultItem] = []
     @Published var vaults: [VaultInfo] = []
@@ -247,6 +251,14 @@ final class AppModel: ObservableObject {
 
     /// Pass sync is a paid plan or trial only: no price, no purchase link, no web link.
     nonisolated static var syncNeedsPlanCopy: String { String(localized: "Sync comes with a Beebeeb plan. Your vault stays offline on this iPhone.") }
+
+    /// Signed-in account whose plan ended: no "stays offline" (the vault is still synced, only writes are refused).
+    nonisolated static var planExpiredCopy: String { String(localized: "Your Beebeeb plan has ended. Choose a plan to keep syncing.") }
+
+    /// The refusal copy on a signed-in synced account (not the offline vault, not the Turn-on-sync flow) means: show the paywall.
+    nonisolated static func refusesPlan(_ error: String?, stage: Stage, local: Bool) -> Bool {
+        error == syncNeedsPlanCopy && stage == .unlocked && !local
+    }
 
     /// Raw core or server text ("http 409: {...}", "bad format ...") never reaches the person.
     nonisolated static func calm(_ raw: String) -> String {
