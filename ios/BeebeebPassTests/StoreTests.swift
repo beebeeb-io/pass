@@ -58,6 +58,17 @@ final class StoreTests: XCTestCase {
         return n
     }
 
+    /// The test StoreKit service shows a new purchase to Transaction.unfinished / currentEntitlements a moment later.
+    private func waitFor(_ what: String, _ count: () async -> Int) async {
+        for _ in 0..<50 { if await count() > 0 { return }; try? await Task.sleep(nanoseconds: 100_000_000) }
+        XCTFail("StoreKit never showed the \(what)")
+    }
+    private func entitlements() async -> Int {
+        var n = 0
+        for await _ in Transaction.currentEntitlements { n += 1 }
+        return n
+    }
+
     private func starterMonthly() throws -> Product {
         try XCTUnwrap(model.products.first { $0.id == "io.beebeeb.pass.starter.monthly" })
     }
@@ -97,6 +108,7 @@ final class StoreTests: XCTestCase {
         server.failure = PassFfiError.Failed(message: "http 500: {}")
         await model.purchase(try starterMonthly())
         XCTAssertEqual(server.submitted.count, 1)
+        await waitFor("unfinished transaction") { await self.unfinished() }
         let unfinished = await unfinished()
         XCTAssertEqual(unfinished, 1, "an unconfirmed purchase stays for the next delivery")
         XCTAssertEqual(model.delivered, 0)
@@ -108,6 +120,7 @@ final class StoreTests: XCTestCase {
         server.failure = PassFfiError.Failed(message: "http 409: {\"error\":\"managed_on_web\",\"message\":\"x\"}")
         await model.purchase(try starterMonthly())
         XCTAssertEqual(model.message, "Your plan is managed on the web. Sign in there to change it.")
+        await waitFor("unfinished transaction") { await self.unfinished() }
         let unfinished = await unfinished()
         XCTAssertEqual(unfinished, 1)
     }
@@ -116,6 +129,7 @@ final class StoreTests: XCTestCase {
         await model.purchase(try starterMonthly())
         XCTAssertEqual(server.submitted.count, 1)
         server.clear()
+        await waitFor("entitlement") { await self.entitlements() }
         await model.restore(sync: {})
         XCTAssertEqual(server.submitted.count, 1, "the active entitlement is sent again")
         XCTAssertEqual(try payload(server.submitted[0])["productId"] as? String, "io.beebeeb.pass.starter.monthly")

@@ -96,6 +96,11 @@ targets:
         DEVELOPMENT_TEAM: R8352WDJJR
         CODE_SIGN_STYLE: Automatic
       configs:
+        # Debug: the same entitlements plus get-task-allow. storekitd treats an app as "installed for development"
+        # (SKTestSession, the StoreKit configuration) only when it carries it, and Xcode adds none to simulator builds.
+        # Release keeps the plain file, so get-task-allow never ships.
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: BeebeebPass/BeebeebPass$(BB_ENT_SUFFIX)-Debug.entitlements
         Release:
           EXCLUDED_SOURCE_FILE_NAMES: "CredentialProviderViewController.swift Passkeys.swift"
   AutoFill:
