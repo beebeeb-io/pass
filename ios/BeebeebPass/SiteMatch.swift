@@ -26,6 +26,47 @@ struct SitePage: Equatable {
     }
 }
 
+/// An app asking for a login with no trusted website beside it (iOS 26.2's `.app` identifier): its App ID exactly as iOS
+/// gives it, and its display name ("" when iOS gave none). Never a website: it is matched only against a login's `apps`.
+struct AppPage: Equatable {
+    let id: String
+    let name: String
+    /// What the sheet shows for the app: its name, else its id.
+    var label: String { name.isEmpty ? id : name }
+}
+
+/// The item key `apps` on a login's raw JSON (pass-ios-app-autofill). Both writers keep every other key as it is, never
+/// touch `urls`, and change `updated` only when they change `apps`.
+enum AppLinks {
+    /// The usage key an app's uses are recorded under (beside the hosts, never equal to one).
+    nonisolated static func usageKey(_ appId: String) -> String { "app:" + appId }
+
+    nonisolated private static func entryId(_ e: Any) -> String? { (e as? [String: Any])?["id"] as? String }
+
+    /// `raw` with `app` in its `apps` (added once: an id already there leaves `raw` exactly as it was).
+    nonisolated static func linked(_ raw: [String: Any], app: AppPage, now: Int64) -> [String: Any] {
+        guard !app.id.isEmpty else { return raw }
+        let apps = raw["apps"] as? [Any] ?? []
+        if apps.contains(where: { entryId($0) == app.id }) { return raw }
+        var out = raw
+        let entry: [String: Any] = ["id": app.id, "name": app.name, "added": now]
+        out["apps"] = apps + [entry as Any]
+        out["updated"] = now
+        return out
+    }
+
+    /// `raw` without the app `appId` in its `apps` (not linked: `raw` exactly as it was).
+    nonisolated static func unlinked(_ raw: [String: Any], appId: String, now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> [String: Any] {
+        guard let apps = raw["apps"] as? [Any], apps.contains(where: { entryId($0) == appId }) else { return raw }
+        var out = raw
+        out["apps"] = apps.filter { entryId($0) != appId }
+        out["updated"] = now
+        return out
+    }
+
+    nonisolated static func isLinked(_ apps: [LinkedApp], appId: String) -> Bool { apps.contains { $0.id == appId } }
+}
+
 /// What the system says an `ASCredentialServiceIdentifier` is (F1). The SDK (iOS 27.2) has `.domain`, `.URL` and,
 /// since iOS 26.2, `.app` (an App ID, verified against no domain). Only the first two may name a site.
 enum SiteIdentifierKind: Equatable {
@@ -271,6 +312,16 @@ struct LoginUsage {
         return u
     }
 
+    /// A use in an app (its App ID's own key, never a host).
+    mutating func record(itemId: String, app: AppPage, at: Date = .now) {
+        let ms = Int64(at.timeIntervalSince1970 * 1000), key = AppLinks.usageKey(app.id)
+        var m = map[itemId] ?? [:]
+        m[key] = max(m[key] ?? 0, ms)
+        pending.append((itemId, key, ms))
+        map[itemId] = m
+        prune(now: at)
+    }
+
     mutating func record(itemId: String, page: SitePage, at: Date = .now) {
         let ms = Int64(at.timeIntervalSince1970 * 1000)
         var m = map[itemId] ?? [:]
@@ -310,6 +361,12 @@ struct LoginUsage {
     func lastUsed(itemId: String, host: String) -> Date? {
         if let d = Self.debugDate { return d }
         return date(map[itemId]?[host])
+    }
+
+    /// The last use in an app.
+    func lastUsed(itemId: String, appId: String) -> Date? {
+        if let d = Self.debugDate { return d }
+        return date(map[itemId]?[AppLinks.usageKey(appId)])
     }
 
     /// The newest use of any key.
@@ -361,7 +418,7 @@ enum MatchTier: Int, Comparable {
     static func < (a: MatchTier, b: MatchTier) -> Bool { a.rawValue < b.rawValue }
 }
 
-struct RankInput { var id: String; var vaultId: String; var title: String; var urls: [String] }
+struct RankInput { var id: String; var vaultId: String; var title: String; var urls: [String]; var apps: [String] = [] }
 struct RankedRow: Equatable { var id: String; var lastUsed: Date?; var chipHost: String? }
 struct RankedSections: Equatable { var best: [RankedRow]; var recent: [RankedRow]; var other: [RankedRow]; var site: String }
 /// One login placed by the rule: its group, when it was last used on this host, and the saved website that matched.
@@ -419,6 +476,26 @@ enum LoginRank {
         let n = rest.prefix { $0.usedHere != nil }.count
         return RankedSections(best: best, recent: rest.prefix(n).map(row), other: rest.dropFirst(n).map(row),
                               site: Site.registrableDomain(page.host) ?? page.host)
+    }
+
+    /// An app (no trusted website): the logins linked to its App ID, all Best match, the most recently used in that app
+    /// first, then title (case-insensitive), then id. No "Recently used here" or "Other logins" section: an App ID is
+    /// never matched against a website.
+    static func ordered(_ logins: [RankInput], app: AppPage, usage: [LoginUsage]) -> [RankedLogin] {
+        let rows = logins.filter { $0.apps.contains(app.id) }.map { l in
+            (RankedLogin(id: l.id, tier: .page, depth: 0,
+                         usedHere: usage.first { $0.vaultId == l.vaultId }?.lastUsed(itemId: l.id, appId: app.id), url: nil), l.title)
+        }
+        return rows.sorted { a, b in
+            if a.0.usedHere != b.0.usedHere { return (a.0.usedHere ?? .distantPast) > (b.0.usedHere ?? .distantPast) }
+            let c = a.1.localizedCaseInsensitiveCompare(b.1)
+            return c == .orderedSame ? a.0.id < b.0.id : c == .orderedAscending
+        }.map { $0.0 }
+    }
+
+    static func sections(_ logins: [RankInput], app: AppPage, usage: [LoginUsage]) -> RankedSections {
+        let best = ordered(logins, app: app, usage: usage).map { RankedRow(id: $0.id, lastUsed: $0.usedHere, chipHost: nil) }
+        return RankedSections(best: best, recent: [], other: [], site: app.label)
     }
 
     /// QuickType's `rank` for the identity of one saved website (higher is offered first). Fits 31 bits: the saved

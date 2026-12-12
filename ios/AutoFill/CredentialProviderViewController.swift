@@ -16,7 +16,38 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private var model: AutoFillModel?
     private var passkeyModel: PasskeyModel?
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
-        presentList(page: Self.page(serviceIdentifiers) ?? SitePage(host: "", path: ""), recordIdentifier: nil)
+        Self.logIdentifiers("passwords", serviceIdentifiers)
+        presentList(page: Self.page(serviceIdentifiers) ?? SitePage(host: "", path: ""), recordIdentifier: nil,
+                    app: Self.app(serviceIdentifiers))
+    }
+
+    /// An app with no trusted website (iOS 26.2+): the first `.app` identifier, as an `AppPage` (its App ID exactly as given,
+    /// its display name or ""). nil when a `.URL` or `.domain` identifier is present: the site route then runs unchanged.
+    nonisolated static func app(_ ids: [ASCredentialServiceIdentifier]) -> AppPage? {
+        guard #available(iOS 26.2, *) else { return nil }
+        guard !ids.contains(where: { kind($0) != .untrusted }) else { return nil }
+        guard let a = ids.first(where: { $0.type == .app && !$0.identifier.isEmpty }) else { return nil }
+        return AppPage(id: a.identifier, name: a.displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+    }
+
+    /// DEBUG only: one line per request with each identifier's type, identifier and display name (no user names, no
+    /// passwords), for the sim leg's identifiers.txt.
+    nonisolated static func logIdentifiers(_ request: String, _ ids: [ASCredentialServiceIdentifier]) {
+        #if DEBUG
+        let parts = ids.map { i -> String in
+            let type: String
+            switch i.type {
+            case .URL: type = "URL"
+            case .domain: type = "domain"
+            default:
+                if #available(iOS 26.2, *), i.type == .app { type = "app" } else { type = "raw\(i.type.rawValue)" }
+            }
+            var name = "nil"
+            if #available(iOS 26.2, *), let n = i.displayName { name = "\"\(n)\"" }
+            return "type=\(type) identifier=\(i.identifier) displayName=\(name)"
+        }
+        PasskeyIdentities.debugLog("autofill-request \(request) count=\(ids.count) " + parts.joined(separator: " | "))
+        #endif
     }
 
     /// F1: the identifier's kind decides what it may be. `.URL` is an origin, `.domain` a domain (https, default port);
@@ -72,7 +103,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     /// `session`: a vault the passkey sheet already opened ("Use a password instead", PI-09i): the list reads it, no
     /// second Face ID.
     private func presentList(page: SitePage, recordIdentifier: String?, codes: Bool = false, save: AFSaveRequest? = nil,
-                             saved: (() -> Void)? = nil, session: PassSession? = nil, cached: Bool = false, text: Bool = false) {
+                             saved: (() -> Void)? = nil, session: PassSession? = nil, cached: Bool = false, text: Bool = false,
+                             app: AppPage? = nil) {
         let m = AutoFillModel(host: page.host, scheme: page.scheme, port: page.port,
                               pick: { [weak self] user, password in
                                   self?.extensionContext.completeRequest(
@@ -84,6 +116,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                                                          code: ASExtensionError.userCanceled.rawValue))
                               })
         m.path = page.path
+        // An App ID only for a page with no trusted website (`app(_:)` already says nil then; the host check is belt and braces).
+        if page.host.isEmpty { m.app = app }
         m.wantedRecord = recordIdentifier
         if codes {
             m.mode = .codes
@@ -128,6 +162,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     // MARK: one-time codes (iOS 18+): the AutoFill sheet in code mode, locked first (PI-S07b), then the codes (PI-S07)
 
     override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        Self.logIdentifiers("codes", serviceIdentifiers)
         presentList(page: Self.page(serviceIdentifiers) ?? SitePage(host: "", path: ""), recordIdentifier: nil, codes: true)
     }
 
@@ -150,6 +185,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     @available(iOS 26.2, *)
     override func prepareInterface(for savePasswordRequest: ASSavePasswordRequest) {
+        Self.logIdentifiers("save", [savePasswordRequest.serviceIdentifier])
         // A generated password filled into a form (ours below, or iOS's own suggestion): it is saved as a login right away, so it
         // is never lost if the form is not submitted. The later submit asks again and finds it saved (saveChoice).
         // An untrusted identifier (an App ID) is never stored as the login's website: the login is saved without one.
@@ -271,8 +307,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
         if let req = credentialRequest as? ASPasswordCredentialRequest,
            let id = req.credentialIdentity as? ASPasswordCredentialIdentity {
+            // A linked app's identity (`.app`): the record is filled, and the use is recorded for that app.
             presentList(page: Self.page([id.serviceIdentifier]) ?? SitePage(host: "", path: ""),
-                        recordIdentifier: id.recordIdentifier)
+                        recordIdentifier: id.recordIdentifier, app: Self.app([id.serviceIdentifier]))
             return
         }
         guard let req = credentialRequest as? ASPasskeyCredentialRequest,
@@ -332,10 +369,12 @@ struct AFItem: Identifiable, Hashable {
     var passkeys: [AFPasskey] = []
     /// The item's type ("login", "card", "note", ...): text-insertion mode lists every type.
     var type: String = "login"
+    /// The App IDs linked to the login (item key `apps`): Best match in those apps.
+    var apps: [String] = []
 
     init(id: String, title: String, user: String, password: String, urls: [String], vaultId: String = "",
-         totp: String? = nil, hasCode: Bool? = nil, passkeys: [AFPasskey] = [], type: String = "login") {
-        self.passkeys = passkeys; self.type = type
+         totp: String? = nil, hasCode: Bool? = nil, passkeys: [AFPasskey] = [], type: String = "login", apps: [String] = []) {
+        self.passkeys = passkeys; self.type = type; self.apps = apps
         self.id = id; self.title = title; self.user = user; self.password = password; self.urls = urls
         self.vaultId = vaultId; self.totp = totp
         self.hasCode = hasCode ?? (totp?.isEmpty == false)
@@ -439,6 +478,9 @@ final class AutoFillModel: ObservableObject {
     let port: Int?
     /// The asking page's path ("" for an app or a bare domain); the sheet's host line is host + path.
     var path = ""
+    /// An app with no trusted website (iOS 26.2's `.app` identifier, `CredentialProviderViewController.app`): its linked
+    /// logins are the Best match, and a pick links the App ID to the login. nil on a website.
+    var app: AppPage? { didSet { stale = true } }
     let pick: (String, String) -> Void
     let cancel: () -> Void
     private let store = KeyStore()
@@ -549,8 +591,9 @@ final class AutoFillModel: ObservableObject {
     private func rebuildIfStale() { if stale { stale = false; rebuild() } }
 
     private func rebuild() {
-        let inputs = all.map { RankInput(id: $0.id, vaultId: $0.vaultId, title: $0.title, urls: $0.urls) }
-        rankedCache = LoginRank.sections(inputs, page: page, usage: usages)
+        let inputs = all.map { RankInput(id: $0.id, vaultId: $0.vaultId, title: $0.title, urls: $0.urls, apps: $0.apps) }
+        if let app, mode == .passwords { rankedCache = LoginRank.sections(inputs, app: app, usage: usages) }
+        else { rankedCache = LoginRank.sections(inputs, page: page, usage: usages) }
         byIdCache = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         guard mode == .codes else { codeLoginsCache = []; return }
         let withCode = all.filter { $0.hasCode }
@@ -591,7 +634,13 @@ final class AutoFillModel: ObservableObject {
             picking = false
             switch read {
             case .found(let user, let password):
-                if Site.needsWebsite(urls: r.urls, page: page) {
+                if let app, mode == .passwords, !r.apps.contains(app.id) {
+                    // First pick in this app: link its App ID to the login (silently; a failed write still fills).
+                    picking = true
+                    await linkApp(s, r, app: app)
+                    picking = false
+                    finish(r) { [weak self] in self?.pick(user, password) }
+                } else if Site.needsWebsite(urls: r.urls, page: page) {
                     addSitePrompt = AddSitePrompt(item: r, user: user, password: password)
                 } else {
                     finish(r) { [weak self] in self?.pick(user, password) }
@@ -605,6 +654,30 @@ final class AutoFillModel: ObservableObject {
                 phase = .error(String(localized: "This login is no longer in your vault."))
             }
         }
+    }
+
+    /// Writes `app` into the login's `apps` (`AppLinks.linked`, one merged save; the offline vault's session writes its
+    /// local store), then rewrites the QuickType identities so the app offers this login next time. Never throws: a
+    /// read-only vault, a login gone or no network only means it is not linked.
+    private func linkApp(_ s: PassSession, _ r: AFItem, app: AppPage) async {
+        let linked: Bool = await Task.detached(priority: .userInitiated) {
+            (try? Self.writeAppLink(s, target: r, app: app)) != nil
+        }.value
+        if linked { await PasskeyIdentities.sync(session: s) }
+    }
+
+    nonisolated static func writeAppLink(_ s: PassSession, target: AFItem, app: AppPage) throws {
+        let json = try s.pullItems(vaultId: target.vaultId, since: 0)
+        guard let o = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let rows = o["items"] as? [[String: Any]],
+              let e = rows.first(where: { $0["id"] as? String == target.id && ($0["deleted"] as? Bool) != true }),
+              let item = e["item"] as? [String: Any], item["trashed"] == nil else {
+            throw PassFfiError.Failed(message: String(localized: "This login is no longer in your vault."))
+        }
+        let next = AppLinks.linked(item, app: app, now: Int64(Date().timeIntervalSince1970 * 1000))
+        guard (next["apps"] as? [Any])?.count != (item["apps"] as? [Any])?.count else { return }   // already linked
+        guard let j = PasskeyModel.json(next) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
+        _ = try s.saveItemMerged(vaultId: target.vaultId, itemId: target.id, itemJson: j)
     }
 
     /// The answer to the prompt: "Add and fill" writes the page's website into the login first (a failure still fills),
@@ -670,9 +743,9 @@ final class AutoFillModel: ObservableObject {
         guard !finishing else { return }
         finishing = true
         let s = openSession; openSession = nil
-        guard let s, !host.isEmpty else { s?.lock(); deliver(); return }
+        guard let s, !host.isEmpty || app != nil else { s?.lock(); deliver(); return }
         var u = usages.first { $0.vaultId == r.vaultId } ?? LoginUsage(vaultId: r.vaultId)
-        u.record(itemId: r.id, page: page)
+        if let app, host.isEmpty { u.record(itemId: r.id, app: app) } else { u.record(itemId: r.id, page: page) }
         let (usage, vault) = (u, r.vaultId)
         let gate = FillGate()
         let fire: @Sendable () -> Void = {
@@ -1251,15 +1324,16 @@ final class AutoFillModel: ObservableObject {
     /// (nothing else used here, no passkey row, not "Use a password instead") fills it without a tap. Any other list stays.
     private func fillSoleBestMatch() {
         guard let r = Self.soleBestMatch(mode: mode, hidePasskeyRow: hidePasskeyRow, host: host,
-                                         passkeysHere: !passkeysHere.isEmpty, ranked: ranked, byId: byId) else { return }
+                                         passkeysHere: !passkeysHere.isEmpty, ranked: ranked, byId: byId, app: app != nil) else { return }
         choose(r)
     }
 
     /// The gate of the fill without a tap: passwords mode, not "Use a password instead", a trusted page (an untrusted
-    /// identifier has no host), no passkey for it, exactly one Best match (same origin: F2) and nothing else used here.
+    /// identifier has no host) or an app whose App ID a login is linked to (`app`), no passkey for it, exactly one Best
+    /// match (same origin: F2) and nothing else used here.
     nonisolated static func soleBestMatch(mode: Mode, hidePasskeyRow: Bool, host: String, passkeysHere: Bool,
-                                          ranked rk: RankedSections, byId: [String: AFItem]) -> AFItem? {
-        guard mode == .passwords, !hidePasskeyRow, !host.isEmpty, !passkeysHere else { return nil }
+                                          ranked rk: RankedSections, byId: [String: AFItem], app: Bool = false) -> AFItem? {
+        guard mode == .passwords, !hidePasskeyRow, !host.isEmpty || app, !passkeysHere else { return nil }
         guard rk.best.count == 1, rk.recent.isEmpty else { return nil }
         return byId[rk.best[0].id]
     }
@@ -1335,7 +1409,8 @@ final class AutoFillModel: ObservableObject {
             return AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
                           password: wantPassword ? (row.item.password ?? "") : "", urls: row.item.urls, vaultId: row.vaultId,
                           totp: keep.totp ? totp : nil, hasCode: totp != nil,
-                          passkeys: row.item.passkeys.map { AFPasskey(rpId: $0.rpId, userName: $0.userName) }, type: row.item.type)
+                          passkeys: row.item.passkeys.map { AFPasskey(rpId: $0.rpId, userName: $0.userName) }, type: row.item.type,
+                          apps: row.item.apps.map(\.id))
         }
         return sorted ? out.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending } : out
     }
@@ -1516,7 +1591,7 @@ struct AutoFillSheet: View {
         NavigationStack {
             content
                 .navigationTitle("Pass")
-                .navigationSubtitle(m.page.label)
+                .navigationSubtitle(m.app?.label ?? m.page.label)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     // PI-S09b has no Cancel: the password is saved, Done ends the request.
@@ -1594,7 +1669,8 @@ struct AutoFillSheet: View {
                 } header: {
                     AFHeader("\(r.count) results")
                 } footer: {
-                    if m.host.isEmpty { Text("Picking one fills it into this site. Search runs on this iPhone.") }
+                    if let app = m.app { Text("Picking one fills it into \(app.label). Search runs on this iPhone.") }
+                    else if m.host.isEmpty { Text("Picking one fills it into this site. Search runs on this iPhone.") }
                     else { Text("Picking one fills it into \(m.host). Search runs on this iPhone.") }
                 }
             } else {
@@ -1638,7 +1714,19 @@ struct AutoFillSheet: View {
                         .disabled(m.savingGenerated).accessibilityIdentifier("af-generator-options")
                     } footer: { Text("Saved to Pass as a new login for \(m.host) before it is filled.") }
                 }
-                if rk.best.isEmpty && rk.recent.isEmpty && rk.other.isEmpty && pks.isEmpty {
+                if let app = m.app, rk.best.isEmpty && pks.isEmpty {
+                    // PI-09d in an app: nothing linked to it yet; a pick from search links it.
+                    Section {
+                        VStack(spacing: 8) {
+                            AFTile(side: 52, radius: Radius.xl) { Image(systemName: "magnifyingglass").font(.title3) }
+                            Text("No login for \(app.label)").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+                                .accessibilityIdentifier("af-empty")
+                            Text("Pass can't save a new login from here. Add it in the Pass app, then come back.")
+                                .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 12)
+                    }
+                } else if rk.best.isEmpty && rk.recent.isEmpty && rk.other.isEmpty && pks.isEmpty {
                     Section {
                         VStack(spacing: 8) {
                             AFTile(side: 52, radius: Radius.xl) { Image(systemName: "magnifyingglass").font(.title3) }
@@ -1660,7 +1748,8 @@ struct AutoFillSheet: View {
                 // PI-S08: the search field sits under the list, the footer line under it.
                 Section { AFSearchField(prompt: "Search all logins", active: false) } footer: {
                     Label {
-                        Text("Unlocked with Face ID. Pass only sees this site.")
+                        if let app = m.app { Text("Unlocked with Face ID. Pass only sees \(app.label).") }
+                        else { Text("Unlocked with Face ID. Pass only sees this site.") }
                     } icon: { Image(systemName: "checkmark").foregroundStyle(t.green).accessibilityHidden(true) }.font(.footnote).foregroundStyle(t.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1699,6 +1788,10 @@ struct AutoFillSheet: View {
     /// Best match: the saved website that matched the page (host and path, no scheme) and when the login was last used,
     /// on any website, from the uses core keeps for the vault ("Never used" when none).
     private func matchLine(_ r: AFItem) -> String {
+        if let app = m.app {   // an app: its name and the last use of the login anywhere
+            let last = m.usages.first { $0.vaultId == r.vaultId }?.lastUsed(itemId: r.id)
+            return "\(app.label) \u{00B7} \(last.map { LoginRank.usedLabel($0, now: .now) } ?? String(localized: "Never used"))"
+        }
         let page = m.page
         var best: (tier: MatchTier, depth: Int, url: String)?
         for u in r.urls {
