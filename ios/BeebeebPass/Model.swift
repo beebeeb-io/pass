@@ -32,6 +32,29 @@ struct PassPasskey: Codable, Hashable {
     enum CodingKeys: String, CodingKey { case id, rpId = "rp_id", userName = "user_name", userHandle = "user_handle", credentialId = "credential_id", created }
 }
 
+/// An App ID linked to a login (item key `apps`, pass-ios-app-autofill): the `.app` identifier iOS gave, exactly as given,
+/// the app's display name ("" when iOS gave none) and when it was linked (unix ms). Never a website.
+struct LinkedApp: Codable, Hashable {
+    let id: String
+    let name: String
+    let added: Int64
+
+    init(id: String, name: String, added: Int64) { self.id = id; self.name = name; self.added = added }
+    enum CodingKeys: String, CodingKey { case id, name, added }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        added = (try? c.decodeIfPresent(Int64.self, forKey: .added)) ?? 0
+    }
+}
+
+/// One entry of `apps` that may be malformed: it decodes to nil instead of failing the whole item.
+private struct LenientLinkedApp: Decodable {
+    let app: LinkedApp?
+    init(from d: Decoder) throws { app = try? LinkedApp(from: d) }
+}
+
 struct PassItem: Codable, Hashable {
     let type: String
     let title: String
@@ -48,8 +71,10 @@ struct PassItem: Codable, Hashable {
     var favorite: Bool = false
     /// The item's tags, [] when absent.
     var tags: [String] = []
+    /// The App IDs linked to this login (item key `apps`), [] when absent or malformed. Never matched against a website.
+    var apps: [LinkedApp] = []
 
-    enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed, passkeys, favorite, tags }
+    enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed, passkeys, favorite, tags, apps }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         type = try c.decode(String.self, forKey: .type)
@@ -64,6 +89,8 @@ struct PassItem: Codable, Hashable {
         passkeys = try c.decodeIfPresent([PassPasskey].self, forKey: .passkeys) ?? []
         favorite = (try? c.decodeIfPresent(Bool.self, forKey: .favorite)) ?? false
         tags = (try? c.decodeIfPresent([String].self, forKey: .tags)) ?? []
+        let linked = ((try? c.decodeIfPresent([LenientLinkedApp].self, forKey: .apps)) ?? nil) ?? []
+        apps = linked.compactMap(\.app).filter { !$0.id.isEmpty }
     }
 
     /// The value of the first field with this name, compared case-insensitively ("Password" finds "password").

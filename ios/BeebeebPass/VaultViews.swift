@@ -697,6 +697,11 @@ struct ItemView: View {
                     if let url = URL(string: w.contains("://") ? w : "https://\(w)") { openLink(url) }
                 }
             }
+            if item.type == "login" {
+                LinkedAppsSection(apps: item.apps, canUnlink: index.vaults.first { $0.id == row.vaultId }?.canWrite ?? true) { a in
+                    await app.unlinkApp(row, appId: a.id)
+                }
+            }
             if !item.notes.isEmpty {
                 if item.type == "note" {
                     Section {
