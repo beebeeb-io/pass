@@ -492,6 +492,13 @@ final class AppModel: ObservableObject {
         await identityWrite(loaded: [:], listed: nil)
     }
 
+    /// After a background sync (silent push) moved the cache: rewrites the identities from it. The sealed copy was just
+    /// persisted, so this reads no second full pull. Does nothing when locked or AutoFill is off.
+    func writeIdentitiesAfterSync() async {
+        guard stage == .unlocked, AutoFillStatus.shared.isOn else { return }
+        await identityWrite(loaded: [:], listed: nil)
+    }
+
     func totp(_ secret: String) -> TotpState? {
         try? totpState(secretOrUri: secret, unixSecs: UInt64(Date().timeIntervalSince1970))
     }

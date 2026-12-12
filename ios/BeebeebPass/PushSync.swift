@@ -13,6 +13,8 @@ final class PushSync {
     fileprivate static let log = Logger(subsystem: "io.beebeeb.pass", category: "push")
     private static let tokenKey = "bb.push.apnsToken"
     private weak var app: AppModel?
+    /// What runs after a sync brought changes: rewrites the credential identities (passwords, codes, passkeys). A test swaps it.
+    var afterSync: @MainActor (AppModel) async -> Void = { await $0.writeIdentitiesAfterSync() }
     private var uploaded: String?   // the token the server holds for this sign-in
 
     private var token: String? {
@@ -95,6 +97,7 @@ final class PushSync {
         }
         let s = model.session
         let ids = model.vaults.map(\.id)
+        let deadline = Date().addingTimeInterval(24)
         let moved: Bool = await Self.within(seconds: 24) {
             var moved = false
             for id in ids {
@@ -105,6 +108,22 @@ final class PushSync {
             return moved
         } ?? false
         Self.log.notice("push: silent, cache \(moved ? "updated" : "unchanged", privacy: .public)")
+        // A TOTP or login added on another device must reach QuickType now, not at the next unlock (pass-ios-otp 01).
+        return await finishSync(moved: moved, model: model, deadline: deadline)
+    }
+
+    /// The end of a silent-push sync: when the cache moved, rewrite the identities, then report. Split out so a test can run it.
+    /// The rewrite runs under the same deadline as the sync, so the completion handler is called in about 24 s.
+    func finishSync(moved: Bool, model: AppModel, deadline: Date = .now.addingTimeInterval(24)) async -> UIBackgroundFetchResult {
+        if moved {
+            let work = afterSync
+            await withTaskGroup(of: Void.self) { g in
+                g.addTask { @MainActor in await work(model) }
+                g.addTask { try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
+                _ = await g.next()
+                g.cancelAll()
+            }
+        }
         return moved ? .newData : .noData
     }
 
