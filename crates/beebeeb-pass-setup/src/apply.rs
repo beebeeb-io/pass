@@ -15,6 +15,7 @@ use windows::core::{GUID, HSTRING, Interface, PCWSTR};
 
 use crate::plan::*;
 
+#[derive(Debug)]
 pub struct Failure {
     pub code: u8,
     pub message: String,
@@ -95,6 +96,12 @@ pub fn run(args: &[String], _quiet: bool) -> R<String> {
         return Ok(format!("registered the native-messaging host from {dir}"));
     }
     let prefix = val("--prefix")?;
+    if has("--unregister") {
+        // Drop the browser registrations and manifests, keep the installed files.
+        let dir = unregister_dir(prefix.as_deref())?;
+        apply(&unregister_only_plan(&dir))?;
+        return Ok(format!("unregistered the native-messaging host in {dir}"));
+    }
     if has("--uninstall") {
         let mut paths = resolve_paths(prefix.as_deref())?;
         if prefix.is_none() {
@@ -124,6 +131,36 @@ pub fn run(args: &[String], _quiet: bool) -> R<String> {
         .map_err(|e| fail(1, format!("create {}: {e}", paths.prefix)))?;
     apply(&install_plan(&paths))?;
     Ok(format!("Beebeeb Pass is installed in {}", paths.prefix))
+}
+
+/// The folder whose manifests `--unregister` removes: `--prefix`, else the folder of this exe.
+fn unregister_dir(prefix: Option<&str>) -> R<String> {
+    match prefix {
+        Some(p) => Ok(std::path::absolute(p)
+            .map_err(|e| fail(1, e.to_string()))?
+            .to_string_lossy()
+            .into_owned()),
+        None => std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|d| d.to_string_lossy().into_owned()))
+            .ok_or_else(|| fail(1, "cannot find this setup's folder; pass --prefix <dir>")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unregister_plan_removes_keys_and_manifests_only() {
+        let plan = unregister_only_plan(r"C:\App");
+        assert!(plan.iter().all(|a| matches!(
+            a,
+            Action::RemoveRegKey { .. } | Action::RemoveFile { .. }
+        )));
+        assert_eq!(plan.len(), 5);
+        assert!(unregister_dir(Some(r"C:\App")).unwrap().ends_with("App"));
+    }
 }
 
 /// The app's exe cannot be opened for writing while it runs: refuse then, with a clear message.

@@ -1,11 +1,14 @@
 import { cp, mkdir, rm } from 'node:fs/promises'
 
+// `--firefox` writes dist-firefox/ from the same sources with a Firefox manifest.
+const firefox = process.argv.includes('--firefox')
+const out = firefox ? 'dist-firefox' : 'dist'
 const pkg = '../crates/beebeeb-pass-wasm/pkg'
-await rm('dist', { recursive: true, force: true })
-await mkdir('dist', { recursive: true })
+await rm(out, { recursive: true, force: true })
+await mkdir(out, { recursive: true })
 const res = await Bun.build({
-  entrypoints: ['src/popup.ts', 'src/vault.ts', 'src/background.ts', 'src/content.ts'],
-  outdir: 'dist',
+  entrypoints: ['src/popup.ts', 'src/vault.ts', 'src/background.ts', 'src/content.ts', 'src/offscreen.ts'],
+  outdir: out,
   target: 'browser',
   format: 'esm',
   minify: false,
@@ -14,8 +17,9 @@ const res = await Bun.build({
   define: { BB_API_URL: JSON.stringify(process.env.BB_API_URL ?? ''), BB_E2E: JSON.stringify(process.env.BB_E2E ? '1' : '') },
 })
 // The MAIN-world hook runs in the page: an IIFE, so none of its top-level names become page globals.
+// external-bridge is a content script (a classic script, no export allowed), so it is an IIFE too.
 const main = await Bun.build({
-  entrypoints: ['src/passkeys-main.ts'], outdir: 'dist', target: 'browser', format: 'iife', minify: false,
+  entrypoints: ['src/passkeys-main.ts', 'src/external-bridge.ts'], outdir: out, target: 'browser', format: 'iife', minify: false,
   define: { BB_API_URL: JSON.stringify(process.env.BB_API_URL ?? ''), BB_E2E: JSON.stringify(process.env.BB_E2E ? '1' : '') },
 })
 if (!res.success || !main.success) {
@@ -37,15 +41,26 @@ if (!process.env.BB_API_URL && !process.env.BB_E2E) {
   for (const c of manifest.content_scripts) c.matches = c.matches.filter((m: string) => !local(m))
   for (const w of manifest.web_accessible_resources) w.matches = w.matches.filter((m: string) => !local(m))
 }
-await Bun.write('dist/manifest.json', JSON.stringify(manifest, null, 2))
-for (const f of ['popup.html', 'popup.css']) await cp(f, `dist/${f}`)
+// Chrome only: the offscreen clipboard document. No clipboardRead (it changes the install warning and disables the extension on update).
+if (!firefox) { manifest.permissions.push('offscreen'); manifest.minimum_chrome_version = '116' }
+if (firefox) {
+  delete manifest.key
+  // The bridge content script answers the page's hello; it runs on the same origins externally_connectable listed.
+  manifest.content_scripts.push({ matches: manifest.externally_connectable.matches, js: ['external-bridge.js'], run_at: 'document_start' })
+  delete manifest.externally_connectable
+  for (const r of manifest.web_accessible_resources) delete r.use_dynamic_url
+  manifest.background = { scripts: ['background.js'], type: 'module' }
+  manifest.browser_specific_settings = { gecko: { id: 'pass@beebeeb.io', strict_min_version: '128.0', data_collection_permissions: { required: ['none'] } } }
+}
+await Bun.write(`${out}/manifest.json`, JSON.stringify(manifest, null, 2))
+for (const f of firefox ? ['popup.html', 'popup.css'] : ['popup.html', 'popup.css', 'offscreen.html']) await cp(f, `${out}/${f}`)
 // Shared styles and fonts come from ui/ (flat, so base.css finds fonts/).
-for (const f of new Bun.Glob('*.css').scanSync('../ui/styles')) await cp(`../ui/styles/${f}`, `dist/${f}`)
+for (const f of new Bun.Glob('*.css').scanSync('../ui/styles')) await cp(`../ui/styles/${f}`, `${out}/${f}`)
 // vault.html links every shared sheet, as the web shell does (base first, the rest sorted).
 const sheets = [...new Bun.Glob('*.css').scanSync('../ui/styles')].sort((a, b) => (a === 'base.css' ? -1 : b === 'base.css' ? 1 : a.localeCompare(b)))
 const vaultHtml = (await Bun.file('vault.html').text()).replace('<!--STYLES-->', sheets.map((f) => `<link rel="stylesheet" href="${f}">`).join(''))
-await Bun.write('dist/vault.html', vaultHtml)
-await cp('icons', 'dist/icons', { recursive: true })
-await cp('../ui/fonts', 'dist/fonts', { recursive: true })
-await cp(`${pkg}/beebeeb_pass_wasm_bg.wasm`, 'dist/beebeeb_pass_wasm_bg.wasm')
-console.log('built dist/')
+await Bun.write(`${out}/vault.html`, vaultHtml)
+await cp('icons', `${out}/icons`, { recursive: true })
+await cp('../ui/fonts', `${out}/fonts`, { recursive: true })
+await cp(`${pkg}/beebeeb_pass_wasm_bg.wasm`, `${out}/beebeeb_pass_wasm_bg.wasm`)
+console.log(`built ${out}/`)

@@ -4,7 +4,7 @@
 export const HELLO = 'bb-pass-hello'
 
 /** Match patterns of the form scheme://host/* (as in manifest externally_connectable); the port is ignored, as Chrome does. */
-function originAllowed(origin: string | undefined, matches: string[]): boolean {
+export function originAllowed(origin: string | undefined, matches: string[]): boolean {
   if (!origin) return false
   let u: URL
   try { u = new URL(origin) } catch { return false }

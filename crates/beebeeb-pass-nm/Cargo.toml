@@ -10,6 +10,9 @@ publish = false
 # Skip the Authenticode check in release builds (local packaging only, never shipped).
 dev-unsigned = []
 
+# Release builds of the unix link (macOS, Linux) stay off without this; see ipc/unix.rs.
+unix-link = []
+
 [lib]
 name = "beebeeb_pass_nm"
 

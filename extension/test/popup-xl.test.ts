@@ -20,6 +20,7 @@ class El {
   setAttribute(k: string, v: string) { this.attrs[k] = v; if (k === 'value') this.value = v }
   removeAttribute(k: string) { delete this.attrs[k] }
   focus() {}
+  querySelector(sel: string): El | null { const c = sel.replace('.', ''); return this.all().find((e) => e !== this && e.className.split(' ').includes(c)) ?? null }
   remove() {}
   all(): El[] { return [this, ...this.children.flatMap((c) => c.all())] }
   get content(): string { return this.text + this.children.map((c) => c.content).join(' ') }
@@ -29,6 +30,8 @@ const g = globalThis as any
 let app = new El('div')
 let vaults: any[] = []
 let itemsError: string | undefined
+let itemRows: any[] = []
+let onMsg: ((m: any, s: any) => boolean) | undefined
 const mk = () => {
   app = new El('div')
   g.document = { getElementById: () => app, createElement: (t: string) => new El(t), body: new El('body'), addEventListener() {}, createElementNS: (_n: string, t: string) => new El(t) }
@@ -36,12 +39,15 @@ const mk = () => {
     storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
     tabs: { query: async () => [] },
     runtime: {
+      id: 'me',
+      onMessage: { addListener: (f: any) => { onMsg = f } },
       sendMessage: async (m: { op: string }) => {
         if (m.op === 'state') return { ok: true, value: 'unlocked' }
         if (m.op === 'email') return { ok: true, value: 'ada@example.com' }
         if (m.op === 'lockInfo') return { ok: true, value: { pin: false, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: false } }
         if (m.op === 'vaults') return { ok: true, value: vaults }
-        if (m.op === 'items') return itemsError ? { ok: false, error: itemsError } : { ok: true, value: [] }
+        if (m.op === 'items') return itemsError ? { ok: false, error: itemsError } : { ok: true, value: itemRows }
+        if (m.op === 'lastUsed') return { ok: true, value: {} }
         return { ok: true, value: undefined }
       },
     },
@@ -75,4 +81,30 @@ test('XL6: with several vaults the popup has a vault chooser and defaults to a w
   const opts = pick!.children.filter((c) => c.tag === 'option')
   expect(opts.map((o) => o.text)).toEqual(['Shared read-only', 'Work'])
   expect(opts.find((o) => o.selected)?.text).toBe('Work')
+})
+
+test('pass-firefox-07: an open detail re-reads its item on bb-vault-changed', async () => {
+  mk()
+  vaults = [{ id: 'v1', role: 'owner', name: 'Personal', revision: 1, icon: '' }]
+  itemsError = undefined
+  const row = (title: string, url: string) => ({ id: 'i1', revision: 1, item: { type: 'login', title, fields: [], urls: [url], notes: '', updated: 1, tags: [] } })
+  itemRows = [row('Example', 'https://old.example')]
+  // @ts-ignore query string gives a fresh module instance
+  await import('../src/popup.ts?pf07')
+  await tick()
+  const rowBtn = app.all().find((e) => e.className.startsWith('row'))!
+  rowBtn.listeners.click?.()
+  await tick()
+  expect(app.content).toContain('https://old.example')
+  itemRows = [row('Example', 'https://new.example')]
+  onMsg!({ t: 'bb-vault-changed' }, { id: 'me' })
+  await tick()
+  expect(app.content).toContain('https://new.example')
+  expect(app.content).not.toContain('https://old.example')
+  expect(app.content).toContain('Back') // still on the detail, not the list
+  itemRows = []
+  onMsg!({ t: 'bb-vault-changed' }, { id: 'me' })
+  await tick()
+  expect(app.content).toContain('Signed in as') // item gone: fresh list
+  expect(app.content).not.toContain('old.example')
 })

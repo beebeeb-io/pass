@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { createBroker, isPopup } from '../src/broker.ts'
+import { pickNewPassword } from '../src/detect.ts'
 import type { Host, Sender } from '../src/broker.ts'
 import { Pass } from '../../ui/src/pass.ts'
 import type { Env, Item, KV, SessionLike } from '../../ui/src/pass.ts'
@@ -271,4 +272,90 @@ test('a worker error carries attemptsLeft to the popup', async () => {
   const fake = { lock: async () => {}, signOut: async () => {}, state: async () => 'locked', unlockWithPin: async () => { throw Object.assign(new Error('pin_wrong'), { attemptsLeft: 2 }) } } as unknown as Pass
   const b = createBroker(fake, host)
   expect(await call(b, { t: 'popup', op: 'unlockWithPin', args: ['1'] }, popup)).toEqual({ ok: false, error: 'pin_wrong', attemptsLeft: 2 })
+})
+
+// ---- pass-firefox-06: a generated password ends as one login with the user name ----
+test('generate -> submit(username) gives one save offer and one item; a second sign-up with another user name is a second login', async () => {
+  const saved: any[] = []
+  const { host } = setup()
+  const pass = await unlockedPass({ saveItem: async (_v: string, _id: string, _r: number, item: any) => { saved.push(item); return 1 } })
+  let n = 0
+  pass.generate = async () => `Gen-${++n}-x7Qp2mZk9Lw`
+  const b = createBroker(pass, host)
+  const site = page('https://new.example/signup', 9)
+  const pw = (await call(b, { t: 'generate' }, site)).password
+  expect(pw.length).toBeGreaterThan(8)
+  expect((await host.store.get(['generated:9']))['generated:9'].password).toBe(pw)
+  // the click capture sends the form; the submit event lands without the user name: still one entry, with the name
+  const first = await call(b, { t: 'submitted', username: 'ann@beebeeb.io', password: pw }, site)
+  expect(first.offer).toMatchObject({ kind: 'new', username: 'ann@beebeeb.io' })
+  await call(b, { t: 'submitted', username: '', password: pw }, site)
+  expect((await host.store.get(['pending:9']))['pending:9'].username).toBe('ann@beebeeb.io')
+  expect((await call(b, { t: 'save' }, site)).ok).toBe(true)
+  expect(saved.length).toBe(1)
+  expect(await host.store.get(['pending:9', 'generated:9'])).toEqual({})
+  // second sign-up, another user name, another generated password
+  const pw2 = (await call(b, { t: 'generate' }, site)).password
+  expect((await call(b, { t: 'submitted', username: 'bob@beebeeb.io', password: pw2 }, site)).offer.kind).toBe('new')
+  await call(b, { t: 'save' }, site)
+  expect(saved.length).toBe(2)
+  await pass.lock()
+  expect(await host.store.get(['generated:9', 'pending:9', 'pendingTabs'])).toEqual({})
+})
+
+test('pickNewPassword: two- and three-field change forms capture the new password', () => {
+  const f = (v: string, autocomplete = '') => ({ v, autocomplete })
+  expect(pickNewPassword([f('old'), f('new')])?.v).toBe('new')
+  expect(pickNewPassword([f('old', 'current-password'), f('new', 'new-password')])?.v).toBe('new')
+  expect(pickNewPassword([f('old'), f('new'), f('new')])?.v).toBe('new')
+  expect(pickNewPassword([f('new', 'new-password'), f('new', 'new-password')])?.v).toBe('new')
+  expect(pickNewPassword([f('new', 'new-password'), f('old', 'current-password')])?.v).toBe('new')
+  expect(pickNewPassword([f('only')])?.v).toBe('only')
+  expect(pickNewPassword([])).toBeUndefined()
+})
+
+test('overlapping broker calls are serialised: the usage record of a fill ends before the next message enters the session', async () => {
+  const pass = await unlockedPass()
+  let inRecord = false, overlap = false
+  const rec = pass.recordUse.bind(pass)
+  pass.recordUse = async (...a: Parameters<typeof rec>) => { inRecord = true; await new Promise((r) => setTimeout(r, 30)); try { return await rec(...a) } finally { inRecord = false } }
+  const state = pass.state.bind(pass)
+  pass.state = async () => { if (inRecord) overlap = true; return state() }
+  const { host } = setup()
+  await host.settings.set({ autofill: { logins: true } }).catch(() => {})
+  const b = createBroker(pass, host)
+  const web = page('https://bank.example/login')
+  inRecord = false; overlap = false
+  const fill = call(b, { t: 'fill', vaultId: 'v', id: 'bank' }, web)
+  const next = call(b, { t: 'list' }, web) // sent right after, as the code fetch is
+  const [f] = await Promise.all([fill, next])
+  expect(f.ok).toBe(true)
+  expect(overlap).toBe(false)
+})
+
+test('fill replies while recordUse is pending (stalled network does not hang the fill)', async () => {
+  const pass = await unlockedPass()
+  pass.recordUse = () => new Promise(() => {}) // never settles
+  const { host } = setup()
+  await host.settings.set({ autofill: { logins: true } }).catch(() => {})
+  const b = createBroker(pass, host)
+  const f = await Promise.race([call(b, { t: 'fill', vaultId: 'v', id: 'bank' }, page('https://bank.example/login')), new Promise((r) => setTimeout(() => r('HUNG'), 2000))]) as any
+  expect(f.ok).toBe(true)
+  expect(f.data.password).toBe('bank-secret')
+})
+
+test('generated:TABID is cleared on tab close and when the desktop app locks us', async () => {
+  const pass = await unlockedPass()
+  const { host } = setup()
+  pass.generate = async () => 'Gen-x7Qp2mZk9Lw'
+  const b = createBroker(pass, host)
+  await call(b, { t: 'generate' }, page('https://bank.example/login', 11))
+  expect((await host.store.get(['generated:11']))['generated:11']).toBeDefined()
+  await b.tabClosed(11)
+  expect(await host.store.get(['generated:11'])).toEqual({})
+  // desktop lock: the session locks without pass.lock; the onLock hook (or the next message) drops it
+  await call(b, { t: 'generate' }, page('https://bank.example/login', 12))
+  expect((await host.store.get(['generated:12']))['generated:12']).toBeDefined()
+  await pass.lock()
+  expect(await host.store.get(['generated:12'])).toEqual({})
 })

@@ -72,7 +72,14 @@ function Invoke-SetupExtraction([string]$Setup) {
       $script:Failed++
       return
     }
-    $p = Start-Process -FilePath $Setup -ArgumentList @('--extract', "`"$work`"") -Wait -PassThru
+    $p = Start-Process -FilePath $Setup -ArgumentList @('--quiet', '--extract', "`"$work`"") -PassThru
+    # Hard timeout: a hung setup (e.g. a modal dialog) must fail the gate fast, not eat the job.
+    if (-not $p.WaitForExit(120000)) {
+      try { $p.Kill() } catch { }
+      Write-Host "FAIL  $Setup - --extract did not exit within 120 s (killed)"
+      $script:Failed++
+      return
+    }
     if ($p.ExitCode -ne 0) {
       Write-Host "FAIL  $Setup - --extract failed (exit $($p.ExitCode))"
       $script:Failed++

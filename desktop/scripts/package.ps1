@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 $repo = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 Set-Location $repo
 $profileDir = if ($Release) { 'release' } else { 'debug' }
-$flags = if ($Release) { @('--release') } else { @() }
+$flags = @(if ($Release) { '--release' })
 if (-not $OutDir) { $OutDir = Join-Path $repo 'target\package' }
 
 function Invoke-Checked([string]$what, [scriptblock]$cmd) {

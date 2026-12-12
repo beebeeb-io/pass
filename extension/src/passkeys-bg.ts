@@ -6,6 +6,7 @@ import type { Item, PasskeyRecord } from '../../ui/src/pass/types.ts'
 import { live } from './detect.ts'
 import { PasskeyDecline, b64u, createPasskey, getPasskey, precheckCreate, uvPlan } from './passkeys.ts'
 import type { CreateRequest, CredentialJSON, GetRequest, PasskeyMatch, PasskeyProvider, PasskeyStore } from './passkeys.ts'
+import { passkeysOff } from './passkeys-page.ts'
 import { workerQueue } from './broker.ts'
 
 export const PASSKEY_PORT = 'bb-passkey'
@@ -244,7 +245,8 @@ const wasmPk = () => (wasmReady ??= (async () => {
 })())
 
 /** Called once from background.ts. */
-export function listenPasskeys(pass: Pass): void {
+export function listenPasskeys(pass: Pass, off = passkeysOff()): void {
+  if (off) return // Firefox: passkeys are off, no port listener and no verify window
   const clock = trackUnlocks(pass)
   const provider = wasmPasskeyProvider(wasmPk)
   const verifier = createVerifier(pass, clock, chrome.runtime.id, (p) => chrome.runtime.getURL(p), {

@@ -9,6 +9,9 @@ export interface FieldInfo {
   placeholder: string
   label: string // aria-label or associated label text
   maxLength: number // -1 when unset
+  inputMode?: string // input.inputMode, lower-case
+  credsInForm?: boolean // the form (or page) also holds a password or username-like field (set by the content script)
+  splitBox?: boolean // one of a run of 4..8 adjacent single-character inputs (set by the content script)
 }
 export type Role = 'username' | 'password' | 'new-password' | 'otp' | null
 
@@ -27,7 +30,10 @@ export function classify(f: FieldInfo): Role {
   if (ac.includes('username') || ac.includes('email')) return 'username'
   if (/search|query|coupon|promo|captcha|zip|postal|phone|address|city|name_first|first.?name|last.?name/.test(h) && !/user|login|e-?mail/.test(h)) return null
   if (/otp|totp|2fa|mfa|one.?time|verification.?code|security.?code|auth.?code/.test(h) && (f.maxLength === -1 || f.maxLength <= 8)) return 'otp'
+  // Hint-less one-time-code fields: numeric 6..8 digit boxes, and a code split over single-character boxes.
+  if (f.splitBox && f.maxLength === 1) return 'otp'
   if (/user|login|e-?mail|account|identifier|signin|sign-in/.test(h)) return 'username'
+  if (f.inputMode?.toLowerCase() === 'numeric' && f.maxLength >= 6 && f.maxLength <= 8 && !f.credsInForm) return 'otp'
   return null
 }
 
@@ -83,6 +89,19 @@ export function urlMatches(itemUrl: string, pageUrl: string): boolean {
   if (!a || !b || !fillableUrl(pageUrl)) return false
   if (b === a) return true
   return !!wild && !isPublicSuffix(a) && b.endsWith('.' + a)
+}
+
+/**
+ * A one-time code is offered on the saved host and on its subdomains only (page host == saved host, or page host
+ * ends with "." + saved host). Never on a sibling or parent: without a public-suffix list a registrable-domain
+ * rule would offer a bank.co.at code on evil.co.at.
+ */
+export function urlMatchesOtp(itemUrl: string, pageUrl: string): boolean {
+  const clean = itemUrl.replace(/^([a-z][a-z0-9+.-]*:\/\/)?\*\./i, '$1')
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(clean) ? clean : `https://${clean}`
+  const a = hostOf(withScheme).replace(/^www\./, ''), b = hostOf(pageUrl)
+  if (!a || !b || !fillableUrl(pageUrl) || isPublicSuffix(a)) return false
+  return b === a || b.endsWith('.' + a) || b === 'www.' + a
 }
 
 /** Hosts on the never-offer list cover their subdomains. */
