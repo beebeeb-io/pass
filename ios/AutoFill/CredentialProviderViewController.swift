@@ -1126,6 +1126,7 @@ final class AutoFillModel: ObservableObject {
     /// F6: locks the open session and lets go of every login read from it (an error, a dismissed sheet, Cancel).
     /// Idempotent; a pick that already handed its session to `finish` is not touched.
     func dropUnlocked() {
+        unlockGuard.drop()
         openSession?.lock(); openSession = nil
         if !all.isEmpty { all = [] }
         if !usages.isEmpty { usages = [] }
@@ -1144,7 +1145,11 @@ final class AutoFillModel: ObservableObject {
         if hasFaceId { await unlockWithFaceId() } else { phase = .handOver }
     }
 
+    private var unlockGuard = UnlockGuard()
+
     func unlockWithFaceId() async {
+        guard unlockGuard.enter() else { return }   // a tap just before the automatic prompt: one keychain read at a time
+        defer { unlockGuard.leave() }
         if isLocal { await unlockLocalWithFaceId(); return }
         if isLinked { await unlockLinked(); return }
         guard let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { phase = .handOver; return }
@@ -1199,6 +1204,7 @@ final class AutoFillModel: ObservableObject {
     /// with the password the driver made it with.
     private func openLocalDebug(password: String) async {
         let f = fetch, keep = keep
+        let since = unlockGuard.begin()
         phase = .loading
         let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
             var opened: PassSession?
@@ -1209,7 +1215,9 @@ final class AutoFillModel: ObservableObject {
             } catch { opened?.lock(); return .failure(error) }
         }.value
         switch result {
-        case .success(let l): load(l)
+        case .success(let l):
+            guard unlockGuard.keep(l.session, since: since) else { phase = .locked; return }
+            load(l)
         case .failure(let e): phase = .error(AppModelMessage.text(e))
         }
     }
@@ -1217,6 +1225,7 @@ final class AutoFillModel: ObservableObject {
 
     private func openLocal(secret: Data) async {
         let f = fetch, keep = keep
+        let since = unlockGuard.begin()
         phase = .loading
         let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
             var opened: PassSession?
@@ -1228,7 +1237,9 @@ final class AutoFillModel: ObservableObject {
             } catch { opened?.lock(); return .failure(error) }
         }.value
         switch result {
-        case .success(let l): load(l)
+        case .success(let l):
+            guard unlockGuard.keep(l.session, since: since) else { phase = .locked; return }
+            load(l)
         case .failure:
             localFaceIdGone = true; phase = .handOver   // the secret no longer opens the vault: the app unlocks it
         }
@@ -1239,6 +1250,7 @@ final class AutoFillModel: ObservableObject {
     func adopt(_ s: PassSession?, cached: Bool) async {
         guard let s else { await start(); return }
         let keep = keep
+        let since = unlockGuard.begin()
         phase = .loading
         let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
             do {
@@ -1248,6 +1260,7 @@ final class AutoFillModel: ObservableObject {
         }.value
         switch result {
         case .success(let l):
+            guard unlockGuard.keep(l.session, since: since) else { phase = .locked; return }
             load(l)
             if cached { Task { await applyChanges(l.since, session: l.session, keep: keep) } }
         case .failure(let e): phase = .error(AppModelMessage.text(e))
@@ -1382,6 +1395,7 @@ final class AutoFillModel: ObservableObject {
     /// here (no fallback): the extension hands over to the app, which opens it with the password and reseals.
     private func open(sealed: Data, secret: Data, slot: KeyStore.SecretSlot = .bio, sealedSession: Data) async {
         let s = session, device = store.deviceId, keep = keep, ks = store
+        let since = unlockGuard.begin()
         phase = .loading
         let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
             do {
@@ -1392,6 +1406,7 @@ final class AutoFillModel: ObservableObject {
         }.value
         switch result {
         case .success(let l):
+            guard unlockGuard.keep(l.session, since: since) else { phase = .locked; return }
             load(l)
             Task { await applyChanges(l.since, session: l.session, keep: keep) }
         case .failure(let e):
@@ -1406,6 +1421,28 @@ private final class FillGate: @unchecked Sendable {
     private let lock = NSLock()
     private var done = false
     func fire() -> Bool { lock.lock(); defer { lock.unlock() }; if done { return false }; done = true; return true }
+}
+
+/// A session that can be locked (`PassSession`; a fake in the tests).
+nonisolated protocol Lockable { func lock() }
+extension PassSession: Lockable {}
+
+/// The sheet can be dismissed or cancelled while an unlock is still loading (after Face ID matched). `dropUnlocked()`
+/// then runs before the session exists, so the session that finishes later must be locked, not assigned.
+/// `begin()` marks the start of an unlock, `drop()` the dismissal, `keep(_:since:)` the finish. `enter()`/`leave()`
+/// keep a second Face ID read from starting while one runs (a tap just before the automatic prompt).
+nonisolated struct UnlockGuard {
+    private var epoch = 0
+    private var running = false
+    mutating func begin() -> Int { epoch }
+    mutating func drop() { epoch += 1 }
+    /// true: assign the session. false: it was dropped meanwhile and is locked here.
+    func keep<S: Lockable>(_ s: S, since: Int) -> Bool {
+        if since == epoch { return true }
+        s.lock(); return false
+    }
+    mutating func enter() -> Bool { if running { return false }; running = true; return true }
+    mutating func leave() { running = false }
 }
 
 enum AppModelMessage {
@@ -1606,8 +1643,10 @@ struct AutoFillSheet: View {
 
     /// The extension never asks for the password (it would run Argon2id, 256 MiB, in an extension): the app unlocks the vault.
     private var handOver: some View {
-        AFMessage(symbol: "lock", title: String(localized: "Open Beebeeb Pass to unlock"),
-                  text: KeyStore.biometryAvailable
+        AFMessage(symbol: "lock", title: m.isLocal ? String(localized: "Turn on Face ID in Pass") : String(localized: "Open Beebeeb Pass to unlock"),
+                  text: m.isLocal
+                    ? String(localized: "Turn on Face ID in Pass to use AutoFill. Open Pass, go to Settings, and switch on Unlock with Face ID. Nothing is filled until you pick a login.")
+                    : KeyStore.biometryAvailable
                     ? String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here, if you turned it on in Pass. Nothing is filled until you pick a login.")
                     : String(localized: "Open Beebeeb Pass to unlock. Nothing is filled until you pick a login."),
                   titleId: "af-hand-over")
