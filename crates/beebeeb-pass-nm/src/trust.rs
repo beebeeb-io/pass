@@ -36,6 +36,14 @@ impl Trust {
     }
 }
 
+/// Firefox passes the extension id (not a `chrome-extension://` origin) as argv[2]; only ours is served.
+pub const FIREFOX_EXTENSION_ID: &str = "pass@beebeeb.io";
+
+/// True when `id` is exactly our Firefox extension id.
+pub fn firefox_id_allowed(id: &str) -> bool {
+    id == FIREFOX_EXTENSION_ID
+}
+
 /// Whether releases must carry the publisher's Authenticode signature.
 pub fn signature_required() -> bool {
     cfg!(all(
@@ -164,6 +172,20 @@ mod tests {
             check_app(&peer(&host), d.path()),
             Trust::WrongPath(_)
         ));
+    }
+
+    #[test]
+    fn firefox_id_rules() {
+        assert!(firefox_id_allowed("pass@beebeeb.io"));
+        for bad in [
+            "",
+            "other@beebeeb.io",
+            "PASS@beebeeb.io",
+            "pass@beebeeb.io ",
+            "pass@beebeeb.io/",
+        ] {
+            assert!(!firefox_id_allowed(bad), "{bad}");
+        }
     }
 
     #[test]

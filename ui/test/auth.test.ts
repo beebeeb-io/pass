@@ -203,3 +203,14 @@ test('linkFinish and recoverFinish return a device-registration failure instead 
   await q.recoverStart('a@b.c', 'one two three')
   expect(await q.recoverFinish('newpw')).toContain('boom')
 })
+
+test('phraseFailure: only a words error is "wrong words"; a thrown runtime error is not', async () => {
+  const { phraseFailure } = await import('../src/app/auth.ts')
+  expect(phraseFailure(new Error('wrong_words'))).toBe('words')
+  expect(phraseFailure(new Error('auth: wrong_words'))).toBe('words')
+  expect(phraseFailure(new Error('That recovery phrase does not open this account.'))).toBe('words')
+  expect(phraseFailure(new TypeError('WebAssembly.instantiate(): Wasm code generation disallowed by embedder'))).toBe('other')
+  expect(phraseFailure(new Error('Beebeeb Pass is not responding'))).toBe('other')
+  expect(phraseFailure(new Error('auth: server (403)'))).toBe('other')
+  expect(phraseFailure(new Error('Failed to fetch'))).toBe('offline')
+})

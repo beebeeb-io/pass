@@ -6,7 +6,7 @@
 import { logoMark } from '../../ui/src/logo.ts'
 import { classify, formKind } from '../../ui/src/detect.ts'
 import type { FieldInfo, Role } from '../../ui/src/detect.ts'
-import { classifyFill, clickSafe, fillableBox, opensMenu } from './detect.ts'
+import { classifyFill, clickSafe, fillableBox, opensMenu, pickNewPassword } from './detect.ts'
 import type { FillKind, FillRole, KindMsg, KindReply } from './detect.ts'
 import { startPasskeyBridge } from './passkeys-content.ts'
 import type { FillPickMsg, MenuItem, Msg, Reply } from './messages.ts'
@@ -22,7 +22,26 @@ const sendKind = (m: KindMsg): Promise<KindReply> => send(m as unknown as Msg) a
 function info(el: HTMLInputElement): FieldInfo {
   const lbl = el.labels?.[0]?.textContent ?? ''
   return { type: (el.type || 'text').toLowerCase(), name: el.name, id: el.id, autocomplete: el.autocomplete,
-    placeholder: el.placeholder, label: `${el.getAttribute('aria-label') ?? ''} ${lbl}`.trim(), maxLength: el.maxLength }
+    placeholder: el.placeholder, label: `${el.getAttribute('aria-label') ?? ''} ${lbl}`.trim(), maxLength: el.maxLength,
+    inputMode: el.inputMode.toLowerCase(), splitBox: el.maxLength === 1 && inSplitRun(el), credsInForm: credsInForm(el) }
+}
+/** The form (or page) holds a password field or another username-like field. */
+function credsInForm(el: HTMLInputElement): boolean {
+  return inputsIn(scopeOf(el)).some((i) => i !== el && i.type !== 'hidden' && visible(i) && (i.type === 'password' ||
+    /user|login|e-?mail|account|identifier/.test(`${i.name} ${i.id} ${i.autocomplete}`.toLowerCase())))
+}
+/** A run of 4..8 adjacent visible single-character inputs (a code split over boxes) that contains `el`. */
+function inSplitRun(el: HTMLInputElement): boolean {
+  const boxType = (i: HTMLInputElement) => ['text', 'tel', 'number', ''].includes((i.type || 'text').toLowerCase())
+  const all = inputsIn(scopeOf(el)).filter((i) => i.type !== 'hidden')
+  const at = all.indexOf(el)
+  if (at < 0) return false
+  const box = (i: HTMLInputElement | undefined) => !!i && i.maxLength === 1 && boxType(i) && !i.disabled && !i.readOnly && visible(i)
+  let lo = at, hi = at
+  while (box(all[lo - 1])) lo--
+  while (box(all[hi + 1])) hi++
+  const n = hi - lo + 1
+  return n >= 4 && n <= 8
 }
 const visible = (el: HTMLElement) => {
   const r = el.getBoundingClientRect(), chain: CSSStyleDeclaration[] = []
@@ -223,7 +242,7 @@ async function openMenu(input: HTMLInputElement, role: Role) {
   const fillFrom = async (it: { vaultId: string; id: string }) => {
     const r = await send({ t: 'fill', vaultId: it.vaultId, id: it.id })
     closeMenu()
-    if (r.ok && r.data) fillLogin(input, r.data.username, r.data.password)
+    if (r.ok && r.data) { fillLogin(input, r.data.username, r.data.password); void copyCode(it) }
     else toast(r.error === 'locked' ? 'Pass is locked' : 'Could not fill')
   }
 
@@ -341,6 +360,17 @@ async function openKindMenu(input: HTMLInputElement, kind: FillKind) {
   }
 }
 
+/** After a login fill: if the login has a one-time code (and codes are on), the background copies the current one and clears it after 30 s. */
+async function copyCode(it: { vaultId: string; id: string }) {
+  try {
+    await sendKind({ t: 'fillKind', kind: 'totp', vaultId: it.vaultId, id: it.id, copy: true } as KindMsg)
+    // Copied, and cleared after 30 s, by the background (alarm + stored deadline); a page timer would die on submit navigation.
+  } catch { /* no code */ }
+}
+
+// Tell the background when the user copies on this page, so it never wipes their copy after ours.
+for (const ev of ['copy', 'cut']) document.addEventListener(ev, (e) => { if (e.isTrusted) void chrome.runtime.sendMessage({ t: 'userCopy', at: Date.now() }).catch(() => undefined) }, true)
+
 const fillAction = (role: Role): { kind: FillKind } | undefined => (role === 'otp' ? { kind: 'totp' } : undefined)
 
 function fillLogin(origin: HTMLInputElement, username: string, password: string) {
@@ -422,7 +452,7 @@ function capture(scope: ParentNode) {
   if (neverHere || Date.now() - lastSubmit < 1000) return
   const inputs = inputsIn(scope)
   if (captureCard(inputs)) return
-  const pwEl = inputs.find((i) => i.value && (roleOf(i) === 'new-password' || roleOf(i) === 'password'))
+  const pwEl = pickNewPassword(inputs.filter((i) => i.value && (roleOf(i) === 'new-password' || roleOf(i) === 'password')))
   if (!pwEl) return
   const user = inputs.filter((i) => i.value && roleOf(i) === 'username' && (i.compareDocumentPosition(pwEl) & Node.DOCUMENT_POSITION_FOLLOWING)).pop()
   lastSubmit = Date.now()

@@ -5,6 +5,8 @@ use std::io::{self, Read, Write};
 use crate::Peer;
 
 #[cfg(unix)]
+pub mod peer;
+#[cfg(unix)]
 pub mod unix;
 #[cfg(windows)]
 pub mod windows;

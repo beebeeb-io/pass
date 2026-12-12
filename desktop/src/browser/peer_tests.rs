@@ -3,16 +3,16 @@
 //! `BB_PASS_PIPE` and `BB_PASS_EXPECT_PEER` are process-wide, so these share `tests::SERIAL`.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_pass::pair::{AppState, Wire, account_tag};
+use beebeeb_pass::pair::{account_tag, AppState, Wire};
 use beebeeb_pass::pair_ext::{Event, ExtEvent, ExtPeer};
-use beebeeb_pass_nm::EXTENSION_IDS;
 use beebeeb_pass_nm::frame;
 use beebeeb_pass_nm::ipc::{Ipc, Platform, Stream};
+use beebeeb_pass_nm::EXTENSION_IDS;
 
 use super::tests::SERIAL;
 use super::*;
@@ -25,6 +25,11 @@ fn setup(tag: &str) -> (MutexGuard<'static, ()>, PathBuf, String) {
     let d = std::env::temp_dir().join(format!("bb-pass-peer-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let sock = if cfg!(windows) {
         format!(r"\\.\pipe\bb-pass-test-peer-{tag}-{}", std::process::id())
     } else {
@@ -235,7 +240,7 @@ fn the_real_extension_peer_pairs_unlocks_locks_and_signs_out_with_the_service() 
 #[test]
 fn the_window_follows_a_browser_and_leads_it() {
     use crate::app::{Screen, State};
-    use crate::net::{Net, fake::Server};
+    use crate::net::{fake::Server, Net};
     use crate::store::OpenVault;
 
     let (_g, dir, sock) = setup("win");

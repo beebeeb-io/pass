@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use beebeeb_pass_nm::frame;
 use beebeeb_pass_nm::ipc::{Ipc, Platform, Stream};
 use beebeeb_pass_nm::trust;
-use beebeeb_pass_nm::{allowed_origin, browser_from_chain, endpoint, parent_chain};
+use beebeeb_pass_nm::{allowed_caller, browser_from_chain, endpoint, parent_chain};
 
 const APP_CLOSED: &[u8] = br#"{"t":"app_closed"}"#;
 
@@ -18,11 +18,11 @@ fn app_closed() {
 }
 
 fn main() -> ExitCode {
-    let origin = std::env::args().nth(1).unwrap_or_default();
-    if !allowed_origin(&origin) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(origin) = allowed_caller(&args) else {
         eprintln!("beebeeb-pass-nm: origin not allowed");
         return ExitCode::from(2);
-    }
+    };
 
     let mut pipe = match Platform::connect(&endpoint()) {
         Ok(p) => p,

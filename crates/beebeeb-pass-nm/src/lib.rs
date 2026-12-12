@@ -13,12 +13,36 @@ use std::path::PathBuf;
 pub const HOST_NAME: &str = "io.beebeeb.pass";
 
 /// Extension IDs the host serves. `[0]` derives from the pinned `extension/manifest.json` "key"
-/// (Chrome and Edge unpacked/dev); a test keeps them in step. The Chrome Web Store ID is `[1]`; the Edge Add-ons ID is added when the
-/// listing exists.
-pub const EXTENSION_IDS: &[&str] = &[
-    "jakpgmdokgefemkokciimljinncamiej",
-    "bgeoohifkjnkofoldimneekfmdffebib",
-];
+/// (Chrome and Edge unpacked/dev); a test keeps them in step. The Chrome Web Store ID is `[1]`. The Edge
+/// Add-ons ID is a build-time input: `PASS_EXT_EDGE_ID` (32 chars a-p) is appended as `[2]` when set and
+/// non-empty; unset or empty adds nothing; any other value fails the build.
+pub const EXTENSION_IDS: &[&str] = match edge_id(option_env!("PASS_EXT_EDGE_ID")) {
+    Some(edge) => &[CHROME_DEV_ID, CHROME_STORE_ID, edge],
+    None => &[CHROME_DEV_ID, CHROME_STORE_ID],
+};
+
+const CHROME_DEV_ID: &str = "jakpgmdokgefemkokciimljinncamiej";
+const CHROME_STORE_ID: &str = "bgeoohifkjnkofoldimneekfmdffebib";
+
+/// `Some(id)` for a valid Edge ID, `None` for unset or empty; panics (a build error) on anything else.
+const fn edge_id(v: Option<&'static str>) -> Option<&'static str> {
+    let Some(s) = v else { return None };
+    let b = s.as_bytes();
+    if b.is_empty() {
+        return None;
+    }
+    if b.len() != 32 {
+        panic!("PASS_EXT_EDGE_ID must be 32 characters a-p");
+    }
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] < b'a' || b[i] > b'p' {
+            panic!("PASS_EXT_EDGE_ID must be 32 characters a-p");
+        }
+        i += 1;
+    }
+    Some(s)
+}
 
 /// True when `origin` (the host's argv[1]) is exactly `chrome-extension://<allowed id>/`.
 pub fn allowed_origin(origin: &str) -> bool {
@@ -26,6 +50,17 @@ pub fn allowed_origin(origin: &str) -> bool {
         .strip_prefix("chrome-extension://")
         .and_then(|rest| rest.strip_suffix('/'))
         .is_some_and(|id| EXTENSION_IDS.contains(&id))
+}
+
+/// The host's argv (without argv[0]) -> the caller identity to serve, or None. Chrome/Edge pass
+/// `chrome-extension://<id>/` as argv[1]; Firefox passes the manifest path, then the extension id.
+pub fn allowed_caller(args: &[String]) -> Option<String> {
+    let first = args.first().map(String::as_str).unwrap_or_default();
+    if allowed_origin(first) {
+        return Some(first.to_string());
+    }
+    let id = args.get(1).map(String::as_str).unwrap_or_default();
+    trust::firefox_id_allowed(id).then(|| id.to_string())
 }
 
 /// The other end of a connection: its process id and image path.
@@ -62,6 +97,7 @@ where
         match n.as_str() {
             "msedge.exe" => return "edge",
             "chrome.exe" => return "chrome",
+            "firefox.exe" => return "firefox",
             _ => {}
         }
     }
@@ -135,12 +171,41 @@ mod tests {
     }
 
     #[test]
+    fn caller_rules() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let ok = format!("chrome-extension://{}/", EXTENSION_IDS[0]);
+        assert_eq!(allowed_caller(&s(&[&ok])), Some(ok.clone()));
+        assert_eq!(
+            allowed_caller(&s(&["/p/io.beebeeb.pass.json", "pass@beebeeb.io"])),
+            Some("pass@beebeeb.io".into())
+        );
+        assert_eq!(allowed_caller(&s(&["/p/m.json", "evil@x.io"])), None);
+        assert_eq!(allowed_caller(&s(&["/p/m.json"])), None);
+        assert_eq!(allowed_caller(&[]), None);
+    }
+
+    #[test]
+    fn edge_id_is_build_time_input() {
+        let edge = option_env!("PASS_EXT_EDGE_ID").filter(|v| !v.is_empty());
+        assert_eq!(EXTENSION_IDS.len(), 2 + edge.is_some() as usize);
+        assert_eq!(EXTENSION_IDS[1], "bgeoohifkjnkofoldimneekfmdffebib");
+        if let Some(id) = edge {
+            assert_eq!(EXTENSION_IDS[2], id);
+            assert!(allowed_origin(&format!("chrome-extension://{id}/")));
+        }
+        assert_eq!(edge_id(None), None);
+        assert_eq!(edge_id(Some("")), None);
+        assert!(edge_id(Some("abcdefghijklmnopabcdefghijklmnop")).is_some());
+    }
+
+    #[test]
     fn browser_chain() {
         assert_eq!(
             browser_from_chain(["cmd.exe", "MSEdge.exe", "chrome.exe"]),
             "edge"
         );
         assert_eq!(browser_from_chain(["chrome.exe"]), "chrome");
+        assert_eq!(browser_from_chain(["cmd.exe", "Firefox.exe"]), "firefox");
         assert_eq!(browser_from_chain(["cmd.exe", "explorer.exe"]), "other");
         assert_eq!(browser_from_chain(Vec::<String>::new()), "other");
     }

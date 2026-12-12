@@ -83,6 +83,8 @@ export const en: Record<string, string> = {
   'auth.phrase.lost': 'I\'ve lost my master key',
   'auth.phrase.wrong': 'These words don\'t match your master key',
   'auth.phrase.wrong.body': 'Check them against what you saved. Nothing was restored.',
+  'auth.phrase.failed': 'Couldn\'t restore your keys',
+  'auth.phrase.failed.body': 'Something went wrong before your words could be checked. It is not the words. Try again; if it keeps happening, restart the browser.',
   'auth.phrase.stale': 'Your password changed since this browser was set up',
   'auth.phrase.stale.body': 'The key saved here no longer opens. Enter your master key to set this browser up again.',
 

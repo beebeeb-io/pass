@@ -136,6 +136,8 @@ export interface KindReply {
   never?: boolean
   /** The user turned this kind of autofill off in the shared settings. */
   off?: boolean
+  /** The background already put the code on the clipboard (and will clear it). */
+  copied?: boolean
   state?: 'signed-out' | 'locked' | 'unlocked' | 'not-enabled'
   items?: KindItem[]
   /** fillKind: role → value (card / identity), or { otp } for a one-time code. */
@@ -171,3 +173,14 @@ export const MENU_MIN_AGE_MS = 500
 export const clickSafe = (ageMs: number, opacities: string[], hitIsHost: boolean, effects: { filter: string; clipPath: string }[] = []) =>
   ageMs >= MENU_MIN_AGE_MS && hitIsHost && opacities.every((o) => parseFloat(o) === 1) &&
   effects.every((e) => !/opacity\(/.test(e.filter) && (e.clipPath === '' || e.clipPath === 'none'))
+
+/** The password to capture from a form's filled password fields (document order). A change form has current + new
+ *  (+ confirm): take the field marked new-password, else the one after the first (current) one. Sign-up and login
+ *  forms with one field give that field. */
+export function pickNewPassword<T extends { autocomplete?: string }>(fields: T[]): T | undefined {
+  const marked = fields.find((f) => (f.autocomplete ?? '').toLowerCase().split(/\s+/).includes('new-password'))
+  if (marked) return marked
+  const cur = fields.findIndex((f) => (f.autocomplete ?? '').toLowerCase().split(/\s+/).includes('current-password'))
+  if (cur >= 0 && fields.length > 1) return fields[cur === 0 ? 1 : 0]
+  return fields.length > 1 ? fields[1] : fields[0]
+}

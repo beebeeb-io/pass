@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { classify, formKind, fillableUrl, isNeverOffer, urlMatches } from '../src/detect.ts'
+import { classify, formKind, fillableUrl, isNeverOffer, urlMatches, urlMatchesOtp } from '../src/detect.ts'
 import type { FieldInfo } from '../src/detect.ts'
 import { decideSave, Pass } from '../src/pass.ts'
 import type { Env, Item, KV, LoginMatch, SessionLike } from '../src/pass.ts'
@@ -39,6 +39,39 @@ test('site matching: host or subdomain, https only, no look-alikes', () => {
   expect(urlMatches('https://example.com', 'http://example.com/')).toBe(false)
   expect(urlMatches('http://localhost:3000', 'http://localhost:3000/')).toBe(true)
   expect(fillableUrl('chrome://settings')).toBe(false)
+})
+test('otp site match follows the iOS rule', () => {
+  expect(urlMatchesOtp('https://example.com', 'https://account.example.com/2fa')).toBe(true)
+  expect(urlMatchesOtp('https://account.example.com', 'https://example.com/')).toBe(false)
+  expect(urlMatchesOtp('https://a.example.com', 'https://b.example.com/')).toBe(false)
+  expect(urlMatchesOtp('example.co.uk', 'https://sso.example.co.uk/')).toBe(true)
+  expect(urlMatchesOtp('bank.co.at', 'https://evil.co.at/')).toBe(false)
+  expect(urlMatchesOtp('https://www.example.com', 'https://example.com/')).toBe(true)
+  expect(urlMatchesOtp('www.example.com', 'https://www.example.com/')).toBe(true)
+  expect(urlMatchesOtp('https://www.example.com', 'https://evil.com/')).toBe(false)
+  expect(urlMatchesOtp('shop.myshopify.com', 'https://evil.myshopify.com/')).toBe(false)
+  expect(urlMatchesOtp('example.com', 'https://example.com.evil.io/')).toBe(false)
+  expect(urlMatchesOtp('example.com', 'https://notexample.com/')).toBe(false)
+  expect(urlMatchesOtp('a.co.uk', 'https://b.co.uk/')).toBe(false)
+  expect(urlMatchesOtp('a.github.io', 'https://b.github.io/')).toBe(false)
+  expect(urlMatchesOtp('github.io', 'https://b.github.io/')).toBe(false)
+  expect(urlMatchesOtp('example.com', 'http://sub.example.com/')).toBe(false)
+  expect(urlMatchesOtp('http://localhost:3000', 'http://x.localhost:3000/')).toBe(true)
+})
+test('otp fields without hints: inputmode+maxlength and split boxes', () => {
+  expect(classify(f({ inputMode: 'numeric', maxLength: 6 }))).toBe('otp')
+  expect(classify(f({ inputMode: 'numeric', maxLength: 8 }))).toBe('otp')
+  expect(classify(f({ inputMode: 'numeric', maxLength: 4 }))).toBe(null)
+  expect(classify(f({ inputMode: 'numeric', maxLength: 9 }))).toBe(null)
+  expect(classify(f({ inputMode: 'numeric', maxLength: -1 }))).toBe(null)
+  expect(classify(f({ inputMode: 'numeric', maxLength: 6, name: 'zip' }))).toBe(null)
+  expect(classify(f({ splitBox: true, maxLength: 1 }))).toBe('otp')
+  expect(classify(f({ maxLength: 1 }))).toBe(null)
+})
+test('numeric user fields stay user fields', () => {
+  expect(classify(f({ name: 'accountNumber', inputMode: 'numeric', maxLength: 8 }))).toBe('username')
+  expect(classify(f({ inputMode: 'numeric', maxLength: 6, credsInForm: true }))).toBe(null)
+  expect(classify(f({ inputMode: 'numeric', maxLength: 6, credsInForm: false }))).toBe('otp')
 })
 test('never-offer covers subdomains only of listed hosts', () => {
   expect(isNeverOffer(['bank.nl'], 'https://www.bank.nl/x')).toBe(true)
