@@ -134,6 +134,7 @@ struct VaultListView: View {
         return List {
             if !allScope {
             Section {
+                ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.sm) {
                         ForEach(chipList, id: \.self) { c in
@@ -146,9 +147,14 @@ struct VaultListView: View {
                             .buttonStyle(.plain)
                                 .accessibilityAddTraits(chipOn(c) ? .isSelected : [])
                                 .accessibilityIdentifier("chip-\(c)")
+                                .id(c)
                         }
                     }
                     .padding(.horizontal, Space.lg)   // inside the scroll, so the last chip scrolls fully into view
+                }
+                // A selected chip off the right edge (Passkeys, last) scrolls whole into view, not cut to "Pa".
+                .onAppear { if let c = chipList.first(where: chipOn) { proxy.scrollTo(c, anchor: .trailing) } }
+                .onChange(of: typeFilter) { _, _ in if let c = chipList.first(where: chipOn) { withAnimation { proxy.scrollTo(c, anchor: .trailing) } } }
                 }
                 .padding(.bottom, Space.sm)   // PI-03: 8 pt between the chips and the Health card
                 .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
@@ -491,6 +497,14 @@ extension VaultInfo {
     var canWrite: Bool { role.map { ["owner", "manager", "editor"].contains($0) } ?? true }
 }
 
+extension VaultItem {
+    /// The newest copy of `row`: from `primary` (the selected vault's list), else `secondary` (the all-vaults index), else `row` itself.
+    static func latest(of row: VaultItem, in primary: [VaultItem], then secondary: [VaultItem]) -> VaultItem {
+        primary.first { $0.id == row.id && $0.vaultId == row.vaultId }
+            ?? secondary.first { $0.id == row.id && $0.vaultId == row.vaultId } ?? row
+    }
+}
+
 /// "Move to vault...": the writable vaults other than the item's own, then a confirmation.
 struct MoveToVaultSheet: View {
     @EnvironmentObject private var app: AppModel
@@ -577,7 +591,9 @@ struct ItemView: View {
     @ScaledMetric(relativeTo: .caption) private var ring: CGFloat = 30
 
     /// The current copy (a save reloads the list), falling back to the row we were opened with.
-    var item: PassItem { app.items.first { $0.id == row.id }?.item ?? row.item }
+    /// The open vault's list first, then the all-vaults index (an item opened from Home, Search or Health may sit in a vault
+    /// that is not the selected one), so every reload shows the new fields and websites without reopening the item.
+    var item: PassItem { VaultItem.latest(of: row, in: app.items, then: index.all).item }
     /// Note, card and passkey items show their type icon in the header tile, like the design; logins show the letter.
     private var headerSymbol: String? {
         if item.hasPasskey { return "person.badge.key" }
@@ -675,8 +691,9 @@ struct ItemView: View {
                     }
                 }
             }
-            if let w = item.urls.first, !item.passkeys.contains(where: { w.contains($0.rpId) }) {
-                fieldRow(String(localized: "Website"), w.replacingOccurrences(of: "https://", with: ""), mono: true, id: "field-url", copy: w) {
+            let sites = item.urls.filter { w in !w.isEmpty && !item.passkeys.contains(where: { w.contains($0.rpId) }) }
+            ForEach(Array(sites.enumerated()), id: \.offset) { n, w in
+                fieldRow(String(localized: "Website"), w.replacingOccurrences(of: "https://", with: ""), mono: true, id: n == 0 ? "field-url" : "field-url-\(n)", copy: w) {
                     if let url = URL(string: w.contains("://") ? w : "https://\(w)") { openLink(url) }
                 }
             }

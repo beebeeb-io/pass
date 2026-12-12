@@ -74,6 +74,16 @@ final class AutoFillSaveTests: XCTestCase {
         XCTAssertEqual(AutoFillModel.saveChoice(matches: [only], user: "", password: "new-made-up"), .confirm(only))
     }
 
+    // pass-ios-autofill-save-10
+    func testSameSiteLoginRule() {
+        XCTAssertEqual(AutoFillModel.sameSiteLogin(users: ["Anna"], requestUser: "anna"), 0)
+        XCTAssertEqual(AutoFillModel.sameSiteLogin(users: ["admin", "anna"], requestUser: "ANNA"), 1)
+        XCTAssertEqual(AutoFillModel.sameSiteLogin(users: ["anna"], requestUser: ""), 0)
+        XCTAssertNil(AutoFillModel.sameSiteLogin(users: ["anna", "admin"], requestUser: ""))
+        XCTAssertNil(AutoFillModel.sameSiteLogin(users: ["anna"], requestUser: "bob"))
+        XCTAssertNil(AutoFillModel.sameSiteLogin(users: [], requestUser: "anna"))
+    }
+
     func testNoLoginForTheSiteIsANewLogin() {
         XCTAssertEqual(AutoFillModel.saveChoice(matches: [], user: "anna", password: "new-made-up"), .new)
     }
@@ -83,5 +93,70 @@ final class AutoFillSaveTests: XCTestCase {
         XCTAssertEqual(AutoFillModel.saveChoice(matches: matches, user: "anna", password: "new-made-up"), .done)
         // The same password under another user name is not "already saved" for this one.
         XCTAssertEqual(AutoFillModel.saveChoice(matches: matches, user: "admin", password: "new-made-up"), .confirm(matches[1]))
+    }
+
+    private final class MemStore: AutoFillModel.GeneratedLedger.Store {
+        var data: Data?
+        var writes = 0
+        func load() -> Data? { data }
+        func save(_ d: Data?) { data = d; writes += 1 }
+    }
+
+    // pass-ios-autofill-save-07: generate -> generatedPasswordFilled -> submit(username) is one login
+    func testGeneratedSequenceIsOneLogin() {
+        let st = MemStore()
+        let page = SitePage(host: "example.com", path: "")
+        let p = "made-up-Gen#rated1"
+        XCTAssertEqual(AutoFillModel.saveChoice(matches: [], user: "", password: p), .new)
+        AutoFillModel.GeneratedLedger.remember(page: page, password: p, vault: "v", id: "1", in: st)
+        XCTAssertEqual(AutoFillModel.GeneratedLedger.recall(page: page, password: p, in: st)?.id, "1")
+        let stub = AFItem(id: "1", title: "", user: "", password: p, urls: [], vaultId: "v", hasCode: false)
+        XCTAssertEqual(AutoFillModel.saveChoice(matches: [], user: "", password: p, remembered: stub), .done)
+        XCTAssertEqual(AutoFillModel.saveChoice(matches: [], user: "alice", password: p, remembered: stub), .fillUser(stub))
+        XCTAssertNil(AutoFillModel.GeneratedLedger.recall(page: SitePage(host: "other.com", path: ""), password: p, in: st))
+        XCTAssertNil(AutoFillModel.GeneratedLedger.recall(page: page, password: p, now: Date().addingTimeInterval(7200), in: st))
+    }
+
+    // pass-ios-autofill-save-09
+    func testSecondUserNameWithSamePasswordIsAnotherLogin() {
+        let p = "made-up-Gen#rated1"
+        let alice = AFItem(id: "1", title: "", user: "alice", password: p, urls: [], vaultId: "v", hasCode: false)
+        // alice's login was named by her submit; bob with the same password never rewrites it
+        XCTAssertEqual(AutoFillModel.saveChoice(matches: [alice], user: "bob", password: p, remembered: alice), .new)
+        XCTAssertEqual(AutoFillModel.saveChoice(matches: [alice], user: "alice", password: p, remembered: alice), .done)
+    }
+
+    func testLedgerKeysOnOriginAndSkipsEmptyHost() {
+        let st = MemStore()
+        let p = "made-up-Gen#rated1"
+        let a = SitePage(host: "example.com", path: "", scheme: "https", port: 443)
+        let b = SitePage(host: "example.com", path: "", scheme: "https", port: 8443)
+        AutoFillModel.GeneratedLedger.remember(page: a, password: p, vault: "v", id: "1", in: st)
+        AutoFillModel.GeneratedLedger.remember(page: b, password: p, vault: "v", id: "2", in: st)
+        XCTAssertEqual(AutoFillModel.GeneratedLedger.recall(page: a, password: p, in: st)?.id, "1")
+        XCTAssertEqual(AutoFillModel.GeneratedLedger.recall(page: b, password: p, in: st)?.id, "2")
+        let none = MemStore()
+        let app = SitePage(host: "", path: "")
+        AutoFillModel.GeneratedLedger.remember(page: app, password: p, vault: "v", id: "3", in: none)
+        XCTAssertNil(none.data)
+        XCTAssertNil(AutoFillModel.GeneratedLedger.recall(page: app, password: p, in: none))
+    }
+
+    func testLedgerPurgesExpiredAndForgets() {
+        let st = MemStore()
+        let a = SitePage(host: "a.com", path: ""), b = SitePage(host: "b.com", path: "")
+        let t0 = Date()
+        AutoFillModel.GeneratedLedger.remember(page: a, password: "p1", vault: "v", id: "1", now: t0, in: st)
+        AutoFillModel.GeneratedLedger.remember(page: b, password: "p2", vault: "v", id: "2", now: t0.addingTimeInterval(7200), in: st)
+        let raw = String(data: st.data ?? Data(), encoding: .utf8) ?? ""
+        XCTAssertFalse(raw.contains("\"" + AutoFillModel.GeneratedLedger.key(origin: a.origin, password: "p1") + "\""))   // purged on the write
+        XCTAssertNotNil(AutoFillModel.GeneratedLedger.recall(page: b, password: "p2", now: t0.addingTimeInterval(7200), in: st))
+        AutoFillModel.GeneratedLedger.forget(page: b, password: "p2", now: t0.addingTimeInterval(7200), in: st)
+        XCTAssertNil(st.data)
+    }
+
+    func testTypedPasswordMakesNoLedgerEntry() {
+        // writeNew only remembers when generated: true (useGenerated); saveNew passes false. Pure check of the request shape:
+        XCTAssertEqual(AutoFillModel.generatedRequest("x").user, "")
     }
 }

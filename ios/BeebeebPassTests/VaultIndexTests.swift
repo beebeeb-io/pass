@@ -40,6 +40,18 @@ final class VaultIndexTests: XCTestCase {
         x.scope = .all
     }
 
+    /// The Passkeys count is the chip's rule: a type "passkey" item with an empty passkeys list counts, once.
+    func testPasskeyCountIncludesTypePasskeyWithEmptyList() throws {
+        let j = #"{"type":"passkey","title":"Bare","created":1,"updated":1,"favorite":false,"tags":[],"fields":[]}"#
+        let bare = VaultItem(id: "p1", vaultId: "va", item: try JSONDecoder().decode(PassItem.self, from: Data(j.utf8)))
+        let x = VaultIndex()
+        x.scope = .all
+        x.publish(VaultIndex.build(vaults: [VaultInfo(id: "va", name: "Personal", icon: "home")], held: ["va": .init(revision: 1, items: [bare])]))
+        XCTAssertTrue(bare.item.passkeys.isEmpty)
+        XCTAssertEqual(x.typeCounts(.all)["passkey"], 1)
+        XCTAssertEqual(x.all.filter { $0.item.hasPasskey }.count, 1)
+    }
+
     func testClearDropsEveryDecryptedItem() throws {
         let x = try filled()
         XCTAssertFalse(x.all.isEmpty); XCTAssertFalse(x.search("g", types: [], hasCode: false).isEmpty)

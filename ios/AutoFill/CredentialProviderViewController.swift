@@ -1,6 +1,8 @@
 import os
+import CryptoKit
 import AuthenticationServices
 import Darwin
+import Security
 import SwiftUI
 import UIKit
 
@@ -39,6 +41,30 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         super.viewDidDisappear(animated)
         model?.dropUnlocked()
         passkeyModel?.dropUnlocked()
+        visible = false
+    }
+
+    /// The Face ID prompt must not start from prepare*(): the view is not in a window yet, so LAContext fails at once and
+    /// the sheet sat on "Pass is locked" until a tap. The unlock starts when the sheet is on screen, once per presentation
+    /// (the pending work is consumed), so a cancel is never followed by another prompt: the button is the retry.
+    private var visible = false
+    private var pendingStart: (() async -> Void)?
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        visible = true
+        runPendingStart()
+    }
+
+    private func startWhenVisible(_ work: @escaping () async -> Void) {
+        pendingStart = work
+        if visible { runPendingStart() }
+    }
+
+    private func runPendingStart() {
+        guard let work = pendingStart else { return }
+        pendingStart = nil
+        Task { await work() }
     }
 
     /// The AutoFill sheet (locked first, PI-09). With a record identifier it fills that login the moment the vault opens;
@@ -46,7 +72,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     /// `session`: a vault the passkey sheet already opened ("Use a password instead", PI-09i): the list reads it, no
     /// second Face ID.
     private func presentList(page: SitePage, recordIdentifier: String?, codes: Bool = false, save: AFSaveRequest? = nil,
-                             saved: (() -> Void)? = nil, session: PassSession? = nil, cached: Bool = false) {
+                             saved: (() -> Void)? = nil, session: PassSession? = nil, cached: Bool = false, text: Bool = false) {
         let m = AutoFillModel(host: page.host, scheme: page.scheme, port: page.port,
                               pick: { [weak self] user, password in
                                   self?.extensionContext.completeRequest(
@@ -65,6 +91,12 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 self?.extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code))
             }
         }
+        if text {
+            m.mode = .text
+            m.pickText = { [weak self] value in
+                self?.extensionContext.completeRequest(withTextToInsert: value, completionHandler: nil)
+            }
+        }
         if let save {
             m.mode = .save
             m.saveRequest = save
@@ -74,7 +106,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         embed(Themed { AutoFillSheet().environmentObject(m) })
         if let session { m.hidePasskeyRow = true; Task { await m.adopt(session, cached: cached) }; return }
         // Face ID first when it is set up; the sheet shows the locked frame while it runs (PI-09).
-        Task { await m.start() }
+        startWhenVisible { await m.start() }
     }
 
     /// The sheet on screen; replaced when the passkey sheet hands over to the password list.
@@ -99,6 +131,14 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         presentList(page: Self.page(serviceIdentifiers) ?? SitePage(host: "", path: ""), recordIdentifier: nil, codes: true)
     }
 
+    // MARK: text insertion (iOS 18+): "AutoFill > Passwords" in any text field; pick an item, then the field to insert
+
+    /// Needs `ProvidesTextToInsert` in the extension's Info.plist. Not tied to a site: the sheet lists every item
+    /// (logins, cards, notes), then the fields of the one picked. Locked first, like every other sheet.
+    override func prepareInterfaceForUserChoosingTextToInsert() {
+        presentList(page: SitePage(host: "", path: ""), recordIdentifier: nil, text: true)
+    }
+
     // MARK: save request (iOS 26.2): a new login is saved after unlock, a changed password asks first (PI-S09, S09b, 09l)
 
     /// The vault is locked every time the extension starts, so a save always needs the sheet.
@@ -110,11 +150,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     @available(iOS 26.2, *)
     override func prepareInterface(for savePasswordRequest: ASSavePasswordRequest) {
-        // A generated password filled into a form that is not submitted yet: nothing is saved (the submit sends its own request).
-        if savePasswordRequest.event == .generatedPasswordFilled {
-            extensionContext.completeSavePasswordRequest(completionHandler: nil)
-            return
-        }
+        // A generated password filled into a form (ours below, or iOS's own suggestion): it is saved as a login right away, so it
+        // is never lost if the form is not submitted. The later submit asks again and finds it saved (saveChoice).
         // An untrusted identifier (an App ID) is never stored as the login's website: the login is saved without one.
         let page = Self.page([savePasswordRequest.serviceIdentifier]) ?? SitePage(host: "", path: "")
         let title = savePasswordRequest.title?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -123,6 +160,61 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         presentList(page: page, recordIdentifier: nil, save: req) { [weak self] in
             self?.extensionContext.completeSavePasswordRequest(completionHandler: nil)
         }
+    }
+
+    // MARK: generated passwords (iOS 26.2): the sign-up field's "Strong Password" asks Pass for one
+
+    /// No sheet and nothing saved here: iOS fills the password, then sends a save request with `.generatedPasswordFilled`,
+    /// and that one saves it (prepareInterface(for: savePasswordRequest)). Needs `SupportsGeneratePasswordCredentials`
+    /// (and `...WithUI` false) in the extension's Info.plist, which project.yml adds after the build.
+    @available(iOS 26.2, *)
+    override func performWithoutUserInteraction(generatePasswordsRequest: ASGeneratePasswordsRequest) {
+        let results = Self.generatedPasswords(rules: generatePasswordsRequest.passwordFieldPasswordRules ?? generatePasswordsRequest.passwordRulesFromQuirks)
+        guard !results.isEmpty else {
+            extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.failed.rawValue))
+            return
+        }
+        extensionContext.completeGeneratePasswordRequest(results: results, completionHandler: nil)
+    }
+
+    /// A strong password (all character classes) and one without symbols, both from the crate.
+    @available(iOS 26.2, *)
+    nonisolated static func generatedPasswords(rules: String? = nil) -> [ASGeneratedPassword] {
+        var out: [ASGeneratedPassword] = []
+        let strong = generatorSpec(rules: rules, symbols: true), plain = generatorSpec(rules: rules, symbols: false)
+        if let p = try? generatePassword(spec: strong) {
+            out.append(ASGeneratedPassword(kind: .strong, value: p))
+        }
+        if let p = try? generatePassword(spec: plain) {
+            out.append(ASGeneratedPassword(kind: .alphanumeric, value: p))
+        }
+        return out
+    }
+
+    /// The site's password rules (Apple's grammar, "minlength: 8; maxlength: 16; required: lower; allowed: digit") as a spec:
+    /// length 20 kept inside min/max, a class left out when the rules never mention it, symbols only when asked for and allowed.
+    nonisolated static func generatorSpec(rules: String?, symbols: Bool) -> GeneratorSpec {
+        var length = 20, lower = true, upper = true, digits = true, sym = symbols
+        if let rules = rules?.lowercased(), !rules.isEmpty {
+            var minLen = 0, maxLen = Int.max
+            for part in rules.split(separator: ";") {
+                let kv = part.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                guard kv.count == 2 else { continue }
+                if kv[0] == "minlength" { minLen = Int(kv[1]) ?? 0 } else if kv[0] == "maxlength" { maxLen = Int(kv[1]) ?? Int.max }
+            }
+            length = max(min(length, maxLen), minLen)
+            let allowed = rules.split(separator: ";").filter { $0.contains("required") || $0.contains("allowed") }.joined(separator: ";")
+            if !allowed.isEmpty {
+                lower = allowed.contains("lower") || allowed.contains("ascii-printable") || allowed.contains("unicode")
+                upper = allowed.contains("upper") || allowed.contains("ascii-printable") || allowed.contains("unicode")
+                digits = allowed.contains("digit") || allowed.contains("ascii-printable") || allowed.contains("unicode")
+                let symbolsAllowed = allowed.contains("special") || allowed.contains("ascii-printable") || allowed.contains("unicode")
+                    || allowed.contains("[")
+                sym = sym && symbolsAllowed
+                if !(lower || upper || digits) { lower = true }
+            }
+        }
+        return GeneratorSpec(length: UInt32(length), lowercase: lower, uppercase: upper, digits: digits, symbols: sym)
     }
 
     // MARK: configuration screen (PI-S06, S06b): iOS shows it once when Pass is turned on under AutoFill
@@ -209,7 +301,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         configure?(m)
         passkeyModel = m
         embed(Themed { PasskeySheet().environmentObject(m) })
-        Task { await m.start() }
+        startWhenVisible { await m.start() }
     }
 
     /// No silent fill: the vault is locked every time the extension starts.
@@ -238,10 +330,12 @@ struct AFItem: Identifiable, Hashable {
     var label: String { user.isEmpty ? title : user }
     /// The passkeys the login holds (public fields only), for the "Passkey available" row of the password list.
     var passkeys: [AFPasskey] = []
+    /// The item's type ("login", "card", "note", ...): text-insertion mode lists every type.
+    var type: String = "login"
 
     init(id: String, title: String, user: String, password: String, urls: [String], vaultId: String = "",
-         totp: String? = nil, hasCode: Bool? = nil, passkeys: [AFPasskey] = []) {
-        self.passkeys = passkeys
+         totp: String? = nil, hasCode: Bool? = nil, passkeys: [AFPasskey] = [], type: String = "login") {
+        self.passkeys = passkeys; self.type = type
         self.id = id; self.title = title; self.user = user; self.password = password; self.urls = urls
         self.vaultId = vaultId; self.totp = totp
         self.hasCode = hasCode ?? (totp?.isEmpty == false)
@@ -250,9 +344,37 @@ struct AFItem: Identifiable, Hashable {
 
 struct AFPasskey: Hashable { let rpId: String; let userName: String }
 
+/// One field of an item the text-insertion sheet can insert. `value` is the text (for a code, the TOTP secret); never logged.
+struct AFTextOption: Identifiable, Hashable, Sendable {
+    let id: String
+    let label: String
+    let value: String
+    /// Shown as dots until inserted (passwords, hidden fields, notes).
+    let secret: Bool
+    var isCode = false
+
+    /// Username, password, one-time code, then the other fields (card number, ...), then the note; empty ones left out.
+    static func options(_ item: PassItem) -> [AFTextOption] {
+        var out: [AFTextOption] = []
+        let userId = item.userField?.id, passId = item.passwordField?.id
+        if let u = item.userField, !u.value.isEmpty { out.append(AFTextOption(id: u.id, label: String(localized: "Username"), value: u.value, secret: false)) }
+        if let p = item.passwordField, !p.value.isEmpty { out.append(AFTextOption(id: p.id, label: String(localized: "Password"), value: p.value, secret: true)) }
+        if let t = item.totp, !t.isEmpty {
+            out.append(AFTextOption(id: "totp", label: String(localized: "One-time code"), value: t, secret: false, isCode: true))
+        }
+        for f in item.fields where f.id != userId && f.id != passId && !f.value.isEmpty {
+            out.append(AFTextOption(id: f.id, label: f.name, value: f.value, secret: f.kind == "hidden"))
+        }
+        if !item.notes.isEmpty { out.append(AFTextOption(id: "notes", label: String(localized: "Note"), value: item.notes, secret: true)) }
+        return out
+    }
+}
+
 /// What `AutoFillModel.logins` keeps of the secrets (see `AFItem`).
 struct AFKeep: Sendable {
     var totp = false
+    /// Text insertion: every item type, not only the login-bearing ones.
+    var allTypes = false
     /// A save request: keep the password of the logins whose websites match this page.
     var passwordsFor: SitePage? = nil
 }
@@ -282,7 +404,7 @@ final class AutoFillModel: ObservableObject {
     /// the keychain without prompting).
     @Published private var localFaceIdGone = false
 
-    enum Mode { case passwords, codes, save }
+    enum Mode { case passwords, codes, save, text }
     /// `.codes` after prepareOneTimeCodeCredentialList: the sheet lists one-time codes (PI-S07). `.save` for a save
     /// request: the sheet asks before it overwrites a saved password (PI-S09).
     var mode: Mode = .passwords { didSet { stale = true } }
@@ -302,6 +424,11 @@ final class AutoFillModel: ObservableObject {
     @Published var saveFailed = false
     /// Hands the picked login's current code back (code mode only).
     var pickCode: ((String) -> Void)?
+    /// Hands the chosen field's text back to the text field (text mode only).
+    var pickText: ((String) -> Void)?
+    /// Text mode: the item whose fields are listed, and those fields. Values live here only until a pick, Cancel or a lock.
+    @Published var textItem: AFItem?
+    @Published var textOptions: [AFTextOption] = []
 
     /// QuickType pick: "<vaultId>/<itemId>" of the login to fill as soon as the vault opens.
     var wantedRecord: String?
@@ -322,6 +449,13 @@ final class AutoFillModel: ObservableObject {
     private var finishing = false
     /// The picked row's password is being read from the session.
     private var picking = false
+    /// "Add <host> to <title>?": the picked login (user and password already read) waits for the answer.
+    struct AddSitePrompt: Identifiable { let item: AFItem; let user: String; let password: String; var id: String { item.id } }
+    @Published var addSitePrompt: AddSitePrompt?
+    /// The write of "Add and fill" is running.
+    private var addingSite = false
+    /// Set when "Add and fill" could not write: the fill still went ahead.
+    @Published var addSiteFailed: AddSitePrompt?
 
     init(host: String, scheme: String = "https", port: Int? = 443,
          pick: @escaping (String, String) -> Void, cancel: @escaping () -> Void) {
@@ -389,6 +523,7 @@ final class AutoFillModel: ObservableObject {
         switch mode {
         case .save: return String(localized: "Unlock Beebeeb Pass to save a password")
         case .codes: return String(localized: "Unlock Beebeeb Pass to fill a one-time code")
+        case .text: return String(localized: "Unlock Beebeeb Pass to insert text")
         case .passwords: return String(localized: "Unlock Beebeeb Pass to fill a login")
         }
     }
@@ -456,7 +591,11 @@ final class AutoFillModel: ObservableObject {
             picking = false
             switch read {
             case .found(let user, let password):
-                finish(r) { [weak self] in self?.pick(user, password) }
+                if Site.needsWebsite(urls: r.urls, page: page) {
+                    addSitePrompt = AddSitePrompt(item: r, user: user, password: password)
+                } else {
+                    finish(r) { [weak self] in self?.pick(user, password) }
+                }
             case .noPassword:
                 // Never hand iOS an empty credential.
                 s.lock(); openSession = nil
@@ -467,6 +606,32 @@ final class AutoFillModel: ObservableObject {
             }
         }
     }
+
+    /// The answer to the prompt: "Add and fill" writes the page's website into the login first (a failure still fills),
+    /// "Just fill" only fills.
+    func answerAddSite(add: Bool) {
+        guard let p = addSitePrompt, !addingSite else { return }
+        addSitePrompt = nil
+        guard add, let s = openSession else { fillAfterAddSite(p); return }
+        addingSite = true
+        let pg = page
+        Task {
+            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try Self.writePassword(s, target: p.item, password: nil, website: pg) }
+            }.value
+            addingSite = false
+            if case .failure = result { addSiteFailed = p } else { fillAfterAddSite(p) }
+        }
+    }
+
+    /// The write failed and the person saw it: fill anyway.
+    func fillAfterAddSite(_ p: AddSitePrompt) {
+        addSiteFailed = nil
+        finish(p.item) { [weak self] in self?.pick(p.user, p.password) }
+    }
+
+    /// Dismissing the dialog (Cancel, tap outside): back to the list, nothing filled.
+    func dismissAddSite() { if !addingSite { addSitePrompt = nil } }
 
     enum LoginRead: Sendable { case found(user: String, password: String), noPassword, gone }
 
@@ -521,6 +686,55 @@ final class AutoFillModel: ObservableObject {
         DispatchQueue.global().asyncAfter(deadline: .now() + 1, execute: fire)
     }
 
+    // MARK: text insertion (iOS 18): pick an item, then one of its fields
+
+    /// Reads the picked item from the open session (the sealed copy when it has one, as a login pick does) and lists its fields.
+    func chooseForText(_ r: AFItem) {
+        guard !finishing, !picking, let s = openSession else { return }
+        picking = true
+        let cache = readsCache, changed = refreshed.contains("\(r.vaultId)/\(r.id)")
+        Task {
+            let options = await Task.detached(priority: .userInitiated) {
+                Self.readItem(s, r, cache: cache, changed: changed).map { AFTextOption.options($0) }
+            }.value
+            picking = false
+            guard let options else {
+                s.lock(); openSession = nil
+                phase = .error(String(localized: "This item is no longer in your vault."))
+                return
+            }
+            textOptions = options; textItem = r
+        }
+    }
+
+    /// The item's decoded form, same lookup as `readLogin`.
+    nonisolated static func readItem(_ s: PassSession, _ r: AFItem, cache: Bool, changed: Bool) -> PassItem? {
+        autoreleasepool {
+            let copy = cache ? ItemCache.load(session: s, vaultId: r.vaultId) : nil
+            let held = copy?.items.first { $0.id == r.id }
+            if let held, !changed { return held.item }
+            guard let json = try? s.pullItems(vaultId: r.vaultId, since: copy?.revision ?? 0) else { return held?.item }
+            if let live = try? Decode.items(json, vault: r.vaultId).first(where: { $0.id == r.id }) { return live.item }
+            if let held, let d = try? ItemCache.rows(json), !d.rows.contains(where: { $0.id == r.id }) { return held.item }
+            return nil
+        }
+    }
+
+    /// Hands the chosen field's text to the text field. A code is made now, so it is the current one.
+    func insert(_ o: AFTextOption) {
+        guard let r = textItem else { return }
+        var text = o.value
+        if o.isCode {
+            guard let c = try? totpState(secretOrUri: o.value, unixSecs: UInt64(max(0, Date.now.timeIntervalSince1970))) else { return }
+            text = c.code
+        }
+        textOptions = []
+        finish(r) { [weak self] in self?.pickText?(text) }
+    }
+
+    /// Back from the field list to the item list.
+    func backToItems() { textItem = nil; textOptions = [] }
+
     // MARK: one-time codes (PI-S07)
 
     func codeState(_ r: AFItem, now: Date) -> TotpState? {
@@ -552,10 +766,74 @@ final class AutoFillModel: ObservableObject {
         }.max()
     }
 
+    /// The login a generated password was first saved as, per origin and password, so every later write of the same
+    /// sign-up (the filled event, the submit) updates it instead of creating a second one. The list the extension reads
+    /// can be a stale cache that lacks the new login, so the id is kept here: only for passwords Pass generated, only
+    /// for a page with a host, in the shared keychain (never UserDefaults), as a hash (never the password), one hour.
+    enum GeneratedLedger {
+        nonisolated static let ttl: TimeInterval = 3600
+        nonisolated static let service = "io.beebeeb.pass.generated-ledger"
+        nonisolated static func key(origin: String, password: String) -> String {
+            SHA256.hash(data: Data((origin.lowercased() + "\n" + password).utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        /// Where the entries live: the keychain item in the app's shared group; tests use a memory store.
+        nonisolated protocol Store: AnyObject { func load() -> Data?; func save(_ d: Data?) }
+        nonisolated final class KeychainStore: Store {
+            nonisolated private var query: [CFString: Any] {
+                [kSecClass: kSecClassGenericPassword, kSecAttrService: GeneratedLedger.service, kSecAttrAccount: "ledger"]
+            }
+            nonisolated func load() -> Data? {
+                var r: CFTypeRef?
+                let q = query.merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 }
+                return SecItemCopyMatching(q as CFDictionary, &r) == errSecSuccess ? r as? Data : nil
+            }
+            nonisolated func save(_ d: Data?) {
+                SecItemDelete(query as CFDictionary)
+                guard let d else { return }
+                let q = query.merging([kSecValueData: d, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlock]) { $1 }
+                SecItemAdd(q as CFDictionary, nil)
+            }
+        }
+        nonisolated static let keychain = KeychainStore()
+
+        /// The old UserDefaults ledger (unsalted hashes, never purged): deleted.
+        nonisolated static func dropLegacy() {
+            guard let d = UserDefaults(suiteName: GroupStorage.groupId) else { return }
+            for k in d.dictionaryRepresentation().keys where k.hasPrefix("gen.") { d.removeObject(forKey: k) }
+        }
+
+        nonisolated private static func entries(_ store: Store, now: Date) -> [String: [String]] {
+            guard let d = store.load(), let all = try? JSONDecoder().decode([String: [String]].self, from: d) else { return [:] }
+            return all.filter { _, a in a.count == 3 && Double(a[2]).map { now.timeIntervalSince1970 - $0 < ttl } == true }
+        }
+        nonisolated private static func write(_ e: [String: [String]], _ store: Store) {
+            store.save(e.isEmpty ? nil : try? JSONEncoder().encode(e))
+        }
+
+        /// No host (an untrusted app identifier all share ""): nothing is written. Expired entries go on every call.
+        nonisolated static func remember(page: SitePage, password: String, vault: String, id: String, now: Date = Date(), in store: Store = keychain) {
+            if store === keychain { dropLegacy() }
+            var e = entries(store, now: now)
+            if !page.host.isEmpty { e[key(origin: page.origin, password: password)] = [vault, id, String(now.timeIntervalSince1970)] }
+            write(e, store)
+        }
+        nonisolated static func recall(page: SitePage, password: String, now: Date = Date(), in store: Store = keychain) -> (vault: String, id: String)? {
+            guard !page.host.isEmpty, let a = entries(store, now: now)[key(origin: page.origin, password: password)] else { return nil }
+            return (a[0], a[1])
+        }
+        /// The sign-up is complete (the user name is written): the entry is no longer needed.
+        nonisolated static func forget(page: SitePage, password: String, now: Date = Date(), in store: Store = keychain) {
+            var e = entries(store, now: now)
+            e[key(origin: page.origin, password: password)] = nil
+            write(e, store)
+        }
+    }
+
     /// What a save request does once the vault is open, given the site's logins (best match first).
     enum SaveChoice: Equatable {
         case new                 // saved as a new login
         case done                // that password is already saved: nothing written
+        case fillUser(AFItem)    // a generated password saved earlier has no user name yet: the submit adds it (and the website)
         case confirm(AFItem)     // PI-S09 asks about this login
         case pick([AFItem])      // PI-09l: the request names no user and the site has several logins
     }
@@ -563,10 +841,20 @@ final class AutoFillModel: ObservableObject {
     /// No login for the site: a new login. The password is already saved: nothing written. A login with the request's
     /// user name: PI-S09. A user name none of the site's logins has: a new login (a second account), never the pick
     /// list, so another user name's password is not overwritten. No user name: PI-S09 for one login, PI-09l for several.
-    nonisolated static func saveChoice(matches: [AFItem], user: String, password: String) -> SaveChoice {
+    nonisolated static func saveChoice(matches: [AFItem], user: String, password: String, remembered: AFItem? = nil) -> SaveChoice {
+        // This sign-up already saved the password as a login (first write): later writes only update it.
+        if let g = remembered {
+            let current = matches.first(where: { $0.id == g.id && $0.vaultId == g.vaultId }) ?? g
+            if user.isEmpty || current.user.caseInsensitiveCompare(user) == .orderedSame { return .done }
+            // Only a login that has no user name yet takes this one; another user name is a different login (the normal rules).
+            if current.user.isEmpty { return .fillUser(current) }
+        }
         guard !matches.isEmpty else { return .new }
         let named: [AFItem] = user.isEmpty ? matches : matches.filter { $0.user.caseInsensitiveCompare(user) == .orderedSame }
         if named.contains(where: { $0.password == password }) { return .done }
+        // A generated password saved before the form was submitted has no user name yet: the submit finds it, no duplicate.
+        // Same password, empty user name: the request's user name (when it has one) is written into that login.
+        if let g = matches.first(where: { $0.user.isEmpty && $0.password == password }) { return user.isEmpty ? .done : .fillUser(g) }
         guard let t = named.first else { return .new }
         if user.isEmpty && matches.count > 1 { return .pick(matches) }
         return .confirm(t)
@@ -580,9 +868,15 @@ final class AutoFillModel: ObservableObject {
             if a.score != b.score { return a.score > b.score }
             return a.item.title.localizedCaseInsensitiveCompare(b.item.title) == .orderedAscending
         }
-        switch Self.saveChoice(matches: scored.map { $0.item }, user: req.user, password: req.password) {
+        var remembered: AFItem?
+        if let g = GeneratedLedger.recall(page: page, password: req.password) {
+            remembered = all.first(where: { $0.id == g.id && $0.vaultId == g.vault })
+                ?? AFItem(id: g.id, title: "", user: "", password: req.password, urls: [], vaultId: g.vault, hasCode: false)
+        }
+        switch Self.saveChoice(matches: scored.map { $0.item }, user: req.user, password: req.password, remembered: remembered) {
         case .new: saveNew(req)
         case .done: endSave()
+        case .fillUser(let t): fillUser(t, req: req)
         case .confirm(let t): saveTarget = t; saveStep = .confirm
         case .pick(let list): saveCandidates = list; saveTarget = list.first; saveStep = .pick
         }
@@ -607,8 +901,9 @@ final class AutoFillModel: ObservableObject {
         guard let req = saveRequest, let target = saveTarget, let s = openSession, !saving else { return }
         saving = true
         let password = req.password
+        let pg = page
         let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
-            Result { try Self.writePassword(s, target: target, password: password) }
+            Result { try Self.writePassword(s, target: target, password: password, website: pg) }
         }.value
         saving = false
         switch result {
@@ -621,6 +916,33 @@ final class AutoFillModel: ObservableObject {
     func endSave() {
         openSession?.lock(); openSession = nil
         completeSave?()
+    }
+
+    /// The saved generated login gets the submitted user name (and the page's website when it has none); the password stays.
+    private func fillUser(_ target: AFItem, req: AFSaveRequest) {
+        guard let s = openSession else { return }
+        phase = .loading
+        let pg = page
+        Task {
+            // The remembered login was deleted or trashed meanwhile: the sign-up is saved as a new login instead.
+            let result: Result<Bool, Error> = await Task.detached(priority: .userInitiated) {
+                Result {
+                    guard try PasskeyModel.rows(s).contains(where: { $0.vault == target.vaultId && $0.id == target.id }) else { return false }
+                    try Self.writePassword(s, target: target, password: nil, website: pg, username: req.user)
+                    return true
+                }
+            }.value
+            switch result {
+            case .success(false):
+                GeneratedLedger.forget(page: pg, password: req.password)
+                saveNew(req)
+            case .success(true):
+                GeneratedLedger.forget(page: pg, password: req.password)
+                await PasskeyIdentities.sync(session: s)
+                endSave()
+            case .failure(let e): failSave(e)
+            }
+        }
     }
 
     private func saveNew(_ req: AFSaveRequest) {
@@ -640,23 +962,65 @@ final class AutoFillModel: ObservableObject {
         }
     }
 
+    /// "Suggest strong password" (a page with no login): the generated password is saved as a new login with the page's website
+    /// first, and only then filled, so it is never lost. A failed save fills nothing.
+    @Published var showGenerator = false
+    @Published var savingGenerated = false
+    func useFreshPassword() {
+        guard let p = try? generatePassword(spec: CredentialProviderViewController.generatorSpec(rules: nil, symbols: true)) else { return }
+        useGenerated(p)
+    }
+    func useGenerated(_ password: String) {
+        guard !finishing, !savingGenerated, let s = openSession else { return }
+        savingGenerated = true
+        let req = Self.generatedRequest(password), pg = page
+        Task {
+            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try Self.writeNew(s, req: req, page: pg, generated: true) }
+            }.value
+            savingGenerated = false
+            switch result {
+            case .success:
+                await PasskeyIdentities.sync(session: s)
+                finishing = true
+                s.lock(); openSession = nil
+                pick("", password)
+            case .failure(let e):
+                s.lock(); openSession = nil
+                phase = .error(AppModelMessage.text(e))
+            }
+        }
+    }
+
+    /// The save a generated password makes: no user name yet, titled after the site.
+    nonisolated static func generatedRequest(_ password: String) -> AFSaveRequest { AFSaveRequest(user: "", password: password, title: nil) }
+
     private func failSave(_ e: Error) {
         openSession?.lock(); openSession = nil
         saveFailed = true
         phase = .error(AppModelMessage.text(e))
     }
 
-    nonisolated private static func writePassword(_ s: PassSession, target: AFItem, password: String) throws {
+    /// Sets the login's password (nil: leave it) and appends `website`'s saved form to its urls when it has no website
+    /// for that host. Both go through one merged save.
+    nonisolated private static func writePassword(_ s: PassSession, target: AFItem, password: String?, website: SitePage?, username: String? = nil) throws {
         guard var r = try PasskeyModel.rows(s).first(where: { $0.vault == target.vaultId && $0.id == target.id }) else {
             throw PassFfiError.Failed(message: String(localized: "This login is no longer in your vault."))
         }
         var fields = r.item["fields"] as? [[String: Any]] ?? []
+        if let website, Site.needsWebsite(urls: r.item["urls"] as? [String] ?? [], page: website) {
+            r.item["urls"] = (r.item["urls"] as? [String] ?? []) + [website.savedWebsite]
+        }
         // The item's own password field (any client's name for it: CredentialFields), its name and id kept.
-        if let i = CredentialFields.passwordIndex(names: fields.map { $0["name"] as? String ?? "" },
+        if let password, let i = CredentialFields.passwordIndex(names: fields.map { $0["name"] as? String ?? "" },
                                                   kinds: fields.map { $0["kind"] as? String ?? "" },
                                                   type: r.item["type"] as? String ?? "login") {
             fields[i]["value"] = password
-        } else { fields.append(["id": newId(), "name": "password", "kind": "hidden", "value": password]) }
+        } else if let password { fields.append(["id": newId(), "name": "password", "kind": "hidden", "value": password]) }
+        if let username {
+            if let i = CredentialFields.userIndex(names: fields.map { $0["name"] as? String ?? "" }, kinds: fields.map { $0["kind"] as? String ?? "" }) { fields[i]["value"] = username }
+            else { fields.append(["id": newId(), "name": "username", "kind": "text", "value": username]) }
+        }
         r.item["fields"] = fields
         r.item["updated"] = Int64(Date().timeIntervalSince1970 * 1000)
         guard let j = PasskeyModel.json(r.item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
@@ -665,21 +1029,53 @@ final class AutoFillModel: ObservableObject {
 
     /// Title: the request's own, else the registrable domain. Website: the page (host and path; scheme and port too when
     /// they are not https on 443, so a plain-http LAN login stays exact for its page). No page (an untrusted identifier): none.
-    nonisolated private static func writeNew(_ s: PassSession, req: AFSaveRequest, page: SitePage) throws {
+    @discardableResult
+    nonisolated private static func writeNew(_ s: PassSession, req: AFSaveRequest, page: SitePage, generated: Bool = false) throws -> (vault: String, id: String) {
         guard let vault = try Decode.ownedVault(try s.listVaults()) else {
             throw PassFfiError.Failed(message: String(localized: "No vault of your own to save the login in."))
         }
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        // The list the sheet read can be stale or miss a login: read the vault itself once more. A login on this site with the
+        // same user name (or the only one, when the request has none) takes the password: never a second login for it.
+        if !generated, !page.host.isEmpty, let rows = try? PasskeyModel.rows(s) {
+            let cands: [(vault: String, id: String, user: String)] = rows.compactMap { r in
+                guard (r.item["type"] as? String ?? "login") == "login",
+                      (r.item["urls"] as? [String] ?? []).contains(where: { Site.match(saved: $0, page: page) != nil }) else { return nil }
+                let fields = r.item["fields"] as? [[String: Any]] ?? []
+                let names = fields.map { $0["name"] as? String ?? "" }, kinds = fields.map { $0["kind"] as? String ?? "" }
+                let user = CredentialFields.userIndex(names: names, kinds: kinds).flatMap { fields[$0]["value"] as? String } ?? ""
+                return (r.vault, r.id, user)
+            }
+            if let i = sameSiteLogin(users: cands.map { $0.user }, requestUser: req.user) {
+                let t = AFItem(id: cands[i].id, title: "", user: cands[i].user, password: "", urls: [], vaultId: cands[i].vault, hasCode: false)
+                try writePassword(s, target: t, password: req.password, website: page)
+                return (t.vaultId, t.id)
+            }
+        }
+        let item = newLoginItem(req: req, page: page, now: Int64(Date().timeIntervalSince1970 * 1000))
+        guard let j = PasskeyModel.json(item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
+        let id = newId()
+        _ = try s.saveItemMerged(vaultId: vault.id, itemId: id, itemJson: j)
+        // A password Pass generated is remembered for this origin: a later write of it updates this login.
+        if generated { GeneratedLedger.remember(page: page, password: req.password, vault: vault.id, id: id) }
+        return (vault.id, id)
+    }
+
+    /// Which of the site's logins (by user name) a save request updates: the one with the request's user name (case-insensitive);
+    /// with no user name in the request, the only login. Otherwise nil (a new login, or the caller asks).
+    nonisolated static func sameSiteLogin(users: [String], requestUser: String) -> Int? {
+        if requestUser.isEmpty { return users.count == 1 ? 0 : nil }
+        return users.firstIndex { $0.caseInsensitiveCompare(requestUser) == .orderedSame }
+    }
+
+    nonisolated static func newLoginItem(req: AFSaveRequest, page: SitePage, now: Int64) -> [String: Any] {
         let site = Site.registrableDomain(page.host) ?? page.host
-        let item: [String: Any] = [
+        return [
             "v": 2, "type": "login", "title": req.title ?? (site.isEmpty ? String(localized: "Login") : site),
             "fields": [["id": newId(), "name": "username", "kind": "text", "value": req.user],
                        ["id": newId(), "name": "password", "kind": "hidden", "value": req.password]],
             "sections": [], "urls": page.host.isEmpty ? [] : [page.savedWebsite], "notes": "", "tags": [], "favorite": false,
             "pinned": false, "passkeys": [], "attachments": [], "created": now, "updated": now,
         ]
-        guard let j = PasskeyModel.json(item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
-        _ = try s.saveItemMerged(vaultId: vault.id, itemId: newId(), itemJson: j)
     }
 
     #if DEBUG
@@ -700,6 +1096,7 @@ final class AutoFillModel: ObservableObject {
         if !all.isEmpty { all = [] }
         if !usages.isEmpty { usages = [] }
         saveCandidates = []; saveTarget = nil
+        textItem = nil; textOptions = []
     }
 
     // MARK: unlock
@@ -930,7 +1327,7 @@ final class AutoFillModel: ObservableObject {
     }
 
     nonisolated static func afItems(_ rows: [VaultItem], keep: AFKeep, sorted: Bool = true) -> [AFItem] {
-        let out = rows.filter { $0.item.isLoginBearing }.map { row -> AFItem in
+        let out = rows.filter { keep.allTypes || $0.item.isLoginBearing }.map { row -> AFItem in
             let totp = row.item.totp?.isEmpty == false ? row.item.totp : nil
             let wantPassword = keep.passwordsFor.map { pg in
                 row.item.urls.contains { Site.match(saved: $0, page: pg) != nil }
@@ -938,13 +1335,13 @@ final class AutoFillModel: ObservableObject {
             return AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
                           password: wantPassword ? (row.item.password ?? "") : "", urls: row.item.urls, vaultId: row.vaultId,
                           totp: keep.totp ? totp : nil, hasCode: totp != nil,
-                          passkeys: row.item.passkeys.map { AFPasskey(rpId: $0.rpId, userName: $0.userName) })
+                          passkeys: row.item.passkeys.map { AFPasskey(rpId: $0.rpId, userName: $0.userName) }, type: row.item.type)
         }
         return sorted ? out.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending } : out
     }
 
     /// What this unlock keeps of the secrets: see `AFItem`.
-    private var keep: AFKeep { AFKeep(totp: mode == .codes, passwordsFor: mode == .save ? page : nil) }
+    private var keep: AFKeep { AFKeep(totp: mode == .codes, allTypes: mode == .text, passwordsFor: mode == .save ? page : nil) }
 
     /// `secret`: the Face ID or linked secret, opened without Argon2id. A blob in the old (password) format does not open
     /// here (no fallback): the extension hands over to the app, which opens it with the password and reseals.
@@ -1140,6 +1537,7 @@ struct AutoFillSheet: View {
         case .ready:
             switch m.mode {
             case .codes: codes
+            case .text: textInsert
             case .save: AFSaveBody()
             case .passwords: list
             }
@@ -1152,6 +1550,8 @@ struct AutoFillSheet: View {
         AFMessage(symbol: "lock", title: m.isLocal ? String(localized: "Unlock Pass") : String(localized: "Pass is locked"),
                   text: m.mode == .save
                       ? String(localized: "Unlock to save the password for this site in Pass.")
+                      : m.mode == .text
+                      ? String(localized: "Unlock to pick an item and a field to insert. Nothing is inserted until you tap a field.")
                       : m.mode == .codes
                       ? String(localized: "Unlock to see the one-time codes saved for this site. Nothing is filled until you pick one.")
                       : m.isLocal
@@ -1225,6 +1625,19 @@ struct AutoFillSheet: View {
                         .listRowBackground(t.card)
                     } header: { AFHeader("Passkey") }
                 }
+                if rk.best.isEmpty && !m.host.isEmpty {
+                    Section {
+                        // One tap: a fresh strong password is saved and filled. The sheet is only for changing its options.
+                        Button { m.useFreshPassword() } label: {
+                            Label("Suggest strong password", systemImage: "wand.and.stars").font(.body.weight(.medium))
+                        }
+                        .disabled(m.savingGenerated).accessibilityIdentifier("af-suggest-password")
+                        Button { m.showGenerator = true } label: {
+                            Label("Change options…", systemImage: "slider.horizontal.3").font(.body)
+                        }
+                        .disabled(m.savingGenerated).accessibilityIdentifier("af-generator-options")
+                    } footer: { Text("Saved to Pass as a new login for \(m.host) before it is filled.") }
+                }
                 if rk.best.isEmpty && rk.recent.isEmpty && rk.other.isEmpty && pks.isEmpty {
                     Section {
                         VStack(spacing: 8) {
@@ -1256,7 +1669,18 @@ struct AutoFillSheet: View {
         .listStyle(.insetGrouped)
         }
         .background(t.bg)   // PI-09e: one sheet colour behind the search field and the list
+        .confirmationDialog(m.addSitePrompt.map { String(localized: "Add \(m.page.host) to \($0.item.title)?") } ?? "",
+                            isPresented: Binding(get: { m.addSitePrompt != nil }, set: { if !$0 { m.dismissAddSite() } }),
+                            titleVisibility: .visible) {
+            Button("Add and fill") { m.answerAddSite(add: true) }
+            Button("Just fill") { m.answerAddSite(add: false) }
+            Button("Cancel", role: .cancel) { }
+        }
+        .alert("Couldn't add the website", isPresented: Binding(get: { m.addSiteFailed != nil }, set: { _ in }), presenting: m.addSiteFailed) { p in
+            Button("Fill anyway") { m.fillAfterAddSite(p) }
+        } message: { _ in Text("The website was not added to this login. It will still be filled.") }
         .textInputAutocapitalization(.never).autocorrectionDisabled()
+        .sheet(isPresented: $m.showGenerator) { GeneratorSheet { m.useGenerated($0) } }
     }
 
     @ViewBuilder private func rankedSection(_ title: LocalizedStringKey, _ rows: [RankedRow], _ byId: [String: AFItem],
@@ -1296,6 +1720,68 @@ struct AutoFillSheet: View {
         Button { m.choose(r) } label: { AFLoginRow(item: r, used: used, chip: chip, match: match) }
         .buttonStyle(.plain).accessibilityIdentifier("af-row-\(r.title)")
         .listRowBackground(t.card)   // PI-S08: a half-height sheet greys the system row fill
+    }
+
+    // Text insertion: every item, then the fields of the one picked. Nothing is inserted until a field is tapped.
+    @ViewBuilder private var textInsert: some View {
+        if let item = m.textItem { textFields(item) } else { textItems }
+    }
+
+    private var textItems: some View {
+        VStack(spacing: 0) {
+            AFSearchField(prompt: "Search all items", active: true)
+            List {
+                let r = m.searchResults
+                if r.isEmpty {
+                    Section { Text("Nothing in your vault matches.").foregroundStyle(t.textSecondary).accessibilityIdentifier("af-text-empty") }
+                } else {
+                    Section {
+                        ForEach(r) { item in
+                            Button { m.chooseForText(item) } label: {
+                                AFLoginRow(item: item, used: nil, chip: nil, match: nil)
+                            }
+                            .buttonStyle(.plain).accessibilityIdentifier("af-row-\(item.title)")
+                            .listRowBackground(t.card)
+                        }
+                    } header: { AFHeader("\(r.count) items") } footer: {
+                        Text("Pick an item, then the field to insert. Search runs on this iPhone.")
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+        }
+        .background(t.bg)
+        .textInputAutocapitalization(.never).autocorrectionDisabled()
+    }
+
+    private func textFields(_ item: AFItem) -> some View {
+        List {
+            Section {
+                if m.textOptions.isEmpty {
+                    Text("This item has nothing to insert.").foregroundStyle(t.textSecondary)
+                }
+                ForEach(m.textOptions) { o in
+                    Button { m.insert(o) } label: {
+                        HStack {
+                            Text(o.label).font(.body.weight(.medium))
+                            Spacer(minLength: 8)
+                            Text(o.isCode ? String(localized: "Current code") : o.secret ? "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}" : o.value)
+                                .font(.callout.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityIdentifier("af-field-\(o.label)")
+                    .listRowBackground(t.card)
+                }
+            } header: { AFHeader("\(item.title)") } footer: {
+                Text("Tap a field to insert it where you were typing.")
+            }
+            Section {
+                Button("Choose another item") { m.backToItems() }.accessibilityIdentifier("af-text-back")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .background(t.bg)
     }
 
     // PI-S07: one-time codes. Rows tick every second off the clock; a code is only ever on screen, never logged.
