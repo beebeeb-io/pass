@@ -28,13 +28,26 @@ enum PasskeyIdentities {
     /// `"<vaultId>/<itemId>"`. `rank` is the ranking rule's (`LoginRank.quickTypeRank`, SiteMatch.swift): a login saved
     /// for a page above one saved for the bare host, then the last use on that host. Public fields only: the password is
     /// never read.
+    /// iOS 26.2+: also one `.app` identity per App ID linked to a login (item key `apps`), ranked by the last use in that app,
+    /// so QuickType offers the login inside the app; a pick of it fills that record.
     static func buildPasswords(_ items: [VaultItem], usage: [String: LoginUsage]) -> [ASPasswordCredentialIdentity] {
-        sites(items, usage: usage).map { e in
+        var out: [ASPasswordCredentialIdentity] = sites(items, usage: usage).map { e in
             let id = ASPasswordCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: e.host, type: .domain),
                                                   user: e.row.item.identityLabel, recordIdentifier: "\(e.row.vaultId)/\(e.row.id)")
             id.rank = e.rank
             return id
         }
+        if #available(iOS 26.2, *) {
+            for row in items where row.item.isLoginBearing {
+                for app in Set(row.item.apps.map(\.id)).sorted() {
+                    let id = ASPasswordCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: app, type: .app),
+                                                          user: row.item.identityLabel, recordIdentifier: "\(row.vaultId)/\(row.id)")
+                    id.rank = LoginRank.quickTypeRank(savedURL: "", lastUsedHere: usage[row.vaultId]?.lastUsed(itemId: row.id, appId: app))
+                    out.append(id)
+                }
+            }
+        }
+        return out
     }
 
     /// One one-time-code identity per website of every login with a TOTP field (iOS 18+): the host, the account name
