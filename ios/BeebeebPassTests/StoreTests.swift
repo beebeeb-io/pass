@@ -168,6 +168,7 @@ final class StoreTests: XCTestCase {
         await waitFor("unfinished transaction") { await self.unfinished() }
         server.failure = nil
         server.clear()
+        model.message = nil                          // the failed first hand-over set the "charged" copy
         let a = server.token
         server.token = UUID().uuidString             // account B is signed in
         await model.deliverUnfinished()
