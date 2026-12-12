@@ -41,6 +41,30 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         super.viewDidDisappear(animated)
         model?.dropUnlocked()
         passkeyModel?.dropUnlocked()
+        visible = false
+    }
+
+    /// The Face ID prompt must not start from prepare*(): the view is not in a window yet, so LAContext fails at once and
+    /// the sheet sat on "Pass is locked" until a tap. The unlock starts when the sheet is on screen, once per presentation
+    /// (the pending work is consumed), so a cancel is never followed by another prompt: the button is the retry.
+    private var visible = false
+    private var pendingStart: (() async -> Void)?
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        visible = true
+        runPendingStart()
+    }
+
+    private func startWhenVisible(_ work: @escaping () async -> Void) {
+        pendingStart = work
+        if visible { runPendingStart() }
+    }
+
+    private func runPendingStart() {
+        guard let work = pendingStart else { return }
+        pendingStart = nil
+        Task { await work() }
     }
 
     /// The AutoFill sheet (locked first, PI-09). With a record identifier it fills that login the moment the vault opens;
@@ -82,7 +106,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         embed(Themed { AutoFillSheet().environmentObject(m) })
         if let session { m.hidePasskeyRow = true; Task { await m.adopt(session, cached: cached) }; return }
         // Face ID first when it is set up; the sheet shows the locked frame while it runs (PI-09).
-        Task { await m.start() }
+        startWhenVisible { await m.start() }
     }
 
     /// The sheet on screen; replaced when the passkey sheet hands over to the password list.
@@ -277,7 +301,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         configure?(m)
         passkeyModel = m
         embed(Themed { PasskeySheet().environmentObject(m) })
-        Task { await m.start() }
+        startWhenVisible { await m.start() }
     }
 
     /// No silent fill: the vault is locked every time the extension starts.

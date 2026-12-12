@@ -113,6 +113,7 @@ targets:
       - path: BeebeebPass/LocalStore.swift
       - path: BeebeebPass/Tokens.swift
       - path: BeebeebPass/Components.swift
+      - path: BeebeebPass/Assets.xcassets   # PassLogo, for the passkey sheet's title tile (PI-09i)
       - path: BeebeebPass/GeneratorView.swift
       - path: ../target/apple/swift/beebeeb_pass_uniffi.swift
         group: Generated

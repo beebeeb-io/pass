@@ -134,6 +134,7 @@ struct VaultListView: View {
         return List {
             if !allScope {
             Section {
+                ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.sm) {
                         ForEach(chipList, id: \.self) { c in
@@ -146,9 +147,14 @@ struct VaultListView: View {
                             .buttonStyle(.plain)
                                 .accessibilityAddTraits(chipOn(c) ? .isSelected : [])
                                 .accessibilityIdentifier("chip-\(c)")
+                                .id(c)
                         }
                     }
                     .padding(.horizontal, Space.lg)   // inside the scroll, so the last chip scrolls fully into view
+                }
+                // A selected chip off the right edge (Passkeys, last) scrolls whole into view, not cut to "Pa".
+                .onAppear { if let c = chipList.first(where: chipOn) { proxy.scrollTo(c, anchor: .trailing) } }
+                .onChange(of: typeFilter) { _, _ in if let c = chipList.first(where: chipOn) { withAnimation { proxy.scrollTo(c, anchor: .trailing) } } }
                 }
                 .padding(.bottom, Space.sm)   // PI-03: 8 pt between the chips and the Health card
                 .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
