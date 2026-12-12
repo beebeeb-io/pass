@@ -130,6 +130,7 @@ final class PasskeyModel: ObservableObject {
     /// F6: locks the open vault and lets go of what was read from it (Cancel, an error, a dismissed sheet). Idempotent;
     /// "Use a password instead" has already handed `live` to the password list.
     func dropUnlocked() {
+        unlockGuard.drop()
         live?.lock(); live = nil
         if !candidates.isEmpty { candidates = [] }
         if !passwords.isEmpty { passwords = [] }
@@ -179,7 +180,13 @@ final class PasskeyModel: ObservableObject {
         phase = .error(String(localized: "Pass couldn't read the vault on this iPhone, so no passkey was used. Open Pass to check it, then try again."))
     }
 
+    private var unlockGuard = UnlockGuard()
+    /// Local vault, and Face ID is off (the keychain says it is unavailable): only then "Turn on Face ID in Pass" is true.
+    @Published private(set) var localFaceIdOff = false
+
     func unlockWithFaceId() async {
+        guard unlockGuard.enter() else { return }   // a tap just before the automatic prompt: one keychain read at a time
+        defer { unlockGuard.leave() }
         if isLinked { await unlockLinked(); return }
         phase = .locked; faceIdFailed = false
         if isLocal {
@@ -188,7 +195,7 @@ final class PasskeyModel: ObservableObject {
                 defer { s.resetBytes(in: 0..<s.count) }
                 await open(secret: s)
             case .cancelled, .failed: faceIdFailed = true
-            case .unavailable: phase = .handOver
+            case .unavailable: localFaceIdOff = true; phase = .handOver
             }
         } else {
             guard store.sealedBio != nil, store.sealedSession != nil else { phase = .handOver; return }
@@ -202,6 +209,7 @@ final class PasskeyModel: ObservableObject {
 
     /// Opens with the Face ID or linked secret only; a password-format seal hands over to the app (no fallback).
     private func open(secret: Data, linked: Bool = false) async {
+        let since = unlockGuard.begin()
         phase = .loading
         let f = fetch, local = isLocal, acct = account, device = store.deviceId, ks = store
         let sealed = linked ? store.sealedLinked : store.sealedBio, sealedSession = store.sealedSession
@@ -227,6 +235,7 @@ final class PasskeyModel: ObservableObject {
             }
             else { phase = .error(AppModelMessage.text(e)) }
         case .success(let s):
+            guard unlockGuard.keep(s, since: since) else { phase = .locked; return }
             live = s; userVerified = true; stage = "unlocked"
             await afterUnlock(s)
         }
@@ -626,8 +635,8 @@ struct PasskeySheet: View {
 
     /// The extension never asks for the password (Argon2id, 256 MiB): the app unlocks the vault.
     private var handOver: some View {
-        AFMessage(symbol: "lock", title: m.isLocal ? String(localized: "Turn on Face ID in Pass") : String(localized: "Open Beebeeb Pass to unlock"),
-                  text: m.isLocal ? String(localized: "Turn on Face ID in Pass to use AutoFill. Open Pass, go to Settings, and switch on Unlock with Face ID.") : KeyStore.biometryAvailable ? String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here, if you turned it on in Pass.") : String(localized: "Open Beebeeb Pass to unlock."), titleId: "pk-hand-over")
+        AFMessage(symbol: "lock", title: m.localFaceIdOff ? String(localized: "Turn on Face ID in Pass") : String(localized: "Open Beebeeb Pass to unlock"),
+                  text: m.localFaceIdOff ? String(localized: "Turn on Face ID in Pass to use AutoFill. Open Pass, go to Settings, and switch on Unlock with Face ID.") : KeyStore.biometryAvailable ? String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here, if you turned it on in Pass.") : String(localized: "Open Beebeeb Pass to unlock."), titleId: "pk-hand-over")
         #if DEBUG
         .overlay(alignment: .bottom) { Text(verbatim: "why: " + KeyStore.whyBox.text).font(.caption2).accessibilityIdentifier("pk-why") }
         #endif
