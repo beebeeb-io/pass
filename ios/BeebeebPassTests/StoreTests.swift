@@ -9,7 +9,11 @@ private final class FakeServer: PlanServer, @unchecked Sendable {
     private let lock = NSLock()
     private var _submitted: [String] = []
     private var _failure: Error?
-    let token = UUID().uuidString
+    private var _token = UUID().uuidString
+    var token: String {
+        get { lock.lock(); defer { lock.unlock() }; return _token }
+        set { lock.lock(); _token = newValue; lock.unlock() }
+    }
     var submitted: [String] { lock.lock(); defer { lock.unlock() }; return _submitted }
     var failure: Error? {
         get { lock.lock(); defer { lock.unlock() }; return _failure }
@@ -156,6 +160,26 @@ final class StoreTests: XCTestCase {
         left = await unfinished()
         XCTAssertEqual(left, 0, "finished after the server said OK")
         XCTAssertEqual(model.delivered, 1)
+    }
+
+    func testUnfinishedOfAnotherAccountIsNotPostedUntilItsOwnerSignsIn() async throws {
+        server.failure = PassFfiError.Failed(message: "http 500: {}")
+        await model.purchase(try starterMonthly())   // bought as account A (server.token)
+        await waitFor("unfinished transaction") { await self.unfinished() }
+        server.failure = nil
+        server.clear()
+        let a = server.token
+        server.token = UUID().uuidString             // account B is signed in
+        await model.deliverUnfinished()
+        XCTAssertTrue(server.submitted.isEmpty, "A's transaction is not posted with B's bearer")
+        var left = await unfinished()
+        XCTAssertEqual(left, 1)
+        XCTAssertNil(model.message)
+        server.token = a                             // A signs in again
+        await model.deliverUnfinished()
+        XCTAssertEqual(server.submitted.count, 1)
+        left = await unfinished()
+        XCTAssertEqual(left, 0)
     }
 
     func testQuietDeliveryNeverSetsMessage() async throws {

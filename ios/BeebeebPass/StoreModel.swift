@@ -86,6 +86,12 @@ final class StoreModel: ObservableObject {
     @discardableResult
     func deliverQuietly(_ result: VerificationResult<Transaction>) async -> Bool {
         guard canDeliver() else { return false }
+        // A transaction bought under another account stays unfinished until that account signs in: skip it quietly.
+        if case .verified(let tx) = result, let owner = tx.appAccountToken {
+            let srv = server()
+            guard let raw = try? await Task.detached(operation: { try srv.accountToken() }).value,
+                  let mine = UUID(uuidString: raw), mine == owner else { return false }
+        }
         return await handle(result, report: false)
     }
 
