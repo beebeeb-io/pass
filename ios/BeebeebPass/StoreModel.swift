@@ -44,6 +44,9 @@ final class StoreModel: ObservableObject {
     @Published private(set) var delivered = 0
     /// Runs after the server accepted a transaction and it was finished: the caller retries sync.
     var onDelivered: (() async -> Void)?
+    /// False while signed out or locked: the listener and the unfinished drain then post nothing and leave the
+    /// transaction unfinished (a post without a bearer gets 401). The owner sets it; default open.
+    var canDeliver: () -> Bool = { true }
 
     private let server: () -> PlanServer
     private var updates: Task<Void, Never>?
@@ -53,16 +56,20 @@ final class StoreModel: ObservableObject {
     nonisolated static var managedOnWebCopy: String { String(localized: "Your plan is managed on the web. Sign in there to change it.") }
 
     /// Calm copy for a failed call; never raw server text.
-    nonisolated static func copy(for e: Error) -> String {
+    nonisolated static func copy(for e: Error, charged: Bool = false) -> String {
         let raw: String
         switch e {
         case PassFfiError.Failed(let m): raw = m
         default: raw = "\(e)"
         }
         if raw.contains("managed_on_web") { return managedOnWebCopy }
-        if raw.contains("apple_account_mismatch") { return String(localized: "This purchase belongs to another Beebeeb account. Sign in with the account you bought it with.") }
+        if raw.contains("apple_account_mismatch") || raw.contains("apple_transaction_owned") { return String(localized: "This purchase belongs to another Beebeeb account. Sign in with the account you bought it with.") }
+        if charged { return chargedCopy }
         return UpgradeModel.calm(e)
     }
+
+    /// Apple took the payment but the hand-over to the server failed: the purchase is kept, Restore sends it again.
+    nonisolated static var chargedCopy: String { String(localized: "Your purchase went through, but it isn't on your account yet. Tap Restore Purchases to finish it.") }
 
     /// Starts the `Transaction.updates` listener: renewals, Ask to Buy approvals and purchases made elsewhere. Call once at launch.
     func start() {
@@ -70,8 +77,24 @@ final class StoreModel: ObservableObject {
         updates = Task { [weak self] in
             for await result in Transaction.updates {
                 guard let self else { return }
-                _ = await self.handle(result)
+                _ = await self.deliverQuietly(result)
             }
+        }
+    }
+
+    /// Listener / drain path: never posts while signed out, never sets the user-facing `message`.
+    @discardableResult
+    func deliverQuietly(_ result: VerificationResult<Transaction>) async -> Bool {
+        guard canDeliver() else { return false }
+        return await handle(result, report: false)
+    }
+
+    /// Unfinished transactions (renewals while closed, a failed first hand-over) go to the server once the session
+    /// is signed in and unlocked. Call at `.startAccount`.
+    func deliverUnfinished() async {
+        for await result in Transaction.unfinished {
+            guard canDeliver() else { return }
+            _ = await deliverQuietly(result)
         }
     }
 
@@ -130,23 +153,23 @@ final class StoreModel: ObservableObject {
 
     /// A verified transaction goes to the server; only an OK finishes it. Unverified ones are never sent.
     @discardableResult
-    func handle(_ result: VerificationResult<Transaction>) async -> Bool {
+    func handle(_ result: VerificationResult<Transaction>, report: Bool = true) async -> Bool {
         switch result {
-        case .verified(let tx): return await deliver(jws: result.jwsRepresentation) { await tx.finish() }
+        case .verified(let tx): return await deliver(jws: result.jwsRepresentation, report: report) { await tx.finish() }
         case .unverified:
-            message = String(localized: "Apple couldn't confirm this purchase. Nothing was changed.")
+            if report { message = String(localized: "Apple couldn't confirm this purchase. Nothing was changed.") }
             return false
         }
     }
 
     /// Sends the JWS, then (only on the server's OK) `finish`, then lets the caller retry sync.
     @discardableResult
-    func deliver(jws: String, finish: () async -> Void) async -> Bool {
+    func deliver(jws: String, report: Bool = true, finish: () async -> Void) async -> Bool {
         let srv = server()
         do { try await Task.detached { try srv.submit(jws: jws) }.value }
-        catch { message = Self.copy(for: error); return false }
+        catch { if report { message = Self.copy(for: error, charged: true) }; return false }
         await finish()
-        message = nil
+        if report { message = nil }
         delivered += 1
         await onDelivered?()
         return true

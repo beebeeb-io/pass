@@ -52,7 +52,8 @@ struct PaywallStep: View {
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: close).accessibilityIdentifier("upgrade-back") } }
         .navigationBarBackButtonHidden(true)
         .task { if store.load == .idle { await store.loadProducts() } }
-        .onAppear { store.onDelivered = { await m.planActivated() } }
+        .onAppear { store.onDelivered = { [weak m] in await m?.planActivated() } }
+        .onDisappear { store.onDelivered = nil }
     }
 
     private var buyTitle: String {

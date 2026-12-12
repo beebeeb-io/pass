@@ -89,7 +89,11 @@ final class AppModel: ObservableObject {
     var openedWithCard = false
     var appFetch: URLSessionFetch { fetch }
     /// StoreKit side of "sync needs a plan"; its Transaction.updates listener runs from launch (init).
-    lazy var plans = StoreModel(server: { [unowned self] in SessionPlanServer(session: self.session) })
+    lazy var plans: StoreModel = {
+        let m = StoreModel(server: { [unowned self] in SessionPlanServer(session: self.session) })
+        m.canDeliver = { [weak self] in guard let self else { return false }; return self.stage == .unlocked && !self.localUnlocked }
+        return m
+    }()
     /// Live sync socket (LiveSync.swift): open while unlocked on an account in the foreground.
     lazy var live = LiveSync(app: self)
 
@@ -109,6 +113,7 @@ final class AppModel: ObservableObject {
         case .startAccount:
             guard debugStageName == nil else { return }   // a DEBUG frame state has no server session
             live.start()
+            Task { await plans.deliverUnfinished() }
             PushSync.shared.accountUnlocked(self)
         case .stop: live.stop()
         }

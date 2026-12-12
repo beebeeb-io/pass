@@ -136,6 +136,50 @@ final class StoreTests: XCTestCase {
         XCTAssertNil(model.message)
     }
 
+    func testUnfinishedWhileSignedOutIsNotPostedThenPostedAndFinishedAfterStartAccount() async throws {
+        server.failure = PassFfiError.Failed(message: "http 500: {}")
+        await model.purchase(try starterMonthly())
+        await waitFor("unfinished transaction") { await self.unfinished() }
+        server.failure = nil
+        server.clear()
+        model.message = nil
+        var signedIn = false
+        model.canDeliver = { signedIn }
+        await model.deliverUnfinished()
+        XCTAssertTrue(server.submitted.isEmpty, "nothing is posted without a session")
+        var left = await unfinished()
+        XCTAssertEqual(left, 1, "kept unfinished")
+        XCTAssertNil(model.message, "the listener path never sets a message")
+        signedIn = true
+        await model.deliverUnfinished()
+        XCTAssertEqual(server.submitted.count, 1)
+        left = await unfinished()
+        XCTAssertEqual(left, 0, "finished after the server said OK")
+        XCTAssertEqual(model.delivered, 1)
+    }
+
+    func testQuietDeliveryNeverSetsMessage() async throws {
+        server.failure = PassFfiError.Failed(message: "http 401: {}")
+        await model.purchase(try starterMonthly())
+        await waitFor("unfinished transaction") { await self.unfinished() }
+        model.message = nil
+        await model.deliverUnfinished()
+        XCTAssertNil(model.message)
+    }
+
+    func testTransactionOwnedUsesTheMismatchCopy() {
+        let owned = StoreModel.copy(for: PassFfiError.Failed(message: "http 409: {\"error\":\"apple_transaction_owned\"}"))
+        let mismatch = StoreModel.copy(for: PassFfiError.Failed(message: "http 409: {\"error\":\"apple_account_mismatch\"}"))
+        XCTAssertEqual(owned, mismatch)
+        XCTAssertTrue(owned.contains("another Beebeeb account"))
+    }
+
+    func testFailedHandOverAfterChargeMentionsRestore() {
+        let m = StoreModel.copy(for: PassFfiError.Failed(message: "http 500: {}"), charged: true)
+        XCTAssertTrue(m.contains("Restore Purchases"))
+        XCTAssertFalse(m.contains("Nothing"))
+    }
+
     func testRestoreWithNothingSaysSo() async {
         await model.restore(sync: {})
         XCTAssertTrue(server.submitted.isEmpty)
