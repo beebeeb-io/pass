@@ -1,4 +1,5 @@
 import Security
+import StoreKit
 import SwiftUI
 
 /// List row content for the account screens: icon, title, optional second line and trailing value. The system
@@ -72,6 +73,7 @@ struct AccountView: View {
             } header: { head("This account uses") } footer: {
                 Text("State on this iPhone. One account and one phrase for every product; each keeps its own encryption keys.").sectionText()
             }
+            PlanSection(store: app.plans)
             Section {
                 NavigationLink { SecurityView() } label: { AcctRow(icon: "lock.shield", title: "Sign-in and devices") }
                     .accessibilityIdentifier("account-security").listRowBackground(t.card)
@@ -80,6 +82,108 @@ struct AccountView: View {
             } header: { head("Pass") }
         }
         .accountList(t).navigationTitle("Account").navigationBarTitleDisplayMode(.large)
+    }
+}
+
+/// What the server says about the plan and who bills it (`PassSession.applePlanState()`).
+struct PlanState: Equatable {
+    enum Source: String { case apple, web, none }
+    var plan: String
+    var source: Source
+    var productID: String?
+    var renews: Bool
+    var expires: Date?
+
+    static func parse(_ json: String) -> PlanState? {
+        guard let d = json.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let plan = o["plan"] as? String else { return nil }
+        let source = Source(rawValue: o["billing_source"] as? String ?? "") ?? .none
+        let expires = (o["expires_at"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
+        return PlanState(plan: plan, source: source, productID: o["apple_product_id"] as? String,
+                         renews: o["renews"] as? Bool ?? false, expires: expires)
+    }
+
+    /// "Starter", "Basic", "Pro"; no plan reads "No plan".
+    var planName: String {
+        switch plan {
+        case "starter": String(localized: "Starter")
+        case "basic": String(localized: "Basic")
+        case "pro": String(localized: "Pro")
+        case "free": String(localized: "Free")
+        case "none", "": String(localized: "No plan")
+        default: plan.capitalized
+        }
+    }
+
+    var period: String? { productID.flatMap(PassPlans.period(of:)) }
+
+    /// The other Pass plans of the same period: what "Change plan" offers inside the subscription group.
+    var otherProductIDs: [String] {
+        guard source == .apple, let period else { return [] }
+        return PassPlans.plans.filter { $0 != plan }.map { "io.beebeeb.pass.\($0).\(period)" }
+    }
+
+    /// Plan row sub line: renewal for Apple, who manages it otherwise.
+    func detail(now: Date = Date(), format: (Date) -> String = { $0.formatted(date: .abbreviated, time: .omitted) }) -> String? {
+        switch source {
+        case .apple:
+            guard let expires else { return nil }
+            return renews ? String(localized: "Renews \(format(expires))") : String(localized: "Ends \(format(expires))")
+        case .web: return String(localized: "Managed on the web")
+        case .none: return nil
+        }
+    }
+}
+
+/// Settings > Account > Plan. Apple plans: "Managed by Apple", Manage subscription, Change plan inside the group. Web
+/// plans: a line only; no purchase button and no link to the web. After a changed plan the server is asked again.
+private struct PlanSection: View {
+    @EnvironmentObject var app: AppModel
+    @ObservedObject var store: StoreModel
+    @Environment(\.theme) private var t
+    @State private var state: PlanState?
+    @State private var manage = false
+
+    var body: some View {
+        Section {
+            if let state {
+                AcctRow(icon: "creditcard", title: "Plan", sub: state.detail().map { LocalizedStringResource(stringLiteral: $0) },
+                        value: state.planName, tile: true)
+                    .accessibilityIdentifier("account-plan").listRowBackground(t.card)
+                if state.source == .apple {
+                    Button { manage = true } label: { AcctRow(icon: "gearshape", title: "Manage subscription") }
+                        .accessibilityIdentifier("account-plan-manage").listRowBackground(t.card)
+                    ForEach(upgrades(state), id: \.id) { p in
+                        Button { Task { await store.purchase(p) } } label: {
+                            AcctRow(icon: "arrow.up.circle", title: LocalizedStringResource(stringLiteral: String(localized: "Switch to \(PlanState(plan: PassPlans.plan(of: p.id) ?? "", source: .apple, productID: p.id, renews: true, expires: nil).planName)")),
+                                    value: p.displayPrice)
+                        }.disabled(store.buying != nil).accessibilityIdentifier("account-plan-\(PassPlans.plan(of: p.id) ?? "")").listRowBackground(t.card)
+                    }
+                }
+            }
+        } header: { head("Plan") } footer: {
+            if let state {
+                switch state.source {
+                case .apple: Text("Managed by Apple. Change or cancel it in your App Store subscriptions.").sectionText()
+                case .web: Text("Managed on the web. Sign in on the web to change it.").sectionText()
+                case .none: EmptyView()
+                }
+            }
+            if let m = store.message { ErrorLine(text: m) }
+        }
+        .manageSubscriptionsSheet(isPresented: $manage)
+        .task { await reload(); if store.load == .idle { await store.loadProducts() } }
+        .onChange(of: store.delivered) { _, _ in Task { await reload() } }
+        .onChange(of: manage) { _, open in if !open { Task { await reload() } } }
+    }
+
+    private func upgrades(_ s: PlanState) -> [Product] {
+        s.otherProductIDs.compactMap { id in store.products.first { $0.id == id } }
+    }
+
+    private func reload() async {
+        let s = app.session
+        if let j = try? await Task.detached(operation: { try s.applePlanState() }).value { state = PlanState.parse(j) }
     }
 }
 

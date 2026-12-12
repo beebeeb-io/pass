@@ -28,7 +28,11 @@ final class AppModel: ObservableObject {
         didSet { applyStageEffect(Self.stageEffect(from: oldValue, to: stage, local: localUnlocked)) }
     }
     @Published var busy = false
-    @Published var error: String?
+    @Published var error: String? {
+        didSet { if Self.refusesPlan(error, stage: stage, local: localUnlocked) { planRefused = true; error = Self.planExpiredCopy } }
+    }
+    /// A signed-in synced account was refused with pass_not_enabled (its plan ended): the paywall is up.
+    @Published var planRefused = false
     @Published var email = ""
     @Published var items: [VaultItem] = []
     @Published var vaults: [VaultInfo] = []
@@ -84,6 +88,12 @@ final class AppModel: ObservableObject {
     var seam = ContinueSeam.live
     var openedWithCard = false
     var appFetch: URLSessionFetch { fetch }
+    /// StoreKit side of "sync needs a plan"; its Transaction.updates listener runs from launch (init).
+    lazy var plans: StoreModel = {
+        let m = StoreModel(server: { [unowned self] in SessionPlanServer(session: self.session) })
+        m.canDeliver = { [weak self] in guard let self else { return false }; return self.stage == .unlocked && !self.localUnlocked }
+        return m
+    }()
     /// Live sync socket (LiveSync.swift): open while unlocked on an account in the foreground.
     lazy var live = LiveSync(app: self)
 
@@ -103,6 +113,7 @@ final class AppModel: ObservableObject {
         case .startAccount:
             guard debugStageName == nil else { return }   // a DEBUG frame state has no server session
             live.start()
+            Task { await plans.deliverUnfinished() }
             PushSync.shared.accountUnlocked(self)
         case .stop: live.stop()
         }
@@ -155,6 +166,7 @@ final class AppModel: ObservableObject {
                 MainActor.assumeIsolated { self?.backgroundedAt = nil }
             },
         ]
+        plans.start()
         AutoFillStatus.shared.onTurnedOn = { [weak self] in await self?.writeIdentitiesOnForeground() }   // AutoFill switched on while Pass is open
         #if DEBUG
         applyDebugStage()
@@ -244,6 +256,14 @@ final class AppModel: ObservableObject {
 
     /// Pass sync is a paid plan or trial only: no price, no purchase link, no web link.
     nonisolated static var syncNeedsPlanCopy: String { String(localized: "Sync comes with a Beebeeb plan. Your vault stays offline on this iPhone.") }
+
+    /// Signed-in account whose plan ended: no "stays offline" (the vault is still synced, only writes are refused).
+    nonisolated static var planExpiredCopy: String { String(localized: "Your Beebeeb plan has ended. Choose a plan to keep syncing.") }
+
+    /// The refusal copy on a signed-in synced account (not the offline vault, not the Turn-on-sync flow) means: show the paywall.
+    nonisolated static func refusesPlan(_ error: String?, stage: Stage, local: Bool) -> Bool {
+        error == syncNeedsPlanCopy && stage == .unlocked && !local
+    }
 
     /// Raw core or server text ("http 409: {...}", "bad format ...") never reaches the person.
     nonisolated static func calm(_ raw: String) -> String {

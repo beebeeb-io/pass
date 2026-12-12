@@ -23,7 +23,25 @@ private struct UpgradeResumeHost: ViewModifier {
         #if DEBUG
         .task { await UpgradeDebugSeed.runIfRequested() }
         #endif
+        .fullScreenCover(isPresented: $app.planRefused) { Themed { RefusedWritePaywall(app: app) }.environmentObject(app) }
         .fullScreenCover(isPresented: $app.upgradeResume) { Themed { TurnOnSyncSheet(resuming: app.session.upgradePending()) }.environmentObject(app) }
+    }
+}
+
+/// A write or sync of a signed-in account was refused with pass_not_enabled: the same paywall, no Turn-on-sync flow.
+private struct RefusedWritePaywall: View {
+    @EnvironmentObject var app: AppModel
+    @StateObject private var m: UpgradeModel
+    init(app: AppModel) {
+        let model = UpgradeModel(app: app)
+        model.refusedWrite = true
+        _m = StateObject(wrappedValue: model)
+    }
+    var body: some View {
+        NavigationStack {
+            PaywallStep(m: m, store: app.plans, close: { app.planRefused = false })
+                .padding(.horizontal, 20).padding(.bottom, 12)
+        }
     }
 }
 
@@ -67,7 +85,8 @@ private struct UpgradeFlow: View {
             case .duplicates: DuplicatesStep(m: m, close: close)
             case .progress: ProgressStep(m: m)
             case .done: DoneStep(m: m, dismiss: { dismiss() })
-            case .failed: FailedStep(m: m, close: close)
+            case .failed:
+                if m.needsPlan { PaywallStep(m: m, store: app.plans, close: close) } else { FailedStep(m: m, close: close) }
             }
     }
 
@@ -155,15 +174,12 @@ private struct IntroStep: View {
     @ObservedObject var m: UpgradeModel
     let close: () -> Void
     @Environment(\.theme) private var t
-    @Environment(\.openURL) private var openURL
 
     private static let benefits: [(icon: String, title: String, detail: String)] = [
         ("lock", "Still encrypted on this iPhone", "Beebeeb can't read it."),
         ("key", "Your items go up as they are", "Logins, notes, passkeys and codes."),
         ("person.2", "Sharing and Send come with it", "Part of every Beebeeb plan."),
     ]
-
-    private func web(_ s: String) { if let u = URL(string: s) { openURL(u) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -231,10 +247,6 @@ private struct IntroStep: View {
             PrimaryButton(title: "Sign in", id: "upgrade-start") { m.start() }
             GlassButton(title: "Create a Beebeeb account", id: "upgrade-create") { m.startCreate() }
                 .tint(t.text)
-            HStack(spacing: 4) {
-                Button("Get Beebeeb") { web("https://beebeeb.io") }.underline().accessibilityIdentifier("upgrade-plans")
-                Text("· plans on beebeeb.io")
-            }.font(.body).foregroundStyle(t.textSecondary)
         }
     }
 }

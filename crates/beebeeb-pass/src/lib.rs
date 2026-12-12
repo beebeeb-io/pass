@@ -8,6 +8,7 @@ pub mod api;
 pub mod attach;
 pub mod auth;
 pub mod backup;
+pub mod billing;
 pub mod cache;
 pub mod devices;
 pub mod downgrade;

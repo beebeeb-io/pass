@@ -653,6 +653,20 @@ struct LostKeyView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.theme) private var t
     private static let web = "https://app.beebeeb.io"
+    /// Apple's own subscriptions page. No web billing link in the iOS app (App Store rules).
+    private func manageRow() -> some View {
+        Button { if let u = URL(string: "https://apps.apple.com/account/subscriptions") { UIApplication.shared.open(u) } } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "clock").frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Manage Apple subscriptions").font(.body)
+                    Text("Files stay, still locked.").font(.subheadline).foregroundStyle(t.textSecondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(t.textQuaternary)
+            }.foregroundStyle(t.text).padding(14)
+        }
+    }
     private func row(_ symbol: String, _ title: String, _ text: String, red: Bool, path: String) -> some View {
         Link(destination: URL(string: Self.web + path)!) {
             HStack(spacing: 12) {
@@ -673,7 +687,7 @@ struct LostKeyView: View {
                 Text("Beebeeb never holds your keys, so without your master key nothing here can be opened. This is what we can do.")
                     .font(.body).foregroundStyle(t.textSecondary)
                 VStack(spacing: 0) {
-                    row("clock", String(localized: "Cancel billing"), String(localized: "Files stay, still locked."), red: false, path: "/settings/billing")
+                    manageRow()
                     Divider()
                     row("trash", String(localized: "Erase all files"), String(localized: "Takes 72 hours; cancel any time."), red: true, path: "/settings/account")
                     Divider()

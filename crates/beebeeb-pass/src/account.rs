@@ -350,3 +350,65 @@ pub async fn delete_account<D: HttpDriver>(
 ) -> Result<(), PassError> {
     delete_account_with(auth.driver(), confirm_token).await
 }
+
+/// What the server says about the plan and who bills it (`GET /v1/account/plan`). The app shows "Managed by
+/// Apple" or "Managed on the web" from this and sends no plan or price back.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlanState {
+    pub plan: String,
+    /// `apple`, `web` or `none`; anything else the server may add later reads as `none`.
+    pub billing_source: String,
+    pub apple_product_id: Option<String>,
+    pub renews: bool,
+    /// RFC 3339, Apple plans only.
+    pub expires_at: Option<String>,
+}
+
+impl PlanState {
+    /// Reads the server's JSON body; `None` when it has no `plan`.
+    pub fn parse(body: &str) -> Option<Self> {
+        let v: serde_json::Value = serde_json::from_str(body).ok()?;
+        let plan = v.get("plan")?.as_str()?.to_string();
+        let source = match v.get("billing_source").and_then(|s| s.as_str()) {
+            Some(s @ ("apple" | "web")) => s,
+            _ => "none",
+        };
+        let apple = v.get("apple").filter(|_| source == "apple");
+        let text = |k: &str| apple.and_then(|a| a.get(k)).and_then(|s| s.as_str()).map(str::to_string);
+        Some(Self {
+            plan,
+            billing_source: source.to_string(),
+            apple_product_id: text("product_id"),
+            renews: apple.and_then(|a| a.get("renews")).and_then(|b| b.as_bool()).unwrap_or(false),
+            expires_at: text("expires_at"),
+        })
+    }
+}
+
+/// `GET /v1/account/plan` as the JSON of a [`PlanState`].
+pub async fn plan_state<D: HttpDriver>(driver: &D) -> Result<String, PassError> {
+    let (status, text) = driver.request("GET", "/v1/account/plan", None).await?;
+    if !(200..300).contains(&status) {
+        return Err(crate::error::TransportError::Http { status, body: text }.into());
+    }
+    let state = PlanState::parse(&text).ok_or_else(|| PassError::Format("no plan".into()))?;
+    serde_json::to_string(&state).map_err(|e| crate::error::json_err(&e))
+}
+
+#[cfg(test)]
+mod plan_state_tests {
+    use super::PlanState;
+
+    #[test]
+    fn apple_web_and_none() {
+        let a = PlanState::parse(r#"{"plan":"basic","billing_source":"apple","apple":{"product_id":"io.beebeeb.pass.basic.monthly","renews":true,"status":"active","expires_at":"2026-12-31T00:00:00+00:00"}}"#).unwrap();
+        assert_eq!((a.billing_source.as_str(), a.renews), ("apple", true));
+        assert_eq!(a.apple_product_id.as_deref(), Some("io.beebeeb.pass.basic.monthly"));
+        let w = PlanState::parse(r#"{"plan":"pro","billing_source":"web"}"#).unwrap();
+        assert_eq!((w.billing_source.as_str(), w.apple_product_id), ("web", None));
+        let n = PlanState::parse(r#"{"plan":"none","billing_source":"none"}"#).unwrap();
+        assert_eq!(n.billing_source, "none");
+        assert_eq!(PlanState::parse(r#"{"plan":"x","billing_source":"stripe"}"#).unwrap().billing_source, "none");
+        assert!(PlanState::parse("{}").is_none());
+    }
+}

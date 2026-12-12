@@ -32,7 +32,11 @@ final class UpgradeModel: ObservableObject {
     @Published var resent = false
     /// True on the create-account path: the vault's own master key is used, so there is no prove step.
     @Published var creating = false
+    /// Sync was refused with pass_not_enabled: the failed step shows the paywall instead of the dead end.
+    @Published var needsPlan = false
     let resuming: Bool
+    /// Opened by a refused write on a signed-in account (not by Turn on sync): a purchase just closes the paywall.
+    var refusedWrite = false
     private var signUp: PassSignUp?
     private var emailCode = ""
     private var generatedPassword = false
@@ -114,6 +118,7 @@ final class UpgradeModel: ObservableObject {
 
     private func fail(_ e: Error) {
         error = Self.calm(e)
+        if "\(e)".contains("pass_not_enabled") { needsPlan = true; error = nil; step = .failed }
         #if DEBUG
         // Kind and HTTP status only; never the message itself (it can carry a word, key or token).
         let raw = "\(e)"
@@ -354,6 +359,14 @@ final class UpgradeModel: ObservableObject {
     }
 
     func openVault() async { await app.finishUpgrade() }
+
+    /// The server took a purchase (and it was finished): carry on where sync was refused.
+    func planActivated() async {
+        needsPlan = false; error = nil
+        if refusedWrite { app.error = nil; app.planRefused = false; return }
+        if plan == nil && !creating { step = .prove; return }   // refused before the copy began: the next tap on the prove step goes on
+        await retry()
+    }
 }
 
 extension UpgradeModel {
