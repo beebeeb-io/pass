@@ -187,6 +187,19 @@ enum EditorDraft {
         [d.type, d.title, storedUrls(d).joined(separator: "\u{1F}"), d.totp, d.notes] + kept(d).map { [$0.id, $0.name, $0.kind, $0.value].joined(separator: "\u{1F}") }
     }
 
+    /// `mine` (typed on `base`'s copy) carried onto `fresh` (the stored copy now): what the user changed is kept, everything
+    /// else is the stored copy's, and the raw JSON and revision are the stored copy's.
+    static func rebased(_ mine: Draft, onto fresh: Draft, from base: Draft) -> Draft {
+        var r = fresh
+        if mine.type != base.type { r.type = mine.type }
+        if mine.title != base.title { r.title = mine.title }
+        if mine.notes != base.notes { r.notes = mine.notes }
+        if mine.totp != base.totp { r.totp = mine.totp }
+        if mine.urls != base.urls { r.urls = mine.urls }
+        if mine.fields != base.fields { r.fields = mine.fields }
+        return r
+    }
+
     /// The JSON a save seals: `raw` with the editor's keys written over it; every other key stays as stored.
     static func stored(_ d: Draft, now: Int64) -> [String: Any] {
         var raw = d.raw
@@ -991,7 +1004,20 @@ struct ItemEditor: View {
             app.error = String(localized: "Couldn't read this item to save it. Check your connection and try again.")
             return
         }
-        if await app.save(draft) { close() }
+        if await app.save(draft) { close(); return }
+        if app.error == AppModel.conflictCopy { await rebaseAfterConflict() }
+    }
+
+    /// The same field changed on two devices: the draft stays as typed, but on the stored copy now (its raw JSON and
+    /// revision), keeping only what the user changed, so the next Save is a fresh attempt and never a second conflict
+    /// on the old revision. The message stays up.
+    private func rebaseAfterConflict() async {
+        guard !draft.isNew, let vault = draft.vaultId ?? app.selected?.id else { return }
+        let s = app.session, id = draft.itemId
+        guard let got = try? await Task.detached(operation: { try AppModel.storedCopy(session: s, vaultId: vault, itemId: id) }).value else { return }
+        let fresh = EditorDraft.make(raw: got.raw, itemId: id, revision: got.revision, vaultId: draft.vaultId)
+        draft = EditorDraft.rebased(draft, onto: fresh, from: original)
+        original = fresh
     }
 }
 

@@ -14,6 +14,10 @@ final class LiveSync {
     private var session: URLSession?
     private var loop: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
+    /// Safety net under the socket: a delta pull every `pollSeconds` while it is wanted, so a change whose event never came
+    /// (socket down, event lost) still shows within seconds. Skipped while a load runs or a message is on screen.
+    private var pollTask: Task<Void, Never>?
+    static let pollSeconds: UInt64 = 15
     private var lastRefresh = Date.distantPast
     private var wanted = false
     private var foreground = true
@@ -55,8 +59,16 @@ final class LiveSync {
         if wanted && foreground, let app, !app.localUnlocked, app.stage == .unlocked {
             guard loop == nil else { return }
             loop = Task { [weak self] in await self?.run() }
+            pollTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: Self.pollSeconds * 1_000_000_000)
+                    guard let self, !Task.isCancelled, let app = self.app, !app.busy, app.error == nil else { continue }
+                    self.scheduleRefresh(reason: "poll")
+                }
+            }
         } else if let l = loop {
             l.cancel(); loop = nil
+            pollTask?.cancel(); pollTask = nil
             refreshTask?.cancel(); refreshTask = nil
             close()
             Self.log.notice("live: close")
