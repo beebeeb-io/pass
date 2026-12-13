@@ -251,6 +251,26 @@ extension AppModel {
         return true
     }
 
+    /// Soft delete (core `trash_item`): the item goes to the trash on every device and an Undo toast shows for 8 s.
+    /// The Beebeeb Pass entry is never trashed from here. True on success; a failure leaves the message in `error`.
+    func trash(_ row: VaultItem) async -> Bool {
+        guard row.item.type != "account" else { return false }
+        let s = session, vault = row.vaultId, id = row.id
+        guard let d = await draft(for: row) else { return false }
+        let rev = d.revision
+        guard let newRev = await runDetached({ try s.trashItem(vaultId: vault, itemId: id, baseRevision: rev) }) else { return false }
+        await loadItems()
+        UndoToast.shared.show(.init(vaultId: vault, itemId: id, revision: newRev, title: row.item.title))
+        return true
+    }
+
+    func undoTrash(_ p: UndoToast.Pending) async {
+        UndoToast.shared.clear()
+        let s = session
+        guard await runDetached({ try s.restoreItem(vaultId: p.vaultId, itemId: p.itemId, baseRevision: p.revision) }) != nil else { return }
+        await loadItems()
+    }
+
     func delete(_ row: VaultItem) async -> Bool {
         let s = session, vault = row.vaultId, id = row.id
         // Read the revision fresh so a change made elsewhere is not overwritten blindly.
@@ -452,7 +472,6 @@ struct ItemEditor: View {
     /// Reads the stored copy (raw JSON + revision) after the form is on screen.
     @State private var loader: Task<Void, Never>?
     /// The stored item changed since the copy on screen while this edit was already dirty: a save would overwrite it.
-    @State private var stale = false
     /// DEBUG: ms from the Edit tap to the form's first frame (EditorOpenClock), read by the proof driver.
     @State private var openMs: Int?
 
@@ -848,7 +867,7 @@ struct ItemEditor: View {
                 .accessibilityIdentifier("add-url")
         } header: { Text(website) } footer: {
             if let e = urlError { Text(e).foregroundStyle(t.redText).accessibilityIdentifier("validation") }
-            else if EditorDraft.storedUrls(draft).isEmpty { Text("Pass offers this login only on this site.").accessibilityIdentifier("footer-Website") }
+            else if EditorDraft.storedUrls(draft).isEmpty { Text("Without a website, AutoFill will not suggest this login.").accessibilityIdentifier("footer-Website") }
         }
     }
 
@@ -934,7 +953,8 @@ struct ItemEditor: View {
     }
 
     /// The stored copy arrived. Same as what opened: keep the edit, take its raw JSON and revision. Changed elsewhere and
-    /// nothing edited yet: show the stored copy. Changed elsewhere after an edit started: the save refuses (`stale`).
+    /// nothing edited yet: show the stored copy. Changed elsewhere after an edit started: the draft stays as typed and the
+    /// save is refused by the revision check; its message shows and the text is kept (64 merges).
     private func apply(_ got: AppModel.StoredCopy?) {
         guard let got else { return }
         let fresh = EditorDraft.make(raw: got.raw, itemId: draft.itemId, revision: got.revision, vaultId: draft.vaultId)
@@ -943,8 +963,6 @@ struct ItemEditor: View {
             original.raw = fresh.raw; original.revision = fresh.revision; original.hasPasskeys = fresh.hasPasskeys; original.loaded = true
         } else if !dirty {
             draft = fresh; original = fresh
-        } else {
-            stale = true
         }
     }
 
@@ -954,13 +972,12 @@ struct ItemEditor: View {
         guard titleError == nil, totpError == nil, urlError == nil else { return }
         saving = true
         defer { saving = false }
-        if !draft.loaded && !stale {
+        if !draft.loaded {
             if loader == nil { startLoad() }
             await loader?.value
         }
         guard draft.loaded else {
-            app.error = stale ? String(localized: "This item changed on another device. Cancel, then open it again to edit it.")
-                              : String(localized: "Couldn't read this item to save it. Check your connection and try again.")
+            app.error = String(localized: "Couldn't read this item to save it. Check your connection and try again.")
             return
         }
         if await app.save(draft) { close() }
