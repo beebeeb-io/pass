@@ -446,10 +446,11 @@ impl PlanState {
     pub fn parse(body: &str) -> Option<Self> {
         let v: serde_json::Value = serde_json::from_str(body).ok()?;
         let plan = v.get("plan")?.as_str()?.to_string();
-        let source = match v.get("billing_source").and_then(|s| s.as_str()) {
-            Some(s @ ("apple" | "web")) => s,
-            _ => "none",
-        };
+        let source = v
+            .get("billing_source")
+            .and_then(|s| s.as_str())
+            .filter(|s| matches!(*s, "apple" | "web"))
+            .unwrap_or("none");
         let apple = v.get("apple").filter(|_| source == "apple");
         let text = |k: &str| {
             apple
