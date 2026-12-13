@@ -11,21 +11,29 @@ struct RemoveVaultView: View {
     @State private var wrong = false
     @State private var failure: String?
     @State private var working = false
+    @State private var typed = ""
+    @State private var gate: IdentityRequest?
+    @State private var phraseSheet = false
+    @StateObject private var shares = ShareModel()
     @FocusState private var focus: Int?
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .callout) private var boxHeight: CGFloat = 38
 
     private var complete: Bool { !words.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
+    private var typedOK: Bool { typed.trimmingCharacters(in: .whitespaces) == "REMOVE" }
+    /// The entry that holds the 12 words (Interfaces "Key entry": type "account", title "Beebeeb Pass").
+    private var keyEntry: VaultItem? { app.items.first { $0.item.type == "account" } }
     private var phrase: String { words.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.joined(separator: " ") }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                                Text("This deletes the only copy of this vault on this device. There is no account behind it, so nothing can bring it back.")
+                Text("This deletes the only copy of this vault on this device. There is no account behind it, so nothing can bring it back.")
                     .font(.body).foregroundStyle(t.textSecondary).accessibilityIdentifier("remove-vault-warning")
                 if wrong { wrongBanner } else {
                     Text("Enter your master key to confirm. Paste all 12 into any box.").font(.subheadline).foregroundStyle(t.textSecondary)
                 }
+                whereAreTheWords
                 // PI-O70b draws four rows of three; at the accessibility sizes a word does not fit a third of the
                 // width, so the boxes stack in reading order and the screen scrolls.
                 let columns = typeSize.isAccessibilitySize ? 1 : 3
@@ -34,6 +42,16 @@ struct RemoveVaultView: View {
                         HStack(spacing: 8) { ForEach(0..<columns, id: \.self) { c in box(r * columns + c) } }
                     }
                 }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("No words? Confirm it's you instead: type REMOVE, then use Face ID or this vault's password.")
+                        .font(.subheadline).foregroundStyle(t.textSecondary)
+                    TextField("REMOVE", text: $typed).font(.callout.monospaced())
+                        .textInputAutocapitalization(.characters).autocorrectionDisabled()
+                        .padding(.horizontal, 12).frame(height: boxHeight)
+                        .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                        .accessibilityLabel(Text("Type REMOVE")).accessibilityIdentifier("remove-vault-typed")
+                }.padding(.top, Space.sm)
                 ErrorLine(text: failure)
                 Button { Task { await remove() } } label: {
                     ZStack {
@@ -42,16 +60,37 @@ struct RemoveVaultView: View {
                         }
                     }
                     .padding(.vertical, 6).frame(maxWidth: .infinity).frame(minHeight: 50).foregroundStyle(.white)
-                    .background(Color(red: 0.93, green: 0.25, blue: 0.27).opacity(complete && !working ? 1 : 0.45), in: RoundedRectangle(cornerRadius: Radius.xl))
-                }.disabled(!complete || working).accessibilityIdentifier("remove-vault-confirm").padding(.top, Space.md)
+                    .background(Color(red: 0.93, green: 0.25, blue: 0.27).opacity((complete || typedOK) && !working ? 1 : 0.45), in: RoundedRectangle(cornerRadius: Radius.xl))
+                }.disabled(!(complete || typedOK) || working).accessibilityIdentifier("remove-vault-confirm").padding(.top, Space.md)
             }.padding(.horizontal, 16).padding(.bottom, 30)
         }
         .scrollDismissesKeyboard(.interactively)
+        .identityGate($gate)
+        .sheet(isPresented: $phraseSheet) { LocalPhraseSheet() }
         .background(t.surface).navigationTitle("Remove this vault").navigationBarTitleDisplayMode(.large)
         .onAppear { if focus == nil { focus = 0 } }
         #if DEBUG
         .task { await debugFill() }
         #endif
+    }
+
+    /// Where the 12 words are kept, with a link to the entry (Settings > Master key while there is none).
+    private var whereAreTheWords: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Your 12 words are in the Beebeeb Pass entry at the top of your vault, and in Settings > Master key.")
+                .font(.subheadline).foregroundStyle(t.textSecondary).accessibilityIdentifier("remove-vault-hint")
+            if let e = keyEntry {
+                NavigationLink { FocusedItemView(row: e).environmentObject(shares) } label: {
+                    Text("Open the Beebeeb Pass entry").font(.subheadline.weight(.semibold)).underline()
+                }.accessibilityIdentifier("remove-vault-entry-link")
+            } else {
+                Button { phraseSheet = true } label: {
+                    Text("Open Settings > Master key").font(.subheadline.weight(.semibold)).underline()
+                }.accessibilityIdentifier("remove-vault-key-link")
+            }
+            Text("Exported backups open only with this vault's password or the 12 words.")
+                .font(.subheadline).foregroundStyle(t.textSecondary).accessibilityIdentifier("remove-vault-backup-hint")
+        }
     }
 
     private var wrongBanner: some View {
@@ -95,7 +134,14 @@ struct RemoveVaultView: View {
     }
 
     private func remove() async {
-        guard complete, !working else { return }
+        guard !working else { return }
+        if !complete {
+            guard typedOK else { return }
+            focus = nil
+            gate = .destructive("reauth-remove-vault", title: String(localized: "Remove this vault"),
+                                reason: String(localized: "Remove this vault from this iPhone", comment: "Face ID prompt reason")) { _ in await removeWithSession() }
+            return
+        }
         working = true; failure = nil; focus = nil
         defer { working = false }
         let w = phrase
@@ -104,6 +150,23 @@ struct RemoveVaultView: View {
         case .removed: words = Array(repeating: "", count: 12); app.didRemoveLocalVault()
         case .wrongWords: wrong = true
         case .failed: failure = String(localized: "The vault could not be removed. Nothing was changed. Try again.")
+        }
+    }
+}
+
+extension RemoveVaultView {
+    /// After the gate: the words come from the unlocked session, into the unchanged core call; never shown or kept.
+    fileprivate func removeWithSession() async {
+        working = true; failure = nil
+        defer { working = false }
+        guard var w = try? app.session.localPhraseWords() else {
+            failure = String(localized: "The vault could not be removed. Nothing was changed. Try again."); return
+        }
+        let joined = w.joined(separator: " "); w = []
+        let result = await Task.detached(priority: .userInitiated) { RemoveVault.run(words: joined) }.value
+        switch result {
+        case .removed: typed = ""; app.didRemoveLocalVault()
+        case .wrongWords, .failed: failure = String(localized: "The vault could not be removed. Nothing was changed. Try again.")
         }
     }
 }
