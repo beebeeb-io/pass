@@ -46,7 +46,7 @@ struct HealthFixView: View {
     @State private var changing: VaultItem?
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
-        let rows = ids.compactMap { index.item(id: $0) }
+        let rows = ids.compactMap { index.item(id: $0) }.filter { $0.item.type != "account" }
             .sorted { $0.item.title.localizedStandardCompare($1.item.title) == .orderedAscending }
         List {
             Section {
@@ -232,7 +232,7 @@ struct HealthTabView: View {
                 .padding(4).frame(width: min(gauge, 96), height: min(gauge, 96))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verdict(issues, score)).font(.headline)
-                    Text("Checked on this iPhone · \(index.all.count) items").font(.subheadline).foregroundStyle(.secondary)
+                    Text("Checked on this iPhone · \(index.all.filter { $0.item.type != "account" }.count) items").font(.subheadline).foregroundStyle(.secondary)
                 }
             }
             .accessibilityElement(children: .ignore).accessibilityLabel(Text("Health score \(score) of 100"))
