@@ -6,6 +6,7 @@ import SwiftUI
 struct AccountEntryView: View {
     let itemId: String
     @EnvironmentObject var app: AppModel
+    @ObservedObject private var index = VaultIndex.shared
     @Environment(\.theme) private var t
     @State private var reveal = false
     @State private var copied: String?
@@ -70,7 +71,8 @@ struct AccountEntryView: View {
         }
     }
 
-    private var item: PassItem? { app.items.first { $0.id == itemId }?.item }
+    /// The selected vault's list, else the every-vault index (Home and All items open it from any vault).
+    private var item: PassItem? { (app.items.first { $0.id == itemId } ?? index.all.first { $0.id == itemId })?.item }
     private func field(_ name: String) -> String? { item?.fields.first { $0.name == name }?.value }
 
     private var server: String {

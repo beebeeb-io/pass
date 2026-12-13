@@ -1203,7 +1203,7 @@ final class AutoFillModel: ObservableObject {
         // same user name (or the only one, when the request has none) takes the password: never a second login for it.
         if !generated, !page.host.isEmpty || app != nil, let rows = try? PasskeyModel.rows(s) {
             let cands: [(vault: String, id: String, user: String)] = rows.compactMap { r in
-                guard (r.item["type"] as? String ?? "login") == "login" else { return nil }
+                guard PassItem.appType(raw: r.item) == "login" else { return nil }
                 if let app {
                     let linked = (r.item["apps"] as? [[String: Any]] ?? []).compactMap { e in
                         (e["id"] as? String).map { LinkedApp(id: $0, name: "", added: 0) } }

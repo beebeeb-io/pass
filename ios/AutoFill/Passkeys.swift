@@ -380,7 +380,7 @@ final class PasskeyModel: ObservableObject {
         var vaultRole: String = "owner"
         var vaultName: String = ""
         var owned: Bool { vaultRole == "owner" }
-        var type: String { item["type"] as? String ?? "" }
+        var type: String { item["type"] == nil ? "" : PassItem.appType(raw: item) }
         var title: String { item["title"] as? String ?? "" }
         var urls: [String] { item["urls"] as? [String] ?? [] }
         var passkeys: [[String: Any]] { item["passkeys"] as? [[String: Any]] ?? [] }

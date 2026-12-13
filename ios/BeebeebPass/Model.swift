@@ -75,9 +75,21 @@ struct PassItem: Codable, Hashable {
     var apps: [LinkedApp] = []
 
     enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed, passkeys, favorite, tags, apps }
+    /// The key entry's wire marker (crates/beebeeb-pass/src/model.rs ACCOUNT_MARK). Decode only: never written from here.
+    private enum MarkKey: String, CodingKey { case bbAccount = "bb_account" }
+
+    /// The type the app works with. The crate writes the Beebeeb Pass entry (ItemType::Account) on the wire as type
+    /// "login" plus "bb_account": true, so older builds still read it; every check here reads "account".
+    static func appType(wire: String, marked: Bool) -> String { wire == "login" && marked ? "account" : wire }
+    /// The same rule on an item kept as the crate's raw JSON (the editor, the AutoFill extension).
+    static func appType(raw: [String: Any]) -> String {
+        appType(wire: raw["type"] as? String ?? "login", marked: (raw["bb_account"] as? Bool) == true)
+    }
+
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        type = try c.decode(String.self, forKey: .type)
+        let marked = (try? d.container(keyedBy: MarkKey.self).decodeIfPresent(Bool.self, forKey: .bbAccount)) ?? nil
+        type = Self.appType(wire: try c.decode(String.self, forKey: .type), marked: marked == true)
         title = try c.decode(String.self, forKey: .title)
         fields = try c.decodeIfPresent([ItemField].self, forKey: .fields) ?? []
         urls = try c.decodeIfPresent([String].self, forKey: .urls) ?? []

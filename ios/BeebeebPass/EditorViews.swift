@@ -93,7 +93,7 @@ enum TypeLock: Equatable {
 enum EditorDraft {
     /// A stored item (the crate's JSON) as the editor shows it.
     static func make(raw: [String: Any], itemId: String, revision: UInt64, vaultId: String?) -> Draft {
-        var d = Draft(type: raw["type"] as? String ?? "login")
+        var d = Draft(type: PassItem.appType(raw: raw))
         d.raw = raw; d.isNew = false; d.itemId = itemId; d.revision = revision; d.vaultId = vaultId
         d.storedType = d.type
         d.title = raw["title"] as? String ?? ""
@@ -127,7 +127,7 @@ enum EditorDraft {
     /// nil when the type may change.
     static func lock(_ d: Draft) -> TypeLock? {
         if d.isNew { return nil }
-        if d.storedType == "account" || d.storedType == "bb_account" { return .account }
+        if d.storedType == "account" { return .account }
         if d.hasPasskeys { return .passkeys }
         if NewKind(rawValue: d.storedType) == nil { return .otherType }
         return nil
@@ -191,7 +191,8 @@ enum EditorDraft {
     static func stored(_ d: Draft, now: Int64) -> [String: Any] {
         var raw = d.raw
         raw["v"] = raw["v"] ?? 2
-        raw["type"] = d.type
+        // The key entry goes back in its wire form (crate model.rs: "login" plus the bb_account marker).
+        if d.type == "account" { raw["type"] = "login"; raw["bb_account"] = true } else { raw["type"] = d.type }
         raw["title"] = d.title.trimmingCharacters(in: .whitespaces)
         raw["fields"] = kept(d).map { ["id": $0.id, "name": $0.name.trimmingCharacters(in: .whitespaces), "kind": $0.kind, "value": $0.value] }
         raw["urls"] = storedUrls(d)
