@@ -228,11 +228,35 @@ final class AppModel: ObservableObject {
         catch { self.error = Self.message(error); return nil }
     }
 
+    nonisolated private static let keyLog = Logger(subsystem: "io.beebeeb.pass", category: "keyentry")
+
+    /// pass-ios-launch 64: writes or completes the Beebeeb Pass entry (62), off the main actor. Silent on success; a failure is one
+    /// debug-log line (the error text, never the words) and never blocks anything. `password` is the typed account password, when
+    /// there is one. A vault that had no entry shows it in the list at once.
+    func ensureKeyEntry(_ s: PassSession, password: String? = nil) async {
+        let made: Bool = await Task.detached(priority: .utility) {
+            do {
+                let had = (try? s.keyEntry()) != nil
+                _ = try s.ensureKeyEntry(words: nil, accountPassword: password)
+                return !had
+            } catch {
+                Self.keyLog.error("key entry not written: \(Self.message(error), privacy: .public)")
+                return false
+            }
+        }.value
+        if made, stage == .unlocked, session === s { await loadItems() }
+    }
+
+    /// The same, started and not awaited (after the list is shown).
+    func ensureKeyEntryLater(_ s: PassSession, password: String? = nil) {
+        Task { await ensureKeyEntry(s, password: password) }
+    }
+
     nonisolated static func message(_ e: Error) -> String {
         let raw: String
         switch e {
         case PassFfiError.Failed(let m): raw = m
-        case PassFfiError.Conflict: raw = "conflict"
+        case PassFfiError.Conflict: return conflictCopy
         case FetchError.Network(let m): raw = m
         default: raw = "\(e)"
         }
@@ -253,6 +277,9 @@ final class AppModel: ObservableObject {
         if raw.contains("rate_limited") { return String(localized: "Too many tries. Wait a moment and try again.") }
         return calm(raw)
     }
+
+    /// A real clash of the same field on two devices (the merging save could not combine the edits).
+    nonisolated static var conflictCopy: String { String(localized: "This item was changed on another device too. Your edit is kept; check it and save again.") }
 
     /// Pass sync is a paid plan or trial only: no price, no purchase link, no web link.
     nonisolated static var syncNeedsPlanCopy: String { String(localized: "Sync comes with a Beebeeb plan. Your vault stays offline on this iPhone.") }
@@ -336,6 +363,7 @@ final class AppModel: ObservableObject {
         #endif
         loadPeers()
         await loadVaults(ahead: ahead)
+        ensureKeyEntryLater(s)
         #if DEBUG
         Self.timing.notice("faceid_to_loaded_ms=\(Int(Date().timeIntervalSince(matchedAt) * 1000))")
         #endif
@@ -388,6 +416,7 @@ final class AppModel: ObservableObject {
         stage = .unlocked
         loadPeers()
         await loadVaults(ahead: ahead)
+        ensureKeyEntryLater(s, password: password)
     }
 
     // MARK: vault

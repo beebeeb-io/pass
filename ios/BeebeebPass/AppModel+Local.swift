@@ -55,6 +55,7 @@ extension AppModel {
         session = s; localUnlocked = true
         localCreate = nil; localWords = []; localChallenge = []
         biometryAvailable = KeyStore.biometryAvailable
+        await ensureKeyEntry(s)   // before the first list: the entry is the first item of a new vault
         await loadVaults(afterLocalCreate: true)
         stage = .localSetup(.faceId)
     }
@@ -130,6 +131,7 @@ extension AppModel {
         #endif
         stage = .unlocked
         await loadVaults()
+        ensureKeyEntryLater(s)   // a vault from before the entry gets it now, words from its own sealed copy
     }
 
     /// po-i6, after `upgradeFinalize`: the session is the account session. Seals the account master and the session as at
