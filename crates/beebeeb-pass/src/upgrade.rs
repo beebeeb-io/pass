@@ -459,6 +459,40 @@ impl Ticker<'_> {
     }
 }
 
+/// [`run`] for a caller with the account session: a merge into a vault that has members or open invites never
+/// carries the key entry (it would be read by them). Such a merge with a local key entry still to copy is refused
+/// with `key_entry_protected` before any item is written; pick another vault or Separate.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_guarded<
+    D: crate::http::HttpDriver,
+    L: PassTransport,
+    LC: PassCache,
+    R: PassTransport,
+    RC: PassCache,
+>(
+    auth: &crate::auth::AuthSession<D>,
+    local: &mut SyncClient<L, LC>,
+    local_root: &ProductKey,
+    remote: &mut SyncClient<R, RC>,
+    account_root: &ProductKey,
+    target: &Target,
+    rule: DuplicateRule,
+    journal: &mut Journal,
+    save: Save<'_>,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(), PassError> {
+    let shared = match target {
+        Target::Merge { into } => crate::share::has_others(auth, into).await?,
+        Target::Separate => false,
+    };
+    run_inner(
+        local, local_root, remote, account_root, target, rule, journal, save, progress, shared,
+    )
+    .await
+}
+
+/// Unguarded: the caller has no account session to ask who is in the target vault (tests, local-only flows).
+/// Use [`run_guarded`] wherever there is one.
 #[allow(clippy::too_many_arguments)]
 pub async fn run<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCache>(
     local: &mut SyncClient<L, LC>,
@@ -470,6 +504,25 @@ pub async fn run<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCach
     journal: &mut Journal,
     save: Save<'_>,
     progress: &mut dyn FnMut(Progress),
+) -> Result<(), PassError> {
+    run_inner(
+        local, local_root, remote, account_root, target, rule, journal, save, progress, false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_inner<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCache>(
+    local: &mut SyncClient<L, LC>,
+    local_root: &ProductKey,
+    remote: &mut SyncClient<R, RC>,
+    account_root: &ProductKey,
+    target: &Target,
+    rule: DuplicateRule,
+    journal: &mut Journal,
+    save: Save<'_>,
+    progress: &mut dyn FnMut(Progress),
+    shared_target: bool,
 ) -> Result<(), PassError> {
     let tag = account_tag(account_root);
     if journal.account.as_deref().is_some_and(|a| a != tag) {
@@ -497,6 +550,13 @@ pub async fn run<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCach
     }
     let same_root = ct_eq(local_root.as_bytes(), account_root.as_bytes());
     fold_key_entries(remote, &account, &items, same_root, journal, save).await?;
+    if shared_target
+        && items.iter().any(|l| {
+            l.item.is_key_entry() && !journal.skipped.contains(&format!("{}:{}", l.vault, l.id))
+        })
+    {
+        return Err(crate::model::key_entry_protected());
+    }
     let atts: u64 = items.iter().map(|l| l.item.attachments.len() as u64).sum();
     let vault_steps = if matches!(target, Target::Separate) {
         vaults.len() as u64

@@ -11,12 +11,12 @@ use beebeeb_pass::local::{LocalRoot, LocalRootFile, ROOT_FILE};
 use beebeeb_pass::model::{AccountEntry, KeyEntryUpdate};
 use beebeeb_pass::store::{LocalBackend, LocalTransport};
 use beebeeb_pass::upgrade::{self as up, DuplicateRule, Journal, Target};
-use beebeeb_pass::{PassError, backup, downgrade, link};
+use beebeeb_pass::{backup, downgrade, link, PassError};
 use uuid::Uuid;
 
 use crate::local::{LocalStorage, StorageBackend};
-use crate::session::{Inner, PassSession, SignInResult, new_client, new_local_client, uuid};
-use crate::{PassFfiError, block_on, now_ms};
+use crate::session::{new_client, new_local_client, uuid, Inner, PassSession, SignInResult};
+use crate::{block_on, now_ms, PassFfiError};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -389,7 +389,8 @@ impl PassSession {
         let mut remote = new_client(&g.driver);
         let mut journal = load_journal(&b)?.unwrap_or_default();
         let jb = b.clone();
-        block_on(up::run(
+        block_on(up::run_guarded(
+            &g.auth,
             &mut g.client,
             local_root,
             &mut remote,
@@ -638,15 +639,9 @@ mod tests {
                         json(serde_json::json!({}))
                     }
                 }
-                (
-                    "POST",
-                    [
-                        "v1",
-                        "devices",
-                        "link",
-                        "lookup-by-session" | "lookup-by-code",
-                    ],
-                ) => json(serde_json::json!({"id": "link-1", "device_name": "New phone"})),
+                ("POST", ["v1", "devices", "link", "lookup-by-session" | "lookup-by-code"]) => {
+                    json(serde_json::json!({"id": "link-1", "device_name": "New phone"}))
+                }
                 ("GET", ["v1", "pass", "vaults"]) => json(serde_json::json!({
                     "vaults": self.vaults.lock().unwrap().values().cloned().collect::<Vec<_>>()
                 })),
@@ -868,14 +863,12 @@ mod tests {
             g.auth.unlock(&MasterKey::from_bytes([7; 32])).unwrap();
         }
         assert!(s.link_lookup_by_code("ABCDE-FGHJK".into()).is_err());
-        assert!(
-            !refuse
-                .log
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(_, p)| p.contains("lookup-by"))
-        );
+        assert!(!refuse
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, p)| p.contains("lookup-by")));
     }
 
     #[test]
@@ -911,12 +904,10 @@ mod tests {
             target_in(&UpgradeTargetFfi::Separate).unwrap(),
             Target::Separate
         );
-        assert!(
-            target_in(&UpgradeTargetFfi::Merge {
-                into_vault_id: "nope".into()
-            })
-            .is_err()
-        );
+        assert!(target_in(&UpgradeTargetFfi::Merge {
+            into_vault_id: "nope".into()
+        })
+        .is_err());
         assert_eq!(rule_in(DuplicateRuleFfi::KeepBoth), DuplicateRule::KeepBoth);
         assert_eq!(
             rule_in(DuplicateRuleFfi::KeepNewer),

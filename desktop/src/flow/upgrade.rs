@@ -10,7 +10,7 @@ use beebeeb_pass::upgrade::{
 use zeroize::Zeroizing;
 
 use super::*;
-use crate::local::{FsBackend, erase_local};
+use crate::local::{erase_local, FsBackend};
 use crate::net::block_on;
 
 /// Prove the account key on the signed-in session before anything uploads. `None` proves the local master
@@ -123,7 +123,8 @@ pub fn run(
     let report = sess
         .with_upgrade_parts(|local_root, auth, local| {
             let account_root = auth.pass_root()?;
-            block_on(up::run(
+            block_on(up::run_guarded(
+                auth,
                 local,
                 local_root.pass_root(),
                 &mut remote,
@@ -220,8 +221,8 @@ mod tests {
     use beebeeb_pass::store::LocalTransport;
 
     use super::*;
-    use crate::net::Net;
     use crate::net::fake::Server;
+    use crate::net::Net;
     use std::sync::{Arc, Mutex};
 
     const PW: &str = "correct horse battery staple 91!";
@@ -542,16 +543,14 @@ mod tests {
         let r = rig(6, true);
         prove(&r.shared, None).unwrap();
         r.server.offline_after_puts(3);
-        assert!(
-            run(
-                &r.shared,
-                &r.dir,
-                Target::Separate,
-                DuplicateRule::KeepBoth,
-                &mut |_| {}
-            )
-            .is_err()
-        );
+        assert!(run(
+            &r.shared,
+            &r.dir,
+            Target::Separate,
+            DuplicateRule::KeepBoth,
+            &mut |_| {}
+        )
+        .is_err());
         assert!(pending(&r.dir).is_some());
         r.server
             .offline
