@@ -130,17 +130,23 @@ struct AccountEntryView: View {
             if hasAccount {
             Section {
                 row(String(localized: "Email"), field("Email") ?? item?.title ?? "", id: "account-email", copy: field("Email"))
-                row(String(localized: "Server"), server, id: "account-server", mono: true)
-                row(String(localized: "Created"), created, id: "account-created", mono: true)
                 if let p = field("Password"), !p.isEmpty {
                     row(String(localized: "Password"), p, id: "account-password", mono: true, copy: p, hidden: !reveal, toggle: true)
                 }
+                if !server.isEmpty { row(String(localized: "Server"), server, id: "account-server", mono: true) }
+                if !created.isEmpty { row(String(localized: "Created"), created, id: "account-created", mono: true) }
             } footer: {
                 if field("Password") != nil { Text("Pass made this password for you. Anyone with it can sign in to your account.").sectionText() }
             }
             Section {
                 NavigationLink { AccountView() } label: {
-                    Label("Manage account", systemImage: "gearshape").foregroundStyle(t.text)
+                    HStack(spacing: 12) {
+                        Image(systemName: "gearshape").foregroundStyle(t.text)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Manage account").foregroundStyle(t.text)
+                            Text("Settings › Account", comment: "Where Manage account leads").font(.footnote).foregroundStyle(t.textSecondary)
+                        }
+                    }
                 }.listRowBackground(t.card).accessibilityIdentifier("account-manage")
             }
             }

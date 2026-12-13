@@ -326,9 +326,15 @@ struct VaultListView: View {
                         }
                         .accessibilityIdentifier("row-\(row.item.title)")
                         .onAppear { LaunchTiming.mark("first_row") }
-                        .swipeActions(edge: .trailing) {
+                        .swipeActions(edge: .trailing, allowsFullSwipe: row.item.type != "account") {
                             // The Beebeeb Pass entry is protected: no swipe delete (its own view has the typed confirm).
+                            // It still gets an action, so a swipe is never read as a tap that opens it.
                             if row.item.type != "account" { Button("Delete", systemImage: "trash", role: .destructive) { deleting = row } }
+                            else {
+                                Button(row.item.favorite ? "Unfavorite" : "Favorite", systemImage: row.item.favorite ? "star.slash" : "star") {
+                                    Task { _ = await app.setFavorite(row, on: !row.item.favorite) }
+                                }.tint(t.accent)
+                            }
                         }
                         .contextMenu {
                             if let u = row.item.username, !u.isEmpty { Button("Copy username", systemImage: "person") { copy(u) } }
