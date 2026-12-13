@@ -55,13 +55,17 @@ impl PassSession {
         ))?)
     }
 
+    /// Refused with `key_entry_protected` (nothing sent) when the vault holds the key entry.
     pub fn invite(&self, vault_id: String, email: String, role_name: String) -> R<()> {
-        Ok(block_on(share::invite(
-            &self.ga()?.auth,
+        let g = self.ga()?;
+        block_on(share::invite_guarded(
+            &g.auth,
+            &g.client,
             &uuid(&vault_id)?,
             &email,
             role(&role_name)?,
-        ))?)
+        ))
+        .map_err(crate::key_entry::ffi_err)
     }
 
     /// JSON `[{id, vault_id, vault_name, role, inviter_email, status}]`.
@@ -127,7 +131,7 @@ impl PassSession {
             &key_fp,
         ));
         peers_put(store);
-        Ok(r?)
+        r.map_err(crate::key_entry::ffi_err)
     }
 
     pub fn finish_invite(&self, invite_id: String) -> R<()> {
@@ -384,7 +388,7 @@ impl PassSession {
             &key_fp,
         ));
         peers_put(store);
-        Ok(r?)
+        r.map_err(crate::key_entry::ffi_err)
     }
 
     pub fn shared_items(&self) -> R<String> {

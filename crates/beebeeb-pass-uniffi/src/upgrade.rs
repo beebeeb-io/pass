@@ -8,7 +8,7 @@ use std::sync::{Arc, MutexGuard};
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_pass::auth::SignInOutcome;
 use beebeeb_pass::local::{LocalRoot, LocalRootFile, ROOT_FILE};
-use beebeeb_pass::model::AccountEntry;
+use beebeeb_pass::model::{AccountEntry, KeyEntryUpdate};
 use beebeeb_pass::store::{LocalBackend, LocalTransport};
 use beebeeb_pass::upgrade::{self as up, DuplicateRule, Journal, Target};
 use beebeeb_pass::{PassError, backup, downgrade, link};
@@ -212,7 +212,6 @@ impl PassSession {
         password: String,
         email_code: String,
         api_base: String,
-        keep_password: bool,
     ) -> R<()> {
         let (mut g, b) = self.gl()?;
         let g = &mut *g;
@@ -221,10 +220,10 @@ impl PassSession {
             block_on(LocalRootFile::load(&b))?.ok_or_else(|| PassFfiError::msg("no_root"))?;
         let phrase = local.phrase(&file)?;
         let vaults = block_on(g.client.list_vaults(local.pass_root())).map_err(code)?;
-        let vault = vaults
-            .first()
-            .ok_or_else(|| PassFfiError::msg("no_vault"))?
-            .id;
+        if vaults.is_empty() {
+            return Err(PassFfiError::msg("no_vault"));
+        }
+        let vault_ids: Vec<Uuid> = vaults.iter().map(|v| v.id).collect();
         let made = block_on(up::create_account(
             &g.driver,
             &email,
@@ -244,10 +243,20 @@ impl PassSession {
             api_base,
             user_id: made.user_id,
             created_ms: now,
-            password: keep_password.then(|| password.clone()),
+            password: Some(password.clone()),
         };
-        // Before the upload, so the entry travels with the vault.
-        block_on(g.client.save_item(&vault, &Uuid::new_v4(), entry.to_item())).map_err(code)?;
+        // Before the upload, so the entry travels with the vault: the local vault's one key entry gets the adopted
+        // words and the account fields (a c2 entry is retitled, never doubled), and the upload copies that one entry.
+        block_on(up::ensure_key_entry(
+            &mut g.client,
+            &vault_ids,
+            local.master(),
+            Some(phrase.as_str()),
+            None,
+            KeyEntryUpdate::account(&entry),
+            now,
+        ))
+        .map_err(code)?;
         let local_root = g.local.as_ref().ok_or(PassError::Locked)?.pass_root();
         let account_root = g.auth.pass_root().map_err(|_| not_proven())?;
         let mut remote = new_client(&g.driver);
@@ -437,10 +446,11 @@ impl PassSession {
         Ok(())
     }
 
-    /// c2: creates the account on the local master key (the vault's own words are adopted, so there is no prove
-    /// step), writes the account entry into the first local vault, then uploads the local vaults and verifies.
-    /// The session stays local and is also signed in and unlocked for the account. `api_base` is only recorded in
-    /// the entry (this crate does not know the host's base URL). The password is not stored.
+    /// Creates the account on the local master key (the vault's own words are adopted, so there is no prove
+    /// step), writes the words and the account fields into the key entry ("Beebeeb Pass", one per root), then
+    /// uploads the local vaults and verifies. The session stays local and is also signed in and unlocked for the
+    /// account. `api_base` is only recorded in the entry (this crate does not know the host's base URL). The key
+    /// entry keeps the account password (Guus 12-13, epic Decisions).
     pub fn create_account(
         &self,
         email: String,
@@ -448,10 +458,10 @@ impl PassSession {
         email_code: String,
         api_base: String,
     ) -> R<()> {
-        self.create_account_inner(email, password, email_code, api_base, false)
+        self.create_account_inner(email, password, email_code, api_base)
     }
 
-    /// Same as `create_account`, for a password Pass generated: the entry keeps it (sealed with the vault key).
+    /// Same as `create_account` (kept for hosts that call it for a password Pass generated).
     pub fn create_account_generated(
         &self,
         email: String,
@@ -459,7 +469,7 @@ impl PassSession {
         email_code: String,
         api_base: String,
     ) -> R<()> {
-        self.create_account_inner(email, password, email_code, api_base, true)
+        self.create_account_inner(email, password, email_code, api_base)
     }
 
     /// Deletes an upgrade journal that is not verified, so the upgrade can start over (another account or choice).

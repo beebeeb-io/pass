@@ -155,7 +155,8 @@ fn a_released_client_parses_a_vault_with_an_account_entry() {
     let wire = serde_json::to_string(&vault).unwrap();
     let old: Vec<released::Item> = serde_json::from_str(&wire).unwrap();
     assert_eq!(old[1].item_type, released::ItemType::Login);
-    assert_eq!(old[1].title, "a@example.org");
+    // The key entry's title (epic Interfaces "Key entry", 12-13; it was the email under c2).
+    assert_eq!(old[1].title, "Beebeeb Pass");
     // And a new build maps it back to the account entry.
     let new: Vec<Item> = serde_json::from_str(&wire).unwrap();
     assert_eq!(new[1].item_type, ItemType::Account);

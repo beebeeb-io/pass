@@ -209,6 +209,46 @@ pub async fn invite<D: HttpDriver>(
     .map(|_| ())
 }
 
+/// [`invite`], refused (`key_entry_protected`, nothing sent) when the vault holds the key entry: a member would
+/// read the 12 words.
+pub async fn invite_guarded<D: HttpDriver, T: PassTransport, C: PassCache>(
+    auth: &AuthSession<D>,
+    client: &SyncClient<T, C>,
+    vault_id: &Uuid,
+    email: &str,
+    role: Role,
+) -> Result<(), PassError> {
+    if crate::upgrade::holds_key_entry(client, vault_id).await? {
+        return Err(crate::model::key_entry_protected());
+    }
+    invite(auth, vault_id, email, role).await
+}
+
+/// Whether anyone besides the owner is in `vault_id` or invited to it (one `GET .../members`): the key entry is
+/// never put in such a vault.
+pub async fn has_others<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    vault_id: &Uuid,
+) -> Result<bool, PassError> {
+    let v = call(
+        auth,
+        "GET",
+        &format!("/v1/pass/vaults/{vault_id}/members"),
+        None,
+    )
+    .await?;
+    let list = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let others = list("members")
+        .iter()
+        .any(|m| !matches!(role_of(m), Ok(Role::Owner)));
+    Ok(others || !list("invites").is_empty())
+}
+
 /// The caller's invites; the server's `approved` state reads "ready". `store` marks which of them this client accepted
 /// and whether the inviter's key was compared.
 pub async fn invites<D: HttpDriver>(
@@ -402,6 +442,14 @@ async fn public_key<D: HttpDriver>(
     let user_id = id(user_id)?;
     let v = call(auth, "GET", &format!("/v1/auth/public-key/{user_id}"), None).await?;
     Ok(s(&v, "public_key"))
+}
+
+/// `(user_id, email)` of the signed-in account from `GET /v1/auth/me`; either may be empty on an older server.
+pub async fn own_identity<D: HttpDriver>(
+    auth: &AuthSession<D>,
+) -> Result<(String, String), PassError> {
+    let me = call(auth, "GET", "/v1/auth/me", None).await?;
+    Ok((s(&me, "user_id"), s(&me, "email")))
 }
 
 pub async fn own_user_id<D: HttpDriver>(auth: &AuthSession<D>) -> Result<String, PassError> {
@@ -670,6 +718,16 @@ pub async fn approve_invite<D: HttpDriver, T: PassTransport, C: PassCache>(
         .map(|i| s(i, "invitee_id"))
         .filter(|u| !u.is_empty())
         .ok_or_else(|| PassError::Format("invite is not accepted yet".into()))?;
+    // The invite was refused for a vault with the key entry; this catches an entry put there since (the cache, as
+    // this client last pulled the vault).
+    if client
+        .cache()
+        .list_items(vault_id)?
+        .iter()
+        .any(|(_, c)| c.item.is_key_entry())
+    {
+        return Err(crate::model::key_entry_protected());
+    }
     let vk = client
         .vault_key(vault_id)
         .ok_or(PassError::UnknownVault(*vault_id))?;
@@ -847,10 +905,8 @@ pub async fn share_item<D: HttpDriver, T: PassTransport, C: PassCache>(
         .get_item(vault_id, item_id)?
         .ok_or_else(|| PassError::Format("item not cached".into()))?
         .item;
-    if item.item_type == crate::model::ItemType::Account {
-        return Err(PassError::Format(
-            "the account entry cannot be shared".into(),
-        ));
+    if item.is_key_entry() {
+        return Err(crate::model::key_entry_protected());
     }
     let ciphertext = seal_item_copy(ik, vault_id, item_id, &item)?;
     let v = call(
@@ -1113,7 +1169,10 @@ pub async fn open_shared_item<D: HttpDriver>(
         &item_aad_v2(&vault_id, &item_id),
     )
     .map_err(|_| PassError::Decrypt)?;
-    Ok((item_id, serde_json::from_slice(&json).map_err(|e| crate::error::json_err(&e))?))
+    Ok((
+        item_id,
+        serde_json::from_slice(&json).map_err(|e| crate::error::json_err(&e))?,
+    ))
 }
 
 #[cfg(test)]
