@@ -404,6 +404,8 @@ struct LocalMasterKeyView: View {
                     VStack(spacing: 10) { copyButton; saveButton }
                 }
                 Text("Write them on paper. Don't screenshot them or send them.").font(.footnote).foregroundStyle(t.textSecondary)
+                Text("You can show these again in Settings > Master key, and they are kept in the Beebeeb Pass entry at the top of your vault.")
+                    .font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("master-settings-line")
                 Toggle(isOn: $saved) { Text("I have saved my master key somewhere safe, outside Beebeeb.").font(.footnote).multilineTextAlignment(.leading) }
                     .toggleStyle(CheckToggle(small: true)).accessibilityIdentifier("master-saved")
                 ErrorLine(text: app.error)
@@ -493,6 +495,10 @@ struct LocalLockedView: View {
     @State private var reveal = false
     @State private var faceOn = false
     @State private var asked = false
+    @State private var erasing = false
+    @State private var eraseTyped = ""
+    @State private var eraseBusy = false
+    @State private var eraseError: String?
     @FocusState private var pwFocus: Bool
     @FocusState private var wordFocus: Int?
 
@@ -720,11 +726,63 @@ struct LocalLockedView: View {
           }.padding(.horizontal, 20).padding(.bottom, 12)
         }
         .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: "Try the password again", busy: false, id: "try-password-again") {
-                alert = nil; app.error = nil; mode = .password
+            VStack(spacing: 4) {
+                PrimaryButton(title: "Try the password again", busy: false, id: "try-password-again") {
+                    alert = nil; app.error = nil; mode = .password
+                }
+                Button { eraseTyped = ""; eraseError = nil; erasing = true } label: {
+                    Text("Erase this vault and start over").font(.headline).foregroundStyle(t.red)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderless).accessibilityIdentifier("erase-vault-start")
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }
         .localNav(back: "Master key", id: "nokey-back") { mode = .forgotWords }
+        .sheet(isPresented: $erasing) { eraseSheet }
+    }
+
+    /// Typed-word confirmation for erasing the offline vault from the lock screen. No words needed: anyone holding the
+    /// phone can already delete the app.
+    private var eraseSheet: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("This deletes every item in this vault from this iPhone. It cannot be undone. Backups you exported stay, and still open with their password or words.")
+                }
+                Section {
+                    TextField("ERASE", text: $eraseTyped).autocorrectionDisabled().textInputAutocapitalization(.characters)
+                        .accessibilityIdentifier("erase-vault-typed")
+                } header: { Text("Type ERASE to confirm") }
+                if let e = eraseError { Section { ErrorLine(text: e) } }
+                Section {
+                    Button(role: .destructive) { eraseVault() } label: {
+                        ZStack { if eraseBusy { ProgressView() } else { Text("Erase this vault") } }.frame(maxWidth: .infinity)
+                    }
+                    .disabled(eraseTyped.trimmingCharacters(in: .whitespaces) != "ERASE" || eraseBusy)
+                    .accessibilityIdentifier("erase-vault-confirm")
+                }
+            }
+            .navigationTitle("Erase this vault?").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { erasing = false }.disabled(eraseBusy) } }
+        }
+        .interactiveDismissDisabled(eraseBusy)
+    }
+
+    private func eraseVault() {
+        guard !eraseBusy, eraseTyped.trimmingCharacters(in: .whitespaces) == "ERASE" else { return }
+        eraseBusy = true; eraseError = nil
+        Task {
+            do {
+                try await Task.detached { try localEraseFromDevice(storage: GroupStorage.shared) }.value
+                KeyStore().localFaceIdDisable()
+                erasing = false
+                app.didRemoveLocalVault()
+            } catch {
+                // Running it again finishes the job; the Face ID secret stays until the vault is really gone.
+                eraseError = String(localized: "Could not erase the vault. Try again.")
+            }
+            eraseBusy = false
+        }
     }
 
     private func lookRow(_ icon: String, _ title: String, _ sub: String, mono: Bool) -> some View {
