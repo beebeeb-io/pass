@@ -12,13 +12,13 @@ use beebeeb_pass::cache::MemoryCache;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{
-    AccountEntry, Field, FieldKind, Item, ItemType, KEY_ENTRY_PROTECTED, KEY_ENTRY_TITLE,
-    KeyEntryUpdate, VaultMeta, key_entry_words, normalize_words,
+    key_entry_words, normalize_words, AccountEntry, Field, FieldKind, Item, ItemType,
+    KeyEntryUpdate, VaultMeta, KEY_ENTRY_PROTECTED, KEY_ENTRY_TITLE,
 };
 use beebeeb_pass::store::{LocalTransport, MemoryBackend};
 use beebeeb_pass::sync::SyncClient;
-use beebeeb_pass::upgrade::{self, DuplicateRule, Journal, MASTER_KEY_MISMATCH, Target};
-use beebeeb_pass::{PassError, TransportError, export, peers::PeerStore, send, share};
+use beebeeb_pass::upgrade::{self, DuplicateRule, Journal, Target, MASTER_KEY_MISMATCH};
+use beebeeb_pass::{export, peers::PeerStore, send, share, PassError, TransportError};
 use uuid::Uuid;
 
 type Client = SyncClient<LocalTransport<MemoryBackend>, MemoryCache>;
@@ -459,4 +459,62 @@ fn the_entry_never_leaves_through_share_send_csv_cxf_or_an_invite() {
     let file = block_on(export::export_encrypted_local(root, &mut c, &[v], pw)).unwrap();
     let opened = export::open_file(&file, pw).unwrap();
     assert!(has(&opened[0].1, &words));
+}
+
+/// Answers the members listing with one open invite: the vault is shared.
+#[derive(Clone, Default)]
+struct Shared;
+
+impl HttpDriver for Shared {
+    async fn request(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
+        Ok((200, r#"{"members":[],"invites":[{"id":"i1"}]}"#.into()))
+    }
+}
+
+#[test]
+fn a_merge_upload_never_puts_the_entry_into_a_vault_with_members() {
+    let (phrase, master) = generate_recovery_phrase().unwrap();
+    let (a, _) = auth(&master);
+    let root = a.pass_root().unwrap();
+    let mut local = client();
+    let v = vault(&mut local, &a, "Local");
+    block_on(local.save_item(&v, &Uuid::new_v4(), login("Mail"))).unwrap();
+    ensure(
+        &mut local,
+        &[v],
+        &master,
+        Some(&phrase),
+        None,
+        KeyEntryUpdate::default(),
+    )
+    .unwrap();
+    let mut remote = client();
+    let into = vault(&mut remote, &a, "Team");
+    block_on(remote.list_vaults(root)).unwrap();
+
+    let mut sa = AuthSession::new(Shared);
+    sa.assume_signed_in();
+    sa.unlock(&master).unwrap();
+    let mut j = Journal::default();
+    let r = block_on(upgrade::run_guarded(
+        &sa,
+        &mut local,
+        root,
+        &mut remote,
+        root,
+        &Target::Merge { into },
+        DuplicateRule::KeepBoth,
+        &mut j,
+        &mut |_| Ok(()),
+        &mut |_| {},
+    ));
+    assert!(is_code(r, KEY_ENTRY_PROTECTED));
+    assert!(entries(&remote, &into).is_empty());
+    let (_, rows) = block_on(remote.fetch_since(&into, 0)).unwrap();
+    assert!(rows.is_empty(), "nothing was written");
 }
