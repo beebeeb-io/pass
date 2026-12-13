@@ -108,7 +108,7 @@ struct PassItem: Codable, Hashable {
     var identityLabel: String { username ?? title }
     /// AutoFill candidates and password identities use exactly this.
     var isLoginBearing: Bool {
-        type == "login" || type == "passkey" || (urls.contains { !$0.isEmpty } && passwordField != nil)
+        type != "account" && (type == "login" || type == "passkey" || (urls.contains { !$0.isEmpty } && passwordField != nil))
     }
     var typeLabel: String {
         switch type {
