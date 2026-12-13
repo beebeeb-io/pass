@@ -450,7 +450,8 @@ struct DeleteInfoView: View {
         }
         .accountList(t).listSectionSpacing(.compact).navigationTitle("").navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
-        .navigationDestination(isPresented: $next) { DeleteConfirmView() }
+        // Done on the emailed screen closes the whole flow, back to Sign-in and devices.
+        .navigationDestination(isPresented: $next) { DeleteConfirmView(onDone: { dismiss() }) }
         .safeAreaInset(edge: .bottom) {
             // At the accessibility sizes the buttons are the last rows of the list, so they never cover the card.
             if !typeSize.isAccessibilitySize {
@@ -495,6 +496,7 @@ private struct DeleteButton: View {
 /// PI-A59: type DELETE, tick that the data cannot be recovered, then the password step-up on the next screen.
 struct DeleteConfirmView: View {
     @Environment(\.theme) private var t
+    var onDone: () -> Void = {}
     @State private var typed = ""
     @State private var understood = false
     @State private var step2 = false
@@ -531,7 +533,7 @@ struct DeleteConfirmView: View {
         .scrollDismissesKeyboard(typeSize.isAccessibilitySize ? .immediately : .interactively)   // the button below the keyboard is reached by scrolling
         .background(t.bg.ignoresSafeArea())
         .navigationTitle("Type DELETE to confirm").navigationBarTitleDisplayMode(.large).toolbar(.hidden, for: .tabBar)
-        .navigationDestination(isPresented: $step2) { DeletePasswordView() }
+        .navigationDestination(isPresented: $step2) { DeletePasswordView(onDone: onDone) }
         .safeAreaInset(edge: .bottom) {
             if !typeSize.isAccessibilitySize {
                 DeleteButton(id: "delete-account") { focus = false; step2 = true }.disabled(!ready)
@@ -543,106 +545,200 @@ struct DeleteConfirmView: View {
     }
 }
 
-/// PI-A60 / A61: password step-up, then PI-A62 once the account is gone.
+/// PI-A60 / A61: password step-up, then the code step for an account with two-step sign-in, then the emailed link.
+/// The server only emails a link: nothing is deleted or signed out until it is opened, so the device stays signed in
+/// and keeps its keys. PI-A62 is drawn as "Your account was deleted"; that is not true at this point, so its layout
+/// carries the emailed text. A live subscription stops the flow at "Cancel your subscription first".
 /// NEEDS DATA PI-A60: "Confirm with Face ID instead": the app has no step-up by Face ID (stepUp takes the password).
 struct DeletePasswordView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
+    var onDone: () -> Void = {}
+    enum Stage: Equatable { case password, code, subscription(apple: Bool), emailed }
+    @State private var stage = Stage.password
     @State private var password = ""
+    @State private var code = ""
     @State private var shown = false
     @State private var err: String?
     @State private var busy = false
-    @State private var done = false
+    @State private var manage = false
     @FocusState private var focus: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
-        Group { if done { deletedView } else { passwordStep } }
+        Group {
+            switch stage {
+            case .password: passwordStep
+            case .code: codeStep
+            case .subscription(let apple): subscriptionView(apple: apple)
+            case .emailed: emailedView
+            }
+        }
             .background(t.bg.ignoresSafeArea())
-            .navigationBarBackButtonHidden(done).toolbar(done ? .hidden : .automatic, for: .navigationBar)
+            .navigationBarBackButtonHidden(stage == .emailed).toolbar(stage == .emailed ? .hidden : .automatic, for: .navigationBar)
             .toolbar(.hidden, for: .tabBar)
+            .manageSubscriptionsSheet(isPresented: $manage)
+            // Back from Apple's sheet: the flow resumes where it was (an Apple plan that no longer renews lets it on).
+            .onChange(of: manage) { _, open in if !open { Task { await go() } } }
     }
-    private var passwordStep: some View {
+    /// A step with a field (A60 / A61, and the code step drawn the same way), the red button pinned at the bottom.
+    private func step<F: View>(_ title: LocalizedStringResource, _ lead: LocalizedStringResource, disabled: Bool, @ViewBuilder field: () -> F) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Enter your password to permanently delete your account. This cannot be undone.")
-                    .foregroundStyle(t.textSecondary).padding(.bottom, 8)
-                DeleteField(label: "Password", focused: focus, failed: err != nil) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "lock").foregroundStyle(t.textTertiary).accessibilityHidden(true)
-                        Group {
-                            if shown { TextField("", text: $password) } else { SecureField("", text: $password) }
-                        }.textInputAutocapitalization(.never).autocorrectionDisabled().focused($focus).submitLabel(.go)
-                            .onSubmit { if !password.isEmpty && !busy { Task { await go() } } }
-                            .accessibilityLabel("Password").accessibilityIdentifier("delete-password")
-                        // The eye is drawn small; its tap area is 44 pt, laid out so the field keeps its height.
-                        Button { shown.toggle() } label: {
-                            Image(systemName: shown ? "eye.slash" : "eye").foregroundStyle(t.textTertiary)
-                                .frame(width: 44, height: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).padding(.vertical, -12).padding(.horizontal, -9)
-                            .accessibilityLabel(shown ? Text("Hide password") : Text("Show password")).accessibilityIdentifier("delete-reveal")
-                    }
-                }
+                Text(lead).foregroundStyle(t.textSecondary).padding(.bottom, 8)
+                field()
                 if let err {
                     Text(verbatim: err).font(.footnote).foregroundStyle(t.redText).padding(.leading, 4).accessibilityIdentifier("delete-error")
                 }
                 if typeSize.isAccessibilitySize {
-                    DeleteButton(id: "delete-confirm-password") { Task { await go() } }.disabled(password.isEmpty || busy).padding(.top, 8)
+                    DeleteButton(id: "delete-confirm-password") { Task { await go() } }.disabled(disabled).padding(.top, 8)
                 }
             }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, typeSize.isAccessibilitySize ? 16 : 0)
         }
-        .navigationTitle("Confirm it's you").navigationBarTitleDisplayMode(.large)
+        .navigationTitle(Text(title)).navigationBarTitleDisplayMode(.large)
         .safeAreaInset(edge: .bottom) {
             if !typeSize.isAccessibilitySize {
-                DeleteButton(id: "delete-confirm-password") { Task { await go() } }.disabled(password.isEmpty || busy)
+                DeleteButton(id: "delete-confirm-password") { Task { await go() } }.disabled(disabled)
                     .padding(.horizontal, 16).padding(.bottom, 8)
                     .background(t.bg)   // text that scrolls under the button is covered, not drawn through it
             }
         }
         .onAppear { focus = true }
     }
-    private var deletedView: some View {
+    private var passwordStep: some View {
+        step("Confirm it's you", "Enter your password to permanently delete your account. This cannot be undone.",
+             disabled: password.isEmpty || busy) {
+            DeleteField(label: "Password", focused: focus, failed: err != nil) {
+                HStack(spacing: 10) {
+                    Image(systemName: "lock").foregroundStyle(t.textTertiary).accessibilityHidden(true)
+                    Group {
+                        if shown { TextField("", text: $password) } else { SecureField("", text: $password) }
+                    }.textInputAutocapitalization(.never).autocorrectionDisabled().focused($focus).submitLabel(.go)
+                        .onSubmit { if !password.isEmpty && !busy { Task { await go() } } }
+                        .accessibilityLabel("Password").accessibilityIdentifier("delete-password")
+                    // The eye is drawn small; its tap area is 44 pt, laid out so the field keeps its height.
+                    Button { shown.toggle() } label: {
+                        Image(systemName: shown ? "eye.slash" : "eye").foregroundStyle(t.textTertiary)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).padding(.vertical, -12).padding(.horizontal, -9)
+                        .accessibilityLabel(shown ? Text("Hide password") : Text("Show password")).accessibilityIdentifier("delete-reveal")
+                }
+            }
+        }
+    }
+    /// Two-step sign-in is on: the server asks for the authenticator code (or a backup code) with the request.
+    private var codeStep: some View {
+        step("Enter your code", "Two-step sign-in is on. Enter the code from your authenticator app, or a backup code.",
+             disabled: code.trimmingCharacters(in: .whitespaces).isEmpty || busy) {
+            DeleteField(label: "Code", focused: focus, failed: err != nil) {
+                HStack(spacing: 10) {
+                    Image(systemName: "number").foregroundStyle(t.textTertiary).accessibilityHidden(true)
+                    TextField("", text: $code).font(.bbMono).textContentType(.oneTimeCode).textInputAutocapitalization(.never)
+                        .autocorrectionDisabled().focused($focus).submitLabel(.go)
+                        .onSubmit { if !code.isEmpty && !busy { Task { await go() } } }
+                        .accessibilityLabel("Code").accessibilityIdentifier("delete-code")
+                }
+            }
+        }
+    }
+    /// PI-A62's layout: a tile, a centred title and text, one button (or two) at the bottom.
+    private func outcome<B: View>(icon: String, title: LocalizedStringResource, id: String, text: LocalizedStringResource, @ViewBuilder buttons: () -> B) -> some View {
         VStack(spacing: 14) {
             Spacer()
-            Image(systemName: "checkmark").font(.title).foregroundStyle(t.textSecondary)
+            Image(systemName: icon).font(.title).foregroundStyle(t.textSecondary)
                 .frame(width: 72, height: 72).background(t.tile, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .accessibilityHidden(true)
-            Text("Your account was deleted").font(.largeTitle.bold()).multilineTextAlignment(.center)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("delete-done-title")
-            Text("You're signed out of every Beebeeb app on this iPhone. Other devices are signed out the next time they contact Beebeeb. Within 30 days your encrypted data is permanently shredded.")
-                .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+            Text(title).font(.largeTitle.bold()).multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader).accessibilityIdentifier(id)
+            Text(text).font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+            if let err {
+                Text(verbatim: err).font(.footnote).foregroundStyle(t.redText).multilineTextAlignment(.center).accessibilityIdentifier("delete-error")
+            }
             Spacer()
-            Button { Task { await app.signOut() } } label: {
-                Text("Done").font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 50)
-                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-            }.buttonStyle(.plain).accessibilityIdentifier("delete-done")
+            buttons()
         }.padding(.horizontal, 24).padding(.bottom, 12)
     }
-    /// The step-up's wrong-password error, read from the core's code (never from the sentence shown for it, which
-    /// is translated): the same test `AppModel.message` maps to "Wrong email or password."
-    private static func isWrongPassword(_ e: Error) -> Bool {
-        let raw: String
-        switch e {
-        case PassFfiError.Failed(let m): raw = m
-        case FetchError.Network(let m): raw = m
-        default: raw = "\(e)"
+    private func cardButton(_ title: LocalizedStringResource, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 50)
+                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+        }.buttonStyle(.plain).accessibilityIdentifier(id)
+    }
+    private var emailedView: some View {
+        outcome(icon: "envelope", title: "We emailed you a link", id: "delete-emailed-title",
+                text: "Open it to start the 30-day countdown. Until then nothing is deleted, and you stay signed in. The link works for 24 hours.") {
+            cardButton("Done", id: "delete-done") { onDone() }
         }
-        return raw.contains("wrong_password") || raw.contains("invalid") && raw.contains("credential")
+    }
+    /// The server refuses while a subscription would go on billing. Apple plans: Apple's manage-subscriptions sheet.
+    /// Web plans: the text only (no web billing link in the iOS app). Continue asks again with the same password.
+    private func subscriptionView(apple: Bool) -> some View {
+        outcome(icon: "creditcard", title: "Cancel your subscription first", id: "delete-subscription-title",
+                text: apple
+                    ? "Your plan is billed by Apple. Cancel it in your App Store subscriptions, then come back here. Nothing was deleted."
+                    : "Your plan is managed on the web. Sign in on the web to cancel it, then come back here. Nothing was deleted.") {
+            VStack(spacing: 8) {
+                if apple {
+                    Button { manage = true } label: {
+                        Text("Manage subscription").font(.headline).frame(maxWidth: .infinity)
+                    }.buttonStyle(.glassProminent).controlSize(.large).tint(t.accent).accessibilityIdentifier("delete-manage-subscription")
+                }
+                cardButton("Continue", id: "delete-subscription-continue") { Task { await go() } }
+                    .disabled(busy)
+                Button { onDone() } label: { Text("Cancel").font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 44) }
+                    .buttonStyle(.plain).accessibilityIdentifier("delete-subscription-cancel")
+            }
+        }
+    }
+    /// The core's code for a failure (never the sentence shown for it, which is translated).
+    private static func raw(_ e: Error) -> String {
+        switch e {
+        case PassFfiError.Failed(let m): m
+        case FetchError.Network(let m): m
+        default: "\(e)"
+        }
+    }
+    /// The step-up's wrong-password error: the same test `AppModel.message` maps to "Wrong email or password."
+    private static func isWrongPassword(_ raw: String) -> Bool {
+        raw.contains("wrong_password") || raw.contains("invalid") && raw.contains("credential")
     }
     private func go() async {
+        guard !busy, !password.isEmpty else { return }
         busy = true; defer { busy = false }
         let s = app.session, pw = password
+        let c: String? = stage == .code ? code.trimmingCharacters(in: .whitespaces) : nil
+        // An Apple plan that will renew: cancel it first. Asked here as well as answered by the server (409
+        // `managed_by_apple`), so the person never gets a link they cannot use. A plan that ends does not block.
+        if let j = try? await Task.detached(operation: { try s.applePlanState() }).value, let p = PlanState.parse(j),
+           p.source == .apple, p.renews {
+            err = nil; stage = .subscription(apple: true); return
+        }
         do {
+            // The confirm token is single use: every try takes a fresh step-up with the password kept on this screen.
             let token = try await Task.detached { try s.stepUp(password: pw) }.value
-            try await Task.detached { try s.deleteAccount(confirmToken: token) }.value
-            // The account is gone: drop the session and keys now, not on Done. The stage
-            // stays put so the deleted screen shows; Done runs the normal sign-out.
-            s.signOut()
-            KeyStore().wipe()
-            password = ""; err = nil; done = true
+            _ = try await Task.detached { try s.requestAccountDelete(confirmToken: token, code: c) }.value
+            password = ""; code = ""; err = nil; stage = .emailed
         } catch {
-            err = Self.isWrongPassword(error) ? String(localized: "Incorrect password. Nothing was deleted.") : AppModel.message(error)
+            let raw = Self.raw(error)
+            if raw.contains("second_factor_required") {
+                err = nil; stage = .code
+            } else if raw.contains("invalid_totp_code") {
+                err = String(localized: "That code is not right. Nothing was deleted."); stage = .code
+            } else if raw.contains("managed_by_apple") {
+                err = nil; stage = .subscription(apple: true)
+            } else if raw.contains("delete_subscription_active") {
+                err = nil; stage = .subscription(apple: false)
+            } else if raw.contains("delete_request_rate_limited") {
+                err = String(localized: "We sent a link less than a minute ago. Check your email, or try again in a minute.")
+            } else if raw.contains("delete_already_scheduled") {
+                err = String(localized: "This account is already scheduled for deletion. Use the link in your email to cancel it.")
+            } else if raw.contains("delete_email_failed") {
+                err = String(localized: "The email could not be sent. Nothing was deleted. Try again later.")
+            } else if Self.isWrongPassword(raw) {
+                err = String(localized: "Incorrect password. Nothing was deleted."); stage = .password
+            } else {
+                err = AppModel.message(error)
+            }
         }
     }
 }
