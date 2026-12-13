@@ -590,7 +590,16 @@ mod tests {
         assert_eq!(s.erase_scan(Some(vid.clone())).unwrap().items, 2);
         let out = s.erase_items(Some(vid.clone()), Arc::new(Quiet)).unwrap();
         assert_eq!((out.deleted, out.failed.len()), (2, 0));
-        assert_eq!(titles(&s, &vid), ["Beebeeb Pass"]);
+        let v: serde_json::Value =
+            serde_json::from_str(&s.pull_items(vid.clone(), 0).unwrap()).unwrap();
+        let live: Vec<&str> = v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["deleted"] == false)
+            .map(|r| r["item"]["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(live, ["Beebeeb Pass"]);
         assert!(
             msg(s.trash_item(vid.clone(), eid.clone(), erev).unwrap_err())
                 .contains("key_entry_protected")

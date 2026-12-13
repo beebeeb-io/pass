@@ -819,21 +819,20 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         if !kept.is_empty() {
             // Put the kept ids back in request order, so a caller that lines results up with its ids still can.
             let mut sent = resp.results.into_iter();
-            resp.results = ids
-                .iter()
-                .filter_map(|id| {
-                    if kept.contains(id) {
-                        Some(BulkDeleteResult {
-                            id: *id,
-                            status: PROTECTED.into(),
-                            revision: None,
-                        })
-                    } else {
-                        sent.next()
-                    }
-                })
-                .chain(sent)
-                .collect();
+            let mut results = Vec::with_capacity(ids.len());
+            for id in ids {
+                if kept.contains(id) {
+                    results.push(BulkDeleteResult {
+                        id: *id,
+                        status: PROTECTED.into(),
+                        revision: None,
+                    });
+                } else if let Some(r) = sent.next() {
+                    results.push(r);
+                }
+            }
+            results.extend(sent);
+            resp.results = results;
         }
         for r in &resp.results {
             if let ("deleted", Some(rev)) = (r.status.as_str(), r.revision) {
