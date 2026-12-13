@@ -54,6 +54,9 @@ struct FaceIdOfferView: View {
                     .accessibilityAddTraits(.isHeader)
                 Text(ok
                      ? "Unlock Pass with a glance instead of typing your password. Face ID only unlocks Pass on this iPhone; your face data stays with iOS."
+                     : local
+                     // PI-K13b: an offline vault has no account, so its password is just "your password".
+                     ? "Face ID isn't set up on this iPhone, or Pass isn't allowed to use it. Unlock with your password. You can turn Face ID on later in Settings."
                      : "Face ID isn't set up on this iPhone, or Pass isn't allowed to use it. Unlock with your account password. You can turn Face ID on later in Settings.")
                     .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)

@@ -159,7 +159,7 @@ final class PasskeyModel: ObservableObject {
 
     func start() async {
         if !isLocal && !isLinked && store.sealed == nil { phase = .error(String(localized: "Open Beebeeb Pass and sign in first.")); return }
-        if hasFaceId { await unlockWithFaceId() } else { phase = .handOver }
+        if hasFaceId { await unlockWithFaceId() } else { noSecret = true; phase = .handOver }
     }
 
     /// Linked path for register and sign-in: one secret read (Face ID, the system offers the passcode), then `open`.
@@ -181,8 +181,11 @@ final class PasskeyModel: ObservableObject {
     }
 
     private var unlockGuard = UnlockGuard()
-    /// Local vault, and Face ID is off (the keychain says it is unavailable): only then "Turn on Face ID in Pass" is true.
-    @Published private(set) var localFaceIdOff = false
+    /// No Face ID / passcode secret exists at all (never turned on in Pass, 73): only then "Turn on Face ID or passcode
+    /// unlock in Pass" is true, with Open Pass.
+    @Published private(set) var noSecret = false
+    /// Opens Pass (set by the view controller).
+    var openPass: (() -> Void)?
 
     func unlockWithFaceId() async {
         guard unlockGuard.enter() else { return }   // a tap just before the automatic prompt: one keychain read at a time
@@ -195,10 +198,10 @@ final class PasskeyModel: ObservableObject {
                 defer { s.resetBytes(in: 0..<s.count) }
                 await open(secret: s)
             case .cancelled, .failed: faceIdFailed = true
-            case .unavailable: localFaceIdOff = true; phase = .handOver
+            case .unavailable: noSecret = true; phase = .handOver
             }
         } else {
-            guard store.sealedBio != nil, store.sealedSession != nil else { phase = .handOver; return }
+            guard store.sealedBio != nil, store.sealedSession != nil else { noSecret = true; phase = .handOver; return }
             do {
                 var s = try await store.faceIdSecret(reason: String(localized: "Unlock Beebeeb Pass to use a passkey"))
                 defer { s.resetBytes(in: 0..<s.count) }
@@ -635,8 +638,12 @@ struct PasskeySheet: View {
 
     /// The extension never asks for the password (Argon2id, 256 MiB): the app unlocks the vault.
     private var handOver: some View {
-        AFMessage(symbol: "lock", title: m.localFaceIdOff ? String(localized: "Turn on Face ID in Pass") : String(localized: "Open Beebeeb Pass to unlock"),
-                  text: m.localFaceIdOff ? String(localized: "Turn on Face ID in Pass to use AutoFill. Open Pass, go to Settings, and switch on Unlock with Face ID.") : KeyStore.biometryAvailable ? String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here, if you turned it on in Pass.") : String(localized: "Open Beebeeb Pass to unlock."), titleId: "pk-hand-over")
+        AFMessage(symbol: "lock", title: m.noSecret ? String(localized: "Turn on Face ID in Pass") : String(localized: "Open Beebeeb Pass to unlock"),
+                  text: m.noSecret
+                    ? String(localized: "Turn on Face ID or passcode unlock in Pass to use AutoFill: open Pass, go to Settings, and switch on Unlock with Face ID.")
+                    : String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here."),
+                  titleId: "pk-hand-over", textId: "pk-hand-over-text")
+        .safeAreaInset(edge: .bottom) { AFHandOverButtons(open: m.openPass, cancel: { m.cancel() }, prefix: "pk") }
         #if DEBUG
         .overlay(alignment: .bottom) { Text(verbatim: "why: " + KeyStore.whyBox.text).font(.caption2).accessibilityIdentifier("pk-why") }
         #endif
