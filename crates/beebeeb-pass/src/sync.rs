@@ -8,8 +8,8 @@ use uuid::Uuid;
 use beebeeb_core::product_keys::ProductKey;
 
 use crate::api::{
-    BulkDeleteRequest, BulkDeleteResponse, BulkEntry, CreateVault, PassTransport, PutItem, Role,
-    UpdateVault, VaultRow, b64, unb64,
+    BulkDeleteRequest, BulkDeleteResponse, BulkDeleteResult, BulkEntry, CreateVault, PassTransport,
+    PutItem, Role, UpdateVault, VaultRow, b64, unb64,
 };
 use crate::cache::{CachedItem, PassCache};
 use crate::envelope::{
@@ -28,6 +28,10 @@ const USAGE_PUT_TRIES: usize = 4;
 const MAX_ATTEMPTS: usize = 4;
 /// Server limit per vault.
 pub const MAX_ITEMS_PER_VAULT: usize = 10_000;
+/// Status of a bulk delete result for an id the client kept back: the Beebeeb Pass entry.
+pub const PROTECTED: &str = "protected";
+/// Error code of a write the Beebeeb Pass entry refuses (trashing it).
+pub const KEY_ENTRY_PROTECTED: &str = "key_entry_protected";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct PullReport {
@@ -785,15 +789,51 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     /// (an explicit erase). Each `deleted` id leaves the cache and is remembered as a tombstone; a
     /// `not_found` id was already gone on the server and is left to the next pull. The transport's error
     /// comes back as is (a server without the route answers 404 or 405).
+    ///
+    /// The Beebeeb Pass entry (an [`ItemType::Account`] item the cache holds) is never sent: it comes back
+    /// in place with status [`PROTECTED`] and no revision. When every id is the entry, nothing is sent.
     pub async fn delete_items_bulk(
         &mut self,
         vault_id: &Uuid,
         ids: &[Uuid],
     ) -> Result<BulkDeleteResponse, PassError> {
-        let resp = self
-            .transport
-            .delete_items_bulk(vault_id, &BulkDeleteRequest { ids: ids.to_vec() })
-            .await?;
+        let mut send = Vec::with_capacity(ids.len());
+        let mut kept = std::collections::HashSet::new();
+        for id in ids {
+            if self.is_account_entry(vault_id, id)? {
+                kept.insert(*id);
+            } else {
+                send.push(*id);
+            }
+        }
+        let mut resp = if send.is_empty() {
+            BulkDeleteResponse {
+                revision: self.cache.vault_revision(vault_id)?,
+                results: Vec::new(),
+            }
+        } else {
+            self.transport
+                .delete_items_bulk(vault_id, &BulkDeleteRequest { ids: send })
+                .await?
+        };
+        if !kept.is_empty() {
+            // Put the kept ids back in request order, so a caller that lines results up with its ids still can.
+            let mut sent = resp.results.into_iter();
+            let mut results = Vec::with_capacity(ids.len());
+            for id in ids {
+                if kept.contains(id) {
+                    results.push(BulkDeleteResult {
+                        id: *id,
+                        status: PROTECTED.into(),
+                        revision: None,
+                    });
+                } else if let Some(r) = sent.next() {
+                    results.push(r);
+                }
+            }
+            results.extend(sent);
+            resp.results = results;
+        }
         for r in &resp.results {
             if let ("deleted", Some(rev)) = (r.status.as_str(), r.revision) {
                 self.item_keys.remove(&(*vault_id, r.id));
@@ -925,7 +965,8 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     }
 
     /// Deletes (normal deletes, tombstoned) every item of the vault trashed at or before `cutoff_ms`.
-    /// Pulls first. Returns the purged ids; younger trash and live items are left alone.
+    /// Pulls first. Returns the purged ids; younger trash, live items and the Beebeeb Pass entry
+    /// ([`ItemType::Account`], even trashed) are left alone.
     pub async fn purge_trash(
         &mut self,
         vault_id: &Uuid,
@@ -936,6 +977,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             .cache
             .list_items(vault_id)?
             .into_iter()
+            .filter(|(_, c)| c.item.item_type != ItemType::Account)
             .filter(|(_, c)| c.item.trashed.is_some_and(|t| t <= cutoff_ms))
             .map(|(id, _)| id)
             .collect();
@@ -945,6 +987,121 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             purged.push(id);
         }
         Ok(purged)
+    }
+}
+
+/// Task 71: soft delete. The `trashed` mark web and desktop use for their Trash, written as any edit.
+impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
+    /// The item is the Beebeeb Pass entry, as the cache knows it (an item not cached is not).
+    fn is_account_entry(&self, vault_id: &Uuid, item_id: &Uuid) -> Result<bool, PassError> {
+        Ok(self
+            .cache
+            .get_item(vault_id, item_id)?
+            .is_some_and(|c| c.item.item_type == ItemType::Account))
+    }
+
+    /// Moves an item to the trash: sets its `trashed` mark to `at_ms` and writes it at `base_revision`
+    /// (sealed with its own item key). Nothing else changes, so a restore gives the item back as it was.
+    /// Returns the new revision; an item already in the trash is left as is (its revision comes back). A
+    /// stale `base_revision` is the transport's `Conflict` with the current one, nothing written. The
+    /// Beebeeb Pass entry is refused (`Format(KEY_ENTRY_PROTECTED)`): it is never in the trash.
+    pub async fn trash_item(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        base_revision: u64,
+        at_ms: i64,
+    ) -> Result<u64, PassError> {
+        self.set_trashed(vault_id, item_id, base_revision, Some(at_ms))
+            .await
+    }
+
+    /// Takes an item out of the trash: clears its `trashed` mark and writes it at `base_revision`.
+    /// Returns the new revision; an item not in the trash is left as is. Conflicts as `trash_item`.
+    pub async fn restore_item(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        base_revision: u64,
+    ) -> Result<u64, PassError> {
+        self.set_trashed(vault_id, item_id, base_revision, None)
+            .await
+    }
+
+    async fn set_trashed(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        base_revision: u64,
+        mark: Option<i64>,
+    ) -> Result<u64, PassError> {
+        let mut item = self.item_at(vault_id, item_id, base_revision).await?;
+        if mark.is_some() && item.item_type == ItemType::Account {
+            return Err(PassError::Format(KEY_ENTRY_PROTECTED.into()));
+        }
+        if item.trashed.is_some() == mark.is_some() {
+            return Ok(base_revision);
+        }
+        item.trashed = mark;
+        self.item_keys
+            .entry((*vault_id, *item_id))
+            .or_insert_with(ItemKey::generate);
+        let rev = self.put_at(vault_id, item_id, &item, base_revision).await?;
+        self.tombstones.remove(&(*vault_id, *item_id));
+        self.cache.put_item(
+            vault_id,
+            item_id,
+            CachedItem {
+                revision: rev,
+                item,
+            },
+        )?;
+        Ok(rev)
+    }
+
+    /// The item as stored at `base_revision`: the cached copy when it is at that revision, else read from
+    /// the transport (its item key is remembered so the write keeps it). The item at a newer revision is
+    /// `Conflict` with that revision; a deleted or unknown item is `Format("item does not exist")`.
+    async fn item_at(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        base_revision: u64,
+    ) -> Result<Item, PassError> {
+        let missing = || PassError::Format("item does not exist".into());
+        if base_revision == 0 {
+            return Err(missing());
+        }
+        if let Some(c) = self.cache.get_item(vault_id, item_id)?
+            && c.revision == base_revision
+            && self.item_keys.contains_key(&(*vault_id, *item_id))
+        {
+            return Ok(c.item);
+        }
+        // Rows changed after `base_revision - 1`: the item is among them unless it is gone.
+        let resp = self
+            .transport
+            .list_items(vault_id, base_revision - 1)
+            .await?;
+        let row = resp
+            .items
+            .iter()
+            .find(|r| r.id == *item_id && !r.deleted)
+            .ok_or_else(missing)?;
+        if row.revision != base_revision {
+            return Err(PassError::Transport(TransportError::Conflict {
+                current_revision: row.revision,
+            }));
+        }
+        let ct = row
+            .ciphertext
+            .as_deref()
+            .ok_or_else(|| PassError::Format("live item without ciphertext".into()))?;
+        let (item, ik) = decrypt_item_keyed(self.key(vault_id)?, vault_id, item_id, &unb64(ct)?)?;
+        if let Some(ik) = ik {
+            self.item_keys.insert((*vault_id, *item_id), ik);
+        }
+        Ok(item)
     }
 }
 
