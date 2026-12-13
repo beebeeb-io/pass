@@ -3,8 +3,10 @@ import LocalAuthentication
 import Security
 
 /// Keychain home of the two sealed blobs, the email, the device id and the Face ID unlock secret.
-/// Everything is data-protection keychain, this-device-only. The Face ID secret additionally sits behind
-/// SecAccessControl `biometryCurrentSet`: re-enrolling a face invalidates it and the password takes over.
+/// Everything is data-protection keychain, this-device-only. The Face ID secrets (account and offline) additionally sit
+/// behind SecAccessControl `.userPresence`, as the Drive-linked secret does: Face ID, or the iPhone passcode when Face ID
+/// fails or is not set up (pass-ios-launch 73). Items made before 73 are biometrics-only (`biometryCurrentSet`); they
+/// move to user presence at the next successful unlock (`presenceRead`).
 /// The secret is only ever the "password" of a second sealed master-key blob (`sealedBio`); the crypto
 /// stays in the crates.
 struct KeyStore {
@@ -28,22 +30,48 @@ struct KeyStore {
     /// Typed result of `localFaceIdSecretResult`.
     enum LocalFaceIdResult { case secret(Data), cancelled, failed, unavailable }
 
-    /// Evaluates Face ID itself (so cancel and mismatch are told apart), then reads the local secret with the
-    /// authenticated context. A changed biometric set or a missing item reads as `unavailable`.
+    /// Asks for Face ID, or the iPhone passcode (the system offers it when Face ID fails or is not set up), so cancel and
+    /// mismatch are told apart, then reads the local secret with the authenticated context. A missing item, or no
+    /// passcode on the iPhone, reads as `unavailable`.
     func localFaceIdSecretResult(reason: String) async -> LocalFaceIdResult {
-        let q0 = base(Self.localBioAccount)
+        switch await Self.presenceRead(base(Self.localBioAccount), reason: reason) {
+        case .secret(let d): return .secret(d)
+        case .cancelled: return .cancelled
+        case .failed: return .failed
+        case .unavailable, .notFound: return .unavailable
+        }
+    }
+
+    /// Outcome of `presenceRead`. `unavailable`: the prompt could not run (no passcode set, or another LAError).
+    fileprivate enum PresenceRead { case secret(Data), cancelled, failed, unavailable, notFound }
+
+    /// Marks a Face ID secret stored behind `.userPresence` (73). An item without it was made biometrics-only.
+    fileprivate static let presenceLabel = "user-presence"
+
+    /// Face ID or the device passcode, this-device-only, only while a passcode is set.
+    fileprivate static func presenceAccess() -> SecAccessControl? {
+        SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .userPresence, nil)
+    }
+
+    /// The one read of the account and offline Face ID secrets. Evaluates `.deviceOwnerAuthentication` in code (Face ID,
+    /// with the passcode as the system's fallback) and not through the keychain's access control alone: the simulator's
+    /// keychain hands the item out without any authentication (pass-ios-launch 52). The read reuses the evaluated context.
+    /// An item still in the old biometrics-only class is re-stored behind user presence with the same bytes, under the same
+    /// account (`moveToPresence`), so the sealed blob it opens does not change.
+    fileprivate static func presenceRead(_ q0: [String: Any], reason: String) async -> PresenceRead {
         #if DEBUG
-        let sw = Self.whyBox
+        let sw = whyBox
         #endif
-        return await Task.detached { () -> LocalFaceIdResult in
+        return await Task.detached { () -> PresenceRead in
             let ctx = LAContext()
+            ctx.localizedReason = reason
             do {
-                try await ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
+                try await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
             } catch let e as LAError {
                 #if DEBUG
                 sw.text = "evaluate LAError \(e.code.rawValue)"
                 #endif
-                switch Self.faceIdOutcome(e.code) {
+                switch faceIdOutcome(e.code) {
                 case .cancelled: return .cancelled
                 case .failed: return .failed
                 default: return .unavailable
@@ -56,6 +84,7 @@ struct KeyStore {
             }
             var q = q0
             q[kSecReturnData as String] = true
+            q[kSecReturnAttributes as String] = true
             q[kSecMatchLimit as String] = kSecMatchLimitOne
             q[kSecUseAuthenticationContext as String] = ctx
             var out: AnyObject?
@@ -63,9 +92,33 @@ struct KeyStore {
             #if DEBUG
             sw.text = "keychain status \(st)"
             #endif
-            guard st == errSecSuccess, let d = out as? Data else { return .unavailable }
-            return .secret(d)
+            switch st {
+            case errSecSuccess:
+                guard let attrs = out as? [String: Any], let d = attrs[kSecValueData as String] as? Data else { return .failed }
+                if attrs[kSecAttrLabel as String] as? String != presenceLabel { moveToPresence(q0, d) }
+                return .secret(d)
+            case errSecItemNotFound: return .notFound
+            case errSecUserCanceled: return .cancelled
+            case errSecAuthFailed: return .failed
+            default: return .unavailable
+            }
         }.value
+    }
+
+    /// Re-stores a biometrics-only Face ID secret behind user presence: same account, same bytes, nowhere else. When the
+    /// new item cannot be added, the old class is put back; if that fails too, Face ID is off and the password unlocks.
+    fileprivate static func moveToPresence(_ q0: [String: Any], _ secret: Data) {
+        guard let ac = presenceAccess() else { return }
+        SecItemDelete(q0 as CFDictionary)
+        var q = q0
+        q[kSecAttrLabel as String] = presenceLabel
+        if addSecret(q, secret, ac) { return }
+        #if DEBUG
+        whyBox.text = "presence move failed, old class restored"
+        #endif
+        if let old = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .biometryCurrentSet, nil) {
+            _ = addSecret(q0, secret, old)
+        }
     }
 
     #if DEBUG
@@ -175,8 +228,8 @@ struct KeyStore {
         return (s == errSecSuccess || s == errSecInteractionNotAllowed) && sealedBio != nil
     }
 
-    /// Stores a fresh random secret behind biometry and the matching sealed blob. `seal` gets the 32 secret bytes
-    /// to seal the master key with (`sealMasterKeySecret`; it runs while the session is unlocked).
+    /// Stores a fresh random secret behind user presence (Face ID or the passcode) and the matching sealed blob. `seal`
+    /// gets the 32 secret bytes to seal the master key with (`sealMasterKeySecret`; it runs while the session is unlocked).
     func enableFaceID(seal: (Data) throws -> Data) throws {
         var rnd = [UInt8](repeating: 0, count: 32)
         defer { Self.scrub(&rnd) }
@@ -184,45 +237,29 @@ struct KeyStore {
         var secret = Data(rnd)
         defer { Self.wipe(&secret) }
         let blob = try seal(secret)
-        var cfErr: Unmanaged<CFError>?
-        guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
-                                                       .biometryCurrentSet, &cfErr) else { throw BioError.failed }
+        guard let ac = Self.presenceAccess() else { throw BioError.failed }
         disableFaceID()
-        guard Self.addSecret(base("bio-secret"), secret, ac) else { throw BioError.failed }
+        var q = base("bio-secret")
+        q[kSecAttrLabel as String] = Self.presenceLabel
+        guard Self.addSecret(q, secret, ac) else { throw BioError.failed }
         put("sealed-bio", blob)
     }
 
-    /// Prompts Face ID and returns the secret's 32 bytes. `.cancelled` = user/failed match (try again or password);
-    /// `.gone` = the biometric set changed, the secret is invalid and was removed.
+    /// Prompts Face ID (the system offers the passcode when Face ID fails or is not set up) and returns the secret's 32
+    /// bytes. `.cancelled` = dismissed or no match (try again or password); `.gone` = the secret is missing, or the
+    /// iPhone has no passcode (the item went with it).
     func faceIdSecret(reason: String) async throws -> Data {
-        let q0 = base("bio-secret")
-        return try await Task.detached { () throws -> Data in
-            let ctx = LAContext()
-            ctx.localizedReason = reason
-            // The match is asked for here, in code, and not left to the keychain's access control alone: the
-            // simulator's keychain hands the item out without any biometry (pass-ios-launch 52), so the unlock
-            // must not depend on it. The read below reuses this evaluated context (no second prompt on a device).
-            do { try await ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) }
-            catch let e as LAError {
-                switch e.code {
-                case .biometryNotEnrolled, .biometryNotAvailable, .passcodeNotSet: throw BioError.gone
-                default: throw BioError.cancelled
-                }
-            } catch { throw BioError.cancelled }
-            var q = q0
-            q[kSecReturnData as String] = true
-            q[kSecMatchLimit as String] = kSecMatchLimitOne
-            q[kSecUseAuthenticationContext as String] = ctx
-            var out: AnyObject?
-            let s = SecItemCopyMatching(q as CFDictionary, &out)
-            switch s {
-            case errSecSuccess:
-                guard let d = out as? Data else { throw BioError.failed }
-                return d
-            case errSecItemNotFound: throw BioError.gone
-            default: throw BioError.cancelled
-            }
-        }.value
+        switch await Self.presenceRead(base("bio-secret"), reason: reason) {
+        case .secret(let d): return d
+        case .notFound: throw BioError.gone
+        case .unavailable:
+            // No passcode set: the keychain dropped the item (WhenPasscodeSet); any other LAError is a retry.
+            var e: NSError?
+            if !LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &e),
+               LAError.Code(rawValue: e?.code ?? 0) == .passcodeNotSet { throw BioError.gone }
+            throw BioError.cancelled
+        case .cancelled, .failed: throw BioError.cancelled
+        }
     }
 
     func disableFaceID() { del("bio-secret"); del("sealed-bio") }
@@ -235,7 +272,7 @@ struct KeyStore {
 
     private static let localBioAccount = "local-bio-secret"
 
-    /// Fresh 32 random bytes behind biometryCurrentSet, this-device-only, in the app's shared keychain access
+    /// Fresh 32 random bytes behind user presence (Face ID or the passcode), this-device-only, in the app's shared keychain access
     /// group (the only group in the entitlements, so the default group; AutoFill reads it from there). Returns
     /// the secret for `local_add_secret("face-id", ..)`. Replaces any earlier local secret.
     func localFaceIdEnable() throws -> Data {
@@ -243,41 +280,22 @@ struct KeyStore {
         defer { Self.scrub(&rnd) }
         guard SecRandomCopyBytes(kSecRandomDefault, rnd.count, &rnd) == errSecSuccess else { throw BioError.failed }
         var secret = Data(rnd)   // returned: the caller zeroes it (`KeyStore.wipe`) once it has sealed with it
-        var cfErr: Unmanaged<CFError>?
-        guard let ac = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
-                                                       .biometryCurrentSet, &cfErr) else { Self.wipe(&secret); throw BioError.failed }
+        guard let ac = Self.presenceAccess() else { Self.wipe(&secret); throw BioError.failed }
         localFaceIdDisable()
-        guard Self.addSecret(base(Self.localBioAccount), secret, ac) else { Self.wipe(&secret); throw BioError.failed }
+        var q = base(Self.localBioAccount)
+        q[kSecAttrLabel as String] = Self.presenceLabel
+        guard Self.addSecret(q, secret, ac) else { Self.wipe(&secret); throw BioError.failed }
         return secret
     }
 
-    /// Prompts Face ID and returns the local secret. `.cancelled` = failed or cancelled match; `.gone` = not
-    /// set, or the biometric set changed (the secret is invalid; the password takes over).
+    /// Prompts Face ID (or the passcode) and returns the local secret. `.cancelled` = failed or cancelled match; `.gone` =
+    /// not set, or the prompt cannot run (the password takes over).
     func localFaceIdSecret(reason: String) async throws -> Data {
-        let q0 = base(Self.localBioAccount)
-        return try await Task.detached { () throws -> Data in
-            let ctx = LAContext()
-            ctx.localizedReason = reason
-            do { try await ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) }
-            catch let e as LAError {
-                switch e.code {
-                case .biometryNotEnrolled, .biometryNotAvailable, .passcodeNotSet: throw BioError.gone
-                default: throw BioError.cancelled
-                }
-            } catch { throw BioError.cancelled }
-            var q = q0
-            q[kSecReturnData as String] = true
-            q[kSecMatchLimit as String] = kSecMatchLimitOne
-            q[kSecUseAuthenticationContext as String] = ctx
-            var out: AnyObject?
-            switch SecItemCopyMatching(q as CFDictionary, &out) {
-            case errSecSuccess:
-                guard let d = out as? Data else { throw BioError.failed }
-                return d
-            case errSecItemNotFound: throw BioError.gone
-            default: throw BioError.cancelled
-            }
-        }.value
+        switch await localFaceIdSecretResult(reason: reason) {
+        case .secret(let d): return d
+        case .cancelled, .failed: throw BioError.cancelled
+        case .unavailable: throw BioError.gone
+        }
     }
 
     func localFaceIdDisable() { del(Self.localBioAccount) }
