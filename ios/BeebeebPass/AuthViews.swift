@@ -291,6 +291,7 @@ struct UnlockView: View {
     @Environment(\.theme) private var t
     @State private var password = ""
     @State private var usePassword = false
+    @State private var confirmSignOut = false
     @EnvironmentObject private var prebuilt: PrebuiltTabs
     /// Runs an unlock with the tabs built behind this screen; a failed unlock drops them again.
     private func warmed(_ work: @escaping () async -> Void) {
@@ -347,7 +348,13 @@ struct UnlockView: View {
                     .disabled(password.isEmpty)
             }
             if !app.isLinked {
-                Button("Sign out") { Task { await app.signOut() } }.foregroundStyle(t.textTertiary).accessibilityIdentifier("unlock-sign-out")
+                Button("Sign out") { confirmSignOut = true }.foregroundStyle(t.textTertiary).accessibilityIdentifier("unlock-sign-out")
+                    .confirmationDialog("Sign out of this iPhone?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+                        Button("Sign out", role: .destructive) { Task { await app.signOut() } }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Your items stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device.")
+                    }
             }
         }.padding(.horizontal, 20).padding(.bottom, 12)
         .task {
