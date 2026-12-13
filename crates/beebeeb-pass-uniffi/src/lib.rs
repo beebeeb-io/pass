@@ -94,6 +94,11 @@ impl From<beebeeb_pass::PassError> for PassFfiError {
             beebeeb_pass::PassError::Transport(beebeeb_pass::TransportError::Conflict {
                 current_revision,
             }) => Self::Conflict { current_revision },
+            // A same-field clash the merge could not combine (the item and fields are not shown to the user): the
+            // host's calm conflict copy, not the raw error text. The revision is unknown here; hosts refetch it.
+            beebeeb_pass::PassError::Conflict { .. } => Self::Conflict {
+                current_revision: 0,
+            },
             e => Self::msg(e),
         }
     }
