@@ -247,7 +247,14 @@ extension AppModel {
         let raw = EditorDraft.stored(d, now: Int64(Date().timeIntervalSince1970 * 1000))
         guard let data = try? JSONSerialization.data(withJSONObject: raw), let json = String(data: data, encoding: .utf8) else { return false }
         let s = session, id = d.itemId, rev = d.revision
-        guard await runDetached({ try s.saveItem(vaultId: vault, itemId: id, itemJson: json, baseRevision: rev) }) != nil else { return false }
+        // The base the user started from (the stored copy the editor opened) is the merge base: a stale revision pulls and
+        // merges field by field (other fields on another device: both kept, no prompt); the same field on both sides is
+        // `Conflict` and the draft stays in the editor. A plain `saveItem` refused every concurrent edit.
+        let base = d.isNew ? nil : (try? JSONSerialization.data(withJSONObject: d.raw)).flatMap { String(data: $0, encoding: .utf8) }
+        guard await runDetached({
+            if let base { _ = try s.saveItemEdit(vaultId: vault, itemId: id, itemJson: json, baseJson: base, baseRevision: rev) }
+            else { _ = try s.saveItemMerged(vaultId: vault, itemId: id, itemJson: json) }
+        }) != nil else { return false }
         await loadItems()
         return true
     }

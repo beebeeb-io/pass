@@ -637,7 +637,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     ) -> Result<Saved, PassError> {
         let base = self.cache.get_item(vault_id, item_id)?;
         // Not cached: if the server holds a tombstone for this id, its revision is the base that recreates it.
-        let mut base_rev = match base.as_ref() {
+        let base_rev = match base.as_ref() {
             Some(c) => c.revision,
             None => self
                 .tombstones
@@ -651,6 +651,37 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             )));
         }
         let base_item = base.map(|c| c.item);
+        let policy = self.policy;
+        self.save_loop(vault_id, item_id, item, base_item, base_rev, policy)
+            .await
+    }
+
+    /// `save_item` for an editor: `base_item` / `base_revision` are the copy the user started from (the merge base
+    /// and the revision the put is made against), not whatever the cache holds, so an edit of another field on
+    /// another device merges and the same field is `Conflict` under `Surface`, whatever the client's own policy.
+    /// `base_revision` 0 creates. A stale revision pulls, merges and retries.
+    pub async fn save_item_from(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        item: Item,
+        base_item: Option<Item>,
+        base_revision: u64,
+        policy: MergePolicy,
+    ) -> Result<Saved, PassError> {
+        self.save_loop(vault_id, item_id, item, base_item, base_revision, policy)
+            .await
+    }
+
+    async fn save_loop(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        item: Item,
+        base_item: Option<Item>,
+        mut base_rev: u64,
+        policy: MergePolicy,
+    ) -> Result<Saved, PassError> {
         let mut to_write = item;
         let mut merged = false;
         for _ in 0..MAX_ATTEMPTS {
@@ -688,7 +719,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                                 base_item.as_ref(),
                                 &to_write,
                                 &remote.item,
-                                self.policy,
+                                policy,
                             )
                             .map_err(|fields| PassError::Conflict {
                                 item_id: *item_id,
@@ -699,7 +730,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                         None => {
                             // Deleted remotely (or never visible): under Surface the caller decides;
                             // otherwise the edit wins and the item is recreated.
-                            if self.policy == MergePolicy::Surface && base_item.is_some() {
+                            if policy == MergePolicy::Surface && base_item.is_some() {
                                 return Err(PassError::Conflict {
                                     item_id: *item_id,
                                     fields: vec!["deleted".into()],
