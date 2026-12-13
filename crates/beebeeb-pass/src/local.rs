@@ -134,8 +134,7 @@ impl LocalRootFile {
         let Some(bytes) = b.read(ROOT_FILE).await? else {
             return Ok(None);
         };
-        let f: Self =
-            serde_json::from_slice(&bytes).map_err(|e| crate::error::json_err(&e))?;
+        let f: Self = serde_json::from_slice(&bytes).map_err(|e| crate::error::json_err(&e))?;
         if f.v != FILE_V {
             return Err(PassError::Format(format!(
                 "unsupported local root version {}",
@@ -392,6 +391,15 @@ impl LocalRoot {
         storage: &B,
     ) -> Result<(), PassError> {
         Self::check_master_key(file, words)?;
+        Self::erase_from_device(storage).await
+    }
+
+    /// Erase this vault and start over (the offline lock screen, when the password and the words are
+    /// gone): deletes every file in this vault's storage, as `remove_from_device` does, with no word
+    /// check. It reads no file and opens no key: the root file is not even parsed, so a damaged one is
+    /// erased too. The root file goes last, so a failure midway leaves a vault that is still found and
+    /// can be erased again.
+    pub async fn erase_from_device<B: LocalBackend>(storage: &B) -> Result<(), PassError> {
         for name in storage.list("").await? {
             if name != ROOT_FILE {
                 storage.remove(&name).await?;

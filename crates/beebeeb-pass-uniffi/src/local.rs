@@ -83,6 +83,16 @@ pub fn remove_local_vault_from_device(storage: Arc<dyn LocalStorage>, words: Str
     Ok(block_on(LocalRoot::remove_from_device(&file, &words, &b))?)
 }
 
+/// Erase this vault and start over (the offline lock screen's last way out): deletes every file of this
+/// local vault (vault file, attachments, device unlock secrets, snapshot), root file last, with no word
+/// check. Reads and returns no key. Running it again after a failure finishes the job.
+#[uniffi::export]
+pub fn local_erase_from_device(storage: Arc<dyn LocalStorage>) -> R<()> {
+    Ok(block_on(LocalRoot::erase_from_device(&StorageBackend(
+        storage,
+    )))?)
+}
+
 /// BIP39 word suggestions for a typed prefix (case-insensitive), at most `limit`.
 #[uniffi::export]
 pub fn local_word_suggestions(prefix: String, limit: u32) -> Vec<String> {
@@ -527,6 +537,82 @@ mod tests {
         drop(s);
         assert!(PassSession::local_open_password(st.clone(), fetch(), PW.into()).is_err());
         assert!(PassSession::local_open_password(st, fetch(), new.into()).is_ok());
+    }
+
+    struct Quiet;
+    impl ImportProgress for Quiet {
+        fn on_progress(&self, _: u64, _: u64, _: u64) {}
+    }
+
+    fn row(s: &PassSession, vid: &str, id: &str) -> serde_json::Value {
+        let v: serde_json::Value =
+            serde_json::from_str(&s.pull_items(vid.into(), 0).unwrap()).unwrap();
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .cloned()
+            .expect("item")
+    }
+
+    #[test]
+    fn trash_and_restore_in_local_mode() {
+        let st: Arc<dyn LocalStorage> = Arc::new(Mem::default());
+        let s = PassSession::local_create(st, fetch(), PW.into(), 1).unwrap();
+        let vid = first_vault(&s);
+        let id = new_id();
+        let rev = s.save_item(vid.clone(), id.clone(), item("a"), 0).unwrap();
+        let before = row(&s, &vid, &id)["item"].clone();
+        let t = s.trash_item(vid.clone(), id.clone(), rev).unwrap();
+        assert!(row(&s, &vid, &id)["item"]["trashed"].is_i64());
+        // A stale base is a conflict with the current revision.
+        assert!(matches!(
+            s.restore_item(vid.clone(), id.clone(), rev),
+            Err(PassFfiError::Conflict { current_revision }) if current_revision == t
+        ));
+        let r = s.restore_item(vid.clone(), id.clone(), t).unwrap();
+        let after = row(&s, &vid, &id);
+        assert_eq!(after["revision"], r);
+        assert_eq!(after["item"], before);
+    }
+
+    #[test]
+    fn erase_items_leaves_the_entry() {
+        let st: Arc<dyn LocalStorage> = Arc::new(Mem::default());
+        let s = PassSession::local_create(st, fetch(), PW.into(), 1).unwrap();
+        let vid = first_vault(&s);
+        let entry = serde_json::json!({"type":"login","bb_account":true,"title":"Beebeeb Pass","created":1,"updated":1}).to_string();
+        let eid = new_id();
+        let erev = s.save_item(vid.clone(), eid.clone(), entry, 0).unwrap();
+        s.save_item(vid.clone(), new_id(), item("a"), 0).unwrap();
+        s.save_item(vid.clone(), new_id(), item("b"), 0).unwrap();
+        assert_eq!(s.erase_scan(Some(vid.clone())).unwrap().items, 2);
+        let out = s.erase_items(Some(vid.clone()), Arc::new(Quiet)).unwrap();
+        assert_eq!((out.deleted, out.failed.len()), (2, 0));
+        assert_eq!(titles(&s, &vid), ["Beebeeb Pass"]);
+        assert!(
+            msg(s.trash_item(vid.clone(), eid.clone(), erev).unwrap_err())
+                .contains("key_entry_protected")
+        );
+        let c = s.import_cleanup_run(vid.clone(), "all".into()).unwrap();
+        assert_eq!(c.trashed, 0);
+        assert!(row(&s, &vid, &eid)["item"]["trashed"].is_null());
+    }
+
+    #[test]
+    fn erase_from_device_needs_no_words_and_leaves_no_file() {
+        let st: Arc<dyn LocalStorage> = Arc::new(Mem::default());
+        let s = PassSession::local_create(st.clone(), fetch(), PW.into(), 1).unwrap();
+        let vid = first_vault(&s);
+        s.save_item(vid, new_id(), item("a"), 0).unwrap();
+        s.local_add_secret("face-id".into(), vec![7; 32]).unwrap();
+        drop(s);
+        assert!(st.list(String::new()).unwrap().len() > 1);
+        local_erase_from_device(st.clone()).unwrap();
+        assert!(st.list(String::new()).unwrap().is_empty());
+        assert!(!local_exists(st.clone()));
+        local_erase_from_device(st).unwrap();
     }
 
     #[test]
