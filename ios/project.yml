@@ -2,7 +2,7 @@ name: BeebeebPass
 options:
   bundleIdPrefix: io.beebeeb
   deploymentTarget:
-    iOS: "26.0"
+    iOS: "26.2"
   createIntermediateGroups: true
 settings:
   base:

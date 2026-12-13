@@ -1,4 +1,4 @@
-Beebeeb Pass is a password manager that works the moment you open it. No account, no sign-up, no waiting: create a vault on your iPhone and start saving logins. Pass works offline for everyone. Sync comes with a Beebeeb plan, if you want your vault on more than one device.
+Beebeeb Pass is a password manager that works the moment you open it. No account, no sign-up, no waiting: create a vault on your iPhone and start saving logins. Pass works offline for everyone. Sync is optional: it comes with a Beebeeb plan, which you can start in the app (auto-renewable subscription, 14-day free trial) or with a plan you already have.
 
 WHY BEEBEEB PASS
 
@@ -32,6 +32,10 @@ Beebeeb is built by Initlabs B.V. in the Netherlands, under European privacy law
 
 ONE ACCOUNT FOR BEEBEEB
 
-If you choose to sync, you sign in with your Beebeeb account, the same account you use for Beebeeb Drive.
+If you choose to sync, you sign in with your Beebeeb account, the same account you use for Beebeeb Drive. Plans are auto-renewable subscriptions with a 14-day free trial, billed to your Apple Account, and renew until you cancel at least 24 hours before the period ends. Manage or cancel in your Apple Account settings. If you already have a Beebeeb plan, sign in and sync with no new purchase. Without a plan the app keeps working offline.
 
 Beebeeb Pass: your passwords, yours alone.
+
+Terms of Use: https://beebeeb.io/terms
+Privacy Policy: https://beebeeb.io/privacy
+
