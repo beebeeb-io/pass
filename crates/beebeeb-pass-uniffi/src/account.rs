@@ -7,7 +7,7 @@ use beebeeb_pass::auth::AuthSession;
 
 use crate::driver::{HttpFetch, NativeDriver};
 use crate::session::PassSession;
-use crate::{block_on, PassFfiError};
+use crate::{PassFfiError, block_on};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -166,6 +166,22 @@ impl PassSession {
     pub fn step_up(&self, password: String) -> R<String> {
         let d = self.ga()?.driver.clone();
         Ok(block_on(account::step_up_with(&d, &password))?)
+    }
+
+    /// Asks the server to email the delete link, with a fresh token from `step_up` (single use) and, for an
+    /// account with two-step sign-in, its authenticator or backup `code`. Nothing is deleted or signed out
+    /// until the link is opened; returns when the link stops working (RFC 3339, empty when the server did
+    /// not say). Refusals carry the server's code: `second_factor_required`, `invalid_totp_code`,
+    /// `managed_by_apple`, `delete_subscription_active`, `delete_request_rate_limited`,
+    /// `delete_already_scheduled`, `delete_email_failed`.
+    pub fn request_account_delete(&self, confirm_token: String, code: Option<String>) -> R<String> {
+        let d = self.ga()?.driver.clone();
+        let sent = block_on(account::request_delete_with(
+            &d,
+            &confirm_token,
+            code.as_deref(),
+        ))?;
+        Ok(sent.link_expires_at.unwrap_or_default())
     }
 
     /// Requests account deletion with the token `step_up` returned.
