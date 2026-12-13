@@ -93,6 +93,9 @@ extension AppModel {
         }
     }
 
+    /// PI-A04d "Use offline": leave the Continue card and sign-in, open the offline setup.
+    func continueUseOffline() { continueState = .idle; showSignIn = false; startLocalSetup() }
+
     func cancelContinue() { if continueState != .working { continueState = .idle } }
 
     var isLinked: Bool {
