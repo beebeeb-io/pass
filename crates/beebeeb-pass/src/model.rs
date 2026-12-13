@@ -420,10 +420,189 @@ pub fn template(t: ItemType) -> Vec<FieldSpec> {
     }
 }
 
-/// The account entry of a local vault (an `ItemType::Account` item, wire "account"): who the account is, so a
-/// local vault can sync later. Decision: one entry per account, kept in the vault that was open when the account
-/// was made (newest `created_ms` wins if a merge ever leaves two). It never holds the master key, the words or
-/// a session token; `password` is set only when Pass generated the account password.
+/// Title of the key entry ("Beebeeb Pass").
+pub const KEY_ENTRY_TITLE: &str = "Beebeeb Pass";
+/// Error code of every refused way out for the key entry: item share, Send link, member invite to its vault.
+pub const KEY_ENTRY_PROTECTED: &str = "key_entry_protected";
+
+/// The `key_entry_protected` refusal.
+pub fn key_entry_protected() -> crate::error::PassError {
+    crate::error::PassError::Auth(KEY_ENTRY_PROTECTED.into())
+}
+
+const F_WORDS: &str = "Master key";
+const F_EMAIL: &str = "Email";
+const F_PASSWORD: &str = "Password";
+const F_API: &str = "API base";
+const F_USER: &str = "User ID";
+const F_CREATED: &str = "Created";
+
+/// The key entry's fields in their order, with their kinds.
+const KEY_FIELDS: [(&str, FieldKind); 6] = [
+    (F_WORDS, FieldKind::Hidden),
+    (F_EMAIL, FieldKind::Email),
+    (F_PASSWORD, FieldKind::Hidden),
+    (F_API, FieldKind::Url),
+    (F_USER, FieldKind::Text),
+    (F_CREATED, FieldKind::Text),
+];
+
+impl Item {
+    /// The key entry ("Beebeeb Pass", `ItemType::Account`): it never leaves through a share, a Send link, a member
+    /// invite or a plaintext export.
+    pub fn is_key_entry(&self) -> bool {
+        self.item_type == ItemType::Account
+    }
+
+    fn field_value(&self, name: &str) -> Option<&str> {
+        self.fields
+            .iter()
+            .find(|f| f.name == name)
+            .map(|f| f.value.as_str())
+            .filter(|v| !v.is_empty())
+    }
+}
+
+/// The 12 words as the key entry stores them: core's normalisation (trim, lowercase, single spaces).
+pub fn normalize_words(words: &str) -> zeroize::Zeroizing<String> {
+    beebeeb_core::recovery::normalize_phrase(words)
+}
+
+/// What a write into the key entry sets. `None` keeps the field as it is: nothing here removes a value.
+#[derive(Default, Clone, Copy)]
+pub struct KeyEntryUpdate<'a> {
+    /// The 12 words, already proven to open the vault's master key (stored normalised).
+    pub words: Option<&'a str>,
+    pub email: Option<&'a str>,
+    pub password: Option<&'a str>,
+    pub api_base: Option<&'a str>,
+    pub user_id: Option<&'a str>,
+}
+
+impl<'a> KeyEntryUpdate<'a> {
+    /// The account fields of a c2 entry (the password only when it has one).
+    pub fn account(e: &'a AccountEntry) -> Self {
+        Self {
+            words: None,
+            email: Some(&e.email),
+            password: e.password.as_deref(),
+            api_base: Some(&e.api_base),
+            user_id: Some(&e.user_id),
+        }
+    }
+}
+
+/// Sets `name` to `value` in the key entry, inserting a missing field at its place in [`KEY_FIELDS`]; `true` if the
+/// item changed. An existing field keeps its id (rename and reorder merge on the id).
+fn set_key_field(item: &mut Item, name: &str, value: &str) -> bool {
+    if let Some(f) = item.fields.iter_mut().find(|f| f.name == name) {
+        if f.value == value {
+            return false;
+        }
+        f.value = value.to_string();
+        return true;
+    }
+    let rank = |n: &str| KEY_FIELDS.iter().position(|(k, _)| *k == n);
+    let me = rank(name).unwrap_or(KEY_FIELDS.len());
+    let at = item
+        .fields
+        .iter()
+        .position(|f| rank(&f.name).is_some_and(|r| r > me))
+        .unwrap_or(item.fields.len());
+    let kind = KEY_FIELDS
+        .iter()
+        .find(|(k, _)| *k == name)
+        .map(|(_, k)| *k)
+        .unwrap_or(FieldKind::Text);
+    item.fields.insert(at, Field::new(name, kind, value));
+    true
+}
+
+/// Writes `up` into a key entry (or a c2 account entry, which this retitles): the title becomes "Beebeeb Pass",
+/// a missing "Created" is added, each `Some` field is set. Words are never removed. `true` if anything changed;
+/// then `updated` is `now_ms`.
+pub fn merge_key_entry(item: &mut Item, up: &KeyEntryUpdate<'_>, now_ms: i64) -> bool {
+    let mut changed = false;
+    if item.item_type != ItemType::Account {
+        item.item_type = ItemType::Account;
+        changed = true;
+    }
+    if item.title != KEY_ENTRY_TITLE {
+        item.title = KEY_ENTRY_TITLE.to_string();
+        changed = true;
+    }
+    if let Some(w) = up.words {
+        let w = normalize_words(w);
+        if !w.is_empty() {
+            changed |= set_key_field(item, F_WORDS, &w);
+        }
+    }
+    for (name, v) in [
+        (F_EMAIL, up.email.map(|e| e.trim().to_lowercase())),
+        (F_PASSWORD, up.password.map(str::to_string)),
+        (F_API, up.api_base.map(str::to_string)),
+        (F_USER, up.user_id.map(str::to_string)),
+    ] {
+        if let Some(v) = v.filter(|v| !v.is_empty()) {
+            changed |= set_key_field(item, name, &v);
+        }
+    }
+    if item.field_value(F_CREATED).is_none() {
+        let created = item.created.to_string();
+        changed |= set_key_field(item, F_CREATED, &created);
+    }
+    if changed {
+        item.updated = now_ms;
+    }
+    changed
+}
+
+/// A new key entry made at `now_ms` holding `up`.
+pub fn new_key_entry(up: &KeyEntryUpdate<'_>, now_ms: i64) -> Item {
+    let mut it = Item::new(ItemType::Account, KEY_ENTRY_TITLE, now_ms);
+    merge_key_entry(&mut it, up, now_ms);
+    it.updated = now_ms;
+    it
+}
+
+/// What a key entry holds, without its secrets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyEntrySummary {
+    pub has_words: bool,
+    pub has_account: bool,
+    /// Unix ms the entry was made.
+    pub created_ms: i64,
+}
+
+impl KeyEntrySummary {
+    /// `None` for any other item type.
+    pub fn of(item: &Item) -> Option<Self> {
+        if !item.is_key_entry() {
+            return None;
+        }
+        Some(Self {
+            has_words: item.field_value(F_WORDS).is_some(),
+            has_account: item.field_value(F_EMAIL).is_some(),
+            created_ms: item
+                .field_value(F_CREATED)
+                .and_then(|c| c.parse().ok())
+                .unwrap_or(item.created),
+        })
+    }
+}
+
+/// The words a key entry holds (normalised), if any.
+pub fn key_entry_words(item: &Item) -> Option<zeroize::Zeroizing<String>> {
+    item.is_key_entry()
+        .then(|| item.field_value(F_WORDS))
+        .flatten()
+        .map(|w| zeroize::Zeroizing::new(w.to_string()))
+}
+
+/// The account part of the key entry (epic Interfaces "Key entry", an `ItemType::Account` item titled "Beebeeb
+/// Pass"): who the account is, so a local vault can sync later. One key entry per vault root; it holds the 12
+/// words ("Master key") and, with an account, these fields. A local vault's entry has words only and is not an
+/// `AccountEntry` (`from_item` answers only for entries with the account fields). Never a session token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountEntry {
     pub email: String,
@@ -433,29 +612,13 @@ pub struct AccountEntry {
     pub password: Option<String>,
 }
 
-const F_EMAIL: &str = "Email";
-const F_API: &str = "API base";
-const F_USER: &str = "User ID";
-const F_CREATED: &str = "Created";
-const F_PASSWORD: &str = "Password";
-
 impl AccountEntry {
+    /// A key entry with these account fields and no words.
     pub fn to_item(&self) -> Item {
-        let mut it = Item::new(ItemType::Account, self.email.clone(), self.created_ms);
-        it.fields = vec![
-            Field::new(F_EMAIL, FieldKind::Email, self.email.clone()),
-            Field::new(F_API, FieldKind::Url, self.api_base.clone()),
-            Field::new(F_USER, FieldKind::Text, self.user_id.clone()),
-            Field::new(F_CREATED, FieldKind::Text, self.created_ms.to_string()),
-        ];
-        if let Some(p) = &self.password {
-            it.fields
-                .push(Field::new(F_PASSWORD, FieldKind::Hidden, p.clone()));
-        }
-        it
+        new_key_entry(&KeyEntryUpdate::account(self), self.created_ms)
     }
 
-    /// `None` for any other item type or an entry missing a field.
+    /// `None` for any other item type or an entry missing an account field.
     pub fn from_item(item: &Item) -> Option<Self> {
         if item.item_type != ItemType::Account {
             return None;

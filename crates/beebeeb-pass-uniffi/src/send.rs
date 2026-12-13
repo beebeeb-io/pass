@@ -12,7 +12,7 @@ type R<T> = Result<T, PassFfiError>;
 
 #[uniffi::export]
 impl PassSession {
-    /// JSON `{id, url}`; the key is only in the URL fragment.
+    /// JSON `{id, url}`; the key is only in the URL fragment. The key entry is refused (`key_entry_protected`).
     pub fn send_create(
         &self,
         vault_id: String,
@@ -31,7 +31,8 @@ impl PassSession {
             expires_secs,
             max_views,
             password.as_deref(),
-        ))?;
+        ))
+        .map_err(crate::key_entry::ffi_err)?;
         json(&created)
     }
 

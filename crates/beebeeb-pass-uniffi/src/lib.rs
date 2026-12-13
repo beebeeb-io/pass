@@ -23,6 +23,7 @@ mod health;
 mod history;
 mod import_push;
 mod import_vaults;
+mod key_entry;
 mod link;
 mod local;
 mod lock;
