@@ -80,6 +80,7 @@ extension AppModel {
         }
         guard let (sealed, sealedSession) = ok else { await endLink(id, .expired); return }
         store.save(sealed: sealed, session: sealedSession, email: email)
+        ensureKeyEntryLater(s, password: pw)   // account fields only: the words are not on this device
         link?.phase = .approved
     }
 
@@ -104,6 +105,7 @@ extension AppModel {
             await endLink(id, .expired)
             return
         }
+        ensureKeyEntryLater(s)
         link?.phase = .approved
     }
 
@@ -147,6 +149,7 @@ extension AppModel {
         case .some(.done(let sealed, let sealedSession)):
             wrongWords = false
             store.save(sealed: sealed, session: sealedSession, email: email)
+            ensureKeyEntryLater(s, password: pw)
             password = ""
             biometryAvailable = KeyStore.biometryAvailable
             stage = .faceIdOffer

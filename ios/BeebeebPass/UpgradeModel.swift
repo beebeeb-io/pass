@@ -347,6 +347,9 @@ final class UpgradeModel: ObservableObject {
             guard await app.sealAfterUpgrade(email: email, password: password, generated: generatedPassword, faceWasOn: faceWasOn) else { error = app.error; step = .failed; return }
             sealed = true
         }
+        // The crate wrote the entry before the upload (create path, words from the vault's seal); this completes or adds
+        // it for the sign-in path, with the account password.
+        app.ensureKeyEntryLater(s, password: password)
         password = ""
         Self.clearChoice()
         step = .done
