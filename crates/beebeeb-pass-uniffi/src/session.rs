@@ -511,6 +511,37 @@ impl PassSession {
         })
     }
 
+    /// The editor's save of an existing item: `base_json` / `base_revision` are the stored copy the user started
+    /// from. If the item changed on another device meanwhile, it pulls and merges field by field against that
+    /// base (different fields: both kept, `merged` true); the same field changed on both sides is
+    /// `PassFfiError::Conflict`, nothing written, so the caller keeps the draft. Independent of the client's
+    /// own policy (delete and autofill keep last-writer-wins).
+    pub fn save_item_edit(
+        &self,
+        vault_id: String,
+        item_id: String,
+        item_json: String,
+        base_json: String,
+        base_revision: u64,
+    ) -> R<SavedItem> {
+        let item = item_from(&item_json)?;
+        let base = item_from(&base_json)?;
+        let mut g = self.g();
+        let saved = block_on(g.client.save_item_from(
+            &uuid(&vault_id)?,
+            &uuid(&item_id)?,
+            item,
+            Some(base),
+            base_revision,
+            MergePolicy::Surface,
+        ))?;
+        Ok(SavedItem {
+            item_json: json(&saved.item)?,
+            revision: saved.revision,
+            merged: saved.merged,
+        })
+    }
+
     /// Writes an import into `vault_id` as new items (every item added; see `import_commit_mode`).
     pub fn import_commit(
         &self,
