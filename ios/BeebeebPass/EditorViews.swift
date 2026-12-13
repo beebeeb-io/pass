@@ -570,7 +570,6 @@ struct ItemEditor: View {
                     .accessibilityLabel(notes).accessibilityIdentifier("edit-notes")
             } header: { Text(notes) }
             customSection
-            if let e = app.error { Section { ErrorLine(text: e) } }
             Section {
                 LabeledContent {
                     Text(vaultName).accessibilityIdentifier("edit-vault")
@@ -582,6 +581,10 @@ struct ItemEditor: View {
             }
         }
         .formStyle(.grouped)
+        // A failed save's message is pinned above the form, so it is visible without scrolling.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let e = app.error { ErrorLine(text: e).padding(.horizontal, Space.lg).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).background(t.bg) }
+        }
         #if DEBUG
         .overlay(alignment: .topLeading) {   // always in the hierarchy (a Form row off screen is not), for the proof driver
             if let ms = openMs { Text(verbatim: "\(ms)").font(.caption2).foregroundStyle(.clear).allowsHitTesting(false)
