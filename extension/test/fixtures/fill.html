@@ -17,3 +17,8 @@
 </form>
 <form id="otp"><input name="code" autocomplete="one-time-code" maxlength="6"></form>
 <form id="newsletter"><input type="email" name="newsletter_email" autocomplete="email"></form>
+<!-- stale-card checks: each button changes the page while a card is open under #spa-user -->
+<div id="spa"><input id="spa-user" name="username" autocomplete="username"><input type="password" name="pw" autocomplete="current-password"></div>
+<button id="spa-remove" onclick="document.getElementById('spa').remove()">Remove field</button>
+<button id="spa-push" onclick="history.pushState({}, '', '#/next')">pushState</button>
+<div style="height:3000px"></div>
