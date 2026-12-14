@@ -15,6 +15,18 @@ type EnvX = Env & {
 const KEY_LIST = ['ended', 'email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'inviteEmails', 'emergencyEmails']
 const SETTING_LIST = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer']
 const stale = new WeakMap<PassCore, boolean>()
+/** The password of the sign-in that just happened, only while no key is open yet (the phrase step follows). Memory only, bound to
+ *  the session that proved it: a lock or sign-out drops the session and so the password; used once; 10 minutes at most. */
+const HELD_MS = 10 * 60_000
+const held = new WeakMap<PassCore, { pw: string; session: object; at: number }>()
+function hold(core: PassCore, pw: string) {
+  if (core.session && !core.session.isUnlocked()) held.set(core, { pw, session: core.session, at: Date.now() })
+  else held.delete(core)
+}
+function peekHeld(core: PassCore): string | undefined {
+  const h = held.get(core)
+  return h && h.session === core.session && Date.now() - h.at < HELD_MS ? h.pw : undefined
+}
 const registered = new WeakSet<object>() // sessions (one token each) already bound to this device
 const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b))
 
@@ -62,6 +74,7 @@ export const email = (core: PassCore): Promise<string> => core.email()
 
 export async function signIn(core: PassCore, email: string, password: string): Promise<'signed_in' | 'second_factor'> {
   core.dropSession()
+  held.delete(core)
   stale.delete(core)
   const session = core.watch(await core.env.makeSession(core.driver))
   let out: string
@@ -81,6 +94,7 @@ export async function signIn(core: PassCore, email: string, password: string): P
   await checkProducts(core)
   if (core.notEnabled) { dropKeys(core); return 'signed_in' }
   await openSealed(core, password)
+  hold(core, password)
   return 'signed_in'
 }
 
@@ -153,11 +167,17 @@ export async function verifySecondFactor(core: PassCore, code: string): Promise<
   core.pendingPassword = undefined
   await checkProducts(core)
   if (core.notEnabled) return dropKeys(core)
-  if (pw) await openSealed(core, pw)
+  if (pw) { await openSealed(core, pw); hold(core, pw) }
 }
 
 export async function unlockWithPhrase(core: PassCore, phrase: string, password: string): Promise<void> {
   if (!core.session || !core.session.isSignedIn()) throw new NotSignedIn()
+  // An empty password means "the one just typed at sign-in", held here; none held: the caller asks for it.
+  if (!password) {
+    const pw = peekHeld(core)
+    if (!pw) { held.delete(core); throw new Error('password_needed') }
+    password = pw
+  }
   if (!core.env.sealMasterKey) throw new Error('sealing unavailable')
   await checkProducts(core)
   if (core.notEnabled) return dropKeys(core) // closed beta: the screen shows it, the phrase was never judged
@@ -178,6 +198,7 @@ export async function unlockWithPhrase(core: PassCore, phrase: string, password:
   }
   const em = (await core.email()).toLowerCase()
   await core.env.local.set({ sealed: { email: em, b64: b64(sealed) } })
+  held.delete(core) // used
   stale.delete(core)
   core.touch()
   await registerDevice(core)
@@ -192,6 +213,7 @@ export async function unlock(core: PassCore, password: string): Promise<'signed_
 
 /** Auto-lock and manual lock. The wasm session is dropped, so keys, token and cache are gone; unlock signs in again. */
 export async function lock(core: PassCore): Promise<void> {
+  held.delete(core)
   core.dropSession()
 }
 
@@ -214,6 +236,7 @@ export async function signOut(core: PassCore): Promise<void> {
     }
   } catch { /* best effort: the wipe below is what protects this device */ }
   core.dropSession()
+  held.delete(core)
   stale.delete(core)
   const recent = ((await env.local.keys?.()) ?? []).filter((k) => k.startsWith('recent:'))
   await env.local.remove([...KEY_LIST, ...recent])

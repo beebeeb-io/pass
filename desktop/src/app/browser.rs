@@ -5,12 +5,23 @@
 
 use super::*;
 use crate::browser::{BrowserEvent, Browsers, PairPrompt};
+use crate::hello::HelloError;
 use beebeeb_pass::pair::AppState;
+
+#[cfg(test)]
+thread_local! {
+    static RAISED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static REFUSED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static PROMPTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 
 impl State {
     /// Start the service over `dir`. Its threads reach the window through `inbox` and `wake`; the unlock
     /// secrets are read from the session at send time.
-    #[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))] // started in `new`; tests start it by hand
+    #[cfg_attr(
+        not(any(windows, target_os = "macos", target_os = "linux")),
+        allow(dead_code)
+    )] // started in `new`; tests start it by hand
     pub(crate) fn start_browsers(&mut self, dir: PathBuf) {
         let (inbox, wake) = (self.inbox.clone(), self.wake.clone());
         let notify = Box::new(move |e: BrowserEvent| {
@@ -90,21 +101,49 @@ impl State {
         }
     }
 
-    /// The extension wants this app unlocked: raise the window, and ask for Hello when it is on (otherwise
-    /// the lock screen is what the person sees). An open or signed-out app does nothing.
+    /// The extension wants this app unlocked (the popup's button, or the page's automatic offer: the same
+    /// request). With Hello on only the system prompt shows, the window stays behind. A request that comes
+    /// while a prompt is up joins it. With Hello off, paused or ended the lock screen is the way in, so the
+    /// window comes forward. An open or signed-out app does nothing.
     fn browser_asks_unlock(&mut self) {
         if self.open.is_some() || self.screen != Screen::Locked {
             return;
         }
-        raise_window();
         let u = &self.lock_ui;
         let hello_on = self.hello_ok
             && self.keybag.as_ref().is_some_and(|k| k.has_hello())
             && !u.hello_paused()
-            && !u.ended;
-        if hello_on && u.step.is_none() {
-            self.unlock_hello();
+            && !u.ended
+            && u.step.is_none();
+        if !hello_on {
+            return raise_window();
         }
+        if self.busy {
+            return; // a prompt (or another job) is running: this request joins it
+        }
+        self.lock_ui.from_browser = true;
+        #[cfg(test)]
+        PROMPTS.with(|c| c.set(c.get() + 1));
+        self.unlock_hello();
+    }
+
+    /// The system prompt a browser asked for did not open the vault. A cancel is answered as a refused
+    /// unlock and nothing else moves. A failure answers too; the window comes forward only when Hello is
+    /// no longer usable (unavailable or paused), because then the lock screen is the way in.
+    pub(super) fn browser_unlock_failed(&mut self, f: &Fail) {
+        self.answer_refused();
+        let unusable = matches!(f, Fail::Hello(HelloError::Unavailable) | Fail::Expired)
+            || self.lock_ui.hello_paused();
+        if unusable && !matches!(f, Fail::Hello(HelloError::Cancelled)) {
+            raise_window();
+        }
+    }
+
+    /// Tell the paired browsers the app stays locked: the extension reads it as a refused unlock.
+    fn answer_refused(&self) {
+        #[cfg(test)]
+        REFUSED.with(|c| c.set(c.get() + 1));
+        self.browsers_state(AppState::Locked);
     }
 
     /// The pairing waiting for a yes, while the vault is open (a locked app shows no prompt).
@@ -130,9 +169,84 @@ impl State {
 
 /// Bring the window to the front, as the global shortcut does.
 fn raise_window() {
+    #[cfg(test)]
+    RAISED.with(|c| c.set(c.get() + 1));
     super::APP.with(|a| {
         if let Some(h) = a.borrow().as_ref() {
             h.open();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::{Net, fake::Server};
+    use beebeeb_core::kdf::MasterKey;
+
+    fn counts() -> (u32, u32, u32) {
+        (
+            RAISED.with(|c| c.get()),
+            REFUSED.with(|c| c.get()),
+            PROMPTS.with(|c| c.get()),
+        )
+    }
+
+    /// A locked app with a Hello-sealed keybag, as the lock screen has it.
+    fn locked_with_hello() -> State {
+        let dir = std::env::temp_dir().join(format!("bbpass-auto-{}", Uuid::new_v4()));
+        let mut s = State::with(
+            dir,
+            Net::new(Server::default()),
+            "http://t/api".into(),
+            true,
+        );
+        let master = MasterKey::from_bytes([3u8; 32]);
+        s.keybag = Some(
+            crate::keybag::Keybag::create(
+                "http://t/api",
+                "a@beebeeb.io",
+                &master,
+                "tok",
+                "pw pw pw pw",
+                Some(&[9u8; 32]),
+            )
+            .expect("keybag"),
+        );
+        s.screen = Screen::Locked;
+        s
+    }
+
+    #[test]
+    fn auto_unlock_never_raises_the_window_while_locked() {
+        let mut s = locked_with_hello();
+        let before = counts();
+        s.browser_asks_unlock();
+        let after = counts();
+        assert_eq!(after.0, before.0, "the window was raised");
+        assert_eq!(after.2, before.2 + 1, "no system prompt was asked");
+        assert!(s.busy);
+    }
+
+    #[test]
+    fn auto_unlock_cancel_answers_refused_and_does_not_raise() {
+        let mut s = locked_with_hello();
+        s.browser_asks_unlock();
+        let before = counts();
+        s.unlock_failed(&Fail::Hello(HelloError::Cancelled));
+        let after = counts();
+        assert_eq!(after.1, before.1 + 1, "the browser was not told");
+        assert_eq!(after.0, before.0, "a cancel raised the window");
+        assert!(!s.lock_ui.from_browser);
+    }
+
+    #[test]
+    fn auto_unlock_two_requests_give_one_prompt() {
+        let mut s = locked_with_hello();
+        let before = counts();
+        s.browser_asks_unlock();
+        s.browser_asks_unlock();
+        assert_eq!(counts().2, before.2 + 1);
+        assert_eq!(counts().0, before.0);
+    }
 }

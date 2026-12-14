@@ -1,8 +1,9 @@
 //! Touch ID as a key, not a gate (macOS).
 //!
 //! A random 32-byte secret lives in the Keychain as a generic password whose access control is
-//! `biometryCurrentSet`: reading it makes the system ask for Touch ID, and enrolling or removing a finger
-//! invalidates it (the item is gone, so the password is the way in again). The secret is what core's
+//! user presence: reading it makes the system ask for Touch ID or the Mac login password (a Mac without a
+//! working sensor still gets in). Items made under the older biometry-only control live under `OLD_SERVICE`;
+//! they are never read again (the next password unlock offers Touch ID anew and `create` deletes them). The secret is what core's
 //! `seal_master_key` wraps the master key under (see `keybag`), exactly like the platform-unlock secret.
 //! The calls block until the person answers: run them on a worker thread, never the UI thread.
 
@@ -17,8 +18,9 @@ use security_framework::random::SecRandom;
 use std::sync::Mutex;
 use zeroize::Zeroizing;
 
-const SERVICE: &str = "io.beebeeb.pass.touchid";
-const DEMO_SERVICE: &str = "io.beebeeb.pass.touchid.demo";
+const SERVICE: &str = "io.beebeeb.pass.touchid.up";
+const OLD_SERVICE: &str = "io.beebeeb.pass.touchid";
+const DEMO_SERVICE: &str = "io.beebeeb.pass.touchid.demo.up";
 const ACCOUNT: &str = "unlock-secret";
 
 // OSStatus values the Keychain answers with (Security/SecBase.h).
@@ -75,9 +77,7 @@ fn options(service: &str) -> PasswordOptions {
 
 pub fn availability() -> Availability {
     let context = unsafe { LAContext::new() };
-    match unsafe {
-        context.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthenticationWithBiometrics)
-    } {
+    match unsafe { context.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthentication) } {
         Ok(()) => Availability::Available,
         Err(_) => Availability::Unavailable,
     }
@@ -99,6 +99,8 @@ fn create(service: &str) -> Result<Zeroizing<[u8; 32]>, HelloError> {
     SecRandom::default()
         .copy_bytes(&mut fresh[..])
         .map_err(|_| HelloError::Failed)?;
+    // The biometry-only item of an earlier version goes; deleting needs no prompt.
+    let _ = delete_generic_password_options(options(OLD_SERVICE));
     // A new enrolment replaces any old secret; a missing one is fine.
     if let Err(e) = delete_generic_password_options(options(service))
         && e.code() != ERR_ITEM_NOT_FOUND
@@ -106,7 +108,7 @@ fn create(service: &str) -> Result<Zeroizing<[u8; 32]>, HelloError> {
         return Err(failed(e));
     }
     let mut o = options(service);
-    o.set_access_control_options(AccessControlOptions::BIOMETRY_CURRENT_SET);
+    o.set_access_control_options(AccessControlOptions::USER_PRESENCE);
     set_generic_password_options(&fresh[..], o).map_err(failed)?;
     Ok(fresh)
 }

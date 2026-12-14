@@ -233,7 +233,7 @@ export interface Tools {
 export interface SshInspect { algorithm: 'ed25519' | 'rsa' | 'ecdsa'; fingerprint: string; public: string }
 export interface SshKeypair { private: string; public: string; fingerprint: string }
 export interface ImportFormatInfo { id: ImportFormat; label: string; extensions: string[] }
-export interface GenOptions { length: number; lower: boolean; upper: boolean; digits: boolean; symbols: boolean }
+export interface GenOptions { length: number; lower: boolean; upper: boolean; digits: boolean; symbols: boolean; avoidAmbiguous: boolean }
 export interface ImportPreview { total: number; counts: Partial<Record<ItemType, number>>; skipped: { label: string; reason: string }[] }
 export interface ImportResult { imported: number; failed: { label: string; reason: string }[]; preview: ImportPreview }
 /** Ids from the import registry (task 30). The first four are what the wave-2 UI already uses; the registry may list more (importFormats()). */
@@ -245,7 +245,7 @@ export const AUTOLOCK_CHOICES = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240] as c
 export const normAutoLock = (m: unknown): number => [...AUTOLOCK_CHOICES, 0].includes(Number(m)) && m !== '' && m !== null ? Number(m) : DEFAULT_AUTOLOCK_MIN
 export const normHost = (h: string) => h.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '')
 export const bytesOf = (d: Uint8Array | string): Uint8Array => typeof d === 'string' ? Uint8Array.from(atob(d), (c) => c.charCodeAt(0)) : d
-export const DEFAULT_GEN: GenOptions = { length: 20, lower: true, upper: true, digits: true, symbols: true }
+export const DEFAULT_GEN: GenOptions = { length: 20, lower: true, upper: true, digits: true, symbols: true, avoidAmbiguous: true }
 
 export class NotSignedIn extends Error { constructor() { super('not signed in') } }
 export class Locked extends Error { constructor() { super('locked') } }

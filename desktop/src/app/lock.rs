@@ -24,6 +24,8 @@ pub struct LockUi {
     /// The server ended the session: only the password (a full sign-in) opens the vault now.
     pub ended: bool,
     pub step: Option<Step>,
+    /// The Hello prompt running now was asked for by a paired browser: its answer goes back to the browser.
+    pub from_browser: bool,
     pub has_pin: bool,
     /// The PIN field is showing instead of the password.
     pub pin_mode: bool,
@@ -42,6 +44,7 @@ impl Default for LockUi {
             hello_fails: 0,
             ended: false,
             step: None,
+            from_browser: false,
             has_pin: false,
             pin_mode: false,
             pin: TextEdit::default().secure(),
@@ -126,12 +129,16 @@ pub fn auto_lock_words(i: usize) -> String {
 impl State {
     /// An unlock (or the Hello step) failed: say why, and count it.
     pub fn unlock_failed(&mut self, f: &Fail) {
+        let asked = std::mem::take(&mut self.lock_ui.from_browser);
         if *f == Fail::NotEnabled {
             return self.not_enabled();
         }
         self.problem = Some(f.words());
         if self.screen == Screen::Locked {
             self.lock_ui.failed(f);
+        }
+        if asked {
+            self.browser_unlock_failed(f);
         }
     }
 
