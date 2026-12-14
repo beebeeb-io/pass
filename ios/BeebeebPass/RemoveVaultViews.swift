@@ -12,6 +12,9 @@ struct RemoveVaultView: View {
     @State private var failure: String?
     @State private var working = false
     @State private var typed = ""
+    /// Said when a paste of several words did not hold exactly 12 (nothing was filled), or the box text must be redrawn.
+    @State private var pasteNote: String?
+    @State private var boxGen = 0
     @State private var gate: IdentityRequest?
     @State private var phraseSheet = false
     @StateObject private var shares = ShareModel()
@@ -33,6 +36,12 @@ struct RemoveVaultView: View {
                 if wrong { wrongBanner } else {
                     Text("Enter your master key to confirm. Paste all 12 into any box.").font(.subheadline).foregroundStyle(t.textSecondary)
                 }
+                // The system Paste control reads the clipboard without the "Allow Paste" prompt; the same all-12-or-none rule as the boxes.
+                PasteButton(payloadType: String.self) { strings in
+                    let text = strings.joined(separator: " ")
+                    Task { @MainActor in spread(0, text) }
+                }.labelStyle(.titleAndIcon).accessibilityIdentifier("remove-vault-paste")
+                ErrorLine(text: pasteNote)
                 whereAreTheWords
                 // PI-O70b draws four rows of three; at the accessibility sizes a word does not fit a third of the
                 // width, so the boxes stack in reading order and the screen scrolls.
@@ -111,7 +120,7 @@ struct RemoveVaultView: View {
         return HStack(spacing: 8) {
             Text(verbatim: "\(i + 1)").font(.caption.monospaced()).foregroundStyle(t.textQuaternary)
                 .frame(minWidth: 18, alignment: .trailing).accessibilityHidden(true)
-            TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) }))
+            TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) })).id("\(i)-\(boxGen)")
                 .font(.callout.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(i == 11 ? .go : .next).focused($focus, equals: i)
                 .onSubmit { if i < 11 { focus = i + 1 } else if complete { Task { await remove() } } }
@@ -126,11 +135,20 @@ struct RemoveVaultView: View {
 
     private func spread(_ i: Int, _ v: String) {
         if wrong { wrong = false }
+        if pasteNote != nil, v.split(whereSeparator: { $0.isWhitespace }).count < 2 { pasteNote = nil }
         let parts = v.lowercased().split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "," }).map(String.init)
         if parts.count == 1, v.last?.isWhitespace == true, i < 11 { words[i] = parts[0]; focus = i + 1; return }
         guard parts.count > 1 else { words[i] = v.lowercased().filter { !$0.isWhitespace }; return }
-        for (k, p) in parts.enumerated() where i + k < 12 { words[i + k] = p }
-        focus = min(i + parts.count, 11)
+        // Several words at once is a paste: all 12 fill the 12 boxes from the first, or nothing changes and the screen says
+        // why (a paste at box 5 used to fill only seven boxes, and one the clipboard prompt refused filled none, silently).
+        guard parts.count == 12 else {
+            pasteNote = String(localized: "That paste has \(parts.count) words. Paste all 12 at once; nothing was filled.", comment: "Master key paste, wrong count")
+            boxGen += 1   // redraw the box with its own word, not the pasted text
+            return
+        }
+        pasteNote = nil
+        for (k, p) in parts.enumerated() { words[k] = p }
+        focus = 11
     }
 
     private func remove() async {

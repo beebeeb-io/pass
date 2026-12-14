@@ -194,6 +194,9 @@ struct SecurityView: View {
     @State private var count: Int?
     @State private var confirm: Confirm?
     @State private var err: String?
+    /// The delete flow is pushed by this binding, so Done on its last screen can pop the whole flow from here
+    /// (the environment's dismiss of the info screen left the "We emailed you a link" screen up on iOS 26.5).
+    @State private var deleting = false
     enum Confirm: Identifiable { case pass, all; var id: Self { self } }
     var body: some View {
         List {
@@ -215,7 +218,7 @@ struct SecurityView: View {
                 }
             }
             Section {
-                NavigationLink { DeleteInfoView() } label: { AcctRow(icon: "trash", title: "Delete your Beebeeb account", red: true) }
+                NavigationLink(isActive: $deleting) { DeleteInfoView(close: { deleting = false }) } label: { AcctRow(icon: "trash", title: "Delete your Beebeeb account", red: true) }
                     .accessibilityIdentifier("security-delete").listRowBackground(t.card)
             } header: { head("Delete") } footer: {
                 Text("Permanently destroys your encryption keys and all data. This cannot be undone.").sectionText()
@@ -399,6 +402,8 @@ struct DevicesView: View {
 struct DeleteInfoView: View {
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
+    /// Pops the whole flow from the screen that pushed it; without it the environment's dismiss is used.
+    var close: (() -> Void)?
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var next = false
     private var actions: some View {
@@ -451,7 +456,7 @@ struct DeleteInfoView: View {
         .accountList(t).listSectionSpacing(.compact).navigationTitle("").navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         // Done on the emailed screen closes the whole flow, back to Sign-in and devices.
-        .navigationDestination(isPresented: $next) { DeleteConfirmView(onDone: { dismiss() }) }
+        .navigationDestination(isPresented: $next) { DeleteConfirmView(onDone: { if let close { close() } else { dismiss() } }) }
         .safeAreaInset(edge: .bottom) {
             // At the accessibility sizes the buttons are the last rows of the list, so they never cover the card.
             if !typeSize.isAccessibilitySize {
