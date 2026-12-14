@@ -2,6 +2,7 @@ import os
 import CryptoKit
 import AuthenticationServices
 import Darwin
+import LocalAuthentication
 import Security
 import SwiftUI
 import UIKit
@@ -154,6 +155,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         let hosting = UIHostingController(rootView: root)
         addChild(hosting)
         hosting.view.frame = view.bounds
+        hosting.view.backgroundColor = .systemBackground   // 89: never a transparent (blank) sheet while the first frame renders
         hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(hosting.view)
         hosting.didMove(toParent: self)
@@ -1328,7 +1330,25 @@ final class AutoFillModel: ObservableObject {
         await unlockLocalWithFaceId()
     }
 
+    /// 89: whether the offline vault's Face ID / passcode secret exists, asked WITHOUT any prompt (the context may not
+    /// interact: an existing item answers "interaction not allowed", a missing one "not found"). Same service and account
+    /// as KeyStore's `localBioAccount`; any other answer counts as present so the normal read decides.
+    private static func localSecretExists() -> Bool {
+        let ctx = LAContext()
+        ctx.interactionNotAllowed = true
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                kSecAttrService as String: "io.beebeeb.pass.vault",
+                                kSecAttrAccount as String: "local-bio-secret",
+                                kSecUseDataProtectionKeychain as String: true,
+                                kSecUseAuthenticationContext as String: ctx,
+                                kSecMatchLimit as String: kSecMatchLimitOne]
+        return SecItemCopyMatching(q as CFDictionary, nil) != errSecItemNotFound
+    }
+
     private func unlockLocalWithFaceId() async {
+        // 89: Face ID / passcode unlock never turned on: say so at once. Asking the system to evaluate first left the sheet
+        // waiting on a prompt that has nothing to unlock (no Face ID enrolled, no passcode on the simulator).
+        guard Self.localSecretExists() else { localFaceIdGone = true; noSecret = true; phase = .handOver; return }
         phase = .locked; faceIdFailed = false
         switch await store.localFaceIdSecretResult(reason: unlockReason) {
         case .secret(var secret):
