@@ -4,7 +4,14 @@
 .il:has(.il-body > .empty-state) { display: flex; flex-direction: column; }
 .il-body:has(> .empty-state) { flex: 1; min-height: 60vh; justify-content: center; }
 .il-item { display: flex; align-items: center; position: relative; }
-.il-item + .il-item::before { content: ''; position: absolute; top: 0; left: 54px; right: 0; height: 1px; background: var(--hair); pointer-events: none; }
+.il-item:not(.first)::before { content: ''; position: absolute; top: 0; left: 54px; right: 0; height: 1px; background: var(--hair); pointer-events: none; }
+/* Windowed list (vlist.ts): rows sit in absolutely placed slots, so each row carries its card's look. */
+.vl { flex: none; }
+.il-item { background: var(--card); box-shadow: inset .5px 0 0 var(--hair), inset -.5px 0 0 var(--hair); box-sizing: border-box; }
+.il-item.first { border-radius: var(--card-r) var(--card-r) 0 0; box-shadow: inset .5px 0 0 var(--hair), inset -.5px 0 0 var(--hair), inset 0 .5px 0 var(--hair); }
+.il-item.last { border-radius: 0 0 var(--card-r) var(--card-r); box-shadow: inset .5px 0 0 var(--hair), inset -.5px 0 0 var(--hair), inset 0 -.5px 0 var(--hair); }
+.il-item.first.last { border-radius: var(--card-r); box-shadow: inset 0 0 0 .5px var(--hair); }
+.il-item { overflow: hidden; }
 .il-item .il-row.sel { background: var(--sel); }
 @media (hover: hover) { .il-item:hover .il-row { background: var(--sel); } }
 .il-item .il-row { flex: 1; min-width: 0; border-top: 0 !important; }

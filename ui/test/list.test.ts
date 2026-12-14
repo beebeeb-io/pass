@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { applyFilter, expiryState, listSections, matchesQuery, purgeable, railLetters, typeCounts } from '../src/list.ts'
 import type { Item, ItemRow } from '../src/pass.ts'
+import { offsetsOf, visibleRange } from '../src/app/vlist.ts'
 
 const NOW = Date.UTC(2026, 10, 18)
 const DAY = 86_400_000
@@ -70,4 +71,23 @@ test('expiry rule: card and ID within 60 days or past', () => {
 test('purge: trashed more than 30 days only', () => {
   expect(ids(purgeable(rows, NOW))).toEqual(['Gone'])
   expect(purgeable([row('e', { trashed: NOW - 30 * DAY })], NOW)).toEqual([])
+})
+
+test('windowed list: offsets are prefix sums and the visible range is the rows that touch the viewport plus overscan', () => {
+  const o = offsetsOf([32, 46, 46, 50, 32, 46]) // header, 3 rows, header, row
+  expect(o).toEqual([0, 32, 78, 124, 174, 206, 252])
+  expect(visibleRange(o, 0, 100, 0)).toEqual([0, 3]) // rows 0..2 touch 0..100
+  expect(visibleRange(o, 80, 130, 0)).toEqual([2, 4])
+  expect(visibleRange(o, 80, 130, 1)).toEqual([1, 5])
+  expect(visibleRange(o, 5000, 5600, 2)).toEqual([3, 6]) // scrolled past the end: the last row and its overscan
+  expect(visibleRange(o, 0, 100, 99)).toEqual([0, 6])
+  expect(visibleRange(offsetsOf([]), 0, 100, 3)).toEqual([0, 0])
+  const big = offsetsOf(Array.from({ length: 1300 }, () => 46))
+  const [a, b] = visibleRange(big, 46 * 600, 46 * 600 + 560, 8)
+  expect(b - a).toBeLessThan(30) // 1300 rows, about 20 drawn
+})
+test('filtering with a query is case-insensitive over cached text and keeps title order', () => {
+  const rs = [row('beta site'), row('Alpha'), row('alphabet soup', { urls: ['https://beta.example'] })]
+  expect(ids(applyFilter(rs, { q: 'BETA' }))).toEqual(['alphabet soup', 'beta site'])
+  expect(ids(applyFilter(rs, { q: 'beta' }))).toEqual(['alphabet soup', 'beta site'])
 })
