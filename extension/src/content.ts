@@ -8,6 +8,7 @@ import { classify, formKind } from '../../ui/src/detect.ts'
 import type { FieldInfo, Role } from '../../ui/src/detect.ts'
 import { classifyFill, clickSafe, fillableBox, opensMenu, pickNewPassword } from './detect.ts'
 import type { FillKind, FillRole, KindMsg, KindReply } from './detect.ts'
+import { anchorState } from './card-anchor.ts'
 import { startPasskeyBridge } from './passkeys-content.ts'
 import type { FillPickMsg, MenuItem, Msg, Reply } from './messages.ts'
 
@@ -199,12 +200,6 @@ function place(card: HTMLElement, anchor: HTMLElement, fresh = true) {
   card.style.top = `${Math.min(r.bottom + 4, innerHeight - 60)}px`
 }
 let menuCard: HTMLElement | undefined
-/** Where the card's field is: 'gone' (closes the card) when it left the page, is hidden, or is scrolled fully out of the viewport. */
-export type AnchorState = 'ok' | 'gone'
-export function anchorState(connected: boolean, visibleBox: boolean, r: { left: number; top: number; right: number; bottom: number }, vw: number, vh: number): AnchorState {
-  if (!connected || !visibleBox) return 'gone'
-  return r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw ? 'gone' : 'ok'
-}
 // The open menu card is tied to its field: one observer, a few listeners and a short href check, all set up when a card opens and removed when it closes.
 let unwatchFn: (() => void) | undefined
 function unwatchAnchor() { unwatchFn?.(); unwatchFn = undefined }
