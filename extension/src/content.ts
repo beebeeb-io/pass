@@ -230,7 +230,11 @@ const e2e = typeof BB_E2E === 'string' && !!BB_E2E
 const sinceEvent = (t: number) => String(Math.round(Math.max(0, performance.now() - t)))
 function markTiming(attr: 'shownMs' | 'filledMs', t: number, paint: boolean) {
   if (!e2e || !host) return
-  const set = () => { if (host) host.dataset[attr] = sinceEvent(t) }
+  const set = () => {
+    if (!host) return
+    host.dataset[attr] = sinceEvent(t)
+    if (attr === 'filledMs') { host.dataset.clickedAt = String(Math.round(performance.timeOrigin + t)); host.dataset.filledAt = String(Date.now()) } // epoch ms: the proxy's request log is checked between the two
+  }
   if (paint) requestAnimationFrame(() => requestAnimationFrame(set)) // the frame after the rows were put in
   else set()
 }
@@ -254,7 +258,7 @@ async function openMenu(input: HTMLInputElement, role: Role, t0 = performance.no
     const r = await send({ t: 'fill', vaultId: it.vaultId, id: it.id })
     closeMenu()
     if (r.ok && r.data) { fillLogin(input, r.data.username, r.data.password); markTiming('filledMs', tc, false); void copyCode(it) }
-    else toast(r.error === 'locked' ? 'Pass is locked' : 'Could not fill')
+    else { if (e2e && host) host.dataset.fillError = String(r.error); toast(r.error === 'locked' ? 'Pass is locked' : 'Could not fill') }
   }
 
   if (role === 'new-password') {

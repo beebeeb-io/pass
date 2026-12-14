@@ -20,6 +20,8 @@ const runs = Number(arg('--runs', '10'))
 const label = arg('--label', 'run')
 const also = (arg('--also', '') || '').split(',').filter(Boolean)
 const out = arg('--out')
+const shot = arg('--shot') // PNG of the open card (once)
+let shotDone = false
 const seed = JSON.parse(readFileSync(process.env.SEED ?? join(homedir(), '.local/state/pass-local/seed-big.json'), 'utf8'))
 const req = createRequire(process.env.SELENIUM_MODULE ? join(resolve(process.env.SELENIUM_MODULE), '..', 'x.js') : import.meta.url)
 const { Builder, By, until } = req('selenium-webdriver')
@@ -33,7 +35,7 @@ const COUNTER = process.env.COUNTER ?? 'http://127.0.0.1:3102/count'
 const median = (a) => { const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
 const p90 = (a) => [...a].sort((x, y) => x - y)[Math.max(0, Math.ceil(a.length * 0.9) - 1)]
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const count = async () => (await (await fetch(COUNTER)).json()).requests
+const proxyLog = async () => (await (await fetch(COUNTER)).json()).log
 
 // The page the card opens on: a plain login form on http://localhost:8123 (the seed saved three logins for it).
 const site = http.createServer((_, res) => {
@@ -47,7 +49,8 @@ async function launch() {
     o.setBinary(process.env.FIREFOX_BIN ?? '/Applications/Firefox.app/Contents/MacOS/firefox')
     if (!process.env.HEADED) o.addArguments('-headless')
     o.setPreference('extensions.webextensions.uuids', JSON.stringify({ 'pass@beebeeb.io': FF_UUID }))
-    const svc = new firefox.ServiceBuilder(process.env.GECKODRIVER ?? join(homedir(), '.cache/selenium/geckodriver/mac-arm64/0.37.1/geckodriver'))
+    // --allow-system-access: Firefox refuses navigation to moz-extension:// from WebDriver, so the extension pages are opened from the chrome context
+    const svc = new firefox.ServiceBuilder(process.env.GECKODRIVER ?? join(homedir(), '.cache/selenium/geckodriver/mac-arm64/0.37.1/geckodriver')).addArguments('--allow-system-access')
     const d = await new Builder().forBrowser('firefox').setFirefoxOptions(o).setFirefoxService(svc).build()
     await d.installAddon(resolve(here, '../../dist-firefox'), true)
     return { d, ext: `moz-extension://${FF_UUID}` }
@@ -60,27 +63,54 @@ async function launch() {
   return { d, ext: `chrome-extension://${CHROME_ID}` }
 }
 
+/** Opens an extension page in a new tab and switches to it. */
+async function openTab(d, url) {
+  if (browser !== 'firefox') { await d.switchTo().newWindow('tab'); await d.get(url); return }
+  const before = await d.getAllWindowHandles()
+  await d.setContext(firefox.Context.CHROME)
+  await d.executeScript('const t = gBrowser.addTab(arguments[0], { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() }); gBrowser.selectedTab = t;', url)
+  await d.setContext(firefox.Context.CONTENT)
+  for (let i = 0; i < 100; i++) {
+    const now = await d.getAllWindowHandles()
+    const fresh = now.find((h) => !before.includes(h))
+    if (fresh) { await d.switchTo().window(fresh); return }
+    await sleep(50)
+  }
+  throw new Error('the extension page did not open')
+}
+
 async function signIn(d, ext) {
-  await d.get(`${ext}/popup.html`)
+  const first = (await d.getAllWindowHandles())[0]
+  await sleep(2000) // the extension's worker is up
+  await openTab(d, `${ext}/popup.html`)
   const email = await d.wait(until.elementLocated(By.css('input[type=email]')), 20000)
   await email.sendKeys(seed.email)
   await d.findElement(By.css('input[type=password]')).sendKeys(seed.password)
   await d.findElement(By.css('button.primary')).click()
-  const phrase = await d.wait(until.elementLocated(By.css('textarea')), 60000)
-  await phrase.sendKeys(seed.phrase)
-  await d.findElement(By.css('button.primary')).click()
-  await d.wait(until.elementLocated(By.css('button.row')), 120000)
+  const next = await d.wait(until.elementLocated(By.css('textarea, button.row, .error:not([hidden])')), 60000)
+  if ((await next.getTagName()) === 'textarea') {
+    await next.sendKeys(seed.phrase)
+    await d.findElement(By.css('button.primary')).click()
+  }
+  try { await d.wait(until.elementLocated(By.css('button.row')), 120000) } catch (e) {
+    throw new Error(`sign-in did not reach the list; the page says: ${(await d.findElement(By.css('body')).getText()).slice(0, 900)}`)
+  }
+  await d.close(); await d.switchTo().window(first)
 }
 
 const HOST = `return [...document.documentElement.children].find((e) => e.hasAttribute('popover') && e.dataset.shownMs !== undefined) || null`
-async function pollHost(d, attr, ms = 15000) {
+async function pollHost(d, attr, ms = 40000) {
   const t = Date.now()
+  let seen = ''
   while (Date.now() - t < ms) {
+    if (attr === 'filledMs') seen = (await d.executeScript(`const h = (function(){ ${HOST} })(); const c = h && h.shadowRoot && h.shadowRoot.querySelector('.card'); return c ? c.textContent.slice(0, 80) : ''`)) || seen
     const v = await d.executeScript(`const h = (function(){ ${HOST} })(); return h ? (h.dataset.${attr} ?? null) : null`)
     if (v !== null) return Number(v)
     await sleep(15)
   }
-  throw new Error(`no ${attr} within ${ms} ms`)
+  const dump = await d.executeScript(`return [...document.documentElement.children].map((e) => e.tagName + (e.shadowRoot ? ' shadow: ' + (e.shadowRoot.querySelector('.card') || {}).textContent : '') + ' ' + JSON.stringify(e.dataset)).join(' | ')`)
+  if (globalThis.__probe) console.log('worker probe:', await globalThis.__probe().catch((e) => String(e)))
+  throw new Error(`no ${attr} within ${ms} ms; the card said last: ${seen}; the page has: ${dump}`)
 }
 
 async function oneRun(d) {
@@ -90,23 +120,24 @@ async function oneRun(d) {
   await d.actions().move({ origin: user }).click().perform()
   const shown = await pollHost(d, 'shownMs')
   await sleep(700) // the card ignores clicks for its first 500 ms
+  if (shot && !shotDone) { shotDone = true; writeFileSync(shot, await d.takeScreenshot(), 'base64') }
   const host = await d.executeScript(`return (function(){ ${HOST} })()`)
   const root = await host.getShadowRoot()
   const tile = await root.findElement(By.css('.tile'))
-  const n0 = await count()
   await d.actions().move({ origin: tile }).click().perform()
   const filled = await pollHost(d, 'filledMs')
-  const n1 = await count()
+  const at = await d.executeScript(`const h = (function(){ ${HOST} })(); return [Number(h.dataset.clickedAt), Number(h.dataset.filledAt)]`)
+  const inside = (await proxyLog()).filter((x) => x.t >= at[0] && x.t <= at[1]).map((x) => x.req)
+  if (inside.length) console.log(`    request between click and fill: ${inside.join(', ')}`)
   const value = await d.executeScript(`return document.querySelector('input[name=user]').value`)
   if (!value) throw new Error('the field is empty after the fill')
-  return { shown, filled, requests: n1 - n0 }
+  return { shown, filled, requests: inside.length }
 }
 
 async function readyOf(d, url, attr) {
   const t = await d.getAllWindowHandles()
-  await d.switchTo().newWindow('tab')
+  await openTab(d, url)
   try {
-    await d.get(url)
     const t0 = Date.now()
     while (Date.now() - t0 < 20000) {
       const v = await d.executeScript(`return document.body && document.body.dataset.${attr} || null`)
@@ -118,15 +149,23 @@ async function readyOf(d, url, attr) {
 }
 
 const { d, ext } = await launch()
+globalThis.__probe = async () => { // when a card never fills: does the worker answer at all?
+  const keep = await d.getWindowHandle()
+  await openTab(d, `${ext}/popup.html`)
+  try {
+    return await d.executeAsyncScript(`const done = arguments[arguments.length - 1]; const t = setTimeout(() => done('no answer in 8 s'), 8000); chrome.runtime.sendMessage({ t: 'popup', op: 'state', args: [] }, (r) => { clearTimeout(t); done(JSON.stringify(r)) })`)
+  } finally { await d.close(); await d.switchTo().window(keep) }
+}
 const res = { label, browser, runs, shown: [], filled: [], requests: [], popup: [], vault: [] }
 try {
   await signIn(d, ext)
-  await sleep(3000)
+  await sleep(500) // the popup's health report (started on open) waits for 20 s without a card or fill request, and these runs keep the worker busy
   await oneRun(d).catch(() => {}) // warm-up: the first card after unlock may start the live socket
-  await sleep(1500)
+  await sleep(500)
   for (let i = 0; i < runs; i++) {
     const r = await oneRun(d)
     res.shown.push(r.shown); res.filled.push(r.filled); res.requests.push(r.requests)
+    await sleep(5000) // the fill's bookkeeping (use count, change events; it starts after 1.5 s without a request) is done before the next run
     console.log(`  run ${i + 1}: card ${r.shown.toFixed(0)} ms, fill ${r.filled.toFixed(0)} ms, requests ${r.requests}`)
   }
   if (also.includes('popup')) for (let i = 0; i < runs; i++) { const v = await readyOf(d, `${ext}/popup.html`, 'readyMs'); if (v !== undefined) res.popup.push(v) }

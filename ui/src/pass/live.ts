@@ -44,6 +44,9 @@ export function emitVaultChanged(vaultId: string): void {
 export const apiRoot = (base: string): string => base.replace(/\/+$/, '').replace(/\/api$/, '')
 
 const running = new WeakMap<PassCore, () => void>()
+/** Cores whose socket is open right now (set on open, cleared on close and stop): while it is, a "vault changed" event reaches us, so a cached list is current. */
+const connected = new WeakSet<PassCore>()
+export const isLive = (core: PassCore): boolean => connected.has(core)
 const hooked = new WeakSet<PassCore>()
 const STABLE_MS = 10_000
 
@@ -64,6 +67,7 @@ export function ensureLive(core: PassCore, known: () => string[] = () => []): vo
     stopped = true
     if (timer) clearTimeout(timer)
     running.delete(core)
+    connected.delete(core)
     const w = ws; ws = undefined
     if (w) { w.onopen = w.onmessage = w.onclose = w.onerror = null; try { w.close() } catch { /* already closed */ } }
   }
@@ -87,9 +91,10 @@ export function ensureLive(core: PassCore, known: () => string[] = () => []): vo
     try { sock = open(`${w.liveUrl(apiRoot(host.apiBase ?? API_URL))}?token=${encodeURIComponent(token)}`) } catch { return void retry(w) }
     ws = sock
     let done = false
-    const lost = () => { if (done || stopped) return; done = true; ws = undefined; try { sock.close() } catch { /* gone */ } void retry(w, openedAt) }
+    const lost = () => { connected.delete(core); if (done || stopped) return; done = true; ws = undefined; try { sock.close() } catch { /* gone */ } void retry(w, openedAt) }
     sock.onopen = () => {
       openedAt = Date.now()
+      connected.add(core)
       for (const id of known()) emitVaultChanged(id) // one refresh per loaded vault after each (re)connect; a vault not loaded yet gets a full pull
     }
     sock.onmessage = (e) => {

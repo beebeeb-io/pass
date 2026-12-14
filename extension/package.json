@@ -8,6 +8,7 @@
     "build:firefox": "bun run build.ts --firefox",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
+    "speed": "node scripts/speed/measure.mjs",
     "package:store": "STORE=chrome bash scripts/package-store.sh",
     "package:edge": "STORE=edge bash scripts/package-store.sh"
   },
