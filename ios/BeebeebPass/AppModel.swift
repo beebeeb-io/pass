@@ -352,6 +352,7 @@ final class AppModel: ObservableObject {
         defer { KeyStore.wipe(&secret) }
         faceIdFailed = false
         let matchedAt = Date()
+        Signpost.begin("unlock-to-list")
         let s = session, device = store.deviceId, st = store
         guard let ahead = await unlockSession({ try st.unlockWithSecret(s, slot: .bio, sealed: sealedBio, secret: secret, sealedSession: sealedSession, deviceId: device) }) else {
             if session.lockState() == "vault_closed" { await signOut() }
@@ -405,6 +406,7 @@ final class AppModel: ObservableObject {
     func unlock(password: String) async {
         guard let sealed = store.sealed, let sealedSession = store.sealedSession else { stage = .signedOut; return }
         let s = session, device = store.deviceId
+        Signpost.begin("unlock-to-list")
         guard let ahead = await unlockSession({ try s.unlockPassword(sealed: sealed, password: password, sealedSession: sealedSession, deviceId: device) }) else {
             let a = session.attemptState()
             if a.waitUntilMs > 0 { unlockWait = Date(timeIntervalSince1970: Double(a.waitUntilMs) / 1000) }

@@ -1,6 +1,33 @@
-#if DEBUG
 import Foundation
 import os
+
+/// pass-ios-launch 90: os_signpost intervals for Instruments (points of interest, subsystem io.beebeeb.pass.timing, category launch),
+/// kept in Release too (names and milliseconds only, no item data). `end` without a `begin` does nothing, so a call at the
+/// list's first render costs nothing once the interval is closed. The milliseconds also go to the log as "t90 <name> ms=".
+enum Signpost {
+    private static let poster = OSSignposter(subsystem: "io.beebeeb.pass.timing", category: "launch")
+    private static let log = Logger(subsystem: "io.beebeeb.pass.timing", category: "launch")
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var open: [String: (OSSignpostIntervalState, UInt64)] = [:]
+
+    /// Names in use: "cold-start-to-list", "unlock-to-list", "item-open", "edit-save", "search-key".
+    static func begin(_ name: StaticString) {
+        let key = "\(name)"
+        let st = poster.beginInterval(name)
+        lock.lock(); open[key] = (st, DispatchTime.now().uptimeNanoseconds); lock.unlock()
+    }
+
+    static func end(_ name: StaticString) {
+        let key = "\(name)"
+        lock.lock(); let o = open.removeValue(forKey: key); lock.unlock()
+        guard let (st, t0) = o else { return }
+        poster.endInterval(name, st)
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000
+        log.notice("t90 \(key, privacy: .public) ms=\(ms, format: .fixed(precision: 1), privacy: .public)")
+    }
+}
+
+#if DEBUG
 
 /// pass-ios-items-autofill 07 measurement: milliseconds only, subsystem io.beebeeb.pass.timing, category perf.
 /// A watchdog thread asks the main queue to answer every 10 ms; an answer later than 40 ms is logged as a hang with

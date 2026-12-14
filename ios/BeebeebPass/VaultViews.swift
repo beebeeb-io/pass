@@ -468,13 +468,14 @@ struct FocusedItemView: View {
     @EnvironmentObject var app: AppModel
     let row: VaultItem
     @State private var ready = false
+    init(row: VaultItem) { self.row = row; Signpost.begin("item-open") }
     var body: some View {
         Group {
             if ready { ItemView(row: row) } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
         // The item shows at once from `row`; making its vault the selected one and reloading that vault never blocks it (measured: 250 ms of
         // spinner on 1000 items offline, a network pull more when synced).
-        .task { Perf.mark("item.open"); app.focusNow(vaultOf: row); ready = true; Perf.mark("item.ready") }
+        .task { Perf.mark("item.open"); app.focusNow(vaultOf: row); ready = true; Perf.mark("item.ready"); await Task.yield(); Signpost.end("item-open") }
     }
 }
 

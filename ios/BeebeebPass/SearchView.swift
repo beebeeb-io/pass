@@ -25,6 +25,7 @@ struct SearchView: View {
     @State private var query = ""
     @State private var tokens: [SearchToken] = []
     @State private var results: [VaultItem] = []
+    @State private var pause: Task<Void, Never>?
     #if DEBUG
     @State private var lastMs = ""   // the proof reads the time of the last key from the accessibility tree
     #endif
@@ -76,7 +77,16 @@ struct SearchView: View {
                 guard !typed else { return }
                 Task { try? await Task.sleep(for: .milliseconds(150)); focused = true }
             }
-            .onChange(of: query) { _, _ in recompute(timed: true) }
+            // 100 ms pause in typing before the filter runs (pass-ios-launch 90); an emptied field answers at once.
+            .onChange(of: query) { _, q in
+                pause?.cancel()
+                if q.trimmingCharacters(in: .whitespaces).isEmpty { recompute(timed: true); return }
+                pause = Task {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    guard !Task.isCancelled else { return }
+                    recompute(timed: true)
+                }
+            }
             .onChange(of: tokens) { _, _ in recompute(timed: false) }
             .onChange(of: index.scope) { _, _ in recompute(timed: false) }
             .onChange(of: index.all.count) { _, _ in recompute(timed: false) }
@@ -89,6 +99,8 @@ struct SearchView: View {
 
     private func recompute(timed: Bool) {
         let start = DispatchTime.now().uptimeNanoseconds
+        if timed { Signpost.begin("search-key") }
+        defer { if timed { Signpost.end("search-key") } }
         results = typed ? index.search(query, types: types, hasCode: hasCode).filter { !tokens.contains(.favorite) || $0.item.favorite } : []
         if timed {
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000

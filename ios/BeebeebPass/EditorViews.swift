@@ -257,6 +257,8 @@ extension AppModel {
     /// Seals and saves through the session into the draft's vault, then reloads the list. True on success.
     func save(_ d: Draft) async -> Bool {
         guard let vault = d.vaultId ?? selected?.id else { return false }
+        Signpost.begin("edit-save")
+        defer { Signpost.end("edit-save") }
         let raw = EditorDraft.stored(d, now: Int64(Date().timeIntervalSince1970 * 1000))
         guard let data = try? JSONSerialization.data(withJSONObject: raw), let json = String(data: data, encoding: .utf8) else { return false }
         let s = session, id = d.itemId, rev = d.revision

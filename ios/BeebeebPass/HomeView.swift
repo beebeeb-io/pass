@@ -68,6 +68,10 @@ struct HomeView: View {
     @State private var healthStarted = false
     @State private var reported = 0
     @State private var query = ""
+    /// The query the list filters by: `query` after a 100 ms pause in typing (pass-ios-launch 90: every key rebuilt up to 1243 rows, so a fast
+    /// typist ran one rebuild per key). Cleared at once when the field empties, so the full list is back without a wait.
+    @State private var applied = ""
+    @State private var pause: Task<Void, Never>?
 
     /// The one vault Home shows, when the account menu picked one; nil for All vaults.
     private var scopeName: String? {
@@ -89,12 +93,12 @@ struct HomeView: View {
         return appItems
     }
     private var homeHits: [VaultItem] {
-        if !index.all.isEmpty { return index.search(query, types: [], hasCode: false) }
+        if !index.all.isEmpty { return index.search(applied, types: [], hasCode: false) }
         let hits = index.all.isEmpty ? appItems : index.all
-        let q = VaultIndex.fold(query.trimmingCharacters(in: .whitespaces))
+        let q = VaultIndex.fold(applied.trimmingCharacters(in: .whitespaces))
         return hits.filter { VaultIndex.searchText($0.item).localizedCaseInsensitiveContains(q) }
     }
-    private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var searching: Bool { !applied.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
         let _ = Perf.loopCheck("HomeView")
@@ -190,14 +194,24 @@ struct HomeView: View {
         let loading = index.loading
         // The rows are a separate Equatable view that does not observe the AppModel: Home's body re-ran 8 to 20 times around an
         // unlock or an item open (every AppModel publish), and each run diffed all 1000 rows (measured, pass-ios-items-autofill 07).
-        return HomeList(items: items, recent: recent, hits: hits, query: query, searching: searching, loading: loading, app: app, shares: shares)
+        return HomeList(items: items, recent: recent, hits: hits, query: applied, searching: searching, loading: loading, app: app, shares: shares)
             .equatable()
             .searchable(text: $query, prompt: Text("Search \(caption)"))
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .overlay {
                 if searching && hits.isEmpty && !loading {
-                    ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
+                    ContentUnavailableView.search(text: applied.trimmingCharacters(in: .whitespaces))
+                }
+            }
+            .onChange(of: query) { _, q in
+                pause?.cancel()
+                if q.trimmingCharacters(in: .whitespaces).isEmpty { applied = q; return }
+                Signpost.begin("search-key")
+                pause = Task {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    guard !Task.isCancelled else { return }
+                    applied = q
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -252,6 +266,8 @@ private struct HomeList: View, Equatable {
 
     var body: some View {
         let _ = Perf.body("HomeList", items.count)
+        let _ = items.isEmpty ? () : { Signpost.end("unlock-to-list"); Signpost.end("cold-start-to-list") }()
+        let _ = searching ? Signpost.end("search-key") : ()
         List {
             if searching {
                 if items.isEmpty && loading { loadingRow }

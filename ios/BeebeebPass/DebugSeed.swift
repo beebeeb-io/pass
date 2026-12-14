@@ -44,7 +44,15 @@ enum DebugSeed {
                     item("login", "Studio Wiki", [f("username", "text", "anna"), f("password", "hidden", "wiki-wiki-2026")], url: "wiki.northwind.studio"),
                     item("note", "Deploy keys", [f("API_TOKEN", "hidden", "tok_123"), f("REGISTRY_TOKEN", "hidden", "tok_456")]),
                 ]
-                for s2 in seeds { _ = try s.saveItem(vaultId: vault.id, itemId: newId(), itemJson: s2, baseRevision: 0) }
+                // BB_SEED_COUNT=1243 (pass-ios-launch 90): extra generated logins up to that many items in all, for the lag measurement.
+                var more: [String] = []
+                if let n = Int(env["BB_SEED_COUNT"] ?? ""), n > seeds.count {
+                    for i in 0..<(n - seeds.count) {
+                        let host = "site\(i % 400).example\(i % 7).com"
+                        more.append(item("login", "Seed login \(i) \(host)", [f("username", "text", "user\(i)@example.com"), f("password", "hidden", "pw-\(i)-Zk3q9x")], url: host, totp: i % 9 == 0 ? "JBSWY3DPEHPK3PXP" : nil, notes: "seeded"))
+                    }
+                }
+                for s2 in seeds + more { _ = try s.saveItem(vaultId: vault.id, itemId: newId(), itemJson: s2, baseRevision: 0) }
                 s.signOut()
                 return "phrase: \(phrase)\n"
             } catch { return "error: \(AppModel.message(error)) (\(error))\n" }
