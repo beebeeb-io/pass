@@ -192,17 +192,44 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '', 
 function header() {
   const h = el('div', 'hd'); const w = el('span'); w.append('beebeeb', el('span', 'io', '.io')); h.append(typeof document.createElementNS === 'function' ? logoMark(16, AMBER) : el('span', 'dot', 'b'), w, el('span', 'p', 'Pass')); return h
 }
-function place(card: HTMLElement, anchor: HTMLElement) {
-  openedAt = Date.now()
+function place(card: HTMLElement, anchor: HTMLElement, fresh = true) {
+  if (fresh) openedAt = Date.now()
   const r = anchor.getBoundingClientRect()
   card.style.left = `${Math.max(8, Math.min(r.left, innerWidth - 328))}px`
   card.style.top = `${Math.min(r.bottom + 4, innerHeight - 60)}px`
 }
 let menuCard: HTMLElement | undefined
+/** Where the card's field is: 'gone' (closes the card) when it left the page, is hidden, or is scrolled fully out of the viewport. */
+export type AnchorState = 'ok' | 'gone'
+export function anchorState(connected: boolean, visibleBox: boolean, r: { left: number; top: number; right: number; bottom: number }, vw: number, vh: number): AnchorState {
+  if (!connected || !visibleBox) return 'gone'
+  return r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw ? 'gone' : 'ok'
+}
+// The open menu card is tied to its field: one observer, a few listeners and a short href check, all set up when a card opens and removed when it closes.
+let unwatchFn: (() => void) | undefined
+function unwatchAnchor() { unwatchFn?.(); unwatchFn = undefined }
+function watchAnchor(card: HTMLElement, input: HTMLInputElement) {
+  unwatchAnchor()
+  const href = location.href
+  const check = () => {
+    if (menuCard !== card) return unwatchAnchor()
+    const r = input.getBoundingClientRect()
+    const s = anchorState(input.isConnected, input.isConnected && visible(input), r, innerWidth, innerHeight)
+    if (s === 'gone' || location.href !== href) closeMenu()
+    else place(card, input, false)
+  }
+  const mo = new MutationObserver(check)
+  mo.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden', 'open', 'disabled'] })
+  const timer = window.setInterval(check, 400) // pushState raises no event in this world; the address is compared here
+  const evs = ['scroll', 'resize', 'popstate', 'hashchange']
+  for (const e of evs) window.addEventListener(e, check, { capture: true, passive: true })
+  unwatchFn = () => { mo.disconnect(); clearInterval(timer); for (const e of evs) window.removeEventListener(e, check, true) }
+}
 let menuApi: { focus: () => void; fill: () => void } | undefined
 let dismissed = false
 const closeMenu = (back = false) => {
   const had = !!menuCard
+  unwatchAnchor()
   menuCard?.remove(); menuCard = undefined; menuApi = undefined
   if (had && back) { dismissed = true; try { menuFor?.focus() } catch { /* gone */ } }
 }
@@ -245,7 +272,7 @@ async function openMenu(input: HTMLInputElement, role: Role, t0 = performance.no
   const card = el('div', 'card'); menuCard = card
   card.append(header())
   const body = el('div'); card.append(body)
-  ui().append(card); place(card, input)
+  ui().append(card); place(card, input); watchAnchor(card, input)
 
   const addFoot = (never = true) => {
     if (!never) return
@@ -350,7 +377,7 @@ async function openKindMenu(input: HTMLInputElement, kind: FillKind) {
   const card = el('div', 'card'); menuCard = card
   card.append(header())
   const body = el('div'); card.append(body)
-  ui().append(card); place(card, input)
+  ui().append(card); place(card, input); watchAnchor(card, input)
   const r = await sendKind({ t: 'listKind', kind })
   if (menuCard !== card) return
   if (r.never) { neverHere = true; closeMenu(); return }
