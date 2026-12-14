@@ -2,8 +2,8 @@
 //! connection's peer is checked: same uid, and on macOS in release the Team ID signature (see `peer`).
 //! `protect` is the identity: the pair file is 0600 in the user's data dir.
 //!
-//! Release builds keep this link OFF unless the `unix-link` feature is set: on macOS the sandboxed app and
-//! the browser-spawned host never share a socket path, and the pair key sits in clear in browser-pairs.json,
+//! Release builds keep this link OFF unless the `unix-link` feature is set: on macOS the app and host meet in the
+//! app group container (see `default_endpoint`), and the pair key sits in clear in browser-pairs.json,
 //! so a same-uid reader could open the vault. Debug builds (and tests) have it on.
 
 use std::io::{self, Read, Write};
@@ -43,7 +43,48 @@ pub struct UnixAcceptor(UnixListener);
 
 pub struct UnixConn(UnixStream);
 
+/// The user's real home directory from the account database. A sandboxed app's $HOME is its container, so
+/// it is not used on macOS.
+#[cfg(target_os = "macos")]
+fn real_home() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0u8; 4096];
+    // SAFETY: zeroed passwd is a valid out-parameter for getpwuid_r.
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut out: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: all pointers are valid for the call; buf outlives the borrowed pw_dir read below.
+    let rc = unsafe {
+        libc::getpwuid_r(
+            super::peer::own_uid(),
+            &mut pw,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            &mut out,
+        )
+    };
+    if rc != 0 || out.is_null() || pw.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: pw_dir points to a NUL-terminated string inside buf.
+    let dir = unsafe { std::ffi::CStr::from_ptr(pw.pw_dir) };
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())))
+}
+
+/// The app group container both the sandboxed app and the browser-spawned host can reach (macOS).
+pub(crate) fn group_socket(home: &std::path::Path, team: &str) -> PathBuf {
+    home.join("Library")
+        .join("Group Containers")
+        .join(format!("{team}.io.beebeeb.pass"))
+        .join("pass.sock")
+}
+
 pub(crate) fn default_endpoint() -> String {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = real_home() {
+        return group_socket(&home, super::peer::TEAM_ID)
+            .to_string_lossy()
+            .into_owned();
+    }
     match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d).join("io.beebeeb.pass").join("pass.sock"),
         None => std::env::temp_dir()
@@ -247,6 +288,15 @@ mod tests {
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::Unsupported
+        );
+    }
+
+    #[test]
+    fn group_socket_path() {
+        let p = group_socket(std::path::Path::new("/Users/u"), "R8352WDJJR");
+        assert_eq!(
+            p,
+            PathBuf::from("/Users/u/Library/Group Containers/R8352WDJJR.io.beebeeb.pass/pass.sock")
         );
     }
 
