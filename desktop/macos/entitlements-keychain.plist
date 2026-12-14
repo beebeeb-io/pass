@@ -10,5 +10,7 @@
     <key>com.apple.developer.team-identifier</key><string>R8352WDJJR</string>
     <key>keychain-access-groups</key>
     <array><string>R8352WDJJR.io.beebeeb.pass</string></array>
+    <key>com.apple.security.application-groups</key>
+    <array><string>R8352WDJJR.io.beebeeb.pass</string></array>
 </dict>
 </plist>
