@@ -170,3 +170,32 @@ struct ContinueAsView: View {
         }
     }
 }
+
+/// Signed in with email and password on an account with no plan (journey map B, section 3): the paywall comes before
+/// "Set up this device". A plan (or Use offline) is chosen first; only a plan leads on to the key restore.
+struct PlanGateView: View {
+    @EnvironmentObject var app: AppModel
+    @StateObject private var m: UpgradeModel
+    @Environment(\.theme) private var t
+    init(app: AppModel) {
+        let model = UpgradeModel(app: app)
+        model.refusedWrite = true   // a purchase only closes the paywall; here that is the onChange below
+        _m = StateObject(wrappedValue: model)
+    }
+    var body: some View {
+        NavigationStack {
+            PaywallStep(m: m, store: app.plans, close: { Task { await app.signOut() } })
+                .padding(.horizontal, 20).padding(.bottom, 12)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    Button { Task { await app.signOut(); app.showSignIn = false; app.startLocalSetup() } } label: {
+                        Text("Use offline").font(.headline).multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity).frame(minHeight: 44)
+                            .contentShape(RoundedRectangle(cornerRadius: Radius.lg))
+                    }.foregroundStyle(t.textSecondary).accessibilityIdentifier("paywall-use-offline")
+                    .padding(.horizontal, 20).background(t.surface)
+                }
+        }
+        .onChange(of: app.plans.delivered) { _, _ in app.planGate = false }   // the server took the purchase: keys next
+        .accessibilityIdentifier("plan-gate")
+    }
+}

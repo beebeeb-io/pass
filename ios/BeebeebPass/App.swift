@@ -46,7 +46,7 @@ struct BeebeebPassApp: App {
                     case .localLocked: LocalLockedView()
                     case .signUp: SignUpView()
                     case .secondFactor: SecondFactorView()
-                    case .recovery: RecoveryView()
+                    case .recovery: if model.planGate { PlanGateView(app: model) } else { RecoveryView() }
                     case .faceIdOffer: FaceIdOfferView()
                     case .autofillOffer: AutoFillOfferView()
                     case .locked: UnlockView()
