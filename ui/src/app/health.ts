@@ -20,6 +20,24 @@ const CATS: { view: View; key: keyof HealthReport; ic: string }[] = [
 ]
 const flat = (r: HealthReport, k: keyof HealthReport): string[] => (k === 'reused' ? r.reused.flat() : (r[k] as string[]))
 
+/** Items needing attention: each item counted once, however many checks it fails. */
+export function issueCount(rep: HealthReport): number {
+  return new Set([...rep.weak, ...rep.reused.flat(), ...rep.http, ...rep.missing2fa, ...rep.old, ...rep.breached]).size
+}
+
+const counts = new WeakMap<Ctx, number>() // the sidebar badge: fetched once per unlock, refreshed by a rerun
+const asked = new WeakSet<Ctx>()
+/** The Health row's count: cached per unlock; the first call asks the worker's report once and calls `redraw` when it lands. */
+export function sideHealthCount(ctx: Ctx, redraw: () => void): number | undefined {
+  if (!asked.has(ctx)) {
+    asked.add(ctx)
+    void ctx.pass.healthReport(ctx.vaults.map((v) => v.id)).then((rep) => { counts.set(ctx, issueCount(rep)); redraw() }).catch(() => { /* optional */ })
+  }
+  return counts.get(ctx)
+}
+let onCount: (() => void) | undefined
+export const onHealthCount = (fn: () => void) => { onCount = fn }
+
 const results = new WeakMap<Ctx, Result>() // one check per unlock; going into a list and back does not re-run it
 
 /** Only logins with a saved password are ever inspected; cards, API keys and notes never count. */
@@ -69,6 +87,7 @@ async function run(ctx: Ctx): Promise<Result> {
   const report = await ctx.pass.healthReport(ctx.vaults.map((v) => v.id))
   const r = { report, index, total: inspected.size, inspected, at: Date.now() }
   results.set(ctx, r)
+  counts.set(ctx, issueCount(report)); onCount?.()
   return r
 }
 

@@ -14,7 +14,7 @@ import { editPanel } from './editor.ts'
 import { emergencyPanel } from './emergency.ts'
 import { exportPanel } from './export.ts'
 import { generatorPanel } from './generator.ts'
-import { healthPanel } from './health.ts'
+import { healthPanel, onHealthCount, sideHealthCount } from './health.ts'
 import { historyPanel } from './history.ts'
 import { importPanel } from './import.ts'
 import { itemPanel, revealed } from './item.ts'
@@ -326,6 +326,13 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   }
   const tool = (ic: string, label: string, p: Panel) => navBtn(ic, label, panel.k === p.k, () => lgo(p))
 
+  onHealthCount(() => drawSide())
+  function healthRow() {
+    const n = sideHealthCount(ctx, drawSide)
+    const b = navBtn('sh-heart', t('shell.health'), panel.k === 'health', () => lgo({ k: 'health' }), n || undefined)
+    if (n && n > 99) b.querySelector('.cnt')!.textContent = '99+'
+    return b
+  }
   function drawSide() {
     const f = filt()
     const typed = (ty: ItemType) => nav(TYPE_ICON[ty]!, t(`shell.type.${ty}`), { type: ty }, count((r) => live(r) && r.item.type === ty))
@@ -343,7 +350,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
         nav('trash', t('shell.trash'), { trash: true }, count((r) => !!r.item.trashed)))] : []),
       ...vaultRows(),
       h('div', { class: 'sec' }, t('shell.tools')),
-      tool('sh-heart', t('shell.health'), { k: 'health' }),
+      healthRow(),
       tool('sh-send', t('shell.send'), { k: 'send' }),
       tool('sh-users', t('shell.shared'), { k: 'shared' }),
       tool('lock', t('shell.emergency'), { k: 'emergency' }),
