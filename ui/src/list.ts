@@ -2,17 +2,29 @@
 import { hostOf, urlMatches } from './detect.ts'
 import type { Item, ItemRow, ItemType, UsedMap } from './pass.ts'
 
+/** One collator for every title sort: `localeCompare` with options builds a new one per call, which is slow on 1000+ rows. */
+const collator = new Intl.Collator(undefined, { sensitivity: 'base' })
+const titleOrder = (a: string, b: string) => collator.compare(a, b)
+
+/** Lower-cased search text of an item, built once per item object (the lists re-filter on every key). */
+const popupHay = new WeakMap<Item, string[]>()
+const hayOf = (item: Item): string[] => {
+  let h = popupHay.get(item)
+  if (!h) {
+    h = [item.title, ...item.urls, ...item.fields.map((f) => f.name),
+      ...item.fields.filter((f) => f.kind !== 'hidden' && f.name.toLowerCase().includes('user')).map((f) => f.value),
+    ].map((s) => s.toLowerCase())
+    popupHay.set(item, h)
+  }
+  return h
+}
+
 export function filterItems(rows: ItemRow[], type: ItemType | 'all', q: string): ItemRow[] {
   const n = q.trim().toLowerCase()
   return rows
     .filter((r) => type === 'all' || r.item.type === type)
-    .filter((r) =>
-      !n ||
-      [r.item.title, ...r.item.urls, ...r.item.fields.map((f) => f.name),
-        ...r.item.fields.filter((f) => f.kind !== 'hidden' && f.name.toLowerCase().includes('user')).map((f) => f.value),
-      ].some((s) => s.toLowerCase().includes(n)),
-    )
-    .sort((a, b) => a.item.title.localeCompare(b.item.title, undefined, { sensitivity: 'base' }))
+    .filter((r) => !n || hayOf(r.item).some((s) => s.includes(n)))
+    .sort((a, b) => titleOrder(a.item.title, b.item.title))
 }
 
 export function groupByLetter(rows: ItemRow[]): [string, ItemRow[]][] {
@@ -20,7 +32,8 @@ export function groupByLetter(rows: ItemRow[]): [string, ItemRow[]][] {
   for (const r of rows) {
     const c = r.item.title.trim()[0]?.toUpperCase() ?? '#'
     const k = /[A-Z]/.test(c) ? c : '#'
-    m.set(k, [...(m.get(k) ?? []), r])
+    const g = m.get(k)
+    if (g) g.push(r); else m.set(k, [r])
   }
   return [...m.entries()]
 }
@@ -103,11 +116,16 @@ const usernames = (item: Item): string[] =>
   item.fields.filter((f) => f.kind !== 'hidden' && /user|email/i.test(f.name) && f.value).map((f) => f.value)
 
 /** Query over title, username, urls, field names and tags (never hidden values). */
+const queryHay = new WeakMap<Item, string[]>()
 export function matchesQuery(item: Item, q: string): boolean {
   const n = norm(q)
   if (!n) return true
-  return [item.title, ...usernames(item), ...item.urls, ...item.fields.map((f) => f.name), ...(item.tags ?? [])]
-    .some((s) => s.toLowerCase().includes(n))
+  let h = queryHay.get(item)
+  if (!h) {
+    h = [item.title, ...usernames(item), ...item.urls, ...item.fields.map((f) => f.name), ...(item.tags ?? [])].map((s) => s.toLowerCase())
+    queryHay.set(item, h)
+  }
+  return h.some((s) => s.includes(n))
 }
 
 /** Which "view" a row is in: trash wins over archive; both stay out of the normal lists. */
@@ -125,7 +143,7 @@ export function matchesFilter(r: ItemRow, f: ListFilter, vaultOf?: (r: ItemRow) 
   return matchesQuery(it, f.q ?? '')
 }
 
-const byTitle = (a: ItemRow, b: ItemRow) => a.item.title.localeCompare(b.item.title, undefined, { sensitivity: 'base' })
+const byTitle = (a: ItemRow, b: ItemRow) => titleOrder(a.item.title, b.item.title)
 /** Pinned first (inside the trash and archive views too), then by title. */
 export const sortRows = (rows: ItemRow[]): ItemRow[] =>
   [...rows].sort((a, b) => Number(!!b.item.pinned) - Number(!!a.item.pinned) || byTitle(a, b))

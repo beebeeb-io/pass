@@ -31,12 +31,17 @@ let app = new El('div')
 let vaults: any[] = []
 let itemsError: string | undefined
 let itemRows: any[] = []
+let sessionStore: Record<string, any> = {}
 let onMsg: ((m: any, s: any) => boolean) | undefined
 const mk = () => {
+  sessionStore = {}
   app = new El('div')
   g.document = { getElementById: () => app, createElement: (t: string) => new El(t), body: new El('body'), addEventListener() {}, createElementNS: (_n: string, t: string) => new El(t) }
   g.chrome = {
-    storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
+    storage: {
+      local: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+      session: { get: async (k: string) => (k in sessionStore ? { [k]: sessionStore[k] } : {}), set: async (o: any) => void Object.assign(sessionStore, o), remove: async (k: string) => void delete sessionStore[k] },
+    },
     tabs: { query: async () => [] },
     runtime: {
       id: 'me',
@@ -107,4 +112,21 @@ test('pass-firefox-07: an open detail re-reads its item on bb-vault-changed', as
   await tick()
   expect(app.content).toContain('Signed in as') // item gone: fresh list
   expect(app.content).not.toContain('old.example')
+})
+
+test('the list kept for the next open holds titles and subtitles only, never a password or a code secret', async () => {
+  mk()
+  sessionStore = {}
+  vaults = [{ id: 'v1', role: 'owner', name: 'Personal', revision: 1, icon: '' }]
+  itemsError = undefined
+  itemRows = [{ id: 'a', revision: 1, item: { type: 'login', title: 'Acme', urls: ['https://acme.test'], notes: 'secret note', created: 1, updated: 1, totp: 'JBSWY3DPEHPK3PXP',
+    fields: [{ id: 'u', name: 'Username', kind: 'text', value: 'ada' }, { id: 'p', name: 'Password', kind: 'hidden', value: 'hunter2-hunter2' }] } }]
+  // @ts-ignore query string gives a fresh module instance
+  await import('../src/popup.ts?cache')
+  await tick()
+  const kept = JSON.stringify(sessionStore)
+  expect(kept).toContain('Acme')
+  expect(kept).toContain('ada')
+  for (const secret of ['hunter2', 'JBSWY3DPEHPK3PXP', 'secret note']) expect(kept).not.toContain(secret)
+  itemRows = []
 })

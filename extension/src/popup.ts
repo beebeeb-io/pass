@@ -7,8 +7,9 @@ import { leaveSignal, remotePass } from './remote.ts'
 import { lockOnLeave } from './immediate-lock.ts'
 import { t } from '../../ui/src/i18n.ts'
 import { pickBlock } from '../../ui/src/app/pick.ts'
+import { listMetrics, windowedList } from '../../ui/src/app/vlist.ts'
 import { DEFAULT_GEN } from '../../ui/src/pass.ts'
-import type { GenOptions, HealthReport, Item, ItemRow, ItemType, LockInfo, Vault } from '../../ui/src/pass.ts'
+import type { GenOptions, HealthReport, Item, ItemRow, ItemType, LockInfo, UsedMap, Vault } from '../../ui/src/pass.ts'
 
 const pass = remotePass()
 lockOnLeave(leaveSignal)
@@ -284,92 +285,184 @@ const emptyState = (ic: string, title: string, body: string, ...act: Node[]) =>
 const VAULT_KEY = 'popup:vault'
 const canWrite = (v: Vault) => v.role === 'owner' || v.role === 'editor'
 
+/** A row of the windowed list: a section header, or an item (live: with its ItemRow; from the cache: title, type and subtitle only). */
+type Entry = { k: 'h'; label: string } | { k: 'r'; id: string; title: string; type: string; sub?: string; r?: ItemRow; code?: boolean; first: boolean; last: boolean }
+// Slot heights come from the tokens (listMetrics): a header, a row, and a row that closes a card (the card's gap below it).
+const entryHeightOf = (m: { head: number; row: number; gap: number }) => (e: Entry) => (e.k === 'h' ? m.head : e.last ? m.row + m.gap : m.row)
+
+/** What the popup showed last time (chrome.storage.session: in memory, gone with the browser): titles, types and subtitles
+ *  only, never a field value or a secret. It paints at once on the next open and is replaced when the fresh list arrives. */
+const LIST_CACHE = 'popup:list'
+type ListCache = { account: string; vaults: Vault[]; vaultId: string; kinds: (ItemType | 'all' | 'codes')[]; entries: Entry[] }
+const sessionStore = () => (chrome.storage as { session?: chrome.storage.StorageArea }).session
+const readListCache = async (): Promise<ListCache | undefined> => {
+  try { const c = (await sessionStore()?.get(LIST_CACHE))?.[LIST_CACHE] as ListCache | undefined; return c && Array.isArray(c.entries) && Array.isArray(c.vaults) ? c : undefined } catch { return undefined }
+}
+const clearListCache = () => { try { void sessionStore()?.remove(LIST_CACHE)?.catch?.(() => undefined) } catch { /* no session storage */ } }
+const T0 = typeof performance !== 'undefined' ? performance.now() : 0
+declare const BB_E2E: string | undefined
+/** Speed measurement contract: ms from script start to a list the user can use. E2E builds only. */
+function markReady() {
+  if (typeof BB_E2E !== 'string' || !BB_E2E || !document.body?.dataset || document.body.dataset.readyMs) return
+  document.body.dataset.readyMs = String(Math.round(performance.now() - T0))
+}
+const settle = <T,>(p: Promise<T>) => p.then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e }))
+const pickVault = (vaults: Vault[], savedId: string | undefined) => vaults.find((v) => v.id === savedId) ?? vaults.find(canWrite) ?? vaults[0]
+
 async function vaultScreen() {
-  let vaults: Vault[]
-  try { vaults = await pass.vaults() } catch (e) {
-    if (await notEnabledInstead()) return
-    if (isAuthDead(e)) return sessionEndedScreen()
-    return show(lockup(), errorView((e as Error).message))
-  }
-  if (!vaults.length) {
-    return show(lockup(), emptyState('key', 'No vaults yet', 'Create your first one in Pass.',
-      h('button', { class: 'primary', onclick: openVaultTab }, 'Create a vault')), lockBtn())
-  }
-  const savedId = ((await chrome.storage.local.get(VAULT_KEY).catch(() => ({} as Record<string, unknown>)))[VAULT_KEY] as string | undefined)
-  const vault = vaults.find((v) => v.id === savedId) ?? vaults.find(canWrite) ?? vaults[0]!
+  const entryHeight = entryHeightOf(listMetrics())
   const account = await pass.email().catch(() => '')
-  const picker = vaults.length > 1 ? h('select', { class: 'vault-pick', 'aria-label': 'Vault', onchange: async (ev: Event) => {
-    await chrome.storage.local.set({ [VAULT_KEY]: (ev.target as HTMLSelectElement).value }); await render() } },
-    ...vaults.map((v) => { const o = h('option', { value: v.id }, v.name); if (v.id === vault.id) o.selected = true; return o })) : undefined
-  let rows: ItemRow[] = []
+  const savedP = chrome.storage.local.get(VAULT_KEY).then((o) => o[VAULT_KEY] as string | undefined).catch(() => undefined)
+  const tabP = (async () => { try { return (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.url ?? '' } catch { return '' /* no tab access */ } })()
+  const vaultsP = settle(pass.vaults())
+  const [saved, cachedAll] = await Promise.all([savedP, readListCache()])
+  const cached = cachedAll && cachedAll.account === account ? cachedAll : undefined
+  // Start the vault's items and last uses now, on the vault shown last time; used when the fresh vault list agrees.
+  const guess = cached && pickVault(cached.vaults, saved)
+  const spec = guess && guess.id === cached!.vaultId ? { id: guess.id, items: settle(pass.items(guess.id)), used: settle(pass.lastUsed(guess.id)) } : undefined
+
+  let vaults: Vault[] = cached?.vaults ?? []
+  let vault: Vault | undefined = guess
+  let rows: ItemRow[] | undefined
+  let stale: Entry[] | undefined = spec ? cached!.entries : undefined
+  let used: UsedMap = {}
+  let here: ItemRow[] = []
+  let kinds: (ItemType | 'all' | 'codes')[] = cached?.kinds ?? ['all']
   let type: ItemType | 'all' | 'codes' = 'all'
   let q = ''
-  try { rows = (await pass.items(vault.id)).filter((r) => viewOf(r.item) === 'active') } catch (e) {
-    if (await notEnabledInstead()) return
-    if (isAuthDead(e)) return sessionEndedScreen()
-    return show(lockup(), errorView((e as Error).message))
+  let mounted = false
+  let freshDone!: () => void
+  const fresh = new Promise<void>((r) => { freshDone = r })
+
+  const open = (r: ItemRow) => itemScreen(vault!.id, r, showList)
+  const pick = async (e: Entry & { k: 'r' }) => {
+    if (e.r) return open(e.r)
+    await fresh // a row painted from the cache: the real item arrives with the fresh list
+    const r = rows?.find((x) => x.id === e.id)
+    if (r) open(r)
   }
-  const list = h('div', { class: 'list' })
-  const used = await pass.lastUsed(vault.id)
-  let tabUrl = ''
-  try { tabUrl = (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.url ?? '' } catch { /* no tab access */ }
-  const here = tabUrl ? siteRows(rows, tabUrl) : []
-  const open = (r: ItemRow) => itemScreen(vault.id, r, back)
   const chips = h('div', { class: 'chips' })
-  const hasCodes = rows.some((r) => r.item.totp)
-  const kinds: (ItemType | 'all' | 'codes')[] = ['all', ...(Object.keys(GROUP_LABEL) as ItemType[]).filter((t) => rows.some((r) => r.item.type === t)), ...(hasCodes ? ['codes' as const] : [])]
+  const list = h('div', { class: 'list' })
+  const search = h('input', { type: 'search', placeholder: 'Search Pass' })
   const chipLabel = (t: string) => (t === 'all' ? 'All' : t === 'codes' ? 'Codes' : GROUP_LABEL[t as ItemType])
+  const drawChips = () => chips.replaceChildren(...kinds.map((t) =>
+    h('button', { class: 'chip' + (type === t ? ' on' : ''), onclick: () => { type = t; drawChips(); redraw() } }, chipLabel(t))))
   const quickCopy = async (r: ItemRow) => {
-    try { const st = await pass.totp(r.item.totp!); await navigator.clipboard.writeText(st.code); armClear(st.code); await pass.touch(); void pass.recordUse(vault.id, r.id, usageKey(r.item), Date.now()); toast('Code copied') }
+    try { const st = await pass.totp(r.item.totp!); await navigator.clipboard.writeText(st.code); armClear(st.code); await pass.touch(); void pass.recordUse(vault!.id, r.id, usageKey(r.item), Date.now()); toast('Code copied') }
     catch { toast('Could not copy') }
   }
-  const row = (r: ItemRow, code = false) => h('button', { class: 'row' + (code ? ' quick' : ''), title: code ? 'Copy code' : '', onclick: () => (code && r.item.totp ? void quickCopy(r) : open(r)) },
-    tile(r.item), h('span', { class: 'txt' }, h('span', { class: 't' }, r.item.title),
-      code && r.item.totp ? totpLive(r.item.totp, (c) => h('span', { class: 's code' }, groupCode(c))) : h('span', { class: 's' }, subtitle(r.item))),
-    ...(code && r.item.totp ? [totpLive(r.item.totp, (_c, rg) => rg), icon('copy', 15)] : []))
-  const draw = () => {
-    chips.replaceChildren(...kinds.map((t) =>
-      h('button', { class: 'chip' + (type === t ? ' on' : ''), onclick: () => { type = t; draw() } }, chipLabel(t))))
-    const shown = filterItems(rows, type === 'codes' ? 'all' : type, q).filter((r) => type !== 'codes' || r.item.totp)
-    if (!shown.length) return list.replaceChildren(rows.length
-      ? emptyState('search', 'No match', 'Nothing matches what you typed.')
-      : emptyState('key', 'Nothing here yet', 'This vault is empty.', ...(canWrite(vault) ? [h('button', { class: 'primary', onclick: () => newScreen(vault.id, back) }, '+ Add an item')] : [])))
-    if (type === 'codes') return list.replaceChildren(h('div', { class: 'letter' }, 'One-time codes'), h('div', { class: 'group' }, ...shown.map((r) => row(r, true))))
-    const grp = (label: string, rs: ItemRow[]) => [h('div', { class: 'letter' }, label), h('div', { class: 'group' }, ...rs.map((r) => row(r)))]
+  const rowEl = (e: Entry & { k: 'r' }) => {
+    const r = e.r, code = !!(e.code && r?.item.totp)
+    return h('button', { class: 'row vl-r' + (e.code ? ' quick' : '') + (e.first ? ' first' : '') + (e.last ? ' last' : ''), title: e.code ? 'Copy code' : '',
+      onclick: () => (code ? void quickCopy(r!) : void pick(e)) },
+      tile({ title: e.title, type: e.type }), h('span', { class: 'txt' }, h('span', { class: 't' }, e.title),
+        code ? totpLive(r!.item.totp!, (c) => h('span', { class: 's code' }, groupCode(c))) : h('span', { class: 's' }, r ? subtitle(r.item) : e.sub ?? '')),
+      ...(code ? [totpLive(r!.item.totp!, (_c, rg) => rg), icon('copy', 15)] : []))
+  }
+  const headEl = (label: string) => h('div', { class: 'letter' }, label)
+  let wl = windowedList<Entry>({ rows: [], height: entryHeight, render: (e) => (e.k === 'h' ? headEl(e.label) : rowEl(e)) })
+
+  const grp = (label: string, rs: ItemRow[], code = false): Entry[] => [{ k: 'h', label },
+    ...rs.map((r, i): Entry => ({ k: 'r', id: r.id, title: r.item.title, type: r.item.type, r, code, first: i === 0, last: i === rs.length - 1 }))]
+  /** The list for the current chip and query; rows are drawn only when they scroll into view. */
+  const entriesFor = (all: ItemRow[], ty: ItemType | 'all' | 'codes', query: string): Entry[] => {
+    const shown = filterItems(all, ty === 'codes' ? 'all' : ty, query).filter((r) => ty !== 'codes' || r.item.totp)
+    if (ty === 'codes') return shown.length ? grp('One-time codes', shown, true) : []
     // Only unfiltered "All": this site's matches, then Recent, above the full list.
-    const pre: Node[] = []
-    if (type === 'all' && !q.trim()) {
+    const pre: Entry[] = []
+    if (ty === 'all' && !query.trim()) {
       const hereShown = shown.filter((r) => here.some((x) => x.id === r.id))
       if (hereShown.length) pre.push(...grp('For this site', hereShown))
       const rec = recentRows(shown, used).filter((r) => !hereShown.some((x) => x.id === r.id))
       if (rec.length) pre.push(...grp('Recent', rec))
     }
     // All: logins by letter, then Cards / Identities / Notes as their own sections. A single kind: by letter.
-    const sections: [string, ItemRow[]][] = type === 'all'
+    const sections: [string, ItemRow[]][] = ty === 'all'
       ? (Object.keys(GROUP_LABEL) as ItemType[]).flatMap((k) => {
           const rs = shown.filter((r) => r.item.type === k)
           return !rs.length ? [] : k === 'login' ? groupByLetter(rs) : [[GROUP_LABEL[k], rs] as [string, ItemRow[]]]
         })
       : groupByLetter(shown)
-    list.replaceChildren(...pre, ...sections.flatMap(([l, rs]) => grp(l, rs)))
+    return [...pre, ...sections.flatMap(([l, rs]) => grp(l, rs))]
   }
-  const search = h('input', { type: 'search', placeholder: 'Search Pass' })
-  search.addEventListener('input', () => { q = search.value; draw() })
-  const back = () => vaultScreenDraw()
+  function redraw() {
+    if (!mounted) return
+    const es = rows ? entriesFor(rows, type, q) : stale
+    if (!es) return
+    if (!es.length) return list.replaceChildren(rows!.length
+      ? emptyState('search', 'No match', 'Nothing matches what you typed.')
+      : emptyState('key', 'Nothing here yet', 'This vault is empty.', ...(canWrite(vault!) ? [h('button', { class: 'primary', onclick: () => newScreen(vault!.id, showList) }, '+ Add an item')] : [])))
+    wl.update(es)
+    if (wl.el.parentNode !== list) list.replaceChildren(wl.el)
+  }
+  search.addEventListener('input', () => { q = search.value; redraw() })
+
   const healthBadge = h('button', { class: 'ib health', type: 'button', hidden: '', title: 'Password health', 'aria-label': 'Password health', onclick: () => void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') }) })
-  void pass.healthReport(vaults.map((v) => v.id)).then((rep) => {
-    const n = healthCount(rep)
-    if (!n) return
-    healthBadge.replaceChildren(icon('shield'), h('span', { class: 'badge' }, n > 99 ? '99+' : String(n)))
-    healthBadge.setAttribute('title', `${n} password ${n === 1 ? 'issue' : 'issues'}`)
-    healthBadge.removeAttribute('hidden')
-  }).catch(() => { /* health is optional in the popup */ })
-  const vaultScreenDraw = () => { onEsc = undefined; show(top(), ...(picker ? [picker] : []), h('div', { class: 'search' }, icon('search', 18), search), chips, list, ...(account ? [h('div', { class: 'account' }, `Signed in as ${account}`)] : [])); draw() }
   const top = () => h('div', { class: 'bar' }, lockup(),
-    h('span', { class: 'bar-r' }, healthBadge, iconBtn('gen', 'Generator', () => generatorScreen(back)),
+    h('span', { class: 'bar-r' }, healthBadge, iconBtn('gen', 'Generator', () => generatorScreen(showList)),
       iconBtn('open', 'Open the full vault in a tab', openVaultTab), lockBtn(),
-      ...(canWrite(vault) ? [h('button', { class: 'primary newbtn', onclick: () => newScreen(vault.id, back) }, '+ New')] : [])))
-  vaultScreenDraw()
+      ...(canWrite(vault!) ? [h('button', { class: 'primary newbtn', onclick: () => newScreen(vault!.id, showList) }, '+ New')] : [])))
+  function showList() {
+    onEsc = undefined
+    const picker = vaults.length > 1 ? h('select', { class: 'vault-pick', 'aria-label': 'Vault', onchange: async (ev: Event) => {
+      await chrome.storage.local.set({ [VAULT_KEY]: (ev.target as HTMLSelectElement).value }); await render() } },
+      ...vaults.map((v) => { const o = h('option', { value: v.id }, v.name); if (v.id === vault!.id) o.selected = true; return o })) : undefined
+    // a new .screen each time, so the windowed list is made again for its scroll container
+    wl = windowedList<Entry>({ rows: [], height: entryHeight, render: (e) => (e.k === 'h' ? headEl(e.label) : rowEl(e)) })
+    list.replaceChildren()
+    mounted = true
+    show(top(), ...(picker ? [picker] : []), h('div', { class: 'search' }, icon('search', 18), search), chips, list, ...(account ? [h('div', { class: 'account' }, `Signed in as ${account}`)] : []))
+    drawChips(); redraw()
+  }
+  const sameFrame = (a: Vault[], b: Vault[]) => a.length === b.length && a.every((v, i) => v.id === b[i]!.id && v.name === b[i]!.name && v.role === b[i]!.role)
+
+  if (spec) { showList(); markReady() } // the frame and the last list, before anything has been asked of the network
+
+  const vr = await vaultsP
+  if (!vr.ok) {
+    if (await notEnabledInstead()) return
+    if (isAuthDead(vr.e)) return sessionEndedScreen()
+    return show(lockup(), errorView((vr.e as Error).message))
+  }
+  if (!vr.v.length) {
+    return show(lockup(), emptyState('key', 'No vaults yet', 'Create your first one in Pass.',
+      h('button', { class: 'primary', onclick: openVaultTab }, 'Create a vault')), lockBtn())
+  }
+  const vault0 = pickVault(vr.v, saved)!
+  const keepFrame = mounted && vault?.id === vault0.id && sameFrame(vaults, vr.v)
+  vaults = vr.v; vault = vault0
+  const ir = spec && spec.id === vault.id ? await spec.items : await settle(pass.items(vault.id))
+  if (!ir.ok) {
+    if (await notEnabledInstead()) return
+    if (isAuthDead(ir.e)) return sessionEndedScreen()
+    return show(lockup(), errorView((ir.e as Error).message))
+  }
+  rows = ir.v.filter((r) => viewOf(r.item) === 'active')
+  const ur = spec && spec.id === vault.id ? await spec.used : await settle(pass.lastUsed(vault.id))
+  used = ur.ok ? ur.v : {}
+  const tabUrl = await tabP
+  here = tabUrl ? siteRows(rows, tabUrl) : []
+  const hasCodes = rows.some((r) => r.item.totp)
+  kinds = ['all', ...(Object.keys(GROUP_LABEL) as ItemType[]).filter((t) => rows!.some((r) => r.item.type === t)), ...(hasCodes ? ['codes' as const] : [])]
+  stale = undefined
+  if (keepFrame) { q = search.value; drawChips(); redraw() } else showList()
+  markReady()
+  freshDone()
+  // After the list is up: the password-health badge, and the cache for the next open.
+  setTimeout(() => {
+    void pass.healthReport(vaults.map((v) => v.id)).then((rep) => {
+      const n = healthCount(rep)
+      if (!n) return
+      healthBadge.replaceChildren(icon('shield'), h('span', { class: 'badge' }, n > 99 ? '99+' : String(n)))
+      healthBadge.setAttribute('title', `${n} password ${n === 1 ? 'issue' : 'issues'}`)
+      healthBadge.removeAttribute('hidden')
+    }).catch(() => { /* health is optional in the popup */ })
+    try {
+      const slim = entriesFor(rows!, 'all', '').map((e): Entry => e.k === 'h' ? e : { k: 'r', id: e.id, title: e.title, type: e.type, sub: e.r ? subtitle(e.r.item) : e.sub, first: e.first, last: e.last })
+      const rec: ListCache = { account, vaults, vaultId: vault!.id, kinds, entries: slim }
+      void sessionStore()?.set({ [LIST_CACHE]: rec })?.catch?.(() => undefined)
+    } catch { /* no session storage */ }
+  }, 0)
 }
 
 /** Items needing attention: each item counted once, however many checks it fails. */
@@ -549,6 +642,7 @@ function editScreen(vaultId: string, row: ItemRow | undefined, type: ItemType, b
 async function render() {
   onEsc = undefined
   const s = await pass.state()
+  if (s !== 'unlocked') clearListCache()
   if (s === 'signed-out') await signInScreen()
   else if ((s as string) === 'not-enabled') await notEnabledScreen()
   else if (s === 'locked') await unlockScreen()
