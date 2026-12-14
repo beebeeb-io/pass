@@ -106,12 +106,12 @@ export function chromeEnv(): Env & LiveEnv {
     sealMasterKey: async (phrase, password) => (await wasmTools()).PassSession.sealMasterKey(phrase, password),
     totpState: async (s, t) => (await wasmTools()).totpState(s, t) as TotpState,
     importPreview: async (f, d) => (await wasmTools()).importPreview(f, d) as ImportPreview,
-    entropy: async (o) => (await wasmTools()).passwordEntropy(o.length, o.lower, o.upper, o.digits, o.symbols),
+    entropy: async (o) => (await wasmTools()).passwordEntropy(o.length, o.lower, o.upper, o.digits, o.symbols, o.avoidAmbiguous),
     desktopPair: {
       create: async (email) => (await wasmTools()).DesktopPair.new(email) as unknown as DesktopPairLike,
       fromRecord: async (rec, email) => (await wasmTools()).DesktopPair.fromRecord(rec, email) as unknown as DesktopPairLike,
     },
-    generate: async (o) => (await wasmTools()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
+    generate: async (o) => (await wasmTools()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols, o.avoidAmbiguous),
   }
 }
 

@@ -1,8 +1,8 @@
 //! Password generator: 8-40 chars (default 20), four class toggles, at least one char per enabled class.
 
-use rand::Rng;
 use rand::rngs::OsRng;
 use rand::seq::SliceRandom;
+use rand::Rng;
 
 pub const MIN_LEN: usize = 8;
 pub const MAX_LEN: usize = 40;
@@ -44,7 +44,12 @@ pub struct GeneratorOptions {
     pub uppercase: bool,
     pub digits: bool,
     pub symbols: bool,
+    /// Leave out the look-alikes `l I 1 O 0 o`.
+    pub avoid_ambiguous: bool,
 }
+
+/// Characters dropped when `avoid_ambiguous` is on.
+pub const AMBIGUOUS: &str = "lI1O0o";
 
 impl Default for GeneratorOptions {
     fn default() -> Self {
@@ -54,16 +59,17 @@ impl Default for GeneratorOptions {
             uppercase: true,
             digits: true,
             symbols: true,
+            avoid_ambiguous: true,
         }
     }
 }
 
 impl GeneratorOptions {
-    fn classes(&self) -> Result<Vec<&'static str>, GeneratorError> {
+    fn classes(&self) -> Result<Vec<Vec<char>>, GeneratorError> {
         if !(MIN_LEN..=MAX_LEN).contains(&self.length) {
             return Err(GeneratorError::LengthOutOfRange);
         }
-        let c: Vec<&'static str> = [
+        let c: Vec<Vec<char>> = [
             (self.lowercase, LOWER),
             (self.uppercase, UPPER),
             (self.digits, DIGITS),
@@ -71,6 +77,11 @@ impl GeneratorOptions {
         ]
         .into_iter()
         .filter_map(|(on, s)| on.then_some(s))
+        .map(|s| {
+            s.chars()
+                .filter(|ch| !(self.avoid_ambiguous && AMBIGUOUS.contains(*ch)))
+                .collect::<Vec<char>>()
+        })
         .collect();
         if c.is_empty() {
             Err(GeneratorError::NoClassEnabled)
@@ -92,10 +103,9 @@ impl GeneratorOptions {
 
     pub fn generate_with<R: Rng + ?Sized>(&self, rng: &mut R) -> Result<String, GeneratorError> {
         let classes = self.classes()?;
-        let pool: Vec<char> = classes.iter().flat_map(|s| s.chars()).collect();
+        let pool: Vec<char> = classes.iter().flatten().copied().collect();
         let mut out: Vec<char> = Vec::with_capacity(self.length);
-        for c in &classes {
-            let cs: Vec<char> = c.chars().collect();
+        for cs in &classes {
             out.push(cs[rng.gen_range(0..cs.len())]);
         }
         while out.len() < self.length {
@@ -239,6 +249,7 @@ mod tests {
             uppercase: false,
             digits: true,
             symbols: false,
+            avoid_ambiguous: true,
         };
         for _ in 0..50 {
             assert!(o.generate().unwrap().chars().all(|c| c.is_ascii_digit()));
@@ -254,6 +265,22 @@ mod tests {
                 p.chars().any(|c| SYMBOLS.contains(c)) && p.chars().any(|c| DIGITS.contains(c))
             );
         }
+    }
+
+    #[test]
+    fn avoids_lookalikes_by_default() {
+        for _ in 0..500 {
+            let p = GeneratorOptions::default().generate().unwrap();
+            assert!(!p.chars().any(|c| AMBIGUOUS.contains(c)), "{p}");
+        }
+        let o = GeneratorOptions {
+            avoid_ambiguous: false,
+            ..Default::default()
+        };
+        let many: String = (0..300).map(|_| o.generate().unwrap()).collect();
+        assert!(many.chars().any(|c| AMBIGUOUS.contains(c)));
+        let a = GeneratorOptions::default().entropy_bits().unwrap();
+        assert!(a < o.entropy_bits().unwrap());
     }
 
     #[test]
@@ -286,6 +313,7 @@ mod tests {
             uppercase: false,
             digits: true,
             symbols: false,
+            avoid_ambiguous: false,
         };
         assert!((o.entropy_bits().unwrap() - 10.0 * 10f64.log2()).abs() < 1e-9);
         let d = GeneratorOptions::default().entropy_bits().unwrap();

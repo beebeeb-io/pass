@@ -4,7 +4,7 @@ use beebeeb_pass::generator::GeneratorOptions;
 use beebeeb_pass::totp::Totp;
 use beebeeb_pass_import::{Format, Import, ImportError};
 
-use crate::{PassFfiError, now_ms};
+use crate::{now_ms, PassFfiError};
 
 #[derive(uniffi::Record)]
 pub struct TotpState {
@@ -115,6 +115,7 @@ fn options(s: &GeneratorSpec) -> GeneratorOptions {
         uppercase: s.uppercase,
         digits: s.digits,
         symbols: s.symbols,
+        ..GeneratorOptions::default()
     }
 }
 
