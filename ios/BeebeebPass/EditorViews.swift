@@ -189,6 +189,25 @@ enum EditorDraft {
 
     /// `mine` (typed on `base`'s copy) carried onto `fresh` (the stored copy now): what the user changed is kept, everything
     /// else is the stored copy's, and the raw JSON and revision are the stored copy's.
+    /// The stored copy arrived after the editor opened (91). Same content as what opened: both take its raw JSON and
+    /// revision. Nothing edited yet: both become the stored copy. Edited meanwhile and the stored copy differs (changed
+    /// elsewhere): the edit is rebased onto it, so `loaded` turns true and the next Save is a real attempt (it used to stay
+    /// false, and every Save answered "Couldn't read this item" for good).
+    static func adopt(stored fresh: Draft, draft: Draft, original: Draft) -> (draft: Draft, original: Draft) {
+        var d = draft, o = original
+        if content(fresh) == content(original) {
+            d.raw = fresh.raw; d.revision = fresh.revision; d.hasPasskeys = fresh.hasPasskeys; d.loaded = true
+            o.raw = fresh.raw; o.revision = fresh.revision; o.hasPasskeys = fresh.hasPasskeys; o.loaded = true
+        } else if content(draft) == content(original) {
+            d = fresh; o = fresh
+        } else {
+            var r = rebased(draft, onto: fresh, from: original)
+            r.loaded = true
+            d = r; o = fresh
+        }
+        return (d, o)
+    }
+
     static func rebased(_ mine: Draft, onto fresh: Draft, from base: Draft) -> Draft {
         var r = fresh
         if mine.type != base.type { r.type = mine.type }
@@ -256,11 +275,21 @@ extension AppModel {
 
     /// Seals and saves through the session into the draft's vault, then reloads the list. True on success.
     func save(_ d: Draft) async -> Bool {
-        guard let vault = d.vaultId ?? selected?.id else { return false }
+        // A failed save always says why (91): these two used to return false with no message.
+        guard let vault = d.vaultId ?? selected?.id else {
+            error = String(localized: "Couldn't save: no vault is open. Your edit is kept here; open a vault and try again.")
+            return false
+        }
         Signpost.begin("edit-save")
         defer { Signpost.end("edit-save") }
+        // The app may go to the background or lock while the write is on the wire: iOS gives it time to finish.
+        let bg = BackgroundWork.begin("pass-save")
+        defer { BackgroundWork.end(bg) }
         let raw = EditorDraft.stored(d, now: Int64(Date().timeIntervalSince1970 * 1000))
-        guard let data = try? JSONSerialization.data(withJSONObject: raw), let json = String(data: data, encoding: .utf8) else { return false }
+        guard let data = try? JSONSerialization.data(withJSONObject: raw), let json = String(data: data, encoding: .utf8) else {
+            error = String(localized: "Couldn't save this item. Your edit is kept here; try again.")
+            return false
+        }
         let s = session, id = d.itemId, rev = d.revision
         // The base the user started from (the stored copy the editor opened) is the merge base: a stale revision pulls and
         // merges field by field (other fields on another device: both kept, no prompt); the same field on both sides is
@@ -312,6 +341,19 @@ extension AppModel {
     }
 }
 
+
+/// A UIKit background task around a write: a save that started in the foreground finishes if the app is suspended
+/// meanwhile (home, lock). Without it the detached write was frozen mid-request and the edit was lost.
+@MainActor enum BackgroundWork {
+    static func begin(_ name: String) -> UIBackgroundTaskIdentifier {
+        var id = UIBackgroundTaskIdentifier.invalid
+        id = UIApplication.shared.beginBackgroundTask(withName: name) {
+            if id != .invalid { UIApplication.shared.endBackgroundTask(id); id = .invalid }
+        }
+        return id
+    }
+    static func end(_ id: UIBackgroundTaskIdentifier) { if id != .invalid { UIApplication.shared.endBackgroundTask(id) } }
+}
 
 /// Edit tap -> first frame of the editor (R1), in the app's own clock: an os_signpost interval "edit-open" (Instruments)
 /// and Logger lines (subsystem io.beebeeb.pass, category editor-open) with ms since the tap. Release keeps the signpost
@@ -984,12 +1026,7 @@ struct ItemEditor: View {
     private func apply(_ got: AppModel.StoredCopy?) {
         guard let got else { return }
         let fresh = EditorDraft.make(raw: got.raw, itemId: draft.itemId, revision: got.revision, vaultId: draft.vaultId)
-        if EditorDraft.content(fresh) == EditorDraft.content(original) {
-            draft.raw = fresh.raw; draft.revision = fresh.revision; draft.hasPasskeys = fresh.hasPasskeys; draft.loaded = true
-            original.raw = fresh.raw; original.revision = fresh.revision; original.hasPasskeys = fresh.hasPasskeys; original.loaded = true
-        } else if !dirty {
-            draft = fresh; original = fresh
-        }
+        (draft, original) = EditorDraft.adopt(stored: fresh, draft: draft, original: original)
     }
 
     private func save() async {
