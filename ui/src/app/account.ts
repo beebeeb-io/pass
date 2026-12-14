@@ -21,8 +21,8 @@ const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const grp = (label: string, ...rows: Node[]) => [h('div', { class: 't-label acc-gl' }, label), h('div', { class: 'group' }, ...rows)]
 const txt = (title: string, sub?: string) => h('div', { class: 'txt' }, h('span', { class: 't' }, title), ...(sub ? [h('span', { class: 's' }, sub)] : []))
 /** A row that opens the Beebeeb account on app.beebeeb.io in a new tab: value + chevron. */
-const out = (ctx: Ctx, title: string, value?: string, sub?: string) =>
-  h('a', { class: 'row acc-out', href: ctx.opts.accountUrl, target: '_blank', rel: 'noopener noreferrer' }, txt(title, sub),
+const out = (ctx: Ctx, title: string, value?: string, sub?: string, path = '') =>
+  h('a', { class: 'row acc-out', href: ctx.opts.accountUrl + path, target: '_blank', rel: 'noopener noreferrer' }, txt(title, sub),
     ...(value ? [h('span', { class: 'acc-value' }, value)] : []), icon('chevron-right', 16))
 const redRow = (title: string, run: () => void) =>
   h('button', { class: 'row acc-red', type: 'button', onclick: run }, txt(title), icon('chevron-right', 16))
@@ -60,7 +60,7 @@ function viewAccount(ctx: Ctx, body: HTMLElement) {
     ...grp(t('account.pass'),
       h('button', { class: 'row', type: 'button', onclick: lockSet('autolock') }, icon('clock', 18), txt(t('account.autolock')), icon('chevron-right', 16)),
       h('button', { class: 'row', type: 'button', onclick: lockSet('autolock') }, icon('eye', 18), txt(t('account.ask')), icon('chevron-right', 16))),
-    ...grp(t('account.plan'), out(ctx, t('account.plan'), undefined, t('account.planHint'))))
+    ...grp(t('account.plan'), out(ctx, t('account.plan'), undefined, t('account.planHint'), '/settings/billing')))
 }
 
 function viewSecurity(ctx: Ctx, body: HTMLElement) {
@@ -71,7 +71,8 @@ function viewSecurity(ctx: Ctx, body: HTMLElement) {
   body.replaceChildren(
     h('h1', {}, t('account.security.title')),
     ...grp(t('account.security.signin'),
-      out(ctx, t('account.security.password')), out(ctx, t('account.security.twofa')), out(ctx, t('account.security.passkeys'))),
+      out(ctx, t('account.security.password')), out(ctx, t('account.security.twofa'), undefined, undefined, '/settings/security'),
+      out(ctx, t('account.security.passkeys'), undefined, undefined, '/settings/security')),
     ...grp(t('account.security.devices'),
       h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'devices' }) }, txt(t('account.security.devicesRow')), icon('chevron-right', 16)),
       h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'activity' }) }, txt(t('account.activity.title')), icon('chevron-right', 16)),
