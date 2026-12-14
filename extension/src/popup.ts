@@ -4,6 +4,7 @@ import { plainError } from '../../ui/src/pass/core.ts'
 import { groupCode, filterItems, groupByLetter, viewOf, GROUP_LABEL, recentRows, usageKey, siteRows, subtitle, TYPE_LABEL } from '../../ui/src/list.ts'
 import { blankItem, CONFLICT_MSG } from '../../ui/src/edit.ts'
 import { leaveSignal, remotePass } from './remote.ts'
+import { loadView, saveView } from './popup-state.ts'
 import { lockOnLeave } from './immediate-lock.ts'
 import { t } from '../../ui/src/i18n.ts'
 import { pickBlock } from '../../ui/src/app/pick.ts'
@@ -107,8 +108,21 @@ function toast(msg: string) {
   setTimeout(() => t.remove(), 1500)
 }
 
-/** The password typed at sign-in, kept in this popup page only until the phrase step, so it is not asked twice. */
-let carriedPw: string | undefined
+/** Where the popup is, saved on every change (popup-state.ts) so a reopen lands on the same screen. */
+let vAccount = '', vVault: string | undefined, vType: string | undefined, vQ = '', vScroll = 0
+type Where = 'list' | 'item' | 'new' | 'edit' | 'generator'
+function track(screen: Where, vaultId = vVault, itemId?: string) {
+  if (!vAccount) return
+  void saveView({ account: vAccount, screen, vaultId, itemId, type: vType, q: vQ || undefined, scroll: vScroll || undefined, at: Date.now() })
+}
+const scroller = () => document.scrollingElement as HTMLElement | null | undefined
+let scrollTimer: ReturnType<typeof setTimeout> | undefined
+document.addEventListener?.('scroll', () => {
+  if (!app.querySelector?.('.search')) return // only the list's own scroll
+  vScroll = Math.round(scroller()?.scrollTop ?? 0)
+  clearTimeout(scrollTimer)
+  scrollTimer = setTimeout(() => track('list'), 200)
+}, { passive: true })
 function authForm(kind: 'sign-in' | 'unlock', email: string, sessionEnded = false) {
   const err = h('div', { class: 'error', hidden: '' })
   const em = h('input', { type: 'email', autocomplete: 'username', value: email, ...(kind === 'unlock' ? { readonly: '', hidden: '' } : email ? {} : { autofocus: '' }) })
@@ -121,7 +135,6 @@ function authForm(kind: 'sign-in' | 'unlock', email: string, sessionEnded = fals
     go.setAttribute('disabled', '')
     try {
       const out = await (kind === 'sign-in' ? pass.signIn(em.value.trim(), pw.value) : pass.unlock(pw.value))
-      if (kind === 'sign-in') carriedPw = pw.value
       if (out === 'second_factor') return secondFactorScreen()
       await render()
     } catch (e) {
@@ -224,17 +237,25 @@ function phraseScreen() {
   const err = h('div', { class: 'error', hidden: '' })
   const phrase = h('textarea', { rows: '3', autocomplete: 'off', spellcheck: 'false', autofocus: '' })
   const pw = h('input', { type: 'password', autocomplete: 'current-password' })
+  // The worker holds the password typed at sign-in; the field appears only when it no longer does (password_needed).
   const go = h('button', { class: 'primary', type: 'submit' }, 'Unlock')
   const form = h('form', { class: 'screen bare' },
-    h('label', {}, 'Master key (12 words)', phrase), ...(carriedPw ? [] : [h('label', {}, 'Password', pw)]), err, go)
+    h('label', {}, 'Master key (12 words)', phrase), err, go)
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault()
     go.setAttribute('disabled', '')
     try {
-      await pass.unlockWithPhrase(phrase.value, carriedPw ?? pw.value)
-      carriedPw = undefined
+      await pass.unlockWithPhrase(phrase.value, pw.value)
       await render()
     } catch (e) {
+      if ((e as Error).message === 'password_needed' || /password_needed/.test(String((e as Error).message))) {
+        if (!pw.isConnected) err.before(h('label', {}, 'Password', pw))
+        err.textContent = 'Enter your password too, so this device can seal the key.'
+        err.removeAttribute('hidden')
+        go.removeAttribute('disabled')
+        pw.focus()
+        return
+      }
       err.textContent = plainError((e as Error).message)
       err.removeAttribute('hidden')
       markBad(phrase)
@@ -315,7 +336,10 @@ async function vaultScreen() {
   const savedP = chrome.storage.local.get(VAULT_KEY).then((o) => o[VAULT_KEY] as string | undefined).catch(() => undefined)
   const tabP = (async () => { try { return (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.url ?? '' } catch { return '' /* no tab access */ } })()
   const vaultsP = settle(pass.vaults())
-  const [saved, cachedAll] = await Promise.all([savedP, readListCache()])
+  const [saved0, cachedAll, view] = await Promise.all([savedP, readListCache(), loadView(account)])
+  const saved = view?.vaultId ?? saved0
+  vAccount = account
+  if (view) { vType = view.type; vQ = view.q ?? ''; vScroll = view.scroll ?? 0 }
   const cached = cachedAll && cachedAll.account === account ? cachedAll : undefined
   // Start the vault's items and last uses now, on the vault shown last time; used when the fresh vault list agrees.
   const guess = cached && pickVault(cached.vaults, saved)
@@ -328,8 +352,9 @@ async function vaultScreen() {
   let used: UsedMap = {}
   let here: ItemRow[] = []
   let kinds: (ItemType | 'all' | 'codes')[] = cached?.kinds ?? ['all']
-  let type: ItemType | 'all' | 'codes' = 'all'
-  let q = ''
+  let type: ItemType | 'all' | 'codes' = (view?.type as ItemType | 'all' | 'codes' | undefined) ?? 'all'
+  let q = view?.q ?? ''
+  let restoring = view && view.screen !== 'list' ? view : undefined
   let mounted = false
   let freshDone!: () => void
   const fresh = new Promise<void>((r) => { freshDone = r })
@@ -343,10 +368,13 @@ async function vaultScreen() {
   }
   const chips = h('div', { class: 'chips' })
   const list = h('div', { class: 'list' })
-  const search = h('input', { type: 'search', placeholder: 'Search Pass' })
+  const search = h('input', { type: 'search', placeholder: 'Search Pass', ...(q ? { value: q } : {}) })
   const chipLabel = (t: string) => (t === 'all' ? 'All' : t === 'codes' ? 'Codes' : GROUP_LABEL[t as ItemType])
-  const drawChips = () => chips.replaceChildren(...kinds.map((t) =>
-    h('button', { class: 'chip' + (type === t ? ' on' : ''), onclick: () => { type = t; drawChips(); redraw() } }, chipLabel(t))))
+  const drawChips = () => {
+    if (!kinds.includes(type)) type = 'all' // a saved chip whose kind is gone
+    chips.replaceChildren(...kinds.map((t) =>
+      h('button', { class: 'chip' + (type === t ? ' on' : ''), onclick: () => { type = t; vType = t; vScroll = 0; drawChips(); redraw(); try { scroller()!.scrollTop = 0 } catch { /* no scroller */ } track('list') } }, chipLabel(t))))
+  }
   const quickCopy = async (r: ItemRow) => {
     try { const st = await pass.totp(r.item.totp!); await navigator.clipboard.writeText(st.code); armClear(st.code); await pass.touch(); void pass.recordUse(vault!.id, r.id, usageKey(r.item), Date.now()); toast('Code copied') }
     catch { toast('Could not copy') }
@@ -395,7 +423,7 @@ async function vaultScreen() {
     wl.update(es)
     if (wl.el.parentNode !== list) list.replaceChildren(wl.el)
   }
-  search.addEventListener('input', () => { q = search.value; redraw() })
+  search.addEventListener('input', () => { q = search.value; vQ = q; redraw(); track('list') })
 
   const healthBadge = h('button', { class: 'ib health', type: 'button', hidden: '', title: 'Password health', 'aria-label': 'Password health', onclick: () => void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') }) })
   const top = () => h('div', { class: 'bar' }, lockup(),
@@ -405,7 +433,9 @@ async function vaultScreen() {
   function showList() {
     onEsc = undefined
     const picker = vaults.length > 1 ? h('select', { class: 'vault-pick', 'aria-label': 'Vault', onchange: async (ev: Event) => {
-      await chrome.storage.local.set({ [VAULT_KEY]: (ev.target as HTMLSelectElement).value }); await render() } },
+      const id = (ev.target as HTMLSelectElement).value
+      vVault = id; vScroll = 0; track('list', id)
+      await chrome.storage.local.set({ [VAULT_KEY]: id }); await render() } },
       ...vaults.map((v) => { const o = h('option', { value: v.id }, v.name); if (v.id === vault!.id) o.selected = true; return o })) : undefined
     // a new .screen each time, so the windowed list is made again for its scroll container
     wl = windowedList<Entry>({ rows: [], height: entryHeight, render: (e) => (e.k === 'h' ? headEl(e.label) : rowEl(e)) })
@@ -413,10 +443,12 @@ async function vaultScreen() {
     mounted = true
     show(top(), ...(picker ? [picker] : []), h('div', { class: 'search' }, icon('search', 18), search), chips, list, ...(account ? [h('div', { class: 'account' }, `Signed in as ${account}`)] : []))
     drawChips(); redraw()
+    track('list', vault!.id)
+    if (vScroll) try { scroller()!.scrollTop = vScroll } catch { /* no scroller */ }
   }
   const sameFrame = (a: Vault[], b: Vault[]) => a.length === b.length && a.every((v, i) => v.id === b[i]!.id && v.name === b[i]!.name && v.role === b[i]!.role)
 
-  if (spec) { showList(); markReady() } // the frame and the last list, before anything has been asked of the network
+  if (spec && !restoring) { showList(); markReady() } // the frame and the last list, before anything has been asked of the network
 
   const vr = await vaultsP
   if (!vr.ok) {
@@ -430,7 +462,7 @@ async function vaultScreen() {
   }
   const vault0 = pickVault(vr.v, saved)!
   const keepFrame = mounted && vault?.id === vault0.id && sameFrame(vaults, vr.v)
-  vaults = vr.v; vault = vault0
+  vaults = vr.v; vault = vault0; vVault = vault0.id
   const ir = spec && spec.id === vault.id ? await spec.items : await settle(pass.items(vault.id))
   if (!ir.ok) {
     if (await notEnabledInstead()) return
@@ -447,6 +479,15 @@ async function vaultScreen() {
   stale = undefined
   if (keepFrame) { q = search.value; drawChips(); redraw() } else showList()
   markReady()
+  // Reopened on an item, the generator or a new-item form: back there; an item that is gone falls back to the list.
+  const v = restoring
+  restoring = undefined
+  if (v && v.vaultId === vault.id) {
+    const r = v.itemId ? rows.find((x) => x.id === v.itemId) : undefined
+    if ((v.screen === 'item' || v.screen === 'edit') && r) open(r)
+    else if (v.screen === 'new') newScreen(vault.id, showList)
+    else if (v.screen === 'generator') generatorScreen(showList)
+  }
   freshDone()
   // After the list is up: the password-health badge, and the cache for the next open.
   setTimeout(() => {
@@ -473,6 +514,7 @@ export function healthCount(rep: HealthReport): number {
 type GenMode = 'password' | 'passphrase' | 'pin'
 function generatorScreen(back: () => void) {
   onEsc = back
+  track('generator')
   let mode: GenMode = 'password'
   const o: GenOptions = { ...DEFAULT_GEN }
   let words = 5, pinLen = 6, value = ''
@@ -520,6 +562,7 @@ const lockBtn = () => h('button', { class: 'ib', type: 'button', title: 'Lock', 
 const armClear = (text: string) => { try { void chrome.runtime.sendMessage({ t: 'armClear', text }) } catch { /* no background */ } }
 function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
   onEsc = back
+  track('item', vaultId, r.id)
   let it: Item = r.item
   const revealed = new Set<string>()
   const copy = async (value: string) => { await navigator.clipboard.writeText(value); await pass.touch(); void pass.recordUse(vaultId, r.id, usageKey(it), Date.now()); toast('Copied') }
@@ -564,6 +607,7 @@ function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
 const TYPES: ItemType[] = ['login', 'card', 'identity', 'note']
 function newScreen(vaultId: string, back: () => void) {
   onEsc = back
+  track('new', vaultId)
   show(h('div', { class: 'bar' }, h('button', { class: 'link back', onclick: back }, icon('back', 14), 'Back'), lockBtn()),
     h('h1', {}, 'New item'), h('p', { class: 'sub' }, 'What do you want to store?'),
     h('div', { class: 'group' }, ...TYPES.map((t) => h('button', { class: 'row', onclick: () => editScreen(vaultId, undefined, t, back) },

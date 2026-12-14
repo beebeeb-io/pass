@@ -214,3 +214,60 @@ test('phraseFailure: only a words error is "wrong words"; a thrown runtime error
   expect(phraseFailure(new Error('auth: server (403)'))).toBe('other')
   expect(phraseFailure(new Error('Failed to fetch'))).toBe('offline')
 })
+
+const stale = async () => { // a signed-in device whose sealed key the new password cannot open: the phrase step follows
+  const { e, local } = env()
+  const p = new Pass(e)
+  await setup(p)
+  await p.lock()
+  await p.signIn('a@b.c', 'changed-elsewhere')
+  return { p, local }
+}
+
+test('held sign-in password: the phrase step needs none, and the sealed key is made from it', async () => {
+  const { p, local } = await stale()
+  await p.unlockWithPhrase(PHRASE, '')
+  expect(await p.state()).toBe('unlocked')
+  expect(new TextDecoder().decode(Uint8Array.from(atob(local.d.sealed.b64), (c) => c.charCodeAt(0)))).toBe('sealed:changed-elsewhere')
+})
+
+test('held sign-in password: used once, then password_needed', async () => {
+  const { p } = await stale()
+  await p.unlockWithPhrase(PHRASE, '')
+  await expect(p.unlockWithPhrase(PHRASE, '')).rejects.toThrow('password_needed')
+})
+
+test('held sign-in password: a wrong phrase keeps it for the next try', async () => {
+  const { p } = await stale()
+  await expect(p.unlockWithPhrase('wrong', '')).rejects.toThrow('bad phrase')
+  await p.unlockWithPhrase(PHRASE, '')
+  expect(await p.state()).toBe('unlocked')
+})
+
+test('held sign-in password: dropped by lock and by sign-out', async () => {
+  const a = await stale()
+  await a.p.lock()
+  await expect(a.p.unlockWithPhrase(PHRASE, '')).rejects.toThrow() // not signed in
+  const b = await stale()
+  await b.p.signOut()
+  await expect(b.p.unlockWithPhrase(PHRASE, '')).rejects.toThrow() // signed out
+  await b.p.signIn('a@b.c', 'other') // a new sign-in holds its own password, not the old one
+  await b.p.unlockWithPhrase(PHRASE, '')
+  expect(await b.p.state()).toBe('unlocked')
+})
+
+test('held sign-in password: gone after 10 minutes', async () => {
+  const { p } = await stale()
+  const now = Date.now
+  Date.now = () => now() + 10 * 60_000 + 1
+  try { await expect(p.unlockWithPhrase(PHRASE, '')).rejects.toThrow('password_needed') } finally { Date.now = now }
+})
+
+test('held sign-in password: none when the sign-in opened the vault', async () => {
+  const { e } = env()
+  const p = new Pass(e)
+  await setup(p)
+  await p.lock()
+  await p.signIn('a@b.c', 'pw') // sealed key opens
+  await expect(p.unlockWithPhrase(PHRASE, '')).rejects.toThrow('password_needed')
+})
