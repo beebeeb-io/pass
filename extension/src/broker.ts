@@ -3,7 +3,8 @@
 import { IMMEDIATE_LOCK_MIN } from '../../ui/src/pass/types.ts'
 import { DEFAULT_GEN, Locked, decideSave, loginCreds } from '../../ui/src/pass.ts'
 import type { Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
-import { createQueue } from '../../ui/src/pass/items.ts'
+import { createQueue, setBackgroundRunner } from '../../ui/src/pass/items.ts'
+import { onVaultChanged } from '../../ui/src/pass/live.ts'
 import { normAutofill as normSettingsAutofill } from '../../ui/src/pass/settings.ts'
 import { fillableUrl, hostOf, isNeverOffer, urlMatches } from '../../ui/src/detect.ts'
 import { usageKey } from '../../ui/src/list.ts'
@@ -31,6 +32,9 @@ export interface Host {
   copyText?(text: string): Promise<boolean>
 }
 export const PENDING_TTL_MS = 120_000
+/** The health report (a sync, a hash and a breach lookup of every password: minutes on a big vault, in one wasm call nothing can get in front of)
+ *  starts only after the broker has had no user request for this long; a card or a fill during the wait goes first. */
+export const HEALTH_QUIET_MS = 20_000
 
 /** `addTo`: the login was filled from another site via "Search all items"; saving means adding this site to it. */
 interface Pending { at: number; url: string; username: string; password: string; addTo?: { vaultId: string; id: string } }
@@ -102,6 +106,7 @@ const addOffer = (p: Pending, title: string): Offer => ({ kind: 'addurl', userna
 /** Work that runs after the reply is sent, outside the fill's critical path. */
 type Defer = (f: () => Promise<unknown>) => void
 const RECORD_TIMEOUT_MS = 10_000
+const RECORD_QUIET_MS = 1_500
 
 async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, tab: number, defer: Defer = (f) => void f().catch(() => {})): Promise<Reply> {
   const af = await readAutofill(settings)
@@ -339,7 +344,7 @@ async function handlePopup(pass: Pass, host: Host, m: PopupMsg, desktop?: Deskto
 }
 
 /** The one onMessage handler. Returns true when it will answer asynchronously (chrome's contract). */
-export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
+export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts: { healthQuietMs?: number } = {}) {
   // Lock and sign-out (popup, vault tab, auto-lock alarm: all go through pass.lock / pass.signOut) drop the pending
   // plaintext. A new worker starts locked, so what an earlier one left in session storage goes too.
   for (const op of ['lock', 'signOut'] as const) {
@@ -349,7 +354,8 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
   const hc: { c?: HealthCache } = {}
   // Runs deferred work after a reply, one at a time in the wasm queue; a stalled call is abandoned after RECORD_TIMEOUT_MS.
   const deferTo = (todo: Array<() => Promise<unknown>>) => (f: () => Promise<unknown>) => void todo.push(f)
-  const flush = (todo: Array<() => Promise<unknown>>) => {
+  const flush = (todo: Array<() => Promise<unknown>>, whenQuietMs = 0) => {
+    if (whenQuietMs && todo.length) return void idle(whenQuietMs).then(() => flush(todo))
     for (const f of todo) void serial(() => new Promise<void>((res) => {
       const t = setTimeout(res, RECORD_TIMEOUT_MS)
       f().catch(() => {}).finally(() => { clearTimeout(t); res() })
@@ -358,6 +364,22 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
   // wasm-bindgen sessions throw "recursive use of an object" when two calls overlap. Each message runs alone, in arrival order;
   // an error does not stall the queue. (The Pass core queues its own mutating calls inside this one: never nested the other way.)
   const serial = workerQueue(pass)
+  // A health report holds the one queue for as long as its sync and hashing take, so it never goes in front of a user's request: it waits
+  // until nothing user-driven (a card, a fill, a popup call) has run for a moment, and starts over when one comes in while it waits.
+  const quietMs = opts.healthQuietMs ?? HEALTH_QUIET_MS
+  let busy = 0, lastUser = 0
+  const user = <T>(p: Promise<T>): Promise<T> => { busy++; lastUser = Date.now(); return p.finally(() => { busy--; lastUser = Date.now() }) }
+  const idle = async (ms: number) => { while (busy > 0 || Date.now() - lastUser < ms) await new Promise((r) => setTimeout(r, Math.max(20, Math.min(100, ms)))) }
+  const quiet = async () => { const arrived = Date.now(); while (busy > 0 || Date.now() - Math.max(lastUser, arrived) < quietMs) await new Promise((r) => setTimeout(r, Math.max(20, Math.min(100, quietMs)))) }
+  // Background pulls (a refresh of the held lists) wait for a moment without a user request, then take one queue slot per step.
+  setBackgroundRunner(async (f) => { await idle(quietMs && RECORD_QUIET_MS); return serial(f) })
+  // A live "vault changed": pull that vault (after that moment, one queue slot, coalesced), so the held lists are current when the next card opens.
+  const changed = new Set<string>()
+  onVaultChanged((id) => {
+    if (changed.has(id)) return
+    changed.add(id)
+    void idle(quietMs && RECORD_QUIET_MS).then(() => serial(async () => { changed.delete(id); await pass.items(id) })).catch(() => {})
+  })
   pass.onLock?.(() => { hc.c = undefined; void clearPending(host.store).catch(() => {}) }) // any lock: user, auto-lock alarm, desktop app, sign-out
   void pass.state().then((s) => (s === 'unlocked' ? undefined : clearPending(host.store))).catch(() => {})
   return {
@@ -369,7 +391,10 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
         const op = (m as PopupMsg).op
         const direct = (DESKTOP_OPS as readonly string[]).includes(op) || op === 'lock' || op === 'signOut' || op === 'leave'
         const todo: Array<() => Promise<unknown>> = []
-        const run = direct ? handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)) : serial(() => handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)))
+        const go = () => serial(() => handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)))
+        // After a write, the worker's held lists are pulled again right behind the reply (the next message queues after it).
+        if (CHANGES_ITEMS.test(op) && !direct) todo.push(async () => { for (const v of await pass.vaults()) await pass.items(v.id) })
+        const run = direct ? handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)) : op === 'healthReport' ? quiet().then(go) : user(go())
         run.then((r) => { send(r); flush(todo) }, (e) => {
           const left = (e as { attemptsLeft?: unknown }).attemptsLeft
           send({ ok: false, error: (e as Error).message, ...(typeof left === 'number' ? { attemptsLeft: left } : {}) } satisfies PopupReply)
@@ -382,12 +407,13 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
       void host.store.set({ [skey(tab)]: url, [LAST]: tab })
       if (m.t === 'save' || m.t === 'submitted' || (m.t as string).toLowerCase().includes('card')) hc.c = undefined
       const todo: Array<() => Promise<unknown>> = []
-      const run = serial(async () => {
+      const run = user(serial(async () => {
         // Backstop for a lock that did not come through pass.lock (the desktop app locking us): nothing pending survives it.
         if ((await pass.state()) !== 'unlocked') await host.store.remove([pkey(tab), ckey(tab), gkey(tab)])
         return (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab, host.copyText) : handle(pass, host.store, host.settings, m as Msg, url, tab, deferTo(todo))
-      })
-      run.then((r) => { send(r); flush(todo) }, (e) =>
+      }))
+      // A fill's bookkeeping (the use count: requests of its own, and it holds the one queue meanwhile) waits for a quiet moment.
+      run.then((r) => { send(r); flush(todo, quietMs && RECORD_QUIET_MS) }, (e) =>
         send({ ok: false, error: e instanceof Locked ? 'locked' : (e as Error).message } satisfies Reply))
       return true
     },

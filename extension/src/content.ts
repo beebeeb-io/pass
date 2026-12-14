@@ -225,8 +225,23 @@ function toast(msg: string) {
 let neverHere = false
 const RET = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v7a3 3 0 0 1-3 3H5m0 0 4-4m-4 4 4 4"/></svg>'
 
-async function openMenu(input: HTMLInputElement, role: Role) {
+/** BB_E2E builds only: how long the card took (from the pointer event to the card painted with its rows) and the fill (from the click on a row to the value in the field), as data attributes the speed measurement reads. */
+const e2e = typeof BB_E2E === 'string' && !!BB_E2E
+const sinceEvent = (t: number) => String(Math.round(Math.max(0, performance.now() - t)))
+function markTiming(attr: 'shownMs' | 'filledMs', t: number, paint: boolean) {
+  if (!e2e || !host) return
+  const set = () => {
+    if (!host) return
+    host.dataset[attr] = sinceEvent(t)
+    if (attr === 'filledMs') { host.dataset.clickedAt = String(Math.round(performance.timeOrigin + t)); host.dataset.filledAt = String(Date.now()) } // epoch ms: the proxy's request log is checked between the two
+  }
+  if (paint) requestAnimationFrame(() => requestAnimationFrame(set)) // the frame after the rows were put in
+  else set()
+}
+
+async function openMenu(input: HTMLInputElement, role: Role, t0 = performance.now()) {
   closeMenu()
+  if (host) { delete host.dataset.shownMs; delete host.dataset.filledMs }
   const card = el('div', 'card'); menuCard = card
   card.append(header())
   const body = el('div'); card.append(body)
@@ -239,11 +254,11 @@ async function openMenu(input: HTMLInputElement, role: Role) {
       toast("Pass won't offer on this site. Change in Settings > Autofill.")
     })); card.append(f)
   }
-  const fillFrom = async (it: { vaultId: string; id: string }) => {
+  const fillFrom = async (it: { vaultId: string; id: string }, tc = performance.now()) => {
     const r = await send({ t: 'fill', vaultId: it.vaultId, id: it.id })
     closeMenu()
-    if (r.ok && r.data) { fillLogin(input, r.data.username, r.data.password); void copyCode(it) }
-    else toast(r.error === 'locked' ? 'Pass is locked' : 'Could not fill')
+    if (r.ok && r.data) { fillLogin(input, r.data.username, r.data.password); markTiming('filledMs', tc, false); void copyCode(it) }
+    else { if (e2e && host) host.dataset.fillError = String(r.error); toast(r.error === 'locked' ? 'Pass is locked' : 'Could not fill') }
   }
 
   if (role === 'new-password') {
@@ -295,7 +310,7 @@ async function openMenu(input: HTMLInputElement, role: Role) {
       shown = all.filter((it) => !q || `${it.title} ${it.sub}`.toLowerCase().includes(q))
       sel = 0
       list.replaceChildren(...(shown.length ? shown.map((it) => {
-        const b = el('button', '', '', () => void fillFrom(it))
+        const b = el('button', '', '', (ev) => void fillFrom(it, ev.timeStamp))
         const tx = el('span', 'tx'); tx.append(el('span', 't', it.title)); if (it.sub) tx.append(el('span', 's', it.sub))
         const ret = el('span', 'ret'); ret.innerHTML = RET
         b.append(el('span', 'tile', (it.title.trim()[0] ?? '?').toUpperCase()), tx, ret)
@@ -317,6 +332,7 @@ async function openMenu(input: HTMLInputElement, role: Role) {
   showList(r.items ?? [], 'Logins for this site')
   card.append(hint)
   addFoot()
+  markTiming('shownMs', t0, true)
 }
 
 // ---- one-time codes ----
@@ -417,7 +433,7 @@ const onGesture = (e: Event) => {
   const kind = formKind(inputsIn(scopeOf(t)).map(roleOf))
   // A bare text field is only a login field when the form has a password or the page says it is a username.
   if (role === 'username' && kind === 'none' && !/username/.test(t.autocomplete)) return closeMenu()
-  void openMenu(t, role)
+  void openMenu(t, role, e.timeStamp)
 }
 let menuFor: HTMLInputElement | undefined
 document.addEventListener('pointerdown', onGesture, true)
