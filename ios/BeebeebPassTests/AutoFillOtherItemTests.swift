@@ -9,7 +9,7 @@ final class AutoFillOtherItemTests: XCTestCase {
     private let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 
     func testCodeRowIsTheLiveSixDigitCodeWithSecondsLeft() throws {
-        let now = Date(timeIntervalSince1970: 1_700_000_010)
+        let now = Date(timeIntervalSince1970: 1_700_000_020)   // 10 s into a 30 s window
         let c = try XCTUnwrap(AutoFillModel.liveCode(secret: secret, now: now))
         XCTAssertEqual(c.code.count, 6)
         XCTAssertTrue(c.code.allSatisfy(\.isNumber))
@@ -23,7 +23,7 @@ final class AutoFillOtherItemTests: XCTestCase {
     func testCopyingACodeAndAFieldIsLocalOnlyAndExpires() throws {
         let board = UIPasteboard.withUniqueName()
         defer { UIPasteboard.remove(withName: board.name) }
-        let now = Date(timeIntervalSince1970: 1_700_000_010)
+        let now = Date()   // the pasteboard drops an item whose expiry is already past
         AutoFillModel.copyText("anna@example.com", now: now, board: board)
         XCTAssertEqual(board.string, "anna@example.com")
         AutoFillModel.copyCode(secret: secret, now: now, board: board)
