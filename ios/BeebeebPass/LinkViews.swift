@@ -522,21 +522,31 @@ struct PhraseGrid: View {
     var focus: FocusState<Int?>.Binding
     var flagged = false
     var onDone: () -> Void
+    @State private var pasteNote: String?
+    @State private var boxGen = 0
 
     private var complete: Bool { !words.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
 
     private func spread(_ i: Int, _ v: String) {
+        if pasteNote != nil, v.split(whereSeparator: { $0.isWhitespace }).count < 2 { pasteNote = nil }
         let parts = v.lowercased().split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "," }).map(String.init)
         if parts.count == 1, v.last?.isWhitespace == true, i < 11 { words[i] = parts[0]; focus.wrappedValue = i + 1; return }
         guard parts.count > 1 else { words[i] = v.lowercased().filter { !$0.isWhitespace }; return }
-        for (k, p) in parts.enumerated() where i + k < 12 { words[i + k] = p }
-        focus.wrappedValue = min(i + parts.count, 11)
+        // Several words at once is a paste: all 12 fill the boxes from the first, or nothing changes and the screen says why.
+        guard parts.count == 12 else {
+            pasteNote = String(localized: "That paste has \(parts.count) words. Paste all 12 at once; nothing was filled.", comment: "Master key paste, wrong count")
+            boxGen += 1   // redraw the box with its own word, not the pasted text
+            return
+        }
+        pasteNote = nil
+        for (k, p) in parts.enumerated() { words[k] = p }
+        focus.wrappedValue = 11
     }
 
     private func box(_ i: Int) -> some View {
         HStack(spacing: 8) {
             Text("\(i + 1)").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 16, alignment: .trailing)
-            TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) }))
+            TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) })).id("\(i)-\(boxGen)")
                 .font(.bbMono).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(i == 11 ? .go : .next)
                 .focused(focus, equals: i)
                 .onSubmit { if i < 11 { focus.wrappedValue = i + 1 } else if complete { onDone() } }
@@ -551,6 +561,12 @@ struct PhraseGrid: View {
 
     var body: some View {
         VStack(spacing: 8) {
+            // The system Paste control reads the clipboard without the "Allow Paste" prompt; same all-12-or-none rule as the boxes.
+            PasteButton(payloadType: String.self) { strings in
+                let text = strings.joined(separator: " ")
+                Task { @MainActor in spread(0, text) }
+            }.labelStyle(.titleAndIcon).accessibilityIdentifier("phrase-paste")
+            if let pasteNote { ErrorLine(text: pasteNote) }
             ForEach(0..<4, id: \.self) { r in
                 HStack(spacing: 8) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } }
             }
