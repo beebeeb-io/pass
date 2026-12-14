@@ -171,6 +171,7 @@ struct SearchView: View {
                 }
             }
         }
+        .simultaneousGesture(TapGesture().onEnded { Signpost.begin("item-open") })
         .accessibilityIdentifier("search-row-\(row.item.title)")
         .swipeActions(edge: .trailing) {
             if let password { Button("Copy password", systemImage: "key") { copy(password) }.tint(.blue) }

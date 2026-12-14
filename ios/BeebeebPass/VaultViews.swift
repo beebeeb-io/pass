@@ -468,7 +468,7 @@ struct FocusedItemView: View {
     @EnvironmentObject var app: AppModel
     let row: VaultItem
     @State private var ready = false
-    init(row: VaultItem) { self.row = row; Signpost.begin("item-open") }
+    init(row: VaultItem) { self.row = row }   // "item-open" begins at the tap (Home, Search rows), not here: a NavigationLink builds this view when its row renders
     var body: some View {
         Group {
             if ready { ItemView(row: row) } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }

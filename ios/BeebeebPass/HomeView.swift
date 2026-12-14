@@ -320,6 +320,7 @@ private struct HomeList: View, Equatable {
                 }
             }
         }
+        .simultaneousGesture(TapGesture().onEnded { Signpost.begin("item-open") })
         .accessibilityIdentifier(recent ? "home-recent-\(row.item.title)" : "home-row-\(row.item.title)")
         .swipeActions(edge: .leading) {
             if let secret {
