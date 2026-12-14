@@ -313,7 +313,7 @@ mod tests {
             uppercase: false,
             digits: true,
             symbols: false,
-            avoid_ambiguous: true,
+            avoid_ambiguous: false,
         };
         assert!((o.entropy_bits().unwrap() - 10.0 * 10f64.log2()).abs() < 1e-9);
         let d = GeneratorOptions::default().entropy_bits().unwrap();
