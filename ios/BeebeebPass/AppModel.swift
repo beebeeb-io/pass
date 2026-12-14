@@ -33,6 +33,8 @@ final class AppModel: ObservableObject {
     }
     /// A signed-in synced account was refused with pass_not_enabled (its plan ended): the paywall is up.
     @Published var planRefused = false
+    /// Signed in with email and password on an account with no plan: the paywall (with Use offline) comes before the key restore.
+    @Published var planGate = false
     @Published var email = ""
     @Published var items: [VaultItem] = []
     @Published var vaults: [VaultInfo] = []
@@ -91,7 +93,7 @@ final class AppModel: ObservableObject {
     /// StoreKit side of "sync needs a plan"; its Transaction.updates listener runs from launch (init).
     lazy var plans: StoreModel = {
         let m = StoreModel(server: { [unowned self] in SessionPlanServer(session: self.session) })
-        m.canDeliver = { [weak self] in guard let self else { return false }; return self.stage == .unlocked && !self.localUnlocked }
+        m.canDeliver = { [weak self] in guard let self else { return false }; return self.planGate || (self.stage == .unlocked && !self.localUnlocked) }
         return m
     }()
     /// Live sync socket (LiveSync.swift): open while unlocked on an account in the foreground.
@@ -306,14 +308,30 @@ final class AppModel: ObservableObject {
         let s = session
         guard let r = await run({ try s.signIn(email: email, password: password) }) else { return }
         self.email = email; self.password = password
-        stage = (r == .secondFactor) ? .secondFactor : .recovery
+        if r == .secondFactor { stage = .secondFactor; return }
+        await enterRecovery()
     }
 
     func verifySecondFactor(_ code: String) async {
         let s = session
         guard await run({ try s.verifySecondFactor(code: code) }) != nil else { return }
         if wantsLink { wantsLink = false; stage = .signedOut; await beginLink(); return }
+        await enterRecovery()
+    }
+
+    /// Signed in, keys not here yet. An account with no plan sees the paywall first (journey map B: Choose a plan -> paywall,
+    /// keys only after a plan or offline is chosen); the plan call needs the session only, not the keys.
+    func enterRecovery() async {
+        let s = session
+        let j = try? await Task.detached { try s.applePlanState() }.value
+        planGate = Self.noPlan(j)
         stage = .recovery
+    }
+
+    /// True only when the server says the account has no plan; an unreadable answer keeps the old order (keys, then the refusal paywall).
+    nonisolated static func noPlan(_ json: String?) -> Bool {
+        guard let j = json, let p = PlanState.parse(j) else { return false }
+        return p.plan == "none" || p.plan.isEmpty
     }
 
     // MARK: Face ID
@@ -573,6 +591,7 @@ final class AppModel: ObservableObject {
         SharedGate.invites = 0
         faceIdEnabled = false; faceIdFailed = false
         showSignIn = true
+        planGate = false
         stage = .signedOut
         await detectDrive()   // Drive may still be signed in: show the "Continue as" card without a relaunch
     }
