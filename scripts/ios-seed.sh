@@ -21,7 +21,7 @@ if [ -n "${BB_API_LOG:-}" ]; then
     [ -n "$code" ] && { echo "$code" > "$codefile"; break; }; sleep 1
   done
 fi
-for _ in $(seq 90); do [ -s "$out" ] && break; sleep 1; done
+for _ in $(seq "${BB_SEED_WAIT:-90}"); do [ -s "$out" ] && break; sleep 1; done
 cat "$out"
 echo "email: $email"; echo "password: $password"; echo "simulator: $state"
 grep -q '^phrase:' "$out"
