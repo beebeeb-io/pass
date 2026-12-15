@@ -25,7 +25,7 @@ test('a repeat read is answered from the cache and refreshed once, after the qui
 test('lock, writes and a page save drop the cache; neutral ops and non-popup senders do not use it', async () => {
   const { c, ask, calls } = rig(1000)
   await ask('vaults'); expect(c.size()).toBe(1)
-  await ask('state'); expect(c.size()).toBe(1)
+  await ask('state'); await ask('touch'); await ask('getSetting'); expect(c.size()).toBe(1)
   await ask('saveItem'); expect(c.size()).toBe(0)
   await ask('vaults'); c.onMessage({ t: 'save' }, { id: 'x' }, () => undefined); expect(c.size()).toBe(0)
   await ask('vaults'); await ask('lock'); expect(c.size()).toBe(0)

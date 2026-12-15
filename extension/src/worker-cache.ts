@@ -6,8 +6,8 @@
 import type { Sender } from './broker.ts'
 
 export const CACHED_OPS: ReadonlySet<string> = new Set(['email', 'vaults', 'items', 'lastUsed'])
-/** Popup ops that change nothing a cached read returns. Every other op drops the cache (lock, sign-in, writes, recordUse...). */
-const NEUTRAL_OPS: ReadonlySet<string> = new Set(['state', 'leave', 'pickTarget', 'healthReport', 'totp', 'generate', 'strength', 'entropy', 'getSetting', 'autoLockMinutes', 'online', 'lastSynced', 'lockInfo', 'neverOfferList', 'travelState', 'desktopStatus', 'generatePassphrase', 'generatePin', 'pinValid', 'importFormats', 'guessImportFormat', 'breachCheck'])
+/** Popup ops that can change what a cached read returns (items, vaults and roles, last uses, the account): writes, lock, sign-in and sign-out, vault and member changes. Any other op (polls, settings, generators, health) leaves the cache alone. */
+const CHANGING = /^(save|create|delete|move|import|restore|purge|attach|update|accept|decline|forget|leave|remove|transfer|rename|lock$|signOut|signIn|signUp|unlock|recover|link|record|markCompared|setRole|invite|share|revoke|stepUp|setPin|enroll)/
 export const REFRESH_QUIET_MS = 1500
 
 type OnMessage = (m: any, sender: Sender, send: (r: unknown) => void) => boolean
@@ -49,7 +49,7 @@ export function createReadCache(inner: OnMessage, isPopup: (s: Sender) => boolea
           if (hit) { send(hit.reply); refreshLater(key); return true }
           return inner(m, sender, stores(key, m, sender, send))
         }
-        if (!NEUTRAL_OPS.has(m.op)) clear()
+        if (CHANGING.test(m.op)) clear()
       } else if (m && typeof m.t === 'string' && (m.t === 'save' || m.t === 'submitted' || m.t.toLowerCase().includes('card'))) clear()
       return inner(m, sender, send)
     },

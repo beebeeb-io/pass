@@ -49,7 +49,7 @@ const browser = await chromium.launch()
 try {
   const ctx = await browser.newContext({ baseURL: WEB, viewport: { width: 1440, height: 900 } })
   const page = await ctx.newPage()
-  const acct = await signUp(page, { email: 'pf-big@beebeeb.io' })
+  const acct = await signUp(page, { email: process.env.SEED_EMAIL ?? 'pf-big@beebeeb.io' })
   await page.getByRole('button', { name: t('signup.done.open') }).click()
   await createFirstVault(page, 'Personal')
   for (const [name] of SIZES.slice(1)) {
