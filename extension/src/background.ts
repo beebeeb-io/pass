@@ -2,7 +2,8 @@
 // the content script. Locking or stopping the worker drops the session; nothing secret is persisted.
 import { Pass } from '../../ui/src/pass.ts'
 import { chromeEnv, chromeKV, KEEPALIVE_ALARM, legacy, LOCK_ALARM } from './chrome-env.ts'
-import { createBroker } from './broker.ts'
+import { createBroker, isPopup } from './broker.ts'
+import { createReadCache } from './worker-cache.ts'
 import type { Host } from './broker.ts'
 import { createDesktopPair } from './desktop-pair.ts'
 import type { Port } from './desktop-pair.ts'
@@ -99,11 +100,14 @@ const host: Host = {
   },
 }
 const broker = createBroker(pass, host, desktop)
-chrome.runtime.onMessage.addListener((m, sender, send) => broker.onMessage(m, sender, send))
+// Repeat popup / vault-tab list reads are answered from the last reply (worker-cache.ts), so they never wait behind the previous popup's calls.
+const reads = createReadCache((m, s, send) => broker.onMessage(m, s, send), (s) => isPopup(host, s))
+pass.onLock?.(() => reads.clear())
+chrome.runtime.onMessage.addListener((m, sender, send) => reads.onMessage(m, sender, send))
 chrome.tabs.onActivated.addListener((i) => void broker.activated(i.tabId))
 chrome.tabs.onRemoved.addListener((id) => void broker.tabClosed(id))
 listenPasskeys(pass)
-listenLive((m) => chrome.runtime.sendMessage(m))
+listenLive((m) => { reads.clear(); return chrome.runtime.sendMessage(m) })
 // A page reported a user copy/cut: if it came after our write, the clipboard is theirs, so skip the clear.
 chrome.runtime.onMessage.addListener((m, sender) => {
   if (sender.id !== chrome.runtime.id || !sender.tab || !m || m.t !== 'userCopy') return false
