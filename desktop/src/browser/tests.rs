@@ -399,6 +399,20 @@ fn record_is_sealed_and_survives_a_reload() {
     assert!(matches!(inner(&ext, &mut ch), Some(Inner::Unlock(_))));
 }
 
+/// The real Keychain: put, get, replace, delete, and a missing item reads as None.
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_store_round_trips() {
+    let id = format!("test-{}", Uuid::new_v4());
+    assert_eq!(Keychain.get(&id).unwrap(), None);
+    Keychain.put(&id, b"one").unwrap();
+    Keychain.put(&id, b"two").unwrap();
+    assert_eq!(Keychain.get(&id).unwrap().as_deref(), Some(&b"two"[..]));
+    Keychain.delete(&id).unwrap();
+    assert_eq!(Keychain.get(&id).unwrap(), None);
+    Keychain.delete(&id).unwrap();
+}
+
 #[test]
 fn clear_records_move_into_the_store_once() {
     let dir = tmp("migrate");
