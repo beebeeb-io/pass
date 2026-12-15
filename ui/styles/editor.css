@@ -83,6 +83,34 @@
   .ed-head { flex-wrap: nowrap; }
   .ed-hbtns { display: contents; }
   .ed-hbtns > button:first-child { order: 0; }
-  .ed-head h1 { order: 1; flex: 1; text-align: center; font-size: var(--fs-body); }
+  .ed-ht { order: 1; flex: 1; justify-content: center; } .ed-ht .fav { display: none; }
+  .ed-head h1 { font-size: var(--fs-body); }
   .ed-hbtns > button:last-child { order: 2; }
 }
+
+/* pass-ext-feel 26: Look L1 form (frames 23, 24, 48 to 51) */
+.ed-ht { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.ed-ef { display: flex; flex-direction: column; gap: 4px; }
+.ed-ef .ef.bad { box-shadow: var(--well-sh), 0 0 0 1.5px var(--bad, oklch(0.65 0.2 25)); }
+.ed .ef input.ed-title { font-size: 20px; line-height: 26px; font-weight: 600; }
+.ed .ef .col textarea { min-height: 0; }
+.ed .ed-note .ef textarea { min-height: 240px; }
+.ed .ef input.mono, .ed .ef textarea.mono { font-family: var(--mono); letter-spacing: .04em; }
+.ed .ef .cf-btn[hidden] { display: none; }
+.ed .ef { align-items: center; }
+.ed .ef > .ic { align-self: center; }
+.ed .ed-pair .ef { padding-inline: 12px; }
+.ed-banner { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border-radius: var(--r-m); font-size: 13.5px; line-height: 19px;
+  background: color-mix(in oklch, var(--bad, oklch(0.65 0.2 25)) 14%, var(--well)); color: var(--ink); box-shadow: 0 0 0 1px color-mix(in oklch, var(--bad, oklch(0.65 0.2 25)) 30%, transparent); }
+.ed-banner > svg { flex: none; margin-top: 1px; color: var(--bad, oklch(0.7 0.18 25)); }
+.ed-banner .link { padding: 0; font-weight: 700; color: var(--bad, oklch(0.75 0.16 25)); }
+.ed-sites .ef { align-items: flex-start; padding-block: 12px; }
+.ed-sites .ef > .ic { margin-top: 2px; }
+.ed-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.ed-chip { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px 0 8px; border-radius: 999px; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink); font-size: 14px; font-weight: 500; border: 0; }
+.ed-chip .fav { flex: none; }
+.ed-chip .ib { width: 22px; height: 22px; min-height: 0; padding: 0; margin-right: -6px; }
+.ed-chip.ed-add { color: var(--ink-3); cursor: pointer; padding: 0 14px 0 10px; }
+.ed-chip.ed-add:hover { color: var(--ink); }
+.ed-chip-in { padding: 0 12px; box-shadow: 0 0 0 1.5px var(--amber); }
+.ed-chip-in input { width: 190px; height: auto; padding: 0; border: 0; background: transparent; box-shadow: none; outline: none; color: var(--ink); font: inherit; }
