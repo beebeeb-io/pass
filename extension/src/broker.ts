@@ -12,7 +12,7 @@ import { DESKTOP_OPS, PICK_OPS, POPUP_OPS } from './messages.ts'
 import { INLINE_KINDS, KIND_MSGS, cardValues, digitsOf, hasTotp, live, luhn } from './detect.ts'
 import type { Autofill, CardOffer, FillKind, KindItem, KindMsg, KindReply } from './detect.ts'
 import type { DesktopOps } from './desktop-pair.ts'
-import type { Msg, Offer, PickTarget, PopupMsg, PopupReply, Reply } from './messages.ts'
+import type { FrameEvent, FrameOpen, Msg, Offer, PickTarget, PopupMsg, PopupReply, Reply } from './messages.ts'
 
 /** The parts of chrome.runtime.MessageSender the rules look at. */
 export interface Sender { id?: string; url?: string; frameId?: number; tab?: { id?: number; url?: string } }
@@ -73,12 +73,19 @@ export function clearPending(store: KV): Promise<void> {
   return run
 }
 
-/** Never trust a URL from the page: use the tab URL the browser reports, top frame only. */
+/** The in-page frame (inpage.html) sits in a sub-frame of the tab; its own sender.url is the extension's, never the page's. */
+export function isInpageFrame(host: Host, s: Sender): boolean {
+  if (s.id !== host.extId || !s.tab || s.frameId === 0 || !s.url) return false
+  // With use_dynamic_url the frame's address carries a per-session id, not the one pageUrl() gives: the scheme and the path decide (sender.id is already ours).
+  try { const u = new URL(s.url); return (u.protocol === 'chrome-extension:' || u.protocol === 'moz-extension:') && u.pathname === '/inpage.html' } catch { return false }
+}
+/** Never trust a URL from the page: use the tab URL the browser reports. The sender is the tab's top frame (content script) or the extension's own in-page frame. */
 function senderUrl(host: Host, s: Sender): string | undefined {
-  if (s.id !== host.extId || !s.tab || s.frameId !== 0) return undefined
-  const u = s.tab.url ?? s.url
+  if (s.id !== host.extId || !s.tab || !(s.frameId === 0 || isInpageFrame(host, s))) return undefined
+  const u = s.tab.url // not s.url: for the frame that is the extension's own address
   return u && fillableUrl(u) ? u : undefined
 }
+const okey = (tab: number) => `frame:${tab}`
 
 
 const AUTOFILL_KEY = 'autofill'
@@ -416,9 +423,35 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
         })
         return true
       }
-      const url = senderUrl(host, sender)
-      if (!url || !m || typeof m.t !== 'string') return false
+      if (!m || typeof m.t !== 'string') return false
+      const fromFrame = isInpageFrame(host, sender)
+      const pageUrl = fromFrame ? undefined : senderUrl(host, sender)
+      if (!fromFrame && !pageUrl) return false
       const tab = sender.tab!.id!
+      // The frame's own traffic (task 28). The content script opens it (and so tells the worker which page the tab is on: the browser's
+      // sender.url of the content script; a frame has no tab URL of its own to give); the frame reads its opening, answers events and asks for an unlock.
+      if (m.t === 'frameOpen') {
+        if (fromFrame) return false
+        void host.store.set({ [okey(tab)]: { open: (m as { open: FrameOpen }).open, url: pageUrl } }).then(() => send({ ok: true }))
+        return true
+      }
+      const frameOnly = m.t === 'frameInit' || m.t === 'frameEvent' || m.t === 'frameUnlock'
+      if (frameOnly !== fromFrame && (frameOnly || fromFrame && ((m.t as string) === 'submitted' || (m.t as string) === 'submittedCard'))) return false // the page's typing reaches the worker from the content script only
+      type Rec = { open: FrameOpen; url: string }
+      const go = (url: string, rec?: Rec): boolean => {
+      if (m.t === 'frameInit') { send(rec ? { ok: true, open: rec.open } : { ok: false, error: 'unavailable' }); return true }
+      if (m.t === 'frameEvent') {
+        // Relayed as it is to this tab's top frame: only the extension can send it there, and the page can read none of it.
+        void host.sendToTab(tab, { t: 'frameEvent', ev: (m as { ev: FrameEvent }).ev }); send({ ok: true }); return true
+      }
+      if (m.t === 'frameUnlock') {
+        if (!desktop) { send({ ok: false, error: 'not_paired' }); return true }
+        desktop.unlockWithDesktop().then(() => send({ ok: true }), (e) => {
+          const msg = String((e as Error)?.message ?? e)
+          send({ ok: false, error: /not_paired/.test(msg) ? 'not_paired' : /refus|cancel|denied|declin/i.test(msg) ? 'cancelled' : 'failed' })
+        })
+        return true
+      }
       void host.store.set({ [skey(tab)]: url, [LAST]: tab })
       if (m.t === 'save' || m.t === 'submitted' || (m.t as string).toLowerCase().includes('card')) hc.c = undefined
       const todo: Array<() => Promise<unknown>> = []
@@ -428,14 +461,39 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
         return (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab, host.copyText) : handle(pass, host.store, host.settings, m as Msg, url, tab, deferTo(todo))
       }))
       // A fill's bookkeeping (the use count: requests of its own, and it holds the one queue meanwhile) waits for a quiet moment.
-      run.then((r) => { send(r); flush(todo, quietMs && RECORD_QUIET_MS) }, (e) =>
+      // A pick in the frame goes straight to the page's field: the login (or code) is sent to the content script and never to the frame.
+      const toPage = (r: Reply | KindReply): Reply | KindReply => {
+        if (!fromFrame) return r
+        const x = r as Reply & KindReply
+        if (m.t === 'fill' && x.ok && x.data) {
+          void host.sendToTab(tab, { t: 'frameEvent', ev: { t: 'fill', username: x.data.username, password: x.data.password, at: (m as { at?: number }).at } satisfies FrameEvent })
+          const { data: _d, ...rest } = x
+          return rest
+        }
+        if ((m.t as string) === 'fillKind' && x.values) {
+          if (!(m as { copy?: boolean }).copy && x.values.otp) void host.sendToTab(tab, { t: 'frameEvent', ev: { t: 'otp', code: x.values.otp } satisfies FrameEvent })
+          const { values: _v, ...rest } = x
+          return rest
+        }
+        return r
+      }
+      run.then((r) => { send(toPage(r)); flush(todo, quietMs && RECORD_QUIET_MS) }, (e) =>
         send({ ok: false, error: e instanceof Locked ? 'locked' : (e as Error).message } satisfies Reply))
+      return true
+      }
+      if (!fromFrame) return go(pageUrl!)
+      // The frame: the site is the one the content script reported for this tab when it opened the frame, never anything in the message.
+      void host.store.get([okey(tab)]).then((g) => {
+        const rec = g[okey(tab)] as Rec | undefined
+        if (!rec || !fillableUrl(rec.url)) return send({ ok: false, error: 'unavailable' })
+        go(rec.url, rec)
+      })
       return true
     },
     /** A tab came to the front: it becomes the vault tab's fill target when we have seen its page. */
     async activated(tab: number) {
       if ((await host.store.get([skey(tab)]))[skey(tab)]) await host.store.set({ [LAST]: tab })
     },
-    async tabClosed(tab: number) { await host.store.remove([pkey(tab), fkey(tab), skey(tab), ckey(tab), gkey(tab), ukey(tab)]) },
+    async tabClosed(tab: number) { await host.store.remove([pkey(tab), fkey(tab), skey(tab), ckey(tab), gkey(tab), ukey(tab), okey(tab)]) },
   }
 }

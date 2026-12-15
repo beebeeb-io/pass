@@ -7,7 +7,7 @@ const pkg = '../crates/beebeeb-pass-wasm/pkg'
 await rm(out, { recursive: true, force: true })
 await mkdir(out, { recursive: true })
 const res = await Bun.build({
-  entrypoints: ['src/popup.ts', 'src/vault.ts', 'src/background.ts', 'src/content.ts', 'src/offscreen.ts'],
+  entrypoints: ['src/popup.ts', 'src/vault.ts', 'src/background.ts', 'src/content.ts', 'src/offscreen.ts', 'src/inpage/frame.ts'],
   outdir: out,
   target: 'browser',
   format: 'esm',
@@ -53,7 +53,7 @@ if (firefox) {
   manifest.browser_specific_settings = { gecko: { id: 'pass@beebeeb.io', strict_min_version: '128.0', data_collection_permissions: { required: ['none'] } } }
 }
 await Bun.write(`${out}/manifest.json`, JSON.stringify(manifest, null, 2))
-for (const f of firefox ? ['popup.html', 'popup.css'] : ['popup.html', 'popup.css', 'offscreen.html']) await cp(f, `${out}/${f}`)
+for (const f of firefox ? ['popup.html', 'popup.css', 'inpage.html', 'inpage.css'] : ['popup.html', 'popup.css', 'inpage.html', 'inpage.css', 'offscreen.html']) await cp(f, `${out}/${f}`)
 // Shared styles and fonts come from ui/ (flat, so base.css finds fonts/).
 for (const f of new Bun.Glob('*.css').scanSync('../ui/styles')) await cp(`../ui/styles/${f}`, `${out}/${f}`)
 // vault.html links every shared sheet, as the web shell does (base first, the rest sorted).
