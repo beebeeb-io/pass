@@ -95,8 +95,11 @@ export function chromeEnv(): Env & LiveEnv {
     },
     tools: chromeTools,
     scheduleLock: (m) => {
-      void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 0.5) })
-      void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 }) // only while unlocked: cancelLock clears it
+      if (m > 0) void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 0.5) })
+      else void chrome.alarms.clear(LOCK_ALARM) // 0 = never: no lock alarm, but the keep-alive stays
+      // Only while unlocked (cancelLock clears it). Firefox suspends an idle worker after 30 s, so it ticks faster there.
+      const ff = typeof location !== 'undefined' && location.protocol === 'moz-extension:'
+      void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: ff ? 0.25 : 0.5 })
     },
     cancelLock: () => {
       void chrome.alarms.clear(LOCK_ALARM)
