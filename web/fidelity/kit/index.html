@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Pass look A: components</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="kit.css">
+<style>
+  body { background: var(--bg-popup); padding: 24px; }
+  main { display: flex; flex-wrap: wrap; gap: 32px; align-items: flex-start; }
+  section { width: 380px; display: flex; flex-direction: column; gap: 10px; }
+  h2 { font: 600 13px/1 Inter, sans-serif; color: var(--ink-3); margin: 0 0 4px; }
+  .stack { display: flex; flex-direction: column; gap: 10px; }
+  .row { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .kit-cell { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); }
+  .swatch { display: flex; gap: 12px; align-items: center; font-size: 13px; color: var(--ink-2); }
+  .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--paper); padding: 8px 14px; border-radius: 10px; }
+  #clip-now { font: 12px var(--mono); color: var(--ink-2); }
+  .amber { height: 36px; padding: 0 16px; border: 0; border-radius: var(--r-m); background: var(--jewel); color: var(--on-jewel); font-weight: 600; }
+  .amber:hover { background: var(--jewel-hover); } .amber:active { background: var(--jewel-press); }
+</style></head>
+<body>
+<main>
+  <section><h2>Detail fields (frames 17, 18, 19): click copies; eye reveals</h2><div class="stack" id="detail"></div>
+    <div class="row"><button id="read-clip" type="button">Read clipboard</button><span id="clip-now"></span></div></section>
+  <section><h2>Form fields (frame 23)</h2><div class="stack" id="form"></div></section>
+  <section><h2>Readable password (--pw-digit, --pw-symbol)</h2><div class="stack"><div id="pw"></div><div id="pw-mono"></div></div>
+    <h2>Type icons (muted)</h2><div class="row" id="types"></div>
+    <h2>Favicon tiles: neutral, type shape, site icon</h2><div class="row" id="favs"></div>
+    <h2>Countdown ring</h2><div class="row" id="rings"></div>
+    <h2>Amber primary (flat)</h2><div class="row"><button class="amber" type="button">Save</button></div>
+    <h2>+ menu (frame 15)</h2><div class="row"><button id="plus-btn" class="amber" type="button">+</button><span id="picked" class="kit-cell"></span></div></section>
+</main>
+<script src="kit.js"></script>
+</body></html>
