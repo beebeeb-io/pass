@@ -2,8 +2,8 @@
 //!
 //! The host (`beebeeb-pass-nm`) says `hello` first; the app checks the origin and the caller's image,
 //! then either pairs (needs an account and an open app, both sides confirm a 6-digit code) or opens an
-//! encrypted channel for a paired browser. Pair keys live in `browser-pairs.json`, sealed by the platform
-//! (DPAPI on Windows). The unlock secrets are fetched through `secrets()` at send time only.
+//! encrypted channel for a paired browser. Pair keys are sealed by the platform: DPAPI inside
+//! `browser-pairs.json` on Windows, the Keychain on macOS, the Secret Service on Linux (none: no pairing). The unlock secrets are fetched through `secrets()` at send time only.
 //!
 //! Lock order: a connection's writer mutex may be held while taking the state mutex, never the reverse.
 // Not wired into the window yet (task 07).
@@ -76,7 +76,16 @@ impl Browsers {
     /// Load the pair records from `dir` and start listening. When another process already owns the
     /// endpoint the service runs without a listener (nothing can connect to this one).
     pub fn start(dir: PathBuf, notify: Notify, secrets: Secrets) -> Browsers {
-        let shared = Arc::new(Shared::new(dir, notify, secrets));
+        Self::start_with(dir, notify, secrets, platform_store())
+    }
+
+    fn start_with(
+        dir: PathBuf,
+        notify: Notify,
+        secrets: Secrets,
+        store: Arc<dyn SecretStore>,
+    ) -> Browsers {
+        let shared = Arc::new(Shared::new(dir, notify, secrets, store));
         match Platform::listen(&endpoint()) {
             Ok(listener) => {
                 let s = shared.clone();
@@ -198,11 +207,12 @@ struct Shared<S: Stream> {
     dir: PathBuf,
     notify: Notify,
     secrets: Secrets,
+    store: Arc<dyn SecretStore>,
 }
 
 impl<S: Stream> Shared<S> {
-    fn new(dir: PathBuf, notify: Notify, secrets: Secrets) -> Self {
-        let records = load_records(&dir.join(PAIRS_FILE));
+    fn new(dir: PathBuf, notify: Notify, secrets: Secrets, store: Arc<dyn SecretStore>) -> Self {
+        let records = load_records(&dir.join(PAIRS_FILE), store.as_ref());
         Shared {
             st: Mutex::new(State {
                 email: None,
@@ -219,6 +229,7 @@ impl<S: Stream> Shared<S> {
             dir,
             notify,
             secrets,
+            store,
         }
     }
 
@@ -227,7 +238,7 @@ impl<S: Stream> Shared<S> {
     }
 
     fn save(&self, st: &State<S>) -> io::Result<()> {
-        save_records(&self.dir.join(PAIRS_FILE), &st.records)
+        save_records(&self.dir.join(PAIRS_FILE), &st.records, self.store.as_ref())
     }
 
     /// The unlock message for a record of `account`, built now from the app's live secrets.
@@ -756,7 +767,8 @@ struct FileRec {
     pair_id: String,
     browser: String,
     created_ms: i64,
-    /// hex of `Ipc::protect(json(PairRecord))`: the key never sits in the file in the clear on Windows.
+    /// Windows only: hex of `Ipc::protect(json(PairRecord))`. Elsewhere empty: the key is in the secret store.
+    #[serde(default)]
     sealed: String,
 }
 
@@ -779,33 +791,160 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn save_records(path: &Path, records: &[Stored]) -> io::Result<()> {
+/// Where the pair keys live off Windows: the platform's own secret store, never the JSON file.
+/// Windows keeps DPAPI inside the file (`sealed`), so it needs no store.
+pub trait SecretStore: Send + Sync {
+    fn put(&self, id: &str, secret: &[u8]) -> io::Result<()>;
+    fn get(&self, id: &str) -> io::Result<Option<Vec<u8>>>;
+    fn delete(&self, id: &str) -> io::Result<()>;
+}
+
+const STORE_SERVICE: &str = "io.beebeeb.pass.browser-pairs";
+
+/// macOS: a generic-password Keychain item per pair, owned by this app, no biometry (pairing must
+/// work while the app is locked).
+#[cfg(target_os = "macos")]
+struct Keychain;
+
+#[cfg(target_os = "macos")]
+impl SecretStore for Keychain {
+    fn put(&self, id: &str, secret: &[u8]) -> io::Result<()> {
+        security_framework::passwords::set_generic_password(STORE_SERVICE, id, secret)
+            .map_err(io::Error::other)
+    }
+    fn get(&self, id: &str) -> io::Result<Option<Vec<u8>>> {
+        match security_framework::passwords::get_generic_password(STORE_SERVICE, id) {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if e.code() == -25300 => Ok(None), // errSecItemNotFound
+            Err(e) => Err(io::Error::other(e)),
+        }
+    }
+    fn delete(&self, id: &str) -> io::Result<()> {
+        match security_framework::passwords::delete_generic_password(STORE_SERVICE, id) {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == -25300 => Ok(()),
+            Err(e) => Err(io::Error::other(e)),
+        }
+    }
+}
+
+/// Linux: the Secret Service (GNOME Keyring, KWallet). Without one every call fails and the link
+/// stays off.
+#[cfg(target_os = "linux")]
+struct SecretService;
+
+#[cfg(target_os = "linux")]
+impl SecretService {
+    fn entry(id: &str) -> io::Result<keyring::Entry> {
+        keyring::Entry::new(STORE_SERVICE, id).map_err(io::Error::other)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl SecretStore for SecretService {
+    fn put(&self, id: &str, secret: &[u8]) -> io::Result<()> {
+        Self::entry(id)?.set_secret(secret).map_err(io::Error::other)
+    }
+    fn get(&self, id: &str) -> io::Result<Option<Vec<u8>>> {
+        match Self::entry(id)?.get_secret() {
+            Ok(v) => Ok(Some(v)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(io::Error::other(e)),
+        }
+    }
+    fn delete(&self, id: &str) -> io::Result<()> {
+        match Self::entry(id)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(io::Error::other(e)),
+        }
+    }
+}
+
+/// No store on this platform (Windows uses DPAPI in the file; other unixes have none): every call fails.
+struct NoStore;
+
+impl SecretStore for NoStore {
+    fn put(&self, _: &str, _: &[u8]) -> io::Result<()> {
+        Err(io::Error::other("no secret store"))
+    }
+    fn get(&self, _: &str) -> io::Result<Option<Vec<u8>>> {
+        Err(io::Error::other("no secret store"))
+    }
+    fn delete(&self, _: &str) -> io::Result<()> {
+        Err(io::Error::other("no secret store"))
+    }
+}
+
+fn platform_store() -> Arc<dyn SecretStore> {
+    #[cfg(target_os = "macos")]
+    return Arc::new(Keychain);
+    #[cfg(target_os = "linux")]
+    return Arc::new(SecretService);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    return Arc::new(NoStore);
+}
+
+fn read_list(path: &Path) -> Vec<FileRec> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<FileRec>>(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_records(path: &Path, records: &[Stored], store: &dyn SecretStore) -> io::Result<()> {
+    let old = read_list(path);
     let mut out = Vec::new();
     for s in records {
         let plain = Zeroizing::new(serde_json::to_vec(&s.record).map_err(io::Error::other)?);
+        let id = s.record.pair_id.to_string();
+        let sealed = if cfg!(windows) {
+            hex(&Platform::protect(&plain)?)
+        } else {
+            store.put(&id, &plain)?;
+            String::new()
+        };
         out.push(FileRec {
-            pair_id: s.record.pair_id.to_string(),
+            pair_id: id,
             browser: s.browser.clone(),
             created_ms: s.record.created_ms,
-            sealed: hex(&Platform::protect(&plain)?),
+            sealed,
         });
     }
     let json = serde_json::to_vec_pretty(&out).map_err(io::Error::other)?;
-    crate::keybag::write_atomic(path, &json)
+    crate::keybag::write_atomic(path, &json)?;
+    if !cfg!(windows) {
+        for o in old {
+            if !out.iter().any(|n| n.pair_id == o.pair_id) {
+                let _ = store.delete(&o.pair_id);
+            }
+        }
+    }
+    Ok(())
 }
 
-/// A missing, unreadable or foreign-user file loads as no records; a bad entry is skipped.
-fn load_records(path: &Path) -> Vec<Stored> {
-    let Ok(bytes) = std::fs::read(path) else {
-        return Vec::new();
-    };
-    let Ok(list) = serde_json::from_slice::<Vec<FileRec>>(&bytes) else {
-        return Vec::new();
-    };
-    list.into_iter()
+/// A missing, unreadable or foreign-user file loads as no records; a bad entry is skipped. Off
+/// Windows a record still holding its key in `sealed` (the old clear format) moves into the store
+/// and the file is rewritten without it; with no usable store those entries are left alone and not loaded.
+fn load_records(path: &Path, store: &dyn SecretStore) -> Vec<Stored> {
+    let list = read_list(path);
+    let mut migrated = false;
+    let mut blocked = false;
+    let records: Vec<Stored> = list
+        .iter()
         .filter_map(|f| {
-            let sealed = unhex(&f.sealed)?;
-            let plain = Zeroizing::new(Platform::unprotect(&sealed).ok()?);
+            let plain = if cfg!(windows) {
+                Zeroizing::new(Platform::unprotect(&unhex(&f.sealed)?).ok()?)
+            } else if f.sealed.is_empty() {
+                Zeroizing::new(store.get(&f.pair_id).ok().flatten()?)
+            } else {
+                let plain = Zeroizing::new(unhex(&f.sealed)?);
+                if store.put(&f.pair_id, &plain).is_err() {
+                    blocked = true;
+                    return None;
+                }
+                migrated = true;
+                plain
+            };
             let mut record: PairRecord = serde_json::from_slice(&plain).ok()?;
             if record.pair_id.to_string() != f.pair_id {
                 return None;
@@ -813,8 +952,12 @@ fn load_records(path: &Path) -> Vec<Stored> {
             record.created_ms = f.created_ms;
             Some(Stored {
                 record,
-                browser: f.browser,
+                browser: f.browser.clone(),
             })
         })
-        .collect()
+        .collect();
+    if migrated && !blocked {
+        let _ = save_records(path, &records, store);
+    }
+    records
 }
