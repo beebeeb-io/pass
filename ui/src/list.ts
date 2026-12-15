@@ -67,9 +67,11 @@ export function siteRows(rows: ItemRow[], pageUrl: string): ItemRow[] {
 }
 /** Newest use of an item over all its keys (ms), 0 when never. */
 export const newestUse = (keys: Record<string, number> | undefined): number => Math.max(0, ...Object.values(keys ?? {}))
-/** Most recently used first (synced uses: item id → key → ms); items never used or gone are dropped. */
+/** Most recent of used, created or changed (ms), 0 when none is set. */
+export const recentAt = (r: ItemRow, used: UsedMap): number => Math.max(newestUse(used[r.id]), r.item.created || 0, r.item.updated || 0)
+/** Newest first by the last of used, created or changed (synced uses: item id → key → ms); rows with no time are dropped. */
 export function recentRows(rows: ItemRow[], used: UsedMap, max = 3): ItemRow[] {
-  return rows.map((r) => ({ r, at: newestUse(used[r.id]) })).filter((x) => x.at > 0).sort((a, b) => b.at - a.at).slice(0, max).map((x) => x.r)
+  return rows.map((r) => ({ r, at: recentAt(r, used) })).filter((x) => x.at > 0).sort((a, b) => b.at - a.at).slice(0, max).map((x) => x.r)
 }
 /** The key a use is stored under (as iOS SiteMatch builds it: lowercase host, no www.): the page host for a fill, else the
  *  item's first URL host, else `app`. */
