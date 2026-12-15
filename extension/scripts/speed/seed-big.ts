@@ -1,6 +1,7 @@
 // Seeds the speed account THROUGH THE REAL WEB APP (headless Chromium -> real API; all crypto in the wasm client), like web/scripts/seed/seed.ts.
 // Localhost only. pf-big@beebeeb.io: 1243 logins in 3 vaults (Personal 520, Work 430, Family 293), every 4th with a one-time code, plus
-// 3 logins for the measure page http://localhost:8123 (two in Personal, one in Work). Dev account, nothing real.
+// 3 logins for the measure page http://localhost:8123 (two in Personal, one in Work), plus password-health fixtures: weak (Weak fixture 1..6, one
+// to fix per run in the real check), reused (Reused fixture A/B), http, and a 2FA-capable host (github.com) without a code. Dev account, nothing real.
 //   cd web && bun run ../extension/scripts/speed/seed-big.ts      (web/ supplies @playwright/test)
 // Env: PASS_WEB_URL (default http://localhost:5175), E2E_MAILPIT_URL (default http://localhost:8026), SPEED_OUT (credentials, default
 // ~/.local/state/pass-local/seed-big.json, mode 600; never printed).
@@ -23,11 +24,11 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const SIZES = [['Personal', 520], ['Work', 430], ['Family', 293]] as const
 let n = 0
 const uid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`
-const login = (title: string, url: string, user: string, totp: boolean) => ({
+const login = (title: string, url: string, user: string, totp: boolean, pw?: string) => ({
   id: uid(),
   item: {
     v: 2, type: 'login', title, created: 1_700_000_000_000 + n * 1000, updated: 1_700_000_000_000 + n * 1000,
-    fields: [{ id: uid(), name: 'Username', kind: 'text', value: user }, { id: uid(), name: 'Password', kind: 'hidden', value: `pw-${n}-Zx9!kQ${n % 97}` }],
+    fields: [{ id: uid(), name: 'Username', kind: 'text', value: user }, { id: uid(), name: 'Password', kind: 'hidden', value: pw ?? `pw-${n}-Zx9!kQ${n % 97}` }],
     sections: [], urls: [url], ...(totp ? { totp: 'otpauth://totp/Seed?secret=JBSWY3DPEHPK3PXP&issuer=Seed' } : {}), notes: '', tags: [], favorite: false, pinned: false, passkeys: [], attachments: [],
   },
 })
@@ -42,7 +43,13 @@ const vaultItems = (name: string, count: number, extra: unknown[]) => {
 const TEST = 'http://localhost:8123'
 const extras: Record<string, unknown[]> = {
   Personal: [login('Measure page (main)', TEST, 'ada@example.com', true), login('Measure page (second)', TEST, 'ada.l', false)],
-  Work: [login('Measure page (work)', TEST, 'ada@work', false)],
+  Work: [login('Measure page (work)', TEST, 'ada@work', false),
+    login('Weak fixture 1', 'https://weak1.example.com', 'ada', true, 'password1'), login('Weak fixture 2', 'https://weak2.example.com', 'ada', true, 'qwerty12'),
+    login('Weak fixture 3', 'https://weak3.example.com', 'ada', true, 'letmein1'),
+    login('Weak fixture 4', 'https://weak4.example.com', 'ada', true, 'iloveyou1'), login('Weak fixture 5', 'https://weak5.example.com', 'ada', true, 'abc12345'),
+    login('Weak fixture 6', 'https://weak6.example.com', 'ada', true, 'monkey123'),
+    login('Reused fixture A', 'https://reuseda.example.com', 'ada', true, 'Shared-Reuse-Pw-7!kq'), login('Reused fixture B', 'https://reusedb.example.com', 'ada', true, 'Shared-Reuse-Pw-7!kq'),
+    login('Http fixture', 'http://http.example.com', 'ada', true), login('No 2FA fixture', 'https://github.com', 'ada-dev', false)],
 }
 
 const browser = await chromium.launch()
