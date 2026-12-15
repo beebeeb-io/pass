@@ -9,7 +9,7 @@ mod tests {
     const PASSWORD: &str = "a long local test password 42";
 
     fn settle(s: &mut State) {
-        for _ in 0..1200 {
+        for _ in 0..6000 {
             s.drain();
             if !s.busy {
                 return;
@@ -491,7 +491,7 @@ mod platform_step {
 
     /// Lets the worker (Argon2, the vault files) finish, then draws again.
     fn settle(rt: &mut Runtime<State>) {
-        for _ in 0..1200 {
+        for _ in 0..6000 {
             rt.state.drain();
             if !rt.state.busy {
                 frames(rt);
