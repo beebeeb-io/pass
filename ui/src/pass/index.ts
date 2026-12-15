@@ -51,6 +51,7 @@ export class Pass implements PassApi {
   /** Session resume (host-side only): seal the unlocked session / unlock from a stored record. */
   exportResume = () => lockA.exportResume(this.core)
   resumeFrom = (rec: { r: string; blob: string }) => lockA.resumeSession(this.core, rec)
+  resumeRemove = () => lockA.resumeRemoveShare(this.core)
 
   /** Call on user activity: pushes the auto-lock out. */
   touch() { this.core.touch() }

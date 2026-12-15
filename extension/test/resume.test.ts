@@ -93,10 +93,10 @@ test('gate: calls wait for the resume, hooks do not, signOut wipes', async () =>
   const log: string[] = []
   let done!: () => void
   const ready = new Promise<void>((ok) => (done = ok))
-  const p = gate({ state: async () => 'unlocked', onLock: (cb: () => void) => void log.push('hook'), signOut: async () => void log.push('out') }, () => ready, () => void log.push('wipe'))
+  const p = gate({ state: async () => 'unlocked', onLock: (cb: () => void) => void log.push('hook'), signOut: async () => void log.push('out') }, () => ready, (k) => void log.push('wipe-' + k))
   p.onLock(() => {}); expect(log).toEqual(['hook'])
   const s = p.state(); let got = ''; void s.then((v) => (got = v))
   await Promise.resolve(); expect(got).toBe('')
   done(); expect(await s).toBe('unlocked')
-  await p.signOut(); expect(log).toEqual(['hook', 'wipe', 'out'])
+  await p.signOut(); expect(log).toEqual(['hook', 'wipe-signOut', 'out'])
 })

@@ -101,6 +101,13 @@ export async function exportResume(core: PassCore): Promise<ResumeExport | undef
   return { r: b64(r), mem: b64(mem), disk: disk && b64(disk) }
 }
 
+/** Best effort, while still unlocked (call before the lock drops the session): the server forgets the share. */
+export async function resumeRemoveShare(core: PassCore): Promise<void> {
+  const s = core.session
+  if (!s || !s.isUnlocked() || !s.resumeRemove) return
+  try { await s.resumeRemove(await deviceId(core)) } catch { /* a server without the route, or offline: the record is wiped anyway */ }
+}
+
 /** Unlocks from a resume record. 'gone': it can never work (the server dropped the share, the session ended, a changed blob),
  *  drop it. 'retry': it may work later (offline). */
 export async function resumeSession(core: PassCore, rec: { r: string; blob: string }): Promise<'ok' | 'gone' | 'retry'> {

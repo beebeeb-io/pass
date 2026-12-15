@@ -27,7 +27,11 @@ const resume = createResume({
 })
 // Every request waits (at most 10 s) for the resume at worker start, so a popup opened right after a restart sees the unlocked vault.
 let resumed: Promise<unknown> = Promise.resolve()
-const pass = gate(livePass, () => resumed, () => resume.wipe())
+// A lock or sign-out wipes the records and, best effort (2 s at most, never blocks the lock), asks the server to drop the share.
+const pass = gate(livePass, () => resumed, async () => {
+  await resume.wipe()
+  await Promise.race([livePass.resumeRemove().catch(() => undefined), new Promise((ok) => setTimeout(ok, 2000))])
+})
 livePass.onLock(() => void resume.wipe())
 livePass.onTouch(() => void resume.touch())
 // Wraps pass.lock/pass.signOut so a user lock, the auto-lock alarm and a sign-out tell the paired desktop app.
