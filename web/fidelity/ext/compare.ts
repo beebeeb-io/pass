@@ -9,7 +9,7 @@ import { FRAME_MAP } from './frames.ts'
 const here = dirname(fileURLToPath(import.meta.url))
 const arg = (k: string, d: string) => { const i = process.argv.indexOf(k); return i > 0 ? resolve(process.argv[i + 1]!) : d }
 const CUR = arg('--current', join(here, '../out/ext'))
-const FRAMES = arg('--frames', resolve(here, '../../../../../beebeeb.io/board/briefs/pass-board'))
+const FRAMES = arg('--frames', resolve(here, '../../../../../beebeeb.io/design/pass-ext-2026-12/frames'))
 const OUT = arg('--out', join(here, '../out/ext-compare'))
 type Shot = { theme: string; width: number; viewport: string; file: string }
 type St = { id: string; group: string; screen: string; state: string; session: string; status: string; reason?: string; stubbed?: string; shots: Shot[] }
@@ -49,7 +49,7 @@ for (const s of man.states) {
     const shot = s.shots.find((x) => x.theme === theme)
     body.push(`<h2>${theme}${shot ? ` - ${shot.viewport} ${shot.width}px wide` : ''}</h2>`)
     for (const f of shown) {
-      const fr = take(FRAMES, `${f}${sfx}.png`)
+      const fr = take(FRAMES, `${f}${sfx}.png`) ?? (theme === 'dark' ? take(FRAMES, `${f}.png`) : null) // design/pass-ext-2026-12 frames are dark and unsuffixed
       if (!fr) problems.push(`${s.id}: frame image ${f}${sfx}.png missing`)
       body.push(`<div class="row">${pane('cur', `current ${theme}`, shot ? take(CUR, shot.file) : null, s.status === 'unreachable' ? `unreachable: ${s.reason ?? ''}` : 'not captured')}${pane('fr', `${f}${e.frames.length ? '' : ' (nearest, state undrawn)'} ${theme}`, fr)}</div>`)
     }
