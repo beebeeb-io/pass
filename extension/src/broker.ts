@@ -34,7 +34,9 @@ export interface Host {
 export const PENDING_TTL_MS = 120_000
 /** The health report (a sync, a hash and a breach lookup of every password: minutes on a big vault, in one wasm call nothing can get in front of)
  *  starts only after the broker has had no user request for this long; a card or a fill during the wait goes first. */
-export const HEALTH_QUIET_MS = 20_000
+export const HEALTH_QUIET_MS = 10_000
+/** Read-only polls the vault tab's watchers make on a timer (shell watch/status, lock screen banner): never count as user activity. */
+const PASSIVE_OPS = new Set<string>(['state', 'online', 'lastSynced', 'emergencyList', 'touch', 'lockInfo'])
 
 /** `addTo`: the login was filled from another site via "Search all items"; saving means adding this site to it. */
 interface Pending { at: number; url: string; username: string; password: string; addTo?: { vaultId: string; id: string } }
@@ -391,11 +393,11 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
         const op = (m as PopupMsg).op
         const direct = (DESKTOP_OPS as readonly string[]).includes(op) || op === 'lock' || op === 'signOut' || op === 'leave'
         const todo: Array<() => Promise<unknown>> = []
-        // A bare state read (the vault tab polls it every 1.5 s) is not a user request: it must not keep postponing the health report.
+        // The shell's and lock screen's watchers poll read-only ops every 1-1.5 s: those are not user requests and must not keep postponing the health report.
         const go = () => serial(() => handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)))
         // After a write, the worker's held lists are pulled again right behind the reply (the next message queues after it).
         if (CHANGES_ITEMS.test(op) && !direct) todo.push(async () => { for (const v of await pass.vaults()) await pass.items(v.id) })
-        const run = direct ? handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)) : op === 'healthReport' ? quiet().then(go) : op === 'state' ? go() : user(go())
+        const run = direct ? handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)) : op === 'healthReport' ? quiet().then(go) : PASSIVE_OPS.has(op) ? go() : user(go())
         run.then((r) => { send(r); flush(todo) }, (e) => {
           const left = (e as { attemptsLeft?: unknown }).attemptsLeft
           send({ ok: false, error: (e as Error).message, ...(typeof left === 'number' ? { attemptsLeft: left } : {}) } satisfies PopupReply)
