@@ -40,6 +40,10 @@ objc2-app-kit = { version = "0.3", features = ["NSOpenPanel", "NSSavePanel", "NS
 objc2-local-authentication = { version = "0.3", features = ["LAContext", "LAError", "block2"] }
 block2 = "0.6"
 
+# Linux: the Secret Service seals the browser pair keys (no service: the link stays off).
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust", "vendored"] }
+
 [[bin]]
 name = "beebeeb-pass"
 path = "src/main.rs"
