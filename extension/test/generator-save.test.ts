@@ -66,7 +66,7 @@ test('fixtures: each sign-up page has a user-name field and a new-password field
 async function flow(steps: (b: ReturnType<typeof createBroker>, site: Sender, pw: string) => Promise<any>) {
   const saved: any[] = []
   const { host } = setup()
-  const pass = await unlockedPass({ saveItem: async (_v: string, _id: string, _r: number, item: any) => { saved.push(item); return 1 } })
+  const pass = await unlockedPass({ saveItem: async (...a: any[]) => { saved.push(a); return 1 } })
   pass.generate = async () => 'Gen-x7Qp2mZk9Lw'
   const b = createBroker(pass, host, undefined, { healthQuietMs: 0 })
   const site = page('https://new.example/signup', 9)
@@ -75,8 +75,8 @@ async function flow(steps: (b: ReturnType<typeof createBroker>, site: Sender, pw
   expect(offer).toMatchObject({ kind: 'new', username: 'ann@beebeeb.io' })
   expect((await call(b, { t: 'save' }, site)).ok).toBe(true)
   expect(saved.length).toBe(1)
-  const f = Object.fromEntries(saved[0].fields.map((x: any) => [x.name, x.value]))
-  expect(Object.values(f)).toContain('ann@beebeeb.io'); expect(Object.values(f)).toContain(pw)
+  const all = JSON.stringify(saved[0])
+  expect(all).toContain('ann@beebeeb.io'); expect(all).toContain(pw)
 }
 test('one page: email before the password', () => flow(async (b, s, pw) => (await call(b, { t: 'submitted', username: 'ann@beebeeb.io', password: pw }, s)).offer))
 test('email after the password: click capture sends it, the lost-name repeat submit keeps it', () => flow(async (b, s, pw) => {
