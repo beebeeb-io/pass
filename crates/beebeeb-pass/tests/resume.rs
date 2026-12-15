@@ -23,8 +23,10 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 const DEV: &str = "11111111-2222-4333-8444-555555555555";
 
 /// (device_id, sha256(verifier), share)
+type Row = (String, Vec<u8>, Vec<u8>);
+
 #[derive(Clone, Default)]
-struct Fake(Rc<RefCell<Vec<(String, Vec<u8>, Vec<u8>)>>>);
+struct Fake(Rc<RefCell<Vec<Row>>>);
 
 impl Fake {
     fn handle(&self, m: &str, p: &str, public: bool, b: Option<String>) -> (u16, String) {
