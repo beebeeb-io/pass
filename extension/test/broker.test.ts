@@ -408,7 +408,9 @@ test('a state poll does not postpone the health report; a user request still doe
   const pass = await unlockedPass({ healthReport: async () => (reports++, {}) })
   const { host } = setup()
   const b = createBroker(pass, host, undefined, { healthQuietMs: 200 })
-  const poll = setInterval(() => void call(b, { t: 'popup', op: 'state', args: [] }, popup), 30)
+  const ops = ['state', 'online', 'lastSynced']
+  let n = 0
+  const poll = setInterval(() => void call(b, { t: 'popup', op: ops[n++ % 3]!, args: [] }, popup), 30)
   const t0 = Date.now()
   const r = await call(b, { t: 'popup', op: 'healthReport', args: [['v']] }, popup)
   clearInterval(poll)
