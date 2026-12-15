@@ -11,7 +11,7 @@ import { field, menu, toggleSwitch } from './ui.ts'
 
 const AF_ROWS: [Exclude<keyof Autofill, 'never'>, string, string][] = [['enabled', 'login', 'logins'], ['offerSave', 'import', 'savePrompt']] // [field, icon, i18n suffix]
 
-type Tab = 'general' | 'autolock' | 'autofill' | 'data' | 'desktop'
+type Tab = 'general' | 'autolock' | 'autofill' | 'data' | 'desktop' | 'about'
 const AUTOLOCK = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240, 1440, 10080, 43200]
 const CLIPS = [15, 30, 90, 0]
 
@@ -219,7 +219,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     return [h('h1', {}, t('settings.desktop.title')), ...body(), h('p', { class: 'note' }, t('settings.desktop.note'))]
   }
 
-  const BODY: Record<Tab, () => Promise<Node[]> | Node[]> = { general, autolock, autofill, data, desktop }
+  const BODY: Record<Tab, () => Promise<Node[]> | Node[]> = { general, autolock, autofill, data, desktop, about: () => [] /* 35 fills it */ }
   let seq = 0
   const mback = h('button', { type: 'button', class: 'link set-mback', onclick: () => { const toIndex = () => ctx.go({ k: 'settings' }); if (ctx.back) ctx.back(toIndex); else toIndex() } }, icon('back', 14), t('settings.sec.settings'))
   async function draw() {

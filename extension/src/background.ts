@@ -14,15 +14,29 @@ import { createHeartbeat } from './sw-wake.ts'
 import { CLIP_ALARM, createClipClear, createOffscreenOps } from './clip-clear.ts'
 import { createResume } from './resume.ts'
 import { gate } from './resume-gate.ts'
+import { createIdleLock } from './idle-lock.ts'
+import { BROWSER_CLOSE_MIN } from '../../ui/src/pass/types.ts'
 
 const env = chromeEnv()
+// "Stay unlocked for: Browser closes" (BROWSER_CLOSE_MIN): a browser restart must lock, so the resume record that survives a restart
+// (chrome.storage.local) is never kept in that mode; the in-memory one still carries a suspended worker.
+function browserCloseGuard<A extends { set(i: Record<string, unknown>): Promise<void>; remove(k: string | string[]): Promise<void> }>(disk: A): A {
+  return Object.assign(Object.create(disk) as A, {
+    set: async (i: Record<string, unknown>) => {
+      if ((await livePass.autoLockMinutes().catch(() => 0)) === BROWSER_CLOSE_MIN) await disk.remove(Object.keys(i))
+      else await disk.set(i)
+    },
+    get: (k: string | string[]) => (disk as unknown as { get(k: string | string[]): Promise<Record<string, unknown>> }).get(k),
+    remove: (k: string | string[]) => disk.remove(k),
+  })
+}
 const livePass = new Pass(env)
 // Session resume (44): a restarted worker (or browser) unlocks silently for the time the user chose. The records live in
 // chrome.storage.session (memory, trusted contexts) and, sealed with a server share, chrome.storage.local; see resume.ts.
 const resume = createResume({
   pass: livePass,
   mem: chrome.storage.session as unknown as Parameters<typeof createResume>[0]['mem'],
-  disk: chrome.storage.local as unknown as Parameters<typeof createResume>[0]['disk'],
+  disk: browserCloseGuard(chrome.storage.local as unknown as Parameters<typeof createResume>[0]['disk']),
   rearm: (m) => env.scheduleLock(m),
 })
 // Every request waits (at most 10 s) for the resume at worker start, so a popup opened right after a restart sees the unlocked vault.
@@ -71,9 +85,11 @@ void (async () => { const kv = chromeKV(chrome.storage.local); await kv.remove((
 chrome.runtime.onInstalled.addListener((d) => {
   void resume.wipe()
   void desktop.quietLock()
-  if (d.reason === 'install') void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') })
+  if (d.reason === 'install') void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html#welcome') })
 })
 listenExternal()
+// The computer's screen lock or sleep locks the vault (Settings.lockOnSleep, on by default).
+createIdleLock({ idle: chrome.idle, settings: chromeKV(chrome.storage.local), pass })
 void desktop.start()
 
 // Chrome: the worker has no clipboard, so copy/read/clear go through an offscreen document.

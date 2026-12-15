@@ -9,7 +9,7 @@ export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
 /** Same keys as web/src/store.ts: only these may reach chrome.storage.local, so a bare token or key
  *  cannot be stored by mistake. `pin`, `passkey`, `sealed` and `snapshot` hold sealed records; `desktop_pair` holds the raw
  *  pairing key (see security-model). */
-export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'autofill', 'extLinkedShown'] as const
+export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'autofill', 'extLinkedShown', 'siteIcons', 'lockOnSleep', 'askMasterKey'] as const
 const KEYS = new Set<string>(['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'desktop_pair', 'peers', 'ended', 'offer_snooze', 'send_items', 'inviteEmails', 'emergencyEmails', ...SETTINGS])
 export function allowed(k: string): boolean {
   return KEYS.has(k)

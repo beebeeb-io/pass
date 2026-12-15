@@ -246,7 +246,13 @@ export type ImportFormat = '1pux' | '1password-csv' | 'bitwarden-json' | 'chrome
   | 'dashlane-json' | 'keepass-csv' | 'proton-csv' | 'beebeeb' | (string & {})
 export interface TotpState { code: string; remaining: number; period: number; digits: number }
 
-export const AUTOLOCK_CHOICES = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240, 1440, 10080, 43200] as const
+/** "Browser closes": a deadline of one year stands in, so nothing times out; a closed browser drops the in-memory session, and the
+ *  computer's sleep locks it through `lockOnSleep`. No stored record may outlive the browser (background.ts keeps the disk resume record away). */
+export const BROWSER_CLOSE_MIN = 525600
+/** Every stored value that stays valid (older ones included). */
+export const AUTOLOCK_CHOICES = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240, 1440, 10080, 43200, BROWSER_CLOSE_MIN] as const
+/** What "Stay unlocked for" offers (frame 37). */
+export const STAY_UNLOCKED_CHOICES = [15, 60, 240, BROWSER_CLOSE_MIN] as const
 /** "Never" (0, from an older version) is now 30 days. */
 export const normAutoLock = (m: unknown): number => (Number(m) === 0 && m !== '' && m !== null ? DEFAULT_AUTOLOCK_MIN : (AUTOLOCK_CHOICES as readonly number[]).includes(Number(m)) && m !== '' && m !== null ? Number(m) : DEFAULT_AUTOLOCK_MIN)
 export const normHost = (h: string) => h.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '')
@@ -297,8 +303,22 @@ export interface EmergencyGrant { id: string; email: string; waitDays: number; s
 
 /** Settings in KV (per device). */
 /** KV key `autofill`; fixed shape, read by the extension (pass-clients-parity-23). `never` = hosts never offered a save/fill. */
-export interface Autofill { enabled: boolean; offerSave: boolean; never: string[] }
+export interface Autofill { enabled: boolean; offerSave: boolean; never: string[]
+  /** Show the fill card when a login field is clicked (default true). */
+  fillOnClick: boolean
+  /** Suggest the one-time code on a code field (default true). */
+  suggestOtp: boolean
+  /** Offer to update a saved login when its password changed (default true). */
+  offerUpdate: boolean }
+/** Ask for the password before showing the master key: once per unlock, or every time. */
+export type AskMasterKey = 'once' | 'always'
 export interface Settings { autoLockMin: number; theme: 'system' | 'light' | 'dark'; lang: string; clipSecs: number; askReveal: boolean; autofill: Autofill
+  /** Show site icons (the icon proxy); default true. */
+  siteIcons: boolean
+  /** Lock when the computer sleeps or its screen locks (chrome.idle "locked"); default true. */
+  lockOnSleep: boolean
+  /** How often the master key asks for the password; default 'once'. */
+  askMasterKey: AskMasterKey
   /** `'done'` once the web "fill passwords in your browser" step was answered (never again on that device); not wiped on sign-out. */
   extOffer: '' | 'done'
   /** `'done'` once the extension's one-time "linked to <email>" card was shown. */
