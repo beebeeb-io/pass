@@ -42,7 +42,7 @@ $('favs').append(
   favTile({ title: 'Note', type: 'note' }, 40),
   favTile({ title: 'Card', type: 'card' }, 40),
   favTile({ title: 'Tidewell' }, 28, iconFor('tidewell.dev')),
-  favTile({ title: 'With icon' }, 40, Promise.resolve('data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="#0f766e"/><path d="M6 17q7-6 14 0t14 0M6 25q7-6 14 0t14 0" stroke="#fff" stroke-width="3" fill="none"/></svg>')),
+  favTile({ title: 'With icon' }, 40, Promise.resolve('data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="#0f766e"/><path d="M6 17q7-6 14 0t14 0M6 25q7-6 14 0t14 0" stroke="#fff" stroke-width="3" fill="none"/></svg>'))),
 )
 $('rings').append(...[30, 18, 5].map((s) => h('span', { class: 'kit-cell' }, countdownRing(s, 30) as unknown as HTMLElement, s + ' s')))
 const plus = $('plus-btn')

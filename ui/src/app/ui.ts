@@ -265,7 +265,7 @@ export function countdownRing(remaining: number, period: number): SVGElement {
   const left = Math.max(0, Math.min(period, remaining))
   const frac = period > 0 ? left / period : 0
   const mk = (tag: string, a: Record<string, string>) => { const e = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(a)) e.setAttribute(k, v); return e }
-  const svg = mk('svg', { class: 'ring', width: '40', height: '40', viewBox: '0 0 40 40', role: 'img', 'aria-label': `${Math.ceil(left)} seconds left` })
+  const svg = mk('svg', { class: 'cd-ring', width: '40', height: '40', viewBox: '0 0 40 40', role: 'img', 'aria-label': `${Math.ceil(left)} seconds left` })
   svg.append(
     mk('circle', { class: 'tr', cx: '20', cy: '20', r: String(R) }),
     mk('circle', { class: 'pr', cx: '20', cy: '20', r: String(R), 'stroke-dasharray': C.toFixed(2), 'stroke-dashoffset': (C * (1 - frac)).toFixed(2), transform: 'rotate(-90 20 20)' }))

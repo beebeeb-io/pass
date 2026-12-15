@@ -333,6 +333,6 @@ input[role=switch].switch:disabled { opacity: .5; }
 .menu.type-menu .menu-item:hover, .menu.type-menu .menu-item:focus-visible { background: var(--sel); outline: none; }
 .menu.type-menu .mi-tile { width: 28px; height: 28px; border-radius: var(--r-s); display: grid; place-items: center; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink-2); flex: none; }
 .menu.type-menu .menu-sep { height: 1px; margin: 6px 8px; background: var(--hairline); }
-svg.ring { flex: none; } svg.ring circle { fill: none; stroke-width: 2.5; }
-svg.ring .tr { stroke: var(--ring-track); } svg.ring .pr { stroke: var(--ring-fill); stroke-linecap: round; }
-svg.ring text { font: 500 11.5px var(--mono); fill: var(--ink-2); }
+svg.cd-ring { flex: none; } svg.cd-ring circle { fill: none; stroke-width: 2.5; }
+svg.cd-ring .tr { stroke: var(--ring-track); } svg.cd-ring .pr { stroke: var(--ring-fill); stroke-linecap: round; }
+svg.cd-ring text { font: 500 11.5px var(--mono); fill: var(--ink-2); }

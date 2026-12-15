@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
 import { CLIP_ALARM, CLIP_MS, createClipClear, createOffscreenOps } from '../src/clip-clear.ts'
-import { write as offscreenWrite } from '../src/offscreen.ts'
+// offscreen.ts registers a chrome.runtime listener when loaded; a stub lets this file also run on its own.
+;(globalThis as { chrome?: unknown }).chrome ??= { runtime: { onMessage: { addListener() {} } } }
+const { write: offscreenWrite } = await import('../src/offscreen.ts')
 
 function setup(clipText: string | Error, canRead = true) {
   const mem: Record<string, unknown> = {}
