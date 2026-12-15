@@ -5,6 +5,7 @@
 # The dev API must allow signup from apps (BB_SIGNUP_IN_APPS=1) and print its mail to BB_API_LOG (console backend,
 # RUST_LOG=info); the script copies the 8-digit signup code from there to the app. BB_API_BASE picks the API.
 set -euo pipefail
+IOS_CONFIG=Debug   # the seed mode (DebugSeed) is Debug-only, whatever the caller builds for the run
 . "$(dirname "$0")/ios-lib.sh"
 ios_require_localhost
 ios_build

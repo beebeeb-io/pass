@@ -18,7 +18,9 @@ IOS_APP_GROUP="$(ios_variant_value BB_APP_GROUP)"
 [ -n "$IOS_BUNDLE_ID" ] && [ -n "$IOS_APP_GROUP" ] || { echo "no BB_APP_ID_$PASS_VARIANT / BB_APP_GROUP_$PASS_VARIANT in ios/project.yml" >&2; return 2 2>/dev/null || exit 2; }
 export PASS_VARIANT MAESTRO_APP_ID="$IOS_BUNDLE_ID"   # ios/maestro/*.yaml: appId: ${MAESTRO_APP_ID}
 IOS_DERIVED="$ROOT/ios/build"
-IOS_APP="$IOS_DERIVED/Build/Products/Debug-iphonesimulator/Beebeeb Pass.app"
+# Build configuration: Debug (default; DebugSeed and the 07 watchdog live there) or Release (pass-ios-launch 93 profiling).
+IOS_CONFIG="${IOS_CONFIG:-Debug}"
+IOS_APP="$IOS_DERIVED/Build/Products/$IOS_CONFIG-iphonesimulator/Beebeeb Pass.app"
 IOS_API="${BB_API_BASE:-http://localhost:3001}"
 
 ios_require_localhost() {
@@ -55,7 +57,7 @@ ios_build() {
   command -v xcodegen >/dev/null || { echo "xcodegen not installed" >&2; return 1; }
   # Log to a file so the exit status is xcodebuild's own (a pipe through grep hides it), then show the errors.
   local log rc; log="$(mktemp -t ios_build)"
-  (cd "$ROOT/ios" && xcodegen >/dev/null && xcodebuild -scheme BeebeebPass \
+  (cd "$ROOT/ios" && xcodegen >/dev/null && xcodebuild -scheme BeebeebPass -configuration "$IOS_CONFIG" \
     -destination "platform=iOS Simulator,id=$IOS_SIM_UDID" -derivedDataPath build build "API_BASE=$IOS_API/api" "PASS_VARIANT=$PASS_VARIANT" >"$log" 2>&1)
   rc=$?
   grep -E "error:|BUILD (SUCCEEDED|FAILED)" "$log"
