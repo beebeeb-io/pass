@@ -391,10 +391,11 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
         const op = (m as PopupMsg).op
         const direct = (DESKTOP_OPS as readonly string[]).includes(op) || op === 'lock' || op === 'signOut' || op === 'leave'
         const todo: Array<() => Promise<unknown>> = []
+        // A bare state read (the vault tab polls it every 1.5 s) is not a user request: it must not keep postponing the health report.
         const go = () => serial(() => handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)))
         // After a write, the worker's held lists are pulled again right behind the reply (the next message queues after it).
         if (CHANGES_ITEMS.test(op) && !direct) todo.push(async () => { for (const v of await pass.vaults()) await pass.items(v.id) })
-        const run = direct ? handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)) : op === 'healthReport' ? quiet().then(go) : user(go())
+        const run = direct ? handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)) : op === 'healthReport' ? quiet().then(go) : op === 'state' ? go() : user(go())
         run.then((r) => { send(r); flush(todo) }, (e) => {
           const left = (e as { attemptsLeft?: unknown }).attemptsLeft
           send({ ok: false, error: (e as Error).message, ...(typeof left === 'number' ? { attemptsLeft: left } : {}) } satisfies PopupReply)

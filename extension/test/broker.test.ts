@@ -402,3 +402,17 @@ test('the health report waits for user requests and starts only after a quiet mo
   await h
   expect(order).toEqual(['vaults', 'health'])
 })
+
+test('a state poll does not postpone the health report; a user request still does', async () => {
+  let reports = 0
+  const pass = await unlockedPass({ healthReport: async () => (reports++, {}) })
+  const { host } = setup()
+  const b = createBroker(pass, host, undefined, { healthQuietMs: 200 })
+  const poll = setInterval(() => void call(b, { t: 'popup', op: 'state', args: [] }, popup), 30)
+  const t0 = Date.now()
+  const r = await call(b, { t: 'popup', op: 'healthReport', args: [['v']] }, popup)
+  clearInterval(poll)
+  expect(r.ok).toBe(true)
+  expect(reports).toBe(1)
+  expect(Date.now() - t0).toBeLessThan(1500)
+})
