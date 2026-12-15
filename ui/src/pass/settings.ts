@@ -2,7 +2,7 @@
 import type { PassCore } from './core.ts'
 import { armAutoLock } from './lock.ts'
 import { DEFAULT_AUTOLOCK_MIN, normAutoLock, normHost } from './types.ts'
-import type { Autofill, SettingKey, Settings } from './types.ts'
+import type { AskMasterKey, Autofill, SettingKey, Settings } from './types.ts'
 
 /** Presets in minutes, up to 30 days; 0 (the old "Never") reads as 30 days. */
 const lockMin = (m: unknown): number => normAutoLock(m)
@@ -27,11 +27,16 @@ export async function setAutoLockMinutes(core: PassCore, m: number): Promise<num
   return core.autoLock
 }
 
-export const AUTOFILL_DEFAULT: Autofill = { enabled: true, offerSave: true, never: [] }
+export const AUTOFILL_DEFAULT: Autofill = { enabled: true, offerSave: true, never: [], fillOnClick: true, suggestOtp: true, offerUpdate: true }
+const bool = (v: unknown, d: boolean): boolean => (typeof v === 'boolean' ? v : d)
+/** Site icons and lock-on-sleep: on unless stored as false. */
+export const normSiteIcons = (v: unknown): boolean => bool(v, true)
+export const normLockOnSleep = (v: unknown): boolean => bool(v, true)
+export const normAskMasterKey = (v: unknown): AskMasterKey => (v === 'always' ? 'always' : 'once')
 export function normAutofill(raw: unknown): Autofill {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   const never = Array.isArray(r.never) ? [...new Set(r.never.filter((x): x is string => typeof x === 'string').map(normHost).filter(Boolean))].sort() : []
-  return { enabled: typeof r.enabled === 'boolean' ? r.enabled : true, offerSave: typeof r.offerSave === 'boolean' ? r.offerSave : true, never }
+  return { enabled: bool(r.enabled, true), offerSave: bool(r.offerSave, true), never, fillOnClick: bool(r.fillOnClick, true), suggestOtp: bool(r.suggestOtp, true), offerUpdate: bool(r.offerUpdate, true) }
 }
 
 export async function neverOfferList(core: PassCore): Promise<string[]> {
@@ -56,6 +61,9 @@ export async function getSetting<K extends SettingKey>(core: PassCore, key: K): 
     case 'clipSecs': return (raw === undefined || raw === null || !CLIP_OK.includes(Number(raw)) ? DEFAULT_CLIP_SECS : Number(raw)) as Settings[K]
     case 'askReveal': return (raw === true) as Settings[K]
     case 'autofill': return normAutofill(raw) as Settings[K]
+    case 'siteIcons': return normSiteIcons(raw) as Settings[K]
+    case 'lockOnSleep': return normLockOnSleep(raw) as Settings[K]
+    case 'askMasterKey': return normAskMasterKey(raw) as Settings[K]
     case 'extOffer': case 'extLinkedShown': return (raw === 'done' ? 'done' : '') as Settings[K]
     case OFFER_SNOOZE as K: return (typeof raw === 'number' && raw > 0 ? raw : 0) as Settings[K]
     default: throw new Error(`unknown setting ${String(key)}`)
@@ -69,6 +77,9 @@ export async function setSetting<K extends SettingKey>(core: PassCore, key: K, v
   else if (key === 'clipSecs') v = CLIP_OK.includes(Number(value)) ? Number(value) : DEFAULT_CLIP_SECS
   else if (key === 'askReveal') v = value === true
   else if (key === 'autofill') v = normAutofill(value)
+  else if (key === 'siteIcons') v = normSiteIcons(value)
+  else if (key === 'lockOnSleep') v = normLockOnSleep(value)
+  else if (key === 'askMasterKey') v = normAskMasterKey(value)
   else if (key === 'extOffer' || key === 'extLinkedShown') v = value === 'done' ? 'done' : ''
   else if (key === (OFFER_SNOOZE as K)) v = Number(value) > 0 ? Number(value) : 0
   else throw new Error(`unknown setting ${String(key)}`)

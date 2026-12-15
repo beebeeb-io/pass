@@ -4,6 +4,7 @@ import { classify, formKind } from '../../ui/src/detect.ts'
 import type { FieldInfo } from '../../ui/src/detect.ts'
 import { Pass } from '../../ui/src/pass.ts'
 import type { Env, Item, KV, SessionLike } from '../../ui/src/pass.ts'
+import { AUTOFILL_DEFAULT as AUTOFILL_DEFAULT_SETTINGS } from '../../ui/src/pass/settings.ts'
 import { createBroker, newCard, readAutofill } from '../src/broker.ts'
 import type { Host, Sender } from '../src/broker.ts'
 import { clickSafe, fillableBox, opensMenu, cardValues, classifyFill, formCategory, formatExpiry, identityValues, luhn, normAutofill, parseExpiry } from '../src/detect.ts'
@@ -102,17 +103,17 @@ test('cards and identities are refused inline; a trashed login is neither listed
 test('a setting written through Settings changes what the broker does', async () => {
   const { call, host, pass } = await setup()
   expect((await call({ t: 'list' })).items.map((i: any) => i.id)).toEqual(['shop']) // default: on
-  await pass.setSetting('autofill', { enabled: false, offerSave: false, never: [] }) // exactly what the Settings view writes
+  await pass.setSetting('autofill', { ...AUTOFILL_DEFAULT_SETTINGS, enabled: false, offerSave: false }) // exactly what the Settings view writes
   expect((await call({ t: 'listKind', kind: 'totp' })).off).toBe(true)
   expect((await call({ t: 'list' })).off).toBe(true)
   expect((await call({ t: 'fill', vaultId: 'v', id: 'shop' })).ok).toBe(false)
   expect((await call({ t: 'submitted', username: 'me', password: 'brand-new' })).offer).toBeUndefined()
   expect((await call({ t: 'submittedCard', number: '5555555555554444', name: '', exp: '', csc: '' })).offer).toBeUndefined()
   expect(await readAutofill(host.settings)).toMatchObject({ logins: false, cards: false, savePrompt: false })
-  await pass.setSetting('autofill', { enabled: true, offerSave: false, never: [] }) // fill back on, save prompt still off
+  await pass.setSetting('autofill', { ...AUTOFILL_DEFAULT_SETTINGS, offerSave: false }) // fill back on, save prompt still off
   expect((await call({ t: 'list' })).items.map((i: any) => i.id)).toEqual(['shop'])
   expect((await call({ t: 'submitted', username: 'me', password: 'brand-new' })).offer).toBeUndefined()
-  await pass.setSetting('autofill', { enabled: true, offerSave: true, never: [] })
+  await pass.setSetting('autofill', { ...AUTOFILL_DEFAULT_SETTINGS })
   expect((await call({ t: 'submitted', username: 'me', password: 'brand-new' })).offer).toBeDefined()
 })
 test('save prompts: new card once, known card never; update goes through updatePassword', async () => {

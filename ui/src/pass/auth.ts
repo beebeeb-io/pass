@@ -13,7 +13,7 @@ type EnvX = Env & {
   broadcast?(msg: { t: 'signed-out' }): void
 }
 const KEY_LIST = ['ended', 'email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'inviteEmails', 'emergencyEmails']
-const SETTING_LIST = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer']
+const SETTING_LIST = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'siteIcons', 'lockOnSleep', 'askMasterKey']
 const stale = new WeakMap<PassCore, boolean>()
 /** The password of the sign-in that just happened, only while no key is open yet (the phrase step follows). Memory only, bound to
  *  the session that proved it: a lock or sign-out drops the session and so the password; used once; 10 minutes at most. */

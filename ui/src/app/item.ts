@@ -77,13 +77,17 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
 
   const askBox = h('div', { class: 'ask-slot' })
   let askOn = false
+  let askAlways = false // askMasterKey 'always': the proof counts for one reveal only
+  let proofOnce = false
   void Promise.resolve(pass.getSetting('askReveal')).then((v) => { askOn = !!v }, () => undefined)
+  void Promise.resolve(pass.getSetting('askMasterKey')).then((v) => { askAlways = v === 'always' }, () => undefined)
   /** "Ask before revealing": the eye of copyField is held back until the PIN or password matched, then clicked again. */
   const guardEye = (root: HTMLElement) => {
     const eye = root.querySelector('.cf-eye') as HTMLElement | null
     if (!eye) return
     eye.addEventListener('click', (e) => {
-      if (eye.getAttribute('aria-pressed') === 'true' || !askOn || provenFor === key) return
+      if (proofOnce) { proofOnce = false; return }
+      if (eye.getAttribute('aria-pressed') === 'true' || !askOn || (!askAlways && provenFor === key)) return
       e.stopImmediatePropagation(); e.stopPropagation()
       void ask(() => eye.click())
     }, true)
@@ -94,7 +98,7 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
     const err = h('div', { class: 'error' })
     err.hidden = true
     const go = async () => {
-      if (await proof(pass, input.value)) { provenFor = key; askBox.replaceChildren(); then() } else { err.textContent = t('item.ask.bad'); err.hidden = false; input.value = '' }
+      if (await proof(pass, input.value)) { if (askAlways) proofOnce = true; else provenFor = key; askBox.replaceChildren(); then() } else { err.textContent = t('item.ask.bad'); err.hidden = false; input.value = '' }
     }
     input.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Enter') void go() })
     askBox.replaceChildren(h('div', { class: 'ask', role: 'group' }, h('div', { class: 't' }, t('item.ask.title')), input,

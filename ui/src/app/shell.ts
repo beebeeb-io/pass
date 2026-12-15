@@ -24,6 +24,7 @@ import { approvePanel } from './link.ts'
 import { sendPanel } from './send.ts'
 import { applyTheme, settingsPanel } from './settings.ts'
 import { sharePanel, sharedPanel } from './share.ts'
+import { passwordPanel } from './password.ts'
 import { travelPanel } from './travel.ts'
 import { invalidateCounts, noVaults, vaultNav } from './vaults.ts'
 
@@ -563,6 +564,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     export: (p) => exportPanel(ctx, p),
     account: (p) => accountPanel(ctx, p),
     approve: (p) => approvePanel(ctx, p),
+    password: () => passwordPanel(ctx),
   }
   const TOOLS = ['health', 'send', 'shared', 'import', 'export', 'emergency', 'travel', 'generator']
   /** Layout mode from the panel kind: list (sidebar + list + detail), tool (one content column), settings (whole window). */
