@@ -27,6 +27,7 @@ const series = Number(arg('--series', '0')) // --series N --series-idle S: N ser
 const seriesFill = process.argv.includes('--series-fill')
 const seriesIdle = Number(arg('--series-idle', '8'))
 const healthWaitMs = Number(arg('--health-wait', '0')) // wait this long after each popup for its Health badge (it comes after a quiet moment in the worker: 25000 for a real read)
+const autolock = Number(arg('--autolock', '0')) // minutes: set the auto-lock after sign-in (the default 1 minute locks a long vault loop; 0 = leave it)
 const shot = arg('--shot') // PNG of the open card (once)
 let shotDone = false
 const seed = JSON.parse(readFileSync(process.env.SEED ?? join(homedir(), '.local/state/pass-local/seed-big.json'), 'utf8'))
@@ -176,6 +177,11 @@ globalThis.__probe = async () => { // when a card never fills: does the worker a
 const res = { label, browser, runs, shown: [], filled: [], requests: [], popup: [], popupFirst: [], popupWorst: [], popupSeries: [], health: [], stages: [], vault: [], afterIdle: [], failed: 0 }
 try {
   await signIn(d, ext)
+  if (autolock) { // the worker's own setting, through the op the popup's settings use
+    await openTab(d, `${ext}/popup.html`)
+    console.log('    auto-lock set:', await d.executeAsyncScript(`const done = arguments[arguments.length - 1]; chrome.runtime.sendMessage({ t: 'popup', op: 'setAutoLockMinutes', args: [${autolock}] }, (r) => done(JSON.stringify(r)))`))
+    const hs = await d.getAllWindowHandles(); await d.close(); await d.switchTo().window(hs[0])
+  }
   await sleep(500) // the popup's health report (started on open) waits for 20 s without a card or fill request, and these runs keep the worker busy
   await oneRun(d).catch(() => {}) // warm-up: the first card after unlock may start the live socket
   await sleep(500)
