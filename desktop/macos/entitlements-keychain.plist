@@ -10,6 +10,11 @@
     <key>com.apple.developer.team-identifier</key><string>R8352WDJJR</string>
     <key>keychain-access-groups</key>
     <array><string>R8352WDJJR.io.beebeeb.pass</string></array>
+    <key>com.apple.security.temporary-exception.files.home-relative-path.read-write</key>
+    <array>
+        <string>/Library/Application Support/Google/Chrome/NativeMessagingHosts/</string>
+        <string>/Library/Application Support/Mozilla/NativeMessagingHosts/</string>
+    </array>
     <key>com.apple.security.application-groups</key>
     <array><string>R8352WDJJR.io.beebeeb.pass</string></array>
 </dict>

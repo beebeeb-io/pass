@@ -4,6 +4,7 @@
 #   1 clean tree + version   2 both rustup targets   3 release build per target (deployment target = Info.plist)
 #   4 lipo universal, both archs checked   5 bundle + sign (bundle-app.sh)   6 notarize (must be Accepted)
 #   7 staple + validate + spctl   8 ditto zip + sha256 file.
+# The host beebeeb-pass-nm is built, lipo'd, signed inside the app and covered by the one notarisation zip.
 # Prints the zip path and sha256. Uploads nothing.
 #   scripts/macos/release-macos.sh [--dry-run]     --dry-run: run the read-only gates, print every other command, run none
 # Env (no secret stored here):
@@ -66,28 +67,32 @@ echo "    both targets present"
 TD="${CARGO_TARGET_DIR:-$ROOT/target}"
 OUT="${PASS_RELEASE_OUT:-$ROOT/target/macos-release}"
 UNI="$OUT/beebeeb-pass-universal"
+UNI_HOST="$OUT/beebeeb-pass-nm-universal"
 APP="$OUT/Beebeeb Pass.app"
 ZIP="$OUT/beebeeb-pass-macos-universal-$VERSION.zip"
 NOTARY_ZIP="$OUT/notarize-$VERSION.zip"
 
 banner "release build per target"
 for t in "${TARGETS[@]}"; do
-  run env MACOSX_DEPLOYMENT_TARGET="$DEPLOY" cargo build -p beebeeb-pass-desktop --release --locked --target "$t"
+  run env MACOSX_DEPLOYMENT_TARGET="$DEPLOY" cargo build -p beebeeb-pass-desktop -p beebeeb-pass-nm --release --locked --target "$t"
 done
 
 banner "universal binary"
 run mkdir -p "$OUT"
 run lipo -create -output "$UNI" "$TD/aarch64-apple-darwin/release/beebeeb-pass" "$TD/x86_64-apple-darwin/release/beebeeb-pass"
+run lipo -create -output "$UNI_HOST" "$TD/aarch64-apple-darwin/release/beebeeb-pass-nm" "$TD/x86_64-apple-darwin/release/beebeeb-pass-nm"
 if ((! DRY)); then
-  archs="$(lipo -archs "$UNI")"
-  for a in arm64 x86_64; do
-    grep -qw "$a" <<<"$archs" || die "universal binary lacks $a (has: $archs)"
+  for f in "$UNI" "$UNI_HOST"; do
+    archs="$(lipo -archs "$f")"
+    for a in arm64 x86_64; do
+      grep -qw "$a" <<<"$archs" || die "universal binary $(basename "$f") lacks $a (has: $archs)"
+    done
+    echo "    $(basename "$f") archs: $archs"
   done
-  echo "    archs: $archs"
 fi
 
-banner "bundle and sign (Developer ID, hardened runtime, timestamp, profile embedded)"
-run env PASS_BINARY="$UNI" APPLE_SIGNING_IDENTITY="$IDENTITY" MACOS_PASS_PROVISION_PROFILE="$PROFILE" \
+banner "bundle and sign (app and beebeeb-pass-nm host: Developer ID, hardened runtime, timestamp, profile embedded)"
+run env PASS_BINARY="$UNI" PASS_HOST_BINARY="$UNI_HOST" APPLE_SIGNING_IDENTITY="$IDENTITY" MACOS_PASS_PROVISION_PROFILE="$PROFILE" \
   scripts/macos/bundle-app.sh "$OUT"
 
 banner "notarize"
