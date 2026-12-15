@@ -664,7 +664,9 @@ final class AutoFillModel: ObservableObject {
 
     /// Records the use for this login and page in the login's own vault, locks, then hands the login back. The write
     /// never delays the fill by more than 1 s and a failure is silent.
-    func choose(_ r: AFItem) {
+    /// `addSite`: the person tapped "Add <host> to this login" on a row that does not match the page; the website is saved
+    /// first (the existing write), then the login is filled. Without it a non-matching pick fills at once.
+    func choose(_ r: AFItem, addSite: Bool = false) {
         guard !finishing, !picking else { return }
         // No open session (the debug seeds): the row holds what it holds.
         guard let s = openSession else {
@@ -687,8 +689,9 @@ final class AutoFillModel: ObservableObject {
                     await linkApp(s, r, app: app)
                     picking = false
                     finish(r) { [weak self] in self?.fillLogin(user, password) }
-                } else if Site.needsWebsite(urls: r.urls, page: page) {
+                } else if addSite, Site.needsWebsite(urls: r.urls, page: page) {
                     addSitePrompt = AddSitePrompt(item: r, user: user, password: password)
+                    answerAddSite(add: true)
                 } else {
                     finish(r) { [weak self] in self?.fillLogin(user, password) }
                 }
@@ -881,6 +884,36 @@ final class AutoFillModel: ObservableObject {
         }
         textOptions = []
         finish(r) { [weak self] in self?.pickText?(text) }
+    }
+
+    /// The row's current code and the seconds left, made from the secret at `now` (never stored or logged).
+    nonisolated static func liveCode(secret: String, now: Date) -> TotpState? {
+        guard !secret.isEmpty else { return nil }
+        return try? totpState(secretOrUri: secret, unixSecs: UInt64(max(0, now.timeIntervalSince1970)))
+    }
+
+    /// Copies a plain field: this device only, gone after 60 seconds (as a code).
+    nonisolated static func copyText(_ text: String, now: Date = .now, board: UIPasteboard = .general) {
+        guard !text.isEmpty else { return }
+        board.setItems([["public.utf8-plain-text": text]], options: codeOptions(now: now))
+    }
+
+    /// The copy icon of a field row: a code copies the current code. The sheet stays open.
+    @Published var copiedId: String?
+    func copy(_ o: AFTextOption) {
+        if o.isCode { Self.copyCode(secret: o.value) } else { Self.copyText(o.value) }
+        copiedId = o.id
+        let id = o.id
+        Task { try? await Task.sleep(nanoseconds: 2_000_000_000); if copiedId == id { copiedId = nil } }
+    }
+
+    /// The item row's site line: the first saved website, no scheme, no www, no trailing slash.
+    nonisolated static func siteLine(_ urls: [String]) -> String? {
+        guard var s = urls.first?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
+        if let i = s.range(of: "://") { s = String(s[i.upperBound...]) }
+        if s.hasPrefix("www.") { s.removeFirst(4) }
+        while s.hasSuffix("/") { s.removeLast() }
+        return s.isEmpty ? nil : s
     }
 
     /// Back from the field list to the item list.
@@ -1946,13 +1979,6 @@ struct AutoFillSheet: View {
         .listStyle(.insetGrouped)
         }
         .background(t.bg)   // PI-09e: one sheet colour behind the search field and the list
-        .confirmationDialog(m.addSitePrompt.map { String(localized: "Add \(m.page.host) to \($0.item.title)?") } ?? "",
-                            isPresented: Binding(get: { m.addSitePrompt != nil }, set: { if !$0 { m.dismissAddSite() } }),
-                            titleVisibility: .visible) {
-            Button("Add and fill") { m.answerAddSite(add: true) }
-            Button("Just fill") { m.answerAddSite(add: false) }
-            Button("Cancel", role: .cancel) { }
-        }
         .alert("Couldn't add the website", isPresented: Binding(get: { m.addSiteFailed != nil }, set: { _ in }), presenting: m.addSiteFailed) { p in
             Button("Fill anyway") { m.fillAfterAddSite(p) }
         } message: { _ in Text("The website was not added to this login. It will still be filled.") }
@@ -1998,8 +2024,18 @@ struct AutoFillSheet: View {
     }
 
     private func row(_ r: AFItem, used: String? = nil, chip: String? = nil, match: String? = nil) -> some View {
-        Button { m.choose(r) } label: { AFLoginRow(item: r, used: used, chip: chip, match: match) }
-        .buttonStyle(.plain).accessibilityIdentifier("af-row-\(r.title)")
+        VStack(alignment: .leading, spacing: 6) {
+            Button { m.choose(r) } label: { AFLoginRow(item: r, used: used, chip: chip, match: match) }
+                .buttonStyle(.plain).accessibilityIdentifier("af-row-\(r.title)")
+            // A login that does not match the page fills at once; the site can be added once, here.
+            if m.mode == .passwords, m.app == nil, !m.host.isEmpty, Site.needsWebsite(urls: r.urls, page: m.page) {
+                Button { m.choose(r, addSite: true) } label: {
+                    Label("Add \(m.host) to this login", systemImage: "plus.circle").font(.caption.weight(.medium))
+                }
+                .buttonStyle(.borderless).tint(t.text).padding(.leading, 46)
+                .accessibilityIdentifier("af-add-site-\(r.title)")
+            }
+        }
         .listRowBackground(t.card)   // PI-S08: a half-height sheet greys the system row fill
     }
 
@@ -2019,7 +2055,7 @@ struct AutoFillSheet: View {
                     Section {
                         ForEach(r) { item in
                             Button { m.chooseForText(item) } label: {
-                                AFLoginRow(item: item, used: nil, chip: nil, match: nil)
+                                AFLoginRow(item: item, used: nil, chip: nil, match: nil, site: AutoFillModel.siteLine(item.urls), badge: item.hasCode ? String(localized: "2FA") : nil)
                             }
                             .buttonStyle(.plain).accessibilityIdentifier("af-row-\(item.title)")
                             .listRowBackground(t.card)
@@ -2041,21 +2077,9 @@ struct AutoFillSheet: View {
                 if m.textOptions.isEmpty {
                     Text("This item has nothing to insert.").foregroundStyle(t.textSecondary)
                 }
-                ForEach(m.textOptions) { o in
-                    Button { m.insert(o) } label: {
-                        HStack {
-                            Text(o.label).font(.body.weight(.medium))
-                            Spacer(minLength: 8)
-                            Text(o.isCode ? String(localized: "Current code") : o.secret ? "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}" : o.value)
-                                .font(.callout.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).accessibilityIdentifier("af-field-\(o.label)")
-                    .listRowBackground(t.card)
-                }
+                ForEach(m.textOptions) { o in AFFieldRow(option: o) }
             } header: { AFHeader("\(item.title)") } footer: {
-                Text("Tap a field to insert it where you were typing.")
+                Text("Tap a field to insert it where you were typing. The copy icon copies it for 60 seconds, on this iPhone only.")
             }
             Section {
                 Button("Choose another item") { m.backToItems() }.accessibilityIdentifier("af-text-back")
@@ -2156,6 +2180,9 @@ struct AFLoginRow: View {
     var chip: String? = nil
     /// Best match only: "app.example.com/login · Used 2 days ago".
     var match: String? = nil
+    /// Item list after "Choose another item": the saved site and a 2FA badge tell items apart.
+    var site: String? = nil
+    var badge: String? = nil
 
     var body: some View {
         let big = size.isAccessibilitySize
@@ -2165,6 +2192,10 @@ struct AFLoginRow: View {
                 Text(item.title).font(.callout.weight(.medium)).lineLimit(big ? 3 : 1).minimumScaleFactor(big ? 1 : 0.8)
                 Text(item.label).font(.caption.monospaced()).foregroundStyle(t.textSecondary)
                     .lineLimit(big ? 2 : 1).minimumScaleFactor(big ? 1 : 0.8)
+                if let site {
+                    Text(site).font(.caption).foregroundStyle(t.textSecondary).lineLimit(big ? 2 : 1)
+                        .accessibilityIdentifier("af-site-\(item.title)")
+                }
                 if let match {
                     Text(match).font(.caption).foregroundStyle(t.textSecondary).lineLimit(big ? 3 : 1).minimumScaleFactor(big ? 1 : 0.8)
                         .accessibilityIdentifier("af-match-\(item.title)")
@@ -2181,6 +2212,11 @@ struct AFLoginRow: View {
     }
 
     @ViewBuilder private var trailing: some View {
+        if let badge {
+            Text(badge).font(.caption2.weight(.semibold)).lineLimit(1)
+                .padding(.horizontal, 8).padding(.vertical, 4).background(t.tile, in: Capsule())
+                .accessibilityIdentifier("af-2fa-badge-\(item.title)")
+        }
         if let used { Text(used).font(.caption).foregroundStyle(t.textSecondary).lineLimit(1).fixedSize() }
         if let chip {
             Text(chip).font(.caption2.monospaced().weight(.medium)).lineLimit(1)
@@ -2336,6 +2372,68 @@ struct AFSaveBody: View {
 }
 
 // MARK: one-time code pieces (PI-S07)
+
+/// One field of the picked item (text insertion): label over its value (a password masked, with an eye to show it; a code live
+/// with the seconds left), tap inserts, the copy icon copies. A value is only ever on screen, never logged.
+struct AFFieldRow: View {
+    @EnvironmentObject var m: AutoFillModel
+    @Environment(\.theme) private var t
+    let option: AFTextOption
+    @State private var shown = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button { m.insert(option) } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(option.label).font(.caption).foregroundStyle(t.textSecondary)
+                        value
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("af-field-\(option.label)")
+            if option.isCode { ring }
+            if option.secret && !option.isCode {
+                Button { shown.toggle() } label: { Image(systemName: shown ? "eye.slash" : "eye").frame(width: 32, height: 32) }
+                    .buttonStyle(.borderless).tint(t.textSecondary)
+                    .accessibilityLabel(shown ? "Hide" : "Show").accessibilityIdentifier("af-reveal-\(option.label)")
+            }
+            Button { m.copy(option) } label: {
+                Image(systemName: m.copiedId == option.id ? "checkmark" : "doc.on.doc").frame(width: 32, height: 32)
+            }
+            .buttonStyle(.borderless).tint(t.textSecondary)
+            .accessibilityLabel("Copy").accessibilityIdentifier("af-copy-\(option.label)")
+        }
+        .listRowBackground(t.card)
+    }
+
+    @ViewBuilder private var value: some View {
+        if option.isCode {
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                if let c = AutoFillModel.liveCode(secret: option.value, now: ctx.date) {
+                    Text(AFCode.grouped(c.code)).font(.body.monospaced().weight(.medium)).speechSpellsOutCharacters()
+                        .accessibilityIdentifier("af-field-code")
+                } else {
+                    Text("\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}").font(.body.monospaced()).foregroundStyle(t.textSecondary)
+                }
+            }
+        } else if option.secret && !shown {
+            Text("\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}").font(.body.monospaced()).foregroundStyle(t.textSecondary)
+        } else {
+            Text(option.value).font(.body.monospaced()).lineLimit(option.secret ? 3 : 1).minimumScaleFactor(0.8)
+        }
+    }
+
+    @ViewBuilder private var ring: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            if let c = AutoFillModel.liveCode(secret: option.value, now: ctx.date) {
+                AFRing(remaining: Int(c.remaining), period: Int(c.period))
+            }
+        }
+    }
+}
 
 enum AFCode {
     /// "482913" -> "482 913", 8 digits 4 4; anything else as it is.
