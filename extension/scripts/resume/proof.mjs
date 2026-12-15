@@ -57,7 +57,7 @@ async function alive() {
   const list = await (await fetch('http://' + dbg + '/json/list')).json()
   return list.some((t) => t.type === 'service_worker' && t.url.includes(CHROME_ID)) ? 'running' : 'stopped'
 }
-async function kill() {
+async function kill(attempt = 0) {
   if (browser === 'firefox') {
     await d.setContext(firefox.Context.CHROME)
     try { await d.executeAsyncScript('const done = arguments[arguments.length - 1]; WebExtensionPolicy.getByID(arguments[0]).extension.terminateBackground().then(() => done(true), (e) => done(String(e)))', FF_ID) } finally { await d.setContext(firefox.Context.CONTENT) }
@@ -65,8 +65,10 @@ async function kill() {
     await d.sendDevToolsCommand('ServiceWorker.enable', {}).catch(() => {})
     await d.sendAndGetDevToolsCommand('ServiceWorker.stopAllWorkers', {}).catch((e) => console.log('stopAllWorkers:', String(e).slice(0, 80)))
   }
-  for (let i = 0; i < 40; i++) { const a = await alive(); if (a === 'stopped') return true; await sleep(250) }
-  return false
+  let a
+  for (let i = 0; i < 40; i++) { a = await alive(); if (a === 'stopped') return true; await sleep(250) }
+  console.log('kill: background still ' + a)
+  return attempt < 2 ? kill(attempt + 1) : false
 }
 const popupState = async () => { await openTab(ext + '/popup.html'); try { await sleep(1500); const s = (await ask('state')).value; const txt = (await d.findElement(By.css('body')).getText()).slice(0, 50).replace(/\n/g, ' / '); return { s, txt } } finally { await closeTab() } }
 async function unlockedPopup() { // open, ask, return state; leaves nothing open
