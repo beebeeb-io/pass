@@ -327,12 +327,18 @@ function markReady() {
   if (typeof BB_E2E !== 'string' || !BB_E2E || !document.body?.dataset || document.body.dataset.readyMs) return
   document.body.dataset.readyMs = String(Math.round(performance.now() - T0))
 }
+/** Stage timings for the speed runs (E2E builds only): ms from script start, read by measure.mjs as body.dataset.stages. */
+function mark(stage: string) {
+  if (typeof BB_E2E !== 'string' || !BB_E2E || !document.body?.dataset) return
+  document.body.dataset.stages = (document.body.dataset.stages ? document.body.dataset.stages + ' ' : '') + stage + ':' + Math.round(performance.now() - T0)
+}
 const settle = <T,>(p: Promise<T>) => p.then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e }))
 const pickVault = (vaults: Vault[], savedId: string | undefined) => vaults.find((v) => v.id === savedId) ?? vaults.find(canWrite) ?? vaults[0]
 
 async function vaultScreen() {
   const entryHeight = entryHeightOf(listMetrics())
   const account = await pass.email().catch(() => '')
+  mark('email')
   const savedP = chrome.storage.local.get(VAULT_KEY).then((o) => o[VAULT_KEY] as string | undefined).catch(() => undefined)
   const tabP = (async () => { try { return (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.url ?? '' } catch { return '' /* no tab access */ } })()
   const vaultsP = settle(pass.vaults())
@@ -340,6 +346,7 @@ async function vaultScreen() {
   const saved = view?.vaultId ?? saved0
   vAccount = account
   if (view) { vType = view.type; vQ = view.q ?? ''; vScroll = view.scroll ?? 0 }
+  mark('cache')
   const cached = cachedAll && cachedAll.account === account ? cachedAll : undefined
   // Start the vault's items and last uses now, on the vault shown last time; used when the fresh vault list agrees.
   const guess = cached && pickVault(cached.vaults, saved)
@@ -448,7 +455,7 @@ async function vaultScreen() {
   }
   const sameFrame = (a: Vault[], b: Vault[]) => a.length === b.length && a.every((v, i) => v.id === b[i]!.id && v.name === b[i]!.name && v.role === b[i]!.role)
 
-  if (spec && !restoring) { showList(); markReady() } // the frame and the last list, before anything has been asked of the network
+  if (spec && !restoring) { showList(); markReady(); mark('painted') } // the frame and the last list, before anything has been asked of the network
 
   const vr = await vaultsP
   if (!vr.ok) {
@@ -494,6 +501,7 @@ async function vaultScreen() {
     void pass.healthReport(vaults.map((v) => v.id)).then((rep) => {
       const n = healthCount(rep)
       if (!n) return
+      if (typeof BB_E2E === 'string' && BB_E2E && document.body?.dataset) document.body.dataset.healthMs = String(Math.round(performance.now() - T0))
       healthBadge.replaceChildren(icon('shield'), h('span', { class: 'badge' }, n > 99 ? '99+' : String(n)))
       healthBadge.setAttribute('title', `${n} password ${n === 1 ? 'issue' : 'issues'}`)
       healthBadge.removeAttribute('hidden')
@@ -686,6 +694,7 @@ function editScreen(vaultId: string, row: ItemRow | undefined, type: ItemType, b
 async function render() {
   onEsc = undefined
   const s = await pass.state()
+  mark('state')
   if (s !== 'unlocked') clearListCache()
   if (s === 'signed-out') await signInScreen()
   else if ((s as string) === 'not-enabled') await notEnabledScreen()
