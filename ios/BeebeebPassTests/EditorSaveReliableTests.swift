@@ -20,6 +20,17 @@ final class EditorSaveReliableTests: XCTestCase {
         XCTAssertEqual(r.original.revision, 5)
     }
 
+    /// A failed save always says why (it used to return false with no message when no vault was open); the draft is the caller's, so it stays.
+    func testSaveWithoutAVaultShowsAnError() async {
+        let m = AppModel()
+        var d = AppModel.newDraft(.login)
+        d.title = "No vault"
+        let ok = await m.save(d)
+        XCTAssertFalse(ok)
+        XCTAssertNotNil(m.error, "a failed save must show an error")
+        XCTAssertEqual(d.title, "No vault")
+    }
+
     func testUntouchedDraftTakesTheStoredCopy() {
         var opened = draft(["v": 2, "type": "login", "title": "Mail"], rev: 3)
         opened.loaded = false
