@@ -23,5 +23,14 @@
 .hl-txt { display: flex; flex-direction: column; gap: 2px; }
 .hl-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hl-meta { font-family: var(--mono); font-size: var(--fs-cap); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hl-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.hl-card { display: flex; align-items: center; gap: 12px; min-height: 90px; padding: 16px 20px; border: 0; border-radius: 22px; text-align: left; background: var(--card-bg, var(--surface-lift)); box-shadow: var(--card-sh, var(--elev-card)); }
+.hl-num { font-family: var(--mono); font-size: 26px; color: var(--ink); }
+.hl-rows .hl-row { min-height: 64px; padding: 10px 12px; }
+.hl-rows .row + .row { border-top: 1px solid var(--hair); }
+.hl-badge { font-size: var(--fs-cap); font-weight: 600; padding: 3px 10px; border-radius: 999px; }
+.hl-badge.warn { background: var(--amber-bg, oklch(.3 .06 84 / .5)); color: var(--amber); }
+.hl-badge.bad { background: var(--red-bg); color: var(--red); }
+.hl-fix { min-width: 48px; height: 36px; }
 .hl-back { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; }
 .hl-privacy { font-size: var(--fs-cap); }

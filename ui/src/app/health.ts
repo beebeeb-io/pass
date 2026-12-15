@@ -49,30 +49,6 @@ export function healthScore(inspected: number, flagged: number): number {
   return Math.max(0, Math.round(100 * (1 - Math.min(flagged, inspected) / inspected)))
 }
 
-const flaggedIds = (r: HealthReport, inspected: Set<string>): number => {
-  const bad = new Set<string>()
-  for (const c of [...CATS.map((x) => x.key), 'breached'] as (keyof HealthReport)[]) flat(r, c).forEach((id) => { if (inspected.has(id)) bad.add(id) })
-  return bad.size
-}
-
-const headline = (score: number) => t(score >= 90 ? 'health.h.good' : score >= 70 ? 'health.h.mostly' : score >= 40 ? 'health.h.attention' : 'health.h.risk')
-
-function ring(score: number): HTMLElement {
-  const ns = 'http://www.w3.org/2000/svg'
-  const R = 28, C = 2 * Math.PI * R
-  const svg = document.createElementNS(ns, 'svg')
-  svg.setAttribute('viewBox', '0 0 64 64'); svg.setAttribute('width', '64'); svg.setAttribute('height', '64'); svg.setAttribute('aria-hidden', 'true')
-  const mk = (cls: string, extra: Record<string, string>) => {
-    const c = document.createElementNS(ns, 'circle')
-    c.setAttribute('cx', '32'); c.setAttribute('cy', '32'); c.setAttribute('r', String(R)); c.setAttribute('fill', 'none'); c.setAttribute('stroke-width', '6')
-    c.setAttribute('class', cls)
-    for (const [k, v] of Object.entries(extra)) c.setAttribute(k, v)
-    return c
-  }
-  svg.append(mk('hl-track', {}), mk('hl-arc', { 'stroke-dasharray': `${(C * score) / 100} ${C}`, 'stroke-linecap': 'round', transform: 'rotate(-90 32 32)' }))
-  return h('div', { class: 'hl-ring' }, svg, h('b', {}, `${score}%`))
-}
-
 async function run(ctx: Ctx): Promise<Result> {
   const index = new Map<string, Entry>()
   const inspected = new Set<string>()
@@ -100,43 +76,23 @@ export function healthPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     try { draw(await run(ctx)) } catch (e) { draw(results.get(ctx), false, t('health.failed', { msg: ctx.fail(e) })) }
   }
   draw(results.get(ctx))
+  if (!results.has(ctx)) void go()
   return root
 }
 
 function summary(ctx: Ctx, res: Result | undefined, busy: boolean | undefined, err: string | undefined, go: () => void): HTMLElement[] {
   const done = res && !busy
   const out: HTMLElement[] = [h('div', { class: 'hl-head' },
-    h('div', { class: 'hl-titles' }, h('h2', {}, t('health.title')), h('p', { class: 'sub' }, t('health.caption'))),
+    h('div', { class: 'hl-titles' }, h('h2', {}, t('health.title')), h('p', { class: 'sub' }, res && done ? t('health.attention', { n: issueCount(res.report) }) : t('health.caption'))),
     ...(done ? [h('button', { class: 'sm', type: 'button', onclick: go }, t('health.rerun'))] : []))]
   if (err) out.push(h('div', { class: 'error', role: 'alert' }, err))
   if (busy) {
     out.push(h('p', { class: 'sub', role: 'status' }, t('health.syncing')),
       h('progress', { class: 'hl-bar', 'aria-label': t('health.progress') }))
   } else if (!res) {
-    out.push(h('p', { class: 'sub' }, t('health.intro')), h('button', { class: 'primary', type: 'button', onclick: go }, t('health.run')))
+    out.push(h('p', { class: 'sub' }, t('health.syncing')))
   }
-  if (res && done) {
-    const flagged = flaggedIds(res.report, res.inspected)
-    const score = healthScore(res.total, flagged)
-    out.push(
-      h('div', { class: 'hl-score', role: 'img', 'aria-label': `${t('health.score')}: ${score}%` },
-        ring(score),
-        h('div', { class: 'hl-hl' }, h('b', {}, res.total ? headline(score) : t('health.empty')),
-          h('span', { class: 'sub' }, t('health.checkedOn', { date: fmtDate(res.at) })))))
-    const shown = [...CATS, { view: 'breached' as View, key: 'breached' as keyof HealthReport, ic: 'hl-shield' }]
-      .map((c) => ({ c, n: flat(res.report, c.key).length })).filter((x) => x.n > 0)
-    if (shown.length) {
-      out.push(h('div', { class: 'hl-sec' }, t('health.toFix')),
-        h('div', { class: 'group' }, ...shown.map(({ c, n }) => {
-          const red = c.view === 'weak' || c.view === 'breached' || c.view === 'reused'
-          return h('button', { class: 'row hl-cat', type: 'button', onclick: () => ctx.go({ k: 'health', view: c.view }) },
-            h('span', { class: 'hl-ic' + (red ? ' bad' : '') }, icon(c.ic, 16)),
-            h('span', { class: 'hl-name' }, t(`health.${c.view}.title`)),
-            h('span', { class: 'cnt' }, String(n)),
-            icon('chevron-right', 14))
-        })))
-    }
-  }
+  if (res && done) out.push(...problems(ctx, res))
   const nb = res ? res.report.breached.length : 0
   const sw = toggleSwitch({ label: t('health.breachRow'), checked: !!res && !busy, disabled: !!busy, onChange: () => go() })
   out.push(h('div', { class: 'hl-sec' }, t('health.breachSection')),
@@ -169,4 +125,38 @@ function list(ctx: Ctx, res: Result, view: View): HTMLElement[] {
         onclick: async () => { if (e.vault.id !== ctx.vault.id) await ctx.setVault(e.vault); ctx.go({ k: 'edit', row: e.row, type: e.row.item.type }) } }, t('health.change'))))))
   })
   return out
+}
+
+const CARD_VIEWS: View[] = ['reused', 'weak', 'old']
+const BADGES: View[] = ['reused', 'weak', 'old', 'http', '2fa', 'breached']
+
+/** Page body (frame 36): three problem cards with counts, then one row per flagged item under its first problem, each with Fix. */
+function problems(ctx: Ctx, res: Result): HTMLElement[] {
+  const rep = res.report
+  const cards = CARD_VIEWS.map((v) => {
+    const n = flat(rep, v === '2fa' ? 'missing2fa' : (v as keyof HealthReport)).length
+    return h('button', { class: 'hl-card', type: 'button', onclick: () => ctx.go({ k: 'health', view: v }) },
+      h('span', { class: 'hl-ic' + (v === 'old' ? '' : ' bad') }, icon('hl-shield', 16)),
+      h('span', { class: 'hl-name' }, h('b', {}, t(`health.${v}.name`)), h('span', { class: 'sub hl-line' }, t(`health.${v}.sub`))),
+      h('span', { class: 'hl-num' }, String(n)))
+  })
+  const seen = new Set<string>()
+  const rows: HTMLElement[] = []
+  const add = (view: View, ids: string[], badge: string) => {
+    for (const id of ids) {
+      const e = res.index.get(id)
+      if (!e || seen.has(id)) continue
+      seen.add(id)
+      rows.push(h('div', { class: 'row hl-row' },
+        tile(e.row.item),
+        h('span', { class: 'hl-txt' }, h('span', { class: 'hl-title' }, e.row.item.title),
+          h('span', { class: 'hl-meta' }, e.row.item.fields.find((f) => f.kind !== 'hidden' && /user|email/i.test(f.name) && f.value)?.value ?? e.vault.name)),
+        h('span', { class: 'pill hl-badge ' + (view === 'old' || view === 'reused' ? 'warn' : 'bad') }, badge),
+        h('button', { class: 'sm hl-fix', type: 'button', 'aria-label': t('health.changeLabel', { title: e.row.item.title }),
+          onclick: async () => { if (e.vault.id !== ctx.vault.id) await ctx.setVault(e.vault); ctx.go({ k: 'edit', row: e.row, type: e.row.item.type }) } }, t('health.fix'))))
+    }
+  }
+  for (const g of rep.reused) add('reused', g, t('health.badge.reused', { n: g.length }))
+  for (const v of BADGES.slice(1)) add(v, flat(rep, v === '2fa' ? 'missing2fa' : (v as keyof HealthReport)), t(`health.badge.${v}`))
+  return [h('div', { class: 'hl-cards' }, ...cards), ...(rows.length ? [h('div', { class: 'group hl-rows' }, ...rows)] : [h('p', { class: 'sub' }, t('health.allGood'))])]
 }
