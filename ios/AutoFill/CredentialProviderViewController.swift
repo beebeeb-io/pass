@@ -505,6 +505,8 @@ final class AutoFillModel: ObservableObject {
     @Published var saving = false
     /// The error state is a failed save, not a failed unlock.
     @Published var saveFailed = false
+    /// The error belongs to one item (nothing to fill, gone), not to the vault: the sheet's title says so.
+    @Published var itemError = false
     /// Hands the picked login's current code back (code mode only).
     var pickCode: ((String) -> Void)?
     /// Hands the chosen field's text back to the text field (text mode only).
@@ -696,11 +698,13 @@ final class AutoFillModel: ObservableObject {
                     finish(r) { [weak self] in self?.fillLogin(user, password) }
                 }
             case .noPassword:
-                // Never hand iOS an empty credential.
+                // Neither a user name nor a password: nothing to hand iOS. An item-level message, not a vault failure.
                 s.lock(); openSession = nil
-                phase = .error(String(localized: "This login has no password saved."))
+                itemError = true
+                phase = .error(String(localized: "This item has no user name or password to fill. Choose another item."))
             case .gone:
                 s.lock(); openSession = nil
+                itemError = true
                 phase = .error(String(localized: "This login is no longer in your vault."))
             }
         }
@@ -794,10 +798,17 @@ final class AutoFillModel: ObservableObject {
     /// asked only when the copy misses the login, or when the changes pulled after the sheet showed touched it (`changed`):
     /// then the changes since the copy's revision, or the whole vault without a copy. Offline, a changed login falls back
     /// to the copy. Nothing else of the vault outlives this call.
+    /// What a pick hands back. A login with a user name and no password (a passkey-only item, a 2FA-only one with a user
+    /// name) fills the user name with an empty password: never an error. Only an item with neither has nothing to fill.
+    nonisolated static func loginRead(user: String?, password: String?, totp: String?) -> LoginRead {
+        let u = user ?? "", p = password ?? ""
+        if u.isEmpty && p.isEmpty { return .noPassword }
+        return .found(user: u, password: p, totp: totp)
+    }
+
     nonisolated static func readLogin(_ s: PassSession, _ r: AFItem, cache: Bool, changed: Bool) -> LoginRead {
         func read(_ item: PassItem) -> LoginRead {
-            guard let p = item.password else { return .noPassword }
-            return .found(user: item.username ?? "", password: p, totp: item.totp)
+            Self.loginRead(user: item.username, password: item.password, totp: item.totp)
         }
         return autoreleasepool {
             let copy = cache ? ItemCache.load(session: s, vaultId: r.vaultId) : nil
@@ -1315,7 +1326,7 @@ final class AutoFillModel: ObservableObject {
     // MARK: unlock
 
     func start() async {
-        saveFailed = false
+        saveFailed = false; itemError = false
         if isLocal { await startLocal(); return }
         if isLinked { await unlockLinked(); return }
         if !signedIn { phase = .error(String(localized: "Open Beebeeb Pass and sign in first.")); return }
@@ -2152,7 +2163,8 @@ struct AutoFillSheet: View {
 
     // PI-09f
     private func errorView(_ msg: String) -> some View {
-        AFMessage(symbol: "info.circle", title: m.saveFailed ? String(localized: "Couldn't save the password") : String(localized: "Couldn't open your vault"),
+        AFMessage(symbol: "info.circle", title: m.saveFailed ? String(localized: "Couldn't save the password")
+                              : m.itemError ? String(localized: "Couldn't fill this item") : String(localized: "Couldn't open your vault"),
                   text: msg, textId: "af-error", danger: true)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
