@@ -81,11 +81,11 @@ test('XL6: with several vaults the popup has a vault chooser and defaults to a w
   // @ts-ignore query string gives a fresh module instance
   await import('../src/popup.ts?xl6')
   await tick()
-  const pick = app.all().find((e) => e.tag === 'select' && e.className === 'vault-pick')
-  expect(pick).toBeDefined()
-  const opts = pick!.children.filter((c) => c.tag === 'option')
-  expect(opts.map((o) => o.text)).toEqual(['Shared read-only', 'Work'])
-  expect(opts.find((o) => o.selected)?.text).toBe('Work')
+  // the vault switcher (frame 16): the title button shows the vault the popup opened on, a writable one
+  const btn = app.all().find((e) => e.tag === 'button' && e.className === 'vault-btn')
+  expect(btn).toBeDefined()
+  expect(btn!.content).toContain('Work')
+  expect(btn!.content).not.toContain('Shared read-only')
 })
 
 test('pass-firefox-07: an open detail re-reads its item on bb-vault-changed', async () => {
@@ -110,7 +110,7 @@ test('pass-firefox-07: an open detail re-reads its item on bb-vault-changed', as
   itemRows = []
   onMsg!({ t: 'bb-vault-changed' }, { id: 'me' })
   await tick()
-  expect(app.content).toContain('Signed in as') // item gone: fresh list
+  expect(app.content).toContain('Personal') // item gone: fresh list (the home bar names the vault)
   expect(app.content).not.toContain('old.example')
 })
 
