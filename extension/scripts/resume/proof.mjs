@@ -98,7 +98,7 @@ try {
   console.log('autoLockMinutes', JSON.stringify(await ask('autoLockMinutes')))
   await closeTab()
   const unlock1 = async () => { await openTab(ext + '/popup.html'); try { await ask('unlock', [acct.password]); return (await ask('state')).value } finally { await closeTab() } }
-  const unlock = async () => { for (let i = 0; ; i++) { try { return await unlock1() } catch (e) { if (i >= 8) throw e; await sleep(1500) } } } // right after a reload the extension may not be up yet
+  const unlock = async () => { for (let i = 0; ; i++) { try { return await unlock1() } catch (e) { if (i >= 8) { console.log('unlock failing; url', await d.getCurrentUrl().catch(() => '?'), 'handles', (await d.getAllWindowHandles()).length, 'worker', await alive().catch(() => '?')); throw e } await sleep(1500) } } } // right after a reload the extension may not be up yet
   for (let run = 1; run <= runs; run++) {
     // 1. kill while unlocked
     let k = await waitRecord(true)
