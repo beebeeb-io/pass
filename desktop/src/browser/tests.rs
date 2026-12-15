@@ -72,7 +72,7 @@ impl SecretStore for Mem {
 
 static MEM: std::sync::OnceLock<Arc<Mem>> = std::sync::OnceLock::new();
 
-fn mem_store() -> Arc<dyn SecretStore> {
+pub(super) fn mem_store() -> Arc<dyn SecretStore> {
     MEM.get_or_init(|| Arc::new(Mem(Mutex::default()))).clone()
 }
 

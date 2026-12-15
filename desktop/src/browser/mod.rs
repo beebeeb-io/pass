@@ -76,7 +76,11 @@ impl Browsers {
     /// Load the pair records from `dir` and start listening. When another process already owns the
     /// endpoint the service runs without a listener (nothing can connect to this one).
     pub fn start(dir: PathBuf, notify: Notify, secrets: Secrets) -> Browsers {
-        Self::start_with(dir, notify, secrets, platform_store())
+        #[cfg(test)]
+        let store = tests::mem_store(); // no Secret Service on a headless Linux runner
+        #[cfg(not(test))]
+        let store = platform_store();
+        Self::start_with(dir, notify, secrets, store)
     }
 
     fn start_with(
