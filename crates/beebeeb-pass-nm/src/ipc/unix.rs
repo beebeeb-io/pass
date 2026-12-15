@@ -71,6 +71,7 @@ fn real_home() -> Option<PathBuf> {
 }
 
 /// The app group container both the sandboxed app and the browser-spawned host can reach (macOS).
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn group_socket(home: &std::path::Path, team: &str) -> PathBuf {
     home.join("Library")
         .join("Group Containers")
