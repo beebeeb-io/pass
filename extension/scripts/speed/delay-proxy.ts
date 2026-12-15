@@ -18,6 +18,9 @@ const cors = (req: http.IncomingMessage): Record<string, string> => {
   return { 'access-control-allow-origin': o, 'access-control-allow-methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS', 'access-control-allow-headers': String(req.headers['access-control-request-headers'] ?? '*'),
     'access-control-allow-credentials': 'true', 'access-control-max-age': '3600', 'access-control-expose-headers': '*', vary: 'origin' }
 }
+// The API's origin check (403) only knows the pinned Chrome origin: a Firefox request goes upstream wearing it (the browser still sees its own origin in the CORS answer).
+const CHROME_ORIGIN = process.env.UPSTREAM_ORIGIN ?? 'chrome-extension://jakpgmdokgefemkokciimljinncamiej'
+const upstreamHeaders = (h: http.IncomingHttpHeaders): http.IncomingHttpHeaders => (typeof h.origin === 'string' && h.origin.startsWith('moz-extension://') ? { ...h, origin: CHROME_ORIGIN } : h)
 const stats = { requests: 0, upgrades: 0 }
 const log: { t: number; req: string }[] = [] // arrival time (epoch ms) of the last 300 requests
 
@@ -29,7 +32,7 @@ const server = http.createServer((req, res) => {
   req.on('data', (c) => chunks.push(c))
   req.on('end', () => wait(() => {
     if (req.method === 'OPTIONS' && cors(req)['access-control-allow-origin']) return wait(() => { res.writeHead(204, cors(req)); res.end() })
-    const up = http.request({ host: '127.0.0.1', port: TARGET, method: req.method, path: req.url, headers: req.headers }, (ur) => {
+    const up = http.request({ host: '127.0.0.1', port: TARGET, method: req.method, path: req.url, headers: upstreamHeaders(req.headers) }, (ur) => {
       const out: Buffer[] = []
       ur.on('data', (c) => out.push(c))
       ur.on('end', () => wait(() => {
@@ -47,7 +50,7 @@ const server = http.createServer((req, res) => {
 server.on('upgrade', (req, sock: net.Socket, head) => {
   stats.upgrades++
   const up = net.connect(TARGET, '127.0.0.1', () => {
-    const lines = [`${req.method} ${req.url} HTTP/1.1`, ...Object.entries(req.headers).map(([k, v]) => `${k}: ${v}`), '', '']
+    const lines = [`${req.method} ${req.url} HTTP/1.1`, ...Object.entries(upstreamHeaders(req.headers)).map(([k, v]) => `${k}: ${v}`), '', '']
     wait(() => { up.write(lines.join('\r\n')); if (head.length) up.write(head) })
   })
   const pipe = (from: net.Socket, to: net.Socket) => {

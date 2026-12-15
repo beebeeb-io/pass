@@ -9,6 +9,7 @@ import type { Port } from './desktop-pair.ts'
 import { listenPasskeys } from './passkeys-bg.ts'
 import { listenExternal } from './external.ts'
 import { listenLive } from './live-bg.ts'
+import { createHeartbeat } from './sw-wake.ts'
 import { CLIP_ALARM, createClipClear, createOffscreenOps } from './clip-clear.ts'
 
 const env = chromeEnv()
@@ -36,6 +37,9 @@ chrome.alarms.onAlarm.addListener((a) => {
 async function keepAlive() {
   if ((await pass.state()) !== 'unlocked') void chrome.alarms.clear(KEEPALIVE_ALARM)
 }
+// Chrome stops an idle worker after 30 s, which would drop the session (and the held lists) and lock the vault: while unlocked, a
+// cheap extension API call every 20 s keeps it. A worker that has stopped anyway comes back locked, below.
+createHeartbeat({ state: () => pass.state(), ping: () => chrome.runtime.getPlatformInfo() }).start()
 // A service-worker (re)start has dropped the in-memory session: locked, never signed out. The sealed key, PIN and
 // passkey records and the snapshot stay in chrome.storage.local.
 void chrome.alarms.clear(KEEPALIVE_ALARM)
