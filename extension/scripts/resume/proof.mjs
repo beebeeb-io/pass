@@ -37,6 +37,7 @@ const { d, ext, dbg } = await launch()
 let first = (await d.getAllWindowHandles())[0]
 async function openTab(url) {
   const before = await d.getAllWindowHandles()
+  if (before.length) await d.switchTo().window(before[0]).catch(() => {})
   if (browser !== 'firefox') { await d.switchTo().newWindow('tab'); await d.get(url); return }
   await d.setContext(firefox.Context.CHROME)
   await d.executeScript('const t = gBrowser.addTab(arguments[0], { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() }); gBrowser.selectedTab = t;', url)
