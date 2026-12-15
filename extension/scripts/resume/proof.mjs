@@ -33,8 +33,7 @@ async function launch() {
   const d = await new Builder().forBrowser('chrome').setChromeOptions(o).build()
   return { d, ext: 'chrome-extension://' + CHROME_ID, dbg: (await d.getCapabilities()).get('goog:chromeOptions').debuggerAddress }
 }
-const { d, ext, dbg } = await launch()
-let first = (await d.getAllWindowHandles())[0]
+let d, ext, dbg, first
 async function openTab(url) {
   const before = await d.getAllWindowHandles()
   if (before.length) await d.switchTo().window(before[0]).catch(() => {})
@@ -80,7 +79,9 @@ async function waitRecord(want) { // poll the memory record
   try { for (let i = 0; i < 40; i++) { await ask('vaults'); const k = await keys('session'); if (k.includes('resume:mem') === want) return k; await sleep(500) } return await keys('session') } finally { await closeTab() }
 }
 
-try {
+async function setup() {
+  ;({ d, ext, dbg } = await launch())
+  first = (await d.getAllWindowHandles())[0]
   await sleep(2000)
   await openTab(ext + '/popup.html')
   await (await d.wait(until.elementLocated(By.css('input[type=email]')), 30000)).sendKeys(acct.email)
@@ -97,9 +98,12 @@ try {
   if (st !== 'unlocked') throw new Error('sign-in did not unlock: ' + (await d.findElement(By.css('body')).getText()).slice(0, 300))
   console.log('autoLockMinutes', JSON.stringify(await ask('autoLockMinutes')))
   await closeTab()
-  const unlock1 = async () => { await openTab(ext + '/popup.html'); try { await ask('unlock', [acct.password]); return (await ask('state')).value } finally { await closeTab() } }
-  const unlock = async () => { for (let i = 0; ; i++) { try { return await unlock1() } catch (e) { if (i >= 8) { console.log('unlock failing; url', await d.getCurrentUrl().catch(() => '?'), 'handles', (await d.getAllWindowHandles()).length, 'worker', await alive().catch(() => '?')); throw e } await sleep(1500) } } } // right after a reload the extension may not be up yet
+}
+try {
   for (let run = 1; run <= runs; run++) {
+    await setup()
+    const unlock1 = async () => { await openTab(ext + '/popup.html'); try { await ask('unlock', [acct.password]); return (await ask('state')).value } finally { await closeTab() } }
+    const unlock = unlock1
     // 1. kill while unlocked
     let k = await waitRecord(true)
     const dead = await kill(); let p = await popupState()
@@ -122,10 +126,10 @@ try {
     await sleep(2000)
     let tries = 0; for (; tries < 10; tries++) { try { p = await popupState(); break } catch { await sleep(1000) } }
     rec(run, 'after-reload', u2 === 'unlocked' && p.s === 'locked', { unlockedBefore: u2, ...p })
-    await unlock()
+    await d.quit().catch(() => {})
   }
 } catch (e) { console.error(String(e && e.stack || e)); results.push({ error: String(e && e.stack || e) }) }
-finally { await d.quit().catch(() => {}) }
+finally { await d?.quit().catch(() => {}) }
 const okN = results.filter((r) => r.ok).length, tot = results.filter((r) => 'ok' in r).length
 console.log('RESULT ' + browser + ' ' + okN + '/' + tot)
 if (out) writeFileSync(out, JSON.stringify({ browser, results }, null, 1))
