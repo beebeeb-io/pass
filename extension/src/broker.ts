@@ -47,6 +47,9 @@ const ckey = (tab: number) => `pendingcard:${tab}`
 // The password the inline generator made for this tab, per origin. Session storage only (cleared on lock), never a hash on disk.
 interface Generated { at: number; origin: string; password: string }
 const gkey = (tab: number) => `generated:${tab}`
+// The user name a step-1 page (no password yet) sent, kept for the password step of the same tab and origin.
+interface UserHint { at: number; origin: string; username: string }
+const ukey = (tab: number) => `userhint:${tab}`
 
 // A pending entry is a plaintext password or card (with CVC) waiting for the save prompt: it must not outlive the
 // unlocked session. chrome.storage.session cannot list keys through `KV`, so the tabs that hold one are indexed here.
@@ -64,7 +67,7 @@ function setPending(store: KV, tab: number, key: string, value: unknown): Promis
 export function clearPending(store: KV): Promise<void> {
   const run = indexQ.then(async () => {
     const tabs = ((await store.get([PTABS]))[PTABS] as number[] | undefined) ?? []
-    await store.remove([...tabs.flatMap((t) => [pkey(t), ckey(t), gkey(t)]), PTABS])
+    await store.remove([...tabs.flatMap((t) => [pkey(t), ckey(t), gkey(t), ukey(t)]), PTABS])
   })
   indexQ = run.catch(() => {})
   return run
@@ -143,9 +146,14 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
   }
   if ((m.t === 'submitted' || m.t === 'pending') && !af.savePrompt) return { ok: true }
   if (m.t === 'submitted') {
-    if ((await pass.state()) !== 'unlocked' || !m.password) return { ok: true }
+    if ((await pass.state()) !== 'unlocked') return { ok: true }
     const origin = new URL(url).origin
-    const got = await store.get([fkey(tab), pkey(tab), gkey(tab)])
+    // A step-1 page (user name, no password yet): keep the name for the password step.
+    if (!m.password) {
+      if (m.username && tab >= 0) await setPending(store, tab, ukey(tab), { at: Date.now(), origin, username: m.username } satisfies UserHint)
+      return { ok: true }
+    }
+    const got = await store.get([fkey(tab), pkey(tab), gkey(tab), ukey(tab)])
     const from = got[fkey(tab)] as FilledFrom | undefined
     // A generated password ends as ONE login: a repeat submit of it (the click and the form submit, or a step that lost the
     // user name) replaces the pending entry, and keeps the user name the earlier submit had.
@@ -153,6 +161,10 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     if (gen && gen.origin === origin && gen.password === m.password && Date.now() - gen.at < PENDING_TTL_MS) {
       const prev = got[pkey(tab)] as Pending | undefined
       if (!m.username && prev && prev.url === origin && prev.password === m.password && !prev.addTo) m.username = prev.username
+    }
+    if (!m.username) {
+      const hint = got[ukey(tab)] as UserHint | undefined
+      if (hint && hint.origin === origin && Date.now() - hint.at < PENDING_TTL_MS) m.username = hint.username
     }
     if (from && Date.now() - from.at < PENDING_TTL_MS && from.url === new URL(url).origin) {
       const hit = await pass.findLogin(from.vaultId, from.id)
@@ -181,7 +193,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: p.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: p.username, host: hostOf(url) } }
   }
   if (m.t === 'dismiss') {
-    await store.remove([pkey(tab), fkey(tab), ckey(tab), gkey(tab)])
+    await store.remove([pkey(tab), fkey(tab), ckey(tab), gkey(tab), ukey(tab)])
     return { ok: true }
   }
   if (m.t === 'save') {
@@ -197,7 +209,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     // tags, sections, passkeys and attachments stay. Neither goes through the popup's prepareItem, which drops them.
     if (d.kind === 'new') await pass.saveLogin(url, p.username, p.password)
     else if (d.kind === 'update') await pass.updatePassword(url, d.vaultId, d.itemId, p.password)
-    await store.remove([pkey(tab), gkey(tab)])
+    await store.remove([pkey(tab), gkey(tab), ukey(tab)])
     return { ok: true }
   }
   return { ok: false, error: 'unknown message' }
@@ -412,7 +424,7 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
       const todo: Array<() => Promise<unknown>> = []
       const run = user(serial(async () => {
         // Backstop for a lock that did not come through pass.lock (the desktop app locking us): nothing pending survives it.
-        if ((await pass.state()) !== 'unlocked') await host.store.remove([pkey(tab), ckey(tab), gkey(tab)])
+        if ((await pass.state()) !== 'unlocked') await host.store.remove([pkey(tab), ckey(tab), gkey(tab), ukey(tab)])
         return (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab, host.copyText) : handle(pass, host.store, host.settings, m as Msg, url, tab, deferTo(todo))
       }))
       // A fill's bookkeeping (the use count: requests of its own, and it holds the one queue meanwhile) waits for a quiet moment.
@@ -424,6 +436,6 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
     async activated(tab: number) {
       if ((await host.store.get([skey(tab)]))[skey(tab)]) await host.store.set({ [LAST]: tab })
     },
-    async tabClosed(tab: number) { await host.store.remove([pkey(tab), fkey(tab), skey(tab), ckey(tab), gkey(tab)]) },
+    async tabClosed(tab: number) { await host.store.remove([pkey(tab), fkey(tab), skey(tab), ckey(tab), gkey(tab), ukey(tab)]) },
   }
 }
