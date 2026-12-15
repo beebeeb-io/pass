@@ -147,9 +147,13 @@ export interface KindReply {
 export const KIND_MSGS: readonly string[] = ['listKind', 'fillKind', 'submittedCard', 'saveCard', 'pendingCard']
 
 /** Autofill settings (PM-15c analogue). Read from the shared settings; everything is on until the user turns it off. */
-export interface Autofill { logins: boolean; cards: boolean; identities: boolean; totp: boolean; savePrompt: boolean }
+export interface Autofill { logins: boolean; cards: boolean; identities: boolean; totp: boolean; savePrompt: boolean
+  /** The click-to-fill card on a login field (Settings > Autofill "fillOnClick"). */
+  fillOnClick: boolean
+  /** The "update login" save prompt ("offerUpdate"). One-time code suggestions ride on `totp`. */
+  offerUpdate: boolean }
 /** cards and identities are never filled inline (crypto-review X4); they stay copy-only in the popup / vault view. */
-export const AUTOFILL_DEFAULT: Autofill = { logins: true, cards: false, identities: false, totp: true, savePrompt: true }
+export const AUTOFILL_DEFAULT: Autofill = { logins: true, cards: false, identities: false, totp: true, savePrompt: true, fillOnClick: true, offerUpdate: true }
 export function normAutofill(raw: unknown): Autofill {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   const o = { ...AUTOFILL_DEFAULT }
