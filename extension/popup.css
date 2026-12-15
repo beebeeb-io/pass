@@ -13,8 +13,8 @@ body { width: 380px; height: 600px; overflow: hidden; }
 html.win, html.win body, html.win #app, html.win .screen { width: 100%; height: 100vh; }
 .screen { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 10px; height: 600px; overflow-x: hidden; overflow-y: auto;
   scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
-.screen > .bar { position: sticky; top: 0; z-index: 3; background: var(--bg-popup, var(--ground)); padding: 12px 0 8px; flex: none; }
-.screen > .search { position: sticky; top: 56px; z-index: 2; background: var(--bg-popup, var(--ground)); flex: none; }
+.screen > .bar { position: sticky; top: 0; z-index: 3; background: var(--ground); padding: 12px 0 8px; flex: none; }
+.screen > .search { position: sticky; top: 56px; z-index: 2; background: var(--ground); flex: none; }
 .search input[type=search], .search .ph { display: flex; align-items: center; height: var(--search); border-radius: 12px; padding-right: 40px; font-size: 14px; }
 .search .ph { padding-left: 38px; color: var(--ink-3); background: var(--well, var(--cp-bg)); }
 .search kbd.slash { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); min-width: 22px; height: 20px; padding: 0 6px; display: grid; place-items: center; border-radius: 6px; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink-3); font: 500 11px var(--mono); }
@@ -84,7 +84,7 @@ button.primary.newbtn { min-height: 26px; height: 26px; padding: 0 10px; font-si
 .bar .hb:hover, .bar .sq:hover { background: var(--sel); }
 .bar .plus-btn { background: var(--jewel); color: var(--on-jewel, oklch(0.22 0.01 70)); box-shadow: var(--jewel-glow); }
 .bar .plus-btn:hover { background: var(--jewel-hover); }
-.hb .dot-red { position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 2px var(--bg-popup, var(--ground)); }
+.hb .dot-red { position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 2px var(--ground); }
 .hb .dot-red[hidden] { display: none; }
 .bar .vault-btn { flex: 1 1 0; min-width: 0; justify-content: flex-start; gap: 6px; height: 36px; padding: 0 4px; border: 0; background: none; font-size: 16px; font-weight: 600; color: var(--ink); display: inline-flex; align-items: center; }
 .vault-btn .vn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -131,3 +131,4 @@ button.primary.big { min-height: 48px; border-radius: 12px; font-size: 15px; gap
 .sk-lines { display: flex; flex-direction: column; gap: 8px; flex: 1; }
 .sk-lines i { display: block; height: 8px; width: 62%; border-radius: 4px; background: var(--cp-bg); }
 .sk-lines i.s { width: 34%; }
+.bar > span.hb { display: inline-grid; place-items: center; }
