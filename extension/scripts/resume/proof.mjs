@@ -97,7 +97,8 @@ try {
   if (st !== 'unlocked') throw new Error('sign-in did not unlock: ' + (await d.findElement(By.css('body')).getText()).slice(0, 300))
   console.log('autoLockMinutes', JSON.stringify(await ask('autoLockMinutes')))
   await closeTab()
-  const unlock = async () => { await openTab(ext + '/popup.html'); try { await ask('unlock', [acct.password]); return (await ask('state')).value } finally { await closeTab() } }
+  const unlock1 = async () => { await openTab(ext + '/popup.html'); try { await ask('unlock', [acct.password]); return (await ask('state')).value } finally { await closeTab() } }
+  const unlock = async () => { for (let i = 0; ; i++) { try { return await unlock1() } catch (e) { if (i >= 8) throw e; await sleep(1500) } } } // right after a reload the extension may not be up yet
   for (let run = 1; run <= runs; run++) {
     // 1. kill while unlocked
     let k = await waitRecord(true)
