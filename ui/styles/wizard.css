@@ -1,0 +1,73 @@
+/* First-install wizard (extension/src/wizard, vault.html#welcome). Frames 01-03 and 66: rail 264px, title 36px, content column
+   from x=340. Every colour is a base.css token, so the light theme (frame 66) is the same sheet. */
+.wz-root { position: fixed; inset: 0; display: flex; background: var(--bg-popup); color: var(--ink); overflow: auto; }
+.wz-rail { width: 264px; flex: none; padding: 36px 26px; display: flex; flex-direction: column; gap: 2px; background: var(--bg-side); box-shadow: 1px 0 0 var(--hairline); }
+.wz-brand { display: flex; gap: 9px; align-items: center; font-weight: 600; letter-spacing: -0.02em; margin-bottom: 30px; font-size: 15.5px; }
+.wz-step { display: flex; align-items: center; gap: 12px; height: 40px; font-size: 14px; color: var(--ink-3); font-weight: 500; position: relative; }
+.wz-step i { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font: 500 11.5px var(--mono); font-style: normal;
+  background: var(--cp-bg); box-shadow: var(--cp-sh); flex: none; letter-spacing: 0; }
+.wz-step.done { color: var(--ink-2); }
+.wz-step.done i { color: var(--ok); }
+.wz-step.done i svg { width: 13px; height: 13px; stroke-width: 2.2; }
+.wz-step.cur { color: var(--ink); font-weight: 600; }
+.wz-step.cur i { background: var(--jewel); box-shadow: var(--jewel-glow); color: var(--on-jewel); }
+.wz-step em { margin-left: auto; font-style: normal; font-size: 11.5px; color: var(--ink-3); font-weight: 400; }
+.wz-resume { margin-top: auto; font-size: 12.5px; color: var(--ink-3); line-height: 1.5; }
+.wz-body { flex: 1; min-width: 0; display: flex; outline: none; }
+.wz-split { flex: 1; min-width: 0; display: flex; }
+.wz-cl { width: 600px; flex: none; padding: 48px 0 48px 76px; display: flex; flex-direction: column; justify-content: center; }
+.wz-cl > div { width: 500px; display: flex; flex-direction: column; }
+.wz-cl h1, .wz-root h1 { font-size: 36px; font-weight: 600; letter-spacing: var(--trk-title); line-height: 1.12; margin: 0 0 12px; }
+.wz-lead { margin: 0 0 26px; color: var(--ink-2); font-size: 16px; line-height: 1.55; max-width: 44ch; }
+.wz-why { margin: 20px 0 0; color: var(--ink-3); font-size: 13.5px; line-height: 1.55; max-width: 50ch; }
+.wz-note { margin: 12px 0 0; color: var(--ink-2); font-size: 14px; }
+.wz-err { margin: 12px 0 0; color: var(--warn); font-size: 13.5px; }
+.wz-acts { margin-top: 40px; display: flex; gap: 12px; align-items: center; }
+.wz-pbtn { height: 52px; padding: 0 28px; border-radius: var(--r-m); border: 0; background: var(--jewel); box-shadow: var(--jewel-glow); color: var(--on-jewel);
+  font-weight: 600; font-size: 15px; letter-spacing: var(--trk-body); }
+.wz-pbtn:hover { background: var(--jewel-hover); } .wz-pbtn:active { background: var(--jewel-press); } .wz-pbtn[disabled] { opacity: 0.6; cursor: default; }
+.wz-ghost { height: 48px; padding: 0 16px; border: 0; background: transparent; color: var(--ink-2); font-weight: 600; font-size: 15px; border-radius: var(--r-m);
+  letter-spacing: var(--trk-body); display: inline-flex; align-items: center; text-decoration: none; }
+.wz-ghost:hover { color: var(--ink); background: var(--sel); }
+.wz-vis { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+  background: radial-gradient(ellipse at 50% 45%, color-mix(in oklch, var(--ink) 6%, transparent), transparent 70%); }
+@media (max-width: 1100px) { .wz-vis { display: none; } .wz-cl { width: auto; flex: 1; padding: 40px 32px; } .wz-cl > div { width: 100%; max-width: 500px; } }
+.wz-opt { display: flex; gap: 16px; align-items: flex-start; padding: 16px 18px; border-radius: var(--r-l); background: var(--surface-lift); box-shadow: var(--elev-card); }
+.wz-opt b { display: block; font-size: 15px; font-weight: 600; letter-spacing: var(--trk-body); }
+.wz-opt .d2 { font-size: 13px; color: var(--ink-3); margin-top: 2px; max-width: 34ch; line-height: 1.45; }
+.wz-opt .ico { width: 44px; height: 44px; border-radius: var(--r-m); display: grid; place-items: center; flex: none; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink-2); }
+.wz-cl > div > .wz-opt { margin-bottom: 18px; }
+.wz-flow { display: flex; flex-direction: column; gap: 6px; align-items: center; width: 300px; }
+.wz-flow.narrow { gap: 12px; }
+.wz-flow .wz-opt { width: 100%; }
+.wz-chev { color: var(--ink-3); margin: -4px auto; display: flex; }
+.wz-tag { font-size: 11.5px; font-weight: 600; padding: 3px 8px; border-radius: 999px; background: color-mix(in oklch, var(--ok) 14%, transparent); color: var(--ok); display: inline-flex; gap: 5px; align-items: center; }
+.wz-seg { display: flex; padding: 3px; border-radius: calc(var(--r-m) + 3px); background: var(--well); box-shadow: var(--well-sh); gap: 2px; width: 340px; margin-bottom: 14px; }
+.wz-seg button { flex: 1; height: 34px; min-height: 0; border: 0; background: transparent; border-radius: var(--r-m); font-size: 13.5px; font-weight: 550; color: var(--ink-3); padding: 0 10px; }
+.wz-seg button.on { background: var(--lift-top); color: var(--ink); box-shadow: var(--inner-hl), 0 2px 6px var(--drop-1); }
+.wz-form { display: flex; flex-direction: column; }
+.wz-fields { display: flex; flex-direction: column; gap: 10px; }
+.wz-inf { display: flex; align-items: center; gap: 14px; padding: 12px 14px 12px 16px; min-height: 64px; border-radius: var(--r-m); background: var(--well); box-shadow: var(--well-sh); color: var(--ink-3); }
+.wz-inf:focus-within { box-shadow: var(--well-sh), 0 0 0 3px color-mix(in oklch, var(--amber) 30%, transparent); }
+.wz-inf .col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.wz-inf label { font-size: 12px; color: var(--ink-3); font-weight: 500; }
+.wz-inf input, .wz-inf textarea { height: auto; padding: 0; border: 0; background: transparent; box-shadow: none; font-size: 15.5px; font-weight: 500; color: var(--ink); width: 100%; outline: none; }
+.wz-inf textarea { resize: none; }
+.wz-eye { width: 32px; height: 32px; min-height: 0; padding: 0; border: 0; border-radius: var(--r-s); background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink-2); }
+.wz-codelab { font-size: 13px; color: var(--ink-3); }
+.wz-code { font-family: var(--mono); font-size: 40px; font-weight: 400; letter-spacing: 0.2em; white-space: pre; line-height: 1.3; margin: 6px 0 4px; }
+.wz-embed { flex: 1; min-width: 0; overflow: auto; }
+.wz-embed .authshell { min-height: 100%; }
+/* Step 1's picture of the popup (not the real list). */
+.wz-pop { width: 312px; border-radius: var(--r-pop); background: var(--bg-popup); box-shadow: var(--elev-card), 0 40px 80px -20px var(--drop-2); padding: 12px 12px 4px; display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
+.wz-pop .p-hd { display: flex; align-items: center; gap: 6px; } .wz-pop .p-hd b { font-size: 14px; padding-left: 6px; } .wz-pop .p-sp { flex: 1; }
+.wz-pop .p-ib { width: 28px; height: 28px; border-radius: 9px; display: grid; place-items: center; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink-2); }
+.wz-pop .p-plus { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: var(--jewel); color: var(--on-jewel); }
+.wz-pop .p-srch { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; border-radius: var(--r-m); background: var(--well); box-shadow: var(--well-sh); color: var(--ink-3); font-size: 12px; }
+.wz-pop .p-srch span { flex: 1; } .wz-pop kbd { font: 11px var(--mono); padding: 1px 6px; border-radius: 5px; background: var(--cp-bg); }
+.wz-pop .p-chips { display: flex; flex-wrap: nowrap; gap: 6px; overflow: hidden; } .wz-pop .p-chip { flex: none; white-space: nowrap; height: 26px; padding: 0 11px; border-radius: 999px; display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 550; background: var(--cp-bg); color: var(--ink-2); }
+.wz-pop .p-chip.on { background: var(--ink); color: var(--bg-popup); }
+.wz-pop .p-sec { font-size: 11px; color: var(--ink-3); } .wz-pop .p-list { border-radius: var(--r-l); background: var(--surface-lift); box-shadow: var(--elev-card); padding: 0 10px; }
+.wz-pop .p-row { display: flex; gap: 10px; align-items: center; height: 50px; } .wz-pop .p-row + .p-row { box-shadow: 0 -1px 0 var(--hairline); }
+.wz-pop .p-fav { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 13px; flex: none; }
+.wz-pop .p-row b { display: block; font-size: 12.5px; font-weight: 600; } .wz-pop .p-row small { font-size: 11px; color: var(--ink-3); }
