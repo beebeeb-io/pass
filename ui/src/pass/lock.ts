@@ -82,6 +82,50 @@ export async function persistSession(core: PassCore): Promise<string | undefined
   return auth.registerDevice(core)
 }
 
+const b64 = (b: Uint8Array): string => { let s = ''; for (const c of b) s += String.fromCharCode(c); return btoa(s) }
+const unb64 = (s: string): Uint8Array => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
+
+/** What the host keeps to resume the unlocked session later (base64): `r` the secret, `mem` a blob for memory-only storage,
+ *  `disk` a blob that also needs the server's share (absent when the server has no such route: browser restart then locks). */
+export type ResumeExport = { r: string; mem: string; disk?: string }
+
+/** Session resume (44): seals the unlocked session under a fresh random secret. The key rule is core's (exportResume). */
+export async function exportResume(core: PassCore): Promise<ResumeExport | undefined> {
+  const s = core.session
+  if (!s || !s.isUnlocked() || !s.exportResume) return undefined
+  const r = crypto.getRandomValues(new Uint8Array(32))
+  const dev = await deviceId(core)
+  const mem = await s.exportResume(r, dev, false)
+  let disk: Uint8Array | undefined
+  try { disk = await s.exportResume(r, dev, true) } catch { /* no server share: memory-only record */ }
+  return { r: b64(r), mem: b64(mem), disk: disk && b64(disk) }
+}
+
+/** Best effort, while still unlocked (call before the lock drops the session): the server forgets the share. */
+export async function resumeRemoveShare(core: PassCore): Promise<void> {
+  const s = core.session
+  if (!s || !s.isUnlocked() || !s.resumeRemove) return
+  try { await s.resumeRemove(await deviceId(core)) } catch { /* a server without the route, or offline: the record is wiped anyway */ }
+}
+
+/** Unlocks from a resume record. 'gone': it can never work (the server dropped the share, the session ended, a changed blob),
+ *  drop it. 'retry': it may work later (offline). */
+export async function resumeSession(core: PassCore, rec: { r: string; blob: string }): Promise<'ok' | 'gone' | 'retry'> {
+  const ss = await sealedSession(core)
+  if (!ss || !(await core.sealedBytes())) return 'gone'
+  const s = await lockedSession(core)
+  try {
+    await need(s.resume?.bind(s), 'resume')(unb64(rec.blob), unb64(rec.r), ss, await deviceId(core))
+  } catch (e) {
+    const m = e instanceof Error ? e.message : String(e)
+    if (endedError(e)) { await endSession(core); return 'gone' }
+    release(core)
+    return /resume_gone|decrypt|format|unavailable/i.test(m) ? 'gone' : 'retry'
+  }
+  await adopt(core, s)
+  return 'ok'
+}
+
 /** Lock keeps `sealed` and the stored `session` blob and drops the wasm session object: keys, token and cache are gone. */
 export async function lock(core: PassCore): Promise<void> {
   try { await persistSession(core) } catch { /* a dead session just means a full sign-in next */ }

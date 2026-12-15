@@ -5,7 +5,8 @@ declare const BB_API_URL: string | undefined
 export const API_URL: string = typeof BB_API_URL === 'string' && BB_API_URL ? BB_API_URL : 'https://api.beebeeb.io/api'
 /** "Immediately": locks after 3 s without use (the extension alarm floors this to 1 minute). */
 export const IMMEDIATE_LOCK_MIN = 0.05
-export const DEFAULT_AUTOLOCK_MIN = 1
+/** 30 days: unlocked until the user locks (Guus 12-15). */
+export const DEFAULT_AUTOLOCK_MIN = 43200
 
 export type ItemType = 'login' | 'note' | 'card' | 'identity' | 'password' | 'custom' | 'wifi' | 'ssh' | 'passport'
   | 'driver_licence' | 'api_credential' | 'document' | 'passkey'
@@ -81,6 +82,10 @@ export interface SessionLike {
   // pin
   pinSet?(pin: string, deviceId: string): Promise<{ v: number; salt: string; blob: string }>
   pinUnlock?(pinRecord: unknown, pin: string, deviceId: string, sealedSession: Uint8Array): Promise<void>
+  /** Session resume (44): seal the unlocked session under the host's 32-byte secret; `withShare` also parks a share on the server. */
+  exportResume?(r: Uint8Array, deviceId: string, withShare: boolean): Promise<Uint8Array>
+  resume?(blob: Uint8Array, r: Uint8Array, sealedSession: Uint8Array, deviceId: string): Promise<void>
+  resumeRemove?(deviceId: string): Promise<void>
   pinRemove?(deviceId: string): Promise<void>
   // passkey
   passkeySignIn?(email: string, assertionJson: string): Promise<string>
@@ -241,8 +246,9 @@ export type ImportFormat = '1pux' | '1password-csv' | 'bitwarden-json' | 'chrome
   | 'dashlane-json' | 'keepass-csv' | 'proton-csv' | 'beebeeb' | (string & {})
 export interface TotpState { code: string; remaining: number; period: number; digits: number }
 
-export const AUTOLOCK_CHOICES = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240] as const
-export const normAutoLock = (m: unknown): number => [...AUTOLOCK_CHOICES, 0].includes(Number(m)) && m !== '' && m !== null ? Number(m) : DEFAULT_AUTOLOCK_MIN
+export const AUTOLOCK_CHOICES = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240, 1440, 10080, 43200] as const
+/** "Never" (0, from an older version) is now 30 days. */
+export const normAutoLock = (m: unknown): number => (Number(m) === 0 && m !== '' && m !== null ? DEFAULT_AUTOLOCK_MIN : (AUTOLOCK_CHOICES as readonly number[]).includes(Number(m)) && m !== '' && m !== null ? Number(m) : DEFAULT_AUTOLOCK_MIN)
 export const normHost = (h: string) => h.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '')
 export const bytesOf = (d: Uint8Array | string): Uint8Array => typeof d === 'string' ? Uint8Array.from(atob(d), (c) => c.charCodeAt(0)) : d
 export const DEFAULT_GEN: GenOptions = { length: 20, lower: true, upper: true, digits: true, symbols: true, avoidAmbiguous: true }

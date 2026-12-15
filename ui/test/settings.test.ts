@@ -11,15 +11,17 @@ function core() {
   return { c: new PassCore(env), kv }
 }
 
-test('auto-lock "never" (0) survives a new core; junk falls back to 15', async () => {
+test('auto-lock defaults to 30 days, "never" (0) reads as 30 days; junk falls back to 30 days', async () => {
   const { c, kv } = core()
-  expect(await settings.getSetting(c, 'autoLockMin')).toBe(1)
-  await settings.setSetting(c, 'autoLockMin', 0)
-  expect(kv.autoLockMin).toBe(0)
+  expect(await settings.getSetting(c, 'autoLockMin')).toBe(43200)
+  await settings.setSetting(c, 'autoLockMin', 1440)
+  expect(kv.autoLockMin).toBe(1440)
   const again = new PassCore(c.env)
-  expect(await settings.getSetting(again, 'autoLockMin')).toBe(0)
+  expect(await settings.getSetting(again, 'autoLockMin')).toBe(1440)
+  await settings.setSetting(c, 'autoLockMin', 0)
+  expect(kv.autoLockMin).toBe(43200)
   await settings.setSetting(c, 'autoLockMin', 7)
-  expect(await settings.getSetting(c, 'autoLockMin')).toBe(1)
+  expect(await settings.getSetting(c, 'autoLockMin')).toBe(43200)
 })
 
 test('theme, clip, askReveal round-trip and default', async () => {
