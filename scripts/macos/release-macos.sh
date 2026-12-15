@@ -74,7 +74,7 @@ NOTARY_ZIP="$OUT/notarize-$VERSION.zip"
 
 banner "release build per target"
 for t in "${TARGETS[@]}"; do
-  run env MACOSX_DEPLOYMENT_TARGET="$DEPLOY" cargo build -p beebeeb-pass-desktop -p beebeeb-pass-nm --release --locked --target "$t"
+  run env MACOSX_DEPLOYMENT_TARGET="$DEPLOY" cargo build -p beebeeb-pass-desktop -p beebeeb-pass-nm --release --locked --target "$t" --features beebeeb-pass-desktop/unix-link,beebeeb-pass-nm/unix-link
 done
 
 banner "universal binary"

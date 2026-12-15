@@ -255,6 +255,23 @@ publisher check), a man in the middle during pairing (commit/reveal and the on-s
 tampering on the channel. A sign-out on one side locks the other and drops the handoff; it never deletes the other
 side's keybag. A session token revoked from the devices page stays revoked for the extension.
 
+### macOS: Touch ID unlock over the release link
+The macOS release build turns the `unix-link` feature on (`scripts/macos/release-macos.sh`; debug builds always have it,
+the Linux build keeps it off until its peer check exists). The app and the `beebeeb-pass-nm` host, both in
+`Beebeeb Pass.app` and signed with the same Team ID, meet on a unix socket in the app group container
+(`~/Library/Group Containers/<TEAM_ID>.io.beebeeb.pass/pass.sock`, folder 0700). The extension asks the desktop to
+unlock; the desktop shows the Touch ID sheet (or the Mac password) and, when it passes, sends the master key and session
+over the paired, encrypted channel. The extension stores nothing biometric.
+
+Costs, stated plainly:
+- The extension is as safe as the pairing: whoever can drive the paired channel while the desktop is unlocked gets the
+  vault. The pair key is sealed in the Keychain; the host is checked by Team ID.
+- "Or the Mac password": anyone who knows the Mac login password can unlock the vault on that Mac, and the Keychain item
+  survives a fingerprint change. Weaker than Touch ID only, the same as the macOS Keychain.
+- Malware running as the same user is out of scope here too (it can read the extension's storage).
+- The PIN (no desktop app) stays core's: 6 digits, a server share deleted at the 3rd wrong try; someone holding both the
+  device storage and the server database could try all 10^6 PINs offline. No PIN, key or share in clear leaves the device.
+
 ## Local vaults
 
 A local vault is a Pass vault with no account: the files stay on the device and the app makes no request for it.
