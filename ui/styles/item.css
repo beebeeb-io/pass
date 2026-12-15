@@ -1,19 +1,7 @@
-.field .box .live { gap: 14px; display: flex; align-items: center; flex: 1; justify-content: space-between; }
 .pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 2px; }
 .pick:empty { display: none; }
 .pick .sub { flex: 1 1 100%; margin: 0; }
-.item .field .v a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
-.item .field .v a:hover { text-decoration-color: var(--amber-deep); }
-.item .field .v.multi { white-space: pre-wrap; font-family: inherit; font-size: 14px; word-break: normal; }
-.item .field .v.masked { letter-spacing: 0.12em; }
-.item .field .v.hint { font-family: inherit; color: var(--ink-2); }
 .item .sec { font-size: 15px; font-weight: 600; margin: 8px 0 0; display: flex; align-items: center; justify-content: space-between; }
-.ring { width: 32px; height: 32px; flex: none; transform: rotate(-90deg); }
-.ring .track { fill: none; stroke: var(--line); stroke-width: 3; }
-.ring .arc { fill: none; stroke: var(--ink); stroke-width: 3; stroke-linecap: round; }
-.ring.low .arc { stroke: var(--red); }
-.ringwrap { position: relative; display: grid; place-items: center; width: 32px; height: 32px; }
-.ringwrap .ring-n { position: absolute; font-size: 11px; }
 .item .meta { font-family: var(--mono); font-size: 11px; color: var(--ink-3); margin: 0; display: flex; flex-direction: column; gap: 2px; }
 .item .meta .warn { color: var(--red); }
 .item .enc { display: flex; gap: 6px; align-items: center; color: var(--ink-3); font-size: 12px; margin: 0; }
@@ -51,28 +39,18 @@
 }
 .item .meta { font-size: 12px; }
 .item .enc .ic { color: var(--amber-deep); }
-/* pf-135 field rows (PM-04): label above a value box, leading icon, actions inside at the right */
-.item .field { gap: 4px; }
-.item .field .k { font-size: var(--fs-cap); color: var(--ink-2); }
-.item .field .box { height: var(--field); min-height: var(--field); padding: 0 4px 0 12px; gap: 8px; max-width: 552px; box-sizing: border-box;
-  background: var(--field-bg); border: 1px solid var(--hair); border-radius: var(--field-r); }
-.item .field .box .lead { display: inline-flex; flex: none; color: var(--ink-3); }
-.item .field .v { flex: 1; min-width: 0; font-family: inherit; font-size: var(--fs-body); word-break: break-word; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.item .field .v.mono, .item .field .v.masked, .item .field .v.code { font-family: var(--mono); }
-.item .field .v.multi { white-space: pre-wrap; overflow: visible; }
-.item .field .box:has(.v.multi) { height: auto; min-height: var(--field); padding-top: 6px; padding-bottom: 6px; align-items: flex-start; }
-.item .field .actions { flex: none; gap: 0; }
-.item .field .actions button, .item .field .live button { width: calc(var(--field) - 6px); height: calc(var(--field) - 6px); padding: 0; border: 0; background: none; color: var(--ink-3); display: inline-grid; place-items: center; }
-.item .field .live { gap: 4px; flex: 1; justify-content: flex-start; min-width: 0; }
-.item .field .live .v { flex: 1; }
-.item .field .live .ringwrap { margin: 0 8px 0 4px; }
-.ring { width: 22px; height: 22px; }
-.ring .track { stroke: var(--hair); stroke-width: 2; }
-.ring .arc { stroke: var(--ink); stroke-width: 2; stroke-linecap: butt; }
-.ring.low .arc { stroke: var(--ink); }
-.ringwrap { width: 22px; height: 22px; }
-.ringwrap .ring-n, .ringwrap .ring-n.low { font-size: 10px; color: var(--ink); }
-.ring-n { font-variant-numeric: tabular-nums; }
-/* pf-143 note body (PM-06) */
-.item .notebox { background: var(--card); border: 1px solid var(--hair); border-radius: var(--card-r); padding: 14px; max-width: 552px; box-sizing: border-box; font-size: var(--fs-body); white-space: pre-wrap; overflow-wrap: anywhere; }
-.item .meta.edited { font-size: 11px; }
+/* L1 detail pane (frame 35): copyField rows, 62 px high, 10 px apart; OTP + website and expires + CVC share a row */
+.item { display: flex; flex-direction: column; gap: 10px; max-width: 530px; }
+.item .head { margin-bottom: 6px; }
+.item .subline { display: flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: 13px; }
+.item .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.item .pair > .cf { min-width: 0; }
+.item .cf[data-multi] .vl { white-space: pre-wrap; overflow: visible; word-break: break-word; }
+.item .cf[data-multi] { align-items: flex-start; }
+.item .cf[data-multi] > .ic { margin-top: 12px; }
+.item .cf.noic { padding-left: 14px; }
+.item .cf .cf-btn.cf-open { background: none; box-shadow: none; }
+.item .cf.totp .vl { font: 500 22px/26px var(--mono); letter-spacing: 0.08em; }
+.item .cf .ringwrap { display: inline-grid; place-items: center; flex: none; }
+svg.cd-ring.low .pr { stroke: var(--red); }
+.item .ask-slot:empty { display: none; }
