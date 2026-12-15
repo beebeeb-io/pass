@@ -104,7 +104,8 @@
   background: color-mix(in oklch, var(--bad, oklch(0.65 0.2 25)) 14%, var(--well)); color: var(--ink); box-shadow: 0 0 0 1px color-mix(in oklch, var(--bad, oklch(0.65 0.2 25)) 30%, transparent); }
 .ed-banner > svg { flex: none; margin-top: 1px; color: var(--bad, oklch(0.7 0.18 25)); }
 .ed-banner .link { padding: 0; font-weight: 700; color: var(--bad, oklch(0.75 0.16 25)); }
-.ed-sites .ef { align-items: flex-start; padding-block: 12px; }
+.ed-sites { align-self: stretch; width: 100%; }
+.ed-sites .ef { align-items: flex-start; padding-block: 12px; width: 100%; box-sizing: border-box; }
 .ed-sites .ef > .ic { margin-top: 2px; }
 .ed-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .ed-chip { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px 0 8px; border-radius: 999px; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink); font-size: 14px; font-weight: 500; border: 0; }
