@@ -320,6 +320,8 @@ const readListCache = async (): Promise<ListCache | undefined> => {
   try { const c = (await sessionStore()?.get(LIST_CACHE))?.[LIST_CACHE] as ListCache | undefined; return c && Array.isArray(c.entries) && Array.isArray(c.vaults) ? c : undefined } catch { return undefined }
 }
 const clearListCache = () => { try { void sessionStore()?.remove(LIST_CACHE)?.catch?.(() => undefined) } catch { /* no session storage */ } }
+/** Same, but resolves once it is gone (the next readListCache must not see it). */
+const dropListCache = async () => { try { await sessionStore()?.remove(LIST_CACHE) } catch { /* no session storage */ } }
 const T0 = typeof performance !== 'undefined' ? performance.now() : 0
 declare const BB_E2E: string | undefined
 /** Speed measurement contract: ms from script start to a list the user can use. E2E builds only. */
@@ -335,14 +337,18 @@ function mark(stage: string) {
 const settle = <T,>(p: Promise<T>) => p.then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e }))
 const pickVault = (vaults: Vault[], savedId: string | undefined) => vaults.find((v) => v.id === savedId) ?? vaults.find(canWrite) ?? vaults[0]
 
-async function vaultScreen() {
+/** `early`: the list cache was read before the worker has said anything. The popup paints it at once and only then asks the worker whether
+ *  it is still unlocked for the same account (a busy or waking worker can take 500 ms to answer even "state"); if not, the cache is dropped and render() starts over. */
+type Settled<T> = { ok: true; v: T } | { ok: false; e: unknown }
+type Early = { cache: ListCache; state: Promise<Settled<string>>; email: Promise<Settled<string>> }
+async function vaultScreen(early?: Early) {
   const entryHeight = entryHeightOf(listMetrics())
-  const account = await pass.email().catch(() => '')
+  const account = early ? early.cache.account : await pass.email().catch(() => '')
   mark('email')
   const savedP = chrome.storage.local.get(VAULT_KEY).then((o) => o[VAULT_KEY] as string | undefined).catch(() => undefined)
   const tabP = (async () => { try { return (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.url ?? '' } catch { return '' /* no tab access */ } })()
   const vaultsP = settle(pass.vaults())
-  const [saved0, cachedAll, view] = await Promise.all([savedP, readListCache(), loadView(account)])
+  const [saved0, cachedAll, view] = await Promise.all([savedP, early ? early.cache : readListCache(), loadView(account)])
   const saved = view?.vaultId ?? saved0
   vAccount = account
   if (view) { vType = view.type; vQ = view.q ?? ''; vScroll = view.scroll ?? 0 }
@@ -457,6 +463,10 @@ async function vaultScreen() {
 
   if (spec && !restoring) { showList(); markReady(); mark('painted') } // the frame and the last list, before anything has been asked of the network
 
+  if (early) { // painted (or not) from the cache: now the worker's word on it
+    const [st, em] = await Promise.all([early.state, early.email])
+    if (!st.ok || st.v !== 'unlocked' || !em.ok || em.v !== account) { await dropListCache(); return render() }
+  }
   const vr = await vaultsP
   if (!vr.ok) {
     if (await notEnabledInstead()) return
@@ -693,7 +703,13 @@ function editScreen(vaultId: string, row: ItemRow | undefined, type: ItemType, b
 
 async function render() {
   onEsc = undefined
-  const s = await pass.state()
+  // Asked at once, in parallel with the storage read: the cache paints without waiting for the worker (see Early).
+  const askState = settle(pass.state())
+  const cache = await readListCache()
+  if (cache) { await vaultScreen({ cache, state: askState, email: settle(pass.email()) }); return }
+  const sr = await askState
+  if (!sr.ok) throw sr.e
+  const s = sr.v
   mark('state')
   if (s !== 'unlocked') clearListCache()
   if (s === 'signed-out') await signInScreen()
