@@ -205,6 +205,7 @@ fn write_if_changed(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// Point both browsers' manifests at `host` (rewrites a stale path after the app moved or updated).
+#[cfg(any(not(windows), test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn register_host(home: &Path, host: &Path) -> std::io::Result<()> {
     let (chrome, firefox) = host_manifests(host)
