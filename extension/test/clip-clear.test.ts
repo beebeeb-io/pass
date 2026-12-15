@@ -22,6 +22,15 @@ test('schedule stores the deadline and a hash, never the text, and arms the alar
   expect(s.alarms[CLIP_ALARM]).toBe(1000 + CLIP_MS)
   expect(JSON.stringify(s.mem)).not.toContain('123456')
 })
+test('a non-secret copy arms nothing and drops the pending clear of an earlier secret', async () => {
+  const s = setup('guus@beebeeb.io')
+  await s.c.schedule('hunter2')
+  await s.c.schedule('guus@beebeeb.io', false)
+  expect(s.alarms[CLIP_ALARM]).toBeUndefined(); expect(s.mem.clip_clear).toBeUndefined()
+  s.at(1000 + CLIP_MS); await s.c.run()
+  expect(s.written).toEqual([])
+  await s.c.schedule('482913', false); expect(s.mem.clip_clear).toBeUndefined()
+})
 test('the alarm past the deadline clears the clipboard when it is still ours', async () => {
   const s = setup('123456')
   await s.c.schedule('123456'); s.at(1000 + CLIP_MS); await s.c.run()
