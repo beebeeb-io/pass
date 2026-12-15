@@ -41,8 +41,7 @@ const need = <T>(f: T | undefined, name: string): T => { if (!f) throw new Error
 
 /** Auto-lock: 0 (or less) = never while open, so nothing is scheduled and a pending alarm is cancelled. */
 export function armAutoLock(core: PassCore, minutes: number = core.autoLock): void {
-  if (!(minutes > 0)) core.env.cancelLock()
-  else core.env.scheduleLock(minutes)
+  core.env.scheduleLock(minutes) // the env reads 0 as never (web: no timer; extension: no lock alarm, keep-alive on)
 }
 
 function release(core: PassCore) {

@@ -8,7 +8,7 @@ import type { Autofill, SettingKey, Settings } from './types.ts'
 const LOCK_OK = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240, 0]
 const lockMin = (m: unknown): number => (LOCK_OK.includes(Number(m)) && m !== null && m !== '' ? Number(m) : DEFAULT_AUTOLOCK_MIN)
 export const CLIP_OK = [15, 30, 90, 0]
-export const DEFAULT_CLIP_SECS = 90
+export const DEFAULT_CLIP_SECS = 30
 
 /** KV key (pf-117, in the store's key list): epoch ms until which the "Unlock faster" offer stays hidden ("Not now" = now + 30 days). Not part of `Settings`: read it with a cast. */
 export const OFFER_SNOOZE = 'offer_snooze'

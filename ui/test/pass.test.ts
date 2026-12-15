@@ -149,7 +149,7 @@ test('recent and per-site rows', () => {
   const rows = [{ id: 'a', revision: 1, item: item('A') }, { id: 'b', revision: 1, item: { ...item('B'), urls: ['https://y.io'] } }]
   expect(siteRows(rows, 'https://x.io/login').map((r) => r.id)).toEqual(['a'])
   expect(recentRows(rows, { a: { 'x.io': 1000 }, b: { 'y.io': 2000, app: 500 }, gone: { 'z.io': 9000 }, c: {} }).map((r) => r.id)).toEqual(['b', 'a'])
-  expect(recentRows(rows, { a: { k: 1 }, b: { k: 2 } }, 1).map((r) => r.id)).toEqual(['b'])
+  expect(recentRows(rows, { a: { k: 10 }, b: { k: 20 } }, 1).map((r) => r.id)).toEqual(['b'])
   expect(usageKey(rows[1]!.item, 'https://www.X.io/login')).toBe('x.io')
   expect(usageKey(rows[1]!.item)).toBe('y.io')
   expect(usageKey({ urls: [] })).toBe('app')

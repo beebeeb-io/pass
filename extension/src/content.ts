@@ -491,10 +491,19 @@ function capture(scope: ParentNode) {
   const inputs = inputsIn(scope)
   if (captureCard(inputs)) return
   const pwEl = pickNewPassword(inputs.filter((i) => i.value && (roleOf(i) === 'new-password' || roleOf(i) === 'password')))
-  if (!pwEl) return
-  const user = inputs.filter((i) => i.value && roleOf(i) === 'username' && (i.compareDocumentPosition(pwEl) & Node.DOCUMENT_POSITION_FOLLOWING)).pop()
+  const filled = (list: HTMLInputElement[]) => list.filter((i) => i.value.trim() && roleOf(i) === 'username')
+  if (!pwEl) {
+    // Step 1 of a two-step page: no password yet; hand the broker the user name for the password step.
+    const u = filled(inputs).pop()
+    if (u) { lastSubmit = Date.now(); void send({ t: 'submitted', username: u.value.trim(), password: '' }) }
+    return
+  }
+  // The user name: the nearest field before the password, else one after it (email asked below the password), else the
+  // page's own email field when the form is only part of the page.
+  const before = filled(inputs).filter((i) => i.compareDocumentPosition(pwEl) & Node.DOCUMENT_POSITION_FOLLOWING).pop()
+  const user = before ?? filled(inputs)[0] ?? (scope === document ? undefined : filled(inputsIn(document))[0])
   lastSubmit = Date.now()
-  void send({ t: 'submitted', username: user?.value ?? '', password: pwEl.value }).then((r) => {
+  void send({ t: 'submitted', username: user?.value.trim() ?? '', password: pwEl.value }).then((r) => {
     if (r.offer) showOffer(r.offer)
     // Page navigated away? The next page asks for the pending offer on load. SPA: ask again shortly.
     else setTimeout(() => void checkPending(), 1500)

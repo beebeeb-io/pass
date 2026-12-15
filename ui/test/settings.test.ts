@@ -25,7 +25,7 @@ test('auto-lock "never" (0) survives a new core; junk falls back to 15', async (
 test('theme, clip, askReveal round-trip and default', async () => {
   const { c } = core()
   expect(await settings.getSetting(c, 'theme')).toBe('system')
-  expect(await settings.getSetting(c, 'clipSecs')).toBe(90)
+  expect(await settings.getSetting(c, 'clipSecs')).toBe(30)
   expect(await settings.getSetting(c, 'askReveal')).toBe(false)
   await settings.setSetting(c, 'theme', 'dark'); await settings.setSetting(c, 'clipSecs', 0); await settings.setSetting(c, 'askReveal', true)
   expect(await settings.getSetting(c, 'theme')).toBe('dark')
