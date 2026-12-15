@@ -12,11 +12,11 @@ import { field, menu, toggleSwitch } from './ui.ts'
 const AF_ROWS: [Exclude<keyof Autofill, 'never'>, string, string][] = [['enabled', 'login', 'logins'], ['offerSave', 'import', 'savePrompt']] // [field, icon, i18n suffix]
 
 type Tab = 'general' | 'autolock' | 'autofill' | 'data' | 'desktop'
-const AUTOLOCK = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240, 0]
+const AUTOLOCK = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240, 1440, 10080, 43200]
 const CLIPS = [15, 30, 90, 0]
 
 const lockLabel = (m: number): string =>
-  m === 0 ? t('settings.autolock.never') : m === IMMEDIATE_LOCK_MIN ? t('settings.autolock.now') : m === 1 ? t('settings.autolock.one') : m < 60 ? t('settings.autolock.min', { n: m })
+  m >= 1440 ? t('settings.autolock.days', { n: m / 1440 }) : m === IMMEDIATE_LOCK_MIN ? t('settings.autolock.now') : m === 1 ? t('settings.autolock.one') : m < 60 ? t('settings.autolock.min', { n: m })
     : m === 60 ? t('settings.autolock.hour') : t('settings.autolock.hours', { n: m / 60 })
 const clipLabel = (s: number): string => (s === 0 ? t('settings.clip.never') : t('settings.clip.secs', { n: s }))
 

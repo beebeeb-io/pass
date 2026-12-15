@@ -33,6 +33,7 @@ pub mod peers;
 pub mod persist;
 pub mod pin;
 pub mod products;
+pub mod resume;
 pub mod send;
 pub mod share;
 pub mod snapshot;

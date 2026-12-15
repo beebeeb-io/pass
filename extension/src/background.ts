@@ -12,9 +12,24 @@ import { listenExternal } from './external.ts'
 import { listenLive } from './live-bg.ts'
 import { createHeartbeat } from './sw-wake.ts'
 import { CLIP_ALARM, createClipClear, createOffscreenOps } from './clip-clear.ts'
+import { createResume } from './resume.ts'
+import { gate } from './resume-gate.ts'
 
 const env = chromeEnv()
-const pass = new Pass(env)
+const livePass = new Pass(env)
+// Session resume (44): a restarted worker (or browser) unlocks silently for the time the user chose. The records live in
+// chrome.storage.session (memory, trusted contexts) and, sealed with a server share, chrome.storage.local; see resume.ts.
+const resume = createResume({
+  pass: livePass,
+  mem: chrome.storage.session as unknown as Parameters<typeof createResume>[0]['mem'],
+  disk: chrome.storage.local as unknown as Parameters<typeof createResume>[0]['disk'],
+  rearm: (m) => env.scheduleLock(m),
+})
+// Every request waits (at most 10 s) for the resume at worker start, so a popup opened right after a restart sees the unlocked vault.
+let resumed: Promise<unknown> = Promise.resolve()
+const pass = gate(livePass, () => resumed, () => resume.wipe())
+livePass.onLock(() => void resume.wipe())
+livePass.onTouch(() => void resume.touch())
 // Wraps pass.lock/pass.signOut so a user lock, the auto-lock alarm and a sign-out tell the paired desktop app.
 const desktop = createDesktopPair(pass, env, () => {
   const p = chrome.runtime.connectNative('io.beebeeb.pass')
@@ -45,10 +60,12 @@ createHeartbeat({ state: () => pass.state(), ping: () => chrome.runtime.getPlatf
 // passkey records and the snapshot stay in chrome.storage.local.
 void chrome.alarms.clear(KEEPALIVE_ALARM)
 void chrome.alarms.clear(LOCK_ALARM)
+resumed = Promise.race([resume.start().catch(() => undefined), new Promise((ok) => setTimeout(ok, 10_000))])
 // Old plaintext `recent:<vault>` id lists are never written now: remove any left from an older version, once per worker start.
 void (async () => { const kv = chromeKV(chrome.storage.local); await kv.remove((await kv.keys!()).filter(legacy)) })().catch(() => undefined)
 // First install: open the vault tab (welcome / sign-in). Every install, update and reload still locks.
 chrome.runtime.onInstalled.addListener((d) => {
+  void resume.wipe()
   void desktop.quietLock()
   if (d.reason === 'install') void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') })
 })

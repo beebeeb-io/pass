@@ -12,7 +12,7 @@ use beebeeb_pass::pin::{PinFailure, PinRecord};
 
 /// `FetchDriver`'s trait impl leaves `request_public` at its erroring default (it is an inherent method); the PIN unlock
 /// is a public call (no token: the session is still locked), so route the trait call to the inherent one.
-struct PublicCalls(FetchDriver);
+pub(crate) struct PublicCalls(pub(crate) FetchDriver);
 
 impl HttpDriver for PublicCalls {
     async fn request(

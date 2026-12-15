@@ -17,6 +17,9 @@ export class PassCore {
   private lockSubs: (() => void)[] = []
   constructor(public env: Env) {}
   onLock(cb: () => void): void { this.lockSubs.push(cb) }
+  /** Called on every touch (user activity or any session call): the extension worker refreshes its resume record from it. */
+  private touchSubs: (() => void)[] = []
+  onTouch(cb: () => void): void { this.touchSubs.push(cb) }
 
   driver: FetchDriver = async (method, path, body, token) => {
     const r = await this.env.fetch(API_URL + path, {
@@ -65,6 +68,7 @@ export class PassCore {
   /** Call on user activity: pushes the auto-lock out. */
   touch() {
     this.env.scheduleLock(this.autoLock)
+    for (const cb of this.touchSubs) try { cb() } catch { /* a subscriber never breaks a call */ }
   }
 
   async loadAutoLock() {

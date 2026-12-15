@@ -39,6 +39,7 @@ export const en: Record<string, string> = {
   'settings.autolock.hour': 'After 1 hour',
   'settings.autolock.hours': 'After {n} hours',
   'settings.autolock.never': 'Never while this tab is open',
+  'settings.autolock.days': 'After {n} days',
   'settings.pin': 'Unlock with a PIN',
   'settings.pin.on': 'A PIN is set on this device.',
   'settings.pin.off': 'Unlock faster with a short PIN. Three wrong tries delete it.',

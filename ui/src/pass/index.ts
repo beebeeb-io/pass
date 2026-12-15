@@ -46,6 +46,12 @@ export class Pass implements PassApi {
   /** The lock event: `cb` runs every time the session is dropped, whatever caused it. Host-side only (no proxy op). */
   onLock = (cb: () => void): void => this.core.onLock(cb)
 
+  /** Every touch (host-side only, no proxy op): the extension worker refreshes its session-resume record from it. */
+  onTouch = (cb: () => void): void => this.core.onTouch(cb)
+  /** Session resume (host-side only): seal the unlocked session / unlock from a stored record. */
+  exportResume = () => lockA.exportResume(this.core)
+  resumeFrom = (rec: { r: string; blob: string }) => lockA.resumeSession(this.core, rec)
+
   /** Call on user activity: pushes the auto-lock out. */
   touch() { this.core.touch() }
   state(...a: Parameters<PassApi['state']>): ReturnType<PassApi['state']> { return auth.state(this.core, ...a) }
