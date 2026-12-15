@@ -4,10 +4,12 @@ import { mountApp } from '../../ui/src/app/app.ts'
 import { leaveSignal, remotePass } from './remote.ts'
 import { lockOnLeave } from './immediate-lock.ts'
 import { mountVerify, verifyNonce } from './verify-page.ts'
+import { mountWizard } from './wizard/index.ts'
 
 const root = document.getElementById('app')!
 const nonce = verifyNonce(location.hash)
 if (nonce) mountVerify(root, nonce)
+else if (location.hash === '#welcome') mountWizard(root, remotePass())
 else {
   const pass = remotePass()
   lockOnLeave(leaveSignal)
