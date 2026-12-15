@@ -23,6 +23,11 @@ const out = arg('--out')
 const idleSecs = Number(arg('--idle', '0')) // --idle S --idle-runs N: N more cards, each after S seconds without any request (a stopped service worker wakes for it)
 const idleRuns = Number(arg('--idle-runs', '0'))
 const gapMs = Number(arg('--gap', '0')) // pause between the popup (and vault tab) opens: a person does not reopen it within the worker's last answer
+const series = Number(arg('--series', '0')) // --series N --series-idle S: N series of --runs popups; each starts after S seconds without any request; the first popup of a series is the cold one
+const seriesFill = process.argv.includes('--series-fill')
+const seriesIdle = Number(arg('--series-idle', '8'))
+const healthWaitMs = Number(arg('--health-wait', '0')) // wait this long after each popup for its Health badge (it comes after a quiet moment in the worker: 25000 for a real read)
+const autolock = Number(arg('--autolock', '0')) // minutes: set the auto-lock after sign-in (the default 1 minute locks a long vault loop; 0 = leave it)
 const shot = arg('--shot') // PNG of the open card (once)
 let shotDone = false
 const seed = JSON.parse(readFileSync(process.env.SEED ?? join(homedir(), '.local/state/pass-local/seed-big.json'), 'utf8'))
@@ -60,6 +65,7 @@ async function launch() {
   }
   const o = new chrome.Options()
   o.setChromeBinaryPath(process.env.CHROME_BIN ?? join(homedir(), '.cache/puppeteer/chrome/mac_arm-131.0.6778.204/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'))
+  o.addArguments(...(process.env.CHROME_ARGS ?? '').split(' ').filter(Boolean)) // e.g. --no-sandbox --disable-features=DisableLoadExtensionCommandLineSwitch (distro Chromium)
   o.addArguments(`--load-extension=${resolve(here, '../../dist')}`, '--no-first-run', '--no-default-browser-check', '--window-size=1280,900')
   if (!process.env.HEADED) o.addArguments('--headless=new')
   const d = await new Builder().forBrowser('chrome').setChromeOptions(o).build()
@@ -145,7 +151,14 @@ async function readyOf(d, url, attr) {
     const t0 = Date.now()
     while (Date.now() - t0 < 20000) {
       const v = await d.executeScript(`return document.body && document.body.dataset.${attr} || null`)
-      if (v !== null) { if (process.env.DEBUG_CACHE) { console.log('    dbg:', await d.executeScript('return document.body.dataset.dbg')) } return Number(v) }
+      if (v !== null) {
+        if (process.env.DEBUG_CACHE) { console.log('    dbg:', await d.executeScript('return document.body.dataset.dbg')) }
+        if (attr === 'readyMs') { // the stages, and (up to 6 s later) the health badge of 47
+          for (let i = 0; i < healthWaitMs / 25; i++) { const hm = await d.executeScript('return document.body.dataset.healthMs || null'); if (hm !== null) { res.health.push(Number(hm)); break } await sleep(25) }
+          res.stages.push(await d.executeScript('return document.body.dataset.stages || ""'))
+        }
+        return Number(v)
+      }
       await sleep(25)
     }
     console.log(`    ${url.split('/').pop()}: no ${attr} within 20 s; the page says: ${((await d.executeScript('return document.body ? document.body.innerText : ""')) || '').slice(0, 300).replace(/\s+/g, ' ')}`)
@@ -161,9 +174,14 @@ globalThis.__probe = async () => { // when a card never fills: does the worker a
     return await d.executeAsyncScript(`const done = arguments[arguments.length - 1]; const t = setTimeout(() => done('no answer in 8 s'), 8000); chrome.runtime.sendMessage({ t: 'popup', op: 'state', args: [] }, (r) => { clearTimeout(t); done(JSON.stringify(r)) })`)
   } finally { await d.close(); await d.switchTo().window(keep) }
 }
-const res = { label, browser, runs, shown: [], filled: [], requests: [], popup: [], vault: [], afterIdle: [], failed: 0 }
+const res = { label, browser, runs, shown: [], filled: [], requests: [], popup: [], popupFirst: [], popupWorst: [], popupSeries: [], health: [], stages: [], vault: [], afterIdle: [], failed: 0 }
 try {
   await signIn(d, ext)
+  if (autolock) { // the worker's own setting, through the op the popup's settings use
+    await openTab(d, `${ext}/popup.html`)
+    console.log('    auto-lock set:', await d.executeAsyncScript(`const done = arguments[arguments.length - 1]; chrome.runtime.sendMessage({ t: 'popup', op: 'setAutoLockMinutes', args: [${autolock}] }, (r) => done(JSON.stringify(r)))`))
+    const hs = await d.getAllWindowHandles(); await d.close(); await d.switchTo().window(hs[0])
+  }
   await sleep(500) // the popup's health report (started on open) waits for 20 s without a card or fill request, and these runs keep the worker busy
   await oneRun(d).catch(() => {}) // warm-up: the first card after unlock may start the live socket
   await sleep(500)
@@ -185,7 +203,15 @@ try {
     for (let i = 0; i < 3; i++) console.log('    ops:', await d.executeAsyncScript(`const done = arguments[arguments.length - 1]; const ask = (op, args) => new Promise((r) => chrome.runtime.sendMessage({ t: 'popup', op, args }, r)); (async () => { const out = []; let t = performance.now(); const v = await ask('vaults', []); out.push('vaults ' + Math.round(performance.now() - t)); const id = (v.value ?? v.v ?? v)[0].id; t = performance.now(); const it = await ask('items', [id]); out.push('items ' + Math.round(performance.now() - t) + ' (' + JSON.stringify(it).length + ' bytes)'); t = performance.now(); await ask('lastUsed', [id]); out.push('lastUsed ' + Math.round(performance.now() - t)); done(out.join(', ')) })()`))
     await d.close(); await d.switchTo().window((await d.getAllWindowHandles())[0])
   }
-  if (also.includes('popup')) for (let i = 0; i < runs; i++) { const v = await readyOf(d, `${ext}/popup.html`, 'readyMs'); if (v !== undefined) res.popup.push(v); await sleep(gapMs) }
+  if (also.includes('popup') && series) for (let s = 0; s < series; s++) { // series: quiet S seconds, then `runs` popups `gap` ms apart
+    if (seriesFill) { await oneRun(d).catch((e) => console.log('    fill run failed: ' + String(e.message).slice(0, 120))) } // a card + fill, like a person's day: its use count drops the worker's read cache
+    await sleep(seriesIdle * 1000)
+    const one = []
+    for (let i = 0; i < runs; i++) { const v = await readyOf(d, `${ext}/popup.html`, 'readyMs'); if (v !== undefined) one.push(v); await sleep(gapMs) }
+    res.popupSeries.push(one); if (one.length) { res.popupFirst.push(one[0]); res.popupWorst.push(Math.max(...one)) }
+    console.log(`  series ${s + 1}: first ${one[0]} ms, then ${one.slice(1).join(' ')} | stages of the first: ${res.stages[res.stages.length - runs] ?? ''}`)
+  }
+  else if (also.includes('popup')) for (let i = 0; i < runs; i++) { const v = await readyOf(d, `${ext}/popup.html`, 'readyMs'); if (v !== undefined) res.popup.push(v); await sleep(gapMs) }
   if (also.includes('vault')) { // the first visit shows the "This browser is linked" intro: open the vault from it once, so the measured visits land on the list
     await openTab(d, `${ext}/vault.html`)
     const go = await d.wait(until.elementLocated(By.xpath("//*[self::button or self::a][contains(., 'Open my vault')]")), 10000).catch(() => undefined)
@@ -196,10 +222,13 @@ try {
   if (also.includes('vault')) for (let i = 0; i < runs; i++) { const v = await readyOf(d, `${ext}/vault.html`, 'listReadyMs'); if (v !== undefined) res.vault.push(v); await sleep(gapMs) }
 } finally { await d.quit().catch(() => {}); site.close() }
 
+const sum2 = (a) => a.length ? { median: median(a), p90: p90(a), n: a.length } : null
 const sum = (k) => res[k].length ? { median: median(res[k]), p90: p90(res[k]), n: res[k].length } : null
-res.summary = { card_ms: sum('shown'), fill_ms: sum('filled'), popup_ready_ms: sum('popup'), vault_list_ready_ms: sum('vault'), failed_runs: res.failed, fill_requests_max: Math.max(0, ...res.requests) }
+res.summary = { card_ms: sum('shown'), fill_ms: sum('filled'), popup_ready_ms: sum('popup'), popup_first_ms: sum('popupFirst'), popup_worst_of_series_ms: sum('popupWorst'), popup_rest_ms: res.popupSeries.length ? sum2(res.popupSeries.flatMap((s) => s.slice(1))) : null, health_ms: sum('health'), vault_list_ready_ms: sum('vault'), failed_runs: res.failed, fill_requests_max: Math.max(0, ...res.requests) }
 console.log(`${label} ${browser}: card median ${res.summary.card_ms?.median} p90 ${res.summary.card_ms?.p90} | fill median ${res.summary.fill_ms?.median} p90 ${res.summary.fill_ms?.p90} | requests between click and fill: max ${res.summary.fill_requests_max}`)
 if (res.summary.popup_ready_ms) console.log(`  popup ready median ${res.summary.popup_ready_ms.median} p90 ${res.summary.popup_ready_ms.p90}`)
+if (res.summary.popup_first_ms) console.log(`  popup FIRST of a series: median ${res.summary.popup_first_ms.median} p90 ${res.summary.popup_first_ms.p90} (n ${res.summary.popup_first_ms.n}); slowest of each series median ${res.summary.popup_worst_of_series_ms?.median} p90 ${res.summary.popup_worst_of_series_ms?.p90}; the rest median ${res.summary.popup_rest_ms?.median}`)
+if (res.summary.health_ms) console.log(`  popup health badge median ${res.summary.health_ms.median} p90 ${res.summary.health_ms.p90} (n ${res.summary.health_ms.n})`)
 if (res.summary.vault_list_ready_ms) console.log(`  vault list ready median ${res.summary.vault_list_ready_ms.median} p90 ${res.summary.vault_list_ready_ms.p90}`)
 if (out) writeFileSync(out, JSON.stringify(res, null, 2))
 process.exit(0)
