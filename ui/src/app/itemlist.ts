@@ -6,9 +6,10 @@ import { t } from '../i18n.ts'
 import { safeHref } from './item.ts'
 import { copyText } from './clipboard.ts'
 import type { Ctx, ListFilter, Panel } from './ctx.ts'
-import { h, ICONS, icon, tile, toast } from './dom.ts'
+import { h, ICONS, icon, toast } from './dom.ts'
+import { iconDomain, iconFor } from './icons.ts'
 import { listMetrics, windowedList } from './vlist.ts'
-import { callout, confirmDialog, emptyState, menu as popMenu } from './ui.ts'
+import { callout, confirmDialog, emptyState, favTile, menu as popMenu } from './ui.ts'
 import type { MenuItem } from './ui.ts'
 
 declare const BB_E2E: string | undefined
@@ -30,6 +31,11 @@ const fmtExpiry = (e: string) => { const end = expiryEnd(e); return end ? new Da
 
 /** A row of the windowed list: a section header, or an item. Heights come from the tokens (listMetrics). */
 type Entry = { k: 'h'; label: string; id?: string; letter?: string } | { k: 'r'; row: ItemRow; first: boolean; last: boolean }
+/** The page's list (frame 35): 62 px rows, 30 px letter headers, 4 px after a group. Under 720 px the tokens decide (the mobile web list). */
+export const PAGE_METRICS = { head: 30, row: 62, gap: 4 }
+export const metricsNow = () => (typeof matchMedia === 'function' && matchMedia('(max-width: 719px)').matches ? listMetrics() : PAGE_METRICS)
+const chevron = () => { const c = icon('chevron-right', 16); c.classList.add('chev'); return c }
+const siteIcon = (i: Item) => { const d = iconDomain(i.urls?.[0]); return d ? iconFor(d) : undefined }
 const entryHeightOf = (m: { head: number; row: number; gap: number }) => (e: Entry) => (e.k === 'h' ? m.head : e.last ? m.row + m.gap : m.row)
 
 export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
@@ -131,15 +137,14 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       onclick: (e: Event) => { e.stopPropagation(); openMenu(r, { x: 0, y: 0 }, e.currentTarget as HTMLElement) } }, icon('more', 16))
     const main = h('button', { class: 'row il-row' + (r.id === ctx.sel ? ' sel' : ''), type: 'button', 'data-id': r.id, 'aria-haspopup': 'menu',
       onclick: () => ctx.select(r.id) },
-      tile(i),
+      favTile(i, 42, siteIcon(i)),
       h('span', { class: 'txt' },
         h('span', { class: 't' }, i.title || t('itemlist.title')),
         h('span', { class: 's' + (i.type === 'ssh' && !f.trash && usernameOf(i) ? ' mono' : '') }, f.trash ? t(daysLeft(i) === 1 ? 'itemlist.dayLeft' : 'itemlist.daysLeft', { n: daysLeft(i) }) : subtitle(i))),
       ...(ex ? [h('span', { class: 'il-exp ' + ex, title: t(ex === 'expired' ? 'itemlist.expiredTip' : 'itemlist.expiringTip', { d: fmtExpiry(i.expires!) }) },
         t(ex === 'expired' ? 'itemlist.expired' : 'itemlist.expiring'))] : []),
       ...(who ? [h('span', { class: 'il-av', title: t('itemlist.sharedBy', { who }), 'aria-label': t('itemlist.sharedBy', { who }) }, who.trim()[0]?.toUpperCase() ?? '?')] : []),
-      icon('chevron-right', 16))
-    main.querySelector('.ic:last-child')?.classList.add('chev')
+      chevron())
     main.addEventListener('contextmenu', (e) => { e.preventDefault(); openMenu(r, { x: e.clientX, y: e.clientY }) })
     main.addEventListener('keydown', (e) => {
       const ke = e as KeyboardEvent
@@ -182,7 +187,7 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       if (s.pinned.length) section({ k: 'h', label: t('itemlist.pinned'), id: 'il-L-pin' }, s.pinned)
       for (const [l, rs] of s.letters) section({ k: 'h', label: l, letter: l }, rs)
       // Only the rows near the viewport are in the page, however long the list is.
-      const wl = windowedList<Entry>({ rows: entries, height: entryHeightOf(listMetrics()),
+      const wl = windowedList<Entry>({ rows: entries, height: entryHeightOf(metricsNow()),
         render: (e) => e.k === 'h'
           ? h('div', { class: 'letter', ...(e.id ? { id: e.id } : {}), ...(e.letter ? { 'data-letter': e.letter } : {}) }, e.label)
           : rowEl(e.row, e.first, e.last) })
