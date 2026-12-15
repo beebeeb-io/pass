@@ -93,7 +93,7 @@ const AUTOFILL_KEY = 'autofill'
  *  `enabled` gates every kind of fill; `offerSave` gates the save prompts. Missing or malformed → everything on. */
 export async function readAutofill(settings: KV): Promise<Autofill> {
   const a = normSettingsAutofill((await settings.get([AUTOFILL_KEY]))[AUTOFILL_KEY])
-  return { logins: a.enabled, cards: false, identities: false, totp: a.enabled, savePrompt: a.offerSave }
+  return { logins: a.enabled, cards: false, identities: false, totp: a.enabled && a.suggestOtp !== false, savePrompt: a.offerSave, fillOnClick: a.fillOnClick !== false, offerUpdate: a.offerUpdate !== false }
 }
 /** Logins for this page that may be offered: trashed and archived items never are. */
 async function liveMatches(pass: Pass, url: string, otp = false): Promise<LoginMatch[]> {
@@ -134,7 +134,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     return { ok: true, password }
   }
   if (m.t === 'list') {
-    if (!af.logins) return { ok: true, off: true } as Reply
+    if (!af.logins || !af.fillOnClick) return { ok: true, off: true } as Reply
     if ((await pass.state()) !== 'unlocked') return { ok: true, state: await pass.state() }
     const items = (await liveMatches(pass, url)).map((x) => ({
       vaultId: x.vaultId, id: x.row.id, title: x.row.item.title,
@@ -143,7 +143,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     return { ok: true, state: 'unlocked', items }
   }
   if (m.t === 'fill') {
-    if (!af.logins) return { ok: false, error: 'off' }
+    if (!af.logins || !af.fillOnClick) return { ok: false, error: 'off' }
     // Re-check the site match here: a compromised page cannot ask for another site's login.
     const hit = (await liveMatches(pass, url)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
     if (!hit) throw new Error('no matching login for this site')
@@ -186,6 +186,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     if (d.kind === 'none') return { ok: true }
     const p: Pending = { at: Date.now(), url: new URL(url).origin, username: m.username, password: m.password }
     await setPending(store, tab, pkey(tab), p)
+    if (d.kind === 'update' && !af.offerUpdate) return { ok: true }
     return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: m.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: m.username, host: hostOf(url) } }
   }
   if (m.t === 'pending') {
@@ -197,6 +198,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     }
     const d = decideSave(await liveMatches(pass, url), p.username, p.password)
     if (d.kind === 'none') return { ok: true }
+    if (d.kind === 'update' && !af.offerUpdate) return { ok: true }
     return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: p.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: p.username, host: hostOf(url) } }
   }
   if (m.t === 'dismiss') {
