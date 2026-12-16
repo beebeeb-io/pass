@@ -40,10 +40,10 @@
 .item .meta { font-size: 12px; }
 .item .enc .ic { color: var(--amber-deep); }
 /* L1 detail pane (frame 35): copyField rows, 62 px high, 10 px apart; OTP + website and expires + CVC share a row */
-.item { display: flex; flex-direction: column; gap: 10px; max-width: 530px; }
+.detail > .item, .item { display: flex; flex-direction: column; gap: 12px; max-width: 530px; }
 .item .head { margin-bottom: 6px; }
 .item .subline { display: flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: 13px; }
-.item .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.item .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .item .pair > .cf { min-width: 0; }
 .item .cf[data-multi] .vl { white-space: pre-wrap; overflow: visible; word-break: break-word; }
 .item .cf[data-multi] { align-items: flex-start; }
