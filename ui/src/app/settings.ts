@@ -2,23 +2,13 @@
 // Account, Security and Devices open the account panel. Every key step is a PassApi call; this file only draws.
 import { t } from '../i18n.ts'
 import type { Autofill, Settings } from '../pass.ts'
-import { setClipSecsGetter } from './clipboard.ts'
+import { setSiteIconsEnabled } from './icons.ts'
+import { logoMark } from '../logo.ts'
 import type { Ctx, Panel } from './ctx.ts'
-import { h, icon, iconBtn, toast } from './dom.ts'
-import { IMMEDIATE_LOCK_MIN } from '../pass/types.ts'
-import { canInstall, openStore } from './onboard.ts'
-import { field, menu, toggleSwitch } from './ui.ts'
+import { h, icon, toast } from './dom.ts'
+import { callout, confirmDialog, dialog, field, menu, pill, segmented, toggleSwitch } from './ui.ts'
 
-const AF_ROWS: [Exclude<keyof Autofill, 'never'>, string, string][] = [['enabled', 'login', 'logins'], ['offerSave', 'import', 'savePrompt']] // [field, icon, i18n suffix]
-
-type Tab = 'general' | 'autolock' | 'autofill' | 'data' | 'desktop' | 'about'
-const AUTOLOCK = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240, 1440, 10080, 43200]
-const CLIPS = [15, 30, 90, 0]
-
-const lockLabel = (m: number): string =>
-  m >= 1440 ? t('settings.autolock.days', { n: m / 1440 }) : m === IMMEDIATE_LOCK_MIN ? t('settings.autolock.now') : m === 1 ? t('settings.autolock.one') : m < 60 ? t('settings.autolock.min', { n: m })
-    : m === 60 ? t('settings.autolock.hour') : t('settings.autolock.hours', { n: m / 60 })
-const clipLabel = (s: number): string => (s === 0 ? t('settings.clip.never') : t('settings.clip.secs', { n: s }))
+type Tab = 'general' | 'autolock' | 'autofill' | 'appearance' | 'data' | 'desktop' | 'about'
 
 export const THEME_MIRROR = 'bb-pass-theme'
 /** Applies the theme to the page now (web main.ts applies it at start). */
@@ -46,27 +36,19 @@ const group = (label: string | undefined, ...rows: Node[]) =>
   [...(label ? [h('div', { class: 't-label gl' }, label)] : []), h('div', { class: 'group' }, ...rows)]
 
 type RailTab = Tab | 'account' | 'security' | 'devices'
-/** The settings rail (PM-15): back link, the Settings group, the Pass group. account.ts renders it next to its own content. */
+const RAIL: [Tab | 'account', string][] = [['account', 'user'], ['autolock', 'fingerprint'], ['autofill', 'login'], ['appearance', 'gen'], ['desktop', 'laptop'], ['data', 'download'], ['about', 'info']]
+/** The settings rail (frames 37 to 59): the back button with "Settings", then the seven panes. account.ts renders it next to its own content. */
 export function settingsRail(ctx: Ctx, active: string, onTab?: (k: Tab) => void): HTMLElement {
-  const hasDesktop = !!(ctx.pass.desktopStatus && ctx.pass.desktopPairStart)
-  const link = (k: RailTab, ic: string, go: () => void, chev = false) =>
-    h('button', { type: 'button', class: 'set-link', 'aria-current': active === k ? 'page' : undefined, onclick: go },
-      icon(ic, 16), h('span', { class: 'l' }, t(`settings.nav.${k}`)), ...(chev ? [icon('chevron-right', 14)] : []))
-  const tabGo = (k: Tab) => () => (onTab ? onTab(k) : ctx.go({ k: 'settings', tab: k as 'general' }))
-  const acct = (k: 'account' | 'security' | 'devices') => () => ctx.go({ k: 'account', tab: k })
+  const cur: RailTab = active === 'security' || active === 'devices' || active === 'activity' || active === 'delete' ? 'account' : (active as RailTab)
+  const link = (k: Tab | 'account', ic: string) =>
+    h('button', { type: 'button', class: 'set-link', 'aria-current': cur === k ? 'page' : undefined,
+      onclick: () => (k === 'account' ? ctx.go({ k: 'account', tab: 'account' }) : onTab ? onTab(k) : ctx.go({ k: 'settings', tab: k as 'general' })) },
+      icon(ic, 16), h('span', { class: 'l' }, t(`set2.nav.${k}`)))
   const nav = h('nav', { class: 'set-nav', 'aria-label': t('settings.nav.label') },
-    h('button', { type: 'button', class: 'link back', onclick: () => ctx.go({ k: 'item' }) }, icon('back', 14), t('settings.back')),
-    h('div', { class: 'sec' }, t('settings.sec.settings')),
-    link('general', 'gear', tabGo('general')),
-    link('account', 'user', acct('account')),
-    link('security', 'shield', acct('security')),
-    link('devices', 'smartphone', acct('devices')),
-    h('div', { class: 'sec' }, t('settings.sec.pass')),
-    link('autolock', 'clock', tabGo('autolock'), true),
-    link('autofill', 'login', tabGo('autofill'), true),
-    link('data', 'import', tabGo('data'), true),
-    ...(hasDesktop ? [link('desktop', 'lock', tabGo('desktop'), true)] : []),
-    h('div', { class: 'foot' }, t('settings.rail.foot')))
+    h('div', { class: 'set-top' },
+      h('button', { type: 'button', class: 'set-back', 'aria-label': t('settings.back'), onclick: () => ctx.go({ k: 'item' }) }, icon('back', 14)),
+      h('span', { class: 'set-ttl' }, t('settings.sec.settings'))),
+    ...RAIL.map(([k, ic]) => link(k, ic)))
   const onKey = (ev: KeyboardEvent) => {
     if (!nav.isConnected) { document.removeEventListener('keydown', onKey); return }
     if (ev.key !== 'Escape' || ev.defaultPrevented || document.querySelector('.menu, .dlg-scrim')) return
@@ -76,31 +58,33 @@ export function settingsRail(ctx: Ctx, active: string, onTab?: (k: Tab) => void)
   return nav
 }
 
+const DENSITY_KEY = 'bb-pass-density'
+const loadedAt = Date.now()
+const isMac = (): boolean => /Mac/i.test(typeof navigator === 'undefined' ? '' : navigator.platform || navigator.userAgent)
+const browserName = (): string => { const u = typeof navigator === 'undefined' ? '' : navigator.userAgent; return /Firefox/.test(u) ? 'Firefox' : /Edg\//.test(u) ? 'Edge' : /Chrome/.test(u) ? 'Chrome' : 'browser' }
+const chromeApi = (): any => (globalThis as any).chrome
+const ago = (ms: number): string => { const m = Math.floor(ms / 60000); return m < 1 ? t('set2.ago.now') : m < 60 ? t('set2.ago.min', { n: m }) : t('set2.ago.h', { n: Math.floor(m / 60) }) }
+const STAY: [number, string][] = [[15, 'set2.us.15'], [60, 'set2.us.60'], [240, 'set2.us.240'], [43200, 'set2.us.close']]
+
+/** A card of rows; the first row of each card has no rule. */
+const card = (...rows: Node[]) => h('div', { class: 'group set-card' }, ...rows)
+const h2 = (text: string, sub?: string) => h('div', { class: 'set-h2' }, h('h2', {}, text), ...(sub ? [h('p', {}, sub)] : []))
+const arrow = (ic: string, title: string, go: () => void, ctl?: Node) =>
+  h('button', { type: 'button', class: 'set-row set-btn set-plain', onclick: go }, h('div', { class: 'txt' }, h('span', { class: 't' }, title)), h('div', { class: 'ctl' }, ctl ?? icon(ic, 14)))
+
 export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const { pass } = ctx
-  const wrap = h('div', { class: 'panel set', 'data-view': panel?.k === 'settings' && panel.tab ? 'section' : 'list' })
+  const wrap = h('div', { class: 'panel set', 'data-view': 'section' })
   const main = h('div', { class: 'set-main' })
-  let tab: Tab = panel?.k === 'settings' && panel.tab ? panel.tab : 'general'
+  const want = panel?.k === 'settings' && panel.tab ? (panel.tab as string) : 'autolock'
+  let tab: Tab = want === 'general' ? 'autolock' : (want as Tab)
   let pinForm: 'none' | 'edit' = 'none'
   let focusAfter: (() => void) | undefined
 
   const saved = (p: Promise<unknown>) => p.then(() => toast(t('settings.saved')), (e) => toast(ctx.fail(e) || t('settings.failed')))
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => saved(pass.setSetting(k, v))
-
-  async function general(): Promise<Node[]> {
-    const [theme, clip] = await Promise.all([pass.getSetting('theme'), pass.getSetting('clipSecs')])
-    const cur = { clip }
-    setClipSecsGetter(() => cur.clip)
-    const offer = ctx.opts.host === 'web' ? await canInstall(ctx.opts) : undefined
-    const ext = offer ? group(undefined, row('login', t('settings.ext'), t('settings.ext.sub'),
-      h('button', { type: 'button', 'data-testid': 'settings-ext-install', onclick: () => openStore(offer.url) }, t('settings.ext.install')))) : []
-    return [h('h1', {}, t('settings.general.title')), ...ext, ...group(undefined,
-      row('gear', t('settings.theme'), undefined, valueBtn(t('settings.theme'), [['system', t('settings.theme.system')], ['light', t('settings.theme.light')], ['dark', t('settings.theme.dark')]], theme,
-        (v) => { const th = v as Settings['theme']; applyTheme(th); void set('theme', th) })),
-      row('login', t('settings.lang'), undefined, valueBtn(t('settings.lang'), [['en', t('settings.lang.en')]], 'en', (v) => void set('lang', v))),
-      row('copy', t('settings.clip'), t('settings.clip.sub'), valueBtn(t('settings.clip'), CLIPS.map((s): [string, string] => [String(s), clipLabel(s)]), String(clip),
-        (v) => { cur.clip = Number(v); void set('clipSecs', Number(v)) })))]
-  }
+  const goTab = (k: Tab) => { tab = k; pinForm = 'none'; void draw() }
+  const seg = <T extends string>(label: string, options: { value: T; label: string }[], value: T, onChange: (v: T) => void) => segmented({ label, options, value, onChange })
 
   function pinBox(): HTMLElement {
     const mk = (label: string) => h('input', { type: 'password', class: 'mono', inputmode: 'numeric', maxlength: '6', autocomplete: 'new-password', 'aria-label': label }) as HTMLInputElement
@@ -124,115 +108,189 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     return form
   }
 
+
+  async function desktopState() {
+    try { return pass.desktopStatus ? await pass.desktopStatus() : undefined } catch { return undefined }
+  }
+  const unpair = async (): Promise<boolean> => {
+    if (!await confirmDialog({ title: t('set2.desk.unpair.confirm'), body: t('set2.desk.unpair.body'), confirm: t('set2.dk.unpair'), danger: true })) return false
+    try { await pass.desktopUnpair!(); toast(t('settings.desktop.removed')); return true } catch (e) { toast(ctx.fail(e) || t('settings.desktop.failed')); return false }
+  }
+  /** The "via the desktop" switch: on while paired. Switching on without a pairing takes you to the Desktop app pane; off unpairs. */
+  function desktopSwitch(label: string, paired: boolean): HTMLInputElement {
+    const sw: HTMLInputElement = toggleSwitch({ label, checked: paired, onChange: (on) => {
+      if (on) { sw.checked = false; toast(t('set2.desk.switch.off')); goTab('desktop'); return }
+      void unpair().then((ok) => { if (ok) void draw(); else sw.checked = true })
+    } })
+    return sw
+  }
+
   async function autolock(): Promise<Node[]> {
-    const [min, ask, info] = await Promise.all([pass.autoLockMinutes(), pass.getSetting('askReveal'), pass.lockInfo()])
+    const [min, ask, sleep, info, dk] = await Promise.all([pass.autoLockMinutes(), pass.getSetting('askMasterKey'), pass.getSetting('lockOnSleep'), pass.lockInfo(), desktopState()])
     const pinCtl = h('div', { class: 'ctl' },
-      h('button', { type: 'button', onclick: () => { pinForm = 'edit'; void draw() } }, info.pin ? t('settings.pin.change') : t('settings.pin.set')),
-      ...(info.pin ? [h('button', { type: 'button', onclick: () => void pass.removePin().then(() => { toast(t('settings.pin.removed')); void draw() }, (e) => toast(ctx.fail(e))) }, t('settings.pin.remove'))] : []))
+      ...(info.pin ? [h('button', { type: 'button', onclick: () => void pass.removePin().then(() => { toast(t('settings.pin.removed')); void draw() }, (e) => toast(ctx.fail(e))) }, t('settings.pin.remove'))] : []),
+      h('button', { type: 'button', onclick: () => { pinForm = 'edit'; void draw() } }, info.pin ? t('settings.pin.change') : t('settings.pin.set')))
     const pk: HTMLInputElement = toggleSwitch({ label: t('settings.passkey'), checked: info.passkey, onChange: (on) => {
       pk.disabled = true
       const p = on ? pass.enrollPasskey() : pass.removePasskey()
       p.then(() => toast(t('settings.saved')), (e) => {
         pk.checked = !on
-        if (e instanceof Error && e.name === 'NotAllowedError') return // cancelled: nothing changed
+        if (e instanceof Error && e.name === 'NotAllowedError') return
         toast(/passkey_no_prf|NotSupported/.test(e instanceof Error ? e.name + e.message : String(e)) ? t('settings.passkey.noprf') : ctx.fail(e))
       }).finally(() => { pk.disabled = false })
     } })
-    const lockRow = h('button', { type: 'button', 'aria-label': t('settings.lockNow'), class: 'set-row set-btn', onclick: () => void pass.lock().then(() => ctx.render()) },
-      icon('lock', 18), h('div', { class: 'txt' }, h('span', { class: 't' }, t('settings.lockNow'))), h('div', { class: 'ctl' }, h('kbd', { class: 'kbd' }, 'Ctrl Shift L')))
-    return [h('h1', {}, t('settings.autolock.title')), ...group(t('settings.autolock.group'),
-      row('clock', t('settings.autolock.after'), undefined, valueBtn(t('settings.autolock.after'), AUTOLOCK.map((m): [string, string] => [String(m), lockLabel(m)]), String(min),
-        (v) => void saved(pass.setAutoLockMinutes(Number(v))))),
-      row('key', t('settings.pin'), info.pin ? t('settings.pin.on') : t('settings.pin.off'), pinCtl),
-      ...(pinForm === 'edit' ? [pinBox()] : []),
-      ...(info.passkeyAvailable && typeof PublicKeyCredential !== 'undefined' ? [row('identity', t('settings.passkey'), t('settings.passkey.sub'), pk)] : []),
-      row('eye', t('settings.ask'), t('settings.ask.sub'), toggleSwitch({ label: t('settings.ask'), checked: ask, onChange: (on) => void set('askReveal', on) })),
-      lockRow),
-    h('p', { class: 'note' }, t('settings.autolock.note'))]
+    const stayVal = STAY.find(([m]) => m === min)?.[0]
+    const stay = seg('Stay unlocked', STAY.map(([m, k]) => ({ value: String(m), label: t(k) })), String(stayVal ?? ''), (v) => void saved(pass.setAutoLockMinutes(Number(v))))
+    const touchLabel = isMac() ? t('set2.us.touch') : t('set2.us.hello')
+    const at = (info as { unlockedAt?: number }).unlockedAt ?? loadedAt
+    const line = h('div', { class: 'callout ok set-line', role: 'status' }, icon('check', 16), h('div', {}, t(ask === 'always' ? 'set2.mk.line.always' : 'set2.mk.line.once', { n: ago(Date.now() - at) })))
+    const mkRow = row('key', t('set2.mk.ask'), t('set2.mk.ask.sub'),
+      seg(t('set2.mk.ask'), [{ value: 'once', label: t('set2.mk.once') }, { value: 'always', label: t('set2.mk.always') }], ask, (v) => { void set('askMasterKey', v); line.lastElementChild!.textContent = t(v === 'always' ? 'set2.mk.line.always' : 'set2.mk.line.once', { n: ago(Date.now() - at) }) }))
+    return [h('h1', {}, t('set2.us.title')),
+      card(
+        row('fingerprint', touchLabel, t('set2.us.touch.sub'), desktopSwitch(touchLabel, !!dk?.paired)),
+        row('lock', t('settings.pin'), t('set2.us.pin.sub'), pinCtl),
+        ...(pinForm === 'edit' ? [pinBox()] : []),
+        ...(info.passkeyAvailable && typeof PublicKeyCredential !== 'undefined' ? [row('passkey', t('settings.passkey'), t('settings.passkey.sub'), pk)] : []),
+        row('clock', t('set2.us.stay'), t('set2.us.stay.sub'), stay),
+        row('lock', t('set2.us.sleep'), undefined, toggleSwitch({ label: t('set2.us.sleep'), checked: sleep, onChange: (on) => void set('lockOnSleep', on) }))),
+      h2(t('set2.mk.title'), t('set2.mk.sub')), card(mkRow), line]
   }
 
   async function autofill(): Promise<Node[]> {
     const [never, cur] = await Promise.all([pass.neverOfferList(), pass.getSetting('autofill')])
-    const switches = AF_ROWS.map(([k, ic, i]) => row(ic, t(`settings.autofill.${i}`), undefined,
-      toggleSwitch({ label: t(`settings.autofill.${i}`), checked: cur[k], onChange: (on) => { cur[k] = on; void saved(pass.setSetting('autofill', { ...cur })) } })))
-    const add = h('input', { type: 'text', placeholder: 'example.com', 'aria-label': t('settings.never.site'), autocomplete: 'off' }) as HTMLInputElement
-    const addF = field({ icon: 'globe', input: add })
-    const addForm = h('form', { class: 'set-add' }, addF.el, h('button', { type: 'submit' }, t('settings.never.add')))
+    const sw = (k: Exclude<keyof Autofill, 'never'>, key: string, sub?: boolean) => row('', t('set2.af.' + key), sub ? t('set2.af.' + key + '.sub') : undefined,
+      toggleSwitch({ label: t('set2.af.' + key), checked: cur[k], onChange: (on) => { cur[k] = on; void saved(pass.setSetting('autofill', { ...cur })) } }))
+    const add = h('input', { type: 'text', placeholder: t('set2.af.add'), 'aria-label': t('settings.never.site'), autocomplete: 'off' }) as HTMLInputElement
+    const addForm = h('form', { class: 'set-add' }, icon('plus', 16), add)
     addForm.addEventListener('submit', async (ev) => { ev.preventDefault(); if (add.value.trim()) { await pass.setNeverOffer(add.value, true); void draw() } })
-    const sites = never.length
-      ? never.map((s) => row('globe', s, t('settings.never.rowsub'), h('button', { class: 'sm pill', type: 'button', 'aria-label': t('settings.never.again', { site: s }),
-        onclick: async () => { await pass.setNeverOffer(s, false); void draw() } }, t('settings.never.remove'))))
-      : [h('div', { class: 'set-row set-none' }, h('span', { class: 't' }, t('settings.never.none')))]
-    return [h('h1', {}, t('settings.autofill.title')), ...group(t('settings.autofill.group'), ...switches),
-      ...group(t('settings.never.title'), ...sites, addForm)]
+    const sites = never.map((x) => h('div', { class: 'set-row set-site' }, h('div', { class: 'txt' }, h('span', { class: 't' }, x)),
+      h('button', { class: 'set-x', type: 'button', 'aria-label': t('set2.af.remove', { site: x }), onclick: async () => { await pass.setNeverOffer(x, false); void draw() } }, icon('x', 14))))
+    return [h('h1', {}, t('set2.af.title')),
+      card(sw('enabled', 'enabled', true), sw('fillOnClick', 'click', true), sw('suggestOtp', 'otp', true), sw('offerSave', 'save'), sw('offerUpdate', 'update')),
+      h2(t('set2.af.never')), card(...sites, addForm)]
   }
 
-  async function data(): Promise<Node[]> {
-    const link = (ic: string, k: string, p: Panel, val?: string) => h('button', { class: 'set-row set-btn', type: 'button', onclick: () => ctx.go(p) },
-      icon(ic, 18), h('span', { class: 'txt' }, h('span', { class: 't' }, t(`settings.data.${k}`)), h('span', { class: 's' }, t(`settings.data.${k}.sub`))),
-      h('span', { class: 'ctl set-val' }, ...(val ? [h('span', { class: 'v' }, val)] : []), icon('chevron-right', 14)))
-    let weak: string | undefined, travel: string | undefined
-    try { weak = t('settings.data.health.weak', { n: (await pass.healthReport(ctx.vaults.map((v) => v.id))).weak.length }) } catch { /* no count */ }
-    try { if (pass.travelState) travel = t((await pass.travelState()) ? 'settings.data.on' : 'settings.data.off') } catch { /* no state */ }
-    return [h('h1', {}, t('settings.data.title')),
-      ...group(t('settings.data.group'), link('import', 'import', { k: 'import' }), link('import', 'export', { k: 'export' })),
-      ...group(t('settings.data.tools'), link('sh-heart', 'health', { k: 'health' }, weak), link('sh-plane', 'travel', { k: 'travel' }, travel))]
+  async function appearance(): Promise<Node[]> {
+    const [theme, icons] = await Promise.all([pass.getSetting('theme'), pass.getSetting('siteIcons')])
+    let dens = 'comfortable'
+    try { dens = localStorage.getItem(DENSITY_KEY) === 'compact' ? 'compact' : 'comfortable' } catch { /* no storage */ }
+    const tile = (v: Settings['theme'], label: string) => {
+      const b = h('button', { type: 'button', class: 'set-theme ' + v, 'aria-pressed': String(theme === v), onclick: () => {
+        wrap.querySelectorAll('.set-theme').forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
+        applyTheme(v); void set('theme', v)
+      } }, h('span', { class: 'pv' }), h('span', { class: 'n' }, label))
+      return b
+    }
+    const setDensity = (v: string) => {
+      try { localStorage.setItem(DENSITY_KEY, v) } catch { /* no storage */ }
+      document.documentElement.dataset.density = v; toast(t('settings.saved'))
+    }
+    return [h('h1', {}, t('set2.ap.title')),
+      h('div', { class: 'set-themes' }, tile('system', t('set2.ap.system')), tile('dark', t('set2.ap.dark')), tile('light', t('set2.ap.light'))),
+      card(
+        row('', t('set2.ap.density'), t('set2.ap.density.sub'), seg(t('set2.ap.density'), [{ value: 'comfortable', label: t('set2.ap.comfy') }, { value: 'compact', label: t('set2.ap.compact') }], dens, setDensity)),
+        row('', t('set2.ap.icons'), t('set2.ap.icons.sub'), toggleSwitch({ label: t('set2.ap.icons'), checked: icons, onChange: (on) => {
+          setSiteIconsEnabled(on); void set('siteIcons', on).then(() => ctx.drawAll())
+        } })),
+        row('', t('set2.ap.lang'), undefined, valueBtn(t('set2.ap.lang'), [['en', t('settings.lang.en')]], 'en', (v) => void set('lang', v))))]
   }
 
-  /** Pairing with Beebeeb Pass desktop (extension only: the ops are missing on the web, so the tab never shows). */
+  /** Pairing with Beebeeb Pass desktop (extension only: the ops are missing on the web, the pane then shows the unpaired card). */
   let pairing: { code: string } | { msg: string } | undefined
   async function desktop(): Promise<Node[]> {
-    let st: Awaited<ReturnType<NonNullable<typeof pass.desktopStatus>>>
-    try { st = await pass.desktopStatus!() } catch (e) {
-      return [h('h1', {}, t('settings.desktop.title')), h('div', { class: 'error', role: 'alert' }, ctx.fail(e) || t('settings.desktop.failed'))]
-    }
+    const st = await desktopState()
     const fail = (e: unknown) => { pairing = { msg: ctx.fail(e) || t('settings.desktop.failed') }; void draw() }
-    const body = (): Node[] => {
-      if (pairing && 'code' in pairing) {
-        const go = h('button', { class: 'primary', type: 'button' }, t('settings.desktop.confirm'))
-        const cancel = h('button', { type: 'button', onclick: () => { pairing = undefined; void pass.desktopPairCancel?.().catch(() => {}); void draw() } }, t('settings.desktop.cancel'))
-        go.addEventListener('click', () => {
-          go.setAttribute('disabled', ''); go.textContent = t('settings.desktop.waiting')
-          pass.desktopPairConfirm!().then((r) => { pairing = r === 'paired' ? undefined : { msg: t('settings.desktop.refused') }; if (r === 'paired') toast(t('settings.desktop.done')); void draw() }, fail)
-        })
-        return [h('div', { class: 'set-pin' }, h('span', { class: 's' }, t('settings.desktop.codeLabel')),
-          h('div', { class: 'auth-code dk-code', role: 'status', 'aria-label': t('settings.desktop.codeLabel') }, pairing.code),
-          h('p', { class: 'sub' }, t('settings.desktop.codeHint')), h('div', { class: 'ctl' }, go, cancel))]
-      }
-      const err = pairing ? [h('div', { class: 'error', role: 'alert' }, pairing.msg)] : []
-      let sub: string, ctl: Node | undefined
-      if (!st.host) sub = t('settings.desktop.none')
-      else if (st.paired) {
-        sub = t('settings.desktop.paired', { browser: st.browser ? ` (${st.browser})` : '' })
-        ctl = h('button', { type: 'button', onclick: () => void pass.desktopUnpair!().then(() => { toast(t('settings.desktop.removed')); void draw() }, fail) }, t('settings.desktop.remove'))
-      } else if (st.app === 'closed') sub = t('settings.desktop.closed')
-      else if (st.app === 'signed_out') sub = t('settings.desktop.signedOut')
-      else {
-        sub = t('settings.desktop.ready')
-        ctl = h('button', { class: 'primary', type: 'button', onclick: () => {
-          pairing = undefined
-          pass.desktopPairStart!().then((r) => { pairing = { code: r.code }; void draw() }, fail)
-        } }, t('settings.desktop.pair'))
-      }
-      return [...group(t('settings.desktop.group'), row('lock', t('settings.desktop.row'), sub, ctl)), ...err]
+    const tileIc = h('span', { class: 'set-tile' }, icon('laptop', 20))
+    const head = (title: string, sub: string, ok: boolean) => h('div', { class: 'set-row set-dk' }, tileIc, h('div', { class: 'txt' }, h('span', { class: 't' }, title), h('span', { class: 's' }, sub)),
+      h('div', { class: 'ctl' }, pill(ok ? t('set2.dk.connected') : t('set2.dk.not'), ok ? 'ok' : 'neutral')))
+    const getBtn = h('a', { class: 'btn set-get', href: 'https://beebeeb.io/download', target: '_blank', rel: 'noopener noreferrer' }, icon('download', 16), t('set2.dk.get'))
+    if (pairing && 'code' in pairing) {
+      const go = h('button', { class: 'primary', type: 'button' }, t('settings.desktop.confirm'))
+      const cancel = h('button', { type: 'button', onclick: () => { pairing = undefined; void pass.desktopPairCancel?.().catch(() => {}); void draw() } }, t('settings.desktop.cancel'))
+      go.addEventListener('click', () => {
+        go.setAttribute('disabled', ''); go.textContent = t('settings.desktop.waiting')
+        pass.desktopPairConfirm!().then((r) => { pairing = r === 'paired' ? undefined : { msg: t('settings.desktop.refused') }; if (r === 'paired') toast(t('settings.desktop.done')); void draw() }, fail)
+      })
+      return [h('h1', {}, t('set2.dk.title')), card(h('div', { class: 'set-pin' }, h('span', { class: 's' }, t('settings.desktop.codeLabel')),
+        h('div', { class: 'auth-code dk-code', role: 'status', 'aria-label': t('settings.desktop.codeLabel') }, pairing.code),
+        h('p', { class: 'sub' }, t('settings.desktop.codeHint')), h('div', { class: 'acts' }, cancel, go)))]
     }
-    return [h('h1', {}, t('settings.desktop.title')), ...body(), h('p', { class: 'note' }, t('settings.desktop.note'))]
+    const err = pairing ? [h('div', { class: 'error', role: 'alert' }, pairing.msg)] : []
+    if (st?.paired) {
+      return [h('h1', {}, t('set2.dk.title')),
+        card(head(t('set2.dk.name'), t('set2.dk.paired', { browser: st.browser ? ' (' + st.browser + ')' : '' }), true),
+          row('fingerprint', t('set2.dk.unlock'), t('set2.dk.unlock.sub'), desktopSwitch(t('set2.dk.unlock'), true))),
+        ...err, h('div', { class: 'set-acts' }, h('button', { type: 'button', onclick: () => void unpair().then((ok) => { if (ok) void draw() }) }, t('set2.dk.unpair')))]
+    }
+    const sub = !st ? t('set2.dk.unpaired.sub') : !st.host ? t('settings.desktop.none') : st.app === 'closed' ? t('settings.desktop.closed') : st.app === 'signed_out' ? t('settings.desktop.signedOut') : t('set2.dk.unpaired.sub')
+    const canPair = !!(st?.host && st.app !== 'closed' && st.app !== 'signed_out' && pass.desktopPairStart)
+    const pair = h('button', { class: 'primary', type: 'button', disabled: canPair ? undefined : '', onclick: () => {
+      pairing = undefined
+      pass.desktopPairStart!().then((r) => { pairing = { code: r.code }; void draw() }, fail)
+    } }, t('set2.dk.pair'))
+    return [h('h1', {}, t('set2.dk.title')), card(head(t('set2.dk.notpaired'), sub, false)),
+      card(row('fingerprint', t('set2.dk.f1'), t('set2.dk.f1.sub'), undefined), row('', t('set2.dk.f2'), t('set2.dk.f2.sub'), undefined), row('', t('set2.dk.f3'), t('set2.dk.f3.sub'), undefined)),
+      ...err, h('div', { class: 'set-acts' }, pair, getBtn)]
   }
 
-  const BODY: Record<Tab, () => Promise<Node[]> | Node[]> = { general, autolock, autofill, data, desktop, about: () => [] /* 35 fills it */ }
+  const SOURCES: [string, string][] = [['1Password', 'lock'], ['Bitwarden', 'lock'], ['LastPass', 'lock'], ['Chrome', 'globe'], ['Firefox', 'globe'], ['Proton Pass', 'lock'], ['Dashlane', 'lock'], ['KeePass', 'key'], ['CSV', 'file']]
+  function data(): Node[] {
+    const toImport = () => ctx.go({ k: 'import' })
+    const drop = h('button', { type: 'button', class: 'set-drop', onclick: toImport }, icon('upload', 16), t('set2.ie.drop'))
+    drop.addEventListener('dragover', (ev) => ev.preventDefault())
+    drop.addEventListener('drop', (ev) => { ev.preventDefault(); toImport() })
+    return [h('h1', {}, t('set2.ie.title')),
+      h('div', { class: 'set-src' }, ...SOURCES.map(([n, ic]) => h('button', { type: 'button', class: 'set-srcb', onclick: toImport }, icon(ic, 16), h('span', {}, n)))),
+      drop, h2(t('set2.ie.export')),
+      card(row('lock', t('set2.ie.enc'), t('set2.ie.enc.sub'), h('button', { type: 'button', onclick: () => ctx.go({ k: 'export' }) }, t('set2.ie.enc.btn'))),
+        row('file', t('set2.ie.csv'), t('set2.ie.csv.sub'), h('button', { type: 'button', onclick: () => ctx.go({ k: 'export' }) }, t('set2.ie.csv.btn')))),
+      callout({ tone: 'warn', icon: 'info', body: t('set2.ie.warn' ) })]
+  }
+
+  async function about(): Promise<Node[]> {
+    const [email, dk] = await Promise.all([pass.email().catch(() => ''), desktopState()])
+    const cr = chromeApi()
+    const ext = ctx.opts.host === 'extension'
+    const version: string = (ext && cr?.runtime?.getManifest?.().version) || 'web'
+    const update = () => {
+      if (!cr?.runtime?.requestUpdateCheck) return toast(t('set2.ab.upd.store'))
+      Promise.resolve(cr.runtime.requestUpdateCheck()).then((r: any) => {
+        const status = Array.isArray(r) ? r[0] : r?.status
+        toast(status === 'update_available' ? t('set2.ab.upd.new') : status === 'throttled' ? t('set2.ab.upd.wait') : t('set2.ab.upd.ok'))
+      }, () => toast(t('set2.ab.upd.store')))
+    }
+    const setup = () => { location.hash = '#welcome'; location.reload() }
+    const licences = () => {
+      const d = dialog({ title: t('set2.ab.licences'), body: [h('p', {}, t('set2.ab.lic.body')), h('a', { href: 'https://beebeeb.io/licenses', target: '_blank', rel: 'noopener noreferrer' }, t('set2.ab.lic.link'))],
+        actions: [h('button', { type: 'button', class: 'primary', onclick: () => d.close() }, t('set2.ab.close')) as HTMLButtonElement] })
+    }
+    const signOut = h('button', { type: 'button', class: 'set-signout', onclick: async () => { try { await pass.signOut() } catch { /* wiped locally either way */ } await ctx.render() } }, icon('x', 14), t('set2.ab.signout'))
+    return [h('div', { class: 'set-about' }, h('span', { class: 'set-logo' }, logoMark(56)),
+        h('div', {}, h('h1', {}, t('set2.ab.name')), h('div', { class: 'ver' }, t('set2.ab.version', { v: version, browser: browserName() })))),
+      card(h('div', { class: 'set-row' }, h('div', { class: 'txt' }, h('span', { class: 't' }, t('set2.ab.account'))), h('div', { class: 'ctl set-mail' }, email)),
+        h('div', { class: 'set-row' }, icon('laptop', 18), h('div', { class: 'txt' }, h('span', { class: 't' }, t('set2.ab.desktop')), h('span', { class: 's' }, dk?.paired ? t('set2.dk.connected') : t('set2.dk.notpaired'))),
+          h('div', { class: 'ctl' }, pill(dk?.paired ? t('set2.dk.connected') : t('set2.dk.not'), dk?.paired ? 'ok' : 'neutral'))),
+        arrow('chevron-right', t('set2.ab.updates'), update)),
+      card(...(ext ? [arrow('chevron-right', t('set2.ab.setup'), setup)] : []),
+        h('a', { class: 'set-row set-btn set-plain', href: 'https://beebeeb.io/privacy', target: '_blank', rel: 'noopener noreferrer' }, h('div', { class: 'txt' }, h('span', { class: 't' }, t('set2.ab.privacy'))), h('div', { class: 'ctl' }, icon('link-out', 14))),
+        arrow('chevron-right', t('set2.ab.licences'), licences)),
+      signOut]
+  }
+
+  const BODY: Record<Tab, () => Promise<Node[]> | Node[]> = { general: autolock, autolock, autofill, appearance, data, desktop, about }
   let seq = 0
-  const mback = h('button', { type: 'button', class: 'link set-mback', onclick: () => { const toIndex = () => ctx.go({ k: 'settings' }); if (ctx.back) ctx.back(toIndex); else toIndex() } }, icon('back', 14), t('settings.sec.settings'))
   async function draw() {
     const mine = ++seq
     let body: Node[]
     try { body = await BODY[tab]() } catch (e) { body = [h('div', { class: 'error', role: 'alert' }, ctx.fail(e))] }
     if (mine !== seq) return
-    main.replaceChildren(mback, ...body)
-    wrap.replaceChildren(settingsRail(ctx, tab), main)
+    main.replaceChildren(...body)
+    wrap.replaceChildren(settingsRail(ctx, tab, goTab), main)
     const f = focusAfter; focusAfter = undefined
     if (f) setTimeout(f, 0)
   }
-  wrap.replaceChildren(settingsRail(ctx, tab), main)
+  wrap.replaceChildren(settingsRail(ctx, tab, goTab), main)
   void draw()
   return wrap
 }

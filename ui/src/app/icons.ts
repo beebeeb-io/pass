@@ -97,4 +97,16 @@ export function createIcons(deps: IconDeps = {}): (domain: string) => Promise<st
 }
 
 /** The domain's icon as an object URL, or undefined (none yet, none at all, or any error). */
-export const iconFor: (domain: string) => Promise<string | undefined> = createIcons()
+const rawIconFor = createIcons()
+const SITE_ICONS_KEY = 'bb-pass-site-icons'
+let iconsOff: boolean | undefined
+/** The "Show site icons" setting: off means no request and a neutral tile. A localStorage mirror keeps it across page loads (read at the first ask). */
+export function setSiteIconsEnabled(on: boolean): void {
+  iconsOff = !on
+  try { localStorage.setItem(SITE_ICONS_KEY, on ? '1' : '0') } catch { /* no storage: this page only */ }
+}
+const siteIconsOff = (): boolean => {
+  if (iconsOff === undefined) { try { iconsOff = localStorage.getItem(SITE_ICONS_KEY) === '0' } catch { iconsOff = false } }
+  return iconsOff
+}
+export const iconFor: (domain: string) => Promise<string | undefined> = (domain) => (siteIconsOff() ? Promise.resolve(undefined) : rawIconFor(domain))
