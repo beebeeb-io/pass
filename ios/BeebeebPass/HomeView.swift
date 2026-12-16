@@ -266,7 +266,6 @@ private struct HomeList: View, Equatable {
 
     var body: some View {
         let _ = Perf.body("HomeList", items.count)
-        let _ = items.isEmpty ? () : { Signpost.end("unlock-to-list"); Signpost.end("cold-start-to-list") }()
         let _ = searching ? Signpost.end("search-key") : ()
         List {
             if searching {
@@ -284,7 +283,7 @@ private struct HomeList: View, Equatable {
                 }
                 Section {
                     if items.isEmpty && loading { loadingRow }
-                    ForEach(items) { itemRow($0) }
+                    ForEach(items) { row in itemRow(row).onAppear { Signpost.end("unlocked-to-list"); Signpost.end("unlock-to-list"); Signpost.end("cold-start-to-list") } }
                 } header: {
                     Text("All items · \(items.count)").accessibilityIdentifier("home-all-header")
                 }
