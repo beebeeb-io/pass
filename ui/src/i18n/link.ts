@@ -37,6 +37,8 @@ export const en: Record<string, string> = {
   'approve.linkPlaceholder': 'XXXXX-XXXXX',
   'approve.scan': 'Scan with camera',
   'approve.scanLabel': 'Camera view for the QR code',
+  'approve.scanning': 'Looking for a Beebeeb QR code',
+  'approve.denied': 'The camera is off for this page. Type the pairing code instead.',
   'approve.noCamera': 'No camera available here. Type the pairing code instead.',
   'approve.unproven': 'This session cannot approve a new device. Unlock Pass with your password and try again.',
   'approve.waiting': 'Waiting for {name} to answer.',

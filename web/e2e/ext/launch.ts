@@ -19,7 +19,7 @@ export function buildExtension(): string {
 }
 
 /** headless: Chromium's new headless mode (`--headless=new`), which loads extensions; false needs a display. */
-export async function launchExtension(opts: { headless?: boolean; build?: boolean } = {}): Promise<Launched> {
+export async function launchExtension(opts: { headless?: boolean; build?: boolean; args?: string[] } = {}): Promise<Launched> {
   const dist = opts.build === false ? join(extDir, 'dist') : buildExtension()
   assertLocalBuild(dist) // aborts before any browser starts (also for build: false)
   const profile = mkdtempSync(join(tmpdir(), 'pass-ext-'))
@@ -31,6 +31,7 @@ export async function launchExtension(opts: { headless?: boolean; build?: boolea
       `--disable-extensions-except=${dist}`,
       `--load-extension=${dist}`,
       ...(opts.headless ? ['--headless=new'] : []),
+      ...(opts.args ?? []),
     ],
   })
   let sw = ctx.serviceWorkers()[0]

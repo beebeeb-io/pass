@@ -7,6 +7,7 @@ import { plainError } from './format.ts'
 import { authShell } from './authshell.ts'
 import { dialog, field, pill } from './ui.ts'
 import { t } from '../i18n.ts'
+import jsQR from '../vendor/jsQR.js'
 
 const POLL_MS = 2000
 const LIFETIME_S = 300
@@ -182,27 +183,50 @@ type Stage = { k: 'enter' } | { k: 'wait'; claim: { linkId: string; deviceName: 
 /** Optional facts the API may return about a request; only those present are shown. */
 type Facts = LinkRequest & { country?: string; ip?: string; ipAddress?: string; app?: string; appName?: string; shortCode?: string }
 
-/** Reads a QR with the camera (getUserMedia + BarcodeDetector, where the browser has both). Calls `found` with its text and stops;
- *  `stop` ends the camera. Returns null when there is no camera or no detector: the typed field stays the way in. */
-function scanner(found: (text: string) => void, fail: (msg: string) => void): { el: HTMLElement; stop: () => void } | null {
+/** Reads a QR from a video frame: the browser's BarcodeDetector where it has one, else the vendored jsQR on a canvas. */
+export function qrReader(): (v: HTMLVideoElement) => Promise<string | undefined> {
   const BD = (globalThis as { BarcodeDetector?: new (o: { formats: string[] }) => { detect(v: HTMLVideoElement): Promise<{ rawValue: string }[]> } }).BarcodeDetector
-  if (!BD || !navigator.mediaDevices?.getUserMedia) return null
+  const det = BD ? new BD({ formats: ['qr_code'] }) : undefined
+  let canvas: HTMLCanvasElement | undefined
+  return async (v) => {
+    if (det) { const hit = (await det.detect(v).catch(() => []))[0]; if (hit?.rawValue) return hit.rawValue }
+    if (!v.videoWidth || !v.videoHeight) return undefined
+    const k = Math.min(1, 720 / v.videoWidth)
+    const w = Math.round(v.videoWidth * k), hh = Math.round(v.videoHeight * k)
+    canvas ??= document.createElement('canvas')
+    canvas.width = w; canvas.height = hh
+    const g = canvas.getContext('2d', { willReadFrequently: true })
+    if (!g) return undefined
+    g.drawImage(v, 0, 0, w, hh)
+    return jsQR(g.getImageData(0, 0, w, hh).data, w, hh, { inversionAttempts: 'attemptBoth' })?.data || undefined
+  }
+}
+
+/** Reads a QR with the camera (getUserMedia; the camera is asked for only when this runs, from a tap). Calls `found` with its text and
+ *  stops; `stop` ends the camera. Returns null when the browser has no camera API; a refused camera calls `fail`: the typed field stays the way in. */
+export function scanner(found: (text: string) => void, fail: (msg: string) => void): { el: HTMLElement; stop: () => void } | null {
+  if (!navigator.mediaDevices?.getUserMedia) return null
   const video = h('video', { class: 'scan-video', playsinline: true, muted: true, 'aria-label': t('approve.scanLabel') }) as HTMLVideoElement
   let stream: MediaStream | undefined
   let live = true
   const stop = () => { live = false; stream?.getTracks().forEach((x) => x.stop()); video.srcObject = null; el.remove() }
-  const el = h('div', { class: 'scan' }, video)
+  const el = h('div', { class: 'scan' }, video, h('div', { class: 'sub scan-hint', role: 'status' }, t('approve.scanning')))
+  const read = qrReader()
   void (async () => {
     try {
       stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+    } catch (e) {
+      const denied = /NotAllowed|Security|Permission/i.test((e as Error)?.name ?? '')
+      stop(); return fail(t(denied ? 'approve.denied' : 'approve.noCamera'))
+    }
+    try {
       if (!live) return stream.getTracks().forEach((x) => x.stop())
       video.srcObject = stream
       await video.play()
-      const det = new BD({ formats: ['qr_code'] })
       while (live && video.isConnected) {
-        const hit = (await det.detect(video).catch(() => []))[0]
-        if (hit?.rawValue) { stop(); return found(hit.rawValue) }
-        await new Promise((r) => setTimeout(r, 300))
+        const text = await read(video).catch(() => undefined)
+        if (text) { stop(); return found(text) }
+        await new Promise((r) => setTimeout(r, 200))
       }
     } catch { stop(); fail(t('approve.noCamera')) }
   })()
