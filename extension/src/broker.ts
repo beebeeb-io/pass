@@ -285,12 +285,17 @@ interface PendingCard { at: number; origin: string; number: string; name: string
 const KIND_SETTING: Record<FillKind, keyof Autofill> = { card: 'cards', identity: 'identities', totp: 'totp' }
 
 /** One-time codes of logins for this site only; cards and identities are never listed inline. */
-async function listKind(pass: Pass, _kind: FillKind, url: string): Promise<KindItem[]> {
-  return (await liveMatches(pass, url, true)).filter((x) => hasTotp(x.row.item)).map((x) => ({
-    vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username }))
+async function listKind(pass: Pass, _kind: FillKind, url: string, withCode: boolean): Promise<Array<KindItem & { code?: string; period?: number }>> {
+  const rows = (await liveMatches(pass, url, true)).filter((x) => hasTotp(x.row.item))
+  // The live code goes to the extension's own frame only (it draws it); the page's content script gets the list without it, as fillKind does.
+  return Promise.all(rows.map(async (x) => {
+    const base = { vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username }
+    if (!withCode) return base
+    try { const s = await pass.totp(x.row.item.totp!); return { ...base, code: s.code, period: s.period } } catch { return base }
+  }))
 }
 
-async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: string, tab: number, copyText?: Host['copyText']): Promise<KindReply> {
+async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: string, tab: number, copyText?: Host['copyText'], fromFrame = false): Promise<KindReply> {
   const af = await readAutofill(settings)
   if (isNeverOffer(await pass.neverOfferList(), url)) return { ok: true, never: true }
   const state = await pass.state()
@@ -298,7 +303,7 @@ async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: 
     if (!INLINE_KINDS.includes(m.kind)) return { ok: false, error: 'not offered inline' }
     if (!af[KIND_SETTING[m.kind]]) return { ok: true, off: true }
     if (state !== 'unlocked') return m.t === 'fillKind' ? { ok: false, error: 'locked' } : { ok: true, state }
-    if (m.t === 'listKind') return { ok: true, state: 'unlocked', items: await listKind(pass, m.kind, url) }
+    if (m.t === 'listKind') return { ok: true, state: 'unlocked', items: await listKind(pass, m.kind, url, fromFrame) }
     if (typeof m.vaultId !== 'string' || typeof m.id !== 'string') return { ok: false, error: 'bad request' }
     const hit = (await liveMatches(pass, url, true)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
     if (!hit?.row.item.totp) throw new Error('no matching login for this site')
@@ -515,7 +520,7 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
       const run = user(serial(async () => {
         // Backstop for a lock that did not come through pass.lock (the desktop app locking us): nothing pending survives it.
         if ((await pass.state()) !== 'unlocked') await host.store.remove([pkey(tab), ckey(tab), gkey(tab), ukey(tab)])
-        return (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab, host.copyText) : handle(pass, host.store, host.settings, m as Msg, url, tab, deferTo(todo))
+        return (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab, host.copyText, fromFrame) : handle(pass, host.store, host.settings, m as Msg, url, tab, deferTo(todo))
       }))
       // A fill's bookkeeping (the use count: requests of its own, and it holds the one queue meanwhile) waits for a quiet moment.
       // A pick in the frame goes straight to the page's field: the login (or code) is sent to the content script and never to the frame.

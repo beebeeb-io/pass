@@ -154,7 +154,8 @@ chrome.runtime.onMessage.addListener((m, sender) => {
 // The popup copied a code itself (it has a clipboard): arm the same 30 s clear.
 chrome.runtime.onMessage.addListener((m, sender) => {
   if (sender.id !== chrome.runtime.id || sender.tab || !m || m.t !== 'armClear' || typeof m.text !== 'string') return false
-  void clipClear.schedule(m.text)
+  // Only a secret arms (or restarts) the clear; a non-secret copy replaces the clipboard, so it drops a pending one.
+  void clipClear.schedule(m.text, m.secret !== false)
   return false
 })
 // The inline menu's Unlock button: open the popup (falls back to the vault tab where openPopup is not allowed).

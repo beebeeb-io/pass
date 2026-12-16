@@ -212,7 +212,7 @@ function header() {
 
 // ---- the in-page frame ----
 const PAD = 12 // the card's margin inside the frame (room for its shadow); the iframe sits PAD outside where the card should be
-const FRAME_W = 320 + 2 * PAD
+const FRAME_W = 340 + 2 * PAD
 let frame: HTMLIFrameElement | undefined
 let promptOpen = false
 let openAtMs = 0 // epoch ms of the pointer event that opened the card (the speed measurement's start)
