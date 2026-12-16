@@ -47,7 +47,7 @@ export function accountPanel(ctx: Ctx, panel?: Panel): HTMLElement {
 }
 
 function viewAccount(ctx: Ctx, body: HTMLElement) {
-  const email = h('div', { class: 'acc-email t' }, '')
+  const email = h('div', { class: 't' }, '')
   const emailVal = h('span', { class: 'acc-value' }, '')
   const avatar = h('span', { class: 'avatar hue-e acc-avatar', 'aria-hidden': 'true' }, '')
   void ctx.pass.email().then((e) => { email.textContent = e; emailVal.textContent = e; avatar.textContent = (e[0] || '').toUpperCase() }).catch(() => {})

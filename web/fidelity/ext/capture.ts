@@ -77,10 +77,10 @@ add({ id: 'popup-signin-filled', group: 'popup', screen: 'sign in', state: 'emai
   const p = await c.popup(); await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Account password').fill('correct horse battery'); return p } })
 add({ id: 'popup-signin-wrong', group: 'popup', screen: 'sign in', state: 'server says no', need: 'signed-out', stubbed: 'signIn answers wrong_credentials (no account is hit)', reach: async (c) => {
   const p = await c.popup({ reply: { signIn: { ok: false, error: 'wrong_credentials' } } })
-  await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Account password').fill('not the password'); await p.getByRole('button', { name: 'Sign in' }).click(); await p.locator('.lk-banner').waitFor(); return p } })
+  await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Account password').fill('not the password'); await p.getByRole('button', { name: 'Sign in', exact: true }).click(); await p.locator('.lk-banner').waitFor(); return p } })
 add({ id: 'popup-second-factor', group: 'popup', screen: 'two-step', state: 'code form', need: 'signed-out', stubbed: 'signIn answers second_factor', reach: async (c) => {
   const p = await c.popup({ reply: { signIn: { ok: true, value: 'second_factor' } } })
-  await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Account password').fill('correct horse battery'); await p.getByRole('button', { name: 'Sign in' }).click(); await p.getByRole('heading', { name: 'Two-step verification' }).waitFor(); return p } })
+  await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Account password').fill('correct horse battery'); await p.getByRole('button', { name: 'Sign in', exact: true }).click(); await p.getByRole('heading', { name: 'Two-step verification' }).waitFor(); return p } })
 add({ id: 'popup-not-enabled', group: 'popup', screen: 'not enabled', state: 'closed beta dead end', need: 'signed-out', stubbed: 'state answers not-enabled', reach: async (c) => {
   const p = await c.popup({ reply: { state: { ok: true, value: 'not-enabled' }, email: { ok: true, value: 'pf-c@example.com' } } }); await p.getByRole('button', { name: 'Check again' }).waitFor(); return p } })
 add({ id: 'popup-phrase', group: 'popup', screen: 'unlock this device', state: 'master key once', need: 'signed-out', reach: async (c) => {
@@ -301,7 +301,7 @@ add({ id: 'popup-locked-pin-keys', group: 'popup L2', screen: 'locked', state: '
   const p = await c.popup({ reply: { lockInfo: { ok: true, value: { pin: true, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: false } } } }); await p.locator('.lk-keys').waitFor(); await settle(p, 400); return p } })
 add({ id: 'popup-signin-offline', group: 'popup L2', screen: 'sign in', state: 'offline / server down', need: 'signed-out', stubbed: 'signIn answers a network error', measure: lockM, reach: async (c) => {
   const p = await c.popup({ reply: { signIn: { ok: false, error: 'Failed to fetch' } } })
-  await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Account password').fill('correct horse battery'); await p.getByRole('button', { name: 'Sign in' }).click(); await p.locator('.lk-offline').waitFor(); return p } })
+  await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Account password').fill('correct horse battery'); await p.getByRole('button', { name: 'Sign in', exact: true }).click(); await p.locator('.lk-offline').waitFor(); return p } })
 add({ id: 'popup-signin-L2', group: 'popup L2', screen: 'sign in', state: 'signed out, empty form', need: 'signed-out', measure: both(lockM, styleM('.lk-go', 'height')), reach: async (c) => {
   const p = await c.popup(); await p.getByRole('heading', { name: 'Sign in, or start a new vault.' }).waitFor(); await settle(p, 400); return p } })
 add({ id: 'popup-offer', group: 'popup L2', screen: 'unlock faster offer', state: 'after a password unlock, Touch ID available but off', need: 'locked', stubbed: 'desktopStatus answers app found, not paired; navigator.platform reads MacIntel', measure: outline('.lk-offer', 2), reach: async (c) => {

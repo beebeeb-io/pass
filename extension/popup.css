@@ -48,7 +48,7 @@ button.health { position: relative; color: var(--red); }
 button.health .badge { position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--red); color: #fff; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; box-sizing: border-box; }
 .row.quick > .ic { color: var(--ink-2); flex: none; }
 .gen-out { word-break: break-all; font-family: var(--mono); }
-.screen .gen-out.gen-pin { font-size: 32px; line-height: 44px; letter-spacing: .32em; font-weight: 500; } /* frame 27: a PIN is big digits with room between them */
+.screen .gen-out.gen-pin, .screen .gen-out.gen-pin .pw { font-size: 32px; line-height: 44px; letter-spacing: .32em; font-weight: 500; } /* frame 27: a PIN is big digits with room between them */
 .range { display: flex; flex-direction: column; gap: 6px; }
 .opts { display: flex; flex-wrap: wrap; gap: 10px; }
 .lockscreen input.pin { text-align: center; font-family: var(--mono); font-size: 22px; letter-spacing: 0.5em; width: 11ch; }
