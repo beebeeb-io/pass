@@ -303,7 +303,7 @@ private struct HomeList: View, Equatable {
         let secret = HomeView.copyValue(row)
         return NavigationLink {
             FocusedItemView(row: row).environmentObject(shares)
-                .onAppear { RecentUse.shared.touch(row.id) }
+                .onAppear { Signpost.begin("item-open"); RecentUse.shared.touch(row.id) }
         } label: {
             HStack(spacing: Space.md) {
                 ItemMonogram(row: row)
@@ -319,7 +319,6 @@ private struct HomeList: View, Equatable {
                 }
             }
         }
-        .simultaneousGesture(TapGesture().onEnded { Signpost.begin("item-open") })
         .accessibilityIdentifier(recent ? "home-recent-\(row.item.title)" : "home-row-\(row.item.title)")
         .swipeActions(edge: .leading) {
             if let secret {

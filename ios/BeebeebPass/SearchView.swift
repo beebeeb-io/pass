@@ -156,7 +156,7 @@ struct SearchView: View {
         let password = row.item.password.flatMap { $0.isEmpty ? nil : $0 }
         let username = row.item.username.flatMap { $0.isEmpty ? nil : $0 }
         return NavigationLink {
-            FocusedItemView(row: row).environmentObject(shares).onAppear { RecentUse.shared.touch(row.id) }
+            FocusedItemView(row: row).environmentObject(shares).onAppear { Signpost.begin("item-open"); RecentUse.shared.touch(row.id) }
         } label: {
             HStack(spacing: 12) {
                 ItemMonogram(row: row)
@@ -171,7 +171,6 @@ struct SearchView: View {
                 }
             }
         }
-        .simultaneousGesture(TapGesture().onEnded { Signpost.begin("item-open") })
         .accessibilityIdentifier("search-row-\(row.item.title)")
         .swipeActions(edge: .trailing) {
             if let password { Button("Copy password", systemImage: "key") { copy(password) }.tint(.blue) }
