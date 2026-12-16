@@ -20,9 +20,9 @@ html.win, html.win body, html.win #app, html.win .screen { width: 100%; height: 
 .search kbd.slash { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); min-width: 22px; height: 20px; padding: 0 6px; display: grid; place-items: center; border-radius: 6px; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink-3); font: 500 11px var(--mono); }
 .search:focus-within kbd.slash { display: none; }
 input[type=search]::-webkit-search-cancel-button, input[type=search]::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }
-.chips { display: flex; flex-wrap: nowrap; gap: 6px; overflow-x: auto; flex: none; scrollbar-width: none; }
+.chips { display: flex; flex-wrap: nowrap; gap: 6px; padding: 0 2px; margin-top: -1px; overflow-x: auto; flex: none; scrollbar-width: none; }
 .chips::-webkit-scrollbar { display: none; }
-.chip { flex: none; min-height: 0; height: 30px; padding: 0 14px; border-radius: 999px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.chip { flex: none; min-height: 0; height: 28px; padding: 0 14px; border-radius: 999px; font-size: 13px; font-weight: 600; white-space: nowrap; }
 .chips .chip { background: var(--cp-bg); box-shadow: var(--cp-sh); }
 .chips .chip.on { background: var(--ink); color: var(--paper); box-shadow: none; }
 button.ib { min-height: 0; width: var(--btn-sm); height: var(--btn-sm); padding: 0; border: 0; background: transparent; border-radius: 8px; color: var(--ink-3); }
@@ -132,3 +132,7 @@ button.primary.big { min-height: 48px; border-radius: 12px; font-size: 15px; gap
 .sk-lines i { display: block; height: 8px; width: 62%; border-radius: 4px; background: var(--cp-bg); }
 .sk-lines i.s { width: 34%; }
 .bar > span.hb { display: inline-grid; place-items: center; }
+/* + menu (frame 15): 238 wide, items 40 high at a 44 pitch. */
+.menu.type-menu { width: 238px; min-width: 0; box-sizing: border-box; padding: 8px 6px 9px; }
+.menu.type-menu .menu-item { height: 40px; margin-bottom: 4px; }
+.menu.type-menu .menu-sep { margin: 5px 8px 7px; }

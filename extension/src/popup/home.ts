@@ -185,6 +185,7 @@ export async function vaultScreen(early?: Early) {
     if (!mounted) return
     const es = rows ? entriesFor(rows, type, q) : stale
     if (!es) return
+    if (!es.length && !rows) return list.replaceChildren() // painted from an empty cache: the fresh list decides between empty and no match
     if (!es.length) return list.replaceChildren(rows!.length
       ? emptyState('search', `Nothing matches “${q.trim()}”`, 'Check the spelling, or search in every vault.',
           ...(allMode ? [] : [h('button', { class: 'alt', onclick: () => void pickAndGo(ALL_VAULTS) }, 'Search all vaults')]),
