@@ -232,14 +232,11 @@ add({ id: 'vault-empty', group: 'vault tab L1', screen: 'items', state: 'empty v
   if (!(await c.op('vaults')).some((v: { name: string }) => v.name === 'Empty')) await c.op('createVault', 'Empty')
   await c.op('setSetting', 'extLinkedShown', 'done'); const p = await c.vault(); await p.getByRole('region', { name: t('itemlist.title') }).waitFor()
   await pageNav(p).getByRole('button', { name: /^Empty/ }).first().click(); await settle(p, 1500); await probe(p, 'body'); return p } })
-add({ id: 'vault-loading', group: 'vault tab L1', screen: 'items', state: 'loading skeleton', surface: 'vault', need: 'unlocked', stubbed: 'vaults and items answers are held back 8 s', measure: pageM, reach: async (c) => {
-  await c.op('setSetting', 'extLinkedShown', 'done'); const p = await vstub(c, { delay: { vaults: 8000, items: 8000 } }); await p.locator('.sk-row, .sk-list').first().waitFor({ timeout: 5000 }); await probe(p, 'body'); return p } })
+add({ id: 'vault-loading', group: 'vault tab L1', screen: 'items', state: 'loading skeleton', surface: 'vault', need: 'unlocked', stubbed: 'items answers are held back 10 s', measure: pageM, reach: async (c) => {
+  await c.op('setSetting', 'extLinkedShown', 'done'); const p = await vstub(c, { delay: { items: 10000 } }); await p.locator('.sk-row, .sk-list').first().waitFor({ timeout: 5000 }); await probe(p, 'body'); return p } })
 add({ id: 'vault-health', group: 'vault tab L1', screen: 'health', state: 'Health page', surface: 'vault', need: 'unlocked', measure: async (p) => { await probe(p, '.hl'); return m(p, { 'card h': ['.hl-card', 'h'], 'card w': ['.hl-card', 'w'], 'row h': ['.hl-row', 'h'], 'sidebar w': ['.side', 'w'] }) }, reach: async (c) => {
   await c.op('setSetting', 'extLinkedShown', 'done'); const p = await c.vault(); await p.getByRole('region', { name: t('itemlist.title') }).waitFor()
   await pageNav(p).getByRole('button', { name: /Health/ }).first().click(); await p.locator('.hl-card').first().waitFor({ timeout: 20000 }); await settle(p, 1500); return p } })
-add({ id: 'vault-generator', group: 'vault tab L1', screen: 'generator', state: 'generator page', surface: 'vault', need: 'unlocked', reach: async (c) => {
-  await c.op('setSetting', 'extLinkedShown', 'done'); const p = await c.vault(); await p.getByRole('region', { name: t('itemlist.title') }).waitFor()
-  await p.getByRole('button', { name: /Generator/ }).first().click(); await p.locator('.gen-out, .gen-value').first().waitFor(); await settle(p, 800); return p } })
 
 // wizard (vault.html#welcome, step kept in chrome.storage.local)
 const wizard = (n: number) => async (c: Ctx) => {
@@ -287,8 +284,8 @@ const inpageM = async (p: Page): Promise<Record<string, unknown>> => {
 for (const s of states) if (/^(inline|prompt)-/.test(s.id) && !s.measure) s.measure = inpageM
 
 // States that stub the worker's answers (or hold them back) also leave a list cache behind that the next popup would paint: they run last, before the locked ones.
-const LATE = /^(popup-empty|popup-no-vaults|popup-error|popup-health-badge|popup-loading|vault-empty|vault-loading)$/
-{ const late = states.filter((s) => LATE.test(s.id)); const rest = states.filter((s) => !LATE.test(s.id)); const at = rest.findIndex((s) => s.id === 'popup-locked'); states.splice(0, states.length, ...rest.slice(0, at < 0 ? rest.length : at), ...late, ...(at < 0 ? [] : rest.slice(at))) }
+const LATE = /^(popup-empty|popup-no-vaults|popup-error|popup-health-badge|popup-loading|vault-empty|vault-loading|popup-filter-cards)$/
+{ const late = [...states.filter((s) => LATE.test(s.id) && s.id !== 'popup-filter-cards'), ...states.filter((s) => s.id === 'popup-filter-cards')] // the Cards chip is remembered by the popup, so it goes last const rest = states.filter((s) => !LATE.test(s.id)); const at = rest.findIndex((s) => s.id === 'popup-locked'); states.splice(0, states.length, ...rest.slice(0, at < 0 ? rest.length : at), ...late, ...(at < 0 ? [] : rest.slice(at))) }
 if (has('--list')) { for (const s of states) console.log(`${s.id}\t${s.surface}\t${s.need}${s.stubbed ? '\tstub' : ''}${s.unreachable ? '\tunreachable' : ''}`); process.exit(0) }
 
 // ---- run ----

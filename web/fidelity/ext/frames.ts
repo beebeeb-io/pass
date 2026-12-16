@@ -90,7 +90,6 @@ export const FRAME_MAP: Record<string, Entry> = {
   'vault-empty': m('41-page-empty'),
   'vault-loading': m('42-page-loading'),
   'vault-health': m('36-page-health'),
-  'vault-generator': m('52-page-generator'),
   'wizard-1': m('01-wizard-1-welcome'),
   'wizard-2': m('02-wizard-2-account'),
   'wizard-3': m('03-wizard-3-desktop'),
