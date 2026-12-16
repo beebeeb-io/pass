@@ -150,6 +150,11 @@ export function authForm(kind: 'sign-in' | 'unlock', email: string, opts: AuthOp
   let wasOffline = false
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault()
+    if (!pw.value || (kind === 'sign-in' && !em.value.trim())) {
+      slot.replaceChildren(banner('shield', kind === 'sign-in' ? 'Enter your email and your password.' : 'Enter your password.'))
+      form.closest('.lk')?.classList.add('lk-err'); invalid(pwBox, true)
+      return
+    }
     go.setAttribute('disabled', ''); retry.setAttribute('disabled', '')
     try {
       const out = await (kind === 'sign-in' ? pass.signIn(em.value.trim(), pw.value) : pass.unlock(pw.value))
