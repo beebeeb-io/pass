@@ -626,6 +626,8 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     Promise.all([pass.online(), pass.lastSynced()]).then(([o, at]) => { online = o; synced = at }, () => undefined),
   ])
   loaded = true
+  // Frame 35 opens with the first item shown in the detail pane (wide layouts only; on a phone the list comes first).
+  if (!ctx.sel && !mobile?.matches) ctx.sel = visible()[0]?.id
   drawAll()
   void status()
   return stopNow

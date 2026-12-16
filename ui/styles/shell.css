@@ -203,7 +203,7 @@ button.nav .cnt { font-family: inherit; font-size: 11px; color: var(--ink-3); }
 @media (min-width: 720px) {
   .topbar { height: 68px; padding: 0 24px; }
   .topbar .searchbox { flex-basis: 420px; max-width: 420px; }
-  .topbar .searchbox input { height: 46px; border-radius: 14px; font-size: 14px; padding-left: 46px; }
+  .topbar .searchbox input { height: 44px; border-radius: 14px; font-size: 14px; padding-left: 46px; }
   .topbar .searchbox .ic { left: 18px; }
   .topbar .kbd { right: 14px; }
   .topbar .newwrap .primary { height: 42px; padding: 0 20px; border-radius: 12px; font-size: 14px; font-weight: 600; gap: 8px; box-shadow: 0 4px 18px color-mix(in oklch, var(--amber) 35%, transparent); }
