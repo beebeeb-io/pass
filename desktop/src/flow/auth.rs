@@ -270,6 +270,10 @@ mod tests {
                 _ => self.inner.call(method, path, body),
             }
         }
+
+        fn set_token(&self, token: Option<&str>) {
+            self.inner.set_token(token);
+        }
     }
 
     fn tmp(tag: &str) -> std::path::PathBuf {
