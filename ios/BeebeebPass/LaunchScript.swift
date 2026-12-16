@@ -43,10 +43,24 @@ enum LaunchScript {
         popBack()
         try? await Task.sleep(for: .seconds(2))
         await step("search-open") {
+            watchFocus()
             NotificationCenter.default.post(name: selectTab, object: MainTab.search.rawValue)
             try? await Task.sleep(for: .seconds(4))
         }
         log.notice("perf done")
+    }
+
+    /// pass-ios-launch 104: milliseconds from the tab selection to the search field's first edit and to the keyboard.
+    @MainActor private static func watchFocus() {
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        for name in [UITextField.textDidBeginEditingNotification, UIResponder.keyboardDidShowNotification] {
+            var token: NSObjectProtocol?
+            token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { n in
+                let ms = (DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000
+                log.notice("perf focus \(n.name.rawValue, privacy: .public) ms=\(ms, privacy: .public)")
+                if let token { NotificationCenter.default.removeObserver(token) }
+            }
+        }
     }
 
     @MainActor private static func step(_ name: StaticString, _ body: () async -> Void) async {

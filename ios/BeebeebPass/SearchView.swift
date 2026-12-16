@@ -31,7 +31,6 @@ struct SearchView: View {
     #endif
 
     private static let log = Logger(subsystem: "io.beebeeb.pass.timing", category: "search")
-
     private var scopeVault: VaultInfo? {
         if case .vault(let id) = index.scope { return index.vaults.first { $0.id == id } }
         return nil
@@ -71,11 +70,10 @@ struct SearchView: View {
             .overlay { if typed && results.isEmpty && index.loaded { none } }
             .scrollDismissesKeyboard(.interactively)
             .environmentObject(shares)
-            // One tap on the search tab: the field is up with the keyboard (when the system has not raised it itself).
+            // No manual focus: `.tabViewSearchActivation(.searchTabSelection)` (MainTabs) activates the field itself (about 200 ms
+            // after the tab is selected); the old 150 ms `focused = true` only repeated that (pass-ios-launch 104).
             .onAppear {
                 recompute(timed: false)
-                guard !typed else { return }
-                Task { try? await Task.sleep(for: .milliseconds(150)); focused = true }
             }
             // 100 ms pause in typing before the filter runs (pass-ios-launch 90); an emptied field answers at once.
             .onChange(of: query) { _, q in
