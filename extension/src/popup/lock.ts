@@ -24,7 +24,7 @@ const CSS = `
 .lk-pin-dots { display: flex; justify-content: center; gap: 14px; margin-top: 22px; height: 12px; }
 .lk-pin-dots i { width: 12px; height: 12px; border-radius: 50%; box-sizing: border-box; border: 1.5px solid var(--ink-4, var(--ink-3)); }
 .lk-pin-dots i.f { background: var(--jewel); border-color: var(--jewel); box-shadow: 0 0 8px color-mix(in oklch, var(--jewel) 50%, transparent); }
-.lk-keys { display: grid; grid-template-columns: repeat(3, 100px); grid-auto-rows: 62px; gap: 10px; justify-content: center; margin-top: 28px; }
+.lk-keys { display: grid; grid-template-columns: repeat(3, 100px); grid-auto-rows: 62px; gap: 10px; justify-content: center; margin-top: 32px; }
 .lk-keys button { height: 62px; width: 100px; min-height: 0; padding: 0; border: 0; border-radius: 14px; font-size: 24px; font-weight: 400; color: var(--ink); background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline), var(--cp-sh), 0 1px 2px oklch(0 0 0 / .3); }
 .lk-keys button:hover { background: var(--sel); } .lk-keys button:active { background: var(--cp-bg); }
 .lk-keys button.q { background: none; box-shadow: none; color: var(--ink-3); }
@@ -140,7 +140,7 @@ function pinView(info: LockInfo, withTouch: boolean, go: (v: View, n?: string) =
     : h('span', {})
   const keys = h('div', { class: 'lk-keys' }, ...'123456789'.split('').map((d) => key(d, () => press(d))), fp, key('0', () => press('0')), del)
   const root = h('div', { class: 'lk lk-pin', tabindex: '-1' }, lockBar(),
-    h('h1', { style: 'margin-top: 30px' }, 'Enter your PIN'), sub, dots, keys,
+    h('h1', { style: 'margin-top: 62px' }, 'Enter your PIN'), sub, dots, keys,
     ...(info.passkey ? [h('div', { style: 'margin: 14px 12px 0' }, openPass())] : []),
     h('div', { class: 'lk-foot' }, link('Use your password', () => go('password'))))
   root.addEventListener('keydown', (ev) => {
@@ -159,7 +159,7 @@ function passwordView(info: LockInfo, email: string, withTouch: boolean, go: (v:
   ]
   const stay = h('div', {})
   show(h('div', { class: 'lk' }, lockBar(),
-    h('h1', { style: 'margin-top: 42px' }, 'Enter your password'), h('p', { class: 'lk-sub', style: 'margin-bottom: 24px' }, sub),
+    h('h1', { style: 'margin-top: 86px' }, 'Enter your password'), h('p', { class: 'lk-sub', style: 'margin-bottom: 36px' }, sub),
     ...(note ? [h('div', { style: 'margin-bottom: 10px' }, banner('shield', note))] : []),
     authForm('unlock', email), stay,
     ...(alts.length ? [h('div', { class: 'lk-pw-alts' }, ...alts)] : []),

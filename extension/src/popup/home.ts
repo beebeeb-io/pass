@@ -181,6 +181,7 @@ export async function vaultScreen(early?: Early) {
     if (k === 'import') return openVaultTab()
     editScreen(vault!.id, undefined, k, showList)
   }
+  const up = (n: HTMLElement) => { n.style.marginTop = '-25px'; return n }
   function redraw() {
     if (!mounted) return
     const es = rows ? entriesFor(rows, type, q) : stale
@@ -190,9 +191,9 @@ export async function vaultScreen(early?: Early) {
       ? emptyState('search', `Nothing matches “${q.trim()}”`, 'Check the spelling, or search in every vault.',
           ...(allMode ? [] : [h('button', { class: 'alt', onclick: () => void pickAndGo(ALL_VAULTS) }, 'Search all vaults')]),
           h('button', { class: 'link', onclick: () => { q = ''; search.value = ''; st.vQ = ''; redraw(); track('list') } }, 'Clear search'))
-      : emptyState('lock', 'Your vault is empty', 'Add a login, or bring your passwords over from another manager.',
+      : up(emptyState('lock', 'Your vault is empty', 'Add a login, or bring your passwords over from another manager.',
           ...(canWrite(vault!) ? [h('button', { class: 'primary big', onclick: () => editScreen(vault!.id, undefined, 'login', showList) }, icon('plus', 16), 'Add a login')] : []),
-          h('button', { class: 'alt', onclick: () => openVaultTab() }, 'Import from another manager')))
+          h('button', { class: 'alt', style: 'height: 44px; min-height: 44px', onclick: () => openVaultTab() }, 'Import from another manager'))))
     wl.update(es)
     if (wl.el.parentNode !== list) list.replaceChildren(wl.el)
   }
@@ -224,7 +225,7 @@ export async function vaultScreen(early?: Early) {
 
   if (spec && !restoring) { showList(); markReady(); mark('painted') } // the frame and the last list, before anything has been asked of the network
   else if (!early) { // nothing cached: the frame and quiet placeholders at once, the list arrives after
-    show(h('div', { class: 'bar' }, h('span', { class: 'ib hb' }, icon('menu', 18)), h('span', { class: 'vault-btn' }), h('span', { class: 'bar-r' })),
+    show(h('div', { class: 'bar' }, h('span', { class: 'ib hb' }, icon('menu', 18)), h('span', { class: 'vault-btn' }, h('span', { class: 'vn' }, vault?.name ?? 'Personal'), icon('chev', 14)), h('span', { class: 'bar-r' }, h('span', { class: 'ib sq' }, icon('lock', 18)), h('span', { class: 'plus-btn' }, icon('plus', 20)))),
       h('div', { class: 'search' }, icon('search', 18), h('span', { class: 'ph' }, 'Search')), h('div', { class: 'chips' }, h('span', { class: 'chip on' }, 'All')),
       h('div', { class: 'letter' }, 'Recent'),
       h('div', { class: 'skeleton', 'aria-hidden': 'true' }, ...[0, 1, 2, 3, 4, 5].map(() => h('div', { class: 'sk-row' }, h('span', { class: 'sk-tile' }), h('span', { class: 'sk-lines' }, h('i', {}), h('i', { class: 's' }))))))
