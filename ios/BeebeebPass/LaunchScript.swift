@@ -24,6 +24,7 @@ enum LaunchScript {
     }
 
     @MainActor static func runIfRequested(_ app: AppModel) async {
+        NSLog("lscript entry bundle=%@ mode=%@ args=%@", Bundle.main.bundleIdentifier ?? "-", UserDefaults.standard.string(forKey: "BBPerfScript") ?? "-", ProcessInfo.processInfo.arguments.joined(separator: " "))
         guard let mode else { return }
         if mode == "seed" { await seed(); exit(0) }
         guard mode == "run" else { return }
@@ -74,6 +75,7 @@ enum LaunchScript {
                 return true
             } catch { return false }
         }.value
+        NSLog("lscript seed ok=%d", ok ? 1 : 0)
         log.notice("perf seed ok=\(ok, privacy: .public)")
     }
 
