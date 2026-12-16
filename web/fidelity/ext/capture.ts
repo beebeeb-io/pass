@@ -329,7 +329,7 @@ function stubInit(s: Stubs): string {
       if (op && S.reply && S.reply[op] !== undefined) return Promise.resolve(S.reply[op])
       if (op === 'vaults' && S.firstVault) return send(m, ...rest).then((r) => r && r.ok ? { ok: true, value: [...r.value.filter((v) => v.name === S.firstVault), ...r.value.filter((v) => v.name !== S.firstVault)] } : r)
       return send(m, ...rest) }
-    if (S.noCache) try { chrome.storage.session.remove('popup:list') } catch (e) {}
+    try { chrome.storage.session.remove(S.noCache ? ['popup:view', 'popup:list'] : ['popup:view']) } catch (e) {} // the popup reopens where it was left; every state starts at the list
     if (S.tabUrl) chrome.tabs.query = async () => [{ id: 1, url: S.tabUrl, active: true }] })()`
 }
 
